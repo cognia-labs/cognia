@@ -15,8 +15,15 @@ jest.mock("@/lib/execution/personal-visibility", () => ({
 
 beforeEach(() => jest.clearAllMocks())
 
+jest.mock("@/lib/db/characters", () => ({
+  listCharactersByIds: jest.fn(async (ids: string[]) =>
+    ids.filter((id) => id === "c_ana").map((id) => ({ id, name: "Ana" }))
+  ),
+}))
+
 const group = {
   id: "s_room",
+  title: "Launch",
   platformBinding: {
     platform: "lark",
     adapterId: "a1",
@@ -102,14 +109,16 @@ describe("the IM room delivery lane", () => {
     const bus = fakeBus()
     const lane = createImRoomDeliveryLane({ bus: () => bus, getSession, consumerId: () => "c" })
     await expect(
-      lane.send("<results>", "s_room", "d-1", [], { memberIds: ["c_ana"] })
+      lane.send("<results>", "s_room", "d-1", [], { memberIds: ["c_ana", "c_gone"] })
     ).resolves.toBe(true)
     expect(bus.enqueueAutomatedRoomTurn).toHaveBeenCalledWith({
       binding: group.platformBinding,
+      sessionId: "s_room",
+      receiver: { chat: "Launch", members: ["Ana"] },
       text: "<results>",
       deliveryId: "d-1",
       producer: "background-result",
-      targetMemberIds: ["c_ana"],
+      targetMemberIds: ["c_ana", "c_gone"],
     })
     await expect(lane.send("x", "s_dm", "d-2", [])).resolves.toBe(false)
     bus.enqueueAutomatedRoomTurn.mockRejectedValueOnce(new Error("db"))

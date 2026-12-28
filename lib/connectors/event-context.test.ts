@@ -1,7 +1,17 @@
-import { captureSystemDeliveryContext } from "./event-context"
+import { captureSystemDeliveryContext, listeningWorkflowTriggers } from "./event-context"
+import { triggerKey } from "@/lib/workflow/runtime/trigger-subscriptions"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+const mockIndex = {
+  ensure: jest.fn(async () => undefined),
+  list: jest.fn((_kind: string): Array<{ workflowId: string; nodeId: string }> => []),
+}
+jest.mock("@/lib/workflow/runtime/trigger-subscriptions", () => ({
+  ...jest.requireActual("@/lib/workflow/runtime/trigger-subscriptions"),
+  ensureTriggerSubscriptions: () => mockIndex.ensure(),
+  listSubscribedTriggers: (kind: string) => mockIndex.list(kind),
+}))
 const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)
 beforeEach(fixture.restore)
@@ -83,4 +93,20 @@ it("captures event authority and consent once, retaining the newest decision", a
     (await getDb().connectorConversationStates.get(event.conversationKey))?.deliveryPermissions
       ?.proactive
   ).toBe(false)
+})
+
+describe("the workflow triggers listening when an event arrives", () => {
+  const listening = () => listeningWorkflowTriggers("trigger.connector.system")
+
+  it("are named by workflow and trigger node", async () => {
+    mockIndex.ensure.mockResolvedValueOnce(undefined)
+    mockIndex.list.mockReturnValueOnce([{ workflowId: "wf", nodeId: "n" }])
+    expect(await listening()).toEqual([triggerKey({ workflowId: "wf", nodeId: "n" })])
+    expect(mockIndex.list).toHaveBeenCalledWith("trigger.connector.system")
+  })
+
+  it("are unknown, not none, while their index cannot be read", async () => {
+    mockIndex.ensure.mockRejectedValueOnce(new Error("unreadable"))
+    expect(await listening()).toBeUndefined()
+  })
 })

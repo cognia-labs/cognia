@@ -91,6 +91,18 @@ describe("createHostAdapterInstanceWriter", () => {
     expect(call).toHaveBeenCalledTimes(3)
   })
 
+  it("turns an instance on with the person's decision about its time off", async () => {
+    const { writer, call } = setup()
+    await writer.turnOn("lark-1", "record")
+    expect(call).toHaveBeenCalledWith(ADAPTER_INSTANCE_MUTATE, {
+      operation: "configure",
+      id: "lark-1",
+      patch: { enabled: true, backlog: "record" },
+      operationId: "op-1",
+      adminLease: "lease-1",
+    })
+  })
+
   it("never starts an instance the form created disabled", async () => {
     const { writer, call } = setup()
     await writer.create({ ...row, enabled: false })

@@ -10,6 +10,7 @@ function writer(applies: boolean) {
     applies: () => applies,
     create: jest.fn(),
     configure: jest.fn(),
+    turnOn: jest.fn(),
     remove: jest.fn(),
     completeCreate: jest.fn(async () => undefined),
   } satisfies AdapterInstanceRemoteWriter

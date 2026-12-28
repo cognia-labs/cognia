@@ -18,6 +18,7 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { BackgroundDeliveryLane } from "@/lib/background-tasks/result-delivery"
 import type { ConnectorBus } from "@/lib/connectors/bus"
+import type { AutomatedRoomTurnReceiver } from "./automated-room-turn"
 import { roomKindOf } from "@/lib/chat/room/kind"
 import { getDb } from "@/lib/db/schema"
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
@@ -39,6 +40,27 @@ async function groupBinding(
 ): Promise<NonNullable<ChatSession["platformBinding"]> | undefined> {
   const session = await deps.getSession(sessionId).catch(() => undefined)
   return roomKindOf(session) === "im" ? session?.platformBinding : undefined
+}
+
+/** Names for a person who may have to decide later, when neither can be read any more. */
+async function receiverOf(
+  deps: ImRoomDeliveryLaneDeps,
+  sessionId: string,
+  memberIds: readonly string[]
+): Promise<AutomatedRoomTurnReceiver> {
+  const [session, members] = await Promise.all([
+    deps.getSession(sessionId).catch(() => undefined),
+    memberIds.length
+      ? import("@/lib/db/characters")
+          .then(({ listCharactersByIds }) => listCharactersByIds([...memberIds]))
+          .catch(() => [])
+      : [],
+  ])
+  const chat = session?.title?.trim()
+  return {
+    ...(chat ? { chat } : {}),
+    members: members.map((member) => member.name),
+  }
 }
 
 export function createImRoomDeliveryLane(deps: ImRoomDeliveryLaneDeps): BackgroundDeliveryLane {
@@ -67,6 +89,8 @@ export function createImRoomDeliveryLane(deps: ImRoomDeliveryLaneDeps): Backgrou
         .bus()
         .enqueueAutomatedRoomTurn({
           binding,
+          sessionId,
+          receiver: await receiverOf(deps, sessionId, targets?.memberIds ?? []),
           text: visible.messages[0].text,
           deliveryId,
           producer: "background-result",

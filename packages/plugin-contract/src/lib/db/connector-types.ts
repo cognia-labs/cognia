@@ -572,8 +572,26 @@ export interface AdapterInstanceRow {
    * patches drop it. Non-indexed additive, so no Dexie bump.
    */
   credentialLane?: AdapterCredentialLane
+  /**
+   * What the connection still has from the time it was off. Nothing in it is
+   * answered, handed to automation or sent until a person says so. Turning the
+   * connection off or on writes it, and `turnOnAdapterInstance` writes the
+   * person's decision; no patch carries it. Non-indexed additive, so no Dexie
+   * bump.
+   */
+  offPeriod?: AdapterOffPeriod
   createdAt: number
   updatedAt: number
+}
+
+/** @see AdapterInstanceRow.offPeriod */
+export interface AdapterOffPeriod {
+  /** On again since then, and nobody has decided about what came before. */
+  until?: number
+  /** When a person last chose to work through it; each choice is carried out once. */
+  continuedAt?: number
+  /** What came before stays a record for good, however late it turns up. */
+  recordUntil?: number
 }
 
 /** The lane a bot account's turns run in (`AdapterInstanceRow.credentialLane`). */
@@ -773,6 +791,26 @@ export interface OutboundJobRow {
    * the sibling bot has no such preview. Non-indexed column.
    */
   finishesPreview?: true
+  /**
+   * An answer an AI wrote for this conversation, as opposed to a notice, a card
+   * or a person's own message. The runner asks before it sends whether the
+   * conversation still lets the AI speak and keeps the answer as a draft when a
+   * person has taken over. The conversation is the one that was answered: the
+   * job itself may go out through a sibling bot. Non-indexed column.
+   */
+  aiReply?: {
+    adapterId: string
+    conversationKey: string
+    sessionId: string
+    /** Set when the answer speaks as a character of its own, not the conversation's. */
+    characterId?: string
+  }
+  /**
+   * When a person last had this message sent again. It goes out on their word:
+   * neither a take-over nor the time the connection was off holds it any more.
+   * Non-indexed column.
+   */
+  resentAt?: number
 }
 
 export interface OutboundJobAuthorizationProvenance {

@@ -22,7 +22,9 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { RunsOnHostBadge } from "@/components/remote-host/runs-on-host-badge"
 import { isOwnedElsewhere } from "@/lib/placement/ownership"
 import { cn } from "@/lib/utils"
@@ -35,9 +37,9 @@ import { HealthDetail } from "./tabs/health-detail"
 import { ConversationsDetail } from "./tabs/conversations-detail"
 import { AuditTab } from "../tabs/audit-tab"
 import { OutboundTab } from "../tabs/outbound-tab"
+import { useAdapterSwitch } from "./use-adapter-switch"
 import { useSelectedAdapter, type AdapterDetailTab } from "./use-selected-adapter"
 import { getDb } from "@/lib/db/schema"
-import { updateAdapterInstance } from "@/lib/db/adapter-instances"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 export interface AdapterDetailPanelProps {
@@ -56,6 +58,7 @@ export function AdapterDetailPanel({ adapterId }: AdapterDetailPanelProps) {
         : getDb().adapterInstances.get(adapterId),
     [adapterId]
   )
+  const { toggle, decide, dialog } = useAdapterSwitch(row)
 
   if (!row) {
     return (
@@ -114,9 +117,7 @@ export function AdapterDetailPanel({ adapterId }: AdapterDetailPanelProps) {
               <Switch
                 id={`detail-enabled-${row.id}`}
                 checked={row.enabled}
-                onCheckedChange={() =>
-                  void updateAdapterInstance(row.id, { enabled: !row.enabled })
-                }
+                onCheckedChange={toggle}
                 aria-label={
                   row.enabled
                     ? t("disableAria", { name: row.displayName })
@@ -141,6 +142,17 @@ export function AdapterDetailPanel({ adapterId }: AdapterDetailPanelProps) {
             {t("detail.placeholder", { host: row.owner.hostLabel })}
           </p>
         ) : null}
+        {decide ? (
+          <Alert data-testid="off-period-undecided">
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+              {t("offPeriod.undecided")}
+              <Button size="sm" variant="outline" onClick={decide}>
+                {t("offPeriod.decide")}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {dialog}
       </div>
 
       {/* Inner tabs — body scrolls inside the pane, header stays pinned */}

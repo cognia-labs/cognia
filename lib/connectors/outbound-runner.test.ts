@@ -66,7 +66,12 @@ import {
   recordOutboundDeliveryStatus,
   listDueConversationHeads,
   settleOrCancelOutboundCardJob,
+  keepUnsentAsRecord,
+  retryOutboundJob,
+  sendUnsentWhileOff,
+  sweepTerminalOutboundRows,
   STALE_SENDING_GRACE_MS,
+  type EnqueueInput,
 } from "@/lib/db/outbound-jobs"
 import { listRecent } from "@/lib/db/connector-audit"
 import { landedChatsOf, wasDeliveredByUs } from "./delivered-messages"
@@ -201,6 +206,288 @@ describe("a proactive push that waited in the queue", () => {
       runner.stop()
       await runner.promise
     }
+  })
+})
+
+describe("a connection that is off", () => {
+  const push = (key: string, chat = "chat") =>
+    enqueueOutbound({
+      adapterId: "off",
+      conversationKey: `telegram:off:${chat}`,
+      request: {
+        conversationRef: { platform: "telegram", adapterId: "off" },
+        segments: [{ type: "text", text: key }],
+        metadata: { idempotencyKey: key },
+      },
+      source: "manual",
+    })
+  const seedBot = (fields: Partial<AdapterInstanceRow>) =>
+    getDb().adapterInstances.put({
+      id: "off",
+      type: "telegram",
+      displayName: "Bot",
+      enabled: true,
+      defaultMode: "auto",
+      createdAt: 1,
+      updatedAt: 1,
+      ...fields,
+    } as never)
+  const sent: string[] = []
+  const send = jest.fn(async (request: { metadata: { idempotencyKey: string } }) => {
+    sent.push(request.metadata.idempotencyKey)
+    return { ok: true as const, platformMessageId: "m" }
+  })
+  async function drain(done: (rows: OutboundJobRow[]) => boolean) {
+    const runner = createRunner(new Map([["off", makeAdapter("off", send)]]))
+    try {
+      await waitForJobs(done)
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
+  }
+  const settled = (rows: OutboundJobRow[]) =>
+    rows.every((row) => row.status === "sent" || row.status === "deadlettered")
+  const outcome = async () =>
+    Object.fromEntries(
+      (await getDb().outboundQueue.toArray()).map((row) => [
+        row.idempotencyKey,
+        row.lastErrorCode ?? row.status,
+      ])
+    )
+  beforeEach(() => {
+    sent.length = 0
+    send.mockClear()
+  })
+
+  it("sends nothing, and sends it in order once a person continues", async () => {
+    await seedBot({ enabled: false, offPeriod: {} })
+    await push("one")
+    await push("two")
+    await drain(settled)
+    expect(sent).toEqual([])
+    expect(await outcome()).toEqual({ one: "connection_off", two: "connection_off" })
+
+    // The person's decision is still open, however long that takes.
+    await sweepTerminalOutboundRows({ now: Date.now() + 365 * 86_400_000 })
+    await seedBot({})
+    await sendUnsentWhileOff("off")
+    await drain(settled)
+    expect(sent).toEqual(["one", "two"])
+  })
+
+  it("does not hold up new messages while nobody has decided, and never sends what is kept as a record", async () => {
+    await seedBot({ enabled: false, offPeriod: {} })
+    await push("old")
+    await drain(settled)
+    const until = Date.now()
+    await seedBot({ offPeriod: { until } })
+    await push("due-later", "other-chat")
+    await getDb()
+      .outboundQueue.where("idempotencyKey")
+      .equals("due-later")
+      .modify({ createdAt: until - 1, nextAttemptAt: until + 3_600_000 })
+    await push("new")
+    await drain((rows) => rows.some((row) => row.status === "sent"))
+    expect(sent).toEqual(["new"])
+
+    await keepUnsentAsRecord("off", until)
+    expect(await outcome()).toEqual({
+      old: "connection_off_kept_as_record",
+      "due-later": "connection_off_kept_as_record",
+      new: "sent",
+    })
+    // A later time off does not find them again.
+    await sendUnsentWhileOff("off")
+    expect(await outcome()).toMatchObject({ old: "connection_off_kept_as_record" })
+  })
+
+  it("keeps a record unsent even when it turns up late, unless a person sends it", async () => {
+    await seedBot({ offPeriod: { recordUntil: Date.now() + 1 } })
+    const { id } = await push("straggler")
+    await getDb().outboundQueue.update(id, { createdAt: Date.now() - 60_000 })
+    await drain(settled)
+    expect(sent).toEqual([])
+    expect(await outcome()).toEqual({ straggler: "connection_off_kept_as_record" })
+
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await retryOutboundJob(id, "deadlettered")
+    await drain(settled)
+    expect(sent).toEqual(["straggler"])
+  })
+
+  it("stops a message whose connection is turned off right before the wire", async () => {
+    await seedBot({})
+    await push("late")
+    const { markSending: claim } =
+      jest.requireActual<typeof import("@/lib/db/outbound-jobs")>("@/lib/db/outbound-jobs")
+    jest.mocked(markSending).mockImplementationOnce(async (...args) => {
+      await seedBot({ enabled: false, offPeriod: {} })
+      return claim(...args)
+    })
+    await drain(settled)
+    expect(sent).toEqual([])
+    expect(await outcome()).toEqual({ late: "connection_off" })
+  })
+})
+
+describe("an AI answer whose conversation a person took over", () => {
+  const chat = "telegram:takeover:chat"
+  const aiReply = { adapterId: "takeover", conversationKey: chat, sessionId: "s1" }
+  const push = (fields: Partial<EnqueueInput> = {}) =>
+    enqueueOutbound({
+      adapterId: "takeover",
+      conversationKey: chat,
+      request: {
+        conversationRef: { platform: "telegram", adapterId: "takeover" },
+        segments: [{ type: "text", text: "answer" }],
+        metadata: { idempotencyKey: crypto.randomUUID(), sourceMessageId: "m1" },
+      },
+      source: "ai-run",
+      ...fields,
+    })
+  const mode = (value: "auto" | "manual" | "draft") =>
+    upsertByConversationKey({ conversationKey: chat, sessionId: "s1", mode: value })
+  const seedBot = () =>
+    getDb().adapterInstances.put({
+      id: "takeover",
+      type: "telegram",
+      displayName: "Bot",
+      enabled: true,
+      defaultMode: "auto",
+      createdAt: 1,
+      updatedAt: 1,
+    } as never)
+  const send = jest.fn(async () => ({ ok: true as const, platformMessageId: "m" }))
+  async function drain(done: (rows: OutboundJobRow[]) => boolean) {
+    const adapter = makeAdapter("takeover", send)
+    adapter.cancelStreamReply = jest.fn(async () => undefined)
+    const runner = createRunner(new Map([["takeover", adapter]]))
+    try {
+      await waitForJobs(done)
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
+    return adapter
+  }
+  beforeEach(async () => {
+    send.mockClear()
+    await seedBot()
+  })
+
+  it.each(["manual", "draft"] as const)(
+    "is kept as a draft in %s mode, while notices still go out",
+    async (value) => {
+      await mode("auto")
+      const answer = await push({
+        aiReply,
+        request: {
+          conversationRef: { platform: "telegram", adapterId: "takeover" },
+          segments: [{ type: "text", text: "answer" }],
+          metadata: { idempotencyKey: "k-held", sourceMessageId: "m1", streamKey: "turn" },
+        },
+      })
+      const notice = await push()
+      await mode(value)
+      const adapter = await drain(
+        (rows) =>
+          rows.some((row) => row.id === notice.id && row.status === "sent") &&
+          !rows.some((row) => row.id === answer.id)
+      )
+      expect(send).toHaveBeenCalledTimes(1)
+      const drafts = await getDb().connectorDrafts.toArray()
+      expect(drafts).toEqual([
+        expect.objectContaining({
+          status: "pending",
+          conversationKey: chat,
+          sessionId: "s1",
+          sourceMessageId: "m1",
+          segments: [{ type: "text", text: "answer" }],
+        }),
+      ])
+      // Approved later, it is a message of its own.
+      expect(drafts[0].outboundPreview?.metadata).not.toHaveProperty("streamKey")
+      // The half-shown preview of it leaves the chat too.
+      expect(adapter.cancelStreamReply).toHaveBeenCalledWith(
+        expect.objectContaining({ streamKey: "turn" })
+      )
+      expect((await listRecent("takeover")).filter((row) => row.kind === "draft.prepared")).toEqual(
+        [expect.objectContaining({ reason: "conversation_taken_over" })]
+      )
+    }
+  )
+
+  it("is stopped right before the send when the person comes in at the last moment", async () => {
+    await mode("auto")
+    const answer = await push({ aiReply })
+    mockConnectorDecision.mockImplementationOnce(async () => {
+      await mode("manual")
+      return { action: "allow" }
+    })
+    await drain((rows) => !rows.some((row) => row.id === answer.id))
+    expect(send).not.toHaveBeenCalled()
+    expect(await getDb().connectorDrafts.count()).toBe(1)
+  })
+
+  it("becomes a draft at once although its turn has not come", async () => {
+    await mode("auto")
+    const notice = await push()
+    const behind = await push({ aiReply })
+    const deferred = await push({ aiReply })
+    await getDb().outboundQueue.update(notice.id, { nextAttemptAt: Date.now() + 3_600_000 })
+    await getDb().outboundQueue.update(deferred.id, { nextAttemptAt: Date.now() + 3_600_000 })
+    const runner = createRunner(new Map([["takeover", makeAdapter("takeover", send)]]))
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(await getDb().connectorDrafts.count()).toBe(0)
+      await mode("manual")
+      const rows = await waitForJobs((all) => all.length === 1)
+      expect(rows.map((row) => row.id)).toEqual([notice.id])
+      expect(behind.id).not.toBe(deferred.id)
+      expect(await getDb().connectorDrafts.count()).toBe(2)
+      expect(send).not.toHaveBeenCalled()
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
+  })
+
+  it("keeps the rest of an answer the chat shows in part, for a person to resume", async () => {
+    await mode("manual")
+    const answer = await push({ aiReply })
+    await getDb().outboundQueue.update(answer.id, { deliveredParts: [{ id: "part-1" }] })
+    await drain((rows) => rows.some((row) => row.status === "deadlettered"))
+    expect(await getDb().connectorDrafts.count()).toBe(0)
+    expect(await getDb().outboundQueue.get(answer.id)).toMatchObject({
+      lastErrorCode: "conversation_taken_over",
+      deliveredParts: [{ id: "part-1" }],
+    })
+
+    // Sent again on the person's word, it goes out where it stopped.
+    await retryOutboundJob(answer.id, "deadlettered")
+    await drain((rows) => rows.some((row) => row.status === "sent"))
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(await getDb().outboundQueue.get(answer.id)).toMatchObject({
+      deliveredParts: [{ id: "part-1" }],
+    })
+  })
+
+  it("waits, unsent, while nobody can tell whether the AI may speak", async () => {
+    await getDb().adapterInstances.update("takeover", { defaultCharacterId: "c1" })
+    const read = jest.spyOn(getDb().characters, "get").mockRejectedValue(new Error("disk"))
+    const answer = await push({ aiReply })
+    await drain((rows) =>
+      rows.some(
+        (row) =>
+          row.id === answer.id &&
+          row.status === "failed" &&
+          row.lastErrorCode === "reply_policy_unavailable"
+      )
+    )
+    expect(send).not.toHaveBeenCalled()
+    expect(await getDb().connectorDrafts.count()).toBe(0)
+    read.mockRestore()
   })
 })
 

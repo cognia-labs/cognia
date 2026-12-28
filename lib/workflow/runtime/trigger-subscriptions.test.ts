@@ -6,6 +6,8 @@ import {
   explainTriggerMatches,
   findMatchingWorkflows,
   hasTriggerListener,
+  listSubscribedTriggers,
+  triggerKey,
 } from "./trigger-subscriptions"
 
 function wf(id: string, nodes: WorkflowRow["nodes"]): WorkflowRow {
@@ -434,4 +436,19 @@ describe("trigger-subscriptions", () => {
     expect(hasTriggerListener("trigger.issue.event", "commented")).toBe(false)
     expect(hasTriggerListener("trigger.plan.event", "created")).toBe(false)
   })
+})
+
+it("names a trigger the same across versions of its workflow, and apart from its siblings", () => {
+  const keys = (workflow: WorkflowRow) => {
+    _seedTriggerSubscriptionsForTest([workflow])
+    return listSubscribedTriggers("trigger.connector.inbound").map(triggerKey)
+  }
+  const nodes = [
+    trigger("n1", "trigger.connector.inbound", { adapterId: "tg" }),
+    trigger("n2", "trigger.connector.inbound", { adapterId: "tg" }),
+  ]
+  const first = keys(wf("wf_a", nodes))
+  expect(new Set(first).size).toBe(2)
+  expect(keys({ ...wf("wf_a", nodes), updatedAt: 9, name: "Renamed" })).toEqual(first)
+  expect(keys(wf("wf_b", nodes))).not.toEqual(expect.arrayContaining(first))
 })

@@ -12,6 +12,11 @@ import {
   refreshConnectorConversationDeliveryTarget,
 } from "@/lib/db/connector-conversation-state"
 import { acceptConnectorSystemEvent } from "@/lib/db/connector-inbound-jobs"
+import {
+  ensureTriggerSubscriptions,
+  listSubscribedTriggers,
+  triggerKey,
+} from "@/lib/workflow/runtime/trigger-subscriptions"
 import type { ConnectorInboundJobRow } from "@/lib/db/connector-types"
 import { isInboundRecorded, recordInbound } from "@/lib/db/inbound-ledger"
 import { wasDeliveredByUs } from "./delivered-messages"
@@ -66,6 +71,22 @@ export async function systemTargetDeliveredByUs(
 }
 
 /**
+ * The workflow triggers listening for a kind of event now, to record with what
+ * they are owed. Unknown while their index cannot be read; the event is taken
+ * all the same.
+ */
+export async function listeningWorkflowTriggers(
+  kind: "trigger.connector.inbound" | "trigger.connector.system"
+): Promise<string[] | undefined> {
+  try {
+    await ensureTriggerSubscriptions()
+    return listSubscribedTriggers(kind).map(triggerKey)
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Take a system event in. The mark that says "seen" and the record its
  * workflows are owed a run from commit together: once this resolves the
  * transport may be told, whatever the workflows take.
@@ -93,9 +114,15 @@ export async function captureSystemDeliveryContext(
   }
   const owesWorkflows = isConnectorSystemEventKind(event.systemKind)
   if (!event.originEventId && !owesWorkflows) return { accepted: true }
+  // Read before the transaction, which the index's own reads would end.
+  const listening = owesWorkflows
+    ? await listeningWorkflowTriggers("trigger.connector.system")
+    : undefined
   const db = getDb()
   const recordWork = async (): Promise<SystemEventCapture> => {
-    const job = owesWorkflows ? await acceptConnectorSystemEvent(event, Date.now()) : undefined
+    const job = owesWorkflows
+      ? await acceptConnectorSystemEvent(event, Date.now(), listening)
+      : undefined
     return { accepted: true, ...(job ? { job } : {}) }
   }
   if (!event.originEventId)

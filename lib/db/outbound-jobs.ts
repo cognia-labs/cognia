@@ -287,6 +287,8 @@ export interface EnqueueInput {
   proactivePushKey?: OutboundJobRow["proactivePushKey"]
   /** See {@link OutboundJobRow.finishesPreview}. */
   finishesPreview?: OutboundJobRow["finishesPreview"]
+  /** See {@link OutboundJobRow.aiReply}. */
+  aiReply?: OutboundJobRow["aiReply"]
   /** Written atomically with the job; receipt failure aborts the enqueue. */
   receipt?: ActionReviewReceiptRow
 }
@@ -458,6 +460,7 @@ export async function enqueueOutboundMany(
               : {}),
             ...(input.proactivePushKey ? { proactivePushKey: input.proactivePushKey } : {}),
             ...(input.finishesPreview ? { finishesPreview: true as const } : {}),
+            ...(input.aiReply ? { aiReply: { ...input.aiReply } } : {}),
             ...(typeof input.expiresAt === "number" && Number.isFinite(input.expiresAt)
               ? { expiresAt: input.expiresAt }
               : {}),
@@ -849,7 +852,12 @@ export async function sweepTerminalOutboundRows(opts?: {
   const victims = await db.outboundQueue
     .where("createdAt")
     .below(now - retentionMs)
-    .filter((r) => isOutboundTerminal(r.status, r.pendingReceipt))
+    // A message its connection did not send still waits for a person's decision.
+    .filter(
+      (row) =>
+        isOutboundTerminal(row.status, row.pendingReceipt) &&
+        row.lastErrorCode !== CONNECTION_OFF_ERROR
+    )
     .limit(batchLimit)
     .toArray()
   if (victims.length === 0) return 0
@@ -1039,6 +1047,39 @@ export async function findNextActiveOutboundSibling(
     .between([job.conversationKey, job.orderSeq], [job.conversationKey, Infinity], false, true)
     .filter(active)
     .first()
+}
+
+/**
+ * AI replies whose turn has not come: deferred themselves, or behind a message
+ * that is. The ones that are due go through the runner anyway.
+ */
+export async function listWaitingAiReplies(now: number): Promise<OutboundJobRow[]> {
+  const { outboundQueue } = getDb()
+  const deferred = await outboundQueue
+    .where("[status+nextAttemptAt]")
+    .between(["pending", now], ["pending", Infinity], false, true)
+    .or("[status+nextAttemptAt]")
+    .between(["failed", now], ["failed", Infinity], false, true)
+    .filter(isLocallyDispatchable)
+    .toArray()
+  const from = new Map<string, number>()
+  for (const { conversationKey, orderSeq = 0 } of deferred)
+    from.set(conversationKey, Math.min(orderSeq, from.get(conversationKey) ?? Infinity))
+  const waiting = await Promise.all(
+    Array.from(from, ([conversationKey, orderSeq]) =>
+      outboundQueue
+        .where("[conversationKey+orderSeq]")
+        .between([conversationKey, orderSeq], [conversationKey, Infinity], true, true)
+        .filter(
+          (row) =>
+            row.aiReply !== undefined &&
+            isLocallyDispatchable(row) &&
+            (row.status === "pending" || row.status === "failed")
+        )
+        .toArray()
+    )
+  )
+  return waiting.flat()
 }
 
 /**
@@ -1961,10 +2002,19 @@ async function transferReroute(
   await settleOutboundJobExecution(db, original.id)
 }
 
-/** Compare and reset in a single transaction. */
+/** A person has a message sent again. Compare and reset in a single transaction. */
 export async function retryOutboundJob(
   jobId: string,
   expected: "deadlettered" | "failed" | "delivery_unknown",
+  txDb?: ReturnType<typeof getDb>
+): Promise<OutboundJobRow | undefined> {
+  return requeueOutboundJob(jobId, expected, { resentAt: Date.now() }, txDb)
+}
+
+async function requeueOutboundJob(
+  jobId: string,
+  expected: "deadlettered" | "failed" | "delivery_unknown",
+  patch: Pick<OutboundJobRow, "resentAt">,
   txDb?: ReturnType<typeof getDb>
 ): Promise<OutboundJobRow | undefined> {
   const db = txDb ?? getDb()
@@ -1984,6 +2034,7 @@ export async function retryOutboundJob(
       lastErrorCode: undefined,
       nextAttemptAt: now,
       updatedAt: now,
+      ...patch,
     }
     await db.outboundQueue.update(jobId, updated)
     return { ...row, ...updated }
@@ -1995,4 +2046,47 @@ export async function retryOutboundJob(
     invalidate(updatedRow.conversationKey)
   }
   return updatedRow
+}
+
+/** Error code of a message that was not sent because its connection was off. */
+export const CONNECTION_OFF_ERROR = "connection_off"
+/** The same message once a person chose to leave the time off as a record. */
+export const KEPT_AS_RECORD_ERROR = "connection_off_kept_as_record"
+
+/** The messages a connection did not send because it was off, oldest first. */
+export async function listUnsentWhileOff(adapterId: string): Promise<OutboundJobRow[]> {
+  const rows = await getDb()
+    .outboundQueue.where("[adapterId+status]")
+    .equals([adapterId, "deadlettered"])
+    .filter((row) => row.lastErrorCode === CONNECTION_OFF_ERROR)
+    .toArray()
+  return rows.sort((a, b) => a.createdAt - b.createdAt || (a.orderSeq ?? 0) - (b.orderSeq ?? 0))
+}
+
+/** Queue again what a connection did not send while it was off, but not what stays a record. */
+export async function sendUnsentWhileOff(adapterId: string, recordUntil = 0): Promise<void> {
+  for (const row of await listUnsentWhileOff(adapterId))
+    if (row.createdAt >= recordUntil) await requeueOutboundJob(row.id, "deadlettered", {})
+}
+
+/**
+ * Leave unsent whatever a connection had queued before `recordUntil`. Those
+ * messages keep a code of their own, so a later time off does not find them again.
+ */
+export async function keepUnsentAsRecord(adapterId: string, recordUntil: number): Promise<void> {
+  const unsent = (await listUnsentWhileOff(adapterId)).filter((row) => row.createdAt < recordUntil)
+  const { outboundQueue } = getDb()
+  const queued = await outboundQueue
+    .where("[adapterId+status]")
+    .anyOf([
+      [adapterId, "pending"],
+      [adapterId, "failed"],
+    ])
+    .filter((row) => (row.resentAt ?? row.createdAt) < recordUntil)
+    .toArray()
+  for (const { id } of queued)
+    await markDeadlettered(id, KEPT_AS_RECORD_ERROR, "The connection was off")
+  for (const { id } of unsent)
+    await outboundQueue.update(id, { lastErrorCode: KEPT_AS_RECORD_ERROR, updatedAt: Date.now() })
+  if (unsent.length > 0) invalidate()
 }

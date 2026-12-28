@@ -19,7 +19,7 @@ import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/se
 import type { ResumeRefusalReason } from "@/lib/ai/agent/recovery/reconcile-crashed-runs"
 import { parseAdapterPolicyRelay } from "./adapter-policy-relay"
 import { isConnectorRuntimeOwnedHere } from "./bootstrap/install-connector-runtime"
-import type { InboundRecoveryOutcome } from "./inbound-recovery"
+import { toInboundRecoveryJob, type InboundRecoveryOutcome } from "./inbound-recovery"
 
 /**
  * ADR-0131 §2.7 — refuse a relayed Inbox write when THIS process does not own
@@ -204,19 +204,7 @@ async function connectorInboundRecoveryGet(payload: Record<string, unknown>) {
   } else {
     throw new Error("Specify conversationKey or all")
   }
-  // Only send the fields the operator needs. The envelope and recovery anchor stay here.
-  return {
-    jobs: jobs.map(
-      ({ id, sourceMessageId, conversationKey, recoveryReason, executionRunId, updatedAt }) => ({
-        id,
-        sourceMessageId,
-        conversationKey,
-        recoveryReason,
-        executionRunId,
-        updatedAt,
-      })
-    ),
-  }
+  return { jobs: jobs.map(toInboundRecoveryJob) }
 }
 
 async function connectorInboundRecoveryResolve(

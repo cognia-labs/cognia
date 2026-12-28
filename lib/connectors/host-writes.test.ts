@@ -150,8 +150,10 @@ jest.mock("@/lib/db/schema", () => ({
     },
   }),
 }))
+const mockDismiss = jest.fn(async (..._args: unknown[]) => true)
 jest.mock("@/lib/db/connector-inbound-jobs", () => ({
   retryConnectorInboundJobFromStart: (...args: unknown[]) => mockRetry(...(args as [])),
+  dismissConnectorInboundJobRecovery: (...args: unknown[]) => mockDismiss(...args),
 }))
 const mockResumeRun = jest.fn()
 jest.mock("@/lib/ai/agent/recovery/reconcile-crashed-runs", () => ({
@@ -206,4 +208,34 @@ it("answers a refused continuation with its reason and runs nothing", async () =
   mockResumeRun.mockResolvedValueOnce({ resumed: true, inboundJobId: "job" })
   await expect(resolve(args, context)).resolves.toEqual({ changed: true })
   expect(mockResume).toHaveBeenCalledWith("job")
+})
+
+it("abandons only the revision the caller saw, and reports a failure instead of success", async () => {
+  mockResume.mockClear()
+  const resolve = hostWriteCommands.connector_inbound_recovery_resolve!
+  const args = {
+    id: "job",
+    action: "dismiss",
+    conversationKey: "room",
+    updatedAt: 8,
+    callerDeviceId: "phone",
+  }
+  const refused = { changed: false, reason: "inbound-job-not-recoverable" }
+
+  await expect(resolve({ ...args, updatedAt: 7 }, context)).resolves.toEqual(refused)
+  expect(mockDismiss).not.toHaveBeenCalled()
+
+  await expect(resolve(args, context)).resolves.toEqual({ changed: true })
+  expect(mockDismiss).toHaveBeenCalledWith("job", {
+    expectedUpdatedAt: 8,
+    audit: { callerDeviceId: "phone" },
+  })
+
+  // Decided elsewhere between the read above and the write.
+  mockDismiss.mockResolvedValueOnce(false)
+  await expect(resolve(args, context)).resolves.toEqual(refused)
+
+  mockDismiss.mockRejectedValueOnce(new Error("disk full"))
+  await expect(resolve(args, context)).rejects.toThrow("disk full")
+  expect(mockResume).not.toHaveBeenCalled()
 })

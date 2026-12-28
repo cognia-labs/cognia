@@ -118,6 +118,21 @@ describe("background job ends (ADR-0249)", () => {
   })
 })
 
+it("localizes the notice about a Squad whose chat was deleted", () => {
+  render(<BackgroundTaskInitializer />)
+  const strings = registerBackgroundResultNotifyStrings.mock.calls[0]![0] as {
+    handoffLostTitle: (p: { squadName: string }) => string
+    handoffLostBody: (p: { memberName?: string }) => string
+  }
+  expect(strings.handoffLostTitle({ squadName: "Builders" })).toBe(
+    'handoffLostTitle:{"squadName":"Builders"}'
+  )
+  expect(strings.handoffLostBody({})).toBe("handoffLostBody")
+  expect(strings.handoffLostBody({ memberName: "Ada" })).toBe(
+    'handoffLostBodyFor:{"memberName":"Ada"}'
+  )
+})
+
 it("starts shared recovery and stops on unmount", () => {
   const { container, unmount } = render(<BackgroundTaskInitializer />)
   expect(container).toBeEmptyDOMElement()

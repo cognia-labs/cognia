@@ -101,6 +101,16 @@ export function resolveBinding(input: BindingResolutionInput): ResolvedBinding {
   return { mode, modeSource, characterId, trigger }
 }
 
+/** The character a conversation is bound to; a dispatch rule may still pick another for one reply. */
+export function conversationCharacterId(
+  adapter: Pick<AdapterInstanceRow, "defaultCharacterId">,
+  override: Pick<ConversationOverrideRow, "characterId" | "characterDisabled"> | null | undefined
+): string | undefined {
+  return override?.characterDisabled
+    ? undefined
+    : (override?.characterId ?? adapter.defaultCharacterId)
+}
+
 /**
  * Whether an inbound turn should be suppressed before it runs, and why.
  *

@@ -416,6 +416,9 @@
       "body": "运行 {runId}",
       "doneTitle": "子 Agent“{subagentId}”已完成（{elapsed}）",
       "failedTitle": "子 Agent“{subagentId}”失败（{elapsed}）",
+      "handoffLostBody": "结果没有发送到任何地方。打开这次运行即可查看。",
+      "handoffLostBodyFor": "结果本来要交给{memberName}，现在没有发送到任何地方。打开这次运行即可查看。",
+      "handoffLostTitle": "小队“{squadName}”已完成，但交给它任务的对话已被删除",
       "wakeDeferredBodyBudget": "已达到花费上限，因此没有为它们启动对话。",
       "wakeDeferredBodyCap": "这个对话在一小时内已被唤醒多次，结果会在它的下一轮送达。",
       "wakeDeferredTitle": "{count, plural, other {# 个后台任务结果正在等待}}"

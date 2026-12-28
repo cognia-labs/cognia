@@ -33,6 +33,7 @@
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type {
+  BackgroundSquadHandoffFacts,
   BackgroundTaskJournalRecord,
   BackgroundTaskSettleInfo,
   BackgroundTaskStartMeta,
@@ -70,6 +71,9 @@ export interface BackgroundResultNotifyStrings {
   /** Background job results wait: over the wake cap, or over budget. */
   wakeDeferredTitle?: (p: { count: number; reason: "cap" | "budget" }) => string
   wakeDeferredBody?: (p: { reason: "cap" | "budget" }) => string
+  /** A Squad finished work whose chat was deleted meanwhile. */
+  handoffLostTitle?: (p: { squadName: string }) => string
+  handoffLostBody?: (p: { memberName?: string }) => string
 }
 
 /** What the job-result path reads from outside, swappable in tests. */
@@ -313,6 +317,8 @@ export async function attemptBackgroundResultDelivery(sessionId: string): Promis
         entries.map((e) => e.runId),
         "orphaned"
       )
+      for (const { squadHandoff } of entries)
+        if (squadHandoff) void fireHandoffLostNotification(squadHandoff)
       return
     }
 
@@ -588,6 +594,38 @@ async function fireCompletionNotification(
     )
   } catch {
     // Notifications are best-effort; delivery/journal state is unaffected.
+  }
+}
+
+/** Nobody is left to read the result where it belongs, so a person is told whose it was and where it is. */
+async function fireHandoffLostNotification(handoff: BackgroundSquadHandoffFacts): Promise<void> {
+  try {
+    const [{ notify }, { resolveCharacterById }] = await Promise.all([
+      import("@/lib/notifications/runtime"),
+      import("@/lib/db/characters"),
+    ])
+    const { squadName, squadRunId, proposerId } = handoff
+    const memberName = (await resolveCharacterById(proposerId).catch(() => undefined))?.name
+    await notify(
+      {
+        source: "agent-team",
+        level: "warning",
+        title:
+          notifyStrings?.handoffLostTitle?.({ squadName }) ??
+          `Squad "${squadName}" finished, but the chat it worked for was deleted`,
+        body:
+          notifyStrings?.handoffLostBody?.({ memberName }) ??
+          `${memberName ? `It was meant for ${memberName} and` : "The result"} was not sent anywhere. Open the run to read it.`,
+        href: `/agent-runs?run=${encodeURIComponent(squadRunId)}`,
+        channels: ["center", "toast"],
+        dedupeKey: `squad-handoff-lost:${squadRunId}`,
+        sourceRef: { kind: "run", id: squadRunId },
+        directed: true,
+      },
+      { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+    )
+  } catch {
+    // Notifications are best-effort; the Squad's own run keeps the result.
   }
 }
 

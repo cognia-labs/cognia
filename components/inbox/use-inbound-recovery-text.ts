@@ -6,24 +6,41 @@
  * first, a refused decision the second.
  */
 
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
+import type { InboundRecoveryJob } from "@/lib/connectors/inbound-recovery"
 
 export interface InboundRecoveryText {
   /** Why the message is parked (`recoveryReason`). */
   parked: (code: string | undefined) => string
   /** Why a decision on it was refused (`ResumeRefusalReason`). */
   refused: (code: string | undefined) => string
+  /** Which message it is, or whose result, and why it is parked. */
+  describe: (
+    job: Pick<InboundRecoveryJob, "sourceMessageId" | "recoveryReason" | "receiver">
+  ) => string
 }
 
 export function useInboundRecoveryText(): InboundRecoveryText {
   const t = useTranslations("inbox.inboundRecovery")
+  const locale = useLocale()
   const known = (key: string) => typeof t.has === "function" && t.has(key as never)
+  const parked: InboundRecoveryText["parked"] = (code) => {
+    const key = `parkedReasons.${code}`
+    // An older row may carry a code this build does not know; support still
+    // needs to read it.
+    return code ? (known(key) ? t(key as never) : code) : t("unknown")
+  }
   return {
-    parked: (code) => {
-      const key = `parkedReasons.${code}`
-      // An older row may carry a code this build does not know; support still
-      // needs to read it.
-      return code ? (known(key) ? t(key as never) : code) : t("unknown")
+    parked,
+    describe: ({ sourceMessageId, recoveryReason, receiver }) => {
+      const reason = parked(recoveryReason)
+      if (!receiver) return t("message", { id: sourceMessageId, reason })
+      const members = receiver.members.length
+        ? new Intl.ListFormat(locale, { type: "conjunction" }).format(receiver.members)
+        : t("resultUnknownMember")
+      return receiver.chat
+        ? t("resultInChat", { members, chat: receiver.chat, reason })
+        : t("result", { members, reason })
     },
     refused: (code) => {
       const key = `refusals.${code}`

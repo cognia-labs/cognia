@@ -7,7 +7,11 @@
 
 import { waitFor } from "@testing-library/react"
 
-import { createAdapterInstance } from "@/lib/db/adapter-instances"
+import {
+  createAdapterInstance,
+  turnOnAdapterInstance,
+  updateAdapterInstance,
+} from "@/lib/db/adapter-instances"
 import {
   listPendingConnectorAutomationFanOuts,
   sweepTerminalConnectorInboundJobs,
@@ -223,6 +227,117 @@ describe("recalled and edited messages", () => {
     await getBus().flushInboundTurns()
     expect(handed()).toEqual(["first", "after"])
     expect(toBots.mock.calls.map(([input]) => input.event.plainText)).toEqual(["first", "after"])
+  })
+})
+
+describe("workflows published after a message", () => {
+  const seed = (...ids: string[]) =>
+    _seedTriggerSubscriptionsForTest(
+      ids.map(
+        (id) =>
+          ({
+            id,
+            nodes: [{ id: "n", type: "trigger.connector.inbound", data: { params: {} } }],
+          }) as never
+      )
+    )
+  const taken = () =>
+    dispatchTrigger.mock.calls.map(([input]) => [input.workflowId, input.payload.plainText])
+
+  it("do not take it when its hand-off is retried", async () => {
+    const adapterId = await bot()
+    dispatchTrigger.mockRejectedValueOnce(new Error("admission unavailable"))
+    const old = message(adapterId, 1, "old")
+    await getBus().dispatchInboundFull(old)
+    await getBus().flushInboundTurns()
+    expect(await receiptOf(old)).toMatchObject({ state: "pending", workflowTriggers: ["wf:n"] })
+
+    seed("wf", "wf_new")
+    await getBus().resumeAutomationFanOuts()
+    await getBus().dispatchInboundFull(message(adapterId, 2, "new"))
+    await getBus().flushInboundTurns()
+    expect(taken()).toEqual([
+      ["wf", "old"],
+      ["wf", "old"],
+      ["wf", "new"],
+      ["wf_new", "new"],
+    ])
+  })
+
+  it("do not take it when they appear while it waits in the queue", async () => {
+    const adapterId = await bot()
+    const held = gate()
+    dispatchTrigger.mockImplementationOnce(() => held.promise)
+    await getBus().dispatchInboundFull(message(adapterId, 1, "first"))
+    await waitFor(() => expect(handed()).toEqual(["first"]))
+    await getBus().dispatchInboundFull(message(adapterId, 2, "second"))
+    seed("wf", "wf_new")
+    held.open()
+    await getBus().flushInboundTurns()
+    expect(taken()).toEqual([
+      ["wf", "first"],
+      ["wf", "second"],
+    ])
+  })
+
+  it("leaves out one that was unpublished before the retry", async () => {
+    const adapterId = await bot()
+    dispatchTrigger.mockRejectedValueOnce(new Error("admission unavailable"))
+    const old = message(adapterId, 1, "old")
+    await getBus().dispatchInboundFull(old)
+    await getBus().flushInboundTurns()
+    seed("wf_new")
+    await getBus().resumeAutomationFanOuts()
+    await getBus().flushInboundTurns()
+    expect(taken()).toEqual([["wf", "old"]])
+    expect(await receiptOf(old)).toMatchObject({ state: "settled" })
+  })
+})
+
+describe("a connection that is turned off", () => {
+  /** Two messages, the second still waiting for the first one's workflow when the switch flips. */
+  async function turnedOffWithOneWaiting() {
+    const adapterId = await bot()
+    const held = gate()
+    dispatchTrigger.mockImplementationOnce(() => held.promise)
+    await getBus().dispatchInboundFull(message(adapterId, 1, "first"))
+    await waitFor(() => expect(handed()).toEqual(["first"]))
+    const second = message(adapterId, 2, "second")
+    await getBus().dispatchInboundFull(second)
+    await updateAdapterInstance(adapterId, { enabled: false })
+    held.open()
+    await getBus().flushInboundTurns()
+    expect(handed()).toEqual(["first"])
+    expect(toBots).toHaveBeenCalledTimes(1)
+    expect(await receiptOf(second)).toMatchObject({ state: "pending" })
+    return { adapterId, second }
+  }
+
+  it("hands waiting messages to nobody, and to everybody once a person continues", async () => {
+    const { adapterId, second } = await turnedOffWithOneWaiting()
+
+    // Something else turns it on: that decides nothing about the old messages.
+    await updateAdapterInstance(adapterId, { enabled: true })
+    await getBus().resumeAutomationFanOuts()
+    await getBus().dispatchInboundFull(message(adapterId, 3, "after"))
+    await getBus().flushInboundTurns()
+    expect(handed()).toEqual(["first", "after"])
+
+    await turnOnAdapterInstance(adapterId, "continue")
+    await getBus().resumeAutomationFanOuts()
+    await getBus().flushInboundTurns()
+    expect(handed()).toEqual(["first", "after", "second"])
+    expect(await receiptOf(second)).toMatchObject({ state: "settled" })
+  })
+
+  it("settles them without a hand-off once a person keeps them as a record", async () => {
+    const { adapterId, second } = await turnedOffWithOneWaiting()
+    await turnOnAdapterInstance(adapterId, "record")
+    await getBus().resumeAutomationFanOuts()
+    await getBus().flushInboundTurns()
+    expect(handed()).toEqual(["first"])
+    expect(toBots).toHaveBeenCalledTimes(1)
+    expect(await receiptOf(second)).toMatchObject({ state: "settled" })
   })
 })
 

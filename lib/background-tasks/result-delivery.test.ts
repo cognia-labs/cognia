@@ -65,6 +65,9 @@ jest.mock("@/lib/jobs/background-jobs", () => ({
   claimBackgroundJobDelivery: (input: unknown) => claimBackgroundJobDelivery(input),
   listBackgroundJobSettlements: async () => ({ jobs: [], monitors: [] }),
 }))
+jest.mock("@/lib/db/characters", () => ({
+  resolveCharacterById: async (id: string) => (id === "c_ana" ? { id, name: "Ana" } : undefined),
+}))
 jest.mock("@/lib/notifications/runtime", () => ({
   notify: (...args: unknown[]) => notify(...(args as [])),
 }))
@@ -206,6 +209,42 @@ describe("onBackgroundRunSettled", () => {
     expect(updateBackgroundTaskRecord).toHaveBeenCalledWith(
       "run-1",
       expect.objectContaining({ deliveryState: "orphaned" })
+    )
+  })
+
+  it("tells a person where a Squad's result is when the chat it worked for was deleted", async () => {
+    getSession.mockResolvedValue(undefined)
+    const record = squadHandoffOutboxRecord({
+      roomId: "chat-gone",
+      brief: "Run the checklist",
+      startedAt: 1,
+      settledAt: 2,
+      resultText: "Done.",
+      facts: {
+        proposerId: "c_ana",
+        toolUseId: "tu_1",
+        squadId: "sq_1",
+        squadName: "Builders",
+        delegationRunId: "execution:delegation:room-handoff:tu_1",
+        squadRunId: "execution:team:r1",
+        outcome: "completed",
+      },
+    })
+    listBackgroundTaskRecords.mockResolvedValue([record])
+    await attemptBackgroundResultDelivery("chat-gone")
+    await flush()
+    expect(updateBackgroundTaskRecord).toHaveBeenCalledWith(
+      record.runId,
+      expect.objectContaining({ deliveryState: "orphaned" })
+    )
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringContaining("Builders"),
+        body: expect.stringContaining("Ana"),
+        href: "/agent-runs?run=execution%3Ateam%3Ar1",
+        dedupeKey: "squad-handoff-lost:execution:team:r1",
+      }),
+      expect.anything()
     )
   })
 

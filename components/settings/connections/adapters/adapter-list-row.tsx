@@ -39,11 +39,11 @@ import {
 
 import { cn } from "@/lib/utils"
 import { useAdapterHealth } from "@/hooks/connectors/use-adapter-health"
-import { updateAdapterInstance } from "@/lib/db/adapter-instances"
 import { removeAdapterInstance } from "@/lib/connectors/remove-adapter-instance"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 import { getAdapterTransportLabelKey, getPlatformMeta } from "./platform-meta"
+import { useAdapterSwitch } from "./use-adapter-switch"
 import { useSelectedAdapter } from "./use-selected-adapter"
 import { deriveAdapterStatus } from "./adapter-status"
 import { healthReasonLabel } from "./tabs/health-reason-label"
@@ -69,6 +69,7 @@ export function AdapterListRow({
   const { selectedAdapterId, setSelectedAdapterId, setActiveTab } = useSelectedAdapter()
   const [removeOpen, setRemoveOpen] = useState(false)
   const [removing, setRemoving] = useState(false)
+  const { toggle, dialog } = useAdapterSwitch(row)
 
   const selected = selectedAdapterId === row.id
   const { labelKey, Icon } = getPlatformMeta(row.type)
@@ -84,10 +85,6 @@ export function AdapterListRow({
   const onSelect = () => {
     setSelectedAdapterId(row.id)
     onAfterSelect?.()
-  }
-
-  const onToggleEnabled = () => {
-    void updateAdapterInstance(row.id, { enabled: !row.enabled })
   }
 
   const onSendTest = () => {
@@ -200,7 +197,7 @@ export function AdapterListRow({
             <DropdownMenuItem onClick={() => onConfigure(row)}>
               {t("actions.configure")}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={onToggleEnabled}>
+            <DropdownMenuItem onClick={toggle}>
               {row.enabled ? t("actions.disable") : t("actions.enable")}
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onSendTest}>{t("actions.sendTest")}</DropdownMenuItem>
@@ -215,6 +212,7 @@ export function AdapterListRow({
         </DropdownMenu>
       </div>
 
+      {dialog}
       <AlertDialog open={removeOpen} onOpenChange={setRemoveOpen}>
         <AlertDialogContent onClick={(e) => e.stopPropagation()}>
           <AlertDialogHeader>

@@ -12,6 +12,7 @@ import { respondRunApproval } from "@/lib/execution/run-approvals"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { respondToApproval } from "@/lib/workflow/runtime/approval-registry"
 import { toast } from "sonner"
+import en from "@/i18n/messages/en/inbox.json"
 
 const mockPush = jest.fn()
 let mockSearch = ""
@@ -60,6 +61,13 @@ jest.mock("@/lib/execution/run-approvals", () => ({
 }))
 jest.mock("@/lib/workflow/runtime/approval-registry", () => ({
   respondToApproval: jest.fn(async () => ({ ok: true })),
+}))
+const mockAbandon = jest.fn()
+const mockEffects = jest.fn()
+jest.mock("@/lib/db/connector-inbound-jobs", () => ({
+  ...jest.requireActual("@/lib/db/connector-inbound-jobs"),
+  dismissConnectorInboundJobRecovery: (...args: unknown[]) => mockAbandon(...args),
+  readInboundRecoveryEffects: (...args: unknown[]) => mockEffects(...args),
 }))
 const mockSetSchedulerHost = jest.fn()
 jest.mock("@/lib/scheduler/scheduler-host-target", () => ({
@@ -505,5 +513,72 @@ describe("blocked work (N02)", () => {
     } finally {
       restore()
     }
+  })
+
+  describe("abandoning a stopped message", () => {
+    const texts = en.inboundRecovery
+    const item = blocked({
+      kind: "inbound_recovery",
+      job: { id: "j", conversationKey: "room", sourceMessageId: "source", updatedAt: 2 },
+    })
+    const ask = async () => {
+      show([item])
+      fireEvent.click(screen.getByRole("button", { name: "Abandon" }))
+      return screen.findByRole("alertdialog", { name: "Abandon this message?" })
+    }
+    beforeEach(() => {
+      mockAbandon.mockResolvedValue(true)
+      mockEffects.mockResolvedValue({
+        run: { title: "Answer the customer" },
+        pendingApprovals: 1,
+        delegation: { title: "Handle the refund" },
+      })
+    })
+
+    it("lists what ends with it, and does nothing when declined", async () => {
+      const dialog = await ask()
+      expect(mockEffects).toHaveBeenCalledWith("j", 2)
+      expect(
+        within(dialog)
+          .getAllByRole("listitem")
+          .map((line) => line.textContent)
+      ).toEqual([
+        "The run “Answer the customer” ends",
+        "1 open approval or question expires",
+        "The delegation “Handle the refund” stays open and waits for someone to retry it or take over",
+      ])
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument())
+      expect(mockAbandon).not.toHaveBeenCalled()
+      expect(toast.success).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ["ended", () => mockAbandon.mockResolvedValueOnce(true), "success", texts.abandonDone],
+      [
+        "already changed elsewhere",
+        () => mockAbandon.mockResolvedValueOnce(false),
+        "info",
+        texts.refusals["inbound-job-not-recoverable"],
+      ],
+      [
+        "failed",
+        () => mockAbandon.mockRejectedValueOnce(new Error("disk full")),
+        "error",
+        texts.abandonFailed,
+      ],
+    ] as const)("reports that it %s", async (_name, arrange, level, text) => {
+      arrange()
+      const dialog = await ask()
+      fireEvent.click(within(dialog).getByRole("button", { name: "Abandon" }))
+      await waitFor(() => expect(toast[level]).toHaveBeenCalledWith(text))
+      expect(mockAbandon).toHaveBeenCalledWith("j", { expectedUpdatedAt: 2 })
+      for (const other of (["success", "info", "error"] as const).filter((l) => l !== level)) {
+        expect(toast[other]).not.toHaveBeenCalled()
+      }
+      await waitFor(() =>
+        expect(screen.getByTestId(`needs-me-abandon-recovery-${item.id}`)).toBeEnabled()
+      )
+    })
   })
 })

@@ -5,11 +5,38 @@
 
 import type { ConnectorInboundJobRow } from "@/lib/db/connector-types"
 import { transport } from "@/lib/tauri/transport-instance"
+import {
+  AUTOMATED_ROOM_TURN_LOST_RECEIVER,
+  automatedRoomTurnOf,
+  type AutomatedRoomTurnReceiver,
+} from "./room/automated-room-turn"
 
 export type InboundRecoveryJob = Pick<
   ConnectorInboundJobRow,
   "id" | "conversationKey" | "sourceMessageId" | "executionRunId" | "recoveryReason" | "updatedAt"
->
+> & {
+  /** Set for a result this Host owed somebody, not a message from the platform. */
+  receiver?: AutomatedRoomTurnReceiver
+}
+
+/** What a person needs to decide. The envelope and recovery anchor stay where the job is. */
+export function toInboundRecoveryJob(row: ConnectorInboundJobRow): InboundRecoveryJob {
+  const { id, sourceMessageId, conversationKey, recoveryReason, executionRunId, updatedAt } = row
+  const receiver = automatedRoomTurnOf(row.event)?.receiver
+  return {
+    id,
+    sourceMessageId,
+    conversationKey,
+    recoveryReason,
+    executionRunId,
+    updatedAt,
+    ...(receiver ? { receiver } : {}),
+  }
+}
+
+/** A result whose chat or member is gone: there is no run to continue, only somebody else to give it to. */
+export const lostReceiver = (job: InboundRecoveryJob): boolean =>
+  job.recoveryReason === AUTOMATED_ROOM_TURN_LOST_RECEIVER
 
 /** What became of a decision. A Host older than the codes sends no `reason`. */
 export interface InboundRecoveryOutcome {

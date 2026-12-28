@@ -42,6 +42,14 @@ export interface SubscribedTrigger {
   params: Record<string, unknown>
 }
 
+/** One trigger node, the same across versions of its workflow. */
+export function triggerKey({
+  workflowId,
+  nodeId,
+}: Pick<SubscribedTrigger, "workflowId" | "nodeId">): string {
+  return `${workflowId}:${nodeId}`
+}
+
 /** Kinds we actually index — cron/webhook triggers go through the Rust router. */
 const INDEXED_KINDS: readonly WorkflowNodeKind[] = [
   "trigger.connector.inbound",

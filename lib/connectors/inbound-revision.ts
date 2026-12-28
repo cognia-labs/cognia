@@ -78,8 +78,30 @@ export function withInboundEdit(
     ...event,
     segments: edit.segments,
     plainText: edit.plainText,
+    mentions: edit.mentions,
     raw: edit.raw,
     mediaModelPolicy: "local_extract_only",
+  }
+}
+
+/** What the message said before an edit that arrived ahead of its first processing. */
+export function inboundEditBase(event: NormalizedInboundEvent): NormalizedInboundEvent {
+  const base = event.channelData?.inboundEditBase as
+    Pick<NormalizedInboundEvent, "segments" | "plainText" | "mentions" | "raw"> | undefined
+  return base ? { ...event, ...base } : event
+}
+
+/** {@link withInboundEdit} for a message not stored yet; Matrix can still withdraw the edit. */
+export function withPendingInboundEdit(
+  event: NormalizedInboundEvent,
+  edit: NormalizedInboundEvent
+): NormalizedInboundEvent {
+  const edited = withInboundEdit(event, edit)
+  if (event.platform !== "matrix") return edited
+  const { segments, plainText, mentions, raw } = inboundEditBase(event)
+  return {
+    ...edited,
+    channelData: { ...event.channelData, inboundEditBase: { segments, plainText, mentions, raw } },
   }
 }
 

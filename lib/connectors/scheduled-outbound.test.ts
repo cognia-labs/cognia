@@ -1601,6 +1601,16 @@ describe("the conversation's reply policy on callbacks and digests", () => {
   const audits = async (kind: string) =>
     (await getDb().connectorAudit.toArray()).filter((entry) => entry.kind === kind)
 
+  it("asks no AI while the connection is off", async () => {
+    getAdapterImpl = jest.fn(async () => row({ enabled: false }))
+    expect(await run("scheduler:daily")).toEqual({
+      success: true,
+      output: { suppressed: "connection_off" },
+    })
+    expect(sender).not.toHaveBeenCalled()
+    expect((await audits("inbound.policy_blocked"))[0]).toMatchObject({ reason: "connection_off" })
+  })
+
   it.each(["cb:press", "scheduler:daily"])("queues the answer and its file for %s", async (id) => {
     expect((await run(id)).success).toBe(true)
     const jobs = await getDb().outboundQueue.toArray()
@@ -1676,16 +1686,22 @@ describe("the conversation's reply policy on callbacks and digests", () => {
     expect(await getDb().outboundQueue.count()).toBe(0)
   })
 
-  it.each([
-    ["Silent", { mode: "manual" }, "manual_mode_override"],
-    ["muted", { muted: true }, "muted"],
-  ])("sends nothing when the conversation became %s mid-turn", async (_what, change, reason) => {
+  it("sends nothing when the conversation was muted mid-turn", async () => {
     duringTurn = () => {
-      readOverrideImpl = jest.fn(async () => ({ conversationKey, ...change }))
+      readOverrideImpl = jest.fn(async () => ({ conversationKey, muted: true }))
     }
-    expect(await run("cb:press")).toEqual({ success: true, output: { suppressed: reason } })
+    expect(await run("cb:press")).toEqual({ success: true, output: { suppressed: "muted" } })
     expect(await getDb().outboundQueue.count()).toBe(0)
     expect(await getDb().connectorDrafts.count()).toBe(0)
+  })
+
+  it("leaves the answer to the person who took the conversation over mid-turn", async () => {
+    duringTurn = () => {
+      readOverrideImpl = jest.fn(async () => ({ conversationKey, mode: "manual" }))
+    }
+    expect(await run("cb:press")).toMatchObject({ success: true, output: { heldAsDraft: true } })
+    expect(await getDb().outboundQueue.count()).toBe(0)
+    expect(await getDb().connectorDrafts.count()).toBe(1)
   })
 
   it("holds the answer when the conversation became Draft mid-turn", async () => {
@@ -1695,6 +1711,32 @@ describe("the conversation's reply policy on callbacks and digests", () => {
     expect((await run("scheduler:daily")).output).toMatchObject({ heldAsDraft: true })
     expect(await getDb().outboundQueue.count()).toBe(0)
     expect(await getDb().connectorDrafts.count()).toBe(1)
+  })
+
+  it("stops the turn once the connection is turned off or a person takes over", async () => {
+    for (const [change, reason] of [
+      [() => (getAdapterImpl = jest.fn(async () => row({ enabled: false }))), "connection_off"],
+      [
+        () => (getAdapterImpl = jest.fn(async () => row({ defaultMode: "manual" }))),
+        "conversation_taken_over",
+      ],
+    ] as const) {
+      getAdapterImpl = jest.fn(async () => row({}))
+      sender.mockImplementationOnce(
+        async (...[, , , capture]: [unknown, unknown, unknown, { signal: AbortSignal }]) => {
+          change()
+          await new Promise((_resolve, reject) =>
+            capture.signal.addEventListener("abort", () => reject(new Error("aborted")))
+          )
+        }
+      )
+      expect(await run("scheduler:daily")).toEqual({
+        success: true,
+        output: { suppressed: reason },
+      })
+    }
+    expect(await getDb().outboundQueue.count()).toBe(0)
+    expect(await getDb().connectorDrafts.count()).toBe(0)
   })
 
   it("says nothing when the policy cannot be read", async () => {
@@ -1710,8 +1752,10 @@ describe("the conversation's reply policy on callbacks and digests", () => {
         throw new Error("db closed")
       })
     }
-    expect(await run("cb:press")).toEqual({ success: false, error: "db closed" })
+    // An answer that exists already is kept for a person, neither lost nor sent.
+    expect(await run("cb:press")).toMatchObject({ success: true, output: { heldAsDraft: true } })
     expect(await getDb().outboundQueue.count()).toBe(0)
+    expect(await getDb().connectorDrafts.count()).toBe(1)
   })
 
   it("fails a turn that ended without an answer instead of queueing an empty message", async () => {

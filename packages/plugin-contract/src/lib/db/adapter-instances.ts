@@ -12,7 +12,7 @@ export type AdapterInstanceInput = Omit<
   AdapterInstanceRow,
   // `owner` has its own writer, `setAdapterInstanceOwner`; `outboundRecipients`
   // has `setAdapterOutboundRecipients` (ADR-0239); `credentialLane` has
-  // `setAdapterCredentialLane` (ADR-0243).
+  // `setAdapterCredentialLane` (ADR-0243); `offPeriod` follows `enabled`.
   | "id"
   | "createdAt"
   | "updatedAt"
@@ -20,6 +20,7 @@ export type AdapterInstanceInput = Omit<
   | "owner"
   | "outboundRecipients"
   | "credentialLane"
+  | "offPeriod"
 > & { mediaModelPolicy?: AdapterInstanceRow["mediaModelPolicy"] }
 
 export type AdapterInstancePatch = Partial<

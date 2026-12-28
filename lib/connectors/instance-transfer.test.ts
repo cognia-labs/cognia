@@ -251,6 +251,33 @@ describe("mutateAdapterInstanceOnHost", () => {
     expect(stored).not.toHaveProperty("defaultTeamId")
   })
 
+  it("takes a paired device's decision about the time the connection was off", async () => {
+    const row = await createAdapterInstance(
+      portableAdapterInstance(localRow()) as unknown as AdapterInstanceInput
+    )
+    const configure = (patch: Record<string, unknown>) =>
+      mutateAdapterInstanceOnHost({
+        operation: "configure",
+        operationId: OPERATION,
+        id: row.id,
+        patch,
+      })
+    await configure({ enabled: false })
+    // The switch alone decides nothing, and neither does the field itself.
+    await configure({ enabled: true, offPeriod: null })
+    expect((await getAdapterInstance(row.id))?.offPeriod).toEqual({ until: expect.any(Number) })
+    await configure({ enabled: true, backlog: "record" })
+    const recorded = { recordUntil: expect.any(Number) }
+    expect((await getAdapterInstance(row.id))?.offPeriod).toEqual(recorded)
+    await configure({ enabled: false })
+    await configure({ enabled: true, backlog: "continue" })
+    expect((await getAdapterInstance(row.id))?.offPeriod).toEqual({
+      ...recorded,
+      continuedAt: expect.any(Number),
+    })
+    await expect(configure({ backlog: "drop" })).rejects.toThrow()
+  })
+
   // ADR-0239: a paired device's edit of the recipient list, under its lease.
   it("configures the recipient list through its validated writer", async () => {
     const row = await createAdapterInstance(

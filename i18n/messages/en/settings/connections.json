@@ -148,6 +148,21 @@
     },
     "noAdaptersHint": "Click \"Add adapter\" to add your first platform connection.",
     "noAdaptersTitle": "No adapters configured yet.",
+    "offPeriod": {
+      "cancel": "Cancel",
+      "continue": "Work through it",
+      "continueHint": "Work through it: AI, bots and workflows handle these messages as usual, and what was not sent goes out.",
+      "decide": "Decide",
+      "decideTitle": "What happens to the messages from the time it was off?",
+      "failed": "The connection could not be changed",
+      "lateHint": "Messages from that time that the platform delivers later follow the same choice.",
+      "record": "Keep as a record",
+      "recordHint": "Keep as a record: the messages stay in their conversations unanswered, and what was not sent stays unsent.",
+      "turnOnTitle": "Turn on “{name}”?",
+      "undecided": "Messages from the time this connection was off are waiting for your decision.",
+      "waiting": "While it was off, {messages, plural, one {# message was} other {# messages were}} not handled and {replies, plural, one {# message was} other {# messages were}} not sent.",
+      "waitingUnknown": "While it was off, incoming messages were not handled and queued messages were not sent."
+    },
     "pendingBadgeAria": "{count} message(s) waiting to send",
     "platformDescriptions": {
       "dingtalk": "DingTalk bot via Stream Mode",

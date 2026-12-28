@@ -33,7 +33,12 @@ import {
   discloseReplyStreamSegments,
 } from "./reply-stream"
 import { getBus } from "./bus"
-import { holdReplyAsDraft, readConversationReplyPolicy } from "./held-reply"
+import {
+  holdReplyAsDraft,
+  readConversationReplyPolicy,
+  watchReplyStop,
+  type ReplyStopReason,
+} from "./held-reply"
 import { registerTaskExecutor } from "@/lib/scheduler/task-scheduler"
 import {
   enqueueAnswer,
@@ -44,6 +49,7 @@ import {
   taskPlanOrigin,
   type ActionReviewPlanOrigin,
 } from "@/lib/policy/action-review/plan-context"
+import { CONNECTION_OFF_ERROR } from "@/lib/db/outbound-jobs"
 import { getDb } from "@/lib/db/schema"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { getSettings } from "@/lib/db/settings"
@@ -493,7 +499,8 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
       ? resolveCharacterById(effectiveCharacterId).catch(() => undefined)
       : Promise.resolve(undefined),
   ])
-  const readPolicy = () => readConversationReplyPolicy(adapterId, conversationKey, character)
+  const readPolicy = () =>
+    readConversationReplyPolicy(adapterId, conversationKey, effectiveCharacterId)
   let policy: Awaited<ReturnType<typeof readPolicy>>
   try {
     policy = await readPolicy()
@@ -501,6 +508,18 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
     return { success: false, error: err instanceof Error ? err.message : String(err) }
   }
   const { adapter: adapterRow, override: overrideRow, suppression } = policy
+  const stopped = async (reason: ReplyStopReason): Promise<RunDigestResult> => {
+    await appendAudit({
+      adapterId,
+      kind: "inbound.policy_blocked",
+      at: Date.now(),
+      conversationKey,
+      reason,
+      message: "scheduler:digest suppressed",
+    })
+    return { success: true, output: { suppressed: reason } }
+  }
+  if (adapterRow?.enabled === false) return stopped(CONNECTION_OFF_ERROR)
   const inboxPolicy: InboxSendPolicy = {
     quietHours: suppression.quietHours,
     muted: suppression.muted,
@@ -555,6 +574,13 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   }
   if (sendOptions.suppressedReason) return suppressed(sendOptions.suppressedReason)
 
+  // Nobody wants the rest of the turn once a person takes the conversation over
+  // or the connection is turned off.
+  const stopController = new AbortController()
+  const captureSignal = input.signal
+    ? AbortSignal.any([input.signal, stopController.signal])
+    : stopController.signal
+
   // ── Step 4: drive the AI turn (PII gate + capture) ──────────────────
   // The resolver minted this exact Host execution spec before capture. Keep
   // its id after the run closes; active-session inference cannot prove a final.
@@ -583,9 +609,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
     }
   }
   const elicitationController = new AbortController()
-  const turnSignal = input.signal
-    ? AbortSignal.any([elicitationController.signal, input.signal])
-    : elicitationController.signal
+  const turnSignal = AbortSignal.any([elicitationController.signal, captureSignal])
   const permissions = digestPermissions(
     input.approver ?? { kind: "none", surface: "connector digest" },
     {
@@ -627,7 +651,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
         signal: elicitationController.signal,
       })
     : undefined
-  const previewGate = createPreviewGate(adapterId, conversationKey)
+  const previewGate = createPreviewGate(adapterId, conversationKey, effectiveCharacterId)
   const replyStream = createReplyStream({
     gate: previewGate,
     personalContext,
@@ -638,7 +662,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
       adapterId,
     },
     streamKey: `digest:${crypto.randomUUID()}`,
-    signal: input.signal,
+    signal: captureSignal,
     enabled: Boolean(
       input.deliveryTarget &&
       input.authorization?.kind === "origin-reply" &&
@@ -648,12 +672,18 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
       policy.permission === "send"
     ),
   })
+  const unwatchReplyStop = watchReplyStop(
+    adapterId,
+    conversationKey,
+    (reason) => stopController.abort(reason),
+    effectiveCharacterId
+  )
   let captured: Awaited<ReturnType<DigestSendPromptFn>>
   try {
     captured = await injectedDigestSender(session.id, prompt, sendOptions, {
       adapterId,
       conversationKey,
-      ...(input.signal ? { signal: input.signal } : {}),
+      signal: captureSignal,
       ...(replyStream
         ? {
             onPartial: (text: string) => {
@@ -670,7 +700,8 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
     })
   } catch (err) {
     await replyStream?.cancel()
-    await permissions.finish(input.signal?.aborted ? "cancelled" : "failed")
+    await permissions.finish(captureSignal.aborted ? "cancelled" : "failed")
+    if (stopController.signal.aborted) return stopped(stopController.signal.reason)
     const reason = err instanceof PiiGateBlocked ? "pii_blocked" : "ai_run_capture_failed"
     const msg = err instanceof Error ? err.message : String(err)
     await appendAudit({
@@ -683,6 +714,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
     })
     return { success: false, error: msg }
   } finally {
+    unwatchReplyStop()
     await replyStream?.captured()
     // The context dies with the turn — abort settles a prompt still pending
     // (defensive; a suspended ask_user blocks the capture above) and hides
@@ -772,14 +804,13 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   try {
     // The person may have changed the conversation while the turn ran: what
     // counts is what they want when the answer would go out.
-    const latest = await readPolicy()
-    if (latest.permission === "none" || latest.suppression.muted) {
+    // Not knowing it is no reason to lose the answer, nor to send it.
+    const latest = await readPolicy().catch(() => undefined)
+    if (latest?.suppression.muted && latest.permission !== "none") {
       await replyStream?.cancel()
-      return settle(
-        await suppressed(latest.permission === "none" ? "manual_mode_override" : "muted")
-      )
+      return settle(await suppressed("muted"))
     }
-    if (policy.permission === "hold" || latest.permission === "hold") {
+    if (policy.permission === "hold" || latest?.permission !== "send") {
       await replyStream?.cancel()
       const draft = await holdReplyAsDraft({
         adapter: getBus().getAdapter(adapterId),
@@ -827,6 +858,12 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
         },
         ...(previewGate.begun() && !part.isDeliverable ? { finishesPreview: true as const } : {}),
         source: "ai-run" as const,
+        aiReply: {
+          adapterId,
+          conversationKey,
+          sessionId: session.id,
+          ...(effectiveCharacterId ? { characterId: effectiveCharacterId } : {}),
+        },
         authorization: auth,
         personalContext,
       })),

@@ -15,6 +15,7 @@ import {
   countPendingConnectorInboundJobs,
   continueConnectorInboundJobSafely,
   dismissConnectorInboundJobRecovery,
+  readInboundRecoveryEffects,
   enqueueConnectorInboundJob,
   ensureConnectorInboundJob,
   recordConnectorInboundRecall,
@@ -27,6 +28,7 @@ import {
   stampConnectorInboundJobPrincipal,
   recoverStaleConnectorInboundJobs,
   retryConnectorInboundJobFromStart,
+  releaseConnectorInboundJob,
   sweepTerminalConnectorInboundJobs,
   updateConnectorInboundJobPayload,
   acknowledgeConnectorInboundMutation,
@@ -36,6 +38,12 @@ import {
 } from "./connector-inbound-jobs"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { ConnectorInboundJobRow } from "./connector-types"
+import type {
+  ExecutionRunInterrupt,
+  ExecutionRunStatus,
+} from "@cognia/plugin-contract/types/execution/run"
+import { createExecutionRun, INTERRUPT_CLAIM_MAX_AGE_MS } from "./execution-runs"
+import { acceptDelegation } from "@/lib/execution/delegation"
 
 function event(messageId: string, timestamp: number): NormalizedInboundEvent {
   return {
@@ -962,6 +970,175 @@ it.each(["retry", "continue", "dismiss"] as const)(
     ])
   }
 )
+
+describe("abandoning a stopped message", () => {
+  const RUN = "execution:agent-turn:stopped"
+  const NOW = 10_000_000
+
+  async function seed(
+    options: {
+      runStatus?: ExecutionRunStatus
+      parentRunId?: string
+      approvals?: Array<Partial<ExecutionRunInterrupt> & { id: string }>
+    } = {}
+  ) {
+    const job = await enqueueConnectorInboundJob(event("om-stopped", 1), "queue", { now: 100 })
+    await claimConnectorInboundJob(job.id, { leaseOwner: "worker", now: 110, leaseMs: 1_000 })
+    await bindConnectorInboundJobExecutionRun(job.id, RUN, { now: 120 })
+    await markConnectorInboundJobRecoveryRequired(job.id, "inbound_run_lease_expired", { now: 130 })
+    await createExecutionRun({
+      id: RUN,
+      kind: "agent-turn",
+      sourceId: "stopped",
+      title: "Answer the customer",
+      status: options.runStatus ?? "recovery_required",
+      ...(options.parentRunId ? { parentRunId: options.parentRunId } : {}),
+      currentRevision: 0,
+      startedAt: 110,
+      updatedAt: 130,
+    })
+    await getDb().executionRunInterrupts.bulkAdd(
+      (options.approvals ?? []).map(
+        (approval) =>
+          ({
+            runId: RUN,
+            type: "tool_approval",
+            status: "pending",
+            title: "Approve write",
+            createdAt: 120,
+            expiresAt: NOW * 2,
+            ...approval,
+          }) as ExecutionRunInterrupt
+      )
+    )
+    return job.id
+  }
+
+  /** Everything a decision could have written. */
+  async function stored() {
+    const db = getDb()
+    return {
+      jobs: await db.connectorInboundJobs.toArray(),
+      runs: await db.executionRuns.toArray(),
+      events: await db.executionRunEvents.toArray(),
+      interrupts: await db.executionRunInterrupts.toArray(),
+      projection: await db.notificationProjectionWork.toArray(),
+      audit: await db.connectorAudit.toArray(),
+    }
+  }
+
+  it("ends the run and its approvals, and leaves the delegation asking for a person", async () => {
+    const { runId: parentRunId } = await acceptDelegation({
+      delegationId: "d-1",
+      title: "Handle the refund",
+      now: 100,
+    })
+    const id = await seed({ parentRunId, approvals: [{ id: "int-1" }, { id: "int-2" }] })
+    expect(await readInboundRecoveryEffects(id, 130)).toEqual({
+      run: { title: "Answer the customer" },
+      pendingApprovals: 2,
+      delegation: { title: "Handle the refund" },
+    })
+
+    await expect(
+      dismissConnectorInboundJobRecovery(id, { now: NOW, expectedUpdatedAt: 130 })
+    ).resolves.toBe(true)
+
+    const db = getDb()
+    expect((await db.connectorInboundJobs.get(id))?.status).toBe("dismissed")
+    expect((await db.executionRuns.get(RUN))?.status).toBe("cancelled")
+    expect((await db.executionRunInterrupts.toArray()).map((row) => row.status)).toEqual([
+      "expired",
+      "expired",
+    ])
+    // A delegation that lost its step is not over: someone retries it or takes over.
+    expect((await db.executionRuns.get(parentRunId))?.status).toBe("recovery_required")
+    expect(await readInboundRecoveryEffects(id)).toBeUndefined()
+  })
+
+  it("commits nothing and rejects when the run cannot be ended", async () => {
+    const id = await seed({ approvals: [{ id: "int-1" }] })
+    const before = await stored()
+    const events = getDb().executionRunEvents
+    const add = events.add.bind(events)
+    // The approval's event is written; the run's own ending is what fails.
+    const failure = jest
+      .spyOn(events, "add")
+      .mockImplementationOnce((row) => add(row))
+      .mockRejectedValueOnce(new Error("disk full"))
+    const options = { now: NOW, expectedUpdatedAt: 130, audit: { callerDeviceId: "phone" } }
+    try {
+      await expect(dismissConnectorInboundJobRecovery(id, options)).rejects.toThrow("disk full")
+      expect(failure).toHaveBeenCalledTimes(2)
+    } finally {
+      failure.mockRestore()
+    }
+    expect(await stored()).toEqual(before)
+
+    await expect(dismissConnectorInboundJobRecovery(id, options)).resolves.toBe(true)
+    expect((await getDb().executionRuns.get(RUN))?.status).toBe("cancelled")
+  })
+
+  it.each([
+    ["changed since it was shown", 129],
+    ["retried elsewhere", 130],
+  ])("refuses a message %s and ends nothing", async (_name, expectedUpdatedAt) => {
+    const id = await seed({ approvals: [{ id: "int-1" }] })
+    if (expectedUpdatedAt === 130) {
+      await retryConnectorInboundJobFromStart(id, { confirmed: true, now: 200 })
+    }
+    const before = await stored()
+    expect(await readInboundRecoveryEffects(id, expectedUpdatedAt)).toBeUndefined()
+    await expect(
+      dismissConnectorInboundJobRecovery(id, { now: NOW, expectedUpdatedAt })
+    ).resolves.toBe(false)
+    expect(await stored()).toEqual(before)
+  })
+
+  it("refuses while someone answers an approval, but not over a claim a crash left behind", async () => {
+    const id = await seed({
+      approvals: [{ id: "int-1", decidingClaim: { token: "live", at: NOW - 1 } as never }],
+    })
+    const before = await stored()
+    await expect(dismissConnectorInboundJobRecovery(id, { now: NOW })).rejects.toThrow(
+      /being answered/
+    )
+    expect(await stored()).toEqual(before)
+
+    await expect(
+      dismissConnectorInboundJobRecovery(id, { now: NOW + INTERRUPT_CLAIM_MAX_AGE_MS })
+    ).resolves.toBe(true)
+    expect((await getDb().executionRunInterrupts.get("int-1"))?.status).toBe("expired")
+  })
+
+  it.each(["running", "completed"] as const)(
+    "names and touches no run that is %s",
+    async (runStatus) => {
+      const id = await seed({ runStatus })
+      expect(await readInboundRecoveryEffects(id)).toEqual({ pendingApprovals: 0 })
+      await expect(dismissConnectorInboundJobRecovery(id, { now: NOW })).resolves.toBe(true)
+      expect((await getDb().executionRuns.get(RUN))?.status).toBe(runStatus)
+    }
+  )
+})
+
+it("hands a claimed message back in its place, but only to its own claim", async () => {
+  const first = await enqueueConnectorInboundJob(event("first", 1), "queue")
+  await enqueueConnectorInboundJob(event("second", 2), "queue")
+  const claim = () =>
+    claimNextConnectorInboundJob(first.conversationKey, { leaseOwner: "bus", leaseMs: 60_000 })
+  const taken = (await claim())!
+  expect(taken.id).toBe(first.id)
+  const fence = { leaseOwner: "bus", attempts: taken.attempts }
+
+  expect(await releaseConnectorInboundJob(first.id, { ...fence, attempts: 9 })).toBe(false)
+  expect(await releaseConnectorInboundJob(first.id, { ...fence, leaseOwner: "other" })).toBe(false)
+  expect(await releaseConnectorInboundJob(first.id, fence)).toBe(true)
+  const released = await getDb().connectorInboundJobs.get(first.id)
+  expect(released).toMatchObject({ status: "queued" })
+  expect(released).not.toHaveProperty("leaseOwner")
+  expect((await claim())!.id).toBe(first.id)
+})
 
 it("does not revoke a concurrent claim after a failed claim attempt", async () => {
   const job = await enqueueConnectorInboundJob(event("contended", 1), "queue")

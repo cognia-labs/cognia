@@ -35,7 +35,12 @@
  * `registerBuiltInExecutors()`) and is not undone by the teardown.
  */
 
-import { notifyOutboundEnqueued } from "@/lib/db/outbound-jobs"
+import {
+  keepUnsentAsRecord,
+  notifyOutboundEnqueued,
+  sendUnsentWhileOff,
+} from "@/lib/db/outbound-jobs"
+import { offPeriodUndecided, remindOffPeriodUndecided } from "@/lib/connectors/off-period"
 import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { isTauri } from "@/lib/tauri"
@@ -393,6 +398,15 @@ export function installConnectorRuntime(
   const runtimeRows = new Map<string, AdapterInstanceRow>()
   const runtimeFingerprints = new Map<string, string>()
   const managedAdapterIds = new Set<string>()
+  /** Adapters on their way up. What they have to send waits instead of failing. */
+  const booting = new Set<string>()
+  /** A change to the connections waits for the pass before it to finish. */
+  let reconcilePending = false
+  /** Something to send found its connection missing meanwhile, and waits for that pass. */
+  let sendAfterReconcile = false
+  let reconcileAgain = () => {}
+  /** The decision about each connection's time off that was carried out already. */
+  const settledOffPeriods = new Map<string, string>()
   const supervisor = getConnectorRuntimeSupervisor()
 
   const reconcilePresenceSchedule = async (adapterId: string): Promise<void> => {
@@ -403,6 +417,53 @@ export function installConnectorRuntime(
         "warn",
         `[connector-bus] presence schedule reconciliation failed for ${adapterId}: ${String(err)}`
       )
+    }
+  }
+
+  /**
+   * Whether a person newly decided about the time this connection was off. A
+   * restart in between finds it undone and does it again.
+   */
+  const takeOffPeriodDecision = (row: AdapterInstanceRow): boolean => {
+    const decision = JSON.stringify(row.offPeriod ?? null)
+    if (settledOffPeriods.get(row.id) === decision) return false
+    settledOffPeriods.set(row.id, decision)
+    if (!offPeriodUndecided(row)) return true
+    void remindOffPeriodUndecided(row)
+    return false
+  }
+
+  /**
+   * Bring a connection up around that decision: what stays a record must be out
+   * of the outbox before anything can send it, the messages it received go ahead
+   * of the first new one, and what goes out needs the adapter running. Returns
+   * what starts on those messages.
+   */
+  const withOffPeriodDecision = async (
+    row: AdapterInstanceRow,
+    bus: ReturnType<typeof getBus>,
+    boot: () => Promise<void>
+  ): Promise<(() => void) | undefined> => {
+    if (!takeOffPeriodDecision(row)) {
+      await boot()
+      return undefined
+    }
+    try {
+      const recordUntil = row.offPeriod?.recordUntil
+      if (recordUntil !== undefined) await keepUnsentAsRecord(row.id, recordUntil)
+      const startBacklog = await bus.queueBacklogFirst(row.id)
+      await boot()
+      if (!bus.getAdapter(row.id)) {
+        // It did not come up. Once the supervisor gets it running, `publish` asks again.
+        startBacklog(false)
+        settledOffPeriods.delete(row.id)
+        return undefined
+      }
+      await sendUnsentWhileOff(row.id, recordUntil)
+      return () => startBacklog(true)
+    } catch (error) {
+      settledOffPeriods.delete(row.id)
+      throw error
     }
   }
 
@@ -499,6 +560,7 @@ export function installConnectorRuntime(
         })
         if (serverAdapterIds.has(row.id) && !serverStarting) serverStarting = startInboundServer()
         void recordHeartbeatNow(adapter).catch(() => undefined)
+        if (!settledOffPeriods.has(row.id)) reconcileAgain()
       },
       unpublish: (adapterId) => {
         unregisterRunningAdapter(adapterId)
@@ -763,7 +825,7 @@ export function installConnectorRuntime(
       // re-registers a fresh instance) or a post-boot registration is picked
       // up immediately; a boot-time Map snapshot kept delivering through the
       // stale instance forever.
-      const booting = new Set(enabled.map((row) => row.id))
+      for (const row of enabled) booting.add(row.id)
       let resumingPlugins = true
       const adapters = { get: (adapterId: string) => bus.getAdapter(adapterId) }
       const ownsAutomationAdapter = async (adapterId: string) => {
@@ -784,7 +846,12 @@ export function installConnectorRuntime(
       outboundRunnerPromise = Promise.resolve(
         startOutboundRunner({
           adapters,
-          deferAdapter: (id) => booting.has(id) || (resumingPlugins && !bus.getAdapter(id)),
+          deferAdapter: (id) => {
+            if (booting.has(id)) return true
+            if (bus.getAdapter(id)) return false
+            if (reconcilePending) sendAfterReconcile = true
+            return resumingPlugins || reconcilePending
+          },
           ownsAdapter: ownsAutomationAdapter,
           signal: ac.signal,
           onDelivered: (conversationKey) => bus.recordBotReply(conversationKey),
@@ -819,11 +886,14 @@ export function installConnectorRuntime(
           try {
             await reconcilePresenceSchedule(row.id)
             if (cancelled) return
-            const booted = await bootAdapter(undefined, row, bus)
-            if (!booted) {
-              const reason = supervisor.getSnapshot(row.id)?.reasonCode ?? "unknown"
-              log("error", `[connector-bus] adapter ${row.id} failed to boot: ${reason}`)
-            }
+            // The pass over every accepted message below starts on them.
+            await withOffPeriodDecision(row, bus, async () => {
+              const booted = await bootAdapter(undefined, row, bus)
+              if (!booted) {
+                const reason = supervisor.getSnapshot(row.id)?.reasonCode ?? "unknown"
+                log("error", `[connector-bus] adapter ${row.id} failed to boot: ${reason}`)
+              }
+            })
           } catch (error) {
             log("error", `[connector-bus] adapter ${row.id} failed to boot: ${String(error)}`)
           } finally {
@@ -998,7 +1068,6 @@ export function installConnectorRuntime(
       // Changes observed during the initial item pass are replayed afterward,
       // preserving the supervisor's initial-registration ordering.
       let reconcileRunning = true
-      let reconcilePending = false
 
       const reconcileEnabledAdapters = async (): Promise<void> => {
         if (cancelled) return
@@ -1021,28 +1090,35 @@ export function installConnectorRuntime(
           runtimeRows.delete(id)
           runtimeFingerprints.delete(id)
           managedAdapterIds.delete(id)
+          settledOffPeriods.delete(id)
           await supervisor.removeDefinition(id, "runtime_disabled")
         }
 
         // Add new definitions and restart rows whose transport-affecting
         // fingerprint changed. Presence/capability metadata writes no-op.
+        for (const { id } of enabledRows) if (!managedAdapterIds.has(id)) booting.add(id)
         for (const row of enabledRows) {
           if (cancelled) return
           try {
             const fingerprint = adapterRuntimeFingerprint(row)
-            if (!managedAdapterIds.has(row.id)) {
-              await reconcilePresenceSchedule(row.id)
-              if (cancelled) return
-              const booted = await bootAdapter(undefined, row, bus)
-              if (!booted) {
-                const reason = supervisor.getSnapshot(row.id)?.reasonCode ?? "unknown"
-                log("error", `[connector-bus] hot-enable of adapter ${row.id} failed: ${reason}`)
+            const startBacklog = await withOffPeriodDecision(row, bus, async () => {
+              if (!managedAdapterIds.has(row.id)) {
+                await reconcilePresenceSchedule(row.id)
+                if (cancelled) return
+                const booted = await bootAdapter(undefined, row, bus)
+                if (!booted) {
+                  const reason = supervisor.getSnapshot(row.id)?.reasonCode ?? "unknown"
+                  log("error", `[connector-bus] hot-enable of adapter ${row.id} failed: ${reason}`)
+                }
+              } else if (runtimeFingerprints.get(row.id) !== fingerprint) {
+                runtimeRows.set(row.id, row)
+                runtimeFingerprints.set(row.id, fingerprint)
+                await supervisor.restartAdapter(row.id, "runtime_fingerprint_changed")
               }
-            } else if (runtimeFingerprints.get(row.id) !== fingerprint) {
-              runtimeRows.set(row.id, row)
-              runtimeFingerprints.set(row.id, fingerprint)
-              await supervisor.restartAdapter(row.id, "runtime_fingerprint_changed")
-            }
+            })
+            // What waited for the connection to be on again, answered or filed.
+            // Nobody waits for it here: other connections come up meanwhile.
+            if (!cancelled) startBacklog?.()
           } catch (err) {
             log(
               "error",
@@ -1050,6 +1126,8 @@ export function installConnectorRuntime(
                 err instanceof Error ? err.message : String(err)
               }`
             )
+          } finally {
+            if (booting.delete(row.id)) notifyOutboundEnqueued()
           }
         }
       }
@@ -1069,10 +1147,14 @@ export function installConnectorRuntime(
             if (reconcilePending && !cancelled) {
               reconcilePending = false
               runReconcile()
+            } else if (sendAfterReconcile) {
+              sendAfterReconcile = false
+              notifyOutboundEnqueued()
             }
           })
       }
 
+      reconcileAgain = runReconcile
       const subscribeChanges = opts.subscribeAdapterChanges ?? defaultSubscribeAdapterChanges
       const unsubscribeChanges = subscribeChanges(runReconcile)
       ac.signal.addEventListener("abort", unsubscribeChanges, { once: true })

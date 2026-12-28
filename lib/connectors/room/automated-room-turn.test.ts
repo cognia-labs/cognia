@@ -31,6 +31,8 @@ describe("automated room turns", () => {
     const event = buildAutomatedRoomTurnEvent(
       {
         binding,
+        sessionId: "s_1",
+        receiver: { chat: "Launch", members: ["Ana"] },
         text: "<result>",
         deliveryId: "d-1",
         producer: "background-result",
@@ -55,6 +57,8 @@ describe("automated room turns", () => {
     })
     expect(automatedRoomTurnOf(event)).toEqual({
       producer: "background-result",
+      sessionId: "s_1",
+      receiver: { chat: "Launch", members: ["Ana"] },
       deliveryId: "d-1",
       targetMemberIds: ["c_ana"],
     })
@@ -72,6 +76,7 @@ describe("automated room turns", () => {
             address: { ...binding.deliveryTarget!.address, scopeKind: "thread", topicId: "t_9" },
           },
         },
+        sessionId: "s_1",
         text: "x",
         deliveryId: "d-2",
         producer: "background-result",
@@ -83,6 +88,7 @@ describe("automated room turns", () => {
     const bare = buildAutomatedRoomTurnEvent(
       {
         binding: { ...binding, deliveryTarget: undefined, scopeKind: undefined },
+        sessionId: "s_1",
         text: "x",
         deliveryId: "d-3",
         producer: "background-result",
@@ -92,12 +98,15 @@ describe("automated room turns", () => {
     )
     expect(bare.channel).toEqual({ id: "lark:a1:oc_1", kind: "group" })
     expect(bare.conversationRef).toBe(binding.conversationRef)
-    expect(automatedRoomTurnOf(bare)?.targetMemberIds).toEqual([])
+    expect(automatedRoomTurnOf(bare)).toMatchObject({
+      targetMemberIds: [],
+      receiver: { members: [] },
+    })
   })
 
   it("is no automated turn unless the marker, the sender and the message id agree", () => {
     const event = buildAutomatedRoomTurnEvent(
-      { binding, text: "x", deliveryId: "d-1", producer: "background-result" },
+      { binding, sessionId: "s_1", text: "x", deliveryId: "d-1", producer: "background-result" },
       "",
       1
     )

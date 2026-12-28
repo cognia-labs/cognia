@@ -8,11 +8,9 @@ import { hasNoLeakingPii } from "@cognia/redact"
 import { DIGITAL_TWIN_DISCLOSURE, twinShareProvenance } from "@/lib/twin/outbound-disclosure"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { PersonalSinkContext } from "@/lib/execution/personal-sink"
-import { getAdapterInstance } from "@/lib/db/adapter-instances"
-import { readForResolution } from "@/lib/db/conversation-overrides"
 import { isInQuietRange } from "@/lib/notifications/policy/quiet-hours"
 import { checkConnectorPersonalSink, personalDeliveryNotice } from "./personal-delivery"
-import { resolveInboxSuppression } from "./policy-resolve"
+import { readConversationReplyPolicy } from "./held-reply"
 
 export interface PreviewGate {
   /** Whether the next frame may be shown. The first yes begins the preview. */
@@ -26,20 +24,26 @@ export interface PreviewGate {
  *
  * Quiet hours hold a reply that has not begun to appear: no preview, and its
  * final waits in the queue. One the person is already reading is finished,
- * final included (`finishesPreview` on its job). Muting stops both at once.
+ * final included (`finishesPreview` on its job). Muting stops both at once, and
+ * so does a person taking the conversation over.
  */
-export function createPreviewGate(adapterId: string, conversationKey: string): PreviewGate {
+export function createPreviewGate(
+  adapterId: string,
+  conversationKey: string,
+  characterId?: string
+): PreviewGate {
   let begun = false
   return {
     begun: () => begun,
     async admit() {
       try {
-        const [adapter, override] = await Promise.all([
-          getAdapterInstance(adapterId),
-          readForResolution(conversationKey),
-        ])
-        const { muted, quietHours } = resolveInboxSuppression(adapter ?? {}, override)
-        if (muted) return false
+        const { permission, suppression } = await readConversationReplyPolicy(
+          adapterId,
+          conversationKey,
+          characterId
+        )
+        const { muted, quietHours } = suppression
+        if (muted || permission !== "send") return false
         if (
           !begun &&
           quietHours &&

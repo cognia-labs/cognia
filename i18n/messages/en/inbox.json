@@ -660,13 +660,24 @@
     "untitledAction": "Action"
   },
   "inboundRecovery": {
+    "abandon": "Abandon",
+    "abandonConfirmTitle": "Abandon this message?",
+    "abandonDelegationWaits": "The delegation “{title}” stays open and waits for someone to retry it or take over",
+    "abandonDone": "Message abandoned",
+    "abandonEndsApprovals": "{count, plural, =1 {1 open approval or question expires} other {# open approvals or questions expire}}",
+    "abandonEndsOnHost": "The linked run and its open approvals end on the host too",
+    "abandonEndsRun": "The run “{title}” ends",
+    "abandonFailed": "Couldn't abandon this message. Nothing was ended, and it is still in the list.",
+    "abandonUnconfirmed": "The host didn't confirm this. Check whether the message is still in the list before you try again.",
+    "abandonWarning": "It won't be processed again. You can't undo this.",
     "continueSafely": "Continue safely",
     "description": "One or more inbound messages could not be processed and need recovery.",
-    "dismiss": "Dismiss",
     "message": "Message {id}: {reason}",
     "parkedReasons": {
       "ai_run_capture_failed": "The agent's run failed",
+      "automated_turn_receiver_missing": "that chat or member is no longer there",
       "canonical_log_write_failed": "The run's record could not be saved",
+      "connection_off": "The connection was turned off before the reply was finished",
       "control_command_failed": "The command in this message failed",
       "draft_prepare_capture_failed": "Preparing the reply draft failed",
       "history_identity_missing": "The message arrived without the identity needed to file it",
@@ -687,7 +698,7 @@
       "inbound-jobs-unavailable": "The bot runtime isn't running here. Start it, then try again.",
       "lease-held": "Another Cognia process still holds this run. Try again once it lets go.",
       "missing-recovery-anchor": "No point to continue from was found. The original task is kept.",
-      "missing-run-id": "This message never started a run, so there is nothing to continue. Retry it from the start, or dismiss it.",
+      "missing-run-id": "This message never started a run, so there is nothing to continue. Retry it from the start, or abandon it.",
       "no-candidates": "The run saved no progress to continue from. The original task is kept.",
       "no-dominant": "The run saved several points and none is clearly the latest. The original task is kept.",
       "sdk-session-drift": "The conversation moved on after the run stopped, so it can't be continued from there. The original task is kept.",
@@ -698,7 +709,13 @@
     "title": "Inbound recovery",
     "unknown": "Unknown reason",
     "retryConfirmTitle": "Retry from the start?",
-    "retryConfirmAction": "Retry from start"
+    "retryConfirmAction": "Retry from start",
+    "result": "A result for {members}: {reason}",
+    "resultInChat": "A result for {members} in “{chat}”: {reason}",
+    "resultUnknownMember": "a member who has left",
+    "sendHere": "Send to the current chat",
+    "sendHereConfirmTitle": "Send this result to the current chat?",
+    "sendHereWarning": "Whoever answers in this group now gets the result and may reply to it there."
   },
   "labels": {
     "addAria": "Add or remove labels",
@@ -949,14 +966,12 @@
       "markResolved": "Resolve",
       "openGoal": "Open goal",
       "openTask": "Open task",
-      "dismiss": "Dismiss",
       "openForm": "Fill in form"
     },
     "toasts": {
       "approved": "Approval granted",
       "denied": "Request denied",
       "resolved": "Conversation marked resolved",
-      "dismissed": "Item dismissed",
       "gone": "Request already resolved or expired",
       "refused": "The host could not apply this decision. Refreshing the list."
     },

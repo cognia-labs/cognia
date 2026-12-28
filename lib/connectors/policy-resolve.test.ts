@@ -10,7 +10,7 @@
  */
 
 import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/policy"
-import { resolveBinding, resolveInboxSuppression } from "./policy-resolve"
+import { conversationCharacterId, resolveBinding, resolveInboxSuppression } from "./policy-resolve"
 import type { BindingResolutionInput } from "./policy-resolve"
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -332,4 +332,13 @@ describe("resolveInboxSuppression", () => {
     expect(resolveInboxSuppression({ quietHours: window }, {}).quietHours).toBe(window)
     expect(resolveInboxSuppression({ quietHours: window }, null).quietHours).toBe(window)
   })
+})
+
+it.each([
+  [undefined, "char_default"],
+  [{}, "char_default"],
+  [{ characterId: "char_own" }, "char_own"],
+  [{ characterId: "char_own", characterDisabled: true }, undefined],
+])("names the character a conversation with %j is bound to", (override, expected) => {
+  expect(conversationCharacterId({ defaultCharacterId: "char_default" }, override)).toBe(expected)
 })

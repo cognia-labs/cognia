@@ -789,6 +789,12 @@ export interface ConnectorInboundJobRow {
     handedOffAt?: number
     /** The sender withdrew the message before any observer was handed it. */
     cancelled?: true
+    /**
+     * The workflow triggers (`triggerKey`) that listened when the message was
+     * accepted. One published since does not take it, however late the message
+     * is handed over. Absent when the trigger index could not be read.
+     */
+    workflowTriggers?: string[]
     /** The observers that already have the message; a retry leaves them out. */
     taken?: { workflows?: true; bots?: true }
     /** Bots whose plugin had not registered yet: the only ones a retry offers the message to. */
@@ -822,6 +828,17 @@ export interface ConnectorInboundJobRow {
   executionRunId?: string
   recoveryReason?: string
   lastError?: string
+  /**
+   * The message was first judged while its connection was off, and waited. Taken
+   * up later it is still the message that arrived then: whole, counted against
+   * the rate limits already, and owed to whoever was listening at the time.
+   */
+  keptWhileOff?: {
+    /** See `automationFanOut.workflowTriggers`. */
+    workflowTriggers?: string[]
+    /** Whether `onInbound` observers have heard of it. */
+    observed?: true
+  }
   /**
    * Cognia account/principal the event resolved to (Lark unified identity,
    * plan 2026-07-24 P1.4). Stamped by the bus principal-resolution step;

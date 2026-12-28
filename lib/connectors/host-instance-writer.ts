@@ -149,6 +149,10 @@ export function createHostAdapterInstanceWriter(
       await mutate({ operation: "configure", id, patch: portable })
     },
 
+    async turnOn(id, backlog) {
+      await mutate({ operation: "configure", id, patch: { enabled: true, backlog } })
+    },
+
     async remove(id) {
       pending.delete(id)
       await mutate({ operation: "remove", id })

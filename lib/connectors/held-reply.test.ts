@@ -14,7 +14,12 @@ jest.mock("./personal-delivery", () => ({
   sendPersonalDeliveryNotice: (...args: unknown[]) => mockNotice(...args),
 }))
 
-import { holdReplyAsDraft, readConversationReplyPolicy, replyPermission } from "./held-reply"
+import {
+  holdReplyAsDraft,
+  readConversationReplyPolicy,
+  replyPermission,
+  watchReplyStop,
+} from "./held-reply"
 
 const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
@@ -63,25 +68,63 @@ describe("readConversationReplyPolicy", () => {
       ...fields,
     } as never)
 
+  const saveSilentCharacter = () =>
+    getDb().characters.put({
+      id: "c",
+      name: "Quiet",
+      platformDefaults: { mode: "manual" },
+      createdAt: 1,
+      updatedAt: 1,
+    } as never)
+
   it("falls back from the conversation to the character to the bot", async () => {
     await saveBot({ defaultMode: "draft" })
-    await expect(readConversationReplyPolicy("a1", key, undefined)).resolves.toMatchObject({
-      permission: "hold",
-    })
-    const silent = { id: "c", platformDefaults: { mode: "manual" } } as never
-    await expect(readConversationReplyPolicy("a1", key, silent)).resolves.toMatchObject({
-      permission: "none",
-    })
+    await saveSilentCharacter()
+    const permission = async (characterId?: string) =>
+      (await readConversationReplyPolicy("a1", key, characterId)).permission
+    expect(await permission()).toBe("hold")
+    // A turn that speaks as a character of its own, then one the bot is bound to.
+    expect(await permission("c")).toBe("none")
+    await saveBot({ defaultMode: "draft", defaultCharacterId: "c" })
+    expect(await permission()).toBe("none")
+    await saveOverride({ characterDisabled: true })
+    expect(await permission()).toBe("hold")
     await saveOverride({ mode: "auto" })
-    await expect(readConversationReplyPolicy("a1", key, silent)).resolves.toMatchObject({
-      permission: "send",
-    })
+    expect(await permission()).toBe("send")
+  })
+
+  it("tells a running turn once the conversation lets the AI do less than before", async () => {
+    await saveBot({ defaultMode: "manual" })
+    await saveOverride({ mode: "auto" })
+    const stopped = jest.fn()
+    const stop = watchReplyStop("a1", key, stopped)
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
+    await settle()
+    await saveOverride({ mode: "auto", pinned: true })
+    await settle()
+    // Asking to see answers first is no reason to throw this one away.
+    await saveOverride({ mode: "draft" })
+    await settle()
+    expect(stopped).not.toHaveBeenCalled()
+    // Its own mode is cleared, so it follows the bot again.
+    await saveOverride({})
+    await settle()
+    expect(stopped).toHaveBeenCalledWith("conversation_taken_over")
+    stopped.mockClear()
+    await saveBot({ enabled: false })
+    await settle()
+    expect(stopped).toHaveBeenCalledWith("connection_off")
+    stop()
+    stopped.mockClear()
+    await saveBot({ defaultMode: "manual" })
+    await settle()
+    expect(stopped).not.toHaveBeenCalled()
   })
 
   it("reports a muted conversation", async () => {
     await saveBot({})
     await saveOverride({ muted: true })
-    const policy = await readConversationReplyPolicy("a1", key, undefined)
+    const policy = await readConversationReplyPolicy("a1", key)
     expect(policy.suppression.muted).toBe(true)
   })
 })

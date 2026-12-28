@@ -32,7 +32,11 @@ jest.mock("./tauri/commands", () => ({
 }))
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { createAdapterInstance, getAdapterInstance } from "@/lib/db/adapter-instances"
+import {
+  createAdapterInstance,
+  getAdapterInstance,
+  updateAdapterInstance,
+} from "@/lib/db/adapter-instances"
 import {
   enqueueConnectorInboundJob,
   recordConnectorInboundEdit,
@@ -40,7 +44,12 @@ import {
 } from "@/lib/db/connector-inbound-jobs"
 import { parseMatrixEvent } from "./adapters/matrix/parse"
 import { parseV11Event, parseV11HistoryMessage } from "./adapters/onebot/v11"
-import { upsertByConversationKey, readForResolution } from "@/lib/db/conversation-overrides"
+import {
+  deleteByConversationKey,
+  patchConversationOverride,
+  readForResolution,
+  upsertByConversationKey,
+} from "@/lib/db/conversation-overrides"
 import type { AdapterInstanceRow, DispatchRule } from "@/lib/db/connector-types"
 import {
   installRuntime,
@@ -56,7 +65,11 @@ import {
 } from "./runtime"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { notifyConversationOverIM } from "@/lib/notifications/conversation-notify"
-import { registerRunningAdapter, __resetLifecycleForTesting } from "./lifecycle"
+import {
+  registerRunningAdapter,
+  unregisterRunningAdapter,
+  __resetLifecycleForTesting,
+} from "./lifecycle"
 import { getBus, __resetBusForTesting } from "./bus"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
@@ -4429,6 +4442,20 @@ describe("installRuntime — ai-run (IM room bound to a character team, ADR-0177
       ).toMatchObject({ roomId: "s_room", toolUseId: "tu_ana", proposerId: "c_ana" })
     })
 
+    it("goes quiet once a person takes over: no card, and no other member speaks", async () => {
+      await seedRoom({ override: { squadId: "sq_1" } })
+      const { calls } = capture(async (call) => {
+        const text = await anaHandsOff(call)
+        await patchConversationOverride(roomEvent().conversationKey, { mode: "manual" })
+        return text
+      })
+      await callHandler(roomEvent(), "ai-run")
+      expect(calls).toHaveLength(1)
+      expect(await getDb().connectorCallbackBindings.count()).toBe(0)
+      expect(await outboundTexts()).toEqual([])
+      expect(await getDb().connectorDrafts.count()).toBe(1)
+    })
+
     it("waits for the operator where replies wait for sign-off, even in an auto room", async () => {
       await seedRoom({
         override: { squadId: "sq_1" },
@@ -4451,6 +4478,8 @@ describe("installRuntime — ai-run (IM room bound to a character team, ADR-0177
       return buildAutomatedRoomTurnEvent(
         {
           binding: session.platformBinding!,
+          sessionId: "s_room",
+          receiver: { chat: "Launch", members: ["Ben"] },
           text: "<background-results>Builders finished: the checklist is done.</background-results>",
           deliveryId: "d-1",
           producer: "background-result",
@@ -4494,20 +4523,98 @@ describe("installRuntime — ai-run (IM room bound to a character team, ADR-0177
       expect(caps[0]).not.toHaveProperty("executionOrigin")
     })
 
+    /** The turn as the bus runs it: from its own durable job. */
+    async function runOwedTurn(event: NormalizedInboundEvent, decided?: "sent-here") {
+      const job = await enqueueConnectorInboundJob(event, "queue")
+      if (decided)
+        await getDb().connectorInboundJobs.update(job.id, {
+          recoveryReason: "operator_retry_from_start",
+        })
+      await callHandler(event, "ai-run", RESOLVED, job.id)
+      return (await getDb().connectorInboundJobs.get(job.id))!
+    }
+    const overrideOfRoom = () =>
+      getDb().conversationOverrides.where("conversationKey").equals(roomEvent().conversationKey)
+    const LOST = { status: "recovery_required", recoveryReason: "automated_turn_receiver_missing" }
+
+    it("goes to the chat it came from after the group switched to another", async () => {
+      await seedRoom()
+      const event = await owedTurn()
+      const room = (await getDb().sessions.get("s_room"))!
+      await getDb().sessions.add({ ...room, id: "s_new", updatedAt: Date.now() + 1 })
+      await overrideOfRoom().modify({ activeSessionId: "s_new" })
+      const { calls } = capture(() => "Builders finished the checklist.")
+      await runOwedTurn(event)
+      expect(calls.map((call) => call.sessionId)).toEqual([
+        expect.stringMatching(/^s_room::char::c_ben::im\./),
+      ])
+      expect((await getDb().messages.toArray()).map((row) => row.sessionId)).not.toContain("s_new")
+    })
+
+    it.each([
+      ["workflow", { characterTeamId: undefined, squadDisabled: true, workflowId: "wf_new" }],
+      ["Squad", { characterTeamId: undefined, squadId: "squad_new" }],
+    ])("waits for a person once a %s answers the group instead", async (_what, change) => {
+      await seedRoom()
+      const event = await owedTurn()
+      await overrideOfRoom().modify(change)
+      mockStartWorkflowFromIM.mockClear()
+      mockStartTeamRunFromIM.mockClear()
+      const { calls } = capture(() => "Hi.")
+      expect(await runOwedTurn(event)).toMatchObject(LOST)
+      expect(calls).toHaveLength(0)
+      expect(mockStartWorkflowFromIM).not.toHaveBeenCalled()
+      expect(mockStartTeamRunFromIM).not.toHaveBeenCalled()
+      expect(await outboundTexts()).toEqual([])
+    })
+
+    it("waits for a person when its member left, and reaches the others only on their word", async () => {
+      await seedRoom()
+      const event = await owedTurn()
+      await getDb().teams.update("ct_launch", { members: [{ characterId: "c_ana" }] })
+      const { calls } = capture(() => "Thanks.")
+      expect(await runOwedTurn(event)).toMatchObject(LOST)
+      expect(calls).toHaveLength(0)
+
+      await runOwedTurn(event, "sent-here")
+      expect(calls.map((call) => call.sessionId)).toEqual([
+        expect.stringMatching(/^s_room::char::c_ana/),
+      ])
+    })
+
+    it("still goes to the member it is owed to when a person has it sent", async () => {
+      await seedRoom()
+      const event = await owedTurn()
+      const { calls } = capture(() => "Builders finished the checklist.")
+      await runOwedTurn(event, "sent-here")
+      expect(calls.map((call) => call.sessionId)).toEqual([
+        expect.stringMatching(/^s_room::char::c_ben::im\./),
+      ])
+    })
+
+    it.each([
+      ["team", { characterTeamId: "ct_gone" }],
+      ["character", { characterTeamId: undefined, characterId: "c_gone" }],
+    ])("waits for a person when the group's %s was deleted", async (_what, change) => {
+      await seedRoom()
+      const event = await owedTurn()
+      await overrideOfRoom().modify(change)
+      const { calls } = capture(() => "Hi.")
+      expect(await runOwedTurn(event)).toMatchObject(LOST)
+      expect(calls).toHaveLength(0)
+      expect(await outboundTexts()).toEqual([])
+    })
+
     it("never starts a conversation of its own", async () => {
       await seedRoom()
       const event = await owedTurn()
       await getDb().sessions.clear()
       await getDb().conversationOverrides.clear()
       const { calls } = capture(() => "Hi.")
-      await callHandler(event, "ai-run")
+      expect(await runOwedTurn(event)).toMatchObject(LOST)
       expect(calls).toHaveLength(0)
       expect(await getDb().sessions.count()).toBe(0)
-      expect(
-        (await getDb().connectorAudit.toArray()).some(
-          (row) => row.reason === "automated_room_turn_no_session"
-        )
-      ).toBe(true)
+      expect(await getDb().messages.count()).toBe(0)
     })
   })
 
@@ -6913,7 +7020,14 @@ describe("withConversationContext", () => {
 })
 
 describe("installRuntime — mid-run mode tightening enforcement (F1)", () => {
-  it("suppresses outbound delivery when tightened to Silent while capture is running", async () => {
+  const draftsOf = (conversationKey: string) =>
+    getDb().connectorDrafts.where("conversationKey").equals(conversationKey).toArray()
+  const auditsOf = async (conversationKey: string, kind: string) =>
+    (await getDb().connectorAudit.toArray()).filter(
+      (row) => row.conversationKey === conversationKey && row.kind === kind
+    )
+
+  it("keeps the finished reply as a draft when a person took over while it was written", async () => {
     const { abortConversationRunControllers } = await import("./live-steer")
     const event = makeEvent({ messageId: "m_f1_silent" })
     await seedAdapter(event.adapterId)
@@ -6937,10 +7051,157 @@ describe("installRuntime — mid-run mode tightening enforcement (F1)", () => {
     await callHandler(event, "ai-run")
     expect(observedAborted).toBe(true)
     expect(await listPendingForConversation(event.conversationKey)).toHaveLength(0)
-    const audits = (await getDb().connectorAudit.toArray()).filter(
-      (a) => a.conversationKey === event.conversationKey
+    const drafts = await draftsOf(event.conversationKey)
+    expect(drafts.map((draft) => draft.segments)).toEqual([
+      [expect.objectContaining({ md: "Should never leave host" })],
+    ])
+    expect(await auditsOf(event.conversationKey, "draft.prepared")).toEqual([
+      expect.objectContaining({ reason: "conversation_taken_over" }),
+    ])
+  })
+
+  /** The conversation answered by itself until `change`; the bot's default is Silent. */
+  async function takeOverMidTurn(
+    messageId: string,
+    change: (conversationKey: string, adapterId: string) => Promise<unknown>,
+    finish: (signal: AbortSignal | undefined) => Promise<{ text: string; messageId: string }>
+  ) {
+    const event = makeEvent({ messageId })
+    await seedAdapter(event.adapterId)
+    await getDb().adapterInstances.update(event.adapterId, { defaultMode: "manual" })
+    await upsertByConversationKey({
+      conversationKey: event.conversationKey,
+      sessionId: `sess_${messageId}`,
+      mode: "auto",
+    })
+    installRuntime(getBus(), {
+      runAndCapture: async (_sessionId, _prompt, _opts, cap) => {
+        await change(event.conversationKey, event.adapterId)
+        return finish(cap?.signal)
+      },
+    })
+    await callHandler(event, "ai-run")
+    return event
+  }
+
+  it("leaves an unfinished reply to a person when the connection is turned off, and says nothing there", async () => {
+    const event = makeEvent({ messageId: "m_off" })
+    await seedAdapter(event.adapterId)
+    const abortController = new AbortController()
+    registerRunningAdapter(event.adapterId, {
+      adapter: { stop: async () => undefined },
+      abortController,
+    } as never)
+    try {
+      installRuntime(getBus(), {
+        runAndCapture: async () => {
+          await updateAdapterInstance(event.adapterId, { enabled: false })
+          abortController.abort()
+          throw new Error("aborted")
+        },
+      })
+      const job = await enqueueConnectorInboundJob(event, "queue")
+      await callHandler(event, "ai-run", RESOLVED, job.id)
+      expect(await getDb().connectorInboundJobs.get(job.id)).toMatchObject({
+        status: "recovery_required",
+        recoveryReason: "connection_off",
+      })
+    } finally {
+      unregisterRunningAdapter(event.adapterId)
+    }
+    expect(await getDb().outboundQueue.count()).toBe(0)
+    expect(await draftsOf(event.conversationKey)).toHaveLength(0)
+  })
+
+  it("knows the connection was off although it is on again by the time the reply stops", async () => {
+    const event = makeEvent({ messageId: "m_off_on" })
+    await seedAdapter(event.adapterId)
+    const abortController = new AbortController()
+    registerRunningAdapter(event.adapterId, {
+      adapter: { stop: async () => undefined },
+      abortController,
+    } as never)
+    try {
+      installRuntime(getBus(), {
+        runAndCapture: async () => {
+          await getDb().adapterInstances.update(event.adapterId, {
+            offPeriod: { until: Date.now() },
+          })
+          abortController.abort()
+          throw new Error("aborted")
+        },
+      })
+      const job = await enqueueConnectorInboundJob(event, "queue")
+      await callHandler(event, "ai-run", RESOLVED, job.id)
+      expect(await getDb().connectorInboundJobs.get(job.id)).toMatchObject({
+        status: "recovery_required",
+        recoveryReason: "connection_off",
+      })
+    } finally {
+      unregisterRunningAdapter(event.adapterId)
+    }
+    expect(await getDb().outboundQueue.count()).toBe(0)
+  })
+
+  it("finishes the reply as a draft when the conversation only wants to see it first", async () => {
+    let aborted: boolean | undefined
+    const event = await takeOverMidTurn(
+      "m_h01_draft",
+      (key) => patchConversationOverride(key, { mode: "draft" }),
+      async (signal) => {
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        aborted = signal?.aborted
+        return { text: "Look at this first", messageId: "asst_h01_draft" }
+      }
     )
-    expect(audits.some((a) => a.kind === "inbound.deferred_manual_mode")).toBe(true)
+    expect(aborted).toBe(false)
+    expect(await listPendingForConversation(event.conversationKey)).toHaveLength(0)
+    expect(await draftsOf(event.conversationKey)).toHaveLength(1)
+  })
+
+  const followTheBot = (key: string) => patchConversationOverride(key, { mode: undefined })
+
+  it.each([
+    ["goes back to following a Silent bot", followTheBot],
+    ["loses its own settings", (key: string) => deleteByConversationKey(key)],
+  ])("sends nothing when the conversation %s", async (what, change) => {
+    const event = await takeOverMidTurn(`m_h01_${what.length}`, change, async () => ({
+      text: "Written before the hand-over",
+      messageId: "asst_h01",
+    }))
+    expect(await listPendingForConversation(event.conversationKey)).toHaveLength(0)
+    expect(await draftsOf(event.conversationKey)).toHaveLength(1)
+  })
+
+  it("stops a reply still being written, and says nothing in the chat about it", async () => {
+    const event = await takeOverMidTurn(
+      "m_h01_stop",
+      followTheBot,
+      (signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
+        })
+    )
+    expect(await listPendingForConversation(event.conversationKey)).toHaveLength(0)
+    expect(await draftsOf(event.conversationKey)).toHaveLength(0)
+    expect(await auditsOf(event.conversationKey, "adapter.error")).toEqual([])
+    const [run] = await getDb().executionRuns.toArray()
+    expect(run?.status).toBe("cancelled")
+  })
+
+  it("keeps the reply as a draft when nobody can tell whether the AI may speak", async () => {
+    const event = await takeOverMidTurn(
+      "m_h01_unreadable",
+      async (key) => {
+        const rows = getDb().conversationOverrides
+        jest.spyOn(rows, "where").mockImplementationOnce(() => {
+          throw new Error(`cannot read ${key}`)
+        })
+      },
+      async () => ({ text: "Finished", messageId: "asst_h01_unreadable" })
+    )
+    expect(await listPendingForConversation(event.conversationKey)).toHaveLength(0)
+    expect(await draftsOf(event.conversationKey)).toHaveLength(1)
   })
 
   it("holds the completed reply as a ConnectorDraft when tightened to Draft mid-run", async () => {

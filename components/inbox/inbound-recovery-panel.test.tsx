@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 let mockRoute = "local"
@@ -8,24 +8,43 @@ const mockResolve = jest.fn(async (): Promise<{ changed: boolean; reason?: strin
   changed: true,
 }))
 const mockToastInfo = jest.fn()
+const mockToastSuccess = jest.fn()
+const mockToastError = jest.fn()
 jest.mock("sonner", () => ({
-  toast: { info: (text: string) => mockToastInfo(text), error: jest.fn() },
+  toast: {
+    info: (text: string) => mockToastInfo(text),
+    success: (text: string) => mockToastSuccess(text),
+    error: (text: string) => mockToastError(text),
+  },
 }))
 jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
   useInboxWriteRoute: () => mockRoute,
 }))
 jest.mock("@/lib/connectors/inbound-recovery", () => ({
+  ...jest.requireActual("@/lib/connectors/inbound-recovery"),
   resolveRemoteRecovery: (...args: unknown[]) => mockResolve(...(args as [])),
 }))
 const mockContinue = jest.fn(async (_id: string) => ({ resumed: true as const }))
 const mockRetry = jest.fn(async (_id: string, _options: { confirmed: boolean }) => true)
-const mockDismiss = jest.fn(async (_id: string) => true)
+const mockDismiss = jest.fn(async (_id: string, _options: { expectedUpdatedAt: number }) => true)
+const mockEffects = jest.fn(
+  async (
+    _id: string,
+    _expectedUpdatedAt: number
+  ): Promise<
+    | { run?: { title: string }; pendingApprovals: number; delegation?: { title: string } }
+    | undefined
+  > => ({ pendingApprovals: 0 })
+)
 const mockResume = jest.fn(async () => ({ resumed: 1, recoveryRequired: 0 }))
 
 jest.mock("@/lib/db/connector-inbound-jobs", () => ({
   retryConnectorInboundJobFromStart: (id: string, options: { confirmed: boolean }) =>
     mockRetry(id, options),
-  dismissConnectorInboundJobRecovery: (id: string) => mockDismiss(id),
+  dismissConnectorInboundJobRecovery: (id: string, options: { expectedUpdatedAt: number }) =>
+    mockDismiss(id, options),
+  readInboundRecoveryEffects: (id: string, expectedUpdatedAt: number) =>
+    mockEffects(id, expectedUpdatedAt),
 }))
 jest.mock("@/lib/ai/agent/recovery/reconcile-crashed-runs", () => ({
   resumeCrashedAgentRun: (id: string) => mockContinue(id),
@@ -47,6 +66,7 @@ function job(overrides: Partial<Job> = {}): Job {
     sourceMessageId: "om-1",
     recoveryReason: "inbound_run_lease_expired",
     executionRunId: "run-1",
+    updatedAt: 8,
     ...overrides,
   } as Job
 }
@@ -64,14 +84,190 @@ describe("InboundRecoveryNotice", () => {
     expect(container.firstChild).toBeNull()
   })
 
-  it("sends a paired decision to the Host without changing the local mirror", async () => {
-    mockRoute = "remote"
-    const pending = job()
-    render(<InboundRecoveryNotice jobs={[pending]} />)
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
-    await waitFor(() => expect(mockResolve).toHaveBeenCalledWith(pending, "dismiss"))
-    expect(mockDismiss).not.toHaveBeenCalled()
-    expect(mockResume).not.toHaveBeenCalled()
+  it("says whose result has nowhere to go, and gives it to the current chat only when told to", async () => {
+    const user = userEvent.setup()
+    render(
+      <InboundRecoveryNotice
+        jobs={[
+          job({
+            sourceMessageId: "cognia-automated:d-1",
+            recoveryReason: "automated_turn_receiver_missing",
+            executionRunId: undefined,
+            receiver: { chat: "Launch", members: ["Ana", "Ben"] },
+          }),
+        ]}
+      />
+    )
+    const line = "A result for Ana and Ben in “Launch”: that chat or member is no longer there"
+    expect(screen.getByText(line)).toBeVisible()
+    // Nothing ran, so there is nothing to continue and nothing to explain about it.
+    expect(screen.queryByRole("button", { name: "Continue safely" })).toBeNull()
+    expect(screen.queryByText(en.inboundRecovery.refusals["missing-run-id"])).toBeNull()
+
+    await user.click(screen.getByRole("button", { name: "Send to the current chat" }))
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Send this result to the current chat?",
+    })
+    expect(within(dialog).getByText(line)).toBeVisible()
+    expect(mockRetry).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByRole("button", { name: "Send to the current chat" }))
+    await waitFor(() => expect(mockRetry).toHaveBeenCalledWith("job-1", { confirmed: true }))
+  })
+
+  it("names a member it can no longer read, and leaves out a chat without a title", () => {
+    render(
+      <InboundRecoveryNotice
+        jobs={[
+          job({
+            recoveryReason: "automated_turn_receiver_missing",
+            receiver: { members: [] },
+          }),
+        ]}
+      />
+    )
+    expect(
+      screen.getByText("A result for a member who has left: that chat or member is no longer there")
+    ).toBeVisible()
+  })
+
+  const openAbandon = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole("button", { name: "Abandon" }))
+    return screen.findByRole("alertdialog", { name: "Abandon this message?" })
+  }
+
+  describe("abandoning a message", () => {
+    const texts = en.inboundRecovery
+
+    it("names what ends before anything does, and does nothing when declined", async () => {
+      const user = userEvent.setup()
+      mockEffects.mockResolvedValueOnce({
+        run: { title: "Answer the customer" },
+        pendingApprovals: 2,
+        delegation: { title: "Handle the refund" },
+      })
+      render(<InboundRecoveryNotice jobs={[job()]} />)
+      const dialog = await openAbandon(user)
+      expect(mockEffects).toHaveBeenCalledWith("job-1", 8)
+      expect(dialog).toHaveAccessibleDescription(texts.abandonWarning)
+      expect(
+        within(dialog).getByText("Message om-1: The run stopped responding before it finished")
+      ).toBeVisible()
+      expect(
+        within(dialog)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent)
+      ).toEqual([
+        "The run “Answer the customer” ends",
+        "2 open approvals or questions expire",
+        "The delegation “Handle the refund” stays open and waits for someone to retry it or take over",
+      ])
+
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument())
+      expect(mockDismiss).not.toHaveBeenCalled()
+      expect(mockToastSuccess).not.toHaveBeenCalled()
+      expect(screen.getByRole("button", { name: "Abandon" })).toBeEnabled()
+    })
+
+    it("ends the revision it asked about, without replaying the message", async () => {
+      const user = userEvent.setup()
+      render(<InboundRecoveryNotice jobs={[job()]} />)
+      const dialog = await openAbandon(user)
+      // Nothing hangs on this message, so nothing is listed.
+      expect(within(dialog).queryByRole("list")).not.toBeInTheDocument()
+      await user.click(within(dialog).getByRole("button", { name: "Abandon" }))
+      await waitFor(() => expect(mockToastSuccess).toHaveBeenCalledWith(texts.abandonDone))
+      expect(mockDismiss).toHaveBeenCalledWith("job-1", { expectedUpdatedAt: 8 })
+      expect(mockResume).not.toHaveBeenCalled()
+    })
+
+    it("does not ask about a message that was already decided", async () => {
+      const user = userEvent.setup()
+      mockEffects.mockResolvedValueOnce(undefined)
+      render(<InboundRecoveryNotice jobs={[job()]} />)
+      await user.click(screen.getByRole("button", { name: "Abandon" }))
+      await waitFor(() =>
+        expect(mockToastInfo).toHaveBeenCalledWith(texts.refusals["inbound-job-not-recoverable"])
+      )
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      expect(mockDismiss).not.toHaveBeenCalled()
+    })
+
+    it.each(["local", "remote"])(
+      "reports no %s success when the message changed while the question was open",
+      async (route) => {
+        const user = userEvent.setup()
+        mockRoute = route
+        if (route === "local") mockDismiss.mockResolvedValueOnce(false)
+        else mockResolve.mockResolvedValueOnce({ changed: false })
+        render(<InboundRecoveryNotice jobs={[job()]} />)
+        const dialog = await openAbandon(user)
+        await user.click(within(dialog).getByRole("button", { name: "Abandon" }))
+        await waitFor(() =>
+          expect(mockToastInfo).toHaveBeenCalledWith(texts.refusals["inbound-job-not-recoverable"])
+        )
+        expect(mockToastSuccess).not.toHaveBeenCalled()
+      }
+    )
+
+    it("says so when it failed, and keeps the message", async () => {
+      const user = userEvent.setup()
+      mockDismiss.mockRejectedValueOnce(new Error("disk full"))
+      render(<InboundRecoveryNotice jobs={[job()]} />)
+      const dialog = await openAbandon(user)
+      await user.click(within(dialog).getByRole("button", { name: "Abandon" }))
+      await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(texts.abandonFailed))
+      expect(mockToastSuccess).not.toHaveBeenCalled()
+      expect(screen.getByRole("button", { name: "Abandon" })).toBeEnabled()
+
+      mockEffects.mockRejectedValueOnce(new Error("disk full"))
+      await user.click(screen.getByRole("button", { name: "Abandon" }))
+      await waitFor(() => expect(mockToastError).toHaveBeenCalledTimes(2))
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    })
+
+    it("asks the Host on a paired device, in general words, and touches no local row", async () => {
+      const user = userEvent.setup()
+      mockRoute = "remote"
+      const pending = job()
+      render(<InboundRecoveryNotice jobs={[pending]} />)
+      const dialog = await openAbandon(user)
+      expect(within(dialog).getByRole("listitem")).toHaveTextContent(texts.abandonEndsOnHost)
+      expect(mockResolve).not.toHaveBeenCalled()
+      await user.click(within(dialog).getByRole("button", { name: "Abandon" }))
+      await waitFor(() => expect(mockToastSuccess).toHaveBeenCalledWith(texts.abandonDone))
+      expect(mockResolve).toHaveBeenCalledWith(pending, "dismiss")
+      expect(mockEffects).not.toHaveBeenCalled()
+      expect(mockDismiss).not.toHaveBeenCalled()
+      expect(mockResume).not.toHaveBeenCalled()
+    })
+
+    it("does not call a lost Host answer done, nor say that nothing happened", async () => {
+      const user = userEvent.setup()
+      mockRoute = "remote"
+      mockResolve.mockRejectedValueOnce(new Error("offline"))
+      render(<InboundRecoveryNotice jobs={[job()]} />)
+      const dialog = await openAbandon(user)
+      await user.click(within(dialog).getByRole("button", { name: "Abandon" }))
+      await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(texts.abandonUnconfirmed))
+      expect(mockToastSuccess).not.toHaveBeenCalled()
+    })
+
+    it("asks once however often it is pressed", async () => {
+      const user = userEvent.setup()
+      let answer: (effects: { pendingApprovals: number }) => void = () => undefined
+      mockEffects.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      render(<InboundRecoveryNotice jobs={[job()]} />)
+      const button = screen.getByRole("button", { name: "Abandon" })
+      fireEvent.click(button)
+      fireEvent.click(button)
+      await act(async () => answer({ pendingApprovals: 0 }))
+      expect(mockEffects).toHaveBeenCalledTimes(1)
+      await user.click(
+        within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" })
+      )
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument())
+    })
   })
 
   it("offers safe continuation and resumes durable work", async () => {
@@ -95,14 +291,6 @@ describe("InboundRecoveryNotice", () => {
     await user.click(within(dialog).getByRole("button", { name: "Retry from start" }))
     await waitFor(() => expect(mockRetry).toHaveBeenCalledWith("job-1", { confirmed: true }))
     await waitFor(() => expect(mockResume).toHaveBeenCalledWith("job-1"))
-  })
-
-  it("dismisses without replaying the inbound job", async () => {
-    render(<InboundRecoveryNotice jobs={[job()]} />)
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
-    await waitFor(() => expect(mockDismiss).toHaveBeenCalledWith("job-1"))
-    // Dismissing is a local decision — it must not re-run the job's effects.
-    expect(mockResume).not.toHaveBeenCalled()
   })
 
   it("declining the retry warning leaves the job untouched", async () => {
@@ -147,14 +335,21 @@ describe("InboundRecoveryNotice", () => {
   })
 
   it("says so when a decision comes too late", async () => {
-    mockDismiss.mockResolvedValueOnce(false)
+    const user = userEvent.setup()
+    mockRetry.mockResolvedValueOnce(false)
     render(<InboundRecoveryNotice jobs={[job()]} />)
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+    await user.click(screen.getByRole("button", { name: "Retry from start" }))
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Retry from start",
+      })
+    )
     await waitFor(() =>
       expect(mockToastInfo).toHaveBeenCalledWith(
         en.inboundRecovery.refusals["inbound-job-not-recoverable"]
       )
     )
+    expect(mockResume).not.toHaveBeenCalled()
   })
 
   it("has words for every refusal in both languages", () => {

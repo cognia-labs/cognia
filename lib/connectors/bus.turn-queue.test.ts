@@ -40,7 +40,11 @@ jest.mock("@/lib/bot/sources/connector-inbound", () => ({
 }))
 
 import { getDb } from "@/lib/db/schema"
-import { createAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
+import {
+  createAdapterInstance,
+  turnOnAdapterInstance,
+  updateAdapterInstance,
+} from "@/lib/db/adapter-instances"
 import { upsertByConversationKey } from "@/lib/db/conversation-overrides"
 import { listRecent } from "@/lib/db/connector-audit"
 import { markConnectorInboundJobRecoveryRequired } from "@/lib/db/connector-inbound-jobs"
@@ -866,6 +870,7 @@ describe("ConnectorBus turn queue — automated room turns (ADR-0177 batch 5)", 
     expect(bus.isConversationTurnIdle(`telegram:${adapterId}:chatA`)).toBe(false)
     const input = {
       binding: binding(adapterId),
+      sessionId: "s_room",
       text: "<background-results>",
       deliveryId: "d-1",
       producer: "background-result" as const,
@@ -907,6 +912,7 @@ describe("ConnectorBus turn queue — automated room turns (ADR-0177 batch 5)", 
     })
     await bus.enqueueAutomatedRoomTurn({
       binding: binding(adapterId),
+      sessionId: "s_room",
       text: "x",
       deliveryId: "d-asleep",
       producer: "background-result",
@@ -918,6 +924,7 @@ describe("ConnectorBus turn queue — automated room turns (ADR-0177 batch 5)", 
     await expect(
       bus.enqueueAutomatedRoomTurn({
         binding: binding(adapterId),
+        sessionId: "s_room",
         text: "x",
         deliveryId: "d-unanswered",
         producer: "background-result",
@@ -928,6 +935,7 @@ describe("ConnectorBus turn queue — automated room turns (ADR-0177 batch 5)", 
     await expect(
       bus.enqueueAutomatedRoomTurn({
         binding: binding(adapterId),
+        sessionId: "s_room",
         text: "x",
         deliveryId: "d-off",
         producer: "background-result",
@@ -955,6 +963,7 @@ describe("ConnectorBus turn queue — automated room turns (ADR-0177 batch 5)", 
         cogniaAutomatedTurn: {
           producer: "background-result",
           deliveryId: "d-forged",
+          sessionId: "s_room",
           targetMemberIds: [],
         },
       },
@@ -1089,43 +1098,195 @@ describe("ConnectorBus turn queue — automated room turns (ADR-0177 batch 5)", 
     }
   })
 
-  it("A04: transient DB claim failure cleans up the queue tail, lets later turns run, and resumes the stranded job", async () => {
+  describe("a queued message nobody carries", () => {
+    function failRunning(match: string) {
+      const hook = getDb().connectorInboundJobs.hook("updating")
+      const fail = (mods: object, key: string) => {
+        if ((mods as { status?: string }).status === "running" && key.endsWith(match))
+          throw new Error("claim failed")
+      }
+      hook.subscribe(fail)
+      return () => hook.unsubscribe(fail)
+    }
+
+    it("retries a failed claim inside the turn, so the next message cannot overtake it", async () => {
+      const adapterId = await seedAdapter()
+      const bus = getBus()
+      const handled: string[] = []
+      bus.routeHandler = async (event) => {
+        handled.push(event.messageId)
+      }
+      const recover = failRunning("first")
+      await bus.dispatchInboundFull(privateEvent(adapterId, "first"))
+      const second = bus.dispatchInboundFull(privateEvent(adapterId, "second"))
+      await waitFor(async () =>
+        expect((await listRecent(adapterId)).map((row) => row.reason)).toContain(
+          "inbound_claim_failed"
+        )
+      )
+      recover()
+      await second
+      await bus.flushInboundTurns()
+      expect(handled).toEqual(["first", "second"])
+      expect(await bus.resumeStrandedQueuedJobs()).toBe(0)
+    })
+
+    it("puts a message whose preparation failed in front of the next one", async () => {
+      const adapterId = await seedAdapter()
+      const bus = getBus()
+      const handled: string[] = []
+      bus.routeHandler = async (event) => {
+        handled.push(event.messageId)
+      }
+      const states = jest
+        .spyOn(getDb().connectorConversationStates, "get")
+        .mockRejectedValueOnce(new Error("read failed"))
+      await bus.dispatchInboundFull(privateEvent(adapterId, "first"))
+      states.mockRestore()
+      expect(handled).toEqual([])
+      await bus.dispatchInboundFull(privateEvent(adapterId, "second"))
+      await bus.flushInboundTurns()
+      expect(handled).toEqual(["first", "second"])
+    })
+
+    it("queues it behind a turn that is still running, once", async () => {
+      const adapterId = await seedAdapter()
+      const bus = getBus()
+      const gate = deferred()
+      const handled: string[] = []
+      bus.routeHandler = async (event) => {
+        handled.push(event.messageId)
+        if (event.messageId === "slow") await gate.promise
+      }
+      await bus.dispatchInboundFull(privateEvent(adapterId, "slow"))
+      await enqueueConnectorInboundJob(privateEvent(adapterId, "stranded"), "queue")
+      expect(await bus.resumeStrandedQueuedJobs()).toBe(1)
+      expect(await bus.resumeStrandedQueuedJobs()).toBe(0)
+      gate.resolve()
+      await bus.flushInboundTurns()
+      expect(handled).toEqual(["slow", "stranded"])
+      const jobs = await getDb().connectorInboundJobs.toArray()
+      expect(jobs.map((job) => job.status)).toEqual(["completed", "completed"])
+    })
+
+    it("wakes up by itself and tries a failing one less and less often", async () => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "queueMicrotask", "setImmediate"] })
+      try {
+        const bus = getBus()
+        const sweep = jest.spyOn(bus, "resumeStrandedQueuedJobs").mockResolvedValue(0)
+        const strand = (key: string) => (bus as unknown as { strand(k: string): void }).strand(key)
+        strand("telegram:a:1")
+        strand("telegram:a:1")
+        jest.advanceTimersByTime(9_999)
+        expect(sweep).not.toHaveBeenCalled()
+        strand("telegram:a:2")
+        jest.advanceTimersByTime(1)
+        expect(sweep).toHaveBeenCalledTimes(1)
+        const due = sweep.mock.calls[0][0]!
+        expect([due("telegram:a:1"), due("telegram:a:2")]).toEqual([true, false])
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+  })
+
+  it("judges a message it would refuse by what its sender made of it meanwhile", async () => {
     const adapterId = await seedAdapter()
     const bus = getBus()
     const handled: string[] = []
-    bus.routeHandler = async (event) => {
-      handled.push(event.messageId)
+    bus.routeHandler = async (event) => void handled.push(event.plainText)
+    const original: NormalizedInboundEvent = {
+      ...privateEvent(adapterId, "typo"),
+      channel: { id: "ch_group", kind: "group" },
+    }
+    const gate = deferred()
+    const entered = deferred()
+    // The group only hears the bot when somebody mentions it.
+    await getDb().adapterInstances.update(adapterId, { inboundActivationPolicy: "always" })
+    registerInboundAcceptanceHook(original, {
+      afterAccepted: async () => {
+        entered.resolve()
+        await gate.promise
+      },
+    })
+    const running = bus.dispatchInboundFull(original)
+    await entered.promise
+    await bus.dispatchInboundFull({
+      ...original,
+      kind: "edit",
+      replacesMessageId: "typo",
+      plainText: "@bot hello",
+      segments: [{ type: "text", text: "@bot hello" }],
+      mentions: { selfMentioned: true, users: ["bot_1"] },
+    })
+    gate.resolve()
+    await running
+    await bus.flushInboundTurns()
+    expect(handled).toEqual(["@bot hello"])
+  })
+
+  describe("a command whose sender changed it before it ran", () => {
+    async function changeWhilePreparing(change: Partial<NormalizedInboundEvent>) {
+      const adapterId = await seedAdapter()
+      const bus = getBus()
+      const handled: string[] = []
+      bus.routeHandler = async (event) => {
+        handled.push(event.plainText)
+      }
+      const gate = deferred()
+      const entered = deferred()
+      const text = (value: string) => ({
+        plainText: value,
+        segments: [{ type: "text" as const, text: value }],
+      })
+      const original = { ...privateEvent(adapterId, "cmd"), ...text("/new") }
+      registerInboundAcceptanceHook(original, {
+        afterAccepted: async () => {
+          entered.resolve()
+          await gate.promise
+        },
+      })
+      const running = bus.dispatchInboundFull(original)
+      await entered.promise
+      await bus.dispatchInboundFull({
+        ...original,
+        ...(change.plainText !== undefined ? text(change.plainText) : {}),
+        kind: change.kind,
+        replacesMessageId: "cmd",
+      })
+      gate.resolve()
+      await running
+      await bus.flushInboundTurns()
+      return {
+        handled,
+        job: (await getDb().connectorInboundJobs.toArray())[0],
+        applied: (await listRecent(adapterId)).filter((row) => row.kind === "command.applied"),
+      }
     }
 
-    // Fail the first inbound-job claim transaction to simulate a transient Dexie error.
-    const originalTx = getDb().transaction.bind(getDb())
-    let failedOnce = false
-    const txSpy = jest.spyOn(getDb(), "transaction").mockImplementation((...args: unknown[]) => {
-      if (!failedOnce && args.includes(getDb().connectorInboundJobs) && args.length === 3) {
-        failedOnce = true
-        return Promise.reject(new Error("transient claim lock error")) as never
-      }
-      return (originalTx as (...a: unknown[]) => unknown)(...args) as never
+    it("answers the new text instead of running the old command", async () => {
+      const result = await changeWhilePreparing({ kind: "edit", plainText: "just a thought" })
+      expect(result.applied).toEqual([])
+      expect(result.handled).toEqual(["just a thought"])
+      expect(result.job.status).toBe("completed")
     })
 
-    try {
-      await bus.dispatchInboundFull(privateEvent(adapterId, "msg_claim_fail"))
-      await bus.flushInboundTurns()
-    } finally {
-      txSpy.mockRestore()
-    }
+    it("runs the command it was changed into, not the one it was", async () => {
+      const result = await changeWhilePreparing({ kind: "edit", plainText: "/help" })
+      expect(result.applied).toEqual([])
+      expect(result.handled).toEqual([])
+      expect(result.job.status).toBe("completed")
+    })
 
-    // Queue must not be wedged: the next message executes immediately.
-    expect(bus.isConversationTurnIdle(`telegram:${adapterId}:chatA`)).toBe(true)
-    await bus.dispatchInboundFull(privateEvent(adapterId, "msg_after_claim_fail"))
-    await bus.flushInboundTurns()
-    expect(handled).toContain("msg_after_claim_fail")
-
-    // The stranded queued job recovers via resumeStrandedQueuedJobs() without waiting for restart.
-    const resumed = await bus.resumeStrandedQueuedJobs()
-    await bus.flushInboundTurns()
-    expect(resumed).toBeGreaterThanOrEqual(1)
-    expect(handled).toContain("msg_claim_fail")
+    it("does nothing once it was taken back", async () => {
+      const result = await changeWhilePreparing({ kind: "delete" })
+      expect(result.applied).toEqual([])
+      expect(result.handled).toEqual([])
+      expect(result.job).toMatchObject({
+        status: "history_only",
+        recoveryReason: "source_recalled",
+      })
+    })
   })
 
   it("A05: slow post-ACK attachment download on message 1 keeps message 2 in strict FIFO order without blocking ACK", async () => {
@@ -1338,4 +1499,343 @@ it("keeps a control command recoverable when its claim fails before dispatch", a
   } finally {
     hook.unsubscribe(failClaim)
   }
+})
+
+describe("a connection that is turned off", () => {
+  const statusOf = async (messageId: string) =>
+    (await getDb().connectorInboundJobs.toArray()).find((job) => job.sourceMessageId === messageId)
+
+  /** One message being answered and one behind it when the switch flips. */
+  async function turnedOffMidTurn() {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const turn = deferred()
+    const seen: string[] = []
+    bus.routeHandler = async (event, decision) => {
+      seen.push(`${event.messageId}:${decision}`)
+      if (event.messageId === "m1") await turn.promise
+    }
+    await bus.dispatchInboundFull(privateEvent(adapterId, "m1"))
+    await waitFor(() => expect(seen).toEqual(["m1:ai-run"]))
+    await bus.dispatchInboundFull(privateEvent(adapterId, "m2"))
+    await updateAdapterInstance(adapterId, { enabled: false })
+    turn.resolve()
+    await bus.flushInboundTurns()
+    // The staff see it in the chat; no AI is asked, and it is not forgotten.
+    expect(seen).toEqual(["m1:ai-run", "m2:manual-store"])
+    expect(await statusOf("m2")).toMatchObject({ status: "queued" })
+    return { adapterId, bus, seen }
+  }
+
+  it("answers what waited once a person continues", async () => {
+    const { adapterId, bus, seen } = await turnedOffMidTurn()
+    await bus.resumeDurableInboundJobs()
+    await bus.flushInboundTurns()
+    expect(seen.filter((entry) => entry.endsWith("ai-run"))).toEqual(["m1:ai-run"])
+
+    // Turned on by something else: new messages are answered, the old one still waits.
+    await updateAdapterInstance(adapterId, { enabled: true })
+    await bus.dispatchInboundFull({
+      ...privateEvent(adapterId, "m3"),
+      timestamp: Date.now() + 1_000,
+    })
+    await bus.resumeDurableInboundJobs()
+    await bus.flushInboundTurns()
+    expect(seen.filter((entry) => entry.endsWith("ai-run"))).toEqual(["m1:ai-run", "m3:ai-run"])
+    expect(await statusOf("m2")).toMatchObject({ status: "queued" })
+
+    await turnOnAdapterInstance(adapterId, "continue")
+    await bus.resumeDurableInboundJobs()
+    await bus.flushInboundTurns()
+    expect(seen.at(-1)).toBe("m2:ai-run")
+    expect(await statusOf("m2")).toMatchObject({ status: "completed" })
+  })
+
+  it("answers none of it once a person keeps it as a record, late deliveries included", async () => {
+    const { adapterId, bus, seen } = await turnedOffMidTurn()
+    const sentWhileOff = Date.now() - 2_000
+    await turnOnAdapterInstance(adapterId, "record")
+    await bus.resumeDurableInboundJobs()
+    await bus.flushInboundTurns()
+    expect(await statusOf("m2")).toMatchObject({
+      status: "history_only",
+      recoveryReason: "connection_off_kept_as_record",
+    })
+
+    // The platform hands over now what was sent there while the bot was off.
+    await bus.dispatchInboundFull({ ...privateEvent(adapterId, "late"), timestamp: sentWhileOff })
+    await bus.flushInboundTurns()
+    expect(seen.filter((entry) => entry.endsWith("ai-run"))).toEqual(["m1:ai-run"])
+    expect(seen).toContain("late:manual-store")
+    expect(await statusOf("late")).toMatchObject({ status: "history_only" })
+  })
+
+  it("runs no command and refuses clicks while it is off", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const decisions: string[] = []
+    bus.routeHandler = async (_event, decision) => {
+      decisions.push(decision)
+    }
+    const job = await enqueueConnectorInboundJob(
+      { ...privateEvent(adapterId, "cmd"), plainText: "/mode manual" },
+      "queue"
+    )
+    await updateAdapterInstance(adapterId, { enabled: false })
+    await bus.resumeDurableInboundJobs()
+    await bus.flushInboundTurns()
+    expect(decisions).toEqual(["manual-store"])
+    expect((await getDb().connectorInboundJobs.get(job.id))?.status).toBe("queued")
+    expect(await getDb().outboundQueue.count()).toBe(0)
+
+    const callbackHandler = jest.fn(async () => undefined)
+    bus.callbackHandler = callbackHandler as never
+    const onDecision = jest.fn()
+    await bus.dispatchConnectorCallback(
+      {
+        platform: "telegram",
+        adapterId,
+        selfId: "bot_1",
+        triggerId: "click-while-off",
+        surfaceId: "s",
+        componentId: "b",
+        actionType: "button",
+        conversationKey: `telegram:${adapterId}:chatA`,
+        user: { id: "u_alice", platform: "telegram", adapterId, remoteUserId: "u_alice" },
+        timestamp: Date.now(),
+        raw: {},
+      } as unknown as ConnectorCallbackEvent,
+      { onDecision }
+    )
+    expect(onDecision).toHaveBeenCalledWith({ status: "denied", reason: "connection_off" })
+    expect(callbackHandler).not.toHaveBeenCalled()
+  })
+
+  it("still starts the response deadline of a message that arrives, once", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    bus.routeHandler = async () => undefined
+    const event = privateEvent(adapterId, "deadline")
+    await upsertByConversationKey({
+      conversationKey: event.conversationKey,
+      sessionId: "s1",
+      slaResponseMinutes: 10,
+    })
+    await enqueueConnectorInboundJob(event, "queue")
+    await updateAdapterInstance(adapterId, { enabled: false })
+    await bus.resumeDurableInboundJobs()
+    const due = async () =>
+      (await getDb().conversationOverrides.toArray())[0]?.nextResponseDueAt as number
+    const first = await due()
+    expect(first).toBeGreaterThan(Date.now())
+
+    await turnOnAdapterInstance(adapterId, "continue")
+    await bus.resumeDurableInboundJobs()
+    await bus.flushInboundTurns()
+    expect(await due()).toBe(first)
+  })
+
+  /** What the message carries that the chat history does not. */
+  const photo = { type: "image", url: "file:///tmp/photo.png", mimeType: "image/png" } as never
+  const workflowRow = (id: string, adapterId: string) =>
+    ({
+      id,
+      name: id,
+      createdAt: 1,
+      updatedAt: 1,
+      nodes: [
+        {
+          id: "t",
+          type: "trigger.connector.inbound",
+          position: { x: 0, y: 0 },
+          data: { params: { adapterId } },
+        },
+      ],
+      edges: [],
+    }) as never
+
+  it("takes the backlog up as the messages they were, before anything new", async () => {
+    const adapterId = await seedAdapter()
+    await getDb().adapterInstances.update(adapterId, {
+      trigger: {
+        ...AUTO_TRIGGER,
+        blockers: [{ kind: "rate-limit", perUserPerMin: 3, perChannelPerMin: 3 }],
+      },
+    })
+    const bus = getBus()
+    const observed: string[] = []
+    bus.subscribeInbound((event) => void observed.push(event.messageId))
+    const answered: NormalizedInboundEvent[] = []
+    bus.routeHandler = async (event, decision) => {
+      if (decision === "ai-run") return void answered.push(event)
+      // The staff see it in the chat, without the bytes of its picture.
+      const { platform, conversationKey } = event
+      await getDb().messages.put({
+        id: `row-${event.messageId}`,
+        sessionId: "s1",
+        role: "user",
+        parts: [{ type: "text", text: event.plainText }],
+        createdAt: 1,
+        platformMessageId: event.messageId,
+        platformConversationKey: conversationKey,
+        metadata: { platformMessage: { platform, adapterId, conversationKey } },
+      } as never)
+    }
+    await updateAdapterInstance(adapterId, { enabled: false })
+    for (const id of ["w1", "w2", "w3"])
+      await bus.dispatchInboundFull({
+        ...privateEvent(adapterId, id),
+        segments: [{ type: "text", text: "hello" }, photo],
+      })
+    expect(answered).toEqual([])
+    expect(observed).toEqual([])
+    expect((await statusOf("w1"))?.keptWhileOff).toEqual({ workflowTriggers: [] })
+    // Subscribed later, a workflow has no claim to what was said before.
+    await getDb().workflows.put(workflowRow("late", adapterId))
+
+    await turnOnAdapterInstance(adapterId, "continue")
+    const start = await bus.queueBacklogFirst(adapterId)
+    await bus.dispatchInboundFull({
+      ...privateEvent(adapterId, "new"),
+      timestamp: Date.now() + 1_000,
+    })
+    start(true)
+    await bus.flushInboundTurns()
+    await waitFor(() => expect(answered.map((event) => event.messageId)).toHaveLength(3))
+    // The three count against the limit when they arrive, not again now: only
+    // the new message meets it.
+    expect(answered.map((event) => event.messageId)).toEqual(["w1", "w2", "w3"])
+    expect(answered[0].segments).toContainEqual(photo)
+    expect(observed).toEqual(["w1", "w2", "w3", "new"])
+    expect(await statusOf("new")).toMatchObject({ recoveryReason: "policy_blocked" })
+    expect((await statusOf("w1"))?.automationFanOut).toMatchObject({ workflowTriggers: [] })
+  })
+
+  it("starts nothing for a connection that did not come up", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const resume = jest.spyOn(bus, "resumeStrandedQueuedJobs")
+    await enqueueConnectorInboundJob(privateEvent(adapterId, "w"), "queue")
+    const start = await bus.queueBacklogFirst(adapterId)
+    start(false)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(resume).not.toHaveBeenCalled()
+  })
+
+  it("keeps the question open whether the AI speaks up in a group", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const seen: string[] = []
+    bus.routeHandler = async (_event, decision) => void seen.push(decision)
+    const event: NormalizedInboundEvent = {
+      ...privateEvent(adapterId, "g"),
+      channel: { id: "ch_g", kind: "group" },
+    }
+    await getDb().adapterInstances.update(adapterId, { inboundActivationPolicy: "always" })
+    await upsertByConversationKey({
+      conversationKey: event.conversationKey,
+      sessionId: "s1",
+      groupAutoSpeak: { enabled: true } as never,
+    })
+    await updateAdapterInstance(adapterId, { enabled: false })
+    await bus.dispatchInboundFull(event)
+    // Nobody addressed the bot, so the chat shows nothing, but it is not refused.
+    expect(seen).toEqual([])
+    expect(await statusOf("g")).toMatchObject({ status: "queued", keptWhileOff: {} })
+
+    await turnOnAdapterInstance(adapterId, "continue")
+    await bus.resumeDurableInboundJobs()
+    await bus.flushInboundTurns()
+    expect(seen).toEqual(["ai-run"])
+  })
+
+  it("comes back to a message that was still on its way into the backlog", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const strand = jest.spyOn(bus as unknown as { strand(key: string): void }, "strand")
+    let decided = false
+    bus.routeHandler = async (_event, decision) => {
+      if (decision !== "manual-store" || decided) return
+      decided = true
+      await turnOnAdapterInstance(adapterId, "continue")
+    }
+    await updateAdapterInstance(adapterId, { enabled: false })
+    const event = privateEvent(adapterId, "between")
+    await bus.dispatchInboundFull(event)
+    expect(strand).toHaveBeenCalledWith(event.conversationKey)
+  })
+
+  it("answers a backlog longer than the queue, all of it and in order", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const answered: string[] = []
+    const gate = deferred()
+    bus.routeHandler = async (event, decision) => {
+      if (decision !== "ai-run") return
+      answered.push(event.messageId)
+      await gate.promise
+    }
+    const ids = Array.from({ length: 102 }, (_, index) => `w${index}`)
+    const jobs = await Promise.all(
+      ids.map((id) => enqueueConnectorInboundJob(privateEvent(adapterId, id), "queue"))
+    )
+    await Promise.all(
+      jobs.map((job, index) =>
+        getDb().connectorInboundJobs.update(job.id, {
+          createdAt: job.createdAt - 1_000 + index,
+          keptWhileOff: { observed: true },
+        })
+      )
+    )
+    await bus.resumeStrandedQueuedJobs()
+    expect(await getDb().connectorInboundJobs.where("status").equals("history_only").count()).toBe(
+      0
+    )
+    gate.resolve()
+    await bus.flushInboundTurns()
+    expect(answered).toHaveLength(100)
+    await bus.resumeStrandedQueuedJobs()
+    await bus.flushInboundTurns()
+    expect(answered).toEqual(ids)
+  }, 30_000)
+
+  it("runs what the Host owes a room as such, also in front of a new message", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const seen: string[] = []
+    const gate = deferred()
+    bus.routeHandler = async (event, decision) => {
+      seen.push(`${event.messageId}:${decision}`)
+      if (event.messageId === "first") await gate.promise
+    }
+    await bus.dispatchInboundFull(privateEvent(adapterId, "first"))
+    await bus.enqueueAutomatedRoomTurn({
+      binding: {
+        platform: "telegram",
+        adapterId,
+        conversationKey: `telegram:${adapterId}:chatA`,
+        conversationRef: { platform: "telegram", adapterId },
+        scopeKind: "group",
+      },
+      sessionId: "s_room",
+      text: "<background-results>",
+      deliveryId: "d-9",
+      producer: "background-result",
+      targetMemberIds: [],
+    })
+    await updateAdapterInstance(adapterId, { enabled: false })
+    gate.resolve()
+    await bus.flushInboundTurns()
+    // Nobody in the chat wrote it, so the chat does not show it.
+    expect(seen).toEqual(["first:ai-run"])
+
+    await turnOnAdapterInstance(adapterId, "continue")
+    await bus.queueBacklogFirst(adapterId)
+    await bus.dispatchInboundFull({
+      ...privateEvent(adapterId, "new"),
+      timestamp: Date.now() + 1_000,
+    })
+    await bus.flushInboundTurns()
+    expect(seen.slice(1)).toEqual(["cognia-automated:d-9:ai-run", "new:ai-run"])
+  })
 })

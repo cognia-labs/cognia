@@ -19901,6 +19901,22 @@
               "executionRunId": {
                 "type": "string",
                 "minLength": 1
+              },
+              "receiver": {
+                "type": "object",
+                "required": ["members"],
+                "properties": {
+                  "chat": {
+                    "type": "string"
+                  },
+                  "members": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
               }
             },
             "additionalProperties": false

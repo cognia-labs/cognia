@@ -34,6 +34,7 @@
  *   controller.abort()
  */
 
+import Dexie from "dexie"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import {
   personalDisclosureContextForJob,
@@ -59,6 +60,9 @@ import {
   recordPersonalSinkReceipt,
 } from "@/lib/execution/personal-sink"
 import {
+  CONNECTION_OFF_ERROR,
+  KEPT_AS_RECORD_ERROR,
+  listWaitingAiReplies,
   listUnsettledCardIds,
   expirePendingReceipts,
   deleteOutboundJob,
@@ -85,6 +89,8 @@ import {
   OUTBOUND_DUE_BATCH_SIZE,
   updateOutboundAuthorization,
 } from "@/lib/db/outbound-jobs"
+import { isOwnedElsewhere } from "@/lib/placement/ownership"
+import { offPeriodHold, queuedAt, type OffPeriodHold } from "./off-period"
 import { resolveInboxSuppression } from "./policy-resolve"
 import { transitionIntent } from "@/lib/db/notification-delivery"
 import { cancelTimersFor } from "@/lib/db/notification-timers"
@@ -120,6 +126,11 @@ import {
 import { createTokenBucket, type TokenBucket } from "./rate-limit"
 import { recordDeliveredMessage } from "./delivered-messages"
 import { prepareDraftRow } from "@/lib/db/connector-drafts"
+import {
+  CONVERSATION_TAKEN_OVER,
+  readConversationReplyPolicy,
+  replyDraftRequest,
+} from "./held-reply"
 import type {
   DeliveryDecision,
   DeliveryPlanInput,
@@ -801,6 +812,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             },
             source: job.source,
             ...(job.proactivePushKey ? { proactivePushKey: job.proactivePushKey } : {}),
+            ...(job.aiReply ? { aiReply: job.aiReply } : {}),
             ...(job.source === "workflow" && job.sourceWorkflow
               ? { sourceWorkflow: job.sourceWorkflow }
               : {}),
@@ -1068,6 +1080,110 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     return false
   }
 
+  /**
+   * Whether the conversation still lets the AI send this answer by itself, or a
+   * person had it sent. A read that fails throws: not knowing is not permission
+   * to speak.
+   */
+  async function aiReplyAllowed(job: OutboundJobRow): Promise<boolean> {
+    if (!job.aiReply || job.resentAt !== undefined) return true
+    const { adapterId, conversationKey, characterId } = job.aiReply
+    const policy = await readConversationReplyPolicy(adapterId, conversationKey, characterId)
+    return policy.permission === "send"
+  }
+
+  /**
+   * A person took the conversation over before this answer left: it becomes
+   * their draft, and the job goes with it. A crash in between leaves the job
+   * dead-lettered with the reason, never both waiting and drafted. One the chat
+   * shows in part already is no draft: sent again it would repeat that part, so
+   * the job keeps what is left of it for the person to resume.
+   */
+  async function keepAiReplyAsDraft(
+    job: OutboundJobRow,
+    request: OutboundJobRow["request"],
+    claimed: boolean
+  ): Promise<void> {
+    const { conversationKey, sessionId } = job.aiReply!
+    if (job.deliveredParts?.length) {
+      const reason = CONVERSATION_TAKEN_OVER
+      const message = "A person took over after part of the reply was sent"
+      const held = await holdOutboundForAuthorization(job.id, {
+        errorCode: reason,
+        message,
+        claimed,
+      })
+      if (held)
+        await appendAudit({
+          adapterId: job.adapterId,
+          kind: "delivery.deadlettered",
+          at: clock(),
+          conversationKey: job.conversationKey,
+          idempotencyKey: request.metadata.idempotencyKey,
+          reason,
+          message,
+        })
+      return
+    }
+    const personalExecutionRunId = `execution:job:outbound:${job.id}`
+    const adapter = opts.adapters.get(job.adapterId)
+    const personal = await checkPersonalSink(
+      { executionRunId: personalExecutionRunId },
+      { kind: "host-local" },
+      request,
+      { kind: "connector-draft", conversationKey }
+    )
+    const draft =
+      personal.outcome === "allow"
+        ? await prepareDraftRow({
+            personalExecutionRunId,
+            conversationKey,
+            sessionId,
+            segments: request.segments,
+            sourceMessageId: request.metadata.sourceMessageId,
+            outboundPreview: replyDraftRequest({
+              ...request,
+              conversationRef: { ...request.conversationRef, adapterId: job.adapterId },
+            }),
+          })
+        : undefined
+    const held = await holdOutboundForAuthorization(job.id, {
+      errorCode: draft ? CONVERSATION_TAKEN_OVER : "personal_withheld",
+      message: draft
+        ? `A person took over; the reply is kept as draft ${draft.id}`
+        : "Personal content cannot enter a Host draft",
+      ...(draft ? { draft } : {}),
+      claimed,
+    })
+    if (!held) return
+    if (request.metadata.streamKey)
+      await adapter
+        ?.cancelStreamReply?.({
+          conversationRef: request.conversationRef,
+          streamKey: request.metadata.streamKey,
+        })
+        .catch(() => undefined)
+    if (!draft) {
+      await sendPersonalDeliveryNotice(adapter, job.conversationKey, request, false)
+      return
+    }
+    await deleteOutboundJob(job.id)
+    await appendAudit({
+      adapterId: job.adapterId,
+      kind: "draft.prepared",
+      at: clock(),
+      conversationKey,
+      idempotencyKey: request.metadata.idempotencyKey,
+      reason: CONVERSATION_TAKEN_OVER,
+      fields: {
+        draftId: draft.id,
+        ...(request.metadata.sourceMessageId
+          ? { sourceMessageId: request.metadata.sourceMessageId }
+          : {}),
+      },
+    })
+  }
+
   function raceRunnerSignal<T>(promise: Promise<T>): Promise<T> {
     if (opts.signal.aborted) return Promise.reject(new RunnerAbortedError())
     return new Promise<T>((resolve, reject) => {
@@ -1176,6 +1292,30 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
    * Process a single outbound job. Called inside a conversation lane so
    * ordering is guaranteed within each conversation.
    */
+  const requestOf = ({ request }: OutboundJobRow): OutboundJobRow["request"] =>
+    request.deliveryTarget
+      ? { ...request, conversationRef: request.deliveryTarget.conversationRef }
+      : { ...request }
+
+  /** An instance a paired host took over is not off; it does not run here. */
+  const offHoldOf = (row: AdapterInstanceRow, job: OutboundJobRow): OffPeriodHold | undefined =>
+    isOwnedElsewhere(row.owner) ? undefined : offPeriodHold(row, queuedAt(job))
+
+  async function leaveUnsentWhileOff(job: OutboundJobRow, hold: OffPeriodHold): Promise<void> {
+    const reason = hold === "record" ? KEPT_AS_RECORD_ERROR : CONNECTION_OFF_ERROR
+    const message = hold === "record" ? "The connection was off" : "The connection is off"
+    await markDeadlettered(job.id, reason, message)
+    await appendAudit({
+      adapterId: job.adapterId,
+      kind: "delivery.deadlettered",
+      at: clock(),
+      conversationKey: job.conversationKey,
+      idempotencyKey: job.request.metadata.idempotencyKey,
+      reason,
+      message,
+    })
+  }
+
   async function processJob(
     jobId: string,
     adapterId: string,
@@ -1227,10 +1367,25 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     }
 
     const { conversationKey } = job
-    let request = job.request.deliveryTarget
-      ? { ...job.request, conversationRef: job.request.deliveryTarget.conversationRef }
-      : { ...job.request }
+    let request = requestOf(job)
     const { idempotencyKey } = request.metadata
+
+    // ── Connection off ────────────────────────────────────────────────────
+    // Not retried and in nobody's way: it waits for the person who turns the
+    // connection on again. Asked once more right before the wire.
+    let adapterRow: AdapterInstanceRow | undefined
+    if (adapterCache?.has(adapterId)) {
+      adapterRow = adapterCache.get(adapterId)
+    } else {
+      adapterRow = await getAdapterInstance(adapterId)
+      adapterCache?.set(adapterId, adapterRow)
+    }
+    const offHold = adapterRow && offHoldOf(adapterRow, job)
+    if (offHold) {
+      await leaveUnsentWhileOff(job, offHold)
+      return
+    }
+
     const ephemeral = request.metadata.larkEphemeral !== undefined
     const ephemeralAdapter = ephemeral ? opts.adapters.get(adapterId) : undefined
     if (
@@ -1270,19 +1425,21 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       return
     }
 
+    // ── Taken over by a person ────────────────────────────────────────────
+    // Before the mute and retry gates, so the person finds the draft now and
+    // not when the job is next due. Asked again right before the wire; a read
+    // that fails here is left to that check.
+    if (!(await aiReplyAllowed(job).catch(() => true))) {
+      await keepAiReplyAsDraft(job, request, false)
+      return
+    }
+
     // ── Cross-pass FIFO guard ─────────────────────────────────────────────
     // The drain resolves the true conversation head before entering this
     // lane. Rechecking every older row here turns a 1,000-job FIFO burst into
     // an O(n²) IndexedDB scan as terminal predecessors accumulate.
 
     // ── Muted / quiet-hours check ─────────────────────────────────────────
-    let adapterRow: AdapterInstanceRow | undefined
-    if (adapterCache?.has(adapterId)) {
-      adapterRow = adapterCache.get(adapterId)
-    } else {
-      adapterRow = await getAdapterInstance(adapterId)
-      adapterCache?.set(adapterId, adapterRow)
-    }
     if (adapterRow) {
       let convOverride: ConversationOverrideRow | null
       if (overrideCache?.has(conversationKey)) {
@@ -1915,16 +2072,20 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     let wireStartedAt: number | undefined
     let preWireAbort:
       | "stopped"
+      | "connection_off"
       | "adapter_removed"
       | "adapter_rotated"
       | "not_owned"
       | "notification_revoked"
       | "proactive_push_off"
+      | "taken_over"
+      | "reply_policy_unavailable"
       | "muted"
       | "quiet_hours"
       | "card_expired"
       | "card_settled"
       | null = null
+    let preWireOffHold: OffPeriodHold | undefined
     let preWireMuteScope: "adapter" | "conversation" | undefined
     let preWireDeferUntil: number | undefined
     let preWireQuietHours: { from: string; to: string; tz: string } | undefined
@@ -1983,6 +2144,11 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         return false
       }
       if (liveAdapterRow) {
+        preWireOffHold = offHoldOf(liveAdapterRow, job)
+        if (preWireOffHold) {
+          preWireAbort = "connection_off"
+          return false
+        }
         const liveSuppression = resolveInboxSuppression(liveAdapterRow, liveOverride)
         if (liveSuppression.muted) {
           preWireAbort = "muted"
@@ -2035,6 +2201,12 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           preWireAbort = "adapter_rotated"
           return false
         }
+      }
+      // Last, so nothing stands between a person taking over and the wire.
+      const allowed = await raceRunnerSignal(aiReplyAllowed(job).catch(() => undefined))
+      if (!allowed) {
+        preWireAbort = allowed === undefined ? "reply_policy_unavailable" : "taken_over"
+        return false
       }
       return true
     }
@@ -2201,6 +2373,23 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           idempotencyKey,
           reason: "opt_in_off",
         })
+        return
+      }
+      if (preWireAbort === "connection_off") {
+        await leaveUnsentWhileOff(job, preWireOffHold!)
+        return
+      }
+      if (preWireAbort === "taken_over") {
+        await keepAiReplyAsDraft(job, originalRequest, true)
+        return
+      }
+      if (preWireAbort === "reply_policy_unavailable") {
+        await unclaimSending(
+          job.id,
+          "reply_policy_unavailable",
+          "The conversation's settings could not be read",
+          clock() + BASE_BACKOFF_MS
+        )
         return
       }
       if (preWireAbort === "card_settled" || preWireAbort === "card_expired") {
@@ -2610,6 +2799,22 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   const unsubscribeCardSettlement = subscribePendingCardSettlement((jobId) => {
     void flushPendingCardSettlement(jobId)
   })
+  // Not due yet is not out of reach: once a person takes over, what the AI still
+  // had to say there becomes their draft now, not when its time comes.
+  const takenOver = Dexie.liveQuery(async () => {
+    const refused: OutboundJobRow[] = []
+    for (const job of await listWaitingAiReplies(clock()))
+      if (!(await aiReplyAllowed(job).catch(() => true))) refused.push(job)
+    return refused
+  }).subscribe({
+    next: (jobs) => {
+      for (const job of jobs)
+        void keepAiReplyAsDraft(job, requestOf(job), false).then(wake, (err) =>
+          console.error("[outbound-runner] keeping a reply as a draft failed:", err)
+        )
+    },
+    error: (err) => console.error("[outbound-runner] watching for take-overs failed:", err),
+  })
   const preWireTasks = new Set<Promise<void>>()
 
   let cursor: { pending: number; failed: number } | undefined
@@ -2808,6 +3013,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   } finally {
     unsubscribeEnqueue()
     unsubscribeCardSettlement()
+    takenOver.unsubscribe()
     if (preWireTasks.size > 0) {
       await Promise.allSettled(Array.from(preWireTasks))
     }

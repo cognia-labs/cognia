@@ -458,6 +458,7 @@ describe("ConnectorBus callback decisions", () => {
     async (injectionProtection) => {
       const onDecision = jest.fn()
       jest.mocked(getAdapterInstance).mockResolvedValue({
+        enabled: true,
         promptInjectionProtection: injectionProtection,
         settings: {},
       } as never)

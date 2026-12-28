@@ -11,8 +11,10 @@ import { mergeTelegramAlbumEdit } from "@/lib/connectors/adapters/telegram/album
 import type { ActiveRunDispatchMode } from "@cognia/plugin-contract/types/connectors/policy"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { CONVERSATION_KEY_SEP } from "@cognia/plugin-contract/types/connectors/event"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import type { ConnectorInboundJobRow } from "./connector-types"
 import { append as appendAudit } from "./connector-audit"
+import { emitNotificationProjectionWake } from "./notification-projection-work"
 import { getDb, withDbReopenRetry } from "./schema"
 import {
   inboundEditRevision,
@@ -565,6 +567,51 @@ export async function claimConnectorInboundJob(
   })
 }
 
+/** Record what a message that waits for its connection had when it arrived. The first record stands. */
+export async function markConnectorInboundJobKeptWhileOff(
+  id: string,
+  kept: NonNullable<ConnectorInboundJobRow["keptWhileOff"]>
+): Promise<void> {
+  const { connectorInboundJobs } = getDb()
+  await connectorInboundJobs
+    .where("id")
+    .equals(id)
+    .modify((job) => {
+      if (PENDING_STATUSES.has(job.status))
+        job.keptWhileOff = {
+          ...kept,
+          ...job.keptWhileOff,
+          ...(kept.observed && { observed: true }),
+        }
+    })
+}
+
+/** Hand a claimed job back untouched, before anything it asks for was started. */
+export async function releaseConnectorInboundJob(
+  id: string,
+  claim: ConnectorInboundJobClaimFence
+): Promise<boolean> {
+  return withDbReopenRetry(() => {
+    const db = getDb()
+    return db.transaction("rw", db.connectorInboundJobs, async () => {
+      const current = await db.connectorInboundJobs.get(id)
+      if (
+        current?.status !== "running" ||
+        current.leaseOwner !== claim.leaseOwner ||
+        current.attempts !== claim.attempts
+      )
+        return false
+      await db.connectorInboundJobs.update(id, {
+        status: current.dispatchMode === "steer" ? "steering" : "queued",
+        leaseOwner: undefined,
+        leaseExpiresAt: undefined,
+        updatedAt: Date.now(),
+      })
+      return true
+    })
+  })
+}
+
 export async function claimNextConnectorInboundJob(
   conversationKey: string,
   options: { leaseOwner: string; leaseMs: number; now?: number }
@@ -864,80 +911,196 @@ export async function retryConnectorInboundJobFromStart(
   )
 }
 
+/** Where a linked run can be ended from here: it is parked, neither working nor over. */
+const PARKED_RUN_STATUSES = new Set<ExecutionRun["status"]>([
+  "recovery_required",
+  "paused",
+  "waiting",
+  "queued",
+])
+
+type LinkedInboundJob = Pick<ConnectorInboundJobRow, "executionRunId">
+type ExecutionRunsModule = typeof import("./execution-runs")
+
+/** The caller's transaction covers `executionRuns`. */
+async function parkedRunOf(job: LinkedInboundJob): Promise<ExecutionRun | undefined> {
+  const run = job.executionRunId ? await getDb().executionRuns.get(job.executionRunId) : undefined
+  return run && PARKED_RUN_STATUSES.has(run.status) ? run : undefined
+}
+
+function pendingInterruptsOf(runId: string) {
+  return getDb().executionRunInterrupts.where("[runId+status]").equals([runId, "pending"])
+}
+
+function endParkedRunTables(runs: ExecutionRunsModule) {
+  const db = getDb()
+  return [db.executionRunInterrupts, ...runs.jobExecutionTables(db)]
+}
+
 /**
- * Reconcile non-terminal execution runs (and their pending interrupts / parent
- * delegations) whose inbound recovery material was just swept after 30 days or
- * explicitly dismissed, preventing permanently stuck unresumable/unstoppable
- * task cards (W08).
+ * End the parked run behind a stopped inbound message, with every approval it
+ * still waits for. Runs in the caller's transaction ({@link endParkedRunTables}),
+ * so nothing here may await anything but Dexie, and any failure rolls all of it
+ * back. An approval someone is answering right now is such a failure: its effect
+ * may already be running.
  */
-async function reconcileRemovedRecoveryJobs(
-  jobs: readonly ConnectorInboundJobRow[],
+async function endParkedRunInsideTransaction(
+  runs: ExecutionRunsModule,
+  job: LinkedInboundJob,
   summary: string,
+  now: number
+): Promise<ExecutionRun | undefined> {
+  const run = await parkedRunOf(job)
+  if (!run) return undefined
+  for (const { id, decidingClaim } of await pendingInterruptsOf(run.id).toArray()) {
+    if (decidingClaim) {
+      // Only a claim nobody renews any more, which a crash leaves behind.
+      await runs.releaseExecutionRunInterruptClaim(
+        id,
+        decidingClaim.token,
+        now - runs.INTERRUPT_CLAIM_MAX_AGE_MS
+      )
+    }
+    if (!(await runs.finishExecutionRunInterrupt(run.id, id, "expired", now))) {
+      throw new Error(`Approval ${id} of run ${run.id} is being answered`)
+    }
+  }
+  await runs.appendRunEventInsideTransaction(
+    getDb(),
+    run.id,
+    runs.semanticRunEvent("run.cancelled", { summary }, { ts: now })
+  )
+  return run
+}
+
+/** What a committed end still owes: the notification wake, and a look at the parent delegation. */
+async function announceEndedRun(run: ExecutionRun): Promise<void> {
+  emitNotificationProjectionWake()
+  if (!run.parentRunId) return
+  // The delegation reconciler looks at the parent again on its own clock, so a
+  // failure here delays it and undoes nothing.
+  await import("@/lib/execution/delegation-bridge")
+    .then(({ maybeSettleDelegation }) => maybeSettleDelegation(run.parentRunId!))
+    .catch(() => undefined)
+}
+
+/** What abandoning a stopped inbound message ends or leaves waiting besides the message. */
+export interface InboundRecoveryEffects {
+  /** The linked run, when it is parked and would be cancelled. */
+  run?: { title: string }
+  /** Approvals and questions of that run which would expire. */
+  pendingApprovals: number
+  /** The open delegation that run works for. It stays open, waiting for a person. */
+  delegation?: { title: string }
+}
+
+/** `undefined` when the message no longer waits for a decision, or changed since `expectedUpdatedAt`. */
+export async function readInboundRecoveryEffects(
+  id: string,
+  expectedUpdatedAt?: number
+): Promise<InboundRecoveryEffects | undefined> {
+  const db = getDb()
+  return db.transaction(
+    "r",
+    db.connectorInboundJobs,
+    db.executionRuns,
+    db.executionRunInterrupts,
+    async () => {
+      const job = await db.connectorInboundJobs.get(id)
+      if (
+        job?.status !== "recovery_required" ||
+        (expectedUpdatedAt !== undefined && job.updatedAt !== expectedUpdatedAt)
+      )
+        return undefined
+      const run = await parkedRunOf(job)
+      if (!run) return { pendingApprovals: 0 }
+      const pendingApprovals = await pendingInterruptsOf(run.id).count()
+      const parent = run.parentRunId ? await db.executionRuns.get(run.parentRunId) : undefined
+      const waits =
+        parent?.kind === "delegation" &&
+        !["completed", "failed", "cancelled"].includes(parent.status)
+      return {
+        run: { title: run.title },
+        pendingApprovals,
+        ...(waits ? { delegation: { title: parent.title } } : {}),
+      }
+    }
+  )
+}
+
+/**
+ * End the runs whose inbound recovery material was just swept after 30 days,
+ * preventing permanently stuck unresumable/unstoppable task cards (W08).
+ */
+async function endRunsOfSweptJobs(
+  jobs: readonly ConnectorInboundJobRow[],
   now: number
 ): Promise<void> {
   const linked = jobs.filter(
-    (job) =>
-      (job.status === "recovery_required" || job.status === "failed") &&
-      typeof job.executionRunId === "string" &&
-      job.executionRunId.length > 0
+    (job) => (job.status === "recovery_required" || job.status === "failed") && job.executionRunId
   )
   if (linked.length === 0) return
   try {
-    const [
-      { getExecutionRun, runEventJournal, semanticRunEvent },
-      { expireRunInterruptFromSource },
-      { maybeSettleDelegation },
-    ] = await Promise.all([
-      import("@/lib/db/execution-runs"),
-      import("@/lib/execution/run-control"),
-      import("@/lib/execution/delegation-bridge"),
-    ])
-    const db = getDb()
+    const runs = await import("./execution-runs")
     for (const job of linked) {
-      const runId = job.executionRunId!
-      const run = await getExecutionRun(runId).catch(() => undefined)
-      if (!run) continue
-      if (
-        run.status !== "recovery_required" &&
-        run.status !== "paused" &&
-        run.status !== "waiting" &&
-        run.status !== "queued"
-      ) {
-        continue
-      }
-      const pendingInterrupts = await db.executionRunInterrupts
-        .where("[runId+status]")
-        .equals([run.id, "pending"])
-        .toArray()
-        .catch(() => [])
-      for (const interrupt of pendingInterrupts) {
-        await expireRunInterruptFromSource(run.id, interrupt.id, now).catch(() => undefined)
-      }
-      await runEventJournal
-        .append(run.id, semanticRunEvent("run.cancelled", { summary }, { ts: now }))
+      const ended = await getDb()
+        .transaction("rw", endParkedRunTables(runs), () =>
+          endParkedRunInsideTransaction(
+            runs,
+            job,
+            "Inbound recovery material expired after retention window",
+            now
+          )
+        )
         .catch(() => undefined)
-      if (run.parentRunId) {
-        await maybeSettleDelegation(run.parentRunId).catch(() => undefined)
-      }
+      if (ended) await announceEndedRun(ended)
     }
   } catch {
     // Best-effort reconciliation; retention cleanup itself already committed.
   }
 }
 
+/**
+ * Abandon a stopped inbound message: the job, the run it left behind and that
+ * run's open approvals end in one transaction, or none of them does and this
+ * rejects. `false` means the message was already decided or has changed, and
+ * nothing was ended.
+ */
 export async function dismissConnectorInboundJobRecovery(
   id: string,
   options: RecoveryDecisionOptions = {}
 ): Promise<boolean> {
   const now = options.now ?? Date.now()
-  const dismissed = await applyRecoveryDecision(id, "dismiss", { ...options, now }, (current) => ({
-    status: "dismissed",
-    recoveryReason: "operator_dismissed",
-    updatedAt: now,
-    ...terminalPayload(current),
-  }))
-  if (!dismissed) return false
-  await reconcileRemovedRecoveryJobs([dismissed], "Inbound recovery dismissed by operator", now)
+  // Loaded first: awaiting a module inside the transaction would commit it early.
+  const runs = await import("./execution-runs")
+  const db = getDb()
+  const outcome = await db.transaction(
+    "rw",
+    [db.connectorInboundJobs, db.connectorAudit, ...endParkedRunTables(runs)],
+    async () => {
+      const dismissed = await applyRecoveryDecision(
+        id,
+        "dismiss",
+        { ...options, now },
+        (current) => ({
+          status: "dismissed",
+          recoveryReason: "operator_dismissed",
+          updatedAt: now,
+          ...terminalPayload(current),
+        })
+      )
+      if (!dismissed) return undefined
+      const run = await endParkedRunInsideTransaction(
+        runs,
+        dismissed,
+        "Inbound recovery dismissed by operator",
+        now
+      )
+      return { run }
+    }
+  )
+  if (!outcome) return false
+  if (outcome.run) await announceEndedRun(outcome.run)
   return true
 }
 
@@ -1013,11 +1176,7 @@ export async function sweepTerminalConnectorInboundJobs(
       await db.connectorInboundJobs.bulkDelete(eligible.map((row) => row.id))
       return eligible
     })
-    await reconcileRemovedRecoveryJobs(
-      removed,
-      "Inbound recovery material expired after retention window",
-      now
-    )
+    await endRunsOfSweptJobs(removed, now)
     return removed.length
   }
   return victims.length
@@ -1026,7 +1185,7 @@ export async function sweepTerminalConnectorInboundJobs(
 /** Commit observer intake separately from the main responder's durable lifecycle. */
 export async function acceptConnectorAutomationFanOut(
   id: string,
-  options: { completeJobOnSettle?: boolean } = {}
+  options: { completeJobOnSettle?: boolean; workflowTriggers?: string[] } = {}
 ): Promise<boolean> {
   const db = getDb()
   return db.transaction("rw", db.connectorInboundJobs, db.conversationOverrides, async () => {
@@ -1053,6 +1212,7 @@ export async function acceptConnectorAutomationFanOut(
         state: "pending",
         acceptedAt: job.createdAt,
         ...(options.completeJobOnSettle ? { completeJobOnSettle: true as const } : {}),
+        ...(options.workflowTriggers ? { workflowTriggers: options.workflowTriggers } : {}),
       },
     })
     return true
@@ -1110,6 +1270,8 @@ export async function settleConnectorAutomationFanOut(id: string): Promise<void>
 export interface ConnectorAutomationHandOff {
   event: NormalizedInboundEvent
   taken: { workflows?: true; bots?: true }
+  /** The only workflow triggers it may go to; absent when they are not known. */
+  workflowTriggers?: string[]
   retryInstallationIds?: string[]
 }
 
@@ -1148,6 +1310,7 @@ export async function beginConnectorAutomationHandOff(
             ? withInboundEdit(row.event, row.pendingEdit)
             : row.event,
         taken: receipt.taken ?? {},
+        ...(receipt.workflowTriggers ? { workflowTriggers: receipt.workflowTriggers } : {}),
         ...(receipt.retryInstallationIds
           ? { retryInstallationIds: receipt.retryInstallationIds }
           : {}),
@@ -1181,7 +1344,8 @@ export async function deferConnectorAutomationFanOut(
  */
 export async function acceptConnectorSystemEvent(
   event: NormalizedInboundEvent,
-  now: number
+  now: number,
+  workflowTriggers?: string[]
 ): Promise<ConnectorInboundJobRow | undefined> {
   const db = getDb()
   // Not the message id: an adapter builds that itself for a gesture. Without
@@ -1204,7 +1368,7 @@ export async function acceptConnectorSystemEvent(
     createdAt: now,
     updatedAt: now,
   })
-  if (!(await acceptConnectorAutomationFanOut(id))) return undefined
+  if (!(await acceptConnectorAutomationFanOut(id, { workflowTriggers }))) return undefined
   return db.connectorInboundJobs.get(id)
 }
 

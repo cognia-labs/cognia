@@ -15,6 +15,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   onRemoteRecoveryResolved,
+  toInboundRecoveryJob,
   type InboundRecoveryJob,
 } from "@/lib/connectors/inbound-recovery"
 import { useInboxWriteReadiness } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
@@ -64,7 +65,7 @@ export function useInboundRecoveryJobs(conversationKey = ""): InboundRecoveryJob
       .equals(conversationKey)
       .filter((job) => job.status === "recovery_required")
       .toArray()
-    return { epoch: dbEpoch, conversationKey, rows }
+    return { epoch: dbEpoch, conversationKey, rows: rows.map(toInboundRecoveryJob) }
   }, [conversationKey, dbEpoch, remote, revision, canRead])
   return canRead &&
     result &&

@@ -43,6 +43,7 @@ import type {
 import { safeSendPrompt } from "@/lib/connectors/ai-loop/safe-send-prompt"
 import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
 import { appendAudit } from "@/lib/connectors/audit"
+import { watchReplyStop, type ReplyStopReason } from "@/lib/connectors/held-reply"
 import {
   CONNECTOR_TURN_TIMEOUT_MS,
   makeImPermissionResponder,
@@ -183,6 +184,8 @@ export interface ConnectorGoalDriverRoute {
 interface ActiveConnectorGoalDriver {
   sessionId: string
   route: ConnectorGoalDriverRoute
+  /** Go on in another conversation, under that one's settings. */
+  moveTo(next: ConnectorGoalDriverRoute): void
   controller: AbortController
   externalSignal?: AbortSignal
   goalGenerationId?: string
@@ -199,7 +202,7 @@ export function retargetConnectorGoalDriver(
 ): boolean {
   const active = runningDrivers.get(goalId)
   if (!active) return false
-  active.route = { ...next }
+  active.moveTo(next)
   return true
 }
 
@@ -211,7 +214,7 @@ export function retargetConnectorGoalDriversForSession(
   let updated = 0
   for (const active of runningDrivers.values()) {
     if (active.sessionId !== sessionId) continue
-    active.route = { ...next }
+    active.moveTo(next)
     updated += 1
   }
   return updated
@@ -229,7 +232,9 @@ export function retargetConnectorGoalDriversForSession(
  * / Allow-for-session card goes to the conversation, answerable by the
  * `/goal` sender or an operator, and the turn waits for the tap. Turns get
  * the connector turn timeout so that wait can resolve. An Allow or Deny is a
- * decision and the loop carries on. A card that could not be shown, or that
+ * decision and the loop carries on. When a person takes the conversation over
+ * or turns its connection off, the turn stops and the goal is paused; whoever
+ * wants it to go on resumes it. A card that could not be shown, or that
  * expired untapped, is handed to the runner's unattended responder: the tool
  * is denied, the goal pauses `needs_approval`, and the conversation is told
  * which tools.
@@ -262,8 +267,38 @@ export function startConnectorGoalDriver(
   const unregisterAbort = deps.run
     ? (getGoalRuntime().registerAbortController?.(args.goalId, controller) ?? (() => undefined))
     : () => undefined
+  const stopFor = (reason: ReplyStopReason) => {
+    if (controller.signal.aborted) return
+    controller.abort(reason)
+    const { adapterId, conversationKey } = activeDriver.route
+    void Promise.all([
+      getGoalRuntime().pauseGoal(args.goalId),
+      appendAudit({
+        adapterId,
+        kind: "inbound.policy_blocked",
+        at: Date.now(),
+        conversationKey,
+        reason,
+        message: "The goal was paused",
+        fields: { goalId: args.goalId },
+      }),
+    ]).catch((err) =>
+      log?.warn?.("Connector goal could not be paused", {
+        goalId: args.goalId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    )
+  }
+  const watchRoute = ({ adapterId, conversationKey }: ConnectorGoalDriverRoute) =>
+    watchReplyStop(adapterId, conversationKey, stopFor)
+  let unwatchRoute = () => {}
   const activeDriver: ActiveConnectorGoalDriver = {
     sessionId: args.sessionId,
+    moveTo(next) {
+      activeDriver.route = { ...next }
+      unwatchRoute()
+      unwatchRoute = watchRoute(next)
+    },
     route: {
       adapterId: args.adapterId,
       conversationKey: args.conversationKey,
@@ -276,6 +311,7 @@ export function startConnectorGoalDriver(
     ...(args.goalGenerationId !== undefined ? { goalGenerationId: args.goalGenerationId } : {}),
   }
   runningDrivers.set(args.goalId, activeDriver)
+  unwatchRoute = watchRoute(activeDriver.route)
 
   const enqueue = deps.enqueue ?? enqueueOutbound
   const makeResponder = deps.makeResponder ?? makeImPermissionResponder
@@ -300,7 +336,7 @@ export function startConnectorGoalDriver(
     })(request)
   }
 
-  const post = async (text: string): Promise<unknown> => {
+  const post = async (text: string, isAnswer = false): Promise<unknown> => {
     const route = activeDriver.route
     if (!hasNoLeakingPii(text)) {
       await appendAudit({
@@ -324,6 +360,15 @@ export function startConnectorGoalDriver(
         metadata: { idempotencyKey: newIdempotencyKey() },
       },
       source: "ai-run",
+      ...(isAnswer
+        ? {
+            aiReply: {
+              adapterId: route.adapterId,
+              conversationKey: route.conversationKey,
+              sessionId: args.sessionId,
+            },
+          }
+        : {}),
       authorization: { kind: "origin-reply", inboundConversationKey: route.conversationKey },
     })
   }
@@ -353,7 +398,7 @@ export function startConnectorGoalDriver(
             conversationKey: activeDriver.route.conversationKey,
           }),
         onTurn: async (text) => {
-          if (text.trim()) await post(text)
+          if (text.trim()) await post(text, true)
         },
         pacing: { enabled: true },
         // Connector turns resolve with no workspace (`runtime.ts` passes no
@@ -378,6 +423,7 @@ export function startConnectorGoalDriver(
         error: err instanceof Error ? err.message : String(err),
       })
     } finally {
+      unwatchRoute()
       unregisterAbort()
       if (runningDrivers.get(args.goalId) === activeDriver) {
         runningDrivers.delete(args.goalId)

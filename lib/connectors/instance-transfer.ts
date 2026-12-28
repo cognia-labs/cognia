@@ -35,6 +35,7 @@ import {
   deleteAdapterInstance,
   getAdapterInstance,
   setAdapterOutboundRecipients,
+  turnOnAdapterInstance,
   updateAdapterConfigSection,
   updateAdapterInstance,
   type AdapterInstanceInput,
@@ -134,6 +135,8 @@ export const LOCAL_ADAPTER_FIELDS = [
   // Whose credentials its turns use (ADR-0243): a person sets it on the host
   // that runs the bot, where their authorizations live; it never travels.
   "credentialLane",
+  // Which of this host's messages still wait from when it was off.
+  "offPeriod",
 ] as const satisfies readonly (keyof AdapterInstanceRow)[]
 
 type ClassifiedField =
@@ -250,6 +253,8 @@ const patchSchema = z
     transportMode: z.enum(TRANSPORT_MODES).optional(),
     settings: z.record(z.string(), z.unknown()).optional(),
     credentialsRef: credentialsRef.optional(),
+    /** The person's decision on what waits from when it was off; not a field of the row. */
+    backlog: z.enum(["continue", "record"]).optional(),
   })
   .passthrough()
 
@@ -449,6 +454,7 @@ export async function mutateAdapterInstanceOnHost(raw: unknown) {
   // visible as one made at the host.
   if (Object.keys(patch).length > 0)
     await updateAdapterConfigSection(core.id, "connection", patch, "paired-device")
+  if (core.patch.backlog) await turnOnAdapterInstance(core.id, core.patch.backlog)
   // The recipient list (ADR-0239) through its own validated writer.
   if (outboundRecipients !== undefined)
     await setAdapterOutboundRecipients(

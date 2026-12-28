@@ -23,6 +23,7 @@ import { bootReplayAllowed, heldAsLeftOver, whenBootReplayAllowed } from "@/lib/
 import { waitForConversationAutomation } from "./automation-control"
 import {
   captureSystemDeliveryContext,
+  listeningWorkflowTriggers,
   systemEventAuditFields,
   systemTargetDeliveredByUs,
   capturedSystemAuditKind,
@@ -54,6 +55,7 @@ import type {
   ConnectorInboundJobRow,
 } from "@/lib/db/connector-types"
 import { getAdapterInstance, listAdapterInstancesByType } from "@/lib/db/adapter-instances"
+import { CONNECTION_OFF_ERROR, KEPT_AS_RECORD_ERROR } from "@/lib/db/outbound-jobs"
 import { readForResolution, setStatus, setSlaDue } from "@/lib/db/conversation-overrides"
 import { computeDueAt } from "@/lib/connectors/sla"
 import { findSessionByConversationKey, findActiveSessionForConversation } from "./session-bindings"
@@ -76,9 +78,12 @@ import {
   inboundEditRevision,
   isNewerInboundEdit,
   mutationConversationMatches,
+  inboundEditBase,
   isAuthorizedInboundEdit,
+  withPendingInboundEdit,
   type InboundEditRevision,
 } from "./inbound-revision"
+import { arrivedAt, offPeriodHold, type OffPeriodHold } from "./off-period"
 import {
   invalidateTranscriptRuntime,
   withTranscriptRuntimeLock,
@@ -92,7 +97,7 @@ import {
   senderTriggerRefusal,
   type PolicyEvalState,
 } from "./policy-eval"
-import { resolveBinding, type ResolvedBinding } from "./policy-resolve"
+import { conversationCharacterId, resolveBinding, type ResolvedBinding } from "./policy-resolve"
 import { routeInboundFromComposition, toRouteDecision, type RouteDecision } from "./mode-router"
 import { resolveImEffectiveConfig } from "./effective-config"
 import { narrowAutonomy } from "@cognia/agent-config-types/agent-composition"
@@ -100,6 +105,7 @@ import { recordConnectorRouteGovernance } from "@/lib/governance/producers/conne
 import {
   ensureTriggerSubscriptions,
   findMatchingWorkflows,
+  triggerKey,
 } from "@/lib/workflow/runtime/trigger-subscriptions"
 import { trackInboxEvent } from "@/lib/telemetry/inbox-events"
 import { loadPort } from "@/lib/modules/ports"
@@ -123,6 +129,9 @@ import {
 } from "@cognia/plugin-contract/types/connectors/segment"
 import {
   claimConnectorInboundJob,
+  markConnectorInboundJobKeptWhileOff,
+  releaseConnectorInboundJob,
+  listPendingConnectorInboundJobs,
   bindConnectorInboundJobExecutionRun,
   completeConnectorInboundJob,
   acceptConnectorAutomationFanOut,
@@ -306,19 +315,40 @@ async function settleAll(work: Promise<void>[]): Promise<void> {
   if (failed?.status === "rejected") throw failed.reason
 }
 
-/** The character a conversation is bound to; a dispatch rule may still pick another for one reply. */
-function conversationCharacterId(
-  adapter: AdapterInstanceRow,
-  override: ConversationOverrideRow | null
-): string | undefined {
-  return override?.characterDisabled
-    ? undefined
-    : (override?.characterId ?? adapter.defaultCharacterId)
-}
 const MAX_PREPARING_CONVERSATIONS = 64
 const MAX_PREPARING_PER_ADAPTER = 16
 const TURN_OVERFLOW_NOTICE_COOLDOWN_MS = 60_000
 const INBOUND_JOB_LEASE_MS = 20 * 60_000
+/** A failed claim is retried here, inside the conversation's own turn, so nothing overtakes it. */
+const CLAIM_RETRY_DELAYS_MS = [250, 1_000, 3_000]
+const STRANDED_RETRY_MIN_MS = 5_000
+const STRANDED_RETRY_MAX_MS = 5 * 60_000
+
+/** When an operator told an interrupted job to run, if one did. */
+function operatorDecidedAt(job: ConnectorInboundJobRow): number | undefined {
+  return job.recoveryReason === "operator_retry_from_start" ||
+    job.recoveryReason === "operator_continue_at_safe_boundary"
+    ? job.updatedAt
+    : undefined
+}
+
+/** Work left by an earlier run waits for the boot gate, unless an operator decided it since. */
+function isHeldInboundJob(job: ConnectorInboundJobRow): boolean {
+  return heldAsLeftOver(operatorDecidedAt(job) ?? job.createdAt)
+}
+
+/** Whether a message belongs to a time its connection was off, unless an operator decided it since. */
+function messageOffHold(
+  adapterRow: AdapterInstanceRow,
+  job: ConnectorInboundJobRow
+): OffPeriodHold | undefined {
+  return offPeriodHold(adapterRow, operatorDecidedAt(job) ?? arrivedAt(job))
+}
+
+/** Changes whenever the sender edits or recalls the message. */
+function inboundMutationVersion(mutation: ConnectorInboundJobRow | undefined): string {
+  return mutation ? `${mutation.id}:${mutation.mutationRevision ?? 0}` : ""
+}
 
 /** What the persona-voice hold reads (`lib/connectors/room/persona-voices.ts`). */
 const PERSONA_VOICE_DEPS: PersonaVoiceDeps = {
@@ -433,7 +463,11 @@ export class ConnectorBus {
     string,
     Promise<{ conversations: number; executed: number; historyOnly: number }>
   >()
-  /** Debounced timer that reclaims stranded queued jobs after a claim/pipeline error. */
+  /** Queued jobs this process is preparing, or holds in a conversation's turn queue. */
+  private readonly preparingJobs = new Set<string>()
+  private readonly turnJobs = new Set<string>()
+  /** Conversations with a queued job nobody carries, and when to try it again. */
+  private readonly stranded = new Map<string, { failures: number; retryAt: number }>()
   private strandedRecoveryTimer: ReturnType<typeof setTimeout> | null = null
   /** Last overflow rejection notice timestamp per conversation (W07 coalescing). */
   private turnOverflowNotifiedAt = new Map<string, number>()
@@ -678,56 +712,137 @@ export class ConnectorBus {
     return run
   }
 
-  /**
-   * Schedule a singleflight background sweep for any durable `queued`/`steering`
-   * jobs stranded by a transient claim or mid-pipeline DB failure.
-   */
-  private scheduleStrandedJobSweep(delayMs = 5_000): void {
-    if (this.strandedRecoveryTimer) return
-    const timer = setTimeout(() => {
-      this.strandedRecoveryTimer = null
-      void this.resumeStrandedQueuedJobs().catch(() => undefined)
-    }, delayMs)
+  /** Note that a conversation has queued work nobody carries, and wake up for it once. */
+  private strand(conversationKey: string): void {
+    const failures = (this.stranded.get(conversationKey)?.failures ?? 0) + 1
+    const delay = Math.min(STRANDED_RETRY_MIN_MS * 2 ** (failures - 1), STRANDED_RETRY_MAX_MS)
+    this.stranded.set(conversationKey, { failures, retryAt: Date.now() + delay })
+    this.scheduleStrandedJobSweep()
+  }
+
+  private scheduleStrandedJobSweep(): void {
+    if (this.strandedRecoveryTimer) clearTimeout(this.strandedRecoveryTimer)
+    this.strandedRecoveryTimer = null
+    if (this.stranded.size === 0) return
+    const next = Math.min(...Array.from(this.stranded.values(), (entry) => entry.retryAt))
+    const timer = setTimeout(
+      () => {
+        this.strandedRecoveryTimer = null
+        const now = Date.now()
+        void this.resumeStrandedQueuedJobs((key) => (this.stranded.get(key)?.retryAt ?? now) <= now)
+          .catch(() => undefined)
+          .finally(() => this.scheduleStrandedJobSweep())
+      },
+      Math.max(0, next - Date.now())
+    )
     if (typeof (timer as { unref?: () => void }).unref === "function") {
       ;(timer as { unref: () => void }).unref()
     }
     this.strandedRecoveryTimer = timer
   }
 
-  /** Reclaim durable queued jobs whose conversation is currently idle. */
-  async resumeStrandedQueuedJobs(): Promise<number> {
-    const jobs = await listRecoverableConnectorInboundJobs()
+  private isCarriedJob(id: string): boolean {
+    return this.preparingJobs.has(id) || this.turnJobs.has(id)
+  }
+
+  /**
+   * Put every queued job nobody carries back into its conversation's lane. A
+   * busy conversation is no reason to skip: the job waits its turn there.
+   */
+  async resumeStrandedQueuedJobs(
+    due: (conversationKey: string) => boolean = () => true
+  ): Promise<number> {
+    const jobs = (await listRecoverableConnectorInboundJobs()).filter((job) =>
+      due(job.conversationKey)
+    )
+    const settled = Array.from(this.stranded).filter(([key]) => due(key))
+    const full = new Set<string>()
     let resumed = 0
     for (const job of jobs) {
-      if (
-        this.turnQueues.has(job.conversationKey) ||
-        this.inboundPrepQueues.has(job.conversationKey)
-      ) {
-        continue
-      }
-      // A new operator decision can authorize a job from an earlier boot.
-      const acceptedAt =
-        job.recoveryReason === "operator_retry_from_start" ||
-        job.recoveryReason === "operator_continue_at_safe_boundary"
-          ? job.updatedAt
-          : job.createdAt
-      if (heldAsLeftOver(acceptedAt)) continue
+      const key = job.conversationKey
+      if (full.has(key) || this.isCarriedJob(job.id) || isHeldInboundJob(job)) continue
+      const before = this.stranded.get(key)
       try {
         await this.runInboundPipeline(job.event, job)
         resumed++
+        // Its conversation had no room for it: what follows stays behind it.
+        if (this.stranded.has(key) && this.stranded.get(key) !== before) full.add(key)
       } catch (err) {
-        await appendAudit({
-          adapterId: job.adapterId,
-          kind: "adapter.error",
-          at: Date.now(),
-          conversationKey: job.conversationKey,
-          reason: "inbound_stranded_recovery_failed",
-          message: err instanceof Error ? err.message : String(err),
-          fields: { inboundJobId: job.id },
-        }).catch(() => undefined)
+        await this.auditStrandedFailure(job, err)
       }
     }
+    // One stranded again meanwhile, by this pass or anything else, keeps its new turn.
+    for (const [key, entry] of settled)
+      if (this.stranded.get(key) === entry) this.stranded.delete(key)
     return resumed
+  }
+
+  private async auditStrandedFailure(job: ConnectorInboundJobRow, err: unknown): Promise<void> {
+    await appendAudit({
+      adapterId: job.adapterId,
+      kind: "adapter.error",
+      at: Date.now(),
+      conversationKey: job.conversationKey,
+      reason: "inbound_stranded_recovery_failed",
+      message: err instanceof Error ? err.message : String(err),
+      fields: { inboundJobId: job.id },
+    }).catch(() => undefined)
+  }
+
+  /**
+   * Bring earlier messages nobody carries back in front of a new one. Runs under
+   * the conversation's preparation lock. One that fails again is tried later: it
+   * must not hold up everything said after it.
+   */
+  private async resumeStrandedBefore(next: ConnectorInboundJobRow): Promise<void> {
+    if (!this.stranded.delete(next.conversationKey)) return
+    for (const job of await listPendingConnectorInboundJobs(next.conversationKey)) {
+      if (job.id === next.id) return
+      if (this.isCarriedJob(job.id) || isHeldInboundJob(job)) continue
+      this.preparingJobs.add(job.id)
+      try {
+        if (claimsAutomatedRoomTurn(job.event)) await this.runAutomatedRoomTurn(job.event, job)
+        else
+          await this.continueInboundAfterDurableAccept(job.event, job, {
+            now: Date.now(),
+            recoveredJob: job,
+            context: {},
+          })
+        // No room for it yet: what follows stays behind it.
+        if (this.stranded.has(job.conversationKey)) return
+      } catch (err) {
+        this.strand(job.conversationKey)
+        await this.auditStrandedFailure(job, err)
+      } finally {
+        this.preparingJobs.delete(job.id)
+      }
+    }
+  }
+
+  /**
+   * A connection's backlog is about to be taken up. From now on a new message
+   * brings its conversation's backlog in front of itself. The returned function
+   * starts on the rest, or leaves it be when the connection did not come up.
+   */
+  async queueBacklogFirst(adapterId: string): Promise<(start: boolean) => void> {
+    const waiting = new Set<string>()
+    for (const job of await listRecoverableConnectorInboundJobs())
+      if (job.adapterId === adapterId && !this.isCarriedJob(job.id))
+        waiting.add(job.conversationKey)
+    const own = Array.from(waiting, (key) => {
+      const entry = { failures: 0, retryAt: Date.now() + STRANDED_RETRY_MAX_MS }
+      this.stranded.set(key, entry)
+      return [key, entry] as const
+    })
+    this.scheduleStrandedJobSweep()
+    return (start) => {
+      for (const [key, entry] of own) {
+        if (start) entry.retryAt = Date.now()
+        else if (this.stranded.get(key) === entry) this.stranded.delete(key)
+      }
+      this.scheduleStrandedJobSweep()
+      if (start) void this.resumeAutomationFanOuts().catch(() => undefined)
+    }
   }
 
   /** Serialize post-ACK preparation per conversation so downloads/OCR preserve FIFO. */
@@ -855,9 +970,10 @@ export class ConnectorBus {
   private async pumpAutomationFanOuts(
     ownsAdapter?: (id: string) => boolean | Promise<boolean>
   ): Promise<void> {
-    const owned = new Set<string>()
+    const owned = new Map<string, AdapterInstanceRow | undefined>()
     for (const adapterId of this.adapters.keys()) {
-      if (!ownsAdapter || (await ownsAdapter(adapterId))) owned.add(adapterId)
+      if (!ownsAdapter || (await ownsAdapter(adapterId)))
+        owned.set(adapterId, await getAdapterInstance(adapterId))
     }
     const reserved = new Map<string, number>()
     const now = Date.now()
@@ -867,6 +983,8 @@ export class ConnectorBus {
       (job) => {
         if (!owned.has(job.adapterId)) return false
         const receipt = job.automationFanOut!
+        const adapterRow = owned.get(job.adapterId)
+        if (adapterRow && offPeriodHold(adapterRow, receipt.acceptedAt) === "wait") return false
         if (receipt.retryAt !== undefined && receipt.retryAt > now) return false
         // An observer left pending by an earlier run waits for the boot
         // replay gate; observers of new messages keep flowing.
@@ -973,7 +1091,7 @@ export class ConnectorBus {
           Array.from(this.preparing.values()).filter((s) => s.adapterId === event.adapterId)
             .length >= MAX_PREPARING_PER_ADAPTER
     ) {
-      if (recoveredJob) this.scheduleStrandedJobSweep()
+      if (recoveredJob) this.strand(key)
       throw new Error("Inbound preparation capacity reached")
     }
     const reservation = scope ?? { adapterId: event.adapterId, depth: 0 }
@@ -1134,7 +1252,7 @@ export class ConnectorBus {
       if (accepted === "identity_updated") {
         // The original preparation consumes the upgrade. A stranded job
         // (restart before admission) has no active preparation to do so.
-        this.scheduleStrandedJobSweep()
+        this.strand(event.conversationKey)
         return "deduped"
       }
       if (accepted === "failed") return "failed"
@@ -1158,13 +1276,21 @@ export class ConnectorBus {
         at: acceptedAt,
       })
     }
+    const jobId = inboundJob.id
+    let owned = !recoveredJob
+    if (owned) this.preparingJobs.add(jobId)
     const runPrepared = async () => {
       if (recoveredJob) {
-        const current = await getDb().connectorInboundJobs.get(recoveredJob.id)
+        const current = await getDb().connectorInboundJobs.get(jobId)
         if (!current || (current.status !== "queued" && current.status !== "steering"))
           return "deduped" as const
+        if (this.isCarriedJob(jobId)) return "deduped" as const
+        owned = true
+        this.preparingJobs.add(jobId)
         event = current.event
         inboundJob = current
+      } else if (!bypassPrep) {
+        await this.resumeStrandedBefore(inboundJob)
       }
       return this.continueInboundAfterDurableAccept(event, inboundJob, {
         now,
@@ -1179,10 +1305,11 @@ export class ConnectorBus {
         ? await runPrepared()
         : await this.withConversationPrepLock(event.conversationKey, runPrepared)
     } catch (err) {
-      // If preparation fails after durable job insert, schedule a
-      // stranded-job sweep so the queued job does not sit until host restart.
-      this.scheduleStrandedJobSweep()
+      // The job is durable and still queued, so it must not wait for a restart.
+      this.strand(event.conversationKey)
       throw err
+    } finally {
+      if (owned) this.preparingJobs.delete(jobId)
     }
   }
 
@@ -1197,20 +1324,40 @@ export class ConnectorBus {
     }
   ): Promise<"executed" | "deduped" | "skipped" | "failed"> {
     const { now, recoveredJob, acceptHooks, context } = params
-    if (
-      inboundJob.recalledAt !== undefined ||
-      (await findConnectorInboundMutation(event))?.recalledAt !== undefined
-    ) {
+    const mutation = await findConnectorInboundMutation(event)
+    if (inboundJob.recalledAt !== undefined || mutation?.recalledAt !== undefined) {
       await markConnectorInboundJobHistoryOnly(inboundJob.id, "source_recalled", { now })
       return "skipped"
     }
-    if (recoveredJob) {
-      const canonical = await this.findStoredPlatformMessage(event, event.messageId)
-      if (canonical?.metadata?.deletedAt !== undefined) {
-        await markConnectorInboundJobHistoryOnly(inboundJob.id, "source_recalled", { now })
-        return "skipped"
-      }
-      if (canonical) event = inboundEventFromStoredMessage(event, canonical)
+    const canonical = recoveredJob
+      ? await this.findStoredPlatformMessage(event, event.messageId)
+      : undefined
+    if (canonical?.metadata?.deletedAt !== undefined) {
+      await markConnectorInboundJobHistoryOnly(inboundJob.id, "source_recalled", { now })
+      return "skipped"
+    }
+    // Admission, policy and commands all judge the message as its sender last left it.
+    // One that waited while its connection was off is still whole in its job; the
+    // stored row holds only what the staff see of it.
+    const kept = inboundJob.keptWhileOff
+    const version = inboundMutationVersion(mutation)
+    if (canonical && !kept) event = inboundEventFromStoredMessage(event, canonical)
+    else if (mutation?.pendingEdit) event = withPendingInboundEdit(event, mutation.pendingEdit)
+    else event = inboundEditBase(event)
+    const editedSince = async () =>
+      inboundMutationVersion(await findConnectorInboundMutation(event)) !== version
+    let forgetCounted = () => {}
+    const judgeAgain = async (held?: RouteHandlerContext["claim"]) => {
+      forgetCounted()
+      if (held) await releaseConnectorInboundJob(inboundJob.id, held)
+      const current = await getDb().connectorInboundJobs.get(inboundJob.id)
+      if (!current || (current.status !== "queued" && current.status !== "steering"))
+        return "deduped" as const
+      return this.continueInboundAfterDurableAccept(current.event, current, {
+        now,
+        recoveredJob: current,
+        context,
+      })
     }
     void trackEvent("connector.message.received", {
       adapterId: event.adapterId,
@@ -1233,6 +1380,14 @@ export class ConnectorBus {
     })
     if (await observeUnmentionedDeliveryProbe(event.adapterId, event, adapterRow)) {
       await markConnectorInboundJobHistoryOnly(inboundJob.id, "delivery_probe_observed", { now })
+      return "skipped"
+    }
+    // The connection is off, or was when this arrived. The staff still see it
+    // in the conversation and its response deadline still runs; every step
+    // below that would ask an AI, a plugin or a command about it is left out.
+    const offHold = messageOffHold(adapterRow, inboundJob)
+    if (offHold && canonical) {
+      if (offHold === "record") await this.fileAsRecord(inboundJob.id)
       return "skipped"
     }
 
@@ -1276,6 +1431,12 @@ export class ConnectorBus {
             context: {},
           })
         return "failed"
+      }
+      if (offHold) {
+        await this.keepWhileOff(inboundJob.id, offHold, {
+          workflowTriggers: await listeningWorkflowTriggers("trigger.connector.inbound"),
+        })
+        return "skipped"
       }
       // A non-legacy outcome only comes from a vendor registry, which answers it.
       await principals?.handleUnresolved(event, adapterRow, principalResolution, inboundJob.id)
@@ -1343,10 +1504,12 @@ export class ConnectorBus {
       parsedControl.kind === "known" || isUrgentSafetyStop
         ? { allowed: true, activated: false }
         : await admitConversationEvent(event, adapterRow, {
-            now: context.admissionNow ?? now,
+            // A message left over from before counts as of when it was accepted.
+            now: context.admissionNow ?? recoveredJob?.createdAt ?? now,
             override,
           })
     if (!admission.allowed) {
+      if (await editedSince()) return await judgeAgain()
       await markConnectorInboundJobHistoryOnly(inboundJob.id, admission.reason ?? "not_admitted", {
         now,
       })
@@ -1363,7 +1526,9 @@ export class ConnectorBus {
     // Notify work-triggering observers (waitReply, plugins, notifications)
     // ONLY after durable dedup, principal resolution, and conversation
     // admission have all succeeded, and never for crash-recovered replays.
-    if (!recoveredJob) {
+    // One that waited while its connection was off is news to them once it is taken up.
+    if (!offHold && (kept ? !kept.observed : !recoveredJob)) {
+      if (kept) await markConnectorInboundJobKeptWhileOff(inboundJob.id, { observed: true })
       this.notifyInboundObservers(event)
     }
 
@@ -1419,8 +1584,12 @@ export class ConnectorBus {
     // first-ever inbound has none yet, so the runtime re-stamps right after
     // `createPlatformSession` via `stampSlaDeadline` (idempotent).
     const slaMinutes = override?.slaResponseMinutes ?? adapterRow.defaultSlaResponseMinutes
+    // Taking a message up again is no new wait for its sender.
+    const alreadyTimed =
+      kept !== undefined ||
+      (recoveredJob !== undefined && override?.nextResponseDueAt !== undefined)
     const [, , character] = await Promise.all([
-      slaMinutes && slaMinutes > 0
+      slaMinutes && slaMinutes > 0 && !alreadyTimed
         ? (async () => {
             const sessionId =
               override?.sessionId ?? (await findSessionByConversationKey(event.conversationKey))?.id
@@ -1430,7 +1599,7 @@ export class ConnectorBus {
               {
                 slaInboundMessageId: event.messageId,
                 nextResponseDueAt: computeDueAt(
-                  now,
+                  recoveredJob?.createdAt ?? now,
                   slaMinutes,
                   override?.quietHours ?? adapterRow.quietHours ?? null
                 ),
@@ -1456,14 +1625,16 @@ export class ConnectorBus {
     // PII is rejected and the original kept — a plugin can never smuggle PII
     // past the redaction line. Plugin errors are treated as allow upstream.
     try {
-      const decision = await getPluginEventHooks().dispatchConnectorDecision("onConnectorInbound", {
-        adapterId: event.adapterId,
-        conversationKey: event.conversationKey,
-        platform: event.platform,
-        segments: event.segments,
-        plainText: event.plainText,
-        messageId: event.messageId,
-      })
+      const decision = offHold
+        ? { action: "allow" as const }
+        : await getPluginEventHooks().dispatchConnectorDecision("onConnectorInbound", {
+            adapterId: event.adapterId,
+            conversationKey: event.conversationKey,
+            platform: event.platform,
+            segments: event.segments,
+            plainText: event.plainText,
+            messageId: event.messageId,
+          })
       if (decision.action === "block") {
         await appendAudit({
           adapterId: event.adapterId,
@@ -1527,7 +1698,7 @@ export class ConnectorBus {
     const resolved = resolveBinding({ adapter: adapterRow, character, override })
 
     // ── Step 6: evaluate policy ───────────────────────────────────────────────
-    const trigger =
+    const threaded =
       "threadContinuation" in admission && admission.threadContinuation
         ? {
             ...resolved.trigger,
@@ -1537,11 +1708,27 @@ export class ConnectorBus {
             ],
           }
         : resolved.trigger
+    // The rate limits had their say when it arrived: a backlog taken up all at
+    // once is no flood.
+    const trigger = kept
+      ? {
+          ...threaded,
+          blockers: threaded.blockers.filter(
+            ({ kind }) => kind !== "rate-limit" && kind !== "cooldown-after-bot-reply"
+          ),
+        }
+      : threaded
     let evalResult = evaluatePolicy(trigger, event, this.policyState, now)
     let autoSpeakConsumesSlot = false
-    if (!isPrivateConversation(event) && override?.groupAutoSpeak?.enabled && !evalResult.blocked) {
+    const autoSpeakPolicy =
+      !isPrivateConversation(event) && override?.groupAutoSpeak?.enabled && !evalResult.blocked
+        ? override.groupAutoSpeak
+        : undefined
+    /** While the connection is off nobody asks an AI, so whether to answer can stay open. */
+    let openWhileOff = offHold !== undefined && autoSpeakPolicy !== undefined
+    if (!offHold && autoSpeakPolicy) {
       const autoSpeak = await evaluateGroupAutoSpeak({
-        policy: override.groupAutoSpeak,
+        policy: autoSpeakPolicy,
         event,
         state: this.getGroupAutoSpeakState(event.conversationKey),
         now,
@@ -1557,7 +1744,7 @@ export class ConnectorBus {
         } else {
           if (
             !evalResult.matched &&
-            resolveInboundActivationPolicy(adapterRow, override) === "always"
+            resolveInboundActivationPolicy(adapterRow, override ?? undefined) === "always"
           ) {
             evalResult = { matched: true, blocked: false, reason: "group_auto_speak" }
           }
@@ -1619,7 +1806,9 @@ export class ConnectorBus {
         decision === "ai-run" ||
         decision === "draft-prepare" ||
         (!evalResult.matched && hasTextDependentTrigger)
-      if (shouldTranscribeVoice) {
+      if (shouldTranscribeVoice && offHold) {
+        openWhileOff = true
+      } else if (shouldTranscribeVoice) {
         const sessionProviderOverride = await this.resolveSessionProviderOverride(
           event.conversationKey,
           override
@@ -1683,6 +1872,14 @@ export class ConnectorBus {
         }
       }
     }
+    const refused = decision === "drop" || evalResult.blocked
+    if (refused && (await editedSince())) return await judgeAgain()
+    if (offHold && openWhileOff && refused && !evalResult.blocked) {
+      await this.keepWhileOff(inboundJob.id, offHold, {
+        workflowTriggers: await listeningWorkflowTriggers("trigger.connector.inbound"),
+      })
+      return "skipped"
+    }
     try {
       await recordConnectorRouteGovernance({
         adapterId: event.adapterId,
@@ -1721,8 +1918,9 @@ export class ConnectorBus {
         groupAutoSpeakRetentionMs(override.groupAutoSpeak)
       )
     }
-    if (evalResult.blocked) {
-      // No-op for state — blocked events don't reset cooldowns
+    if (evalResult.blocked || kept) {
+      // No-op for state — blocked events don't reset cooldowns, and one that
+      // waited while its connection was off counted when it arrived.
     } else {
       // Update the rate-limit bucket, pruning on write to the 60 s window the
       // `rate-limit` blocker evaluates (mirrors recordBotReply's prune-on-write)
@@ -1736,6 +1934,21 @@ export class ConnectorBus {
         const kept = map[key].filter((t) => t > cutoff)
         if (kept.length === 0) delete map[key]
         else if (kept.length !== map[key].length) map[key] = kept
+      }
+    }
+    // Judged again, it is still one message, and must not find itself in its own way.
+    forgetCounted = () => {
+      const less = (times: number[]) => {
+        const own = times.lastIndexOf(now)
+        return times.filter((_, index) => index !== own)
+      }
+      const bucketKey = rateBucketKey(event)
+      const recent = this.policyState.recentByUserAndChannel[bucketKey]
+      if (recent && !evalResult.blocked && !kept)
+        this.policyState.recentByUserAndChannel[bucketKey] = less(recent)
+      if (autoSpeakConsumesSlot) {
+        const speakState = this.getGroupAutoSpeakState(event.conversationKey)
+        speakState.recentSpeakAt = less(speakState.recentSpeakAt)
       }
     }
 
@@ -1764,7 +1977,7 @@ export class ConnectorBus {
       })
     }
 
-    if (decision === "drop" || evalResult.blocked) {
+    if (refused) {
       await markConnectorInboundJobHistoryOnly(
         inboundJob.id,
         evalResult.blocked ? "policy_blocked" : "routing_dropped",
@@ -1784,6 +1997,16 @@ export class ConnectorBus {
           fields: { mode: resolved.mode, matched: evalResult.matched },
         }).catch(() => undefined)
       }
+    }
+
+    if (offHold && !refused) {
+      await this.keepWhileOff(
+        inboundJob.id,
+        offHold,
+        { workflowTriggers: await listeningWorkflowTriggers("trigger.connector.inbound") },
+        () => this.storeUnanswered(inboundJob.id, event, resolved, override, adapterRow)
+      )
+      return "skipped"
     }
 
     // ── Step 9.6: sibling-bot anti-loop guard ────────────────────────────────
@@ -1988,6 +2211,7 @@ export class ConnectorBus {
         command.name !== "help"
       let claim: RouteHandlerContext["claim"]
       try {
+        if (await editedSince()) return await judgeAgain()
         if (
           await maybeHandleRunControlFollowUp(event, adapterRow, {
             allowSteer: decision === "ai-run",
@@ -2011,6 +2235,8 @@ export class ConnectorBus {
           })
           if (!acquired) return "deduped"
           claim = { leaseOwner: this.inboundLeaseOwner, attempts: acquired.attempts }
+          // The claim freezes what is executed; a later edit starts nothing anew.
+          if (await editedSince()) return await judgeAgain(claim)
         }
         if (
           await maybeHandleControlCommand(event, adapterRow, override ?? undefined, resolved, {
@@ -2075,6 +2301,8 @@ export class ConnectorBus {
       decision !== "drop" &&
       (await acceptConnectorAutomationFanOut(inboundJob.id, {
         completeJobOnSettle: !responderOwnsJob,
+        workflowTriggers:
+          kept?.workflowTriggers ?? (await listeningWorkflowTriggers("trigger.connector.inbound")),
       }))
     if (responderOwnsJob) {
       // Recovery may have collected its snapshot before another pipeline
@@ -2212,6 +2440,9 @@ export class ConnectorBus {
     const { id, adapterId, conversationKey, acceptedAt } = job
     while (await waitForConversationAutomation(conversationKey, acceptedAt)) {
       const adapter = await getAdapterInstance(adapterId)
+      const offHold = adapter && offPeriodHold(adapter, acceptedAt)
+      if (offHold === "wait") return false
+      if (offHold === "record") break
       const override = (await readForResolution(conversationKey)) ?? null
       const sessionProviderOverride = adapter
         ? await this.resolveSessionProviderOverride(conversationKey, override)
@@ -2220,7 +2451,7 @@ export class ConnectorBus {
       if (!owed) return true
       const event = structuredClone(owed.event)
       if (event.kind === "system") {
-        await this.dispatchSystemTriggers(event, id, acceptedAt)
+        await this.dispatchSystemTriggers(event, id, acceptedAt, owed.workflowTriggers)
         break
       }
       // Re-apply the media model & PII gate under current policy on every
@@ -2244,7 +2475,8 @@ export class ConnectorBus {
           : this.fanOutWorkflowTriggers(
               event,
               acceptedAt,
-              adapter && conversationCharacterId(adapter, override)
+              adapter && conversationCharacterId(adapter, override),
+              owed.workflowTriggers
             ),
         owed.taken.bots
           ? ({} as BotConnectorInboundResult)
@@ -2342,7 +2574,15 @@ export class ConnectorBus {
   ): Promise<boolean> {
     const now = Date.now()
     const adapterRow = await getAdapterInstance(event.adapterId)
-    if (!adapterRow?.enabled || !this.routeHandler) return false
+    if (!adapterRow || !this.routeHandler) return false
+    const offHold = recoveredJob
+      ? messageOffHold(adapterRow, recoveredJob)
+      : offPeriodHold(adapterRow, now)
+    if (offHold === "wait") return false
+    if (offHold === "record" && recoveredJob) {
+      await this.fileAsRecord(recoveredJob.id)
+      return true
+    }
     // W07: check queue capacity BEFORE inserting an inbound job for automated
     // room turns so an overflow never poisons the delivery idempotency key.
     if (!recoveredJob) {
@@ -2415,6 +2655,11 @@ export class ConnectorBus {
       this.turnQueues.set(key, queue)
     }
     if (queue.depth >= MAX_TURN_QUEUE_DEPTH) {
+      if ((await getDb().connectorInboundJobs.get(inboundJobId))?.keptWhileOff) {
+        // A person asked for this backlog, so it takes as long as it takes.
+        this.strand(key)
+        return false
+      }
       const overflowAt = Date.now()
       void appendAudit({
         adapterId: event.adapterId,
@@ -2540,6 +2785,7 @@ export class ConnectorBus {
         }
     }
     queue.depth += 1
+    this.turnJobs.add(inboundJobId)
     const previousTail = queue.tail
     const started = isFirst
       ? this.startRouteHandlerTurn(inboundJobId, event, decision, resolved, override, adapterRow)
@@ -2559,6 +2805,7 @@ export class ConnectorBus {
         console.error("[connector-bus] turn queue step failed unexpectedly", err)
       })
       .finally(() => {
+        this.turnJobs.delete(inboundJobId)
         if (this.turnQueues.get(key) !== queue) return
         queue.depth -= 1
         if (queue.depth === 0 && queue.tail === step) {
@@ -2589,18 +2836,35 @@ export class ConnectorBus {
     resolved: ResolvedBinding,
     override: ConversationOverrideRow | null,
     adapterRow: AdapterInstanceRow,
-    acceptedPolicy?: RouteHandlerContext["acceptedPolicy"]
+    acceptedPolicy?: RouteHandlerContext["acceptedPolicy"],
+    failedClaims = 0
   ): Promise<{ completion: Promise<void> }> {
     let claimed: ConnectorInboundJobRow | undefined
     try {
+      // The last moment to notice that the connection was turned off meanwhile.
+      const [currentAdapter, job] = await Promise.all([
+        getAdapterInstance(event.adapterId),
+        getDb().connectorInboundJobs.get(inboundJobId),
+      ])
+      const offHold = currentAdapter && job && messageOffHold(currentAdapter, job)
+      if (offHold) {
+        // What this Host owes a room is no message anybody sent there.
+        await this.keepWhileOff(
+          inboundJobId,
+          offHold,
+          { observed: true },
+          claimsAutomatedRoomTurn(event)
+            ? undefined
+            : () => this.storeUnanswered(inboundJobId, event, resolved, override, currentAdapter)
+        )
+        return { completion: Promise.resolve() }
+      }
       claimed = await claimConnectorInboundJob(inboundJobId, {
         leaseOwner: this.inboundLeaseOwner,
         leaseMs: INBOUND_JOB_LEASE_MS,
       })
     } catch (err) {
-      // Never let a transient DB claim failure reject out of the queue
-      // chain and freeze subsequent messages; audit and schedule a stranded
-      // job recovery sweep instead.
+      // A rejection here would freeze every later message of the conversation.
       await appendAudit({
         adapterId: event.adapterId,
         kind: "adapter.error",
@@ -2608,10 +2872,28 @@ export class ConnectorBus {
         conversationKey: event.conversationKey,
         reason: "inbound_claim_failed",
         message: err instanceof Error ? err.message : String(err),
-        fields: { inboundJobId },
+        fields: { inboundJobId, failedClaims: failedClaims + 1 },
       }).catch(() => undefined)
-      this.scheduleStrandedJobSweep()
-      return { completion: Promise.resolve() }
+      const delay = CLAIM_RETRY_DELAYS_MS[failedClaims]
+      if (delay === undefined) {
+        this.strand(event.conversationKey)
+        return { completion: Promise.resolve() }
+      }
+      const retry = async () => {
+        await new Promise((resolve) => setTimeout(resolve, delay))
+        const { completion } = await this.startRouteHandlerTurn(
+          inboundJobId,
+          event,
+          decision,
+          resolved,
+          override,
+          adapterRow,
+          acceptedPolicy,
+          failedClaims + 1
+        )
+        await completion
+      }
+      return { completion: retry() }
     }
     if (!claimed) return { completion: Promise.resolve() }
     void trackInboxEvent("inbound.claimed", {
@@ -2672,10 +2954,8 @@ export class ConnectorBus {
     const acceptedPolicy = { adapter: adapterRow, override, resolved }
     try {
       const currentAdapter = await getAdapterInstance(event.adapterId)
-      if (!currentAdapter?.enabled) {
-        await markConnectorInboundJobHistoryOnly(inboundJobId, "adapter_disabled", {
-          now: Date.now(),
-        })
+      if (!currentAdapter) {
+        await markConnectorInboundJobHistoryOnly(inboundJobId, "adapter_removed")
         return
       }
       if (!(await this.executionContentAllowed(event, currentAdapter, inboundJobId))) return
@@ -2788,6 +3068,49 @@ export class ConnectorBus {
     } catch (error) {
       await this.handleRouteHandlerFailure(inboundJobId, event, error)
     }
+  }
+
+  /**
+   * Leave a message unanswered while its connection is off. One that waits
+   * keeps its queued job, so turning the connection on again can still have it
+   * answered as the message it was when it arrived.
+   */
+  private async keepWhileOff(
+    inboundJobId: string,
+    hold: OffPeriodHold,
+    kept: NonNullable<ConnectorInboundJobRow["keptWhileOff"]>,
+    store?: () => Promise<void>
+  ): Promise<void> {
+    if (hold === "wait") await markConnectorInboundJobKeptWhileOff(inboundJobId, kept)
+    await store?.()
+    if (hold === "record") return await this.fileAsRecord(inboundJobId)
+    // The backlog may have been taken up while this message was still on its way into it.
+    const job = await getDb().connectorInboundJobs.get(inboundJobId)
+    if (!job) return
+    const adapterRow = await getAdapterInstance(job.adapterId)
+    if (adapterRow && messageOffHold(adapterRow, job) !== "wait") this.strand(job.conversationKey)
+  }
+
+  /** Put a message in its conversation, where the staff see it, and do nothing else about it. */
+  private async storeUnanswered(
+    inboundJobId: string,
+    event: NormalizedInboundEvent,
+    resolved: ResolvedBinding,
+    override: ConversationOverrideRow | null,
+    adapterRow: AdapterInstanceRow
+  ): Promise<void> {
+    await this.routeHandler?.(event, "manual-store", resolved, override, adapterRow, {
+      inboundJobId,
+      bindExecutionRun: async () => {
+        throw new Error(`Inbound job ${inboundJobId} is held: its connection is off`)
+      },
+    })
+  }
+
+  /** Neither an AI nor automation takes the message any more. */
+  private async fileAsRecord(inboundJobId: string): Promise<void> {
+    await settleConnectorAutomationFanOut(inboundJobId)
+    await markConnectorInboundJobHistoryOnly(inboundJobId, KEPT_AS_RECORD_ERROR)
   }
 
   /** Deferred work must use current Host policy, never the admission snapshot. */
@@ -3002,17 +3325,17 @@ export class ConnectorBus {
         }
       }
       const storedBase = current.metadata?.inboundEditBase as Snapshot | undefined
+      const original = mutation && inboundEditBase(mutation.event)
       const base =
         storedBase && Array.isArray(storedBase.parts)
           ? storedBase
           : current.metadata?.editedAt === undefined
             ? snapshot(current)
-            : mutation && (mutation.event.kind ?? "create") === "create"
+            : original && (original.kind ?? "create") === "create"
               ? {
-                  parts: inboundEventToStoredParts(mutation.event),
+                  parts: inboundEventToStoredParts(original),
                   inboundA2UI:
-                    projectInboundToA2UI("matrix", mutation.event.raw, mutation.event.segments) ??
-                    undefined,
+                    projectInboundToA2UI("matrix", original.raw, original.segments) ?? undefined,
                 }
               : Object.values(mutation?.matrixEditRevisions ?? {}).some((edit) =>
                     sameRevision(
@@ -3480,10 +3803,11 @@ export class ConnectorBus {
   private async dispatchSystemTriggers(
     event: NormalizedInboundEvent,
     jobId: string,
-    acceptedAt: number
+    acceptedAt: number,
+    listening: readonly string[] | undefined
   ): Promise<void> {
     const targetDeliveredByUs = await systemTargetDeliveredByUs(event)
-    const matches = await this.matchWorkflows(event, () =>
+    const matches = await this.matchWorkflows(event, listening, () =>
       findMatchingWorkflows("trigger.connector.system", {
         adapterId: event.adapterId,
         conversationKey: event.conversationKey,
@@ -3513,15 +3837,18 @@ export class ConnectorBus {
   /**
    * Ask the trigger index who takes an event. A broken index would otherwise
    * silently disable the whole fan-out, so it is audited, and the event stays
-   * owed.
+   * owed. Of the triggers that match, only those that listened when the event
+   * was accepted take it.
    */
   private async matchWorkflows(
     event: NormalizedInboundEvent,
+    listening: readonly string[] | undefined,
     find: () => ReturnType<typeof findMatchingWorkflows>
   ): Promise<ReturnType<typeof findMatchingWorkflows>> {
     try {
       await ensureTriggerSubscriptions()
-      return find()
+      const matches = find()
+      return listening ? matches.filter((match) => listening.includes(triggerKey(match))) : matches
     } catch (err) {
       console.warn("[connector-bus] findMatchingWorkflows failed", err)
       await appendAudit({
@@ -3580,9 +3907,10 @@ export class ConnectorBus {
   private async fanOutWorkflowTriggers(
     event: NormalizedInboundEvent,
     acceptedAt: number,
-    characterId: string | undefined
+    characterId: string | undefined,
+    listening: readonly string[] | undefined
   ): Promise<void> {
-    const matches = await this.matchWorkflows(event, () =>
+    const matches = await this.matchWorkflows(event, listening, () =>
       findMatchingWorkflows("trigger.connector.inbound", {
         adapterId: event.adapterId,
         conversationKey: event.conversationKey,
@@ -4363,6 +4691,18 @@ export class ConnectorBus {
     // Adapter lookup failure degrades to `undefined` (guard falls back to
     // env/global flag defaults) instead of killing the callback pipeline.
     const adapterRow = await getAdapterInstance(event.adapterId).catch(() => undefined)
+    if (adapterRow && !adapterRow.enabled) {
+      decide({ status: "denied", reason: CONNECTION_OFF_ERROR })
+      await appendAudit({
+        adapterId: event.adapterId,
+        kind: "callback.forbidden",
+        at: Date.now(),
+        conversationKey: resolvedConversationKey ?? undefined,
+        idempotencyKey: event.triggerId,
+        reason: CONNECTION_OFF_ERROR,
+      }).catch(() => undefined)
+      return true
+    }
     const authDecision = await authorizeConnectorCallback({
       event,
       binding: resolvedBinding,
@@ -6124,10 +6464,8 @@ export class ConnectorBus {
   }
 
   __disposeTimersForTesting(): void {
-    if (this.strandedRecoveryTimer) {
-      clearTimeout(this.strandedRecoveryTimer)
-      this.strandedRecoveryTimer = null
-    }
+    this.stranded.clear()
+    this.scheduleStrandedJobSweep()
   }
 }
 

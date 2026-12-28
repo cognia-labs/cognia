@@ -48,11 +48,13 @@ export async function createAdapterInstance(
     owner: _owner,
     outboundRecipients: _recipients,
     credentialLane: _lane,
+    offPeriod: _offPeriod,
     ...fields
   } = input as AdapterInstanceInput & {
     owner?: ItemOwner
     outboundRecipients?: unknown
     credentialLane?: unknown
+    offPeriod?: unknown
   }
   const row: AdapterInstanceRow = {
     id: options.id ?? newId(),
@@ -99,7 +101,37 @@ function writesRecipientList(key: string): boolean {
 
 /** Whether a patch key writes a field only a person's own edit may set. */
 function writesPersonOnlyField(key: string): boolean {
-  return writesRecipientList(key) || key === "credentialLane"
+  return writesRecipientList(key) || key === "credentialLane" || /^offPeriod(\.|$)/.test(key)
+}
+
+/**
+ * Turning a connection off holds everything it still has. Turning it on again
+ * leaves that waiting: the person decides through {@link turnOnAdapterInstance},
+ * and whoever else flips the switch (a plugin, an agent) decides nothing.
+ */
+function withOffPeriod(
+  row: AdapterInstanceRow | undefined,
+  patch: AdapterInstancePatch,
+  now: number
+): Partial<AdapterInstanceRow> {
+  if (!row || patch.enabled === undefined || patch.enabled === row.enabled) return patch
+  if (!row.offPeriod && patch.enabled) return patch
+  const { recordUntil } = row.offPeriod ?? {}
+  return {
+    ...patch,
+    offPeriod: {
+      ...(patch.enabled ? { until: now } : {}),
+      ...(recordUntil !== undefined ? { recordUntil } : {}),
+    },
+  }
+}
+
+/** Write a patch to the row as it is now. Call inside a transaction on the table. */
+async function applyPatch(id: string, patch: AdapterInstancePatch): Promise<number> {
+  const { adapterInstances } = getDb()
+  const now = Date.now()
+  const row = await adapterInstances.get(id)
+  return adapterInstances.update(id, { ...withOffPeriod(row, patch, now), updatedAt: now })
 }
 
 /**
@@ -125,12 +157,60 @@ export async function updateAdapterInstance(
   const host = hostWriter()
   if (host) {
     await host.configure(id, patch)
-    await db.adapterInstances.update(id, { ...patch, updatedAt: Date.now() })
+    await db.transaction("rw", db.adapterInstances, () => applyPatch(id, patch))
     return
   }
   await db.transaction("rw", db.adapterInstances, async () => {
     await assertInstanceRunsHere(id)
-    await db.adapterInstances.update(id, { ...patch, updatedAt: Date.now() })
+    await applyPatch(id, patch)
+  })
+}
+
+/** What becomes of the messages and replies a connection has from the time it was off. */
+export type OffPeriodChoice = "continue" | "record"
+
+/**
+ * Turn a connection on and say what becomes of what it still has from the time
+ * it was off: `continue` works through it, `record` keeps it in the
+ * conversations and answers none of it. On a connection that is on already,
+ * decides what turning it on left undecided, and changes nothing once that is
+ * decided. Only a person's own action calls this.
+ */
+export async function turnOnAdapterInstance(id: string, backlog: OffPeriodChoice): Promise<void> {
+  const db = getDb()
+  const host = hostWriter()
+  if (host) await host.turnOn(id, backlog)
+  await db.transaction("rw", db.adapterInstances, db.connectorAudit, async () => {
+    if (!host) await assertInstanceRunsHere(id)
+    const row = await db.adapterInstances.get(id)
+    if (!row) throw new Error(`Adapter instance not found: ${id}`)
+    if (row.enabled && row.offPeriod?.until === undefined) return
+    const now = Date.now()
+    const until = (row.enabled ? row.offPeriod?.until : undefined) ?? now
+    const recordUntil = backlog === "record" ? until : row.offPeriod?.recordUntil
+    await db.adapterInstances.update(id, {
+      enabled: true,
+      offPeriod: {
+        ...(backlog === "continue" ? { continuedAt: now } : {}),
+        ...(recordUntil !== undefined ? { recordUntil } : {}),
+      },
+      updatedAt: now,
+    })
+    // The Host writes the audit breadcrumb with the change it applies.
+    if (host) return
+    await db.connectorAudit.add({
+      id: crypto.randomUUID(),
+      adapterId: id,
+      kind: "adapter.config_changed",
+      at: now,
+      fields: {
+        scope: "adapter",
+        section: "connection",
+        changedKeys: ["enabled", "offPeriod"],
+        source: "settings",
+        backlog,
+      },
+    })
   })
 }
 
@@ -225,12 +305,12 @@ export async function updateAdapterConfigSection(
   if (host) {
     // The Host writes the audit breadcrumb with the change it applies.
     await host.configure(id, patch)
-    await db.adapterInstances.update(id, { ...patch, updatedAt: Date.now() })
+    await db.transaction("rw", db.adapterInstances, () => applyPatch(id, patch))
     return
   }
   await db.transaction("rw", db.adapterInstances, db.connectorAudit, async () => {
     await assertInstanceRunsHere(id)
-    const updated = await db.adapterInstances.update(id, { ...patch, updatedAt: Date.now() })
+    const updated = await applyPatch(id, patch)
     if (updated === 0) throw new Error(`Adapter instance not found: ${id}`)
     await db.connectorAudit.add({
       id: crypto.randomUUID(),

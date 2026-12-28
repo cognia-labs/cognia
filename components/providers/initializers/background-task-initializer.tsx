@@ -47,6 +47,9 @@ export function BackgroundTaskInitializer() {
       wakeDeferredTitle: ({ count }) => t("wakeDeferredTitle", { count }),
       wakeDeferredBody: ({ reason }) =>
         reason === "cap" ? t("wakeDeferredBodyCap") : t("wakeDeferredBodyBudget"),
+      handoffLostTitle: ({ squadName }) => t("handoffLostTitle", { squadName }),
+      handoffLostBody: ({ memberName }) =>
+        memberName ? t("handoffLostBodyFor", { memberName }) : t("handoffLostBody"),
     })
     return () => {
       setRendererBackgroundSettleListener(undefined)

@@ -660,13 +660,24 @@
     "untitledAction": "操作"
   },
   "inboundRecovery": {
+    "abandon": "放弃处理",
+    "abandonConfirmTitle": "放弃处理这条消息？",
+    "abandonDelegationWaits": "上级委托“{title}”不会结束，之后需要有人重试或接手",
+    "abandonDone": "已放弃处理这条消息",
+    "abandonEndsApprovals": "{count} 个待处理的审批或提问将失效",
+    "abandonEndsOnHost": "主机上关联的运行和待处理的审批也会一并结束",
+    "abandonEndsRun": "关联的运行“{title}”将结束",
+    "abandonFailed": "未能放弃处理。没有结束任何内容，这条消息仍在列表中。",
+    "abandonUnconfirmed": "主机没有确认这次操作。请先查看这条消息是否还在列表中，再决定是否重试。",
+    "abandonWarning": "这条消息不会再被处理，此操作无法撤销。",
     "continueSafely": "安全继续",
     "description": "有一条或多条入站消息未能处理，需要恢复。",
-    "dismiss": "忽略",
     "message": "消息 {id}：{reason}",
     "parkedReasons": {
       "ai_run_capture_failed": "智能体运行失败",
+      "automated_turn_receiver_missing": "原来的对话或成员已经不在了",
       "canonical_log_write_failed": "运行记录未能保存",
+      "connection_off": "回复还没写完，连接就停用了",
       "control_command_failed": "消息中的命令执行失败",
       "draft_prepare_capture_failed": "准备回复草稿失败",
       "history_identity_missing": "消息缺少归档所需的身份信息",
@@ -687,7 +698,7 @@
       "inbound-jobs-unavailable": "机器人运行时未在此处运行。请启动后再试。",
       "lease-held": "另一个 Cognia 进程仍持有这次运行，待其释放后再试。",
       "missing-recovery-anchor": "找不到可继续的位置，已保留原任务。",
-      "missing-run-id": "这条消息从未开始运行，没有可继续的内容。请从头重试或忽略。",
+      "missing-run-id": "这条消息从未开始运行，没有可继续的内容。请从头重试或放弃处理。",
       "no-candidates": "这次运行没有保存可继续的进度。原任务已保留。",
       "no-dominant": "这次运行保存了多个位置，无法确定哪个最新。原任务已保留。",
       "sdk-session-drift": "运行停止后对话已有新进展，无法从原位置继续。原任务已保留。",
@@ -698,7 +709,13 @@
     "title": "入站恢复",
     "unknown": "未知原因",
     "retryConfirmTitle": "从头重试？",
-    "retryConfirmAction": "从头重试"
+    "retryConfirmAction": "从头重试",
+    "result": "要交给{members}的结果：{reason}",
+    "resultInChat": "要交给“{chat}”中{members}的结果：{reason}",
+    "resultUnknownMember": "已离开的成员",
+    "sendHere": "交给当前对话",
+    "sendHereConfirmTitle": "把这个结果交给当前对话？",
+    "sendHereWarning": "现在负责在这个群里回答的成员会收到结果，并可能在群里回复。"
   },
   "labels": {
     "addAria": "添加或移除标签",
@@ -949,14 +966,12 @@
       "markResolved": "标为已解决",
       "openGoal": "查看目标",
       "openTask": "查看任务",
-      "dismiss": "忽略",
       "openForm": "填写表单"
     },
     "toasts": {
       "approved": "已批准请求",
       "denied": "已拒绝请求",
       "resolved": "已标记对话为已解决",
-      "dismissed": "已忽略该事项",
       "gone": "该审批请求已处理或已过期",
       "refused": "宿主未能应用该决策，正在刷新列表。"
     },

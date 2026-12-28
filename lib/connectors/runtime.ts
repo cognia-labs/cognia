@@ -53,6 +53,7 @@ import {
   listConnectorInboundMutationJobs,
 } from "@/lib/db/connector-inbound-jobs"
 import {
+  inboundEditBase,
   inboundEditRevision,
   isAuthorizedInboundEdit,
   isNewerInboundEdit,
@@ -99,6 +100,7 @@ import { memberVoiceAdapterId, voiceNeedsSignature } from "./room/persona-voices
 import type { AgentExecutionSendSpec } from "@cognia/agent-config-types/agent-execution"
 import type { AuditKind } from "@cognia/plugin-contract/types/connectors/audit"
 import type { InboxSendPolicy } from "@/lib/claude/build-options"
+import { CONNECTION_OFF_ERROR } from "@/lib/db/outbound-jobs"
 import { getDb } from "@/lib/db/schema"
 import { assertLocalMutationAllowed } from "@/lib/collab/shared-session-access"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
@@ -108,7 +110,15 @@ import {
   enqueueGovernedMany,
 } from "@/lib/connectors/delivery-gateway"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
-import { holdReplyAsDraft, replyPermission } from "./held-reply"
+import {
+  holdReplyAsDraft,
+  readConversationReplyPolicy,
+  replyPermission,
+  watchReplyStop,
+  CONVERSATION_TAKEN_OVER,
+  type ReplyPermission,
+} from "./held-reply"
+import { wasOffSince } from "./off-period"
 import type { ConversationOverrideRow, AdapterInstanceRow } from "@/lib/db/connector-types"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { sessionAttentionOf } from "@/lib/db/session-state"
@@ -139,7 +149,7 @@ import { buildSteerPayload, steerBlocksOf } from "@/lib/chat/steer"
 import { withRoomRecord } from "@/lib/chat/team-transcript"
 import { deliveryTargetFromEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
-import { automatedRoomTurnOf } from "./room/automated-room-turn"
+import { AUTOMATED_ROOM_TURN_LOST_RECEIVER, automatedRoomTurnOf } from "./room/automated-room-turn"
 import {
   listImRoomHandoffSquads,
   openImRoomHandoffStep,
@@ -1365,7 +1375,10 @@ async function insertInboundMessageWithRevision(
           const { raw: _raw, ...display } = rich
           return display
         }
-        const baseRich = rawless(row.metadata?.inboundA2UI ?? null)
+        const original = inboundEditBase(event)
+        const baseRich = rawless(
+          projectInboundToA2UI(original.platform, original.raw, original.segments)
+        )
         const candidates =
           mutation.matrixEditRevisions ??
           (mutation.pendingEdit ? { [mutation.pendingEdit.messageId]: mutation.pendingEdit } : {})
@@ -1386,7 +1399,10 @@ async function insertInboundMessageWithRevision(
         )
         row.metadata = {
           ...row.metadata,
-          inboundEditBase: { parts: row.parts, ...(baseRich ? { inboundA2UI: baseRich } : {}) },
+          inboundEditBase: {
+            parts: inboundEventToStoredParts(original),
+            ...(baseRich ? { inboundA2UI: baseRich } : {}),
+          },
           inboundMatrixRevisions: {
             edits,
             redactedEditIds: mutation.matrixRedactedEditIds ?? [],
@@ -1778,25 +1794,44 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
     // An accepted source belongs to its original session even after /new or
     // /switch. Recovery must not move it or duplicate it into the active chat.
     const source = await bus.findStoredPlatformMessage(event, event.messageId)
+    // A turn the host owes the room (a Squad's result, ADR-0177) is
+    // for the chat it came from: it never starts one, and it is no
+    // platform event to refresh the binding's delivery target from. When that
+    // chat or the member it is owed to is gone, whoever answers here now has
+    // nothing to do with it, so it waits for a person. Their "send it anyway"
+    // is the only thing that lets the current chat have it.
+    const automatedTurn = automatedRoomTurnOf(event)
+    const sentHereByPerson =
+      automatedTurn !== null &&
+      (await getDb().connectorInboundJobs.get(routeContext.inboundJobId))?.recoveryReason ===
+        "operator_retry_from_start"
+    const parkOwedTurn = async (missing: "chat" | "member"): Promise<void> => {
+      await markConnectorInboundJobRecoveryRequired(
+        routeContext.inboundJobId,
+        AUTOMATED_ROOM_TURN_LOST_RECEIVER,
+        { claim: routeContext.claim }
+      )
+      await appendAudit({
+        adapterId: event.adapterId,
+        kind: "adapter.error",
+        at: Date.now(),
+        conversationKey: event.conversationKey,
+        reason: AUTOMATED_ROOM_TURN_LOST_RECEIVER,
+        fields: { missing, inboundJobId: routeContext.inboundJobId },
+      }).catch(() => undefined)
+    }
+    const originOfOwedTurn =
+      automatedTurn && !source ? await getDb().sessions.get(automatedTurn.sessionId) : undefined
     let session = source
       ? await getDb().sessions.get(source.sessionId)
-      : await findActiveSessionForConversation(event.conversationKey, override ?? undefined)
+      : originOfOwedTurn?.platformBinding?.conversationKey === event.conversationKey
+        ? originOfOwedTurn
+        : automatedTurn && !sentHereByPerson
+          ? undefined
+          : await findActiveSessionForConversation(event.conversationKey, override ?? undefined)
     if (source && !session) throw new Error("SESSION_NOT_FOUND")
-    // A turn the host owes the room (a Squad's result, ADR-0177) is
-    // for the conversation it came from: it never starts one, and it is no
-    // platform event to refresh the binding's delivery target from.
-    const automatedTurn = automatedRoomTurnOf(event)
     if (!session) {
-      if (automatedTurn) {
-        await appendAudit({
-          adapterId: event.adapterId,
-          kind: "adapter.error",
-          at: now,
-          conversationKey: event.conversationKey,
-          reason: "automated_room_turn_no_session",
-        }).catch(() => undefined)
-        return
-      }
+      if (automatedTurn) return parkOwedTurn("chat")
       session = await createPlatformSession(event, resolved.characterId)
       // The bus could not stamp the bot-default SLA deadline for a
       // first-ever inbound (no session -> no override row); now that the
@@ -2033,8 +2068,9 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           break
         }
         const routing = effectiveConfig.routing
-        const effectiveTeamId = routing.squadId
-        const effectiveWorkflowId = routing.workflowId
+        // A result owed to a member is read, never the start of other work.
+        const effectiveTeamId = automatedTurn ? undefined : routing.squadId
+        const effectiveWorkflowId = automatedTurn ? undefined : routing.workflowId
         const effectiveCharacterId = override?.characterDisabled
           ? undefined
           : (routing.characterId ?? resolved.characterId)
@@ -2061,6 +2097,10 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               sourceMessageId: storedMsg.id,
             },
           })
+          if (automatedTurn) {
+            await parkOwedTurn("member")
+            break
+          }
           // A drafting conversation answers its end user only through the
           // operator, so its failures stay on the proactive channel.
           if (requireAcceptance) {
@@ -2097,6 +2137,10 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             reason: "character_team_missing",
             fields: { characterTeamId: roomTeamId, sourceMessageId: storedMsg.id },
           })
+          if (automatedTurn) {
+            await parkOwedTurn("member")
+            break
+          }
           if (requireAcceptance) {
             notifyImFailure(
               event.conversationKey,
@@ -2110,6 +2154,20 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               `dispatch-error:${event.conversationKey}`
             )
           }
+          break
+        }
+
+        // Who a turn the host owes the room is for. A person who has it sent
+        // although somebody left has it read by whoever of them is still here.
+        const owedTo = automatedTurn?.targetMemberIds.filter((id) =>
+          roomTeam?.characters.some((member) => member.id === id)
+        )
+        if (
+          automatedTurn &&
+          !sentHereByPerson &&
+          (!roomTeam || owedTo?.length !== automatedTurn.targetMemberIds.length)
+        ) {
+          await parkOwedTurn("member")
           break
         }
 
@@ -2490,7 +2548,11 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
         // A member's step is its own execution run, under its own sub-session,
         // started fresh rather than resuming the conversation's native session.
         let preparingRunId: string | undefined
+        let releaseRunControls: (() => void) | undefined
         const cancelUnstartedReply = async () => {
+          // Released already unless the reply failed on its way to the model.
+          releaseRunControls?.()
+          releaseRunControls = undefined
           const runId = preparingRunId
           preparingRunId = undefined
           if (!runId) return
@@ -2956,7 +3018,13 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             event.conversationKey,
             runController
           )
+          const unwatchReplyStop = watchReplyStop(
+            event.adapterId,
+            event.conversationKey,
+            (reason) => runController.abort(reason)
+          )
           const unregisterRunController = () => {
+            unwatchReplyStop()
             unregisterConversationController()
             unregisterAgentController()
           }
@@ -2982,26 +3050,19 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                   injectionProtection: sendOptions.contentSafety?.injectionProtection !== false,
                   canSteer: async (inboundEvent) => {
                     if (runController.signal.aborted) return false
-                    const [persistedAdapter, persistedOverride] = await Promise.all([
-                      getAdapterInstance(inboundEvent.adapterId).catch(() => undefined),
-                      getDb()
-                        .conversationOverrides.where("conversationKey")
-                        .equals(inboundEvent.conversationKey)
-                        .first()
-                        .catch(() => undefined),
-                    ])
-                    const currentAdapter = persistedAdapter ?? adapterRow
-                    if (currentAdapter.enabled === false) return false
-                    const currentOverride = persistedOverride ?? override
+                    const policy = await readConversationReplyPolicy(
+                      inboundEvent.adapterId,
+                      inboundEvent.conversationKey
+                    ).catch(() => undefined)
+                    if (!policy?.adapter?.enabled || policy.permission !== "send") return false
+                    const currentAdapter = policy.adapter
+                    const currentOverride = policy.override ?? null
                     const activeSession = await findActiveSessionForConversation(
                       inboundEvent.conversationKey,
                       currentOverride ?? undefined
                     ).catch(() => undefined)
                     if (activeSession && activeSession.id !== session.id) return false
-                    const currentSuppression = resolveInboxSuppression(
-                      currentAdapter,
-                      currentOverride
-                    )
+                    const currentSuppression = policy.suppression
                     if (currentSuppression.muted) return false
                     const currentQuiet = currentSuppression.quietHours
                     if (
@@ -3023,13 +3084,6 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                       session: { model: session.model, providerOverride: session.providerOverride },
                       scope: inboundEvent.channel.kind,
                     })
-                    if (currentConfig.engagement.effective === "human") return false
-                    if (
-                      currentConfig.autonomy.effective !== "act" &&
-                      currentConfig.autonomy.effective !== "autopilot"
-                    ) {
-                      return false
-                    }
                     if (currentConfig.behavior.activeRunDispatchMode.effective !== "steer") {
                       return false
                     }
@@ -3085,6 +3139,10 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                     return true
                   },
                 })
+          releaseRunControls = () => {
+            unregisterRunController()
+            unregisterLiveSteer?.()
+          }
           const captureSignal = adapterSignal
             ? AbortSignal.any([adapterSignal, runController.signal])
             : runController.signal
@@ -3453,9 +3511,22 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 )
               return { kind: "halted" }
             }
-            const stoppedByOperator = runController.signal.reason === "execution_run_stopped"
             const pausedByOperator =
               runController.signal.aborted && runController.signal.reason === "execution_run_paused"
+            // Every other abort of this run is a person stopping it or taking
+            // the conversation over: nothing failed, and nothing is said there.
+            // Turning the connection off ends the run the same way, but its
+            // message is still unanswered: a person decides whether to start over.
+            const adapterNow =
+              captureSignal.aborted && !runController.signal.aborted
+                ? await getAdapterInstance(event.adapterId).catch(() => undefined)
+                : undefined
+            const connectionOff =
+              runController.signal.reason === CONNECTION_OFF_ERROR ||
+              (adapterNow !== undefined && wasOffSince(adapterNow, turnStartedAt))
+            const stoppedByOperator =
+              runController.signal.aborted && !pausedByOperator && !connectionOff
+            const endsQuietly = stoppedByOperator || connectionOff
             if (pausedByOperator) {
               await runEventJournal
                 .append(
@@ -3503,7 +3574,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             // the generic `ai_run_capture_failed` row so we don't double-audit
             // or mislabel a deliberate PII block as a sidecar failure.
             const isPiiBlocked = err instanceof Error && err.name === "PiiGateBlocked"
-            if (!isPiiBlocked && !stoppedByOperator) {
+            if (!isPiiBlocked && !endsQuietly) {
               await appendAudit({
                 adapterId: event.adapterId,
                 kind: "adapter.error",
@@ -3526,9 +3597,11 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 Date.now(),
                 stoppedByOperator
                   ? "Stopped by operator"
-                  : isPiiBlocked
-                    ? "Sensitive content was blocked"
-                    : "Agent run failed"
+                  : connectionOff
+                    ? "The connection was turned off"
+                    : isPiiBlocked
+                      ? "Sensitive content was blocked"
+                      : "Agent run failed"
               )
             } catch {
               /* best-effort — the original error is what matters */
@@ -3539,10 +3612,16 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               await syncDelegationChildren(delegationRunId).catch(() => undefined)
               await maybeSettleDelegation(delegationRunId).catch(() => undefined)
             }
-            if (stoppedByOperator) {
+            if (endsQuietly) {
               if (sendOptions.spanId) endSpan(sendOptions.spanId)
               unregisterRunController()
               unregisterLiveSteer?.()
+              if (connectionOff)
+                await markConnectorInboundJobRecoveryRequired(
+                  routeContext.inboundJobId,
+                  CONNECTION_OFF_ERROR,
+                  { claim: routeContext.claim }
+                )
               return { kind: "halted" }
             }
             // A capture failure may have stopped mid-run, after tool calls had
@@ -3796,61 +3875,40 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           }
           // ── The one place acceptance changes anything ──
           //
-          // Re-check fresh conversation mode/mute right before shipping: if the
-          // operator tightened this conversation to Silent/Muted while the turn
-          // was running, suppress outbound delivery; if tightened to Draft,
-          // hold the completed reply as a ConnectorDraft instead of sending.
-          const [latestPersistedAdapter, latestPersistedOverride] = await Promise.all([
-            getAdapterInstance(event.adapterId).catch(() => undefined),
-            getDb()
-              .conversationOverrides.where("conversationKey")
-              .equals(event.conversationKey)
-              .first()
-              .catch(() => undefined),
-          ])
-          const latestAdapterRow = latestPersistedAdapter ?? adapterRow
-          const latestOverrideRow = latestPersistedOverride ?? override
-          const latestSuppression = resolveInboxSuppression(latestAdapterRow, latestOverrideRow)
-          const latestEffectiveConfig = resolveImEffectiveConfig({
-            adapter: latestAdapterRow,
-            override: latestOverrideRow ?? null,
-            rule: ruleHit,
-            system: resolved,
-            session: { model: session.model, providerOverride: session.providerOverride },
-            scope: event.channel.kind,
-          })
-          const latestPermission = replyPermission(latestEffectiveConfig)
-          const postCaptureSuppressedReason =
-            latestPermission === "none"
-              ? "manual_mode_override"
-              : latestSuppression.muted
-                ? "muted"
-                : undefined
-          if (postCaptureSuppressedReason) {
+          // The person may have changed the conversation while the turn ran.
+          // What counts is what is in force now: a conversation they took over
+          // gets the finished answer as a draft, and so does one whose settings
+          // cannot be read. A muted one gets nothing. The outbound runner asks
+          // once more before the answer leaves the queue.
+          const latestPolicy = await readConversationReplyPolicy(
+            event.adapterId,
+            event.conversationKey
+          ).catch(() => undefined)
+          const latestPermission = latestPolicy?.permission ?? "hold"
+          if (latestPolicy?.suppression.muted && latestPermission !== "none") {
+            const { mutedScope } = latestPolicy.suppression
             if (!runController.signal.aborted) {
               runController.abort("conversation_mode_tightened")
             }
             await settleExecutionRunAndFreeze("cancelled", "Suppressed before delivery")
             await appendAudit({
               adapterId: event.adapterId,
-              kind: suppressedReasonToAuditKind(postCaptureSuppressedReason),
+              kind: suppressedReasonToAuditKind("muted"),
               at: Date.now(),
               conversationKey: event.conversationKey,
-              reason: postCaptureSuppressedReason,
+              reason: "muted",
               fields: {
                 sourceMessageId: storedMsg.id,
-                ...(latestSuppression.mutedScope
-                  ? { mutedScope: latestSuppression.mutedScope }
-                  : {}),
+                ...(mutedScope ? { mutedScope } : {}),
               },
             })
             return { kind: "halted" }
           }
-          const tightenedToDraft = !requireAcceptance && latestPermission === "hold"
-          if (tightenedToDraft && !runController.signal.aborted) {
-            runController.abort("conversation_mode_tightened_to_draft")
+          const takenOver = !requireAcceptance && latestPermission !== "send"
+          if (takenOver && !runController.signal.aborted) {
+            runController.abort("conversation_mode_tightened")
           }
-          const effectiveRequireAcceptance = requireAcceptance || tightenedToDraft
+          const effectiveRequireAcceptance = requireAcceptance || takenOver
 
           // Canonical member history survives an outbound privacy withhold.
           // Its readers still pass through the 2B history projection.
@@ -3888,6 +3946,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               kind: "draft.prepared",
               at: Date.now(),
               conversationKey: event.conversationKey,
+              ...(takenOver ? { reason: CONVERSATION_TAKEN_OVER } : {}),
               fields: {
                 draftId: draft.id,
                 sourceMessageId: storedMsg.id,
@@ -3947,6 +4006,11 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             slaReply: { conversationKey: event.conversationKey, messageId: event.messageId },
           }
           const finishesPreview = previewGate.begun() ? { finishesPreview: true as const } : {}
+          const aiReply = {
+            adapterId: event.adapterId,
+            conversationKey: event.conversationKey,
+            sessionId: session.id,
+          }
           try {
             if (vendorGroups || capturedDeliverables.length > 0) {
               const baseReplyGroups = vendorGroups ?? [outboundSegments]
@@ -3996,6 +4060,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                   },
                 },
                 source: "ai-run" as const,
+                aiReply,
                 ...(index === 0 && !group.isDeliverable ? finishesPreview : {}),
                 authorization: {
                   kind: "origin-reply" as const,
@@ -4012,6 +4077,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                   conversationKey: outboundTarget.conversationKey,
                   request: outboundRequest,
                   source: "ai-run",
+                  aiReply,
                   ...finishesPreview,
                   // The respond-via target is the same chat through a sibling bot.
                   authorization: {
@@ -4104,10 +4170,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           userText: event.plainText,
           messages: await readImRoomMessages(session.id),
           mutedMemberIds: roomSettings.mutedMemberIds,
-          // A turn the host owes the room goes to the members it is owed to.
-          ...(automatedTurn?.targetMemberIds.length
-            ? { targetMemberIds: automatedTurn.targetMemberIds }
-            : {}),
+          ...(owedTo?.length ? { targetMemberIds: owedTo } : {}),
         }
         const primaryRouting = primaryRoutingOf(turnInput)
         const primary = primaryRouting
@@ -4192,10 +4255,19 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             break
           }
           roomTurn.record(step, outcome.text)
+          // Asked again after each member: once a person answers here, the rest
+          // of the room stays quiet, and so does the group about its proposals.
+          const allowed = await readConversationReplyPolicy(event.adapterId, event.conversationKey)
+            .then((policy) => policy.permission)
+            .catch((): ReplyPermission => "hold")
+          if (allowed === "none") {
+            halted = true
+            break
+          }
           // The group answers what the member proposed on a card of its own.
           // Where replies wait for sign-off, the operator answers on the
           // desktop card instead, next to the draft.
-          if (!requireAcceptance) {
+          if (!requireAcceptance && allowed === "send") {
             await postImRoomHandoffCards({
               event,
               roomId: session.id,

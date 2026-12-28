@@ -148,6 +148,21 @@
     },
     "noAdaptersHint": "点击「添加适配器」，添加你的第一个平台连接。",
     "noAdaptersTitle": "尚未配置任何适配器。",
+    "offPeriod": {
+      "cancel": "取消",
+      "continue": "继续处理积压",
+      "continueHint": "继续处理积压：AI、机器人和工作流照常处理这些消息，没有发出的会发出去。",
+      "decide": "去决定",
+      "decideTitle": "停用期间的消息怎么处理？",
+      "failed": "未能更改连接状态",
+      "lateHint": "平台稍后补发的停用期间的消息，也按这个选择处理。",
+      "record": "只留作记录",
+      "recordHint": "只留作记录：消息留在对话里，不再回复，没有发出的也不再发送。",
+      "turnOnTitle": "启用“{name}”？",
+      "undecided": "这个连接停用期间的消息还在等你决定怎么处理。",
+      "waiting": "停用期间有 {messages} 条消息没有处理，{replies} 条消息没有发出。",
+      "waitingUnknown": "停用期间收到的消息没有处理，排队的消息也没有发出。"
+    },
     "pendingBadgeAria": "{count} 条消息等待发送",
     "platformDescriptions": {
       "dingtalk": "通过 Stream 模式的钉钉机器人",

@@ -31,7 +31,7 @@ import {
 } from "lucide-react"
 
 import { AssistantReadinessSheet } from "./assistant-readiness"
-import { InboundRecoveryNotice } from "./inbound-recovery-panel"
+import { InboundRecoveryNotice, useAbandonRecovery } from "./inbound-recovery-panel"
 import { OutboundRecipients } from "@/components/chat/decisions/outbound-recipients"
 import { RadarSuggestionCard } from "@/components/radar/radar-suggestions"
 import { Badge } from "@/components/ui/badge"
@@ -42,9 +42,9 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Surface } from "@/components/surface/surface"
 import type { ResponsibilityGap, ResponsibilityList } from "@/hooks/inbox/responsibility-feed"
 import type { PersonalResponsibilityItem, ResponsibilityKind } from "@/lib/inbox/responsibilities"
+import type { InboundRecoveryJob } from "@/lib/connectors/inbound-recovery"
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
 import { type InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
-import { dismissConnectorInboundJobRecovery } from "@/lib/db/connector-inbound-jobs"
 import { isRunApprovalType } from "@/lib/execution/run-approval-push"
 import { respondRunApproval, type RunApprovalRespondOutcome } from "@/lib/execution/run-approvals"
 import { isAwaitingAcceptance } from "@/lib/goal/overview-filter"
@@ -85,6 +85,7 @@ export function NeedsMeCenter() {
   const [filter, setFilter] = useState<FilterKind>(reportId ? "radar_suggestion" : "all")
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
   const busyIdsRef = useRef<Set<string>>(new Set())
+  const { abandon, dialog: abandonDialog } = useAbandonRecovery(route)
   // A briefing opened while the page is already showing moves it there too.
   const [openedReport, setOpenedReport] = useState(reportId)
   if (reportId !== openedReport) {
@@ -225,6 +226,7 @@ export function NeedsMeCenter() {
                   refresh={refresh}
                   busy={busyIds.has(item.id)}
                   onRunAction={(fn) => runAction(item.id, fn)}
+                  onAbandonRecovery={(job) => void abandon(job, (work) => runAction(item.id, work))}
                   onOpenConversation={(conversationKey, sessionId) =>
                     router.push(
                       sessionId
@@ -240,6 +242,7 @@ export function NeedsMeCenter() {
           </div>
         </ScrollArea>
       )}
+      {abandonDialog}
     </div>
   )
 }
@@ -448,6 +451,7 @@ function ResponsibilityCard({
   refresh,
   busy,
   onRunAction,
+  onAbandonRecovery,
   onOpenConversation,
   onOpenSession,
   onNavigate,
@@ -457,11 +461,13 @@ function ResponsibilityCard({
   refresh: () => Promise<void>
   busy: boolean
   onRunAction: (fn: () => Promise<void>) => Promise<void>
+  onAbandonRecovery: (job: InboundRecoveryJob) => void
   onOpenConversation: (conversationKey: string, sessionId?: string) => void
   onOpenSession: (sessionId: string) => void
   onNavigate: (href: string) => void
 }) {
   const t = useTranslations("inbox.needsMe")
+  const recoveryText = useTranslations("inbox.inboundRecovery")
   const goalStatus = useTranslations("goal.status")
   const locale = useLocale()
 
@@ -739,15 +745,10 @@ function ResponsibilityCard({
                   className="h-7 px-2 text-xs"
                   disabled={busy || route !== "local"}
                   title={needsHost}
-                  data-testid={`needs-me-dismiss-recovery-${item.id}`}
-                  onClick={() => {
-                    void onRunAction(async () => {
-                      await dismissConnectorInboundJobRecovery(blocked.job.id)
-                      toast.success(t("toasts.dismissed"))
-                    })
-                  }}
+                  data-testid={`needs-me-abandon-recovery-${item.id}`}
+                  onClick={() => onAbandonRecovery(blocked.job)}
                 >
-                  {t("actions.dismiss")}
+                  {recoveryText("abandon")}
                 </Button>
               </>
             )}

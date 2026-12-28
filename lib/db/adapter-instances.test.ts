@@ -8,6 +8,7 @@ import {
   listAdapterInstances,
   listEnabledAdapterInstances,
   listAdapterInstancesByType,
+  turnOnAdapterInstance,
   updateAdapterInstance,
   updateAdapterConfigSection,
   patchAdapterInstanceSettings,
@@ -539,6 +540,104 @@ describe("the credential lane (ADR-0243)", () => {
         "credential_lane_host_only"
       )
       expect(configure).not.toHaveBeenCalled()
+    } finally {
+      restore()
+    }
+  })
+})
+
+describe("the time a connection was off", () => {
+  const offPeriodOf = async (id: string) => (await getAdapterInstance(id))?.offPeriod
+
+  it("holds everything when it is turned off, and waits for a decision when anything turns it on", async () => {
+    const { id } = await createAdapterInstance(baseInput())
+    await updateAdapterInstance(id, { enabled: true })
+    expect(await offPeriodOf(id)).toBeUndefined()
+
+    await updateAdapterInstance(id, { enabled: false })
+    expect(await offPeriodOf(id)).toEqual({})
+    await updateAdapterConfigSection(id, "connection", { enabled: true }, "paired-device")
+    expect(await offPeriodOf(id)).toEqual({ until: expect.any(Number) })
+  })
+
+  it("asks nothing about a connection that never ran", async () => {
+    const { id } = await createAdapterInstance({ ...baseInput(), enabled: false })
+    await updateAdapterInstance(id, { enabled: true })
+    expect(await offPeriodOf(id)).toBeUndefined()
+  })
+
+  it("records the person's decision, and keeps the time a late decision is about", async () => {
+    const { id } = await createAdapterInstance(baseInput())
+    await updateAdapterInstance(id, { enabled: false })
+    await turnOnAdapterInstance(id, "continue")
+    expect(await getAdapterInstance(id)).toMatchObject({ enabled: true })
+    expect(await offPeriodOf(id)).toEqual({ continuedAt: expect.any(Number) })
+
+    await updateAdapterInstance(id, { enabled: false })
+    await updateAdapterInstance(id, { enabled: true })
+    const until = (await offPeriodOf(id))!.until!
+    const clock = jest.spyOn(Date, "now").mockReturnValue(until + 60_000)
+    try {
+      await turnOnAdapterInstance(id, "record")
+    } finally {
+      clock.mockRestore()
+    }
+    expect(await offPeriodOf(id)).toEqual({ recordUntil: until })
+    const audit = await getDb().connectorAudit.where("adapterId").equals(id).toArray()
+    expect(audit.map((row) => row.fields?.backlog)).toEqual(
+      expect.arrayContaining(["continue", "record"])
+    )
+  })
+
+  it("lets a decision stand, and carries what stays a record through later times off", async () => {
+    const { id } = await createAdapterInstance(baseInput())
+    await updateAdapterInstance(id, { enabled: false })
+    await turnOnAdapterInstance(id, "record")
+    const { recordUntil } = (await offPeriodOf(id))!
+    // A second window still showing the question answers it differently.
+    await turnOnAdapterInstance(id, "continue")
+    expect(await offPeriodOf(id)).toEqual({ recordUntil })
+
+    await updateAdapterInstance(id, { enabled: false })
+    expect(await offPeriodOf(id)).toEqual({ recordUntil })
+    await updateAdapterInstance(id, { enabled: true })
+    expect(await offPeriodOf(id)).toEqual({ recordUntil, until: expect.any(Number) })
+    await turnOnAdapterInstance(id, "continue")
+    expect(await offPeriodOf(id)).toEqual({ recordUntil, continuedAt: expect.any(Number) })
+  })
+
+  it("lets no patch decide, whole or by key path", async () => {
+    const { id } = await createAdapterInstance({ ...baseInput(), offPeriod: { until: 1 } } as never)
+    expect(await offPeriodOf(id)).toBeUndefined()
+    await updateAdapterInstance(id, { enabled: false })
+    await updateAdapterInstance(id, {
+      enabled: true,
+      offPeriod: undefined,
+      "offPeriod.recordUntil": 1,
+    } as never)
+    expect(await offPeriodOf(id)).toEqual({ until: expect.any(Number) })
+  })
+
+  it("asks the Host first from a paired shell, and mirrors nothing it refused", async () => {
+    const { id } = await createAdapterInstance(baseInput())
+    await updateAdapterInstance(id, { enabled: false })
+    const turnOn = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("refused"))
+      .mockResolvedValue(undefined)
+    const restore = setAdapterInstanceRemoteWriter({
+      applies: () => true,
+      turnOn,
+    } as unknown as AdapterInstanceRemoteWriter)
+    try {
+      await expect(turnOnAdapterInstance(id, "record")).rejects.toThrow("refused")
+      expect(await getAdapterInstance(id)).toMatchObject({ enabled: false, offPeriod: {} })
+      await turnOnAdapterInstance(id, "record")
+      expect(turnOn).toHaveBeenLastCalledWith(id, "record")
+      expect(await getAdapterInstance(id)).toMatchObject({
+        enabled: true,
+        offPeriod: { recordUntil: expect.any(Number) },
+      })
     } finally {
       restore()
     }

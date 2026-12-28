@@ -43,8 +43,16 @@ jest.mock("@/lib/goal/runtime", () => {
     }
   }
   const getOpenGoalForSession = jest.fn()
-  return { GoalImBlocked, getGoalRuntime: () => ({ getOpenGoalForSession }) }
+  const pauseGoal = jest.fn(async () => null)
+  return { GoalImBlocked, getGoalRuntime: () => ({ getOpenGoalForSession, pauseGoal }) }
 })
+const watchedConversations = new Map<string, (reason: string) => void>()
+jest.mock("@/lib/connectors/held-reply", () => ({
+  watchReplyStop: (_adapterId: string, key: string, onStop: (reason: string) => void) => {
+    watchedConversations.set(key, onStop)
+    return () => watchedConversations.delete(key)
+  },
+}))
 
 import {
   handleGoalCommand,
@@ -297,6 +305,40 @@ describe("startConnectorGoalDriver", () => {
     )
     expect(__isConnectorGoalDriverRunningForTesting("g1")).toBe(false)
   })
+
+  it.each(["conversation_taken_over", "connection_off"])(
+    "stops the turn and pauses the goal: %s, wherever the goal goes on meanwhile",
+    async (reason) => {
+      const enqueue = jest.fn().mockResolvedValue({})
+      let signal: AbortSignal | undefined
+      const run = jest.fn(async (opts: RunGoalLoopInput) => {
+        signal = opts.signal
+        await new Promise((resolve) => signal!.addEventListener("abort", resolve))
+        return { status: "paused", turns: 0, stale: true }
+      })
+      const args = driverArgs({ sessionId: "s-stop", goalId: "g-stop" })
+      startConnectorGoalDriver(args, { run: run as never, enqueue })
+      await tick()
+      expect([...watchedConversations.keys()]).toEqual([args.conversationKey])
+      retargetConnectorGoalDriversForSession("s-stop", {
+        adapterId: "lark-dm",
+        conversationKey: "lark:lark-dm:owner",
+        conversationRef: { platform: "lark", adapterId: "lark-dm" },
+      })
+      expect([...watchedConversations.keys()]).toEqual(["lark:lark-dm:owner"])
+
+      watchedConversations.get("lark:lark-dm:owner")!(reason)
+      await tick()
+      expect(signal?.reason).toBe(reason)
+      expect(getGoalRuntime().pauseGoal).toHaveBeenCalledWith("g-stop")
+      expect(appendAudit).toHaveBeenCalledWith(
+        expect.objectContaining({ reason, conversationKey: "lark:lark-dm:owner" })
+      )
+      expect(enqueue).not.toHaveBeenCalled()
+      expect(watchedConversations.size).toBe(0)
+      expect(__isConnectorGoalDriverRunningForTesting("g-stop")).toBe(false)
+    }
+  )
 
   it("retargets live goal turn replies and permission requests after cross-channel /resume (F8)", async () => {
     const enqueue = jest.fn().mockResolvedValue({})

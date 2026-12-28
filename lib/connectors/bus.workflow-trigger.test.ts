@@ -609,7 +609,10 @@ describe("ConnectorBus workflow trigger fan-out", () => {
 
   it("still owes a message the trigger index could not be read for", async () => {
     const adapterId = await seedAutoAdapter()
-    ensureTriggerSubscriptionsMock.mockRejectedValueOnce(new Error("database closed"))
+    // Down when the message is accepted, and still down when it is handed over.
+    ensureTriggerSubscriptionsMock
+      .mockRejectedValueOnce(new Error("database closed"))
+      .mockRejectedValueOnce(new Error("database closed"))
     findMatchingWorkflowsMock.mockReturnValue([{ workflowId: "wf", nodeId: "n", params: {} }])
     jest.spyOn(console, "warn").mockImplementationOnce(() => {})
     jest.spyOn(console, "error").mockImplementationOnce(() => {})

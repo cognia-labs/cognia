@@ -1,8 +1,10 @@
 import {
+  inboundEditBase,
   inboundEditRevision,
   isNewerInboundEdit,
   mutationConversationMatches,
   withInboundEdit,
+  withPendingInboundEdit,
 } from "./inbound-revision"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
@@ -79,4 +81,35 @@ it("puts the edit's content under the original message's identity", () => {
     mediaModelPolicy: "local_extract_only",
   })
   expect(original.plainText).toBe("before")
+})
+
+describe("an edit that arrives before its message was processed", () => {
+  const message = (platform: string, text: string, raw: unknown) =>
+    ({
+      platform,
+      timestamp: 1,
+      messageId: "m",
+      plainText: text,
+      segments: [{ type: "text", text }],
+      raw,
+    }) as NormalizedInboundEvent
+
+  it("replaces the text and keeps nothing to go back to where edits are final", () => {
+    const original = message("telegram", "first", { update_id: 1 })
+    const pending = withPendingInboundEdit(original, message("telegram", "second", null))
+    expect(pending.plainText).toBe("second")
+    expect(inboundEditBase(pending)).toBe(pending)
+  })
+
+  it("can give a Matrix message its own first text back after several edits", () => {
+    const original = message("matrix", "first", { event_id: "$0" })
+    const once = withPendingInboundEdit(original, message("matrix", "second", { event_id: "$1" }))
+    const twice = withPendingInboundEdit(once, message("matrix", "third", { event_id: "$2" }))
+    expect(twice.plainText).toBe("third")
+    expect(inboundEditBase(twice)).toMatchObject({
+      plainText: "first",
+      segments: original.segments,
+      raw: original.raw,
+    })
+  })
 })

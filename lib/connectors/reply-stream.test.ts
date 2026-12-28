@@ -218,6 +218,20 @@ it("does not emit frame 0 when cancelled while personal check is still pending (
   expect(h.cancelStreamReply).not.toHaveBeenCalled()
 })
 
+it.each([
+  ["the conversation is taken over", () => mockOverrideRow.mockResolvedValue({ mode: "manual" })],
+  ["the bot becomes a draft one", () => mockAdapterRow.mockResolvedValue(bot("draft"))],
+  ["nobody can tell", () => mockOverrideRow.mockRejectedValue(new Error("unreadable"))],
+])("shows no further frame once %s", async (_when, change) => {
+  mockAdapterRow.mockResolvedValue(bot("auto"))
+  const h = setup()
+  await h.stream!.onPartial("One")
+  change()
+  await h.stream!.onPartial("One two")
+  expect(h.streamReply.mock.calls.map(([frame]) => frame.text)).toEqual(["One"])
+})
+const bot = (defaultMode: string) => ({ id: "qq", defaultMode })
+
 describe("quiet hours and muting while a reply is previewed", () => {
   const nine = Date.UTC(2026, 0, 5, 21, 0)
   const ten = Date.UTC(2026, 0, 5, 22, 30)

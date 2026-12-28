@@ -6,7 +6,7 @@
  * on mount, tab switching, and correct adapterId scoping of inner tabs.
  */
 
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 
@@ -250,6 +250,23 @@ describe("AdapterDetailPanel — header", () => {
     expect(screen.getByText("Disabled")).toBeInTheDocument()
     const toggle = screen.getByTestId("adapter-detail-toggle")
     expect(toggle).toHaveAttribute("aria-label", "Enable My Telegram Bot")
+  })
+
+  it("asks about a time off nobody decided about, and only about that", () => {
+    const show = (offPeriod: AdapterInstanceRow["offPeriod"]) => {
+      mockUseLiveQuery.mockReturnValue({ ...baseRow, offPeriod } as unknown as ReturnType<
+        typeof useLiveQuery
+      >)
+      return render(withIntl(<AdapterDetailPanel adapterId="tg-1" />))
+    }
+    for (const settled of [undefined, { recordUntil: 5 }, { continuedAt: 5 }]) {
+      const view = show(settled)
+      expect(screen.queryByTestId("off-period-undecided")).toBeNull()
+      view.unmount()
+    }
+    show({ until: 5 })
+    fireEvent.click(within(screen.getByTestId("off-period-undecided")).getByRole("button"))
+    expect(screen.getByTestId("off-period-dialog")).toBeInTheDocument()
   })
 
   it("shows where a placeholder runs instead of a switch (ADR-0224)", () => {

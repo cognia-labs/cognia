@@ -16,7 +16,7 @@
  * without importing the table module its callers' tests replace.
  */
 
-import type { AdapterInstancePatch } from "./adapter-instances"
+import type { AdapterInstancePatch, OffPeriodChoice } from "./adapter-instances"
 import type { AdapterInstanceRow } from "./connector-types"
 
 export interface AdapterInstanceRemoteWriter {
@@ -24,6 +24,8 @@ export interface AdapterInstanceRemoteWriter {
   /** Create on the Host; resolves to the row as the Host stored it. */
   create(row: AdapterInstanceRow): Promise<Partial<AdapterInstanceRow>>
   configure(id: string, patch: AdapterInstancePatch): Promise<void>
+  /** Turn it on and decide what becomes of what it has from the time it was off. */
+  turnOn(id: string, backlog: OffPeriodChoice): Promise<void>
   remove(id: string): Promise<void>
   /** Called once a new instance's credentials are in place; see {@link completeAdapterInstanceCreate}. */
   completeCreate(id: string): Promise<void>

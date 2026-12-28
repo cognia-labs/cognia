@@ -26,8 +26,25 @@ export const AUTOMATED_ROOM_TURN_SENDER_ID = "cognia:automation"
 /** The message id prefix: an automated turn's id is its delivery's, never a platform message's. */
 export const AUTOMATED_ROOM_TURN_MESSAGE_PREFIX = "cognia-automated:"
 
+/** Parks a turn whose chat or member is gone; only a person may send it elsewhere. */
+export const AUTOMATED_ROOM_TURN_LOST_RECEIVER = "automated_turn_receiver_missing"
+
+/** Who a turn was for, by name, so a person can decide once the receiver is gone. */
+export interface AutomatedRoomTurnReceiver {
+  /** The title of the chat the work was handed over in. */
+  chat?: string
+  /** The names of the members it is owed to that could still be read. */
+  members: string[]
+}
+
 export interface AutomatedRoomTurnMarker {
   producer: AutomatedTurnProducer
+  /**
+   * The chat the work was handed over in. The conversation may have moved on to
+   * another one since; the turn is never theirs.
+   */
+  sessionId: string
+  receiver: AutomatedRoomTurnReceiver
   /** The delivery the turn answers: one turn per delivery, however often it is sent. */
   deliveryId: string
   /** The members the turn is owed to; empty lets the room route it. */
@@ -36,6 +53,9 @@ export interface AutomatedRoomTurnMarker {
 
 export interface AutomatedRoomTurnInput {
   binding: PlatformBinding
+  /** See {@link AutomatedRoomTurnMarker.sessionId}. */
+  sessionId: string
+  receiver?: AutomatedRoomTurnReceiver
   text: string
   deliveryId: string
   producer: AutomatedTurnProducer
@@ -60,6 +80,8 @@ export function buildAutomatedRoomTurnEvent(
       : (address?.containerId ?? binding.conversationKey)
   const marker: AutomatedRoomTurnMarker = {
     producer: input.producer,
+    sessionId: input.sessionId,
+    receiver: input.receiver ?? { members: [] },
     deliveryId: input.deliveryId,
     targetMemberIds: [...(input.targetMemberIds ?? [])],
   }
@@ -107,9 +129,11 @@ export function automatedRoomTurnOf(
 ): AutomatedRoomTurnMarker | null {
   const marker = event.channelData?.[AUTOMATED_ROOM_TURN_KEY]
   if (!marker || typeof marker !== "object") return null
-  const { producer, deliveryId, targetMemberIds } = marker as Partial<AutomatedRoomTurnMarker>
+  const { producer, sessionId, receiver, deliveryId, targetMemberIds } =
+    marker as Partial<AutomatedRoomTurnMarker>
   if (
     typeof producer !== "string" ||
+    typeof sessionId !== "string" ||
     typeof deliveryId !== "string" ||
     !deliveryId ||
     !Array.isArray(targetMemberIds) ||
@@ -120,6 +144,13 @@ export function automatedRoomTurnOf(
   }
   return {
     producer: producer as AutomatedTurnProducer,
+    sessionId,
+    receiver: {
+      ...(typeof receiver?.chat === "string" ? { chat: receiver.chat } : {}),
+      members: Array.isArray(receiver?.members)
+        ? receiver.members.filter((name): name is string => typeof name === "string")
+        : [],
+    },
     deliveryId,
     targetMemberIds: targetMemberIds.filter((id): id is string => typeof id === "string"),
   }

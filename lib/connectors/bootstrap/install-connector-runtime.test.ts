@@ -66,11 +66,26 @@ jest.mock("@/lib/connectors/hitl/workflow-approval-handler", () => ({
 jest.mock("@/lib/connectors/outbound-runner", () => ({
   startOutboundRunner: (...args: unknown[]) => mockStartOutboundRunner(...args),
 }))
+const mockKeepUnsentAsRecord = jest.fn().mockResolvedValue(undefined)
+const mockSendUnsentWhileOff = jest.fn().mockResolvedValue(undefined)
+jest.mock("@/lib/db/outbound-jobs", () => ({
+  ...jest.requireActual("@/lib/db/outbound-jobs"),
+  keepUnsentAsRecord: (...args: unknown[]) => mockKeepUnsentAsRecord(...args),
+  sendUnsentWhileOff: (...args: unknown[]) => mockSendUnsentWhileOff(...args),
+}))
+const mockRemindOffPeriodUndecided = jest.fn().mockResolvedValue(undefined)
+jest.mock("@/lib/connectors/off-period", () => ({
+  ...jest.requireActual("@/lib/connectors/off-period"),
+  remindOffPeriodUndecided: (...args: unknown[]) => mockRemindOffPeriodUndecided(...args),
+}))
 
 // ── Mock getBus + registerAdapter ────────────────────────────────────────────
 const mockRegisterAdapter = jest.fn()
 const mockUnregisterAdapterBus = jest.fn()
 const mockListAdapters = jest.fn().mockReturnValue([])
+const mockQueueBacklogFirst = jest
+  .fn<Promise<(start: boolean) => void>, [string]>()
+  .mockResolvedValue(() => undefined)
 const mockResumeDurableInboundJobs = jest
   .fn()
   .mockResolvedValue({ resumed: 0, recoveryRequired: 0 })
@@ -83,6 +98,7 @@ const mockBus = {
   unregisterAdapter: mockUnregisterAdapterBus,
   listAdapters: mockListAdapters,
   resumeDurableInboundJobs: mockResumeDurableInboundJobs,
+  queueBacklogFirst: mockQueueBacklogFirst,
   resumeInboundJob: jest.fn(),
   resumeAutomationFanOuts: jest.fn().mockResolvedValue(undefined),
   recoverActiveConversationHistory: mockRecoverActiveConversationHistory,
@@ -1746,6 +1762,81 @@ describe("installConnectorRuntime", () => {
       })
       // The still-enabled adapter is left untouched.
       expect(mockUnregisterRunning).not.toHaveBeenCalledWith("cai_A")
+    })
+
+    it("carries out the decision about a time off around the start, once", async () => {
+      const order: string[] = []
+      const { fire } = await installWithWatch([])
+      const note = (step: string) => async () => void order.push(step)
+      mockKeepUnsentAsRecord.mockImplementation(note("keep as record"))
+      mockSendUnsentWhileOff.mockImplementation(note("send"))
+      mockRegisterAdapter.mockImplementation(() => order.push("adapter up"))
+      mockQueueBacklogFirst.mockImplementation(async () => {
+        order.push("backlog first")
+        return (start) => order.push(start ? "start" : "leave")
+      })
+      try {
+        // Something else turned it on: nobody decided, so nothing is touched.
+        const row = makeTelegramRow("cai_off")
+        mockListEnabled.mockResolvedValue([{ ...row, offPeriod: { until: 5 } }])
+        fire()
+        await waitFor(() => expect(mockRemindOffPeriodUndecided).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(order).toEqual(["adapter up"]))
+
+        const continued = { ...row, offPeriod: { continuedAt: 6 } }
+        mockListEnabled.mockResolvedValue([continued])
+        fire()
+        const carriedOut = ["adapter up", "backlog first", "send", "start"]
+        await waitFor(() => expect(order).toEqual(carriedOut))
+        fire()
+        await waitFor(() => expect(mockListEnabled.mock.calls.length).toBeGreaterThanOrEqual(4))
+        expect(order).toEqual(carriedOut)
+        // Off and on again between two passes: the new choice is carried out too.
+        mockListEnabled.mockResolvedValue([{ ...row, offPeriod: { continuedAt: 7 } }])
+        fire()
+        await waitFor(() =>
+          expect(order).toEqual([...carriedOut, "backlog first", "send", "start"])
+        )
+
+        // What stays a record leaves the outbox before the adapter can send it.
+        order.length = 0
+        mockListEnabled.mockResolvedValue([
+          { ...row, offPeriod: { continuedAt: 7 } },
+          { ...makeTelegramRow("cai_rec"), offPeriod: { recordUntil: 9 } },
+        ])
+        fire()
+        await waitFor(() =>
+          expect(order).toEqual(["keep as record", "backlog first", "adapter up", "send", "start"])
+        )
+        expect(mockKeepUnsentAsRecord).toHaveBeenLastCalledWith("cai_rec", 9)
+        expect(mockSendUnsentWhileOff).toHaveBeenLastCalledWith("cai_rec", 9)
+        expect(mockRemindOffPeriodUndecided).toHaveBeenCalledTimes(1)
+      } finally {
+        mockRegisterAdapter.mockReset()
+      }
+    })
+
+    it("sends nothing for a connection that did not come up, and tries again", async () => {
+      const { fire } = await installWithWatch([])
+      const start = jest.fn()
+      mockQueueBacklogFirst.mockResolvedValue(start)
+      mockSendUnsentWhileOff.mockClear()
+      mockBus.getAdapter.mockReturnValue(undefined as never)
+      try {
+        mockListEnabled.mockResolvedValue([
+          { ...makeTelegramRow("cai_down"), offPeriod: { continuedAt: 1 } },
+        ])
+        fire()
+        await waitFor(() => expect(start).toHaveBeenCalledWith(false))
+        expect(mockSendUnsentWhileOff).not.toHaveBeenCalled()
+
+        mockBus.getAdapter.mockReturnValue({})
+        fire()
+        await waitFor(() => expect(start).toHaveBeenLastCalledWith(true))
+        expect(mockSendUnsentWhileOff).toHaveBeenCalledWith("cai_down", undefined)
+      } finally {
+        mockBus.getAdapter.mockReturnValue({})
+      }
     })
 
     it("does not hot-remove lifecycle entries owned by connector plugins", async () => {
