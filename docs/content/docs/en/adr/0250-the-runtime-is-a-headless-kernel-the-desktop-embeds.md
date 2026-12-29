@@ -7,7 +7,7 @@ description: "Every long-running behaviour lives in one kernel, designed for an 
 
 **Status:** Accepted — partially implemented (2026-12-13): spike S1 decided §2, and the module track of §14 (manifests, generated registries, ports, settings, prompt, tool and context contributions) is in force through `pnpm audit:modules`; the kernel phases of §13 and the M4 plugin extraction are still in progress.
 **Date:** 2026-11-01
-**Revised:** 2026-11-01, after an adversarial review and an independent audit (see the audit's §10). §2 was decided on 2026-11-01 from spike S1. §14 was added and §9 and §13 amended on 2026-11-04, from the feature-module analysis.
+**Revised:** 2026-11-01, after an adversarial review and an independent audit (see the audit's §10). §2 was decided on 2026-11-01 from spike S1. §14 was added and §9 and §13 amended on 2026-11-04, from the feature-module analysis. §2 records a second measurement from 2026-12-29.
 
 **Related:**
 - [ADR-0059](./0059-cloud-deployment-headless-brain): headless brain, registry rule
@@ -95,6 +95,12 @@ The **kernel** is every long-running behaviour: schedulers, delivery runners, re
 **Reversal trigger.** Revisit 2a when both of these hold:
 - A disk-backed brain store, with a reduced module graph, measures inside the S1 startup and memory ranges on both datasets.
 - Non-JSON values round-trip through brain durability.
+
+**Measured again on 2026-12-29: one figure short.** The brain's store has been on disk since 2026-12-21. The evidence ledger is `docs/evidence/2026-12-29-local-brain-remeasure.md`.
+- **Memory passed on both datasets.** The idle brain takes about 0.3 GB, whatever the account holds, and 0.4–0.6 GB after a burst of requests.
+- **Startup passed except for one median.** Added cold start on the heavy account is about +1.1 s at the most. On the real-sized account the p95 passed and the median is +0.97 s against a range of +0.8 s. About half of the time to the first answer is module loading in the `desktop-message-source` runtime.
+- **Non-JSON values passed.** All 17 kinds came back equal after a restart.
+- **The decision stands.** 2a is revisited when that median is inside its range. Migration, two windows and a crash during an approval were not measured again.
 
 ### 3. Clients and the standalone path
 
@@ -533,7 +539,7 @@ Subsystem keys come from `scripts/gates/lib/subsystems.mjs`, which the dependenc
 ## Consequences
 
 - **The desktop and a Host stay two hosts of one kernel.** They boot the same registry in different processes. Parity therefore depends on the adapter matrix and the dual-host lane, not on running the same binary. In exchange, the desktop avoids a second process, the startup cost and a data migration.
-- **S1 exposed known costs in the always-on host's brain.** On a heavy account, it takes about 37 s to serve again after a crash and holds about 3.8 GB resident. Durability also lost non-JSON values, which phase 0b fixes. A disk-backed brain store is follow-up work for ADR-0224 hosts, and it is also the precondition for revisiting 2a.
+- **S1 exposed known costs in the always-on host's brain.** On a heavy account, it takes about 37 s to serve again after a crash and holds about 3.8 GB resident. Durability also lost non-JSON values, which phase 0b fixes. The on-disk store of 2026-12-21 removed these costs: the same account is served again after about 1.9 s, and the brain holds about 0.3 GB when idle.
 - **Plugins break once,** in phase 2. First-party plugins are rewritten then; the old contracts stay readable as frozen history.
 - **About half of capacity** goes to convergence for several months. Progress is measured against inventories that cannot be quietly raised.
 - **Some behaviours change.** Behaviour that worked only because a window was open will now happen when its trigger happens. Writes during an outage now wait as intents instead of landing in a fallback store. Each change is recorded in its phase's evidence ledger.
