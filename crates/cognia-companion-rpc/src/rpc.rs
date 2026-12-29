@@ -3644,32 +3644,15 @@ pub async fn dispatch_canonical(
 // DataPlane selection helper
 // ---------------------------------------------------------------------------
 
-/// Resolve the DataPlane for the current process. Returns a 503 error
-/// envelope when no plane is selectable — happens in test states where
-/// both the Tauri AppHandle and the headless store are absent.
+/// Resolve the DataPlane for the current process. With no brain connected (a
+/// headless host while its brain starts, restarts or is not configured) the
+/// caller gets the retryable `HOST_UNAVAILABLE` 503 (ADR-0250 §4).
 fn pick_data_plane(
     state: &SharedState,
 ) -> Result<cognia_companion::data_plane::DataPlane, (StatusCode, Json<RpcError>)> {
     cognia_companion::data_plane::DataPlane::pick(state).ok_or_else(|| {
-        RpcError::internal(
-            "no data plane available — neither a Tauri AppHandle nor a headless AppStore is configured"
-                .to_string(),
-        )
+        RpcError::transcript(cognia_companion::data_plane::HOST_UNAVAILABLE.to_string())
     })
-}
-
-async fn publish_direct_transcript_revision(
-    state: &SharedState,
-    data_plane: &cognia_companion::data_plane::DataPlane,
-    session_id: &str,
-) {
-    let Some(revision) = data_plane.direct_transcript_revision(session_id).await else {
-        return;
-    };
-    state.event_bus.publish(
-        "transcript://revision".to_string(),
-        json!({ "sessionId": session_id, "revision": revision }),
-    );
 }
 
 // ---------------------------------------------------------------------------

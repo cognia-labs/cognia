@@ -621,8 +621,6 @@ export type SessionListItem = Pick<
 
 export interface SessionListPage {
   rows: SessionListItem[]
-  /** Present on legacy/direct-store responses; omitted by the indexed bridge. */
-  total?: number
   next_offset?: number
   has_more?: boolean
 }
@@ -697,8 +695,6 @@ function projectSessionListItem(session: ChatSession): SessionListItem {
 
 export interface MessagesPage {
   rows: StoredMessage[]
-  /** Present on legacy/direct-store responses; omitted by the indexed bridge. */
-  total?: number
   next_offset?: number
 }
 

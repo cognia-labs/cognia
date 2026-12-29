@@ -920,7 +920,6 @@ it("binds every native paired data arm to a fail-closed Host reader and preserve
   expect(plane).toContain("if crate::jwt::is_service_scope(scope)")
   expect(plane).toContain("store.is_owner_device(tenant, device)")
   expect(plane).toContain('map.insert("pairedReader".into()')
-  expect(plane).toContain("personal_visibility_unavailable")
   for (const file of [
     "crates/cognia-companion/src/session_media.rs",
     "crates/cognia-companion/src/signaling/dispatch.rs",

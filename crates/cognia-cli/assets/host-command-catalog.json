@@ -65610,7 +65610,7 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "object",
-        "description": "One page of messages (ADR-0175 B3). The direct store returns compact MessageRow values and the indexed desktop bridge raw StoredMessage ones; the arm folds both into this envelope.",
+        "description": "One page of messages (ADR-0175 B3), each the raw StoredMessage the brain keeps.",
         "required": [
           "items"
         ],
@@ -65618,101 +65618,65 @@
           "items": {
             "type": "array",
             "items": {
-              "oneOf": [
-                {
-                  "type": "object",
-                  "required": [
-                    "id",
-                    "sessionId",
-                    "role",
-                    "content",
-                    "createdAt"
-                  ],
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    },
-                    "sessionId": {
-                      "type": "string"
-                    },
-                    "role": {
-                      "type": "string"
-                    },
-                    "content": {
-                      "type": "string"
-                    },
-                    "createdAt": {
-                      "type": "integer"
-                    }
-                  },
-                  "additionalProperties": false
+              "description": "Raw renderer-side StoredMessage returned by the brain's message bridge.",
+              "type": "object",
+              "required": [
+                "id",
+                "sessionId",
+                "role",
+                "parts",
+                "createdAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
                 },
-                {
-                  "description": "Raw renderer-side StoredMessage returned by the indexed desktop bridge. The Rust direct store returns MessageRow instead.",
+                "sessionId": {
+                  "type": "string"
+                },
+                "turnKey": {
+                  "type": "string"
+                },
+                "projectId": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "parts": {
+                  "type": "array",
+                  "x-cognia-opaque-reason": "AI SDK UIMessage parts are a versioned discriminated union; StoredMessage owns their shape."
+                },
+                "senderId": {
+                  "type": "string"
+                },
+                "senderKind": {
+                  "type": "string"
+                },
+                "platformMessageId": {
+                  "type": "string"
+                },
+                "collaboration": {
                   "type": "object",
-                  "required": [
-                    "id",
-                    "sessionId",
-                    "role",
-                    "parts",
-                    "createdAt"
-                  ],
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    },
-                    "sessionId": {
-                      "type": "string"
-                    },
-                    "turnKey": {
-                      "type": "string"
-                    },
-                    "projectId": {
-                      "type": "string"
-                    },
-                    "role": {
-                      "type": "string"
-                    },
-                    "parts": {
-                      "type": "array",
-                      "x-cognia-opaque-reason": "AI SDK UIMessage parts are a versioned discriminated union; StoredMessage owns their shape."
-                    },
-                    "senderId": {
-                      "type": "string"
-                    },
-                    "senderKind": {
-                      "type": "string"
-                    },
-                    "platformMessageId": {
-                      "type": "string"
-                    },
-                    "collaboration": {
-                      "type": "object",
-                      "x-cognia-opaque-reason": "MessageCollaborationMetadata (ADR-0177) is the room's own author record; StoredMessage owns its shape."
-                    },
-                    "workingSetSnapshot": {
-                      "type": "object",
-                      "x-cognia-opaque-reason": "SessionWorkingSetV1 is a versioned working-set snapshot; StoredMessage owns its shape."
-                    },
-                    "metadata": {
-                      "x-cognia-opaque-reason": "StoredMessage metadata is an extensible application-owned record."
-                    },
-                    "createdAt": {
-                      "type": "integer"
-                    }
-                  },
-                  "additionalProperties": false
+                  "x-cognia-opaque-reason": "MessageCollaborationMetadata (ADR-0177) is the room's own author record; StoredMessage owns its shape."
+                },
+                "workingSetSnapshot": {
+                  "type": "object",
+                  "x-cognia-opaque-reason": "SessionWorkingSetV1 is a versioned working-set snapshot; StoredMessage owns its shape."
+                },
+                "metadata": {
+                  "x-cognia-opaque-reason": "StoredMessage metadata is an extensible application-owned record."
+                },
+                "createdAt": {
+                  "type": "integer"
                 }
-              ]
+              },
+              "additionalProperties": false
             }
           },
           "nextPageToken": {
             "type": "string",
             "description": "Opaque. Hand back unchanged as `pageToken` to read the next page; absent on the last page."
-          },
-          "total": {
-            "type": "integer",
-            "minimum": 0
           }
         },
         "x-cognia-schema-owner": "message"
@@ -91010,7 +90974,7 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "object",
-        "description": "One page of sessions (ADR-0175 B3). Both data planes page by offset underneath, and the arm folds either legacy answer into this envelope, so `rows`, `nextOffset`, `next_offset` and `has_more` no longer reach the wire.",
+        "description": "One page of sessions (ADR-0175 B3). The brain pages by offset underneath, and the arm folds its answer into this envelope, so `rows`, `nextOffset`, `next_offset` and `has_more` no longer reach the wire.",
         "required": [
           "items"
         ],
@@ -91063,11 +91027,6 @@
           "nextPageToken": {
             "type": "string",
             "description": "Opaque. Hand back unchanged as `pageToken` to read the next page; absent on the last page."
-          },
-          "total": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "Whole-table count. The direct store carries it; the indexed bridge omits it rather than paying for a full count."
           }
         }
       },
@@ -126014,5 +125973,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "2842ecfbcae3cb759f74c228bf8a1484ba12a39f5c0b11e649ddf36c1b1483b1"
+  "catalogHash": "4c2762e2845bf5a7a11642491a780f2a3c1a8c70b8074fb92d7cceb86c0e165a"
 }

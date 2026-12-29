@@ -2117,7 +2117,6 @@ describe("listSessions", () => {
       updatedBefore: 1700000000000,
     })
     expect(page).toEqual(response)
-    expect(page.total).toBeUndefined()
     expect(callSpy).toHaveBeenCalledWith("session_list", {
       pageSize: 20,
       pageToken: "bzow",
@@ -2126,7 +2125,7 @@ describe("listSessions", () => {
   })
 
   it("works without a page token or an updatedBefore bound", async () => {
-    callSpy.mockResolvedValueOnce({ items: [], total: 0 })
+    callSpy.mockResolvedValueOnce({ items: [] })
     await listSessions({ pageSize: 10 })
     expect(callSpy).toHaveBeenCalledWith("session_list", { pageSize: 10 })
   })
@@ -2150,7 +2149,6 @@ describe("getMessagesBySession", () => {
           createdAt: 1,
         },
       ],
-      total: 101,
       nextPageToken: "bzoxNTA",
     }
     callSpy.mockResolvedValueOnce(response)
@@ -2169,7 +2167,7 @@ describe("getMessagesBySession", () => {
   })
 
   it("works without pagination args", async () => {
-    callSpy.mockResolvedValueOnce({ items: [], total: 0 })
+    callSpy.mockResolvedValueOnce({ items: [] })
     const { getMessagesBySession } =
       require("./sidecar-client") as typeof import("./sidecar-client")
     await getMessagesBySession("s1")

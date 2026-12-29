@@ -37,7 +37,7 @@
 //!    RSS gauge (`rssBytes`) surfaced to healthz/metrics.
 //!
 //! Storage follows the module-global-static idiom of `TLS_FINGERPRINT` /
-//! `ADVERTISED_PORT` / `data_plane::install_headless_store` — a
+//! `ADVERTISED_PORT` — a
 //! `CompanionState` field would force-thread through its many constructors.
 
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -1063,8 +1063,7 @@ pub fn current_brain_account_id() -> Option<String> {
 /// Pick the bridge transport for a data-plane request: the connected brain
 /// wins, then the desktop WebView, else an error the caller maps to 503.
 ///
-/// ADR-0059: the brain owns the data — the SQLite `AppStore` fallback is
-/// handled separately by `data_plane::pick` (R4), not here.
+/// ADR-0059: the brain owns the data, so there is no store to fall back to.
 pub fn resolve_bridge_transport(state: &SharedState) -> Result<Arc<dyn BridgeTransport>, String> {
     if let Some(socket) = socket_bridge_transport_for_state(state) {
         return Ok(socket);

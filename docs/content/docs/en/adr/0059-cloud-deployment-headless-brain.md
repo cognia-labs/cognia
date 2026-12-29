@@ -32,6 +32,17 @@ description: "Defines the cloud deployment strategy: keep the desktop's proven t
 > The companion default port moved to **27890**
 > (Clash collision) and the whole deploy suite tracks it. The "Context"
 > section below describes the world as of 2026-07-02 and is kept as-is.
+
+> **2026-12-29 addendum — the `AppStore` fallback is removed.** Since
+> ADR-0250 §4 refused its writes, nothing filled the `sessions` and `messages`
+> tables in `cognia-server.sqlite`. While the brain was away, a client read an
+> empty list and "session not found", as if the conversations had been deleted.
+> The trait, the SQLite store and the `Direct` arm of `DataPlane` are gone. With
+> no brain connected every conversation read and write answers
+> `HOST_UNAVAILABLE` (a retryable 503), and clients keep showing their own
+> mirror. The server drops the two tables when it opens the file. It keeps them
+> only when they still hold rows an older server wrote.
+
 **Builds on**: ADR-0012 (transport abstraction), ADR-0014/0015 (companion API, Phase D skeleton), ADR-0021 (signaling), ADR-0025 (unified subscription), ADR-0028 (sandbox), ADR-0037 (share server), ADR-0043 (provider execution), ADR-0048/0049/0051 (external agents), ADR-0054 (local multi-account)
 
 ## Context
@@ -61,8 +72,8 @@ Reuse the desktop's proven two-plane split and replace only the brain's host:
 │             sync_pull · connector webhooks (public!) · push    │
 │ Supervisor: spawns brain (as Tauri spawns the sidecar) ·       │
 │             spawns sidecar · spawns external agents (ACP)      │
-│ Fallback:   SqliteAppStore (sessions/messages, read-only       │
-│             degraded surface when the brain is down)           │
+│ Brain down: conversation requests answer HOST_UNAVAILABLE      │
+│             (503, retryable); there is no second store         │
 └──────┬──────────────────────────────▲─────────────────────────┘
   BridgeTransport (stdio/WS)     CompanionTransport (localhost
   data plane: Rust asks the       + service token) control plane:
@@ -86,9 +97,9 @@ Strict isomorphism with the desktop: `WebView ↔ headless-host`, `Tauri IPC ↔
 
 Protocol stays, transport swaps — in both cases.
 
-### D3 — The brain owns the data; AppStore is a fallback, not a destination
+### D3 — The brain owns the data; there is no second store
 
-The single source of truth in headless mode is the brain's Dexie (full v54+ schema), persisted via a durability ladder (see W3). The Phase D `AppStore` direction — rewriting RPC handlers to hit SQLite directly — is **rejected as the primary path** (fact 1 above) and retained only as the degraded read-only surface.
+The single source of truth in headless mode is the brain's Dexie (full v54+ schema), persisted via a durability ladder (see W3). The Phase D `AppStore` direction — rewriting RPC handlers to hit SQLite directly — is **rejected** (fact 1 above). It was kept as a degraded read-only surface until 2026-12-29 (see the addendum above).
 
 ### D4 — Execution plane parity: sidecar and external agent CLIs
 
@@ -316,7 +327,7 @@ logs or metrics.
 
 ## Alternatives considered
 
-- **A — Complete the Phase D `AppStore` rewrite (Rust owns data)**: rejected as primary path — re-implements 15+ tables + TS-only business logic in Rust, permanent dual-schema drift. Kept as the degraded fallback surface.
+- **A — Complete the Phase D `AppStore` rewrite (Rust owns data)**: rejected as primary path — re-implements 15+ tables + TS-only business logic in Rust, permanent dual-schema drift. Its degraded fallback surface was removed on 2026-12-29.
 - **B — Headless WebView/Electron in the container**: GUI runtime in a server container; unreasonable on resources, image size, and stability.
 - **C — Turn Next.js into an SSR backend**: violates the `output: "export"` invariant that all three shells consume one static export.
 - **D — Node brain spawns external agents itself**: discards `command_resolver`/`proc_group`/ADR-0049 hardening and forks the supervision logic.

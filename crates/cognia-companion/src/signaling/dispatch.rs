@@ -1167,14 +1167,8 @@ async fn handle_binary_resource(
         return send_binary_resource_error(peer, request.id, "personal_visibility_unavailable")
             .await;
     }
-    let data_plane = match data_plane.for_paired_reader(reader) {
-        Ok(plane) => plane,
-        Err(_) => {
-            return send_binary_resource_error(peer, request.id, "personal_visibility_unavailable")
-                .await
-        }
-    };
     let media = match data_plane
+        .for_paired_reader(reader)
         .session_media(
             request.resource.session_id,
             request.resource.hash,

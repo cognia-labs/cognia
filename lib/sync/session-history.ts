@@ -42,7 +42,6 @@ function isSuperseded(error: unknown): boolean {
 
 interface SessionHistoryPage {
   rows: StoredMessage[]
-  total?: number
 }
 
 /**
@@ -366,7 +365,6 @@ export async function readCompleteSessionHistory(
   const session = await readSession()
   if (!session) return null
   const ids = new Set<string>()
-  let expectedTotal: number | undefined
   const messages = await collectPages<StoredMessage>(async (pageToken) => {
     assertCurrent()
     const page = await transport.call(
@@ -380,13 +378,7 @@ export async function readCompleteSessionHistory(
     )
     assertCurrent()
     if (!isPage(page)) throw new Error("invalid session history page")
-    const total = (page as { total?: number }).total
-    assertPage({ rows: page.items as StoredMessage[], total }, sessionId)
-    if (total !== undefined) {
-      if (expectedTotal !== undefined && total !== expectedTotal)
-        throw new Error("session history changed during export")
-      expectedTotal = total
-    }
+    assertPage({ rows: page.items as StoredMessage[] }, sessionId)
     for (const row of page.items as StoredMessage[]) {
       if (typeof row.id !== "string" || ids.has(row.id))
         throw new Error("invalid or repeated session history message")
@@ -394,9 +386,6 @@ export async function readCompleteSessionHistory(
     }
     return page as { items: StoredMessage[]; nextPageToken?: string }
   }, limits)
-  if (expectedTotal !== undefined && messages.length !== expectedTotal) {
-    throw new Error("incomplete session history export")
-  }
   const after = await readSession()
   // The protocol does not offer an atomic export. Revision-bearing hosts let
   // us reject concurrent transcript changes; updatedAt also covers domain state.
@@ -413,11 +402,7 @@ export async function readCompleteSessionHistory(
 }
 
 function assertPage(page: SessionHistoryPage, sessionId: string): void {
-  if (
-    !page ||
-    !Array.isArray(page.rows) ||
-    (page.total !== undefined && (!Number.isFinite(page.total) || page.total < 0))
-  ) {
+  if (!page || !Array.isArray(page.rows)) {
     throw new Error("invalid session history page")
   }
   for (const row of page.rows) {

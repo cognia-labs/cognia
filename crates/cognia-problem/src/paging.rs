@@ -220,15 +220,9 @@ impl<T> Page<T> {
 }
 
 impl Page<Value> {
-    /// A page from a legacy offset page the bridge or the direct store still
-    /// answers (`{rows, total?, next_offset?, nextOffset?, has_more?}`), plus
-    /// whatever extra top-level members the caller wants to keep (`total`).
-    pub fn from_legacy_offset_page(
-        legacy: Value,
-        rows_key: &str,
-        offset: u64,
-        keep: &[&str],
-    ) -> (Self, Map<String, Value>) {
+    /// A page from a legacy offset page the bridge still answers
+    /// (`{rows, next_offset?, nextOffset?, has_more?}`).
+    pub fn from_legacy_offset_page(legacy: Value, rows_key: &str, offset: u64) -> Self {
         let mut object = match legacy {
             Value::Object(map) => map,
             other => {
@@ -236,7 +230,7 @@ impl Page<Value> {
                     Value::Array(items) => items,
                     _ => Vec::new(),
                 };
-                return (Self::from_offset(items, offset, false), Map::new());
+                return Self::from_offset(items, offset, false);
             }
         };
         let items = match object.remove(rows_key) {
@@ -249,18 +243,13 @@ impl Page<Value> {
             .or_else(|| object.get("nextOffset"))
             .and_then(Value::as_u64);
         let more = has_more.unwrap_or(next_offset.is_some());
-        let page = match next_offset {
+        match next_offset {
             Some(next) if more => Self {
                 items,
                 next_page_token: Some(PageToken::Offset(next).encode()),
             },
             _ => Self::from_offset(items, offset, more),
-        };
-        let extras = keep
-            .iter()
-            .filter_map(|key| object.remove(*key).map(|value| ((*key).to_string(), value)))
-            .collect();
-        (page, extras)
+        }
     }
 
     /// A page from a legacy cursor page a backend still answers
@@ -517,30 +506,24 @@ mod tests {
     }
 
     #[test]
-    fn legacy_offset_pages_become_pages_and_keep_what_the_caller_asks_for() {
-        let (page, extras) = Page::from_legacy_offset_page(
-            json!({ "rows": [{"id": "a"}], "total": 9, "next_offset": 1, "has_more": true }),
+    fn legacy_offset_pages_become_pages() {
+        let page = Page::from_legacy_offset_page(
+            json!({ "rows": [{"id": "a"}], "next_offset": 1, "has_more": true }),
             "rows",
             0,
-            &["total"],
         );
         assert_eq!(page.items.len(), 1);
         assert_eq!(
             page.next_page_token.as_deref().map(PageToken::decode),
             Some(Ok(PageToken::Offset(1)))
         );
-        assert_eq!(extras.get("total"), Some(&json!(9)));
-        let value = page.into_value_with(extras);
-        assert_eq!(value["total"], 9);
-        assert!(value.get("rows").is_none());
+        assert!(page.into_value_with(Map::new()).get("rows").is_none());
 
-        // The direct store counts and answers nextOffset without has_more.
-        let (page, _) =
-            Page::from_legacy_offset_page(json!({ "rows": [1, 2], "total": 2 }), "rows", 0, &[]);
+        // Without has_more or a next offset, the page is the last one.
+        let page = Page::from_legacy_offset_page(json!({ "rows": [1, 2] }), "rows", 0);
         assert_eq!(page.next_page_token, None);
         // A bare array is one whole page.
-        let (page, extras) = Page::from_legacy_offset_page(json!([1, 2, 3]), "rows", 0, &["x"]);
+        let page = Page::from_legacy_offset_page(json!([1, 2, 3]), "rows", 0);
         assert_eq!(page.items.len(), 3);
-        assert!(extras.is_empty());
     }
 }

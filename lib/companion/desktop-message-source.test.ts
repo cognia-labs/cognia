@@ -68,7 +68,7 @@ describe("readSessionPage", () => {
     ])
     const page = await readSessionPage(10, 0, undefined, "owner")
     expect(page.rows.map((r) => r.id)).toEqual(["s3", "s2", "s1"])
-    expect(page.total).toBeUndefined()
+    expect(page).not.toHaveProperty("total")
     expect(page.has_more).toBe(false)
     expect(page.next_offset).toBeUndefined()
   })
@@ -553,7 +553,7 @@ describe("readMessagesPage", () => {
 
     const page = await readMessagesPage("s1")
     expect(page.rows.map((r) => r.id)).toEqual(["m1", "m2", "m3"])
-    expect(page.total).toBeUndefined()
+    expect(page).not.toHaveProperty("total")
     expect(page.next_offset).toBeUndefined()
   })
 
@@ -630,7 +630,7 @@ describe("readMessagesPage", () => {
     await putExposedSession("ghost")
     const page = await readMessagesPage("ghost")
     expect(page.rows).toEqual([])
-    expect(page.total).toBeUndefined()
+    expect(page).not.toHaveProperty("total")
     expect(page.next_offset).toBeUndefined()
   })
 

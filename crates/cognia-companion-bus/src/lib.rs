@@ -12,8 +12,7 @@
 //!   [`desktop_writes_bridge`] — request/response bridges from the companion
 //!   server to whichever process holds the canonical store: the desktop
 //!   WebView, or the headless Node backend over its socket.
-//! - [`store`] — the `AppStore` trait and the SQLite store the headless
-//!   server owns. [`sync_registry`] names the tables a sync pull may read.
+//! - [`sync_registry`] — the tables a sync pull may read.
 //! - [`remote_context`] — which paired device a turn answers to.
 //!
 //! None of this reads companion state, so the companion core, the desktop app
@@ -36,6 +35,5 @@ pub mod push_creds;
 pub mod push_triggers;
 pub mod remote_context;
 pub mod remote_notifications;
-pub mod store;
 pub mod sync_bridge;
 pub mod sync_registry;

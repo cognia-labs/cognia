@@ -98,18 +98,8 @@ pub async fn session_media_handler(
             true,
         );
     };
-    let data_plane = match data_plane.for_paired_reader(reader) {
-        Ok(plane) => plane,
-        Err(_) => {
-            return media_error(
-                StatusCode::CONFLICT,
-                "personal_visibility_unavailable",
-                "the degraded store cannot filter personal media",
-                false,
-            )
-        }
-    };
     let media = match data_plane
+        .for_paired_reader(reader)
         .session_media(session_id, hash, query.variant)
         .await
     {

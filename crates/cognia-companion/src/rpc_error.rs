@@ -188,15 +188,14 @@ impl RpcError {
                 Json(Self::new(detail.clone(), detail)),
             ),
             // ADR-0250 §4: the host's authority (its brain) is not
-            // connected, so the write was refused rather than landed in a
-            // fallback store. Retryable: the same intent succeeds once the
-            // brain is back.
+            // connected, so there was nothing to read from or write to.
+            // Retryable: the same request succeeds once the brain is back.
             "HOST_UNAVAILABLE" => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(
                     Self::new(
                         detail.clone(),
-                        "the host's brain is not connected; nothing was written",
+                        "the host's brain is not connected; nothing was read or written",
                     )
                     .retryable(),
                 ),

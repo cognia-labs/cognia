@@ -715,34 +715,57 @@ async fn headless_dispatch_rejects_desktop_automation_consent_commands() {
     }
 }
 
-/// Data-plane arms work on a headless host: `session_list` served from
-/// the degraded SQLite store, no AppHandle anywhere.
+/// Data-plane arms work on a headless host: `session_list` answered by the
+/// connected brain, no AppHandle anywhere.
 #[tokio::test]
-async fn headless_dispatch_serves_the_data_plane_from_the_store() {
-    use cognia_companion::store::AppStore;
+async fn headless_dispatch_serves_the_data_plane_from_the_connected_brain() {
     let _guard = cognia_companion::ws_bridge::test_support::lock_slot().await;
-    cognia_companion::ws_bridge::test_support::clear_socket_for_testing();
-    let store = cognia_companion::store::sqlite::SqliteAppStore::in_memory().expect("open");
-    cognia_companion::data_plane::install_headless_store(Some(store.clone() as Arc<dyn AppStore>));
-
     let state = test_state();
-    let result = dispatch(
-        "session_list",
-        json!({ "pageSize": 10 }),
-        &state,
-        &headless_host(),
-        "dev1",
-        Some(ACCOUNT_ID),
-        Some("service"),
-    )
-    .await
-    .expect("session_list must work on a headless host");
-    // The page envelope (ADR-0175): the direct store counts the table,
-    // and an empty store issues no token.
-    assert_eq!(result["items"], json!([]));
-    assert_eq!(result["total"], 0);
-    assert!(result.get("nextPageToken").is_none());
-    assert!(result.get("rows").is_none());
+    let mut rx = cognia_companion::ws_bridge::test_support::install_socket_for_testing(&state);
+    let dispatch_task = {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            dispatch(
+                "session_list",
+                json!({ "pageSize": 1 }),
+                &state,
+                &headless_host(),
+                "dev1",
+                Some(ACCOUNT_ID),
+                Some("service"),
+            )
+            .await
+        })
+    };
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .expect("event frame timeout")
+        .expect("socket queue closed");
+    let axum::extract::ws::Message::Text(text) = msg else {
+        panic!("expected text frame");
+    };
+    let frame: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+    assert_eq!(frame["event"], "companion://session-list-request");
+    let request_id = frame["payload"]["requestId"]
+        .as_str()
+        .or_else(|| frame["payload"]["request_id"].as_str())
+        .unwrap()
+        .to_string();
+    state.desktop_messages_bridge.resolve(
+        cognia_companion::desktop_messages_bridge::MessageBridgeResponse {
+            request_id,
+            result: Some(json!({ "rows": [{ "id": "s1" }], "next_offset": 1, "has_more": true })),
+            error: None,
+        },
+    );
+    let page = dispatch_task
+        .await
+        .expect("join")
+        .expect("session_list must work on a headless host");
+    // The page envelope (ADR-0175).
+    assert_eq!(page["items"], json!([{ "id": "s1" }]));
+    assert!(page["nextPageToken"].is_string());
+    assert!(page.get("rows").is_none());
 
     // The legacy spelling is refused up front and names the parameter.
     let refused = dispatch(
@@ -760,69 +783,62 @@ async fn headless_dispatch_serves_the_data_plane_from_the_store() {
     assert_eq!(refused.1 .0.code, "malformed_request");
     assert!(refused.1 .0.message.contains("limit"));
 
-    cognia_companion::data_plane::install_headless_store(None);
+    cognia_companion::ws_bridge::test_support::clear_socket_for_testing();
 }
 
-/// ADR-0250 §4: with no brain connected, a headless host refuses message
-/// writes with a retryable `HOST_UNAVAILABLE` 503 and writes nothing, while
-/// reads keep answering from its store.
+/// ADR-0250 §4: with no brain connected, a headless host has no conversations
+/// to read or change. Every arm says so with a retryable `HOST_UNAVAILABLE`
+/// 503; an empty list or `SESSION_NOT_FOUND` would read as deleted history.
 #[tokio::test]
-async fn headless_dispatch_refuses_message_writes_while_the_brain_is_away() {
-    use cognia_companion::store::AppStore;
+async fn headless_dispatch_refuses_conversations_while_the_brain_is_away() {
     let _guard = cognia_companion::ws_bridge::test_support::lock_slot().await;
     cognia_companion::ws_bridge::test_support::clear_socket_for_testing();
-    let store = cognia_companion::store::sqlite::SqliteAppStore::in_memory().expect("open");
-    store.upsert_session("s1", "Hello", "direct").await.unwrap();
-    let seeded = store.create_message("s1", "before", "user").await.unwrap();
-    cognia_companion::data_plane::install_headless_store(Some(store.clone() as Arc<dyn AppStore>));
-
     let state = test_state();
     for (command, args) in [
+        ("session_list", json!({ "pageSize": 10 })),
+        (
+            "message_get_by_session",
+            json!({ "session_id": "s1", "pageSize": 10 }),
+        ),
+        ("transcript_capabilities", json!({})),
+        ("session_timeline", json!({ "session_id": "s1" })),
+        (
+            "session_turn_messages",
+            json!({
+                "session_id": "s1", "turn_key": "turn:m1", "revision": 1, "detail_revision": 1
+            }),
+        ),
         (
             "message_send",
             json!({ "session_id": "s1", "content": "hi" }),
         ),
         (
             "message_update",
-            json!({ "session_id": "s1", "message_id": seeded.id, "updates": { "content": "x" } }),
+            json!({ "session_id": "s1", "message_id": "m1", "updates": { "content": "x" } }),
         ),
         (
             "message_delete",
-            json!({ "session_id": "s1", "message_id": seeded.id }),
+            json!({ "session_id": "s1", "message_id": "m1" }),
         ),
     ] {
-        let refused = dispatch(
-            command,
-            args,
-            &state,
-            &headless_host(),
-            "dev1",
-            Some(ACCOUNT_ID),
-            Some("service"),
-        )
-        .await
-        .expect_err("a degraded host must refuse writes");
-        assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{command}");
-        assert_eq!(refused.1 .0.code, "HOST_UNAVAILABLE", "{command}");
-        assert!(refused.1 .0.retryable, "{command}");
+        // The Host's own caller and a paired member get the same answer.
+        for scope in ["service", "device"] {
+            let refused = dispatch(
+                command,
+                args.clone(),
+                &state,
+                &headless_host(),
+                "dev1",
+                Some(ACCOUNT_ID),
+                Some(scope),
+            )
+            .await
+            .expect_err("a host without its brain must refuse");
+            assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{command}");
+            assert_eq!(refused.1 .0.code, "HOST_UNAVAILABLE", "{command}");
+            assert!(refused.1 .0.retryable, "{command}");
+        }
     }
-
-    let page = dispatch(
-        "message_get_by_session",
-        json!({ "session_id": "s1", "pageSize": 10 }),
-        &state,
-        &headless_host(),
-        "dev1",
-        Some(ACCOUNT_ID),
-        Some("service"),
-    )
-    .await
-    .expect("reads keep answering");
-    let items = page["items"].as_array().unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["content"], "before");
-
-    cognia_companion::data_plane::install_headless_store(None);
 }
 
 /// Process-owned service status is available without a WebView. A fresh
@@ -4844,34 +4860,6 @@ async fn dispatch_coverage_message_delete() {
 #[tokio::test]
 async fn dispatch_coverage_session_list() {
     assert_not_404!("session_list", json!({ "limit": 20, "offset": 0 }));
-}
-
-#[tokio::test]
-async fn direct_message_mutations_publish_the_transcript_revision_shape() {
-    use cognia_companion::{
-        data_plane::DataPlane,
-        event_bus::SubscribeResult,
-        store::{sqlite::SqliteAppStore, AppStore},
-    };
-
-    let state = test_state();
-    let store = SqliteAppStore::in_memory().unwrap();
-    store
-        .upsert_session("s1", "Transcript", "direct")
-        .await
-        .unwrap();
-    store.create_message("s1", "hello", "user").await.unwrap();
-    let data_plane = DataPlane::Direct(store as Arc<dyn AppStore>);
-    let mut receiver = match state.event_bus.subscribe(None, unix_time_ms() as i64) {
-        SubscribeResult::Ok { receiver, .. } => receiver,
-        SubscribeResult::ResyncRequired => panic!("fresh subscriber cannot require resync"),
-    };
-
-    publish_direct_transcript_revision(&state, &data_plane, "s1").await;
-
-    let frame = receiver.recv().await.unwrap();
-    assert_eq!(frame.event_type, "transcript://revision");
-    assert_eq!(frame.payload, json!({ "sessionId": "s1", "revision": 1 }));
 }
 
 #[tokio::test]

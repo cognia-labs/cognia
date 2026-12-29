@@ -604,11 +604,9 @@ pub(super) async fn dispatch(
 
         // ── Desktop-message bridge (Mobile completeness P2) ──────────────────
         //
-        // All five message / session RPCs route through `DataPlane::pick`,
-        // which selects the Tauri-bridge variant (existing desktop flow) or
-        // the Direct variant against a `SqliteAppStore` in headless mode
-        // (Phase D). The return shape is identical so the rest of the RPC
-        // pipeline stays unchanged.
+        // Every message / session RPC routes through `DataPlane::pick`: the
+        // connected headless brain, or the desktop WebView. With neither it
+        // answers the retryable `HOST_UNAVAILABLE`.
 
         // The four session-scoped message arms answer in the transcript
         // vocabulary: a session this Host does not hold is `SESSION_NOT_FOUND`
@@ -617,33 +615,24 @@ pub(super) async fn dispatch(
             let session_id: String = required(&args, "session_id")?;
             let message_id: String = required(&args, "message_id")?;
             let updates: Value = required(&args, "updates")?;
-            let dp = pick_data_plane(state)?
-                .for_paired_reader(paired_reader).map_err(RpcError::transcript)?;
-            let result = dp
-                .update_message(session_id.clone(), message_id, updates)
+            let dp = pick_data_plane(state)?.for_paired_reader(paired_reader);
+            dp.update_message(session_id, message_id, updates)
                 .await
-                .map_err(RpcError::transcript)?;
-            publish_direct_transcript_revision(state, &dp, &session_id).await;
-            Ok(result)
+                .map_err(RpcError::transcript)
         }
 
         "message_delete" => {
             let session_id: String = required(&args, "session_id")?;
             let message_id: String = required(&args, "message_id")?;
-            let dp = pick_data_plane(state)?
-                .for_paired_reader(paired_reader).map_err(RpcError::transcript)?;
-            let result = dp
-                .delete_message(session_id.clone(), message_id)
+            let dp = pick_data_plane(state)?.for_paired_reader(paired_reader);
+            dp.delete_message(session_id, message_id)
                 .await
-                .map_err(RpcError::transcript)?;
-            publish_direct_transcript_revision(state, &dp, &session_id).await;
-            Ok(result)
+                .map_err(RpcError::transcript)
         }
 
         // Paging (ADR-0175): the wire takes pageSize and pageToken and
-        // answers {items, nextPageToken}. Both data planes still page by
-        // offset underneath, so the token carries the offset and the page
-        // keeps the count the direct store answers.
+        // answers {items, nextPageToken}. The bridge still pages by offset
+        // underneath, so the token carries the offset.
         "session_list" | "message_get_by_session" if args.get("workspaceId").is_some() => {
             scoped_history_page(name, &args, state, host, device_id, tenant_id).await
         }
@@ -652,19 +641,13 @@ pub(super) async fn dispatch(
             let updated_before: Option<i64> = optional(&args, "updatedBefore")?;
             let offset = page.offset().map_err(paging_error)?;
             let limit = page.page_size_or(cognia_companion::paging::DEFAULT_PAGE_SIZE);
-            let dp = pick_data_plane(state)?
-                .for_paired_reader(paired_reader).map_err(RpcError::transcript)?;
+            let dp = pick_data_plane(state)?.for_paired_reader(paired_reader);
             let legacy = dp
                 .list_sessions(limit, wire_offset(offset)?, updated_before)
                 .await
                 .map_err(RpcError::transcript)?;
-            let (page, extras) = cognia_companion::paging::Page::from_legacy_offset_page(
-                legacy,
-                "rows",
-                offset,
-                &["total"],
-            );
-            Ok(page.into_value_with(extras))
+            Ok(cognia_companion::paging::Page::from_legacy_offset_page(legacy, "rows", offset)
+                .into_value_with(serde_json::Map::new()))
         }
 
         "message_get_by_session" => {
@@ -672,24 +655,17 @@ pub(super) async fn dispatch(
             let page = page_request(&args)?;
             let offset = page.offset().map_err(paging_error)?;
             let limit = page.page_size_or(cognia_companion::paging::DEFAULT_PAGE_SIZE);
-            let dp = pick_data_plane(state)?
-                .for_paired_reader(paired_reader).map_err(RpcError::transcript)?;
+            let dp = pick_data_plane(state)?.for_paired_reader(paired_reader);
             let legacy = dp
                 .get_messages_by_session(session_id, Some(limit), Some(wire_offset(offset)?))
                 .await
                 .map_err(RpcError::transcript)?;
-            let (page, extras) = cognia_companion::paging::Page::from_legacy_offset_page(
-                legacy,
-                "rows",
-                offset,
-                &["total"],
-            );
-            Ok(page.into_value_with(extras))
+            Ok(cognia_companion::paging::Page::from_legacy_offset_page(legacy, "rows", offset)
+                .into_value_with(serde_json::Map::new()))
         }
 
         "transcript_capabilities" => {
-            let dp = pick_data_plane(state)?
-                .for_paired_reader(paired_reader).map_err(RpcError::transcript)?;
+            let dp = pick_data_plane(state)?.for_paired_reader(paired_reader);
             dp.transcript_capabilities()
                 .await
                 .map_err(RpcError::internal)
@@ -700,8 +676,7 @@ pub(super) async fn dispatch(
             let direction: Option<String> = optional(&args, "direction")?;
             let cursor: Option<String> = optional(&args, "cursor")?;
             let limit: Option<u32> = optional(&args, "limit")?;
-            let dp = pick_data_plane(state)?
-                .for_paired_reader(paired_reader).map_err(RpcError::transcript)?;
+            let dp = pick_data_plane(state)?.for_paired_reader(paired_reader);
             dp.session_timeline(session_id, direction, cursor, limit)
                 .await
                 .map_err(RpcError::transcript)
@@ -714,8 +689,7 @@ pub(super) async fn dispatch(
             let detail_revision: u64 = required(&args, "detail_revision")?;
             let page = page_request(&args)?;
             let cursor = page.cursor().map_err(paging_error)?;
-            let dp = pick_data_plane(state)?
-                .for_paired_reader(paired_reader).map_err(RpcError::transcript)?;
+            let dp = pick_data_plane(state)?.for_paired_reader(paired_reader);
             let legacy = dp
                 .session_turn_messages(
                     session_id,
@@ -741,14 +715,10 @@ pub(super) async fn dispatch(
             let session_id: String = required(&args, "session_id")?;
             let content: String = required(&args, "content")?;
             let role: Option<String> = optional(&args, "role")?;
-            let dp = pick_data_plane(state)?
-                .for_paired_reader(paired_reader).map_err(RpcError::transcript)?;
-            let result = dp
-                .send_message(session_id.clone(), content, role)
+            let dp = pick_data_plane(state)?.for_paired_reader(paired_reader);
+            dp.send_message(session_id, content, role)
                 .await
-                .map_err(RpcError::transcript)?;
-            publish_direct_transcript_revision(state, &dp, &session_id).await;
-            Ok(result)
+                .map_err(RpcError::transcript)
         }
 
         // ── Rust-owned background jobs and durable monitors ─────────────────
@@ -1602,12 +1572,13 @@ async fn scoped_history_page(
         return Err(RpcError::forbidden("workspace changed"));
     }
     super::filesystem::confirm_grant_binds_root(device_id, tenant_id, name, args, &current.path)?;
-    let (page, extras) =
-        cognia_companion::paging::Page::from_legacy_offset_page(result, "rows", offset, &[]);
-    Ok(page.into_value_with(extras))
+    Ok(
+        cognia_companion::paging::Page::from_legacy_offset_page(result, "rows", offset)
+            .into_value_with(serde_json::Map::new()),
+    )
 }
 
-/// An offset the bridge and the direct store can take.
+/// An offset the bridge can take.
 fn wire_offset(offset: u64) -> Result<u32, (StatusCode, Json<RpcError>)> {
     u32::try_from(offset).map_err(|_| RpcError::malformed("pageToken is out of range".to_string()))
 }

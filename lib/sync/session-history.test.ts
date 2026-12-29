@@ -452,8 +452,8 @@ describe("readCompleteSessionHistory", () => {
     const call = jest.fn(async (method: string, args?: Record<string, unknown>) => {
       if (method === "session_list") return { items: [session] }
       return args?.pageToken === undefined
-        ? { items: [row("older")], total: 2, nextPageToken: "opaque-next" }
-        : { items: [row("tail")], total: 2 }
+        ? { items: [row("older")], nextPageToken: "opaque-next" }
+        : { items: [row("tail")] }
     })
     const result = await readCompleteSessionHistory(createTransport(call), "s1")
     expect(result?.messages.map((message) => message.id)).toEqual(["older", "tail"])
@@ -467,10 +467,9 @@ describe("readCompleteSessionHistory", () => {
   })
 
   it.each([
-    { items: [row("tail")], total: 2 },
-    { items: [row("same"), row("same")], total: 2 },
-    { items: [{ ...row("wrong"), sessionId: "other" }], total: 1 },
-  ])("refuses incomplete or untrusted history pages %#", async (page) => {
+    { items: [row("same"), row("same")] },
+    { items: [{ ...row("wrong"), sessionId: "other" }] },
+  ])("refuses untrusted history pages %#", async (page) => {
     const call = jest.fn(async (method: string) =>
       method === "session_list" ? { items: [session] } : page
     )
@@ -483,7 +482,7 @@ describe("readCompleteSessionHistory", () => {
     const call = jest.fn(async (method: string) =>
       method === "session_list"
         ? { items: [{ ...session, transcriptRevision: ++reads }] }
-        : { items: [row("m")], total: 1 }
+        : { items: [row("m")] }
     )
     await expect(readCompleteSessionHistory(createTransport(call), "s1")).rejects.toThrow("changed")
   })
@@ -507,7 +506,7 @@ describe("readCompleteSessionHistory", () => {
     const call = jest.fn(async (method: string) => {
       if (method === "session_list") return { items: [session] }
       setActiveRuntimeTargetContext("other-account", "host", 2)
-      return { items: [row("m")], total: 1 }
+      return { items: [row("m")] }
     })
     await expect(readCompleteSessionHistory(createTransport(call), "s1")).rejects.toThrow(
       "scope_changed"

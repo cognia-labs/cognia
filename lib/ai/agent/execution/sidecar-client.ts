@@ -1342,11 +1342,8 @@ export type SessionListRow = Pick<
 /**
  * Page of sessions returned by `session_list` (ADR-0175): `items` sorted
  * desktop-side by `updatedAt` descending, `nextPageToken` while more remain.
- * Direct and degraded stores may additionally answer `total`.
  */
-export interface SessionListPage extends Page<SessionListRow> {
-  total?: number
-}
+export type SessionListPage = Page<SessionListRow>
 
 /**
  * Patch a message on the desktop's Dexie. The mobile client uses this
@@ -1392,10 +1389,7 @@ export async function listSessions(
  * Returns rows sorted by `createdAt` ascending so the mobile client can
  * append them to its scrollback in order.
  */
-export interface MobileMessagesPage extends Page<StoredMessage> {
-  /** Present on direct-store responses, which count the table. */
-  total?: number
-}
+export type MobileMessagesPage = Page<StoredMessage>
 
 export async function getMessagesBySession(
   sessionId: string,

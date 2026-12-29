@@ -94,7 +94,7 @@ Agent SDK 工具循环
 
 Transport profile 采用数据驱动。支持 `x-api-key`、bearer 和白名单 custom header 等认证形式。profile 不得提供保留 header、hop-by-hop header、浏览器转发 header 或内部 `x-cognia-*` header。secret 始终保存在平台 Secret Store 中，只通过 id 引用；不得进入 resolved spec、事件日志、导出或 trace。
 
-桌面端通过现有 settings/Dexie 投影持久化非敏感 profile，通过 OS keyring 保存 secret。Headless 通过现有 SQLite/AppStore 边界和加密 secret store 保存。CLI、admin/service RPC 和声明式导入负责管理 headless profile。环境变量、mounted secret 或 stdin 只用于 bootstrap，不能成为长期事实来源。
+桌面端通过现有 settings/Dexie 投影持久化非敏感 profile，通过 OS keyring 保存 secret。Headless 通过现有 SQLite 边界和加密 secret store 保存。CLI、admin/service RPC 和声明式导入负责管理 headless profile。环境变量、mounted secret 或 stdin 只用于 bootstrap，不能成为长期事实来源。
 
 ### 4. 兼容性是矩阵，也是认证产物
 
@@ -118,7 +118,7 @@ Connectivity probe 只能证明端点可调用，不能升级兼容等级。显�
 现有 `cognia-gateway` crate 被深化为 host-neutral 服务。`GatewayHost` 边界提供事件、设置、secret 解析和持久化：
 
 - Tauri 使用 Tauri event、settings 与 keyring；
-- headless 使用 EventBus、SQLite/AppStore 与加密 secret store。
+- headless 使用 EventBus、SQLite 与加密 secret store。
 
 `GatewayState` 纳入 `HeadlessServices`，由 `cognia-server` 启动。桌面和 headless 使用同一份 provider-profile 投影与同一套 Gateway 实现。没有 renderer 时，Gateway 仍可使用最后一份有效快照继续服务；路由事实来源不再依赖窗口保持打开。
 

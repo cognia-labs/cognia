@@ -74,12 +74,11 @@ Every write transaction of a disk store checks that the process still owns it, b
 | Integration spool and deadletters               | `crates/cognia-scheduling/src/workflow/integration_spool.rs`               |
 | Task workspace registry, bundles and blob files | `crates/cognia-task-workspace/src/store.rs`                                |
 | Per-plugin SQL and managed IDE state            | `crates/cognia-plugin-runtime/src/api_bridge.rs`                           |
-| Companion messages and sessions                 | `crates/cognia-companion-bus/src/store.rs`                                 |
 | Companion security state                        | `crates/cognia-companion-security/src/security_store.rs`                   |
 | Signaling registrations                         | `crates/cognia-companion-connectivity/src/signaling/registration_store.rs` |
 | RPC idempotency receipts                        | `crates/cognia-companion-security/src/idempotency.rs`                      |
 
-The integration spool shares the workflow mirror database path. Companion AppStore and SecurityStore can also share a file. Count owners and files separately; changing connection settings can affect another owner. WAL does not make operations parallel when callers still share one connection mutex.
+The integration spool shares the workflow mirror database path. Count owners and files separately; changing connection settings can affect another owner. WAL does not make operations parallel when callers still share one connection mutex.
 
 The integration spool drops its own dead letters: after 30 days, and beyond the newest 1,000 of one route. The integrations page states both numbers. Until then a person can try a dead letter again, unless its stored content is gone.
 

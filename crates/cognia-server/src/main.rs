@@ -40,7 +40,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cognia_companion::{
-    data_plane::install_headless_store,
     deny_list::DenyList,
     desktop_messages_bridge::DesktopMessagesBridge,
     desktop_writes_bridge::DesktopWritesBridge,
@@ -55,7 +54,6 @@ use cognia_companion::{
     security_store::{install_security_store, SecurityStore},
     server, set_advertised_port, set_tls_fingerprint,
     signaling::{self, registration_store::SignalingRegistrationStore, SignalingHub},
-    store::{sqlite::SqliteAppStore, AppStore},
     sync_bridge::SyncBridge,
     sync_registry::SyncTableRegistry,
     tls, CompanionState, SharedState,
@@ -1668,9 +1666,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Boot the store unconditionally — every subcommand benefits from
     // verifying the schema is current.
-    let store_path = dir.join("cognia-server.sqlite");
-    let store = SqliteAppStore::open(&store_path)?;
-    install_security_store(Some(SecurityStore::open(&store_path)?));
+    install_security_store(Some(SecurityStore::open(dir.join("cognia-server.sqlite"))?));
     signaling::registration_store::install(Some(SignalingRegistrationStore::open(
         dir.join("companion-signaling.sqlite"),
     )?));
@@ -1748,15 +1744,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 qr: !no_qr && !json,
                 json,
             };
-            run_pair(
-                &store,
-                &tls_material,
-                &device_name,
-                &base_url,
-                &tenant_id,
-                &options,
-            )
-            .await
+            run_pair(&tls_material, &device_name, &base_url, &tenant_id, &options).await
         }
         CliCommand::Serve {
             port,
@@ -1773,7 +1761,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cognia_terminal::terminal_host_service::save_terminal_host_settings(&settings)?;
             }
             run_serve(
-                &store,
                 &tls_material,
                 local_account_id,
                 port,
@@ -2447,21 +2434,12 @@ fn relay_refusal(reason: &str, base_url: &str) -> String {
 }
 
 async fn run_pair(
-    store: &std::sync::Arc<SqliteAppStore>,
     tls: &tls::TlsMaterial,
     device_name: &str,
     base_url: &str,
     tenant_id: &str,
     options: &PairOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Make sure the store opens cleanly — a successful list_sessions also
-    // exercises the schema migration on first run.
-    let page = store.list_sessions(1, 0, None).await?;
-    log::info!(
-        "store ready ({} session{} total)",
-        page.total,
-        if page.total == 1 { "" } else { "s" }
-    );
     log::info!("tls fingerprint: {}", tls.fingerprint_sha256);
 
     // ADR-0170: a running `serve` can open a relay pairing room that this
@@ -2963,7 +2941,6 @@ async fn record_run(data_dir: PathBuf, mut ended: tokio::sync::oneshot::Receiver
 
 #[allow(clippy::too_many_arguments)]
 async fn run_serve(
-    store: &std::sync::Arc<SqliteAppStore>,
     tls_material: &tls::TlsMaterial,
     local_account_id: String,
     port: u16,
@@ -3039,10 +3016,6 @@ async fn run_serve(
             }
         }
     };
-
-    // Install the headless AppStore — the DEGRADED data plane, serving only
-    // while no brain is connected (ADR-0059 D3/R4).
-    install_headless_store(Some(store.clone() as Arc<dyn AppStore>));
 
     // Install the headless push-credential store (JSON file beside the
     // SQLite store) and reinstate any FCM/APNs dispatchers from a prior
@@ -3550,8 +3523,8 @@ async fn run_serve(
 
     // Brain supervisor (R8): spawn `node $COGNIA_BRAIN_ENTRY serve` against
     // the bound port and keep it alive. Without an entry the server still
-    // runs — the degraded store serves reads and /healthz reports
-    // `brain.configured: false`.
+    // runs — conversation requests answer `HOST_UNAVAILABLE` and /healthz
+    // reports `brain.configured: false`.
     let mut brain_supervisor: Option<Arc<brain::BrainSupervisor>> = None;
     let mut brain_task = None;
     let mut person_fleet: Option<Arc<cognia_server::persons::Fleet>> = None;
@@ -3616,7 +3589,7 @@ async fn run_serve(
         }
         None => {
             log::warn!(
-                "{} not set — running without a brain (degraded data plane only)",
+                "{} not set — running without a brain; conversations are unavailable",
                 brain::BRAIN_ENTRY_ENV
             );
         }

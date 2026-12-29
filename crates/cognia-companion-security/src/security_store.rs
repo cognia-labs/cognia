@@ -650,6 +650,7 @@ impl SecurityStore {
         confine_restricted_device_grants(&mut conn, now)?;
         record_lost_worker_authorizations(&conn, workers_before);
         reconcile_interrupted_operations(&mut conn, now)?;
+        drop_leftover_conversation_tables(&mut conn)?;
         invalidate_worker_authorization();
         Ok(Arc::new(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -5046,6 +5047,49 @@ fn rebuild_devices_table(conn: &mut Connection, now: i64) -> Result<(), Security
     }
 
     mark_migration(&tx, MIGRATION_DEVICE_STATUS_SUSPENDED, now)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Drop the `sessions` and `messages` tables older headless servers kept in
+/// this file as a stand-in for the brain's own store. Nothing reads or writes
+/// them any more.
+///
+/// A server from before writes were refused (ADR-0250 §4) could leave a message
+/// here that never reached the brain, so tables that still hold rows stay on
+/// disk and are only reported.
+fn drop_leftover_conversation_tables(conn: &mut Connection) -> Result<(), SecurityStoreError> {
+    let present: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE type = 'table' AND name IN ('sessions', 'messages')",
+        [],
+        |row| row.get(0),
+    )?;
+    if present == 0 {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut rows = 0;
+    for table in ["sessions", "messages"] {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if exists {
+            rows += tx.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })?;
+        }
+    }
+    if rows > 0 {
+        log::warn!(
+            "this database still holds {rows} conversation rows an older server wrote while its \
+             brain was away; nothing reads them, so the `sessions` and `messages` tables are kept"
+        );
+        return Ok(());
+    }
+    tx.execute_batch("DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS sessions;")?;
     tx.commit()?;
     Ok(())
 }
@@ -9598,6 +9642,64 @@ CREATE TABLE devices (
         assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM socket_tickets"), 1);
         assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM audit_events"), 0);
         store.checkpoint_truncate().unwrap();
+    }
+
+    /// The tables as a server from before their removal created them.
+    const LEFTOVER_CONVERSATION_DDL: &str = "
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL,
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+            transcript_revision INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX idx_sessions_updated_at ON sessions(updated_at DESC);
+        CREATE TABLE messages (
+            id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
+            content TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
+        CREATE INDEX idx_messages_session_created ON messages(session_id, created_at ASC);
+    ";
+
+    fn conversation_tables(store: &SecurityStore) -> i64 {
+        scalar_i64(
+            store,
+            "SELECT COUNT(*) FROM sqlite_master WHERE tbl_name IN ('sessions', 'messages')",
+        )
+    }
+
+    #[test]
+    fn opening_the_store_drops_empty_leftover_conversation_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cognia-server.sqlite");
+        drop(SecurityStore::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(LEFTOVER_CONVERSATION_DDL)
+            .unwrap();
+
+        let store = SecurityStore::open(&path).unwrap();
+        assert_eq!(conversation_tables(&store), 0);
+        // The rest of the file is untouched, and a second open has nothing to do.
+        drop(store);
+        let store = SecurityStore::open(&path).unwrap();
+        assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM devices"), 0);
+    }
+
+    #[test]
+    fn leftover_conversation_tables_that_hold_a_message_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cognia-server.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(LEFTOVER_CONVERSATION_DDL).unwrap();
+        conn.execute(
+            "INSERT INTO messages VALUES ('m1', 's1', 'user', 'sent while the brain was away', 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = SecurityStore::open(&path).unwrap();
+        assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM messages"), 1);
+        assert_eq!(scalar_i64(&store, "SELECT COUNT(*) FROM sessions"), 0);
     }
 
     fn register_restricted(store: &SecurityStore, tenant: &str, device: &str, now: i64) {

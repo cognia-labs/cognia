@@ -94,9 +94,9 @@ impl Inventory {
     }
 }
 
-// main.rs opens SqliteAppStore and SecurityStore on the SAME file. This
-// includes the collaboration/identity projection; it cannot be split by table
-// without counting SQLite pages twice. Include SQLite's transient side files.
+// SecurityStore's file also holds the collaboration/identity projection; it
+// cannot be split by table without counting SQLite pages twice. Include
+// SQLite's transient side files.
 fn sqlite_file(path: &Path, database: &str) -> bool {
     let database = Path::new(database);
     if path.parent() != database.parent() {

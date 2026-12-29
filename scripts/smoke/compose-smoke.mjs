@@ -594,12 +594,10 @@ async function dataPlaneRoundtrip(jwt) {
   )
   const read = await rpc("message_get_by_session", { session_id: sessionId }, jwt)
   check(
-    // One page (ADR-0175 B3): `items`, each a MessageRow (`content`) or, from
-    // the brain's bridge, a StoredMessage whose text lives in `parts`.
-    read.body?.items?.some(
-      (row) =>
-        row.content === marker ||
-        row.parts?.some((part) => part?.type === "text" && part.text === marker)
+    // One page (ADR-0175 B3): `items`, each a StoredMessage whose text lives
+    // in `parts`.
+    read.body?.items?.some((row) =>
+      row.parts?.some((part) => part?.type === "text" && part.text === marker)
     ),
     `message_send round-trips through the brain's Dexie (got ${read.status}: ${JSON.stringify(read.body).slice(0, 300)})`
   )

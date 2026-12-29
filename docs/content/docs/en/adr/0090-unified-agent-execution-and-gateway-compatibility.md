@@ -135,7 +135,7 @@ headers cannot be supplied by a profile. Secrets remain in the platform Secret S
 referenced by id; they never appear in a resolved spec, event log, export, or trace.
 
 Desktop persists non-secret profiles through existing settings/Dexie projections and secrets
-through the OS keyring. Headless uses the existing SQLite/AppStore boundary plus an encrypted
+through the OS keyring. Headless uses the existing SQLite boundary plus an encrypted
 secret store. CLI, admin/service RPC, and declarative import manage headless profiles. Environment,
 mounted-secret, or stdin values are bootstrap inputs, not the long-term authority.
 
@@ -177,7 +177,7 @@ The built-in `cognia-gateway` crate is deepened into a host-neutral service. A `
 boundary supplies events, settings, secret resolution, and persistence:
 
 - Tauri uses Tauri events, settings, and keyring;
-- headless uses EventBus, SQLite/AppStore, and the encrypted secret store.
+- headless uses EventBus, SQLite, and the encrypted secret store.
 
 `GatewayState` becomes part of `HeadlessServices` and is started by `cognia-server`. Desktop and
 headless consume the same provider-profile projection and the same Gateway implementation. The

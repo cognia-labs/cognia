@@ -106,7 +106,7 @@ The **kernel** is every long-running behaviour: schedulers, delivery runners, re
 
 ### 4. One authority; clients queue intents
 
-- **No silent fallback writes.** A host never writes application data to a fallback authority when its kernel is unavailable. The `Direct` branch of `DataPlane::pick` becomes read-only or reports the host unavailable.
+- **No silent fallback writes.** A host never writes application data to a fallback authority when its kernel is unavailable. `DataPlane::pick` finds no data plane while the kernel is away, and every conversation read and write answers `HOST_UNAVAILABLE` (the `Direct` branch and its SQLite tables were removed on 2026-12-29).
 - **A remote Host's brain is supervised.** `cognia-server` restarts it, and clients show a disconnected state while it is down.
 - **Clients queue intents.** A client that cannot reach its host keeps what the person did as intents, not data, following the `mobileOutboundQueue` pattern. It replays them with idempotency keys when the host returns, and the host accepts or refuses each one. There is no second copy of the data to reconcile.
 

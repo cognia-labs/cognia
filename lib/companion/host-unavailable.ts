@@ -1,11 +1,11 @@
 /**
- * The paired host answered and refused a write because its authority (the
- * brain) is not connected (ADR-0250 §4): nothing was written. The Rust data
- * plane spells it `HOST_UNAVAILABLE` and sends it as a retryable 503
+ * The paired host answered and refused a request because its authority (the
+ * brain) is not connected (ADR-0250 §4): nothing was read or written. The Rust
+ * data plane spells it `HOST_UNAVAILABLE` and sends it as a retryable 503
  * (`crates/cognia-companion/src/data_plane.rs`).
  *
  * Distinct from "the host could not be reached": that one never got an
- * answer, this one did, and it says the write did not happen.
+ * answer, this one did, and it says a refused write did not happen.
  */
 export const HOST_UNAVAILABLE = "HOST_UNAVAILABLE"
 

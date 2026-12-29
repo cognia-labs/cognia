@@ -345,7 +345,7 @@ async fn headless_services_ready() -> bool {
         return false;
     }
     if let Some(services) = crate::runtime::headless() {
-        let storage_ready = crate::data_plane::headless_store().is_some();
+        let storage_ready = crate::security_store::security_store().is_some();
         let sidecar_ready = services.sidecar_ready().await;
         let gateway_required = services.gateway_enabled()
             || std::env::var("COGNIA_GATEWAY")
@@ -2411,7 +2411,7 @@ mod tests {
                 }
             }
         }
-        // FakeHeadless reports `sidecar_ready() == false` (and no headless store installed),
+        // FakeHeadless reports `sidecar_ready() == false` (and no security store is installed),
         // so `headless_services_ready()` must return false instead of letting a trial commit (H05).
         let _restore = RestoreHeadless(crate::runtime::HEADLESS.try_get());
         let fake = Arc::new(crate::runtime::test_support::FakeHeadless::default());

@@ -1,6 +1,6 @@
 ---
 title: Data Plane & WebView Bridges
-description: How axum reaches the canonical Dexie brain through three request/response bridges, with a bounded SQLite fallback while the Headless Brain is unavailable.
+description: How axum reaches the canonical Dexie brain through three request/response bridges, and what it answers while the Headless Brain is away.
 ---
 
 # Data Plane & WebView Bridges
@@ -15,7 +15,7 @@ description: How axum reaches the canonical Dexie brain through three request/re
   **30 seconds**. A TS listener processes the request against Dexie and replies via a
   `companion_*_response` Tauri command. Rust resolves the oneshot and writes the result into the HTTP
   response. In Headless mode the same bridge protocol runs over `/internal/bridge` to the Node Brain.
-  The direct SQLite `AppStore` is only a bounded degraded fallback while no Brain is connected.
+  While no Brain is connected, conversation requests answer a retryable `HOST_UNAVAILABLE`.
 </TLDR>
 
 <StatGrid>
@@ -95,19 +95,19 @@ are the mirror image — one handler per allowed table.
 ## The headless DataPlane
 
 The Companion API code is reused by a headless `cognia-server` binary that has **no WebView**.
-`DataPlane` abstracts both the transport and the degraded fallback:
+`DataPlane` pairs the message bridge with the transport that reaches the Brain:
 
-```rust title="src-tauri/src/companion_api/data_plane.rs"
-enum DataPlane {
-    Bridge { bridge, transport },       // socket Brain or desktop WebView
-    Direct(Arc<dyn AppStore>),          // degraded SQLite fallback
+```rust title="crates/cognia-companion/src/data_plane.rs"
+struct DataPlane {
+    bridge: Arc<DesktopMessagesBridge>,
+    transport: Arc<dyn BridgeTransport>, // socket Brain or desktop WebView
 }
 ```
 
-`pick()` resolves in strict order: connected socket Brain, desktop WebView, then the process-global
-`HEADLESS_STORE`. This is the implemented ADR-0059 D3 rule: the Brain's Dexie remains authoritative;
-SQLite serves a limited degraded surface during Brain startup or restart and must not shadow a live
-Brain. Desktop behavior is unchanged because the WebView transport wins when present.
+`pick()` resolves in strict order: connected socket Brain, then desktop WebView. The Brain's Dexie is
+the only copy of the conversations (ADR-0059 D3), so with neither there is nothing to read. Every
+conversation read and write then answers `HOST_UNAVAILABLE`, a retryable 503, and nothing is written.
+Clients keep showing their own mirror and ask again once the Brain is back.
 
 ## Why 30 seconds
 

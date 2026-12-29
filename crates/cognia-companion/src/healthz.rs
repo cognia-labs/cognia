@@ -80,7 +80,7 @@ pub async fn readyz_handler(State(_state): State<SharedState>, headers: HeaderMa
     });
     let mut ready = accepting_writes && revision_ready && contract_ready;
     if let Some(services) = super::runtime::headless() {
-        let storage_ready = super::data_plane::headless_store().is_some();
+        let storage_ready = super::security_store::security_store().is_some();
         let brain_required = std::env::var_os(super::runtime::BRAIN_ENTRY_ENV).is_some();
         // Connected, not ready: what its runtimes lack is `requiredRuntimes`,
         // so a deploy agent can tell a failed runtime from a missing brain.

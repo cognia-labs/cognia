@@ -12,6 +12,13 @@ description: "定义云部署策略：保持桌面经过验证的双平面分割
 > **实现状态（2026-07-13，`dev`）**：阶段0已完全落地——`deploy.yml`是真正的门禁部署工作流（P0.1），`images.yml` publishes/compile-checks所有四个GHCR镜像（P0.2），服务工作流也推送`dev`（P0.3），且组合套件存在调优后的seccomp配置文件（P0.4）。第一阶段（W1–W6）已落地：无头二进制监控Brain + sidecar，服务器秘密存储被env密钥化，`compose-e2e.yml`在CI中运行二级烟雾。从第二阶段开始，F2（Caddy ACME 前门）、F4（公共连接器 webhooks）和 F6（服务器持有的连接器运行时租约）已发布，此外还有 Logto OIDC 网关上的多用户认证。从第三阶段开始，`ExecBackend::Container`（R13，路桩+`docker-compose.t2.yml`）、其Kubernetes特色（`k8s-exec`功能——带有固定站点和PVC-subPath工作区的跑者舱，通过`tenant-template/runners/`选择加入），以及`deploy/k8s`的kustomize树（D9/T3）都存在。伴随的默认端口迁移到了**27890**（冲突碰撞），整个部署套件都在跟踪它。下面的“背景”部分描述了截至2026年7月2日的世界，保持原样。
 **基于以下内容：ADR-0012（传输抽象）、ADR-0014/0015（伴随API代理、D阶段骨架）、ADR-0021（信令）、ADR-0025（统一订阅）、ADR-0028（沙盒）、ADR-0037（共享服务器）、ADR-0043（提供商执行）、ADR-0048/0049/0051（外部代理）、ADR-0054（本地多账户）
 
+> **2026-12-29 补充：删除 `AppStore` 回退。** ADR-0250 §4 拒绝它的写入后，
+> `cognia-server.sqlite` 里的 `sessions` 和 `messages` 两张表再没有写入方。Brain
+> 断开期间，客户端读到空列表和“会话不存在”，看起来像会话被删了。现在 trait、
+> SQLite 存储和 `DataPlane` 的 `Direct` 分支都已删除。没有 Brain 连接时，会话的
+> 读写一律返回 `HOST_UNAVAILABLE`（可重试的 503），客户端继续显示自己的镜像。
+> 服务端打开该文件时会删除这两张表；只有表里还留着旧版服务端写入的行时才保留。
+
 ## 背景
 
 Cognia本地优先：Next.js静态导出被三个壳消耗，**桌面是服务器**——移动端通过云火廊隧道（`lib/connectivity/connection-strategy.ts`）访问mDNS → WebRTC →。当前云计算情况：
@@ -39,8 +46,8 @@ Cognia本地优先：Next.js静态导出被三个壳消耗，**桌面是服务�
 │             sync_pull · connector webhooks (public!) · push    │
 │ Supervisor: spawns brain (as Tauri spawns the sidecar) ·       │
 │             spawns sidecar · spawns external agents (ACP)      │
-│ Fallback:   SqliteAppStore (sessions/messages, read-only       │
-│             degraded surface when the brain is down)           │
+│ Brain down: conversation requests answer HOST_UNAVAILABLE      │
+│             (503, retryable); there is no second store         │
 └──────┬──────────────────────────────▲─────────────────────────┘
   BridgeTransport (stdio/WS)     CompanionTransport (localhost
   data plane: Rust asks the       + service token) control plane:
@@ -64,9 +71,9 @@ Cognia本地优先：Next.js静态导出被三个壳消耗，**桌面是服务�
 
 协议保持，传输交换——无论哪种情况。
 
-### D3 — Brain拥有数据;AppStore是回退，不是终点
+### D3 — Brain 拥有数据；没有第二份存储
 
-无头模式下唯一的唯一事实来源是Brain的 Dexie（完整的 v54+ 架构），通过耐久性阶梯（见 W3）来维持。D阶段`AppStore`方向——将RPC 处理器重写为直接SQLite——**已拒绝为主路径**（上述事实1），仅保留为降级的只读接口。
+无头模式下唯一的唯一事实来源是Brain的 Dexie（完整的 v54+ 架构），通过耐久性阶梯（见 W3）来维持。D阶段`AppStore`方向——将RPC 处理器重写为直接SQLite——**已拒绝**（上述事实1）。它曾作为降级的只读接口保留，2026-12-29 已删除（见文首补充说明）。
 
 ### D4 — 执行平面对等性：sidecar与外部代理 CLIs
 
@@ -240,7 +247,7 @@ Brain 只通过 `sqlite-v5` 持久化。`snapshot-v3`（去抖写入，崩溃时
 
 ## 考虑的替代方案
 
-- **A — 完成D阶段`AppStore`重写（Rust拥有数据）**：已拒绝为主路径——重新实现15+表+TS-only业务逻辑，采用Rust永久双模式漂移。作为退化回退 接口被保存。
+- **A — 完成D阶段`AppStore`重写（Rust拥有数据）**：已拒绝为主路径——重新实现15+表+TS-only业务逻辑，采用Rust永久双模式漂移。它的降级回退接口已于 2026-12-29 删除。
 - **B — 容器中的无头 WebView/Electron**：服务器容器中的GUI 运行时;在资源、图像大小和稳定性方面都不合理。
 - **C — 将Next.js变成SSR后端**：违反了`output: "export"`不变量，即三种运行壳都消耗一个静态导出。
 - **D — 节点Brain自身生成外部代理**：丢弃`command_resolver`/`proc_group`/ADR-0049硬化并分叉监督逻辑。

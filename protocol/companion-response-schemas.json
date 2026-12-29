@@ -2826,7 +2826,7 @@
       "type": "boolean"
     },
     "BridgeMessageRow": {
-      "description": "Raw renderer-side StoredMessage returned by the indexed desktop bridge. The Rust direct store returns MessageRow instead.",
+      "description": "Raw renderer-side StoredMessage returned by the brain's message bridge.",
       "type": "object",
       "required": ["id", "sessionId", "role", "parts", "createdAt"],
       "properties": {
@@ -6381,53 +6381,20 @@
     },
     "MessagePage": {
       "type": "object",
-      "description": "One page of messages (ADR-0175 B3). The direct store returns compact MessageRow values and the indexed desktop bridge raw StoredMessage ones; the arm folds both into this envelope.",
+      "description": "One page of messages (ADR-0175 B3), each the raw StoredMessage the brain keeps.",
       "required": ["items"],
       "properties": {
         "items": {
           "type": "array",
           "items": {
-            "oneOf": [
-              {
-                "$ref": "#/$defs/MessageRow"
-              },
-              {
-                "$ref": "#/$defs/BridgeMessageRow"
-              }
-            ]
+            "$ref": "#/$defs/BridgeMessageRow"
           }
         },
         "nextPageToken": {
           "type": "string",
           "description": "Opaque. Hand back unchanged as `pageToken` to read the next page; absent on the last page."
-        },
-        "total": {
-          "type": "integer",
-          "minimum": 0
         }
       }
-    },
-    "MessageRow": {
-      "type": "object",
-      "required": ["id", "sessionId", "role", "content", "createdAt"],
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "sessionId": {
-          "type": "string"
-        },
-        "role": {
-          "type": "string"
-        },
-        "content": {
-          "type": "string"
-        },
-        "createdAt": {
-          "type": "integer"
-        }
-      },
-      "additionalProperties": false
     },
     "MultiplexerInfo": {
       "type": "object",
@@ -8250,7 +8217,7 @@
     },
     "SessionPage": {
       "type": "object",
-      "description": "One page of sessions (ADR-0175 B3). Both data planes page by offset underneath, and the arm folds either legacy answer into this envelope, so `rows`, `nextOffset`, `next_offset` and `has_more` no longer reach the wire.",
+      "description": "One page of sessions (ADR-0175 B3). The brain pages by offset underneath, and the arm folds its answer into this envelope, so `rows`, `nextOffset`, `next_offset` and `has_more` no longer reach the wire.",
       "required": ["items"],
       "properties": {
         "items": {
@@ -8262,11 +8229,6 @@
         "nextPageToken": {
           "type": "string",
           "description": "Opaque. Hand back unchanged as `pageToken` to read the next page; absent on the last page."
-        },
-        "total": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Whole-table count. The direct store carries it; the indexed bridge omits it rather than paying for a full count."
         }
       }
     },
