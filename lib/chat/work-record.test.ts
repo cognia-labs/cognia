@@ -101,6 +101,11 @@ describe("what was checked", () => {
     expect(work.failures).toEqual([])
   })
 
+  it("reads every file of a Codex change", () => {
+    const change = call("Edit", { changes: [{ path: "a.ts" }, { path: "b.ts" }] })
+    expect(read(change).uncheckedFiles).toEqual(["a.ts", "b.ts"])
+  })
+
   it("does not call a check passed when a pipe hid its exit status", () => {
     const piped = { command: "pnpm test | tail -5" }
     expect(read(call("Bash", piped, { output: "Done" })).checks[0]?.result).toBe("unclear")

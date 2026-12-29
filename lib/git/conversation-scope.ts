@@ -21,53 +21,8 @@ import type { UIMessage } from "ai"
 import type { CodeAdoptionTurnRow } from "@/lib/code-adoption/types"
 import { isPathWithinRoot, relativePathWithinRoot } from "@/lib/files/permissions"
 import { resolveLinkPath } from "@/lib/terminal/terminal-links"
-import { resolveToolPartName } from "@/lib/chat/tool-summary"
-import { parseUnifiedPatch } from "@/lib/git/unified-patch"
+import { editedPathsOfPart } from "@/lib/chat/tool-summary"
 import type { GitFileChange, GitStatus } from "@cognia/plugin-contract/types/git/index"
-
-/** Tool names (namespace-folded, lower-cased) that write the file they name. */
-const EDIT_TOOLS = new Set([
-  "write",
-  "create",
-  "edit",
-  "str_replace",
-  "multiedit",
-  "multi_edit",
-  "notebookedit",
-  "apply_patch",
-])
-
-function str(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value : undefined
-}
-
-/** Paths one file-editing tool input names, as the agent wrote them. */
-function inputPaths(name: string, input: Record<string, unknown>): string[] {
-  if (name === "apply_patch") {
-    const patch = str(input.patch)
-    if (!patch) return []
-    const out: string[] = []
-    for (const file of parseUnifiedPatch(patch)) {
-      if (file.oldPath) out.push(file.oldPath)
-      if (file.newPath && file.newPath !== file.oldPath) out.push(file.newPath)
-    }
-    return out
-  }
-  const out = [str(input.file_path), str(input.path), str(input.notebook_path)].filter(
-    (p): p is string => Boolean(p)
-  )
-  // A multi-file MultiEdit spelling: one path per edit.
-  if (Array.isArray(input.edits)) {
-    for (const edit of input.edits) {
-      const p =
-        edit && typeof edit === "object"
-          ? str((edit as Record<string, unknown>).file_path)
-          : undefined
-      if (p) out.push(p)
-    }
-  }
-  return out
-}
 
 /**
  * Every path the conversation's completed file-editing tool calls wrote, as
@@ -78,16 +33,6 @@ export function editedPathsFromMessages(messages: readonly UIMessage[]): string[
   return messages.flatMap((message) =>
     message.role === "assistant" ? (message.parts ?? []).flatMap(editedPathsOfPart) : []
   )
-}
-
-/** The same for one message part; empty for anything but a completed edit. */
-export function editedPathsOfPart(part: unknown): string[] {
-  const p = part as { type?: string; toolName?: string; state?: string; input?: unknown }
-  if (p.state !== "output-available") return []
-  const name = resolveToolPartName(p)?.toLowerCase()
-  if (!name || !EDIT_TOOLS.has(name)) return []
-  if (!p.input || typeof p.input !== "object") return []
-  return inputPaths(name, p.input as Record<string, unknown>)
 }
 
 /**

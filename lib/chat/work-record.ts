@@ -13,10 +13,14 @@ import type { UIMessage } from "ai"
 import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import { parseTestSummary } from "@/lib/analysis/session-signals"
 import { verificationOf } from "@/lib/execution/verification-command"
-import { editedPathsOfPart } from "@/lib/git/conversation-scope"
-import { planStepsToTaskItems, type TaskViewItem } from "@/lib/tasks/task-view"
+import type { TaskViewItem } from "@/lib/tasks/task-view"
 import { deriveSessionTasks, taskToolKind } from "./session-tasks"
-import { clampTarget, resolveToolPartName, toolIconKeyForName } from "./tool-summary"
+import {
+  clampTarget,
+  editedPathsOfPart,
+  resolveToolPartName,
+  toolIconKeyForName,
+} from "./tool-summary"
 
 export type WorkMessage = Pick<UIMessage, "id" | "role" | "parts"> & {
   metadata?: unknown
@@ -224,7 +228,14 @@ export function readWorkRecord(
 ): WorkRecord {
   const outcomes = readToolOutcomes(messages)
   const tasks = deriveSessionTasks(messages as readonly UIMessage[]).current?.items ?? []
-  const planned = options.plan ? planStepsToTaskItems(options.plan) : []
+  const planned = [...(options.plan?.steps ?? [])]
+    .sort((left, right) => left.order - right.order)
+    .map((step): TaskViewItem => ({
+      id: step.id,
+      title: step.title,
+      status: step.status === "ready" || step.status === "waiting" ? "pending" : step.status,
+      ...(step.status === "failed" && step.error ? { detail: step.error } : {}),
+    }))
   const openSteps = [...planned, ...tasks].filter((item) => OPEN_STATUSES.has(item.status))
 
   // Walk backwards: what came later decides what an earlier call still says.
@@ -243,7 +254,7 @@ export function readWorkRecord(
       }
       if (check.result === "passed") uncheckedFiles ??= [...changedSince].reverse()
     }
-    for (const path of outcome.editedPaths) changedSince.add(path)
+    for (const path of [...outcome.editedPaths].reverse()) changedSince.add(path)
 
     const target = targetOf(outcome)
     const key = `${outcome.tool.toLowerCase()}\u0000${target}`

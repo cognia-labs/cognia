@@ -104,6 +104,69 @@ function urlHost(u: string): string {
   }
 }
 
+/** Tool names (namespace-folded, lower-cased) that write the file they name. */
+const EDIT_TOOLS = new Set([
+  "write",
+  "create",
+  "edit",
+  "str_replace",
+  "multiedit",
+  "multi_edit",
+  "notebookedit",
+  "apply_patch",
+])
+
+/** Paths one file-editing tool input names, as the agent wrote them. */
+function inputPaths(name: string, input: Record<string, unknown>): string[] {
+  if (name === "apply_patch") {
+    const patch = asString(input.patch)
+    if (!patch) return []
+    const out: string[] = []
+    for (const file of parseUnifiedPatch(patch)) {
+      if (file.oldPath) out.push(file.oldPath)
+      if (file.newPath && file.newPath !== file.oldPath) out.push(file.newPath)
+    }
+    return out
+  }
+  const out = [
+    asString(input.file_path),
+    asString(input.path),
+    asString(input.notebook_path),
+  ].filter((p): p is string => Boolean(p))
+  // A multi-file MultiEdit spelling: one path per edit.
+  if (Array.isArray(input.edits)) {
+    for (const edit of input.edits) {
+      const p =
+        edit && typeof edit === "object"
+          ? asString((edit as Record<string, unknown>).file_path)
+          : undefined
+      if (p) out.push(p)
+    }
+  }
+  // Codex reports one call for every file of a change.
+  if (Array.isArray(input.changes)) {
+    for (const change of input.changes) {
+      const p = asString((change as { path?: unknown } | null)?.path)
+      if (p) out.push(p)
+    }
+  }
+  return out
+}
+
+/**
+ * The paths one message part wrote, as the agent spelled them. Empty for
+ * anything but a completed file-editing call: one that failed, was denied or is
+ * still waiting wrote nothing.
+ */
+export function editedPathsOfPart(part: unknown): string[] {
+  const p = part as { type?: string; toolName?: string; state?: string; input?: unknown }
+  if (p.state !== "output-available") return []
+  const name = resolveToolPartName(p)?.toLowerCase()
+  if (!name || !EDIT_TOOLS.has(name)) return []
+  if (!p.input || typeof p.input !== "object") return []
+  return inputPaths(name, p.input as Record<string, unknown>)
+}
+
 /** Collapse whitespace + clamp a target to keep the row single-line. */
 export function clampTarget(value: string, max = 72): string {
   // Short inputs and unusual limits retain the original slice semantics.
