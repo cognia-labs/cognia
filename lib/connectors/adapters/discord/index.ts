@@ -9,6 +9,7 @@ import type {
   AdapterContext,
   AdapterHealth,
   AdapterHealthState,
+  AdapterSendOptions,
   ReactionRef,
   TransportMode,
 } from "@cognia/plugin-contract/types/connectors/adapter"
@@ -29,6 +30,7 @@ import {
   type DiscordModalPayload,
 } from "./a2ui-mapper"
 import { resolveCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
+import { deliveredParts } from "@/lib/connectors/adapters/_shared/delivered-parts"
 import { sentMessages } from "@/lib/connectors/adapters/_shared/sent-messages"
 import {
   parseDiscordDispatch,
@@ -552,7 +554,7 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
     return { state: healthState, reason: healthReason, lastActivityAt }
   }
 
-  async function send(req: OutboundRequest): Promise<OutboundResult> {
+  async function send(req: OutboundRequest, options?: AdapterSendOptions): Promise<OutboundResult> {
     // Media is split into three lanes:
     //   - voice: one message each (Discord requires a lone audio attachment +
     //     the IS_VOICE_MESSAGE flag), via the multipart upload bridge.
@@ -571,11 +573,13 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
       (s) => s.type !== "voice" && s.type !== "image" && s.type !== "file" && s.type !== "video"
     )
 
-    const sent: string[] = []
+    let parts = deliveredParts(0)
     // Platform idempotency (ADR-0009): every message-create of this job —
     // voice lane, media lane and each REST chunk — carries a deterministic
     // `nonce` derived from the job's idempotencyKey, so a retry after a lost
     // ack re-posts the same nonces and Discord returns the original message.
+    // It forgets them within minutes, so a later attempt also skips what the
+    // job recorded as delivered.
     const idempotencyKey = req.metadata?.idempotencyKey ?? ""
 
     try {
@@ -584,7 +588,12 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
       const replyToMessageId = req.replyTo
         ? splitChannelMessage(req.replyTo.messageId, channelId)[1]
         : undefined
+      parts = deliveredParts(
+        voiceSegments.length + (mediaSegments.length > 0 ? 1 : 0) + calls.length,
+        options
+      )
       for (const [voiceIndex, seg] of voiceSegments.entries()) {
+        if (parts.alreadyDelivered()) continue
         const result = await sendDiscordVoiceMessage({
           botToken: opts.botToken,
           channelId,
@@ -593,10 +602,10 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
           replyToMessageId,
           nonce: idempotencyKey ? discordNonce(idempotencyKey, `voice:${voiceIndex}`) : undefined,
         })
-        sent.push(`${channelId}:${confirmedMessageId({ id: result.messageId })}`)
+        await parts.confirm(`${channelId}:${confirmedMessageId({ id: result.messageId })}`)
       }
 
-      if (mediaSegments.length > 0) {
+      if (mediaSegments.length > 0 && !parts.alreadyDelivered()) {
         const token = await opts.botToken()
         // Attach the reply only to the media message when there's no text
         // message to carry it (avoids double reply pings).
@@ -607,27 +616,28 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
           replyToMessageId: otherSegments.length === 0 ? replyToMessageId : undefined,
           nonce: idempotencyKey ? discordNonce(idempotencyKey, "media") : undefined,
         })
-        sent.push(`${channelId}:${confirmedMessageId({ id })}`)
+        await parts.confirm(`${channelId}:${confirmedMessageId({ id })}`)
       }
 
       for (const call of calls) {
+        if (parts.alreadyDelivered()) continue
         const created = await doRequest(
           call.method,
           call.url.replace(DISCORD_API_BASE, ""),
           call.payload
         )
-        sent.push(`${channelId}:${confirmedMessageId(created)}`)
+        await parts.confirm(`${channelId}:${confirmedMessageId(created)}`)
       }
       return {
         ok: true,
-        ...sentMessages(sent),
+        ...sentMessages(parts.ids),
         ...(calls.some((call) => call.downgrades?.length)
           ? { downgrades: calls.flatMap((call) => call.downgrades ?? []) }
           : {}),
       }
     } catch (err) {
       // The last confirmed message, when an earlier one of this request arrived.
-      return { ok: false, ...sentMessages(sent), error: toOutboundError(err) }
+      return { ok: false, ...sentMessages(parts.ids), error: toOutboundError(err) }
     }
   }
 

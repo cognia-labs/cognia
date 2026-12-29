@@ -15,6 +15,10 @@ describe("discordContribution", () => {
     ).toEqual({ tier: "partial", members: [{ remoteUserId: "owner", role: "owner" }], readAt: 5 })
   })
 
+  it("skips the parts a job recorded as delivered", () => {
+    expect(discordContribution.resumesMultipart).toBe(true)
+  })
+
   it("counts on a repeated nonce for the past few minutes only", () => {
     expect(discordContribution.dedupeWindowMs).toBeLessThanOrEqual(3 * 60_000)
   })

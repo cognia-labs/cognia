@@ -9,6 +9,7 @@ import type {
   AdapterContext,
   AdapterHealth,
   AdapterHealthState,
+  AdapterSendOptions,
   ReactionRef,
 } from "@cognia/plugin-contract/types/connectors/adapter"
 import type {
@@ -64,6 +65,7 @@ import {
 } from "./webhook-registration"
 import { getBus } from "@/lib/connectors/bus"
 import { handOver } from "@/lib/connectors/adapters/_shared/hand-over"
+import { deliveredParts } from "@/lib/connectors/adapters/_shared/delivered-parts"
 import { sentMessages } from "@/lib/connectors/adapters/_shared/sent-messages"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 import { getAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
@@ -826,8 +828,8 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
     return { state: healthState, reason: healthReason, lastActivityAt }
   }
 
-  async function send(req: OutboundRequest): Promise<OutboundResult> {
-    const sent: string[] = []
+  async function send(req: OutboundRequest, options?: AdapterSendOptions): Promise<OutboundResult> {
+    let parts = deliveredParts(0)
     // A reference that names no chat would serialize `chat_id: ""` and leave
     // the refusal to Telegram; refuse it here as the validation error it is.
     if (telegramChatIdOf(req.conversationRef as Record<string, unknown>) === undefined) {
@@ -843,7 +845,9 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
 
     try {
       const calls = await serializeOutboundAsync(req, opts.id)
+      parts = deliveredParts(calls.length, options)
       for (const call of calls) {
+        if (parts.alreadyDelivered()) continue
         const result = await doSend(
           call.method,
           call.payload as Record<string, unknown>,
@@ -855,7 +859,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
         // back from callers, and Telegram requires chat_id + message_id.
         // Same convention as the Discord adapter's "channelId:messageId".
         const sentChatId = result.chat_id ?? String(call.payload["chat_id"] ?? "")
-        sent.push(`${sentChatId}:${result.message_id}`)
+        await parts.confirm(`${sentChatId}:${result.message_id}`)
         // B2 — post-send ForceReply binding. The mapper signals which
         // A2UI surface + component asked for input; we couldn't know
         // the platform message_id until Telegram echoed it back. The
@@ -893,7 +897,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
       }
       return {
         ok: true,
-        ...sentMessages(sent),
+        ...sentMessages(parts.ids),
         ...(calls.some((call) => call.downgrades?.length)
           ? { downgrades: calls.flatMap((call) => call.downgrades ?? []) }
           : {}),
@@ -902,19 +906,18 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
       if (err instanceof TelegramUnconfirmedError) {
         return {
           ok: false,
-          ...sentMessages(sent),
+          ...sentMessages(parts.ids),
           error: { code: "delivery_unknown", message: err.message, retryable: false },
         }
       }
-      // If an earlier Bot API call in this same multi-call request already
-      // succeeded, retrying from call 0 would duplicate the already-delivered
-      // message/document (Telegram has no remote idempotency token). Escalate
-      // directly to `delivery_unknown` for operator reconciliation, including
-      // on HTTP 429 rate-limit responses.
-      if (sent.length > 0) {
+      // An earlier Bot API call of this request succeeded and the caller did not
+      // record it: retrying from call 0 would duplicate that message (Telegram
+      // has no remote idempotency token). Escalate to `delivery_unknown` for
+      // operator reconciliation, also on a rate limit.
+      if (parts.unrecorded()) {
         return {
           ok: false,
-          ...sentMessages(sent),
+          ...sentMessages(parts.ids),
           error: {
             code: "delivery_unknown",
             message: `Telegram partial send failed after prior call succeeded: ${err instanceof Error ? err.message : String(err)}`,

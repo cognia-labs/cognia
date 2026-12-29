@@ -14,6 +14,7 @@ import type { ChatSession, MessageReplyTo } from "@cognia/agent-config-types"
 import type { ChatTemplateRun } from "@/lib/chat/template/run"
 import type { SubmittedFile } from "@/lib/chat/attachments/dispatch"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import { isKnownToPlatform } from "@/lib/db/inbound-stored-parts"
 import { getDb } from "@/lib/db/schema"
 
 import {
@@ -123,10 +124,14 @@ export async function sendManualMessageToConversation({
   }
   if (segments.length === 0) throw new Error("empty text")
   let platformMessageId = replyTo?.platformMessageId
+  let quotable = true
   if (replyTo && !platformMessageId) {
     const target = await getDb().messages.get(replyTo.messageId)
     if (target?.sessionId === session.id) {
-      platformMessageId = target.platformMessageId ?? target.metadata?.platformMessage?.messageId
+      // The quote stays in this chat when the platform has nothing to attach it to.
+      quotable = isKnownToPlatform(target)
+      if (quotable)
+        platformMessageId = target.platformMessageId ?? target.metadata?.platformMessage?.messageId
       const jobId = target.metadata?.outboundJobId
       if (!platformMessageId && typeof jobId === "string") {
         const job = await getDb().outboundQueue.get(jobId)
@@ -137,7 +142,7 @@ export async function sendManualMessageToConversation({
       }
     }
     // Never send a Cognia message UUID as a platform message id.
-    if (!platformMessageId) throw new Error("platform reply target unavailable")
+    if (!platformMessageId && quotable) throw new Error("platform reply target unavailable")
   }
   const threadId = binding.conversationRef.threadId
   return sendManualReply({

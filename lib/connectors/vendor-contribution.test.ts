@@ -13,8 +13,8 @@ describe("connector vendor lookup", () => {
 
   it("does not infer resumable delivery from the presence of a vendor", () => {
     expect(connectorVendor("slack")?.resumesMultipart).toBe(true)
-    expect(connectorVendor("discord")?.resumesMultipart).toBeUndefined()
-    expect(connectorVendor("telegram")?.resumesMultipart).toBeUndefined()
+    expect(connectorVendor("qq-official")).toBeDefined()
+    expect(connectorVendor("qq-official")?.resumesMultipart).toBeUndefined()
   })
 
   it("finds the personal-delivery vendors, which alone can prove an audience", () => {
@@ -25,7 +25,7 @@ describe("connector vendor lookup", () => {
   })
 
   it("returns undefined for a platform whose vendor contributes nothing", () => {
-    expect(connectorVendor("telegram")).toBeUndefined()
+    expect(connectorVendor("dingtalk")).toBeUndefined()
     expect(connectorVendor("")).toBeUndefined()
   })
 })

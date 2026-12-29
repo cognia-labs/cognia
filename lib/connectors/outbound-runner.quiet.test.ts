@@ -21,7 +21,7 @@ import type {
 let adapterInstanceOverride: Record<string, unknown> | undefined | null = null
 
 jest.mock("@/lib/db/adapter-instances", () => ({
-  getAdapterInstance: jest.fn(async () => adapterInstanceOverride),
+  getAdapterInstance: jest.fn(async () => ({ enabled: true, ...adapterInstanceOverride })),
 }))
 
 // ── helpers ──────────────────────────────────────────────────────────────────

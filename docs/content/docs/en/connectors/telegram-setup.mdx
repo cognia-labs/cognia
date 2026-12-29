@@ -126,6 +126,7 @@ If the adapter shows **stopped** or **degraded**:
 - **Credential security**: `Bot Token` and webhook secret are encrypted in the OS keyring and never written to logs. Do not paste a bot token in public channels.
 - **History**: Telegram Bot API does not expose arbitrary chat-history fetching. The adapter only processes live updates it receives.
 - **Rate limits**: when Telegram returns 429, cognia-next reads the `retry_after` cooldown and backs off before retrying outbound sends.
+- **Long messages**: a message that becomes several on Telegram is recorded part by part. Sending it again, by itself after a rate limit or by you from the outbox, goes on at the first part that did not arrive.
 
 Reference links:
 

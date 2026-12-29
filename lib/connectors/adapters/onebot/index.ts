@@ -26,6 +26,7 @@ import type {
   AdapterContext,
   AdapterHealth,
   AdapterHealthState,
+  AdapterSendOptions,
   ForwardMessageInput,
   ReactionRef,
 } from "@cognia/plugin-contract/types/connectors/adapter"
@@ -68,6 +69,7 @@ import {
 } from "./transport"
 import { enrichOneBotInboundMedia } from "./inbound-media"
 import { createArrivalOrder, handOver } from "@/lib/connectors/adapters/_shared/hand-over"
+import { deliveredParts } from "@/lib/connectors/adapters/_shared/delivered-parts"
 import { sentMessages } from "@/lib/connectors/adapters/_shared/sent-messages"
 import { getBus } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
@@ -504,7 +506,7 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
     return { state: healthState, reason: healthReason, lastActivityAt }
   }
 
-  async function send(req: OutboundRequest): Promise<OutboundResult> {
+  async function send(req: OutboundRequest, options?: AdapterSendOptions): Promise<OutboundResult> {
     const variant = getVariant()
     if (variant === "v12" && !req.conversationRef.self && currentSelf)
       req = { ...req, conversationRef: { ...req.conversationRef, self: currentSelf } }
@@ -559,27 +561,26 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
       }
     }
 
-    const sent: string[] = []
+    const parts = deliveredParts(calls.length, options)
 
     try {
       for (const call of calls) {
+        if (parts.alreadyDelivered()) continue
         const resp = await transport.send(call)
-        sent.push(oneBotMessageId(resp, call.action))
+        await parts.confirm(oneBotMessageId(resp, call.action))
       }
       // Health contract: lastActivityAt = last successful inbound OR outbound.
       lastActivityAt = Date.now()
-      return { ok: true, ...sentMessages(sent) }
+      return { ok: true, ...sentMessages(parts.ids) }
     } catch (err) {
-      return failedSend(err, sent)
+      return { ...failedSend(err, parts.unrecorded()), ...sentMessages(parts.ids) }
     }
   }
 
-  function failedSend(err: unknown, sent: string[] = []): OutboundResult {
-    // Retrying a partially delivered request would duplicate earlier messages.
-    const uncertain = sent.length > 0
+  /** `uncertain`: part of the request arrived, and sent again it would show twice. */
+  function failedSend(err: unknown, uncertain = false): OutboundResult {
     return {
       ok: false,
-      ...sentMessages(sent),
       error: {
         code: uncertain
           ? "delivery_unknown"
@@ -711,6 +712,9 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
    *   - max pages    = 50 (safety stop)
    *   - `opts.before` selects the starting cursor; inclusive anchors are skipped.
    *   - `opts.max` further caps total events yielded.
+   *
+   * Newest first throughout. A caller goes on from the oldest message it got,
+   * so what `max` leaves out has to be the oldest of a page.
    */
   async function* fetchHistory(
     conversationKey: string,
@@ -769,7 +773,8 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
       throw new OneBotValidationError("OneBot history cursor must be a valid integer")
     const seen = new Set<string>(historyOpts.before ? [historyOpts.before] : [])
     const cursors = new Set<number>(cursor !== undefined ? [cursor] : [])
-    let privateNewestFirst = false
+    // How the server lists a page, learned from the pages themselves.
+    let newestFirst = false
     let yielded = 0
 
     for (let page = 0; page < maxPages; page++) {
@@ -792,14 +797,12 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
       if (messages.length === 0) return
 
       let oldest: { row: Partial<OneBotV11Event>; event: NormalizedInboundEvent } | undefined
-      const privateRows: { id: number; timestamp: number }[] = []
-      let newMessages = 0
+      const rows: { id: number; timestamp: number }[] = []
+      const unseen: NormalizedInboundEvent[] = []
       for (const msg of messages) {
-        if (yielded >= overallCap) return
         const event = parseV11HistoryMessage(opts.id, msg, context)
         if (event) {
-          if (snowLuma && chatType === "p")
-            privateRows.push({ id: msg.message_id!, timestamp: event.timestamp })
+          rows.push({ id: msg.message_id!, timestamp: event.timestamp })
           if (seen.has(event.messageId)) continue
           if (
             !oldest ||
@@ -810,18 +813,32 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
           )
             oldest = { row: msg, event }
           seen.add(event.messageId)
-          newMessages++
-          yielded++
-          yield event
+          unseen.push(event)
         }
+      }
+
+      // Times are whole seconds: a page within one second shows its order only
+      // by the edge the inclusive anchor is at.
+      const first = rows[0]
+      const last = rows.at(-1)
+      if (first && last && first !== last) {
+        if (first.timestamp !== last.timestamp) newestFirst = first.timestamp > last.timestamp
+        else if (first.id === cursor) newestFirst = true
+        else if (last.id === cursor) newestFirst = false
+      }
+      if (!newestFirst) unseen.reverse()
+      unseen.sort((a, b) => b.timestamp - a.timestamp)
+      for (const event of unseen) {
+        yielded++
+        yield event
+        if (yielded >= overallCap) return
       }
 
       // Avoid querying an exhausted cursor: NapCat rejects a request beyond
       // the oldest message instead of returning another empty page.
       if (
-        yielded >= overallCap ||
         (!snowLuma && messages.length < count) ||
-        (!(snowLuma && chatType === "p") && (newMessages === 0 || !oldest))
+        (!(snowLuma && chatType === "p") && (unseen.length === 0 || !oldest))
       )
         return
 
@@ -830,24 +847,13 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
       let nextCursor = snowLuma
         ? oldest?.row.message_id
         : (oldest?.row.message_seq ?? oldest?.row.message_id)
-      if (privateRows.length) {
-        // A C2C sequence is sender-local. Learn page order from timestamps or
-        // an inclusive anchor at an edge, then use the oldest page boundary.
-        // Include seen rows: a filtered overlapping page can contain no new
-        // messages while still offering an older, untried anchor.
-        const first = privateRows[0]
-        const last = privateRows[privateRows.length - 1]
-        if (first.timestamp !== last.timestamp)
-          privateNewestFirst = first.timestamp > last.timestamp
-        else if (privateRows.length > 1 && cursor !== undefined) {
-          if (first.id === cursor) privateNewestFirst = true
-          else if (last.id === cursor) privateNewestFirst = false
-        }
-        const oldestAt = Math.min(...privateRows.map((row) => row.timestamp))
-        const anchors = privateRows.filter(
-          (row) => row.timestamp === oldestAt && !cursors.has(row.id)
-        )
-        nextCursor = (privateNewestFirst ? anchors[anchors.length - 1] : anchors[0])?.id
+      if (snowLuma && chatType === "p" && rows.length) {
+        // A C2C sequence is sender-local: use the oldest page boundary. Include
+        // seen rows: a filtered overlapping page can contain no new messages
+        // while still offering an older, untried anchor.
+        const oldestAt = Math.min(...rows.map((row) => row.timestamp))
+        const anchors = rows.filter((row) => row.timestamp === oldestAt && !cursors.has(row.id))
+        nextCursor = (newestFirst ? anchors.at(-1) : anchors[0])?.id
       }
       if (nextCursor === undefined || cursors.has(nextCursor)) return
       cursors.add(nextCursor)

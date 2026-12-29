@@ -8,6 +8,7 @@ import type { ConnectorVendorContribution } from "@/lib/connectors/vendor-contri
 
 export const discordContribution: ConnectorVendorContribution = {
   platform: "discord",
+  resumesMultipart: true,
   // `enforce_nonce` compares with "the past few minutes"
   // (https://docs.discord.com/developers/resources/message#create-message).
   dedupeWindowMs: 2 * 60_000,

@@ -2399,38 +2399,33 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           if (!(await verifyReadyForWire())) return abortedPlaceholderResult
           pass.wireStartedAt = clock()
           onEnteredWire?.()
+          const sendOptions: AdapterSendOptions = { ...identityOptions }
           if (connectorVendor(adapter.meta.type)?.resumesMultipart) {
             const deliveredParts = [...(job.deliveredParts ?? [])]
-            return adapter.send(wireRequest, {
-              ...identityOptions,
-              deliveredParts,
-              onPartDelivered: async (part) => {
-                deliveredParts.push(part)
-                const db = getDb()
-                await db.transaction("rw", db.outboundQueue, async () => {
-                  const current = await db.outboundQueue.get(job.id)
-                  if (current?.status !== "sending" || current.claimedAt !== now)
-                    throw new OutboundSourceChangedError("Multipart delivery claim changed")
-                  await db.outboundQueue.update(job.id, { deliveredParts, updatedAt: clock() })
-                })
-                if (part.id)
-                  await recordDeliveredMessage(adapterId, conversationKey, part.id, {
-                    platformChatId: part.chatId,
-                    sessionId: job.aiReply?.sessionId,
-                  })
-              },
-            })
-          }
-          return adapter.meta.capabilities.includes("events.delivery-status")
-            ? adapter.send(wireRequest, {
-                ...identityOptions,
-                onPendingReceipt: async (receipt) => {
-                  await markAwaitingDeliveryReceipt(job.id, receipt)
-                },
+            sendOptions.deliveredParts = deliveredParts
+            sendOptions.onPartDelivered = async (part) => {
+              deliveredParts.push(part)
+              const db = getDb()
+              await db.transaction("rw", db.outboundQueue, async () => {
+                const current = await db.outboundQueue.get(job.id)
+                if (current?.status !== "sending" || current.claimedAt !== now)
+                  throw new OutboundSourceChangedError("Multipart delivery claim changed")
+                await db.outboundQueue.update(job.id, { deliveredParts, updatedAt: clock() })
               })
-            : identityOptions
-              ? adapter.send(wireRequest, identityOptions)
-              : adapter.send(wireRequest)
+              if (part.id)
+                await recordDeliveredMessage(adapterId, conversationKey, part.id, {
+                  platformChatId: part.chatId,
+                  sessionId: job.aiReply?.sessionId,
+                })
+            }
+          }
+          if (adapter.meta.capabilities.includes("events.delivery-status"))
+            sendOptions.onPendingReceipt = async (receipt) => {
+              await markAwaitingDeliveryReceipt(job.id, receipt)
+            }
+          return Object.keys(sendOptions).length > 0
+            ? adapter.send(wireRequest, sendOptions)
+            : adapter.send(wireRequest)
         }, opts.signal)
       }
     } catch (err: unknown) {

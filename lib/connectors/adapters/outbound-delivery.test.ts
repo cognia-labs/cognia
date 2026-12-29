@@ -205,6 +205,94 @@ describe("a create call answered with a 2xx", () => {
   })
 })
 
+describe("a message that becomes several on the platform", () => {
+  const text = (value: string) => ({ type: "text" as const, text: value })
+  const base = { displayName: "Bot", botToken: secret, selfId: "1" }
+  const platforms = {
+    discord: {
+      ref: { channelId: "11" },
+      segments: [text(`${"a".repeat(2_000)}b`)],
+      make: () => createDiscordAdapter({ ...base, id: "discord" }),
+      confirmed: (id: number) => JSON.stringify({ id: String(id) }),
+      messageId: (id: number) => `11:${id}`,
+    },
+    telegram: {
+      ref: { chatId: "5" },
+      segments: [text(`${"a".repeat(4_096)}b`)],
+      make: () => createTelegramAdapter({ ...base, id: "telegram", transport: "longpoll" }),
+      confirmed: (id: number) => JSON.stringify({ ok: true, result: { message_id: id } }),
+      messageId: (id: number) => `5:${id}`,
+    },
+  }
+
+  describe.each(Object.keys(platforms) as Array<keyof typeof platforms>)("%s", (name) => {
+    const platform = platforms[name]
+    const refused = { status: 400, body: '{"ok":false,"message":"no"}' }
+
+    /** Answers each send from `replies`, a message id or a refusal, and keeps what was sent. */
+    function answering(replies: Array<number | typeof refused>) {
+      const wire: string[] = []
+      mockInvoke.mockImplementation(async (cmd: string, args) => {
+        if (cmd !== "connectors_http_request") return undefined
+        wire.push(args.req.body)
+        const reply = replies.shift() ?? refused
+        return {
+          headers: {},
+          ...(typeof reply === "number" ? { status: 200, body: platform.confirmed(reply) } : reply),
+        }
+      })
+      return wire
+    }
+
+    it("goes on at the refused part when a person sends it again", async () => {
+      const wire = answering([1, refused, 2])
+      const row = await enqueue(name, platform.ref, { segments: platform.segments })
+      await runOnce(platform.make())
+      expect(await job(row.id)).toMatchObject({
+        status: "deadlettered",
+        deliveredParts: [{ id: platform.messageId(1) }],
+      })
+
+      await retryOutboundJob(row.id, "deadlettered")
+      await runOnce(platform.make())
+      expect(await job(row.id)).toMatchObject({
+        status: "sent",
+        platformMessageId: platform.messageId(2),
+        deliveredParts: [{ id: platform.messageId(1) }, { id: platform.messageId(2) }],
+      })
+      expect(wire).toHaveLength(3)
+      expect(wire[2]).toBe(wire[1])
+      expect(wire[1]).not.toBe(wire[0])
+    })
+  })
+
+  it("waits out a rate limit between two Telegram parts by itself", async () => {
+    const wire: string[] = []
+    const { ref, segments, make, confirmed } = platforms.telegram
+    mockInvoke.mockImplementation(async (cmd: string, args) => {
+      if (cmd !== "connectors_http_request") return undefined
+      wire.push(args.req.body)
+      return wire.length === 2
+        ? {
+            status: 429,
+            headers: {},
+            body: '{"ok":false,"error_code":429,"parameters":{"retry_after":1}}',
+          }
+        : { status: 200, headers: {}, body: confirmed(wire.length) }
+    })
+    const row = await enqueue("telegram", ref, { segments })
+    await runOnce(make())
+    expect(await job(row.id)).toMatchObject({ status: "failed", deliveredParts: [{ id: "5:1" }] })
+
+    __resetAdapterRuntimeStateForTesting()
+    await getDb().outboundQueue.update(row.id, { nextAttemptAt: Date.now() })
+    await runOnce(make())
+    expect(await job(row.id)).toMatchObject({ status: "sent", platformMessageId: "5:3" })
+    expect(wire).toHaveLength(3)
+    expect(wire[2]).toBe(wire[1])
+  })
+})
+
 describe("a WeChat Official Account message of several parts", () => {
   /** Answers `custom/send` from `replies` and records each part that was sent. */
   function wechat(replies: string[]) {

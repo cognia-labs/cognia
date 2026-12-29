@@ -780,6 +780,43 @@ describe("createMatrixAdapter", () => {
     )
   })
 
+  it("send() leaves out the messages a recorded attempt delivered", async () => {
+    const recorded: Array<{ id?: string }> = []
+    const attempt = () =>
+      adapter().send(
+        sendReq([
+          { type: "text", text: "one" },
+          { type: "image", url: "https://example.org/two.png" },
+        ]),
+        {
+          deliveredParts: [...recorded],
+          onPartDelivered: async (part) => void recorded.push(part),
+        }
+      )
+    const transactions = () =>
+      mockInvoke.mock.calls.flatMap(([, args]) => {
+        const url = String(args?.req?.url)
+        return url.includes("/send/") ? [url.split("/").pop()] : []
+      })
+    const first = httpResp(200, { event_id: "$first" })
+    const refused = httpResp(403, { errcode: "M_FORBIDDEN", error: "no" })
+    mockInvoke.mockClear()
+    mockInvoke.mockImplementation(async (_cmd, args) =>
+      String(args?.req?.url).endsWith(encodeURIComponent("idem-1:0")) ? first : refused
+    )
+    expect((await attempt()).ok).toBe(false)
+    expect(recorded).toEqual([{ id: "!r:matrix.org|$first" }])
+
+    mockInvoke.mockClear()
+    mockInvoke.mockResolvedValue(httpResp(200, { event_id: "$second" }))
+    expect(await attempt()).toMatchObject({
+      ok: true,
+      platformMessageIds: ["!r:matrix.org|$first", "!r:matrix.org|$second"],
+    })
+    // The transaction id still counts from the start of the whole message.
+    expect(transactions()).toEqual([encodeURIComponent("idem-1:1")])
+  })
+
   it("send() rejects a request without a roomId", async () => {
     const res = await adapter().send({
       conversationRef: { platform: "matrix", adapterId: "mx-1" },

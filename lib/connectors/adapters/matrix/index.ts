@@ -11,6 +11,7 @@ import type {
   AdapterContext,
   AdapterHealth,
   AdapterHealthState,
+  AdapterSendOptions,
   PlatformAdapter,
   ReactionRef,
 } from "@cognia/plugin-contract/types/connectors/adapter"
@@ -32,6 +33,7 @@ import {
 import { getBus } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
+import { deliveredParts } from "@/lib/connectors/adapters/_shared/delivered-parts"
 import { sentMessages } from "@/lib/connectors/adapters/_shared/sent-messages"
 import { getAdapterInstance, patchAdapterInstanceSettings } from "@/lib/db/adapter-instances"
 import { parseRetryAfter } from "@/lib/network/retry-after"
@@ -639,7 +641,7 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
     }
   }
 
-  async function send(req: OutboundRequest): Promise<OutboundResult> {
+  async function send(req: OutboundRequest, options?: AdapterSendOptions): Promise<OutboundResult> {
     const roomId = matrixRoomIdOf(req.conversationRef)
     if (!roomId) {
       return {
@@ -655,14 +657,15 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
 
     // The adapter-public id is the "<roomId>|<eventId>" composite so it
     // round-trips into delete()/addReaction()/edit() (which need the room).
-    const sent: string[] = []
+    const parts = deliveredParts(contents.length, options)
     try {
       for (let i = 0; i < contents.length; i += 1) {
+        if (parts.alreadyDelivered()) continue
         // Stable txn per chunk so retries dedup server-side.
         const txnId = `${req.metadata.idempotencyKey}:${i}`
         const eventId = await sendSerializedContent(roomId, txnId, contents[i])
-        sent.push(buildMatrixMessageId(roomId, eventId))
         rememberOwnEvent(eventId)
+        await parts.confirm(buildMatrixMessageId(roomId, eventId))
         const binding = a2uiBindings.find((entry) => entry.contentIndex === i)
         if (binding) {
           await bindSurfaceReply(req, roomId, eventId, binding.surfaceId)
@@ -671,11 +674,11 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
 
       return {
         ok: true,
-        ...sentMessages(sent),
+        ...sentMessages(parts.ids),
         ...(downgrades?.length ? { downgrades } : {}),
       }
     } catch (err) {
-      return { ...errorToResult(err), ...sentMessages(sent) }
+      return { ...errorToResult(err), ...sentMessages(parts.ids) }
     }
   }
 

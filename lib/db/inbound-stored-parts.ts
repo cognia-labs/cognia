@@ -65,6 +65,11 @@ export function isReadBackMessage(message: StoredMessage | undefined): boolean {
   return message?.metadata?.platformMessage?.readBack === true
 }
 
+/** Whether the platform knows a message by the id its row carries, if it carries one. */
+export function isKnownToPlatform(message: StoredMessage): boolean {
+  return message.metadata?.platformMessage?.canReplyToMessage !== false
+}
+
 /** Recovered source content is canonical history, never a new media grant. */
 export function inboundEventFromStoredMessage(
   event: NormalizedInboundEvent,

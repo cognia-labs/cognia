@@ -30,6 +30,7 @@ jest.mock("./tauri/commands", () => ({
   ...jest.requireActual("./tauri/commands"),
   connectorsLarkUserAuth: jest.fn(async () => ({ configured: false })),
 }))
+import { isKnownToPlatform } from "@/lib/db/inbound-stored-parts"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
@@ -6577,6 +6578,20 @@ describe("insertInboundMessage — existing chat projection", () => {
     expect(state.sessions.projected.messages[1]).toBe(assistant)
     expect(state.sessions.other.messages).toBe(other)
     expect(state.messages).toBe(state.sessions.projected.messages)
+  })
+
+  it("stores whether the platform has a message by the id it was delivered under", async () => {
+    await getDb().sessions.put({ id: "slash", title: "IM", createdAt: 1, updatedAt: 1 })
+    const command = await insertInboundMessage(
+      makeEvent({ messageId: "trigger-1", canReplyToMessage: false }),
+      "slash",
+      100
+    )
+    const message = await insertInboundMessage(makeEvent({ messageId: "real-1" }), "slash", 200)
+    expect(command.metadata?.platformMessage?.canReplyToMessage).toBe(false)
+    expect(isKnownToPlatform(command)).toBe(false)
+    expect(message.metadata?.platformMessage).not.toHaveProperty("canReplyToMessage")
+    expect(isKnownToPlatform(message)).toBe(true)
   })
 
   it("keeps unopened conversations out of the chat store and projects canonical redelivery later", async () => {

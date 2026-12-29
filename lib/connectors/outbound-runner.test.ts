@@ -154,7 +154,8 @@ it("rechecks personal taint acquired after enqueue and sends only a fixed withhe
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({
         segments: [{ type: "text", text: expect.stringContaining("withheld") }],
-      })
+      }),
+      expect.anything()
     )
     expect(JSON.stringify(send.mock.calls)).not.toContain('"text":"hello"')
     expect(
@@ -1373,7 +1374,8 @@ describe("outbound-runner — plugin onConnectorOutbound", () => {
         segments: [
           expect.objectContaining({ text: expect.stringContaining("AI-generated · Digital Twin") }),
         ],
-      })
+      }),
+      expect.anything()
     )
   })
 
@@ -3660,9 +3662,12 @@ it("binds the exact outbound execution and refuses source or request metadata as
     { executionContext: { sessionId: "reply-session", localAuthorization: LOCAL_PERSON_RUN } }
   )
   await runOnce(new Map([[adapterId, adapter]]))
-  expect(adapter.send).toHaveBeenLastCalledWith(expect.any(Object), {
-    executionIdentity: { sessionId: "reply-session", runId: `execution:job:outbound:${local.id}` },
+  const options = jest.mocked(adapter.send).mock.calls.at(-1)?.[1]
+  expect(options?.executionIdentity).toEqual({
+    sessionId: "reply-session",
+    runId: `execution:job:outbound:${local.id}`,
   })
+  expect(options?.localAuthorization).toBeUndefined()
 })
 
 it("delivers a recovered owner attempt with the exact inherited root despite repeated source ids", async () => {

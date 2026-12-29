@@ -11,9 +11,12 @@ import type { ConnectorVendorContribution } from "@/lib/connectors/vendor-contri
 import { discordContribution } from "./discord/contribution"
 import { larkContribution } from "./lark/contribution"
 import { matrixContribution } from "./matrix/contribution"
+import { onebotContribution } from "./onebot/contribution"
 import { qqOfficialContribution } from "./qq-official/contribution"
 import { slackContribution } from "./slack/contribution"
+import { telegramContribution } from "./telegram/contribution"
 import { wechatOaContribution } from "./wechat-oa/contribution"
+import { wechatPersonalContribution } from "./wechat-personal/contribution"
 
 export const CONNECTOR_VENDORS: readonly ConnectorVendorContribution[] = [
   larkContribution,
@@ -22,4 +25,7 @@ export const CONNECTOR_VENDORS: readonly ConnectorVendorContribution[] = [
   matrixContribution,
   qqOfficialContribution,
   wechatOaContribution,
+  telegramContribution,
+  onebotContribution,
+  wechatPersonalContribution,
 ]

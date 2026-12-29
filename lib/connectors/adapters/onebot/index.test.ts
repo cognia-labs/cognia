@@ -1076,7 +1076,8 @@ describe("OneBot action acknowledgements", () => {
         { max }
       ))
         collected.push(event.messageId)
-      expect(collected).toEqual(messages.map((message) => String(message.message_id)))
+      // Newest first, whichever way round the server lists them.
+      expect(collected).toEqual(messages.map((message) => String(message.message_id)).reverse())
       expect(mockOnebotSend).toHaveBeenCalledTimes(1)
     } finally {
       await adapter.stop()
@@ -1276,6 +1277,31 @@ it("stops after partial delivery and forbids retrying already delivered parts", 
       error: { code: "delivery_unknown", retryable: false },
     })
     expect(mockOnebotSend).toHaveBeenCalledTimes(2)
+
+    // Known to have been delivered, the first part is left out and the refusal
+    // of the second is no longer uncertain.
+    ;(serializer.serializeOutboundV11 as jest.Mock).mockReturnValueOnce([
+      { action: "send_private_msg", echo: "part-1", params: {} },
+      { action: "send_private_msg", echo: "part-2", params: {} },
+    ])
+    mockOnebotSend.mockClear()
+    expect(
+      await adapter.send(
+        {
+          conversationRef: { platform: "onebot", adapterId: "partial", chatKey: "p:2" },
+          segments: [{ type: "text", text: "parts" }],
+          metadata: { idempotencyKey: "parts" },
+        },
+        { deliveredParts: [{ id: "19" }], onPartDelivered: async () => {} }
+      )
+    ).toMatchObject({
+      ok: false,
+      platformMessageId: "19",
+      error: { code: "platform_4xx", retryable: false },
+    })
+    expect(mockOnebotSend.mock.calls.map(([, payload]) => JSON.parse(payload).echo)).toEqual([
+      "part-2",
+    ])
   } finally {
     await adapter.stop()
   }
@@ -1351,13 +1377,13 @@ describe("SnowLuma wire contracts", () => {
         events.push(event)
       expect(events).toHaveLength(2)
       expect(events.map((event) => event.selfId)).toEqual(["100000", "100000"])
-      expect(events.map((event) => event.sender.remoteUserId)).toEqual(["200001", "100000"])
+      expect(events.map((event) => event.sender.remoteUserId)).toEqual(["100000", "200001"])
       expect(
         events.every((event) => event.conversationKey === `onebot:${id}:${chatType}:${chatId}`)
       ).toBe(true)
-      expect(events[1].channelData).toMatchObject({ onebotHistory: true })
-      expect(events[1].conversationRef).toMatchObject({ chatKey: `${chatType}:${chatId}` })
-      if (chatType === "p") expect(events[1].conversationRef.userId).toBe(200001)
+      expect(events[0].channelData).toMatchObject({ onebotHistory: true })
+      expect(events[0].conversationRef).toMatchObject({ chatKey: `${chatType}:${chatId}` })
+      if (chatType === "p") expect(events[0].conversationRef.userId).toBe(200001)
       expect(emitted).toHaveLength(0)
     } finally {
       await adapter.stop()
@@ -1423,6 +1449,38 @@ describe("SnowLuma wire contracts", () => {
       await adapter.stop()
     }
   })
+
+  it.each(["oldest first", "newest first"])(
+    "leaves out only the oldest when the limit falls inside a page listed %s",
+    async (order) => {
+      const id = `snow-limit-${order.slice(0, 6)}`
+      const { adapter, bus } = await setupSnowLuma(id)
+      const all = Array.from({ length: 60 }, (_, i) => historyRow("g", -1000 + i, 1 + i))
+      respondHistory(bus, id, ({ params }) => {
+        const end =
+          params.message_id === undefined
+            ? all.length
+            : all.findIndex((row) => row.message_id === params.message_id) + 1
+        const page = all.slice(Math.max(0, end - Number(params.count)), end)
+        return order === "oldest first" ? page : page.reverse()
+      })
+      const read = async (options: { before?: string; max: number }) => {
+        const ids: string[] = []
+        for await (const event of adapter.fetchHistory!(`onebot:${id}:g:300001`, options))
+          ids.push(event.messageId)
+        return ids
+      }
+      try {
+        const newestFirst = all.map((row) => String(row.message_id)).reverse()
+        const latest = await read({ max: 50 })
+        expect(latest).toEqual(newestFirst.slice(0, 50))
+        // Going on from the oldest one read misses nothing in between.
+        expect(await read({ before: latest.at(-1), max: 50 })).toEqual(newestFirst.slice(50))
+      } finally {
+        await adapter.stop()
+      }
+    }
+  )
 
   it.each(["g", "p"])("drops wrong-conversation %s history rows", async (chatType) => {
     const id = `snow-scope-${chatType}`
@@ -1606,7 +1664,7 @@ it("continues filtered short SnowLuma history pages until no new message remains
     const events = []
     for await (const event of adapter.fetchHistory!("onebot:snow-filtered:g:300001", {}))
       events.push(event)
-    expect(events.map((event) => event.messageId)).toEqual(["-10", "-11", "-9"])
+    expect(events.map((event) => event.messageId)).toEqual(["-11", "-10", "-9"])
     expect(calls.map((call) => call.message_id)).toEqual([undefined, -10, -9])
   } finally {
     await adapter.stop()
@@ -1656,8 +1714,12 @@ it("reaches older same-second private history when an overlapping page filters a
       max: 50,
     }))
       events.push(event)
-    expect(events.map((event) => event.messageId)).toEqual(
-      canonical.filter((row) => row.message_id !== -120).map((row) => String(row.message_id))
+    // Which way round the first page is cannot be told: all of it is one second.
+    expect(events.map((event) => event.messageId).sort()).toEqual(
+      canonical
+        .filter((row) => row.message_id !== -120)
+        .map((row) => String(row.message_id))
+        .sort()
     )
     expect(calls.some((call) => call.message_id === -119)).toBe(true)
     expect(calls.length).toBeLessThan(50)

@@ -116,7 +116,7 @@ function event(
   } as unknown as NormalizedInboundEvent
 }
 
-async function show(id: string, at: number, sessionId = "chat") {
+async function show(id: string, at: number, sessionId = "chat", platformMessage: object = {}) {
   await getDb().messages.put({
     id: `row-${id}`,
     role: "user",
@@ -125,7 +125,13 @@ async function show(id: string, at: number, sessionId = "chat") {
     platformMessageId: id,
     platformConversationKey: KEY,
     metadata: {
-      platformMessage: { messageId: id, platform: "lark", adapterId: "bot", conversationKey: KEY },
+      platformMessage: {
+        messageId: id,
+        platform: "lark",
+        adapterId: "bot",
+        conversationKey: KEY,
+        ...platformMessage,
+      },
     },
     createdAt: at,
   } as never)
@@ -234,6 +240,18 @@ describe("loadEarlierMessages", () => {
     expect(await loadEarlierMessages(SCOPE)).toMatchObject({ inserted: 1, more: true })
     expect(byId).toEqual([{ before: "m1", max: HISTORY_PAGE_MAX }])
     expect(await shownIds()).toEqual(["m0", "m1", "old"])
+  })
+
+  it("never names a slash command, which the platform has no message for", async () => {
+    await show("trigger", 50, "chat", { canReplyToMessage: false })
+    const nothing = walking(() => [])
+    await loadEarlierMessages(SCOPE)
+    expect(nothing).toEqual([{ before: undefined, max: HISTORY_PAGE_MAX }])
+
+    await show("real", 100)
+    const asked = walking(() => [event("m1", 40)])
+    expect(await loadEarlierMessages(SCOPE)).toMatchObject({ inserted: 1 })
+    expect(asked).toEqual([{ before: "real", max: HISTORY_PAGE_MAX }])
   })
 
   it("keeps out other conversations, edits and recalls", async () => {
@@ -424,6 +442,7 @@ describe("what a conversation missed", () => {
   })
 
   it("walks back from the first message after the stretch elsewhere", async () => {
+    await show("trigger", TO + 1, "chat", { canReplyToMessage: false })
     await show("after", TO + MINUTE)
     await offline(FROM, TO)
     const asked = walking(() => [
@@ -433,7 +452,7 @@ describe("what a conversation missed", () => {
     ])
     expect(await loadMissedMessages(SCOPE)).toMatchObject({ inserted: 2, more: false })
     expect(asked).toEqual([{ before: "after", max: STRETCH_READ_MAX }])
-    expect(await shownIds()).toEqual(["in-1", "in-2", "after"])
+    expect(await shownIds()).toEqual(["in-1", "in-2", "trigger", "after"])
     expect(await gap()).toBeUndefined()
   })
 

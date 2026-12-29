@@ -1330,6 +1330,7 @@ async function insertInboundMessageWithRevision(
         adapterId: event.adapterId,
         conversationKey: event.conversationKey,
         ...(readBack ? { readBack } : {}),
+        ...(event.canReplyToMessage === false ? { canReplyToMessage: false } : {}),
       },
       ...(inboundA2UI ? { inboundA2UI } : {}),
       ...(replyTo ? { replyTo } : {}),

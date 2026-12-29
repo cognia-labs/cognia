@@ -3389,6 +3389,12 @@ export interface StoredMessage {
        * arrive and be handled, which clears this.
        */
       readBack?: true
+      /**
+       * `messageId` only tells deliveries apart (a slash command, a pressed
+       * button): the platform has no message by that id to quote, react to or
+       * read history from.
+       */
+      canReplyToMessage?: false
     }
     /**
      * Set on inbound messages whose adapter recognised platform-native

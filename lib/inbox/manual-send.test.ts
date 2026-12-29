@@ -260,6 +260,23 @@ it("resolves a reply to a delivered outbound message using the job's platform id
   )
 })
 
+it("keeps the quote of a slash command here and sends the platform no id for it", async () => {
+  mockMessageGet.mockResolvedValueOnce({
+    sessionId: "s1",
+    platformMessageId: "trigger-1",
+    metadata: { platformMessage: { messageId: "trigger-1", canReplyToMessage: false } },
+  })
+  await sendManualMessageToConversation({
+    session: bound,
+    text: "reply",
+    files: [],
+    replyTo: { messageId: "local", preview: "/ask" },
+  })
+  const sent = sendManualReplyMock.mock.calls[0]![0]
+  expect(sent).not.toHaveProperty("replyTo")
+  expect(sent.messageMetadata).toEqual({ replyTo: { messageId: "local", preview: "/ask" } })
+})
+
 it("refuses a reply to an unrelated session instead of sending its local id to the platform", async () => {
   mockMessageGet.mockResolvedValueOnce({ sessionId: "other", platformMessageId: "outside" })
   await expect(

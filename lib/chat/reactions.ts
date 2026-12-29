@@ -57,11 +57,14 @@ export function platformAddressOf(message: {
   if (!meta || typeof meta !== "object") return null
   const pm = (meta as { platformMessage?: unknown }).platformMessage
   if (!pm || typeof pm !== "object") return null
-  const { adapterId, messageId, conversationKey } = pm as {
+  const { adapterId, messageId, conversationKey, canReplyToMessage } = pm as {
     adapterId?: unknown
     messageId?: unknown
     conversationKey?: unknown
+    canReplyToMessage?: unknown
   }
+  // A slash command and the like: the platform has no message to react to.
+  if (canReplyToMessage === false) return null
   if (typeof adapterId !== "string" || !adapterId) return null
   if (typeof messageId !== "string" || !messageId) return null
   return {

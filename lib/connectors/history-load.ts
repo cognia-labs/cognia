@@ -10,9 +10,10 @@ import type {
   PlatformHistoryCursor,
 } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
-import type { ChatSession } from "@cognia/agent-config-types"
+import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
 import type { ConnectorConversationStateRow } from "@/lib/db/connector-types"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
+import { isKnownToPlatform } from "@/lib/db/inbound-stored-parts"
 import { getDb } from "@/lib/db/schema"
 import { appendAudit } from "./audit"
 import { getBus } from "./bus"
@@ -130,7 +131,8 @@ function shelf(scope: HistoryScope, session: ChatSession) {
     async put(event: NormalizedInboundEvent): Promise<void> {
       if (event.conversationKey !== scope.conversationKey) return
       found.seen++
-      if (!oldest || event.timestamp < oldest.timestamp) oldest = event
+      // Newest first: of several with one time, the last one read is the oldest.
+      if (!oldest || event.timestamp <= oldest.timestamp) oldest = event
       // An edit, a recall or a notice has no message of its own to show.
       if ((event.kind ?? "create") !== "create") return
       const result = await insertReadBackMessage(event, session.id)
@@ -169,6 +171,10 @@ async function answered(
   }
 }
 
+/** A row the platform can be asked for the messages before. */
+const isHistoryAnchor = (message: StoredMessage) =>
+  typeof message.platformMessageId === "string" && isKnownToPlatform(message)
+
 /** Where a request stopped, and the oldest message shown when it started. */
 interface ResumePoint {
   oldestAt: number | null
@@ -198,7 +204,7 @@ export function loadEarlierMessages(
     const oldestShown = await getDb()
       .messages.where("[sessionId+createdAt]")
       .between([session.id, -Infinity], [session.id, Infinity])
-      .filter((message) => typeof message.platformMessageId === "string")
+      .filter(isHistoryAnchor)
       .first()
     const oldestAt = oldestShown?.createdAt ?? null
     // Continue where the last request stopped: it can end without one new
@@ -417,7 +423,7 @@ async function readBackward(
   const after = await getDb()
     .messages.where("[sessionId+createdAt]")
     .between([sessionId, to], [sessionId, Infinity])
-    .filter((message) => typeof message.platformMessageId === "string")
+    .filter(isHistoryAnchor)
     .first()
   const before = adapter.historyCursorKind === "timestamp" ? String(to) : after?.platformMessageId
   let read = 0

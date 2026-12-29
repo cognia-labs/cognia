@@ -88,6 +88,11 @@ describe("messageAllowsReactions", () => {
     expect(messageAllowsReactions({})).toBe(false)
     expect(messageAllowsReactions({ metadata: { reactions: [] } })).toBe(false)
   })
+
+  it("is not offered on a slash command, which the platform has no message for", () => {
+    const platformMessage = { messageId: "trigger-1", adapterId: "a", canReplyToMessage: false }
+    expect(messageAllowsReactions({ metadata: { platformMessage } })).toBe(false)
+  })
 })
 
 describe("readers", () => {

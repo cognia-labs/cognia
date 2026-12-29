@@ -60,7 +60,9 @@ import {
   IlinkMediaError,
 } from "./media"
 import { md5Hex } from "../wecom/md5"
+import { deliveredParts } from "../_shared/delivered-parts"
 import { sniffImageMediaType } from "../_shared/inbound-media"
+import { sentMessages } from "../_shared/sent-messages"
 import { getAdapterInstance, commitWechatPersonalCheckpoint } from "@/lib/db/adapter-instances"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { sha256Hex } from "@/lib/share/hash"
@@ -601,15 +603,16 @@ export function createWechatPersonalAdapter(opts: WechatPersonalAdapterOptions):
       }
     }
 
-    let delivered = 0
-    let lastClientId: string | undefined
+    const parts = deliveredParts(serialized.parts.length, options)
     try {
       const [token, baseUrl] = await Promise.all([opts.token(), resolveBaseUrl()])
       const bodies = []
       // Finish every upload before publishing any part of the reply.
-      for (const part of serialized.parts) {
+      for (const [index, part] of serialized.parts.entries()) {
+        if (parts.alreadyDelivered()) continue
+        const clientId = `cognia-${md5Hex(`${opts.id}:${req.metadata.idempotencyKey}:${index}`)}`
         if (part.type === "text")
-          bodies.push(buildSendTextBody(ref.userId, contextToken, part.text))
+          bodies.push({ clientId, body: buildSendTextBody(ref.userId, contextToken, part.text) })
         else {
           const uploaded = await uploadIlinkMedia({
             adapterId: opts.id,
@@ -620,13 +623,19 @@ export function createWechatPersonalAdapter(opts: WechatPersonalAdapterOptions):
             tauri: ctx!.tauri,
             credentialContext: producer,
           })
-          bodies.push(
-            buildSendMediaBody(ref.userId, contextToken, uploaded.itemType, uploaded.mediaItem)
-          )
+          bodies.push({
+            clientId,
+            body: buildSendMediaBody(
+              ref.userId,
+              contextToken,
+              uploaded.itemType,
+              uploaded.mediaItem
+            ),
+          })
         }
       }
-      for (const [index, body] of bodies.entries()) {
-        body.msg.client_id = `cognia-${md5Hex(`${opts.id}:${req.metadata.idempotencyKey}:${index}`)}`
+      for (const { clientId, body } of bodies) {
+        body.msg.client_id = clientId
         const resp = await ctx!.tauri.httpRequest({
           url: `${baseUrl}${ILINK_PATHS.sendMessage}`,
           method: "POST",
@@ -644,6 +653,7 @@ export function createWechatPersonalAdapter(opts: WechatPersonalAdapterOptions):
           healthReason = "session_expired_rescan"
           return {
             ok: false,
+            ...sentMessages(parts.ids),
             error: {
               code: "auth_failed",
               message: parsed.errmsg ?? `ret ${ret} (session expired — re-scan the QR code)`,
@@ -664,20 +674,20 @@ export function createWechatPersonalAdapter(opts: WechatPersonalAdapterOptions):
                     : "bad_response"
           return {
             ok: false,
+            ...sentMessages(parts.ids),
             error: {
-              code: delivered > 0 ? "reconciliation_required" : code,
+              code: parts.unrecorded() ? "reconciliation_required" : code,
               message: parsed?.errmsg ?? `HTTP ${resp.status}, ret ${ret ?? "missing"}`,
               retryable:
-                delivered === 0 &&
+                !parts.unrecorded() &&
                 code !== "auth_failed" &&
                 (resp.status < 400 || resp.status === 429 || resp.status >= 500),
             },
           }
         }
-        delivered += 1
-        lastClientId = body.msg.client_id
+        await parts.confirm(clientId)
       }
-      return { ok: true, platformMessageId: lastClientId, downgrades: serialized.downgrades }
+      return { ok: true, ...sentMessages(parts.ids), downgrades: serialized.downgrades }
     } catch (err) {
       if (err instanceof IlinkMediaError && err.sessionExpired) {
         healthState = "degraded"
@@ -685,19 +695,18 @@ export function createWechatPersonalAdapter(opts: WechatPersonalAdapterOptions):
       }
       return {
         ok: false,
-        platformMessageId: lastClientId,
+        ...sentMessages(parts.ids),
         error: {
-          code:
-            delivered > 0
-              ? "reconciliation_required"
-              : err instanceof IlinkMediaError
-                ? err.sessionExpired
-                  ? "auth_failed"
-                  : "validation"
-                : "network",
-          message: `${delivered > 0 ? `${delivered} message part(s) delivered; ` : ""}${err instanceof Error ? err.message : String(err)}`,
+          code: parts.unrecorded()
+            ? "reconciliation_required"
+            : err instanceof IlinkMediaError
+              ? err.sessionExpired
+                ? "auth_failed"
+                : "validation"
+              : "network",
+          message: `${parts.ids.length > 0 ? `${parts.ids.length} message part(s) delivered; ` : ""}${err instanceof Error ? err.message : String(err)}`,
           retryable:
-            delivered === 0 &&
+            !parts.unrecorded() &&
             (err instanceof IlinkMediaError ? err.retryable && !err.sessionExpired : true),
         },
       }

@@ -480,7 +480,8 @@ describe("OneBot adapter contract suite", () => {
         collected.push(ev.plainText)
       }
 
-      expect(collected).toEqual(Array.from({ length: 20 }, (_, index) => `older-${index + 1}`))
+      // Newest first, whichever way the server lists a page.
+      expect(collected).toEqual(Array.from({ length: 20 }, (_, index) => `older-${20 - index}`))
       expect(call).toBe(2) // first page yields, second page empties → stops
 
       await adapter.stop()
@@ -565,7 +566,8 @@ describe("OneBot adapter contract suite", () => {
       for await (const ev of adapter.fetchHistory!(`onebot:ob-hist-cap:g:300002`, { max: 1 })) {
         collected.push(ev.plainText)
       }
-      expect(collected).toEqual(["m1"])
+      // The older one is left out, where the next request goes on.
+      expect(collected).toEqual(["m2"])
 
       await adapter.stop()
     })

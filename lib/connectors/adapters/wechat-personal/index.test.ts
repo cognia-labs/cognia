@@ -1593,4 +1593,42 @@ describe("outbound encrypted media integration", () => {
     })
     await a.stop()
   })
+  it("sends only what a recorded attempt left", async () => {
+    const { ctx, http } = makeCtx({ emit: jest.fn(), getUpdates: () => ({ ret: -14 }) })
+    const a = adapter()
+    await a.start(ctx)
+    await tick()
+    const recorded: Array<{ id?: string }> = []
+    const attempt = () =>
+      a.send(
+        {
+          conversationRef: ref,
+          segments: [{ type: "text", text: "x".repeat(2001) }],
+          metadata: { idempotencyKey: "resumed" },
+        },
+        {
+          deliveredParts: [...recorded],
+          onPartDelivered: async (part) => void recorded.push(part),
+        }
+      )
+    http.mockClear()
+    http
+      .mockResolvedValueOnce({ status: 200, headers: {}, body: "{}" })
+      .mockResolvedValueOnce({ status: 429, headers: {}, body: "{}" })
+    const first = await attempt()
+    expect(first).toMatchObject({ ok: false, error: { code: "rate_limited", retryable: true } })
+    expect(first.platformMessageId).toBe(recorded[0]!.id)
+
+    http.mockClear()
+    http.mockResolvedValueOnce({ status: 200, headers: {}, body: "{}" })
+    const second = await attempt()
+    expect(recorded).toHaveLength(2)
+    expect(second).toMatchObject({
+      ok: true,
+      platformMessageIds: recorded.map((part) => part.id),
+    })
+    expect(http).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(http.mock.calls[0]![0].body).msg.client_id).toBe(recorded[1]!.id)
+    await a.stop()
+  })
 })
