@@ -15,7 +15,11 @@ export interface PluginTabRequest {
   backend?: BrowserBackend
   /** The conversation it belongs to. Default: the one on screen. */
   chatSessionId?: string
-  /** What the plugin shows in it, to find the tab of one of its own things. */
+  /**
+   * What the plugin shows in it, to find the tab of one of its own things. A
+   * tab of the conversation that already shows it at this address comes to the
+   * front instead of a second one.
+   */
   subject?: string
 }
 
@@ -26,8 +30,8 @@ export interface PluginPageTabsPort {
    */
   open(pluginId: string, url: string, request?: PluginTabRequest): Promise<PluginBrowserTab | null>
   list(pluginId: string): Promise<PluginBrowserTab[]>
-  /** The tab that shows `subject`. */
-  find(pluginId: string, subject: string): Promise<PluginBrowserTab | null>
+  /** The tabs that show `subject`, the one on screen first. One for each conversation. */
+  find(pluginId: string, subject: string): Promise<PluginBrowserTab[]>
   /** Bring a tab to the front of its conversation. False when it is not the plugin's (any more). */
   show(pluginId: string, tabId: string): Promise<boolean>
   /** Close a tab and its page. False when it is not the plugin's (any more). */

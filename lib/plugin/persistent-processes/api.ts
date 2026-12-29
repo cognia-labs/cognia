@@ -125,27 +125,27 @@ export function createPersistentProcessesAPI(plugin: ProcessPlugin): PluginPersi
       const record = await find(instanceId)
       const url = record && previewUrlOf(plugin.manifest, record)
       if (!url) return null
-      const { chatSessionId } = options
       const tabs = await loadPort("plugin-page-tabs")
-      const open = await tabs?.find(plugin.id, instanceId)
-      if (open?.url === url && (!chatSessionId || chatSessionId === open.chatSessionId)) {
-        await tabs?.show(plugin.id, open.id)
-        return { ...open, active: true }
-      }
-      return (
-        (await tabs?.open(plugin.id, url, {
-          subject: instanceId,
-          ...(chatSessionId ? { chatSessionId } : {}),
-        })) ?? null
-      )
+      if (!tabs) return null
+      // Without a conversation: where it is shown already, else on screen.
+      const chatSessionId =
+        options.chatSessionId ??
+        (await tabs.find(plugin.id, instanceId)).find((tab) => tab.url === url)?.chatSessionId
+      return tabs.open(plugin.id, url, {
+        subject: instanceId,
+        ...(chatSessionId ? { chatSessionId } : {}),
+      })
     },
     async getPreview(instanceId) {
-      return (await (await loadPort("plugin-page-tabs"))?.find(plugin.id, instanceId)) ?? null
+      const tabs = await loadPort("plugin-page-tabs")
+      return (await tabs?.find(plugin.id, instanceId))?.[0] ?? null
     },
     async closePreview(instanceId) {
       const tabs = await loadPort("plugin-page-tabs")
-      const open = await tabs?.find(plugin.id, instanceId)
-      return (open && (await tabs?.close(plugin.id, open.id))) ?? false
+      if (!tabs) return false
+      const open = await tabs.find(plugin.id, instanceId)
+      const closed = await Promise.all(open.map(({ id }) => tabs.close(plugin.id, id)))
+      return closed.includes(true)
     },
   }
 }

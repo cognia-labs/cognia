@@ -76,6 +76,8 @@ const activeTab = (sessionId = "s1") => selectActivePageTab(useDockTabsStore.get
 const layout = (sessionId = "s1") =>
   useContextWorkbenchStore.getState().layouts[dockSessionScopeKey(sessionId)]
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+const navigations = () =>
+  client.rpc.mock.calls.filter(([op]) => op === "browser.navigate").map(([, payload]) => payload)
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -340,6 +342,35 @@ describe("startDockPageSync", () => {
     })!
     const pageId = await ensureOwnerFocusPage("chat:s1")
     expect(sharedLocalBrowserStore.getState().owned[pageId].tag).not.toBe(plugins)
+  })
+
+  it("lets an agent use a plugin's page that is shown, but not leave its site there", async () => {
+    const plugins = openDockPage("s1", "http://127.0.0.1:3000/", {
+      openedBy: { pluginId: "demo", url: "http://127.0.0.1:3000/" },
+    })!
+    // The pane that shows the tab opens its page, which the agent then acts on.
+    const { page } = await ensureTaggedPage("chat:s1", plugins)
+    const agent = ownedPageEngine("chat:s1")
+    await expect(ensureOwnerFocusPage("chat:s1")).resolves.toBe(page.id)
+    await agent.navigate("http://127.0.0.1:3000/settings")
+    expect(navigations().at(-1)).toMatchObject({ pageId: page.id })
+    expect(openDockPage("s1", "http://127.0.0.1:3000/settings", { source: "agent" })).toBe(plugins)
+
+    // Straight from the engine: a page of its own, which gets a tab.
+    await agent.navigate("https://docs.test/")
+    const own = navigations().at(-1)!.pageId
+    expect(own).not.toBe(page.id)
+    expect(tabs()).toHaveLength(2)
+    expect(tabs().find(({ id }) => id === plugins)).toMatchObject({
+      url: "http://127.0.0.1:3000/",
+    })
+
+    // Through the dock: the new tab, which the navigation then fills.
+    await agent.activatePage(page.id)
+    const opened = openDockPage("s1", "https://other.test/", { source: "agent" })!
+    expect([plugins, tabs()[1].id]).not.toContain(opened)
+    await agent.navigate("https://other.test/")
+    expect(sharedLocalBrowserStore.getState().owned[navigations().at(-1)!.pageId].tag).toBe(opened)
   })
 })
 

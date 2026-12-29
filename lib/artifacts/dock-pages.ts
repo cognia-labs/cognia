@@ -24,6 +24,7 @@ import {
   closeSharedPage,
   releaseOwner,
   setFocusPageTagResolver,
+  setTagNavigationCheck,
   sharedLocalBrowserStore,
   tagSharedPage,
   taggedPage,
@@ -131,6 +132,25 @@ export interface DockPageRequest {
   reveal?: boolean
 }
 
+/** The origin of a web page, or null for any other address. */
+export function pageSite(url: string): string | null {
+  try {
+    const { origin, protocol } = new URL(url)
+    return protocol === "http:" || protocol === "https:" ? origin : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether going to `url` takes the tab away from the plugin that opened it.
+ * An agent may look at such a tab and use it, but not leave the site in it:
+ * the plugin still counts on finding its page there.
+ */
+function leavesPlugin({ openedBy }: DockPageTab, url: string): boolean {
+  return openedBy !== undefined && pageSite(url) !== pageSite(openedBy.url)
+}
+
 /** The tab a conversation's agent is driving on local Chromium, if it has one. */
 function agentTab(sessionId: string): DockPageTab | null {
   const { focus, owned } = sharedLocalBrowserStore.getState()
@@ -165,7 +185,7 @@ function addTab(sessionId: string, url: string, request: DockPageRequest): strin
  * - An agent reuses its own tab: the lightweight one for a lightweight request,
  *   else the tab whose page it is driving. An agent with no page yet gets a new
  *   tab, which its first page then fills (`setFocusPageTagResolver`). A tab that
- *   a plugin opened is never one of them: the plugin still counts on it.
+ *   a plugin opened stays with the plugin (`leavesPlugin`).
  * - An empty address shows what the conversation has open.
  */
 export function openDockPage(
@@ -194,7 +214,8 @@ export function openDockPage(
         tabId = lightweight.id
       }
     } else {
-      tabId = agentTab(sessionId)?.id ?? null
+      const driven = agentTab(sessionId)
+      tabId = driven && !leavesPlugin(driven, url) ? driven.id : null
     }
     tabId ??= addTab(sessionId, url, request)
   } else {
@@ -294,6 +315,12 @@ export function startDockPageSync(): () => void {
     }
     return taggedPage(owner, tab.id) ? null : tab.id
   })
+  setTagNavigationCheck((owner, tag, url) => {
+    const sessionId = chatSessionOfOwner(owner)
+    const tabs = sessionId ? selectPageTabs(useDockTabsStore.getState(), sessionId) : []
+    const tab = tabs.find(({ id }) => id === tag)
+    return !tab || !leavesPlugin(tab, url)
+  })
   const sync = (state: SharedLocalBrowserState, previous: SharedLocalBrowserState) => {
     if (!state.sessionId) {
       released.clear()
@@ -343,6 +370,7 @@ export function startDockPageSync(): () => void {
   return () => {
     unsubscribe()
     setFocusPageTagResolver(null)
+    setTagNavigationCheck(null)
   }
 }
 

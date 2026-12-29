@@ -280,8 +280,9 @@ export interface PluginPersistentProcessesAPI {
   /**
    * Show the declared `preview` page in the browser beside the conversation, in
    * a tab of its own. A second call for the same process brings that tab to the
-   * front. Null when the process is not up, declares no page, or when there is
-   * no conversation to show it in.
+   * front; naming another conversation opens one there too. Null when the
+   * process is not up, declares no page, or when there is no conversation to
+   * show it in.
    */
   openPreview(
     instanceId: string,
@@ -289,10 +290,11 @@ export interface PluginPersistentProcessesAPI {
   ): Promise<PluginBrowserTab | null>
   /**
    * The tab that `openPreview` opened for the process. Null once it is closed,
-   * or once the user went to another site in it. It outlives the process.
+   * or once the user went to another site in it. It outlives the process. Of
+   * several, the one in the conversation on screen.
    */
   getPreview(instanceId: string): Promise<PluginBrowserTab | null>
-  /** Close that tab. False when there is none. */
+  /** Close the tabs of the process, in every conversation. False when there is none. */
   closePreview(instanceId: string): Promise<boolean>
 }
 

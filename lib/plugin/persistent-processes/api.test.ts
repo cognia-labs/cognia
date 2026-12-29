@@ -184,7 +184,8 @@ describe("ctx.persistentProcesses", () => {
     const tab = { id: "pt-1", chatSessionId: "s1", url, active: false }
     beforeEach(() => {
       mockTabs.open.mockResolvedValue({ ...tab, active: true })
-      mockTabs.find.mockResolvedValue(null)
+      mockTabs.find.mockResolvedValue([])
+      mockTabs.close.mockResolvedValue(true)
     })
 
     it("opens the declared page in a tab, and says when there is none", async () => {
@@ -201,23 +202,32 @@ describe("ctx.persistentProcesses", () => {
       expect(mockTabs.open).toHaveBeenCalledTimes(1)
     })
 
-    it("brings the tab of the process back instead of opening another", async () => {
-      mockTabs.find.mockResolvedValue(tab)
-      await expect(api.openPreview("i1")).resolves.toEqual({ ...tab, active: true })
-      expect(mockTabs.show).toHaveBeenCalledWith("demo", "pt-1")
-      expect(mockTabs.open).not.toHaveBeenCalled()
-
+    it("goes where the process is shown already, unless told another conversation", async () => {
+      const stale = { ...tab, id: "pt-0", chatSessionId: "s0", url: "http://127.0.0.1:1/ui" }
+      mockTabs.find.mockResolvedValue([stale, tab])
+      await api.openPreview("i1")
+      expect(mockTabs.open).toHaveBeenLastCalledWith("demo", url, {
+        subject: "i1",
+        chatSessionId: "s1",
+      })
       await api.openPreview("i1", { chatSessionId: "s2" })
-      expect(mockTabs.open).toHaveBeenCalledTimes(1)
+      expect(mockTabs.open).toHaveBeenLastCalledWith("demo", url, {
+        subject: "i1",
+        chatSessionId: "s2",
+      })
     })
 
-    it("closes the tab of the process, also after the process ended", async () => {
+    it("closes every tab of the process, also after the process ended", async () => {
       mockList.mockResolvedValue([])
+      await expect(api.getPreview("i1")).resolves.toBeNull()
       await expect(api.closePreview("i1")).resolves.toBe(false)
-      mockTabs.find.mockResolvedValue(tab)
+      mockTabs.find.mockResolvedValue([tab, { ...tab, id: "pt-2", chatSessionId: "s2" }])
       await expect(api.getPreview("i1")).resolves.toEqual(tab)
       await expect(api.closePreview("i1")).resolves.toBe(true)
-      expect(mockTabs.close).toHaveBeenCalledWith("demo", "pt-1")
+      expect(mockTabs.close.mock.calls).toEqual([
+        ["demo", "pt-1"],
+        ["demo", "pt-2"],
+      ])
     })
   })
 })

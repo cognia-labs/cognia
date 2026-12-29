@@ -107,11 +107,31 @@ describe("tabs of a plugin", () => {
     expect(front()).toBe(tab!.id)
   })
 
-  it("finds the tab of a subject", async () => {
-    const tab = await port.open("demo", "https://a.test/", { subject: "process-1" })
-    await expect(port.find("demo", "process-1")).resolves.toEqual(tab)
-    await expect(port.find("demo", "process-2")).resolves.toBeNull()
-    await expect(port.find("other", "process-1")).resolves.toBeNull()
+  it("finds the tabs of a subject, the one on screen first", async () => {
+    const show = { subject: "process-1" }
+    const here = await port.open("demo", "https://a.test/", show)
+    const there = await port.open("demo", "https://a.test/", { ...show, chatSessionId: "s2" })
+    await expect(port.find("demo", "process-1")).resolves.toEqual([here, there])
+    useChatStore.setState({ activeSessionId: "s2" } as never)
+    await expect(port.find("demo", "process-1")).resolves.toEqual([there, here])
+    await expect(port.find("demo", "process-2")).resolves.toEqual([])
+    await expect(port.find("other", "process-1")).resolves.toEqual([])
+  })
+
+  it("shows a subject once in a conversation, also when asked twice at once", async () => {
+    const show = (chatSessionId: string) =>
+      port.open("demo", "https://a.test/", { subject: "process-1", chatSessionId })
+    const tabs = await Promise.all([show("s1"), show("s2"), show("s1"), show("s2")])
+    expect(new Set(tabs.map((tab) => tab!.id)).size).toBe(2)
+
+    openDockPage("s1", "https://user.test/")
+    await expect(show("s1")).resolves.toEqual({ ...tabs[0], active: true })
+    expect(front()).toBe(tabs[0]!.id)
+
+    // At another address, or without a subject, it is another tab.
+    await port.open("demo", "https://a.test/new", { subject: "process-1" })
+    await port.open("demo", "https://a.test/")
+    expect(selectPageTabs(store(), "s1")).toHaveLength(4)
   })
 
   it("tells when a tab is gone, also one that the user closed after leaving the site", async () => {
@@ -128,5 +148,23 @@ describe("tabs of a plugin", () => {
     stop()
     store().removePageTab("s1", after!.id)
     expect(closed).toEqual([before!.id])
+  })
+
+  it("closes the tab although the plugin's listener throws", async () => {
+    const [first, second] = [
+      await port.open("demo", "https://a.test/"),
+      await port.open("demo", "https://b.test/"),
+    ]
+    const heard: string[] = []
+    const stops = [
+      port.onClosed("demo", () => {
+        throw new Error("plugin bug")
+      }),
+      port.onClosed("demo", ({ id }) => heard.push(id)),
+    ]
+    await expect(port.close("demo", first!.id)).resolves.toBe(true)
+    expect(heard).toEqual([first!.id])
+    await expect(port.list("demo")).resolves.toEqual([second])
+    stops.forEach((stop) => stop())
   })
 })

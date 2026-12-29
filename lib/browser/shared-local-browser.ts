@@ -558,6 +558,16 @@ export function setFocusPageTagResolver(resolver: ((owner: string) => string | n
   focusTagResolver = resolver ?? (() => null)
 }
 
+/**
+ * Whether an owner's agent may send the page behind `tag` to `url`. The dock
+ * says no when that would take a tab away from the plugin that opened it.
+ */
+let mayTakeTag: (owner: string, tag: string, url: string) => boolean = () => true
+
+export function setTagNavigationCheck(check: typeof mayTakeTag | null) {
+  mayTakeTag = check ?? (() => true)
+}
+
 /** Bring `pageId` to the front: the screencast follows. */
 export async function activateSharedPage(pageId: string): Promise<void> {
   const { sessionId } = sharedLocalBrowserStore.getState()
@@ -648,13 +658,16 @@ async function resolveOwnerFocus(owner: string, since: number): Promise<string> 
     setOwnerFocus(owner, last.id)
     return last.id
   }
+  return openFocusPage(owner)
+}
+
+/** A page of the agent's own: in the tab on screen when that has none yet, else in a new one. */
+async function openFocusPage(owner: string): Promise<string> {
   const tag = focusTagResolver(owner)
-  if (tag) {
-    const { page } = await ensureTaggedPage(owner, tag, { activate: false })
-    setOwnerFocus(owner, page.id)
-    return page.id
-  }
-  return (await openOwnedPage(owner, { activate: false })).id
+  if (!tag) return (await openOwnedPage(owner, { activate: false })).id
+  const { page } = await ensureTaggedPage(owner, tag, { activate: false })
+  setOwnerFocus(owner, page.id)
+  return page.id
 }
 
 /**
@@ -689,6 +702,14 @@ export function ownedPageEngine(owner: string): BrowserEngine {
     closePage: async (pageId: string) => {
       ownPage(pageId)
       await closeSharedPage(pageId)
+    },
+    navigate: async (url: string) => {
+      const focused = await ensureOwnerFocusPage(owner)
+      const tag = sharedLocalBrowserStore.getState().owned[focused]?.tag
+      const pageId = tag && !mayTakeTag(owner, tag, url) ? await openFocusPage(owner) : focused
+      const engine = sharedPageEngine(pageId)
+      if (!engine) throw new BrowserSessionError("browser_session_not_found", "No session")
+      return engine.navigate(url)
     },
     openExtension: (id: string, page: "popup" | "options") =>
       openPageFor(owner, { activate: false }, releaseCount(owner), { id, page }),
