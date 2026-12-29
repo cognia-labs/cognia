@@ -8,5 +8,7 @@ export {
   type CodeSearchRequest,
   type CodeSearchResult,
 } from "./code-search.ts"
-export { holdIndex, type IndexHold } from "./index-registry.ts"
-export type { CodeGraphIndex, IndexService, IndexStatus } from "./index-service.ts"
+export type { Coverage } from "./coverage.ts"
+export { holdIndex, reportFileChanges, type IndexHold } from "./index-registry.ts"
+export type { CodeIndex, IndexService, IndexStatus } from "./index-service.ts"
+export type { SearchFilter } from "./store.ts"

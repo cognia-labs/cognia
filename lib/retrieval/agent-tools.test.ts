@@ -248,6 +248,39 @@ describe("retrieval_search", () => {
     expect(searchRetrieval).not.toHaveBeenCalled()
   })
 
+  it("offers to limit the code hits only where code is searched, and limits only them", async () => {
+    const offered = (domains: RetrievalToolDomain[]) =>
+      Object.keys(
+        (retrievalToolEntries(state(domains))[0]!.jsonSchema as { properties: object }).properties
+      )
+    expect(offered([domain({ domain: "kb" })])).not.toContain("code")
+    const both = [domain({ domain: "code" }), domain({ domain: "kb" })]
+    expect(offered(both)).toContain("code")
+
+    const code = { paths: ["src"], languages: ["typescript"], kinds: ["function"], tests: false }
+    await runRetrievalTool("retrieval_search", { query: "x", code }, call(state(both)))
+    expect(jest.mocked(searchRetrieval).mock.calls[0]![0].scopes).toEqual({
+      code: { marker: "code", filter: code },
+      kb: { marker: "kb" },
+    })
+  })
+
+  it("reports what a domain's answer may be missing beside its hits", async () => {
+    jest
+      .mocked(searchRetrieval)
+      .mockResolvedValue(result({ domainNotes: [{ domain: "code", note: "still being built" }] }))
+    const answer = await runRetrievalTool(
+      "retrieval_search",
+      { query: "x" },
+      call(state([domain({ domain: "code" })]))
+    )
+    expect(answer).toEqual({
+      ok: true,
+      hits: [],
+      degraded: [{ domain: "code", reason: "still being built" }],
+    })
+  })
+
   it("puts a domain's reranker guard on the whole search", async () => {
     const guard = jest.fn((reranker: unknown) => ({ guarded: reranker })) as never
     jest
@@ -294,6 +327,24 @@ describe("retrieval_search", () => {
         ok: false,
         code: "invalid_arguments",
       })
+    const withCode = state([domain({ domain: "code" })])
+    for (const code of [
+      "src",
+      ["src"],
+      null,
+      { path: ["src"] },
+      { paths: [] },
+      { paths: [""] },
+      { paths: ["a", "a"] },
+      { paths: Array.from({ length: 21 }, (_, at) => `d${at}`) },
+      { languages: ["cobol"] },
+      { kinds: ["function", 1] },
+      { tests: "no" },
+      { constructor: {} },
+    ])
+      expect(
+        await runRetrievalTool("retrieval_search", { query: "x", code }, call(withCode))
+      ).toEqual({ ok: false, code: "invalid_arguments" })
     expect(searchRetrieval).not.toHaveBeenCalled()
   })
 })

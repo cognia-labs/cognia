@@ -1,5 +1,13 @@
-// Controlled index workload. Parent RSS sampling remains independent of the
-// indexed process's event loop; fixture copies and result checks are not timed.
+// What the code index costs a host: how long the first question, the next one and
+// one after an edit take, how long the host's thread is held up meanwhile, and how
+// much memory it all needs, on Node and Bun, with and without extraction threads.
+//
+//   node scripts/eval/benchmarks/code-index-workers.mjs <output directory>
+//
+// The workload runs in a process of its own (`sidecar/test-support/code-index-worker.ts`),
+// so sampling its memory does not depend on its event loop. Copying the files and
+// checking the results are not timed. How right the index is, is
+// `code-index-accuracy.mjs`'s question.
 import fs from "node:fs/promises"
 import path from "node:path"
 import os from "node:os"
@@ -38,12 +46,13 @@ export async function prepareCodeIndexFixture(fixture) {
     if (error.code !== "ENOENT") throw error
   }
   const paths = execFileSync(
-    "rg",
-    ["--files", "sidecar/src", "lib", "components", "crates", "scripts"],
-    { cwd: root, encoding: "utf8" }
+    "git",
+    ["ls-files", "-z", "--", "sidecar/src", "lib", "components", "crates", "scripts"],
+    // The list alone is over a megabyte, which is all a child may say by default.
+    { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }
   )
-    .trim()
-    .split("\n")
+    .split("\0")
+    .filter(Boolean)
   const manifest = []
   for (const [extension, target] of [
     [".ts", 96],
@@ -55,7 +64,9 @@ export async function prepareCodeIndexFixture(fixture) {
     for (const file of paths
       .filter((p) => p.endsWith(extension) && !p.includes(".test.") && !p.includes("/generated/"))
       .sort()) {
-      const stat = await fs.stat(path.join(root, file))
+      const stat = await fs.stat(path.join(root, file)).catch(() => null)
+      // Listed by git, and removed from the working tree.
+      if (!stat) continue
       if (stat.size >= 100 && stat.size <= 96 * 1024) candidates.push(file)
     }
     const count = Math.min(target, candidates.length)
@@ -75,17 +86,6 @@ export async function prepareCodeIndexFixture(fixture) {
   }
   await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n")
   return manifest
-}
-
-export function canonical(value) {
-  if (Array.isArray(value)) return value.map(canonical)
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.keys(value)
-        .sort()
-        .map((key) => [key, canonical(value[key])])
-    )
-  return value
 }
 
 export async function validateFixture(fixture, manifest) {
@@ -117,31 +117,6 @@ export async function validateFixture(fixture, manifest) {
   }
 }
 
-async function sqliteGraphHash(workspace) {
-  // Inspect the on-disk results independently of either measured runtime.
-  const { DatabaseSync } = await import("node:sqlite")
-  const database = new DatabaseSync(path.join(workspace, ".cognia/codegraph.db"), {
-    readOnly: true,
-  })
-  const graph = {}
-  try {
-    for (const table of ["files", "nodes", "edges", "unresolved_refs"]) {
-      graph[table] = database
-        .prepare(`SELECT * FROM ${table}`)
-        .all()
-        .map((row) => {
-          for (const key of ["updated_at", "indexed_at", "modified_at"]) delete row[key]
-          if (table === "edges" || table === "unresolved_refs") delete row.id
-          return JSON.stringify(canonical(row))
-        })
-        .sort()
-    }
-  } finally {
-    database.close()
-  }
-  return createHash("sha256").update(JSON.stringify(graph)).digest("hex")
-}
-
 export async function runIndexTrial({ executable, runtime, workers, directory, fixture }) {
   const home = await fs.mkdtemp(path.join(directory, `${runtime}-${workers}-`))
   const workspace = path.join(home, "repo")
@@ -158,7 +133,7 @@ export async function runIndexTrial({ executable, runtime, workers, directory, f
   const fixtureCopyMs = performance.now() - copyStarted
   const child = spawn(
     executable,
-    [...(runtime === "bun" ? ["--no-env-file"] : []), indexWorker, workspace],
+    [...(runtime === "bun" ? ["--no-env-file"] : []), indexWorker, workspace, String(workers)],
     {
       cwd: root,
       detached: process.platform !== "win32",
@@ -171,7 +146,6 @@ export async function runIndexTrial({ executable, runtime, workers, directory, f
         NODE_ENV: "production",
         NO_COLOR: "1",
         DO_NOT_TRACK: "1",
-        COGNIA_CODE_INDEX_WORKERS: String(workers),
       },
     }
   )
@@ -258,6 +232,11 @@ export async function runIndexTrial({ executable, runtime, workers, directory, f
     const footprintMiB = processFootprint(child.pid)
     if ((runtime === "bun") !== Boolean(result.identity.bun))
       throw new Error("index runtime identity mismatch")
+    if (result.threads.join() !== "worker")
+      throw new Error(`the index did not run in one thread of its own: ${result.threads}`)
+    const { worker, serial, fallback } = result.extraction
+    if (fallback > 0 || (workers === 2 ? serial : worker) > 0)
+      throw new Error(`files were not extracted as asked: ${JSON.stringify(result.extraction)}`)
     const phases = result.phases.map((p) => {
       const samples = rss.filter((s) => s.phase === p.name).map((s) => s.value)
       return { ...p, peakRssMiB: samples.length ? Math.max(...samples) : null }
@@ -265,13 +244,8 @@ export async function runIndexTrial({ executable, runtime, workers, directory, f
     return {
       runtime,
       workers,
-      workerStarts: result.workerStarts,
       extraction: result.extraction,
-      maxLiveWorkers: result.maxLiveWorkers,
-      liveWorkers: result.liveWorkers,
-      workerErrors: result.workerErrors,
       identity: result.identity,
-      fullGraphSha256: null,
       home,
       fixtureCopyMode,
       fixtureCopyMs,
@@ -314,7 +288,7 @@ export async function codeIndexBenchmark({
   warmups = 1,
   workers = [0, 2],
   node = process.execPath,
-  bun = "/Users/bytedance/.bun/bin/bun",
+  bun = "bun",
 } = {}) {
   if (
     !output ||
@@ -392,15 +366,10 @@ export async function codeIndexBenchmark({
         })),
       })
     }
-  // Full-table inspection is deliberately outside every timed child and all
-  // sampling rounds. Canonicalize each row once rather than inside sort.
-  const verificationStarted = performance.now()
-  for (const sample of report.samples) {
-    if (sample.phases[0].signature.status.binding === "sqlite") {
-      sample.fullGraphSha256 = await sqliteGraphHash(path.join(sample.home, "repo"))
-    }
-  }
-  report.verificationMs = performance.now() - verificationStarted
+  // The same files make the same index, whatever wrote it.
+  for (const [at, { name }] of (report.samples[0]?.phases ?? []).entries())
+    if (new Set(report.samples.map((s) => s.phases[at].signature.hash)).size > 1)
+      report.failures.push({ error: `the indexes differ after "${name}"` })
   await validateFixture(fixture, manifest)
   report.sourceUnchanged = report.sourceSha256 === (await sourceIdentity())
   if (!report.sourceUnchanged)
@@ -410,6 +379,7 @@ export async function codeIndexBenchmark({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  if (!process.argv[2]) throw new Error("usage: code-index-workers.mjs <output directory>")
   const result = await codeIndexBenchmark({ output: path.resolve(process.argv[2]) })
   if (result.failures.length) process.exitCode = 1
 }

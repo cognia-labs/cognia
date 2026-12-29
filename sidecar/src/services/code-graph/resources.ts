@@ -1,4 +1,4 @@
-// Where the index finds what it cannot import: its writer thread's entry and
+// Where the index finds what it cannot import: its thread's entry and
 // the grammar files.
 //
 // Run from source, both sit beside this module. A bundle moves this code into
@@ -14,10 +14,10 @@ import { fileURLToPath } from "node:url"
 /** The staged directory, relative to the bundle that holds this module. */
 declare const __COGNIA_CODE_INDEX_DIR__: string | undefined
 
-/** Where a compiled executable embeds the writer: its path from the repository root. */
-export const COMPILED_WORKER_ENTRY = "./sidecar/src/services/code-graph/index-writer-worker.ts"
+/** Where a compiled executable embeds the index's thread: its path from the repository root. */
+export const COMPILED_WORKER_ENTRY = "./sidecar/src/services/code-graph/index-worker.ts"
 
-/** The writer's file name in a staged resource directory. */
+/** The thread's file name in a staged resource directory. */
 export const STAGED_WORKER_FILE = "worker.mjs"
 
 /** The inputs `standaloneResourceDir` reads, injectable for tests. */
@@ -48,8 +48,8 @@ export function stagedResourceDir(
   return relative === undefined ? null : fileURLToPath(new URL(relative, moduleUrl))
 }
 
-/** What `new Worker` is given to start the writer; `sourceModule` is the writer's own URL from source. */
-export function writerWorkerEntry(
+/** What `new Worker` is given to start the index's thread; `sourceModule` is its own URL from source. */
+export function indexWorkerEntry(
   sourceModule: string,
   {
     standalone = standaloneResourceDir(),

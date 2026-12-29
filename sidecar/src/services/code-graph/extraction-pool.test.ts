@@ -2,9 +2,6 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { Worker } from "node:worker_threads"
 import { once } from "node:events"
-import fs from "node:fs/promises"
-import path from "node:path"
-import { execFileSync } from "node:child_process"
 import { createExtractionPool } from "./extraction-pool.ts"
 import { extractFile } from "./extractor.ts"
 
@@ -20,8 +17,6 @@ const sourceCases = [
   ],
   ["d.py", "def run():\n    return other()\ndef other():\n    return 1\n"],
 ] as const
-const normalized = (value: unknown) =>
-  JSON.parse(JSON.stringify(value), (key, item) => (key === "updated_at" ? undefined : item))
 
 test("real workers reproduce every extractor field for all supported grammars", async () => {
   const pool = createExtractionPool()
@@ -29,7 +24,7 @@ test("real workers reproduce every extractor field for all supported grammars", 
     for (const [filePath, source] of sourceCases) {
       const actual = await pool.extract(filePath, source)
       assert.deepEqual(actual.errors, [])
-      assert.deepEqual(normalized(actual), normalized(await extractFile(filePath, source)))
+      assert.deepEqual(actual, await extractFile(filePath, source))
     }
   } finally {
     pool.dispose()
@@ -132,51 +127,3 @@ test("unresponsive workers time out and dispose rejects queued/in-flight work", 
   )
   await Promise.all(workers.map((w) => w.terminate()))
 })
-
-test(
-  "relocated esbuild chunks execute the worker module on actual Node and Bun",
-  { timeout: 30_000, skip: !process.env.COGNIA_TEST_BUN },
-  async () => {
-    const { loadEsbuild } = await import("../../../../scripts/build/esbuild-shared.mjs")
-    const esbuild = await loadEsbuild()
-    const cache = path.resolve(".cache/code-index-workers")
-    await fs.mkdir(cache, { recursive: true })
-    const base = await fs.mkdtemp(path.join(cache, "bundle-test-"))
-    const built = path.join(base, "built"),
-      relocated = path.join(base, "relocated")
-    await esbuild.build({
-      entryPoints: { index: new URL("./index-service.ts", import.meta.url).pathname },
-      outdir: built,
-      bundle: true,
-      splitting: true,
-      format: "esm",
-      platform: "node",
-      target: "node26",
-      packages: "external",
-      outExtension: { ".js": ".mjs" },
-      logLevel: "silent",
-    })
-    await fs.symlink(path.resolve("sidecar/node_modules"), path.join(built, "node_modules"), "dir")
-    await fs.rename(built, relocated)
-    const root = path.join(base, "repo")
-    await fs.mkdir(root)
-    await fs.writeFile(path.join(root, "a.ts"), "export function bundledWorker() { return 42; }")
-    for (const [runtime, executable] of [
-      ["node", process.execPath],
-      ["bun", process.env.COGNIA_TEST_BUN],
-    ] as const) {
-      const source = `
-      const assert=(await import("node:assert/strict")).default;
-      const {createIndexService}=await import(${JSON.stringify(new URL(`file://${path.join(relocated, "index.mjs")}`).href)});
-      let created=0,completed=0,fallback=0;process.on("worker",()=>created++);
-      const svc=createIndexService({root:${JSON.stringify(root)},dbPath:":memory:",extractionWorkers:2,onExtraction:event=>{if(event==="worker")completed++;if(event==="fallback")fallback++}});
-      try {await svc.ensureIndexed();assert.equal(created,2);assert.equal(completed,1);assert.equal(fallback,0);assert.ok(svc.search("bundledWorker").length)}finally{svc.dispose()}
-    `
-      execFileSync(
-        executable!,
-        [...(runtime === "bun" ? ["--no-env-file"] : []), "--input-type=module", "--eval", source],
-        { timeout: 15_000, stdio: "pipe" }
-      )
-    }
-  }
-)

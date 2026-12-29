@@ -518,10 +518,12 @@ test("discovers OpenCode V2 without persisting or logging authentication headers
 test("code-graph-search answers with the code search result for the session's directory", async () => {
   const events: FixtureEvent[] = []
   const received: unknown[] = []
+  const signals: (AbortSignal | undefined)[] = []
   const handler = createFeatureCallHandler({
     emit: (event) => events.push(event as FixtureEvent),
-    searchCode: async (request) => {
+    searchCode: async (request, signal) => {
       received.push(request)
+      signals.push(signal)
       return { status: "unavailable", reason: "no SQLite binding" }
     },
   })
@@ -530,9 +532,25 @@ test("code-graph-search answers with the code search result for the session's di
     type: "feature_call",
     requestId: "code-1",
     operation: "code-graph-search",
-    codeGraphSearch: { cwd: "/repo/src", query: "format", limit: 12, sandbox },
+    codeGraphSearch: {
+      cwd: "/repo/src",
+      query: "format",
+      limit: 12,
+      sandbox,
+      filter: { paths: ["src"], tests: false },
+    },
   })
-  assert.deepEqual(received, [{ cwd: "/repo/src", query: "format", limit: 12, sandbox }])
+  assert.deepEqual(received, [
+    {
+      cwd: "/repo/src",
+      query: "format",
+      limit: 12,
+      sandbox,
+      filter: { paths: ["src"], tests: false },
+    },
+  ])
+  // Cancelling the call ends the search's own wait.
+  assert.equal(signals[0]!.aborted, false)
   assert.deepEqual(events, [
     {
       type: "feature_call_result",

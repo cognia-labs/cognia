@@ -1,9 +1,6 @@
 // Python extraction descriptor (tree-sitter-python).
 
-import type { SymbolModifiers, TreeNode } from "./index.ts"
-
-/** grammar keys these rules are valid for. */
-export const grammarKeys: readonly string[] = ["python"]
+import type { Callee, ImportedName, SymbolModifiers, TreeNode } from "./index.ts"
 
 /**
  * AST node type → graph symbol kind. `function_definition` is refined to
@@ -22,6 +19,10 @@ export const CALL_TYPES: ReadonlySet<string> = Object.freeze(new Set(["call"]))
 /** Import node types → an unresolved `imports` edge. */
 export const IMPORT_TYPES: ReadonlySet<string> = Object.freeze(
   new Set(["import_statement", "import_from_statement"])
+)
+
+export const FUNCTION_TYPES: ReadonlySet<string> = Object.freeze(
+  new Set(["function_definition", "lambda"])
 )
 
 /** Symbol name. Assignments use the left-hand identifier. */
@@ -81,10 +82,14 @@ export function shouldSkip(node: TreeNode): boolean {
   return false
 }
 
-/** Callee name from a `call` node. */
-export function calleeName(callNode: TreeNode): string | null {
+/** What a `call` node calls: `f(…)`, `a.f(…)`, or `….f(…)`. */
+export function callee(callNode: TreeNode): Callee | null {
   const fn = callNode.childForFieldName?.("function")
-  return fn ? lastAttr(fn) : null
+  if (fn?.type === "identifier") return { name: fn.text }
+  if (fn?.type !== "attribute") return null
+  const name = fn.childForFieldName?.("attribute")?.text
+  const object = fn.childForFieldName?.("object")
+  return name ? { name, on: object?.type === "identifier" ? object.text : null } : null
 }
 
 /** `a.b.c(…)` → `c`; `f(…)` → `f`. */
@@ -103,19 +108,60 @@ function lastAttr(node: TreeNode | null | undefined): string | null {
   return null
 }
 
-/** Import module name(s). Returns the dotted module path. */
-export function importSource(node: TreeNode): string | null {
-  if (node.type === "import_from_statement") {
-    const mod = node.childForFieldName?.("module_name")
-    if (mod) return collapse(mod.text)
-  }
-  // `import a.b.c` — first dotted_name / aliased_import.
+/** The names `import a.b as c` or `from .m import f as g` binds. */
+export function importedNames(node: TreeNode): ImportedName[] {
+  const out: ImportedName[] = []
+  const from =
+    node.type === "import_from_statement"
+      ? collapse(node.childForFieldName?.("module_name")?.text ?? "")
+      : null
+  let isModuleName = from !== null
   for (const child of node.namedChildren ?? []) {
-    if (child.type === "dotted_name" || child.type === "aliased_import") {
-      return collapse(child.text)
+    if (isModuleName) {
+      // The first name of `from m import …` is `m` itself.
+      isModuleName = false
+      continue
     }
+    const target = child.type === "aliased_import" ? child.childForFieldName?.("name") : child
+    if (target?.type !== "dotted_name") continue
+    const written = collapse(target.text)
+    const alias = child.type === "aliased_import" ? child.childForFieldName?.("alias")?.text : null
+    if (from !== null) out.push({ module: from, name: written, alias: alias ?? written })
+    // `import a.b` binds `a`; only an alias names the whole path.
+    else out.push({ module: written, name: null, alias: alias ?? written })
   }
-  return null
+  return out
+}
+
+const NESTED = new Set(["function_definition", "lambda", "class_definition"])
+
+/** Parameters, assignments, loop variables and `as` names of a function. */
+export function localNames(functionNode: TreeNode): Set<string> {
+  const names = new Set<string>()
+  const targets = (node: TreeNode | null | undefined) => {
+    if (!node) return
+    if (node.type === "identifier") names.add(node.text)
+    else if (node.type !== "attribute" && node.type !== "subscript")
+      for (const child of node.namedChildren ?? []) targets(child)
+  }
+  for (const parameter of functionNode.childForFieldName?.("parameters")?.namedChildren ?? []) {
+    // `x: int = 1` names `x`; the rest of a parameter are types and values.
+    targets(parameter.childForFieldName?.("name") ?? parameter.namedChildren[0] ?? parameter)
+  }
+  const visit = (node: TreeNode) => {
+    if (
+      node.type === "assignment" ||
+      node.type === "for_statement" ||
+      node.type === "for_in_clause"
+    )
+      targets(node.childForFieldName?.("left"))
+    else if (node.type === "as_pattern_target") targets(node)
+    else if (node.type === "named_expression") targets(node.childForFieldName?.("name"))
+    for (const child of node.namedChildren ?? []) if (!NESTED.has(child.type)) visit(child)
+  }
+  const body = functionNode.childForFieldName?.("body")
+  if (body) visit(body)
+  return names
 }
 
 /** Base classes of a `class_definition`. */

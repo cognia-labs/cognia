@@ -123,7 +123,7 @@ function grammarFiles(root) {
 /**
  * The code index beside the bundled host, in `<outDir>/code-index/`:
  * - `index.mjs`, which the CLI and the headless Host search with in-process;
- * - `worker.mjs`, the writer's thread, for that entry and for the host bundles;
+ * - `worker.mjs`, the index's thread, for that entry and for the host bundles;
  * - `grammars/`, which are read by path.
  * `web-tree-sitter` stays an import, so `outDir` needs it in its node_modules.
  */
@@ -137,11 +137,11 @@ export async function stageCodeIndex({ root, outDir, external }) {
     define: { ...sidecarVersionDefines(root), __COGNIA_CODE_INDEX_DIR__: JSON.stringify("./") },
     entryPoints: {
       index: path.join(source, "index.ts"),
-      worker: path.join(source, "index-writer-worker.ts"),
+      worker: path.join(source, "index-worker.ts"),
     },
     outdir: target,
     outExtension: { ".js": ".mjs" },
-    // Both entries hold the writer; the shared code lands in a chunk beside them.
+    // Both entries hold the index; the shared code lands in a chunk beside them.
     splitting: true,
   })
   for (const file of grammarFiles(root)) {

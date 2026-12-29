@@ -1,9 +1,6 @@
 // Rust extraction descriptor (tree-sitter-rust).
 
-import type { SymbolModifiers, TreeNode } from "./index.ts"
-
-/** grammar keys these rules are valid for. */
-export const grammarKeys: readonly string[] = ["rust"]
+import type { Callee, ImportedName, SymbolModifiers, TreeNode } from "./index.ts"
 
 /**
  * AST node type → graph symbol kind. `function_item` is refined to `method`
@@ -28,6 +25,10 @@ export const CALL_TYPES: ReadonlySet<string> = Object.freeze(
 
 /** Import node types → an unresolved `imports` edge. */
 export const IMPORT_TYPES: ReadonlySet<string> = Object.freeze(new Set(["use_declaration"]))
+
+export const FUNCTION_TYPES: ReadonlySet<string> = Object.freeze(
+  new Set(["function_item", "closure_expression"])
+)
 
 /** Symbol name — Rust declarations use the `name` field. */
 export function nodeName(node: TreeNode): string | null {
@@ -55,14 +56,19 @@ export function shouldSkip(node: TreeNode): boolean {
   return nodeName(node) == null
 }
 
-/** Callee name from a call or macro invocation. */
-export function calleeName(callNode: TreeNode): string | null {
-  if (callNode.type === "macro_invocation") {
-    const macro = callNode.childForFieldName?.("macro")
-    return macro ? lastSegment(macro) : null
-  }
-  const fn = callNode.childForFieldName?.("function")
-  return fn ? lastSegment(fn) : null
+/** What a call or a macro invocation names: `f(…)`, `A::f(…)`, `x.f(…)`. */
+export function callee(callNode: TreeNode): Callee | null {
+  const fn =
+    callNode.childForFieldName?.("macro") ?? callNode.childForFieldName?.("function") ?? null
+  if (!fn) return null
+  const target = fn.type === "generic_function" ? (fn.childForFieldName?.("function") ?? fn) : fn
+  if (target.type === "identifier") return { name: target.text }
+  const isPath = target.type === "scoped_identifier"
+  if (!isPath && target.type !== "field_expression") return null
+  const name = target.childForFieldName?.(isPath ? "name" : "field")?.text
+  const on = target.childForFieldName?.(isPath ? "path" : "value")
+  const isPlain = on?.type === "identifier" || on?.type === "self"
+  return name ? { name, on: isPlain ? on.text : null } : null
 }
 
 /** Right-most path/field segment: `a::b::c` / `obj.method` → `c` / `method`. */
@@ -85,20 +91,70 @@ function lastSegment(node: TreeNode | null | undefined): string | null {
   return null
 }
 
-/** Import path text for a `use` declaration: `use a::b::C;` → `a::b::C`. */
-export function importSource(node: TreeNode): string | null {
-  for (const child of node.namedChildren ?? []) {
-    if (
-      child.type === "scoped_identifier" ||
-      child.type === "use_as_clause" ||
-      child.type === "scoped_use_list" ||
-      child.type === "use_list" ||
-      child.type === "identifier"
-    ) {
-      return collapse(child.text)
+/** The names a `use` declaration binds; `use a::{b, c as d}` binds two. */
+export function importedNames(node: TreeNode): ImportedName[] {
+  const out: ImportedName[] = []
+  const join = (left: string, right: string) =>
+    left && right ? `${left}::${right}` : left || right
+  const add = (prefix: string, path: string, alias?: string) => {
+    const full = join(prefix, collapse(path))
+    const cut = full.lastIndexOf("::")
+    const name = cut === -1 ? full : full.slice(cut + 2)
+    if (name === "self") {
+      const from = full.slice(0, cut)
+      out.push({ module: from, name: null, alias: alias ?? from.slice(from.lastIndexOf("::") + 2) })
+    } else if (cut === -1) out.push({ module: full, name: null, alias: alias ?? name })
+    else out.push({ module: full.slice(0, cut), name, alias: alias ?? name })
+  }
+  const visit = (item: TreeNode, prefix: string): void => {
+    switch (item.type) {
+      case "scoped_use_list": {
+        const path = collapse(item.childForFieldName?.("path")?.text ?? "")
+        const list = item.childForFieldName?.("list")
+        if (list) visit(list, join(prefix, path))
+        return
+      }
+      case "use_list":
+        for (const child of item.namedChildren) visit(child, prefix)
+        return
+      case "use_as_clause":
+        return add(
+          prefix,
+          item.childForFieldName?.("path")?.text ?? "",
+          item.childForFieldName?.("alias")?.text
+        )
+      case "identifier":
+      case "scoped_identifier":
+      case "self":
+        return add(prefix, item.text)
     }
   }
-  return null
+  const argument = node.childForFieldName?.("argument")
+  if (argument) visit(argument, "")
+  return out
+}
+
+/** The names bound by a function's or closure's parameters and `let`s. */
+export function localNames(functionNode: TreeNode): Set<string> {
+  const names = new Set<string>()
+  const targets = (node: TreeNode | null | undefined) => {
+    if (!node) return
+    if (node.type === "identifier" || node.type === "shorthand_field_identifier")
+      names.add(node.text)
+    else for (const child of node.namedChildren ?? []) targets(child)
+  }
+  for (const parameter of functionNode.childForFieldName?.("parameters")?.namedChildren ?? [])
+    targets(parameter.childForFieldName?.("pattern") ?? parameter)
+  const visit = (node: TreeNode) => {
+    if (node.type === "let_declaration" || node.type === "for_expression")
+      targets(node.childForFieldName?.("pattern"))
+    else if (node.type === "let_condition" || node.type === "match_pattern") targets(node)
+    for (const child of node.namedChildren ?? [])
+      if (child.type !== "function_item" && child.type !== "closure_expression") visit(child)
+  }
+  const body = functionNode.childForFieldName?.("body")
+  if (body) visit(body)
+  return names
 }
 
 /**

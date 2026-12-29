@@ -1,75 +1,125 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import fsp from "node:fs/promises"
+import path from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 
-import { startWatcher, resolveDebounceMs, type WatchFs } from "./watcher.ts"
+import { tmpRepo } from "../../../test-support/code-index.ts"
+import { startWatcher, type WatchFs } from "./watcher.ts"
 
-type Listener = Parameters<WatchFs["watch"]>[2]
-
-test("resolveDebounceMs defaults to 2000 and clamps to [100, 60000]", () => {
-  assert.equal(resolveDebounceMs({}), 2000)
-  assert.equal(resolveDebounceMs({ CODEGRAPH_WATCH_DEBOUNCE_MS: "abc" }), 2000)
-  assert.equal(resolveDebounceMs({ CODEGRAPH_WATCH_DEBOUNCE_MS: "5" }), 100)
-  assert.equal(resolveDebounceMs({ CODEGRAPH_WATCH_DEBOUNCE_MS: "999999" }), 60000)
-  assert.equal(resolveDebounceMs({ CODEGRAPH_WATCH_DEBOUNCE_MS: "500" }), 500)
-})
-
-test("startWatcher debounces a burst into one onChange and filters via accept", async () => {
-  let cb = null as Listener | null
-  const fakeFs = {
-    watch(_root: string, _opts: unknown, handler: Listener) {
-      cb = handler
-      return { close() {} }
+/** Stands in for `fs.watch`; every watched directory's listener is the test's to call. */
+function fakeFs({ limit = Infinity } = {}) {
+  const watched = new Map<
+    string,
+    { emit: (event: string, name: string | null) => void; fail: () => void; closed: boolean }
+  >()
+  const fsImpl: WatchFs = {
+    watch(dir, options, listener) {
+      if (watched.size >= limit) throw Object.assign(new Error("no space"), { code: "ENOSPC" })
+      assert.equal(options.persistent, false)
+      let fail = () => {}
+      const entry = { emit: listener, fail: () => fail(), closed: false }
+      watched.set(dir, entry)
+      return {
+        on: (_event, listener) => {
+          fail = () => listener(new Error("gone"))
+        },
+        close: () => {
+          entry.closed = true
+        },
+      }
     },
   }
-  const batches: string[][] = []
-  const w = startWatcher("/root", {
-    fsImpl: fakeFs,
-    debounceMs: 20,
-    accept: (abs) => abs.endsWith(".ts"),
-    onChange: (paths) => batches.push(paths),
-  })
-  assert.equal(w.supported, true)
-  cb!("change", "a.ts")
-  cb!("change", "b.ts")
-  cb!("change", "ignore.md") // filtered out by accept
-  cb!("change", "a.ts") // dedup
-  await new Promise((r) => setTimeout(r, 40))
-  assert.equal(batches.length, 1)
-  assert.deepEqual([...batches[0]!].map((p) => p.replace(/\\/g, "/")).sort(), [
-    "/root/a.ts",
-    "/root/b.ts",
-  ])
-  w.dispose()
+  return { fsImpl, watched }
+}
+
+function record() {
+  const heard: string[] = []
+  return {
+    heard,
+    onChange: (rel: string, event: string) => void heard.push(`${event} ${rel}`),
+    onLost: (stopped: boolean) => void heard.push(stopped ? "stopped" : "lost"),
+  }
+}
+
+test("one watch covers a tree where the system can do that", () => {
+  const { fsImpl, watched } = fakeFs()
+  const { heard, ...on } = record()
+  const watcher = startWatcher("/repo", { ...on, fsImpl, wholeTree: true })!
+  assert.deepEqual(watcher.cover(["", "src", "src/deep"]), [])
+  assert.deepEqual([...watched.keys()], ["/repo"])
+  watched.get("/repo")!.emit("rename", path.join("src", "a.ts"))
+  watched.get("/repo")!.emit("change", "b.ts")
+  assert.deepEqual(heard, ["rename src/a.ts", "change b.ts"])
+  watcher.dispose()
+  assert.equal(watched.get("/repo")!.closed, true)
+  watched.get("/repo")!.emit("change", "b.ts")
+  assert.equal(heard.length, 2, "nothing is heard after the end")
 })
 
-test("startWatcher returns a no-op when recursive watch is unsupported", () => {
-  const fakeFs = {
-    watch() {
-      throw new Error("recursive watch not supported")
-    },
-  }
-  const w = startWatcher("/root", { fsImpl: fakeFs, onChange: () => {} })
-  assert.equal(w.supported, false)
-  assert.doesNotThrow(() => w.dispose())
+test("elsewhere each directory is watched, and one that comes back is watched anew", () => {
+  const { fsImpl, watched } = fakeFs()
+  const { heard, ...on } = record()
+  const watcher = startWatcher("/repo", { ...on, fsImpl, wholeTree: false })!
+  assert.deepEqual(watcher.cover(["", "src", "src/deep"]), ["src", "src/deep"])
+  assert.deepEqual(watcher.cover(["", "src", "src/deep"]), [])
+  watched.get("/repo/src/deep")!.emit("change", "a.ts")
+  assert.deepEqual(heard, ["change src/deep/a.ts"])
+  // A watch follows the directory, not its name.
+  watched.get("/repo")!.emit("rename", "src")
+  assert.equal(watched.get("/repo/src/deep")!.closed, true)
+  assert.deepEqual(watcher.cover(["", "src", "src/deep"]), ["src", "src/deep"])
 })
 
-test("startWatcher swallows errors thrown by onChange", async () => {
-  let cb = null as Listener | null
-  const fakeFs = {
-    watch(_r: string, _o: unknown, handler: Listener) {
-      cb = handler
-      return { close() {} }
-    },
-  }
-  const w = startWatcher("/root", {
-    fsImpl: fakeFs,
-    debounceMs: 10,
-    onChange: () => {
-      throw new Error("boom")
-    },
-  })
-  cb!("change", "a.ts")
-  await new Promise((r) => setTimeout(r, 25))
-  // No throw escapes; watcher still disposes cleanly.
-  assert.doesNotThrow(() => w.dispose())
+test("an event without a name, and an error, are reported as such", () => {
+  const { fsImpl, watched } = fakeFs()
+  const { heard, ...on } = record()
+  startWatcher("/repo", { ...on, fsImpl, wholeTree: true })
+  watched.get("/repo")!.emit("rename", null)
+  watched.get("/repo")!.fail()
+  watched.get("/repo")!.fail()
+  assert.deepEqual(heard, ["lost", "stopped"])
 })
+
+test("when the system runs out of watches, all of them go", async (t) => {
+  const root = await tmpRepo(t, { "a/x.ts": "", "b/x.ts": "" })
+  const { fsImpl, watched } = fakeFs({ limit: 2 })
+  const { heard, ...on } = record()
+  const watcher = startWatcher(root, { ...on, fsImpl, wholeTree: false })!
+  assert.deepEqual(watcher.cover(["", "a", "b"]), [])
+  assert.deepEqual(heard, ["stopped"])
+  assert.ok([...watched.values()].every((entry) => entry.closed))
+  assert.deepEqual(watcher.cover(["", "a"]), [])
+})
+
+test("a directory that cannot be watched at all gives no watcher", () => {
+  const { fsImpl } = fakeFs({ limit: 0 })
+  assert.equal(startWatcher("/repo", { ...record(), fsImpl }), null)
+})
+
+for (const wholeTree of [true, false])
+  test(
+    `real events arrive, ${wholeTree ? "tree" : "directory"} by ${wholeTree ? "tree" : "directory"}`,
+    // Each system is asked only for what it is used for.
+    { skip: wholeTree === (process.platform === "linux") },
+    async (t) => {
+      const root = await tmpRepo(t, { "src/a.ts": "1" })
+      const changed = new Set<string>()
+      const watcher = startWatcher(root, {
+        onChange: (rel) => void changed.add(rel),
+        onLost: () => assert.fail("nothing is lost here"),
+        wholeTree,
+      })!
+      t.after(() => watcher.dispose())
+      watcher.cover(["", "src"])
+      const until = async (rel: string) => {
+        for (let waited = 0; !changed.has(rel) && waited < 3_000; waited += 20) await delay(20)
+        assert.ok(changed.has(rel), `no event for ${rel}; heard ${[...changed].join(", ")}`)
+      }
+      await delay(100)
+      await fsp.writeFile(path.join(root, "src/a.ts"), "2")
+      await until("src/a.ts")
+      await fsp.mkdir(path.join(root, "new"))
+      await until("new")
+    }
+  )

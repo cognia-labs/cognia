@@ -1,7 +1,7 @@
 // Language registry for the code-graph subsystem.
 //
-// Maps file extensions to a language id, exposes the supported-language set,
-// and routes a language id to its tree-sitter query bundle. The extension →
+// Maps file extensions to a language id and a grammar, and holds the shared
+// descriptor type of the languages read by `../extract-generic.ts`. The extension →
 // language idea mirrors `serversForFile` in `src/services/lsp/servers.ts` (we reuse
 // the *idea*, not the LSP server list — code-graph supports a fixed set of
 // grammars, not arbitrary user-configured servers).
@@ -12,8 +12,6 @@
 
 import path from "node:path"
 
-import * as typescript from "./typescript.ts"
-import * as javascript from "./javascript.ts"
 import * as rust from "./rust.ts"
 import * as python from "./python.ts"
 
@@ -38,6 +36,8 @@ export interface TreePoint {
  * web-tree-sitter `Node`, or a test fake that implements only what it needs.
  */
 export interface TreeNode {
+  /** Unique within its tree; two reads of one node give two objects with one id. */
+  id?: number
   type: string
   text: string
   startIndex: number
@@ -45,6 +45,8 @@ export interface TreeNode {
   startPosition: TreePoint
   endPosition: TreePoint
   parent: TreeNode | null
+  /** Whether the parser had to recover from an error inside. */
+  hasError?: boolean
   previousNamedSibling?: TreeNode | null
   children?: readonly TreeNode[]
   namedChildren: readonly TreeNode[]
@@ -62,43 +64,66 @@ export interface SymbolModifiers {
   signature?: string | null
 }
 
-/** How one language's AST becomes graph nodes, edges and references. */
+/** One name an import statement brings into the file. */
+export interface ImportedName {
+  /** The module as written: `.util`, `a.b`, `crate::foo`. */
+  module: string
+  /** The name within the module; null for the module itself. */
+  name: string | null
+  /** What the file calls it. */
+  alias: string
+}
+
+/** What a call names, and what it is called on. */
+export interface Callee {
+  name: string
+  /** Undefined for a bare name; null when the receiver is not a plain name. */
+  on?: string | null
+}
+
+/**
+ * How a language without a binding pass of its own is read (Python, Rust).
+ * Their calls are linked only where the file's own scopes or an import settle
+ * them, so their coverage is partial. TypeScript has `extract-typescript.ts`.
+ */
 export interface LanguageDescriptor {
-  grammarKeys: readonly string[]
   /** AST node type → graph symbol kind. */
   SYMBOL_TYPES: Readonly<Record<string, string>>
-  /** Call-site node types → an unresolved `calls` edge. */
   CALL_TYPES: ReadonlySet<string>
-  /** Import node types → an unresolved `imports` edge. */
   IMPORT_TYPES: ReadonlySet<string>
+  /** Nodes that bring names of their own: functions and closures. */
+  FUNCTION_TYPES: ReadonlySet<string>
   nodeName(node: TreeNode): string | null
   refineKind?(node: TreeNode, baseKind: string): string
   shouldSkip?(node: TreeNode): boolean
-  calleeName(callNode: TreeNode): string | null
-  importSource(node: TreeNode): string | null
+  callee(callNode: TreeNode): Callee | null
+  importedNames(node: TreeNode): ImportedName[]
+  /** The names a function's parameters and assignments bind, nested functions excluded. */
+  localNames(functionNode: TreeNode): Set<string>
   baseNames?(node: TreeNode): string[]
   modifiers(node: TreeNode, source: string): SymbolModifiers
-  buildSignature(node: TreeNode, source: string): string
   /** Rust `impl Trait for Type` pairs (type → trait). */
   implEdges?(root: TreeNode): { from: string; to: string }[]
 }
 
-/** The descriptors keyed by language id. */
-export const LANGUAGE_BUNDLES: Readonly<Record<LanguageId, LanguageDescriptor>> = Object.freeze({
-  typescript,
-  javascript,
-  rust,
-  python,
-})
+const DESCRIPTORS: Readonly<Partial<Record<LanguageId, LanguageDescriptor>>> = { rust, python }
 
-export const SUPPORTED_LANGUAGES: readonly LanguageId[] = Object.freeze(
-  Object.keys(LANGUAGE_BUNDLES) as LanguageId[]
-)
+export const SUPPORTED_LANGUAGES: readonly LanguageId[] = Object.freeze([
+  "typescript",
+  "javascript",
+  "rust",
+  "python",
+])
+
+/**
+ * Languages whose relations are only partly followed: a missing relation in
+ * them is no evidence that there is none.
+ */
+export const PARTIAL_LANGUAGES: ReadonlySet<string> = new Set(["rust", "python"])
 
 /**
  * Extension (lower-case, with leading dot) → language id. TSX/JSX share the
- * typescript/javascript *query bundles* (JSX is a superset for symbol/import
- * extraction purposes), but use a distinct tree-sitter *grammar* — see
+ * typescript/javascript extraction, but use a distinct tree-sitter *grammar*: see
  * `EXT_TO_GRAMMAR`. `.mjs`/`.cjs` are JavaScript; `.mts`/`.cts` are TypeScript.
  */
 export const EXT_TO_LANGUAGE: Readonly<Record<string, LanguageId>> = Object.freeze({
@@ -169,13 +194,9 @@ export const GRAMMAR_KEYS: readonly string[] = Object.freeze([
   ...new Set(Object.values(EXT_TO_GRAMMAR)),
 ])
 
-/** Return the descriptor for a language id. */
-export function queriesFor(lang: string): LanguageDescriptor {
-  const bundle = (LANGUAGE_BUNDLES as Readonly<Record<string, LanguageDescriptor | undefined>>)[
-    lang
-  ]
-  if (!bundle) throw new Error(`unsupported language: ${lang}`)
-  return bundle
+/** The descriptor of a language read by `extract-generic.ts`, or null. */
+export function descriptorFor(language: string): LanguageDescriptor | null {
+  return (DESCRIPTORS as Readonly<Record<string, LanguageDescriptor | undefined>>)[language] ?? null
 }
 
 /**

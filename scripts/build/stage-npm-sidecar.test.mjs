@@ -78,14 +78,14 @@ async function stagedHost(t) {
   return { outDir, repo }
 }
 
-test("the staged index answers a search, written on a thread of its own", async (t) => {
+test("the staged index answers a search, on a thread of its own", async (t) => {
   const { outDir, repo } = await stagedHost(t)
   const program = `
     const { holdIndex, searchCode, closeCodeSearchIndexes } = await import(process.argv[1])
     const result = await searchCode({ cwd: process.argv[2], query: "localCliSignal" })
     const hold = holdIndex(process.argv[2])
-    const { writer, writerFallback } = hold.service.status()
-    console.log(JSON.stringify({ hits: result.hits?.map((hit) => hit.file), reason: result.reason, writer, writerFallback }))
+    const { sharesThread } = await hold.service.status()
+    console.log(JSON.stringify({ hits: result.hits?.map((hit) => hit.file), reason: result.reason, sharesThread }))
     hold.release()
     closeCodeSearchIndexes()
   `
@@ -95,18 +95,18 @@ test("the staged index answers a search, written on a thread of its own", async 
     { encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 30_000 }
   )
   assert.equal(child.stderr, "")
-  assert.deepEqual(JSON.parse(child.stdout), { hits: ["signal.ts"], writer: "worker" })
+  assert.deepEqual(JSON.parse(child.stdout), { hits: ["signal.ts"] })
 })
 
-test("the bundled host searches code, with its writer on a thread of its own", async (t) => {
+test("the bundled host searches code, with the index on a thread of its own", async (t) => {
   const { outDir, repo } = await stagedHost(t)
-  // Reports the writer thread's own handshake: a worker that loaded the wrong
-  // file starts and exits too, and the host then quietly writes by itself.
+  // Reports the index thread's own handshake: a worker that loaded the wrong
+  // file starts and exits too, and the index then runs in the host's own thread.
   const preload = path.join(outDir, "observe.mjs")
   fs.writeFileSync(
     preload,
     `process.on("worker", (worker) => worker.on("message", (reply) => {
-      if (reply?.type === "ready") process.stderr.write("writer ready\\n")
+      if (reply?.type === "ready") process.stderr.write("index ready\\n")
     }))`
   )
   const host = spawn(process.execPath, ["--import", preload, path.join(outDir, "agent-host.mjs")], {
@@ -150,7 +150,7 @@ test("the bundled host searches code, with its writer on a thread of its own", a
   )
   const answer = await frame((event) => event.requestId === "search")
   assert.deepEqual(answer.result?.hits?.map((hit) => hit.file), ["signal.ts"], JSON.stringify(answer))
-  assert.match(stderr, /writer ready/)
+  assert.match(stderr, /index ready/)
 })
 
 test("the programs the host starts as children run on their own", async (t) => {

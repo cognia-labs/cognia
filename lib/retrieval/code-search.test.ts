@@ -14,7 +14,20 @@ import {
 } from "./code-search"
 
 const request = { cwd: "/repo", sandbox: null, query: "format", limit: 20 }
-const ok: CodeSearchResult = { status: "ok", root: "/repo", hits: [], generation: "g", pending: 0 }
+const ok: CodeSearchResult = {
+  status: "ok",
+  root: "/repo",
+  hits: [],
+  generation: "g",
+  coverage: {
+    building: false,
+    unchecked: false,
+    stale: [],
+    files: { indexed: 1, pending: 0, skipped: 0, incomplete: 0 },
+    failure: null,
+  },
+  notes: [],
+}
 
 afterEach(() => {
   setCodeSearchBackend(undefined)

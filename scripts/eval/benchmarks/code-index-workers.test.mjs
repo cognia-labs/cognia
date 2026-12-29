@@ -5,7 +5,7 @@ import path from "node:path"
 import { createHash } from "node:crypto"
 import {
   codeIndexBenchmark,
-  canonical,
+  prepareCodeIndexFixture,
   runIndexTrial,
   validateFixture,
 } from "./code-index-workers.mjs"
@@ -43,11 +43,22 @@ test("invalid index contracts fail before processes or fixtures are created", as
   ]) {
     await assert.rejects(codeIndexBenchmark(options), /invalid.*contract/)
   }
-  assert.deepEqual(canonical({ z: { b: 2, a: 1 }, a: [2, 1] }), { a: [2, 1], z: { a: 1, b: 2 } })
 })
 
-test("fixture validation rejects extra source, cached indexes and altered bytes", async () => {
-  const { directory, manifest } = await fixture()
+test("the files are taken from this repository, and only once", async (t) => {
+  const { base } = await fixture()
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const directory = path.join(base, "taken/fixture")
+  const manifest = await prepareCodeIndexFixture(directory)
+  assert.equal(manifest.filter((entry) => entry.path.endsWith(".ts")).length, 96)
+  assert.equal(manifest.filter((entry) => entry.path.endsWith(".rs")).length, 64)
+  await validateFixture(directory, manifest)
+  assert.deepEqual(await prepareCodeIndexFixture(directory), manifest)
+})
+
+test("fixture validation rejects extra source, cached indexes and altered bytes", async (t) => {
+  const { base, directory, manifest } = await fixture()
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
   await validateFixture(directory, manifest)
   const extra = path.join(directory, "extra.ts")
   await fs.writeFile(extra, "export function extra(){}")
@@ -60,39 +71,48 @@ test("fixture validation rejects extra source, cached indexes and altered bytes"
   await assert.rejects(validateFixture(directory, manifest), /changed/)
 })
 
-test(
-  "a Node trial measures all three phases in a disposable copy",
-  { timeout: 30_000 },
-  async (t) => {
-    const { base, directory, manifest } = await fixture()
-    t.after(() => fs.rm(base, { recursive: true, force: true }))
-    const sample = await runIndexTrial({
+/** The text whose digest a phase reports. */
+const digestOf = async (sample, name) =>
+  createHash("sha256")
+    .update(await fs.readFile(path.join(sample.home, `${name}-graph.json`)))
+    .digest("hex")
+
+test("a trial measures every phase in a copy of the files", { timeout: 60_000 }, async (t) => {
+  const { base, directory, manifest } = await fixture()
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const trial = (workers) =>
+    runIndexTrial({
       executable: process.execPath,
       runtime: "node",
-      workers: 0,
+      workers,
       directory: base,
       fixture: directory,
     })
-    assert.deepEqual(
-      sample.phases.map((phase) => phase.name),
-      ["cold", "unchanged", "incremental"]
-    )
-    for (const phase of sample.phases) {
-      const bytes = await fs.readFile(path.join(sample.home, phase.name + "-graph.json"))
-      assert.equal(createHash("sha256").update(bytes).digest("hex"), phase.signature.hash)
-      assert.equal(bytes.toString(), JSON.stringify(canonical(JSON.parse(bytes))))
-    }
-    assert.equal(sample.phases[0].signature.hash, sample.phases[1].signature.hash)
-    assert.notEqual(sample.phases[1].signature.hash, sample.phases[2].signature.hash)
-    await validateFixture(directory, manifest)
-  }
-)
+  const [serial, threaded] = await Promise.all([trial(0), trial(2)])
+  assert.deepEqual(
+    serial.phases.map((phase) => phase.name),
+    ["cold", "unchanged", "reported", "watched"]
+  )
+  const hashes = serial.phases.map((phase) => phase.signature.hash)
+  assert.equal(new Set(hashes).size, 3, "each change shows, and asking again changes nothing")
+  assert.equal(hashes[0], hashes[1])
+  assert.equal(await digestOf(serial, "reported"), hashes[2])
+  assert.deepEqual(
+    threaded.phases.map((phase) => phase.signature.hash),
+    hashes
+  )
+  assert.equal(serial.extraction.worker, 0)
+  assert.equal(threaded.extraction.serial, 0)
+  assert.ok(serial.peakRssMiB > 0)
+  await validateFixture(directory, manifest)
+})
 
 test(
-  "actual Node/Bun A/B probes validate results, worker execution, retirement and SQLite parity",
-  { timeout: 45_000, skip: !process.env.COGNIA_TEST_BUN },
-  async () => {
+  "a report compares Node and Bun, which make the same index",
+  { timeout: 90_000, skip: !process.env.COGNIA_TEST_BUN },
+  async (t) => {
     const { base, directory } = await fixture()
+    t.after(() => fs.rm(base, { recursive: true, force: true }))
     const report = await codeIndexBenchmark({
       output: path.join(base, "run"),
       fixture: directory,
@@ -103,21 +123,14 @@ test(
     assert.deepEqual(report.failures, [])
     assert.equal(report.sourceUnchanged, true)
     assert.equal(report.samples.length, 4)
-    for (const runtime of ["node", "bun"]) {
-      const [serial, worker] = report.samples.filter((sample) => sample.runtime === runtime)
-      assert.equal(worker.identity.bun !== null, runtime === "bun")
-      assert.equal(serial.maxLiveWorkers, 0)
-      assert.equal(worker.maxLiveWorkers, 2)
-      assert.equal(worker.liveWorkers, 0)
-      assert.equal(worker.workerErrors, 0)
-      assert.equal(worker.extraction.worker, 6)
-      assert.equal(worker.extraction.fallback, 0)
-      assert.ok(worker.fullGraphSha256)
-      assert.equal(worker.fullGraphSha256, serial.fullGraphSha256)
-      for (const [index, phase] of worker.phases.entries()) {
-        assert.equal(phase.signature.hash, serial.phases[index].signature.hash)
-        assert.ok(phase.elapsedMs >= 0)
-      }
-    }
+    assert.deepEqual(
+      report.summary.map((row) => [row.runtime, row.workers, row.successful]),
+      [
+        ["node", 0, 1],
+        ["node", 2, 1],
+        ["bun", 0, 1],
+        ["bun", 2, 1],
+      ]
+    )
   }
 )

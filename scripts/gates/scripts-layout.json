@@ -27,10 +27,6 @@
       "why": "Moves Rust modules from src-tauri into a crate without staging in the shared index (ADR-0196)."
     },
     {
-      "path": "scripts/eval/benchmarks/code-index-workers.mjs",
-      "why": "Host runtime measurement (docs/evidence/2026-11-03-bun-host-runtime.md)."
-    },
-    {
       "path": "scripts/eval/benchmarks/host-first-request.mjs",
       "why": "Host runtime measurement (docs/evidence/2026-11-03-bun-host-runtime.md)."
     },

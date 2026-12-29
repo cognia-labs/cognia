@@ -79,7 +79,7 @@ export interface FeatureCallOptions {
   callMcpTool?: typeof defaultCallMcpTool
   resolveProtocolAdapter?: typeof defaultResolveProtocolAdapter
   /** Omitted: the Code Graph search, loaded on the first `code-graph-search`. */
-  searchCode?: (request: CodeSearchRequest) => Promise<CodeSearchResult>
+  searchCode?: (request: CodeSearchRequest, signal?: AbortSignal) => Promise<CodeSearchResult>
 }
 import { buildModel as defaultBuildModel } from "../../providers/protocol-adapters/ai-sdk-adapter.ts"
 import { resolveAdapter as defaultResolveProtocolAdapter } from "../../providers/protocol-adapters/registry.ts"
@@ -342,8 +342,8 @@ export function createFeatureCallHandler({
   getMcpPrompt = defaultGetMcpPrompt,
   callMcpTool = defaultCallMcpTool,
   resolveProtocolAdapter = defaultResolveProtocolAdapter,
-  searchCode = async (request) =>
-    (await import("../../services/code-graph/code-search.ts")).searchCode(request),
+  searchCode = async (request, signal) =>
+    (await import("../../services/code-graph/code-search.ts")).searchCode(request, signal),
 }: FeatureCallOptions) {
   const active = new Map<
     string,
@@ -467,12 +467,16 @@ export function createFeatureCallHandler({
         ) {
           throw new Error("code-graph-search needs { cwd, query, limit? }")
         }
-        const result = await searchCode({
-          cwd: request.cwd,
-          query: request.query,
-          ...(request.limit !== undefined ? { limit: request.limit } : {}),
-          ...(request.sandbox ? { sandbox: request.sandbox } : {}),
-        })
+        const result = await searchCode(
+          {
+            cwd: request.cwd,
+            query: request.query,
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+            ...(request.sandbox ? { sandbox: request.sandbox } : {}),
+            ...(request.filter ? { filter: request.filter } : {}),
+          },
+          controller.signal
+        )
         controller.signal.throwIfAborted()
         emit({ type: "feature_call_result", requestId, result })
         return

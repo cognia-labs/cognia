@@ -1,5 +1,5 @@
-// The code domain's search (ADR-0115 §12, D6/D18): one full-text query over a
-// repository's Code Graph index, symbols and Markdown sections together.
+// The code domain's search (ADR-0115 §12, D6/D18): one query over a
+// repository's code index, symbols and Markdown sections together.
 //
 // `retrieval_search` reaches it through the `retrieval` module's code member:
 // on the desktop as the sidecar feature call `code-graph-search`, in the CLI
@@ -11,39 +11,31 @@
 //
 // The index is the process's one for that repository (`index-registry.ts`),
 // shared with every session's `codegraph_*` tools. Search holds it between
-// searches, so a later search only re-indexes what changed (the watcher's
-// pending set), and lets go after `IDLE_CLOSE_MS` idle; it holds at most
-// `MAX_OPEN_INDEXES`. Neither lets go of an index while it is building.
+// searches, so a later one only has to catch up with what changed, and lets go
+// after `IDLE_CLOSE_MS` idle; it holds at most `MAX_OPEN_INDEXES`, not counting
+// those that are being updated.
 //
-// A first build takes minutes on a large repository (this one: about
-// seven), longer than a tool call may wait. A search waits for the
-// index up to `INDEX_WAIT_MS`, then answers that it is still building and
-// leaves the build running, so the agent can go on with its other sources
-// and search code again later.
-//
-// A hit carries what the retrieval kernel needs: the text the index matched
-// (for the kernel's own keyword scoring across domains), a snippet of the
-// node's lines, and a citation pinned to the file's content hash. A hit whose
-// file changed since it was indexed is dropped and the file re-indexed on the
-// next search, so a snippet never mixes two versions of a file.
+// Hits come in the index's own order, which knows names, words and their
+// weights; whoever mixes them with other sources must keep it. What the answer may be
+// missing (a first build under way, files changed a moment ago, files the parser
+// could not read) comes as `notes`, so that no hits is not taken for no such code.
 
-import crypto from "node:crypto"
-import fs from "node:fs"
-import path from "node:path"
-
+import { coverageNotes, gapsNote, type Coverage } from "./coverage.ts"
 import { holdIndex, type IndexHold } from "./index-registry.ts"
-import { INDEX_WAIT_MS, stillBuildingReason, type IndexService } from "./index-service.ts"
-import { sectionIdOf } from "./markdown.ts"
-import { CodeGraphUnavailableError, type SearchHit } from "./store.ts"
+import type { SearchHit } from "./index-service.ts"
 import { resolveCodeGraphIndexRoot, type CodeGraphSandboxScope } from "./lazy-resolver.ts"
+import type { MatchKind } from "./search.ts"
+import { CodeGraphUnavailableError, type SearchFilter } from "./store.ts"
 
 /** The most hits one search returns. */
 export const CODE_SEARCH_MAX_LIMIT = 50
 /** The longest snippet a hit carries; `codegraph_node` reads the whole node. */
-export const CODE_SNIPPET_MAX_CHARS = 1_500
+export const CODE_SNIPPET_MAX_CHARS = 1_200
+const DEFAULT_LIMIT = 20
 const IDLE_CLOSE_MS = 10 * 60_000
 const MAX_OPEN_INDEXES = 4
-const MAX_FILE_BYTES = 5 * 1024 * 1024
+/** How soon indexes that were over the limit but at work are looked at again. */
+const TRIM_AGAIN_MS = 5_000
 
 export interface CodeSearchRequest {
   /** The session's working directory. */
@@ -52,10 +44,12 @@ export interface CodeSearchRequest {
   sandbox?: CodeGraphSandboxScope | null
   query: string
   limit?: number
+  /** Only hits these allow; applied before the best ones are chosen. */
+  filter?: SearchFilter
 }
 
 export interface CodeSearchHit {
-  /** The node id `codegraph_node` / `callers` / `impact` take. */
+  /** The node id the `codegraph_*` tools take. */
   id: string
   /** A symbol kind (`function`, `class`, …) or `section` for a Markdown heading. */
   kind: string
@@ -63,20 +57,24 @@ export interface CodeSearchHit {
   qualifiedName: string
   /** Root-relative, `/`-separated. */
   file: string
-  language: string | null
+  language: string
+  /** The lines of the whole symbol or section. */
   startLine: number
   endLine: number
   signature: string | null
   docstring: string | null
-  /** The node's first lines, capped at {@link CODE_SNIPPET_MAX_CHARS}. */
+  match: MatchKind
+  /** Its source, around what matched; at most {@link CODE_SNIPPET_MAX_CHARS}. */
   snippet: string
-  /** Full-text rank, higher is better. */
-  score: number
-  /** The indexed file's content hash: the revision the citation refers to. */
-  contentHash: string
-  /** Character offsets of the node's lines in that revision. */
+  /** Where the snippet is in the indexed revision of the file. */
+  snippetStartLine: number
+  snippetEndLine: number
   startOffset: number
   endOffset: number
+  /** The symbol has more source than the snippet shows. */
+  isCut: boolean
+  /** The indexed file's content hash: the revision the offsets refer to. */
+  contentHash: string
 }
 
 export type CodeSearchResult =
@@ -84,262 +82,194 @@ export type CodeSearchResult =
       status: "ok"
       /** The indexed directory. */
       root: string
+      /** Best first. */
       hits: CodeSearchHit[]
-      /** Changes whenever the hits or their files do. */
+      /** Changes whenever the index does. */
       generation: string
-      /** Files changed on disk and not yet re-indexed. */
-      pending: number
+      coverage: Coverage
+      /** What the answer may be missing, one sentence each; none when it covers everything. */
+      notes: string[]
     }
   | { status: "unavailable"; reason: string }
 
 interface OpenIndex {
   hold: IndexHold
-  service: IndexService
   timer: ReturnType<typeof setTimeout> | null
-  /** The build or re-index in flight, which neither idling nor eviction interrupts. */
-  busy: Promise<unknown> | null
+  /** Searches running on it. */
+  searches: number
 }
 
+/** Least recently used first. */
 const open = new Map<string, OpenIndex>()
 
-function close(root: string): void {
-  const entry = open.get(root)
-  if (!entry) return
+const isBusy = ({ searches, hold }: OpenIndex): boolean => searches > 0 || hold.service.isBusy()
+
+function close(root: string, entry: OpenIndex): void {
+  if (open.get(root) !== entry) return
   open.delete(root)
   if (entry.timer) clearTimeout(entry.timer)
   // The index closes when no session holds it either.
   entry.hold.release()
 }
 
-function armIdleClose(root: string, entry: OpenIndex): void {
+function closeWhenIdle(root: string, entry: OpenIndex): void {
   if (entry.timer) clearTimeout(entry.timer)
   entry.timer = setTimeout(() => {
-    if (open.get(root) !== entry) return
-    // Still building: idle only counts from when the build is done.
-    if (entry.busy) armIdleClose(root, entry)
-    else close(root)
+    // Idle only counts from when the work is done.
+    if (isBusy(entry)) closeWhenIdle(root, entry)
+    else close(root, entry)
   }, IDLE_CLOSE_MS)
   // An idle index never keeps the process alive.
   entry.timer.unref?.()
 }
 
-function touch(root: string, entry: OpenIndex): void {
-  armIdleClose(root, entry)
-  // Most recently used last.
-  open.delete(root)
-  open.set(root, entry)
-}
+let trimming: ReturnType<typeof setTimeout> | null = null
 
-let indexWaitMs = INDEX_WAIT_MS
-
-/** Replace how long a search waits for its index (tests only); returns the previous wait. */
-export function setCodeSearchIndexWait(ms: number): number {
-  const previous = indexWaitMs
-  indexWaitMs = ms
-  return previous
+/** Let go of the least recently used indexes over the limit, once they are not at work. */
+function trim(): void {
+  const newest = [...open.keys()].at(-1)
+  for (const [root, entry] of open) {
+    if (open.size <= MAX_OPEN_INDEXES) return
+    if (root !== newest && !isBusy(entry)) close(root, entry)
+  }
+  if (open.size <= MAX_OPEN_INDEXES || trimming) return
+  trimming = setTimeout(() => {
+    trimming = null
+    trim()
+  }, TRIM_AGAIN_MS)
+  trimming.unref?.()
 }
 
 function indexFor(root: string): OpenIndex {
-  let entry = open.get(root)
-  if (!entry) {
-    const hold = holdIndex(root, { watch: true })
-    entry = { hold, service: hold.service, timer: null, busy: null }
-    open.set(root, entry)
-    // Least recently used first; a building index stays open over the limit.
-    for (const [other, candidate] of open) {
-      if (open.size <= MAX_OPEN_INDEXES) break
-      if (other !== root && !candidate.busy) close(other)
-    }
+  const entry = open.get(root) ?? {
+    hold: holdIndex(root, { watch: true }),
+    timer: null,
+    searches: 0,
   }
-  touch(root, entry)
+  open.delete(root)
+  open.set(root, entry)
+  closeWhenIdle(root, entry)
   return entry
 }
 
-/**
- * Bring the index up to date, waiting at most `indexWaitMs`: true once it is,
- * false while it is still building. A build that outlives the wait carries on,
- * and if it fails, the index is closed so the next search opens it again.
- */
-async function syncWithin(root: string, entry: OpenIndex): Promise<boolean> {
-  const sync = entry.busy ?? entry.service.syncStale()
-  if (entry.busy !== sync) {
-    entry.busy = sync
-    sync.then(
-      () => {
-        if (entry.busy === sync) entry.busy = null
-      },
-      () => {
-        if (entry.busy === sync) entry.busy = null
-        if (open.get(root) === entry) close(root)
-      }
-    )
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const waited = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), indexWaitMs)
-  })
-  try {
-    return await Promise.race([sync.then(() => true as const), waited])
-  } finally {
-    clearTimeout(timer)
-  }
+let firstWaitMs: number | undefined
+
+/** Replace how long a search waits for its index (tests only); returns the previous wait. */
+export function setCodeSearchIndexWait(ms: number | undefined): number | undefined {
+  const previous = firstWaitMs
+  firstWaitMs = ms
+  return previous
 }
 
-/** The answer while an index is still building: how far it is, and what to do meanwhile. */
-function buildingReason(service: IndexService): string {
-  let files = 0
-  try {
-    files = service.progress().files
-  } catch {
-    /* the count is only a progress hint */
-  }
-  return stillBuildingReason(files)
-}
-
-/** Close every open index (process shutdown, tests). */
+/** Let go of every index (process shutdown, tests). */
 export function closeCodeSearchIndexes(): void {
-  for (const root of [...open.keys()]) close(root)
+  for (const [root, entry] of open) close(root, entry)
 }
 
-/** The reason given when building or refreshing an index fails for any other cause. */
+/** The reason given when building or updating an index fails for any other cause. */
 export const INDEX_BUILD_FAILED = "the code index could not be built"
+/** The reason given when an index that is there cannot be searched. */
+export const INDEX_SEARCH_FAILED = "the code index could not be searched"
 
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+const NO_WORDS: Coverage = {
+  building: false,
+  unchecked: false,
+  stale: [],
+  files: { indexed: 0, pending: 0, skipped: 0, incomplete: 0 },
+  failure: null,
 }
 
-interface FileLines {
-  hash: string
-  lines: string[]
-  /** Character offset where each line starts. */
-  starts: number[]
-}
-
-/** A file's lines, when the bytes on disk are the indexed revision. */
-function readIndexedLines(root: string, rel: string, indexedHash: string): FileLines | null {
-  try {
-    const abs = path.join(root, ...rel.split("/"))
-    if (fs.statSync(abs).size > MAX_FILE_BYTES) return null
-    const bytes = fs.readFileSync(abs)
-    const hash = crypto.createHash("sha1").update(bytes).digest("hex")
-    if (hash !== indexedHash) return null
-    const text = bytes.toString("utf-8")
-    const lines: string[] = []
-    const starts: number[] = []
-    const breaks = /\r?\n/g
-    let from = 0
-    for (let match = breaks.exec(text); match; match = breaks.exec(text)) {
-      starts.push(from)
-      lines.push(text.slice(from, match.index))
-      from = match.index + match[0].length
-    }
-    starts.push(from)
-    lines.push(text.slice(from))
-    return { hash, lines, starts }
-  } catch {
-    // Replaced or removed between the index and the read.
-    return null
+function hitOf({ node, match, hash, source }: SearchHit): CodeSearchHit {
+  return {
+    id: node.id,
+    kind: node.kind,
+    name: node.name,
+    qualifiedName: node.qualified_name,
+    file: node.file_path,
+    language: node.language,
+    startLine: node.start_line,
+    endLine: node.end_line,
+    signature: node.signature,
+    docstring: node.docstring,
+    match,
+    snippet: source.text,
+    snippetStartLine: source.startLine,
+    snippetEndLine: source.endLine,
+    startOffset: source.startOffset,
+    endOffset: source.endOffset,
+    isCut: source.isCut,
+    contentHash: hash,
   }
-}
-
-function capSnippet(text: string): string {
-  return text.length <= CODE_SNIPPET_MAX_CHARS
-    ? text
-    : `${text.slice(0, CODE_SNIPPET_MAX_CHARS)}\n…`
 }
 
 /**
- * The best `limit` hits with a long Markdown section counted once, as its
- * best-ranked part: every part carries the heading, so a query that matches it
- * would otherwise fill the answer with one section.
+ * Search the code index for `cwd`'s repository. A failure is an `unavailable`
+ * result; only an abort throws. It ends this search's waiting and reading, and
+ * leaves an update that others may be waiting for running.
  */
-function searchSections(service: IndexService, query: string, limit: number): SearchHit[] {
-  for (let fetch = limit; ; fetch *= 4) {
-    const ranked = service.search(query, { limit: fetch })
-    const best = new Map<string, SearchHit>()
-    for (const hit of ranked) {
-      const key = sectionIdOf(hit.node.id)
-      if (!best.has(key)) best.set(key, hit)
-    }
-    if (best.size >= limit || ranked.length < fetch) return [...best.values()].slice(0, limit)
-  }
-}
-
-/** Search the code index for `cwd`'s repository. Never throws: a failure is `unavailable`. */
-export async function searchCode(request: CodeSearchRequest): Promise<CodeSearchResult> {
+export async function searchCode(
+  request: CodeSearchRequest,
+  signal?: AbortSignal
+): Promise<CodeSearchResult> {
+  signal?.throwIfAborted()
   const query = typeof request.query === "string" ? request.query.trim() : ""
   if (!request.cwd) return { status: "unavailable", reason: "the session has no working directory" }
   let root: string
   try {
     root = resolveCodeGraphIndexRoot(request.cwd, request.sandbox ?? null)
   } catch (error) {
-    return { status: "unavailable", reason: message(error) }
-  }
-  const limit = Math.min(
-    CODE_SEARCH_MAX_LIMIT,
-    Math.max(1, Math.floor(Number.isFinite(request.limit) ? request.limit! : 20))
-  )
-  let service: IndexService
-  try {
-    const entry = indexFor(root)
-    service = entry.service
-    // Builds the index on the first search; later ones re-index what changed.
-    if (!(await syncWithin(root, entry))) {
-      return { status: "unavailable", reason: buildingReason(service) }
-    }
-  } catch (error) {
-    close(root)
-    // The reason reaches the model: Code Graph's own unavailable reason says
-    // what to fix, anything else is an internal fault whose text stays here.
     return {
       status: "unavailable",
-      reason: error instanceof CodeGraphUnavailableError ? error.message : INDEX_BUILD_FAILED,
+      reason: error instanceof Error ? error.message : String(error),
     }
   }
-  // Not `status()`: its counts read the whole graph on every search.
-  const progress = service.progress()
-  if (progress.unavailable) return { status: "unavailable", reason: progress.unavailable }
-  if (!query) {
-    return { status: "ok", root, hits: [], generation: "", pending: progress.pending }
-  }
+  if (!query) return { status: "ok", root, hits: [], generation: "", coverage: NO_WORDS, notes: [] }
+  const limit = Math.min(
+    CODE_SEARCH_MAX_LIMIT,
+    Math.max(1, Math.floor(Number.isFinite(request.limit) ? request.limit! : DEFAULT_LIMIT))
+  )
 
-  const files = new Map<string, FileLines | null>()
-  const hits: CodeSearchHit[] = []
-  for (const { node, score } of searchSections(service, query, limit)) {
-    const record = service.getFile(node.file_path)
-    if (!record) continue
-    if (!files.has(node.file_path))
-      files.set(node.file_path, readIndexedLines(root, node.file_path, record.content_hash))
-    const file = files.get(node.file_path)
-    if (!file) continue
-    const first = Math.max(1, Math.min(node.start_line, file.lines.length))
-    const last = Math.max(first, Math.min(node.end_line || first, file.lines.length))
-    const body = file.lines.slice(first - 1, last).join("\n")
-    hits.push({
-      id: node.id,
-      kind: node.kind,
-      name: node.name,
-      qualifiedName: node.qualified_name,
-      file: node.file_path,
-      language: node.language,
-      startLine: first,
-      endLine: last,
-      signature: node.signature,
-      docstring: node.docstring,
-      snippet: capSnippet(body),
-      score,
-      contentHash: file.hash,
-      startOffset: file.starts[first - 1]!,
-      endOffset: file.starts[last - 1]! + file.lines[last - 1]!.length,
+  const entry = indexFor(root)
+  const { service } = entry.hold
+  const options = { ...(signal ? { signal } : {}) }
+  entry.searches += 1
+  // What the reader learns is what to do about it; anything else is an internal
+  // fault, whose text stays here.
+  let otherwise = INDEX_BUILD_FAILED
+  try {
+    await service.refresh({
+      ...options,
+      ...(firstWaitMs !== undefined ? { waitMs: firstWaitMs } : {}),
     })
+    otherwise = INDEX_SEARCH_FAILED
+    const { hits, revision, coverage } = await service.search(query, {
+      ...request.filter,
+      ...options,
+      // It has waited; only what the search itself finds out of date is worth more.
+      waitMs: firstWaitMs ?? 1_000,
+      limit,
+      maxChars: CODE_SNIPPET_MAX_CHARS,
+    })
+    // Whether something is missing only matters when there was room for more.
+    const gaps = hits.length < limit ? gapsNote(coverage) : null
+    return {
+      status: "ok",
+      root,
+      hits: hits.map(hitOf),
+      generation: `${root}@${revision}`,
+      coverage,
+      notes: [...coverageNotes(coverage), ...(gaps ? [gaps] : [])],
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error
+    // Opened again by the next search.
+    if (otherwise === INDEX_BUILD_FAILED) close(root, entry)
+    return {
+      status: "unavailable",
+      reason: error instanceof CodeGraphUnavailableError ? error.message : otherwise,
+    }
+  } finally {
+    entry.searches -= 1
+    trim()
   }
-  const generation = crypto
-    .createHash("sha1")
-    .update(root)
-    .update("\0")
-    .update(query)
-    .update("\0")
-    .update(hits.map((hit) => `${hit.id}@${hit.contentHash}`).join("\n"))
-    .digest("hex")
-  return { status: "ok", root, hits, generation, pending: progress.pending }
 }

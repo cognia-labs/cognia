@@ -1,138 +1,133 @@
-// The index's SQLite schema (ported from colbymchenry/codegraph, MIT).
+// The index's SQLite schema.
 //
 // Laid out at store init, in one transaction with the PRAGMA user_version that
 // marks it done (store-sqlite.ts sets the connection's journal mode first). The
 // index is a derived cache: a file at another SCHEMA_VERSION is deleted and
 // built again from the repository, never migrated.
+//
+// Every row belongs to one file and is written and deleted with it. The one
+// column that crosses files is `modules.target`: which file an import means.
+// Who calls what is not stored for calls that leave their file; it is looked up
+// through `modules` and `links` when asked (`graph.ts`).
 
 export const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS files (
-  path          TEXT PRIMARY KEY,
-  content_hash  TEXT,
-  language      TEXT,
-  size          INTEGER,
-  modified_at   INTEGER,
-  indexed_at    INTEGER,
-  node_count    INTEGER,
-  errors        TEXT
+CREATE TABLE files (
+  id           INTEGER PRIMARY KEY,
+  path         TEXT NOT NULL UNIQUE,
+  language     TEXT NOT NULL,
+  is_test      INTEGER NOT NULL,
+  -- Null until the file has been indexed.
+  content_hash TEXT,
+  size         INTEGER,
+  modified_at  INTEGER,
+  indexed_at   INTEGER,
+  -- The file's nodes are the keys from first_node (the file itself) to last_node.
+  first_node   INTEGER,
+  last_node    INTEGER,
+  -- JSON list: what could not be read in it.
+  errors       TEXT,
+  -- Why the file is known but not indexed ('too-large', 'unreadable').
+  skipped      TEXT
 );
+CREATE INDEX files_pending ON files(id) WHERE content_hash IS NULL AND skipped IS NULL;
+CREATE INDEX files_troubled ON files(path) WHERE errors IS NOT NULL OR skipped IS NOT NULL;
 
-CREATE TABLE IF NOT EXISTS nodes (
-  id             TEXT PRIMARY KEY,
+CREATE TABLE nodes (
+  key            INTEGER PRIMARY KEY,
+  id             TEXT NOT NULL UNIQUE,
+  file           INTEGER NOT NULL,
+  parent         INTEGER,
   kind           TEXT NOT NULL,
   name           TEXT NOT NULL,
   qualified_name TEXT NOT NULL,
-  file_path      TEXT NOT NULL,
-  language       TEXT,
-  start_line     INTEGER,
-  start_col      INTEGER,
-  end_line       INTEGER,
-  end_col        INTEGER,
+  start_line     INTEGER NOT NULL,
+  start_col      INTEGER NOT NULL,
+  end_line       INTEGER NOT NULL,
+  end_col        INTEGER NOT NULL,
   docstring      TEXT,
   signature      TEXT,
   visibility     TEXT,
-  is_exported    INTEGER DEFAULT 0,
-  is_async       INTEGER DEFAULT 0,
-  is_static      INTEGER DEFAULT 0,
-  return_type    TEXT,
-  updated_at     INTEGER
+  is_exported    INTEGER NOT NULL,
+  is_async       INTEGER NOT NULL,
+  is_static      INTEGER NOT NULL,
+  is_part        INTEGER NOT NULL,
+  return_type    TEXT
 );
+CREATE INDEX nodes_name ON nodes(name);
+CREATE INDEX nodes_qualified_name ON nodes(qualified_name);
+CREATE INDEX nodes_parent ON nodes(parent, name);
 
-CREATE INDEX IF NOT EXISTS idx_nodes_file ON nodes(file_path);
-CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes(name);
-CREATE INDEX IF NOT EXISTS idx_nodes_qname ON nodes(qualified_name);
-CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes(kind);
-
-CREATE TABLE IF NOT EXISTS edges (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  source      TEXT NOT NULL,
-  target      TEXT NOT NULL,
-  kind        TEXT NOT NULL,
-  metadata    TEXT,
-  line        INTEGER,
-  col         INTEGER,
-  provenance  TEXT,
-  -- The reference a resolved edge links (unresolved_refs.id); null when extracted.
-  ref_id      INTEGER
+-- The module specifiers a file names. state: 'file' (target says which),
+-- 'missing' (meant to be here, not found), 'outside' (a package).
+CREATE TABLE modules (
+  id        INTEGER PRIMARY KEY,
+  file      INTEGER NOT NULL,
+  specifier TEXT NOT NULL,
+  -- The name a file must have to be meant (specifierTail).
+  tail      TEXT NOT NULL,
+  state     TEXT NOT NULL,
+  target    INTEGER
 );
+CREATE INDEX modules_file ON modules(file);
+CREATE INDEX modules_target ON modules(target) WHERE target IS NOT NULL;
+CREATE INDEX modules_tail ON modules(tail);
 
-CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source);
-CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target);
-CREATE INDEX IF NOT EXISTS idx_edges_kind ON edges(kind);
-CREATE INDEX IF NOT EXISTS idx_edges_ref ON edges(ref_id) WHERE ref_id IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS unresolved_refs (
-  id              INTEGER PRIMARY KEY AUTOINCREMENT,
-  from_node_id    TEXT NOT NULL,
-  reference_name  TEXT NOT NULL,
-  reference_kind  TEXT NOT NULL,
-  line            INTEGER,
-  col             INTEGER,
-  candidates      TEXT,
-  file_path       TEXT NOT NULL,
-  language        TEXT
-);
-
--- (reference_name, id): a name's references in id order, from any id.
-CREATE INDEX IF NOT EXISTS idx_unresolved_name ON unresolved_refs(reference_name);
-CREATE INDEX IF NOT EXISTS idx_unresolved_file ON unresolved_refs(file_path);
-CREATE INDEX IF NOT EXISTS idx_unresolved_imports ON unresolved_refs(reference_name)
-  WHERE reference_kind = 'imports';
-
-CREATE TABLE IF NOT EXISTS resolved_ref_ids (id INTEGER PRIMARY KEY);
-
--- Names whose references need linking again, written by the graph write that
--- changed them, in its transaction: every reference with the name from
--- from_id on. A symbol's name or qualified name is dirty from 0 (each
--- reference with it may link elsewhere now); a new reference's name from the
--- new reference's id (reference ids only grow, so that names just the new
--- ones). A resolution pass relinks a name's references a bounded batch at a
--- time and clears the name with its last batch, so a pass that is interrupted
--- leaves the rest for the next one.
-CREATE TABLE IF NOT EXISTS dirty_names (
-  name    TEXT PRIMARY KEY,
-  from_id INTEGER NOT NULL
+-- ExtractedRelation (model.ts), clustered by the symbol it starts from.
+CREATE TABLE relations (
+  source INTEGER NOT NULL,
+  seq    INTEGER NOT NULL,
+  kind   TEXT NOT NULL,
+  line   INTEGER NOT NULL,
+  col    INTEGER NOT NULL,
+  target INTEGER,
+  module INTEGER,
+  path   TEXT,
+  member TEXT,
+  value  TEXT,
+  PRIMARY KEY (source, seq)
 ) WITHOUT ROWID;
+CREATE INDEX relations_target ON relations(target) WHERE target IS NOT NULL;
+CREATE INDEX relations_path ON relations(path, module) WHERE path IS NOT NULL;
+CREATE INDEX relations_member ON relations(member) WHERE member IS NOT NULL;
 
--- One row per graph-wide fact. imports = 'stale': a file was added since
--- the import references were last linked, so any of them may link elsewhere.
-CREATE TABLE IF NOT EXISTS graph_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- ExtractedLink (model.ts), clustered by the symbol it leads on from.
+CREATE TABLE links (
+  owner    INTEGER NOT NULL,
+  role     TEXT NOT NULL,
+  name     TEXT NOT NULL,
+  seq      INTEGER NOT NULL,
+  target   INTEGER,
+  module   INTEGER,
+  path     TEXT,
+  instance INTEGER NOT NULL,
+  PRIMARY KEY (owner, role, name, seq)
+) WITHOUT ROWID;
+CREATE INDEX links_module ON links(module) WHERE module IS NOT NULL;
+
+-- One row per index-wide fact. 'revision' grows with every change a query can
+-- see; 'building' is there while a first build has not finished; 'config' is
+-- the fingerprint of the files that decide module resolution.
+CREATE TABLE facts (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 
 -- Who may write the index. Several processes open the same file (the desktop
 -- sidecar, a CLI, the tool bridge each agent engine starts), and only one of
 -- them indexes at a time: the writer takes this one row before it writes, renews
 -- it while it works and deletes it when it is done. A row past expires_at
 -- belongs to a writer that died, and the next one takes it over.
-CREATE TABLE IF NOT EXISTS write_lease (
+CREATE TABLE write_lease (
   id         INTEGER PRIMARY KEY CHECK (id = 1),
   owner      TEXT NOT NULL,
   expires_at INTEGER NOT NULL
 );
 
--- Full-text search over symbol identity + docs, kept in sync by triggers.
-CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
+-- Full text by node key, over words made by search-text.ts. The text itself is
+-- not kept (content = ''): nodes and the files have it.
+CREATE VIRTUAL TABLE search USING fts5(
   name,
-  qualified_name,
-  docstring,
-  signature,
-  content = 'nodes',
-  content_rowid = 'rowid'
+  words,
+  body,
+  content = '',
+  contentless_delete = 1,
+  tokenize = 'unicode61 remove_diacritics 2'
 );
-
-CREATE TRIGGER IF NOT EXISTS nodes_ai AFTER INSERT ON nodes BEGIN
-  INSERT INTO nodes_fts(rowid, name, qualified_name, docstring, signature)
-  VALUES (new.rowid, new.name, new.qualified_name, new.docstring, new.signature);
-END;
-
-CREATE TRIGGER IF NOT EXISTS nodes_ad AFTER DELETE ON nodes BEGIN
-  INSERT INTO nodes_fts(nodes_fts, rowid, name, qualified_name, docstring, signature)
-  VALUES ('delete', old.rowid, old.name, old.qualified_name, old.docstring, old.signature);
-END;
-
-CREATE TRIGGER IF NOT EXISTS nodes_au AFTER UPDATE ON nodes BEGIN
-  INSERT INTO nodes_fts(nodes_fts, rowid, name, qualified_name, docstring, signature)
-  VALUES ('delete', old.rowid, old.name, old.qualified_name, old.docstring, old.signature);
-  INSERT INTO nodes_fts(rowid, name, qualified_name, docstring, signature)
-  VALUES (new.rowid, new.name, new.qualified_name, new.docstring, new.signature);
-END;
 `

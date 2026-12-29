@@ -1,51 +1,69 @@
-// A repository's code-graph index, as one process sees it.
+// A repository's code index, as one process sees it.
 //
-// Lazy: nothing is parsed until the first query (`ensureIndexed`). The on-disk
-// `.cognia/codegraph.db` persists across sessions, so a warm start is a
-// content-hash delta rather than a full re-parse. `syncStale` keeps the graph
-// current between tool calls (and is driven by the optional watcher), surfacing
-// a ⚠️ banner for files pending re-index.
+// Nothing is read until the first question. The index file outlives the process,
+// so a later start only compares the files with it.
 //
-// Writing is the writer's (`index-writer.ts`): for a file-backed index it runs
-// on its own thread, so walking, parsing and committing never hold up the
-// thread that serves agent sessions. This side keeps the watcher, the pending
-// set and a read-only connection for queries, which SQLite's WAL lets run
-// while the writer commits. An in-memory index is invisible to another
-// thread, so its writer runs here, on the same store; so does every writer
-// where a thread cannot start.
+// Every question first brings the index up to date with the changes heard of so
+// far, from the watcher or from whoever made them (`reportChanges`), and waits for
+// that briefly. What did not make it in time is named in the answer's coverage.
+// With no change heard of, a question reads neither files nor directories.
+// Changes nobody hears of are found by comparing all files: at the start, when the
+// watcher loses track, every now and then in the background, and, where nothing
+// can be watched, whenever the last comparison is too long ago.
+//
+// Everything here is synchronous where SQLite is: a commit, or a question whose
+// pages are not in memory, holds its thread up for as long as the disk takes. An
+// agent host therefore runs it in a thread of its own (`index-worker.ts`).
 
 import fs from "node:fs"
 import path from "node:path"
-import crypto from "node:crypto"
 
 import { canonicalisePartial } from "../../platform/fs/paths.ts"
-import { isSupportedFile } from "./languages/index.ts"
-import {
-  createIndexWriter,
-  isBunHashRuntime,
-  MAX_FILE_BYTES,
-  resolveConfinedSourcePath,
-} from "./index-writer.ts"
-import type {
-  BunHashRuntime,
-  ExtractionEvent,
-  IndexWriter,
-  WriterFiles,
-  WriterSyncReport,
-} from "./index-writer.ts"
+import type { Coverage } from "./coverage.ts"
+import { createGraph, type Graph, type Traversal, type TraversalOptions } from "./graph.ts"
+import { createIndexWriter, MAX_FILE_BYTES } from "./index-writer.ts"
+import type { ExtractionEvent, IndexWriter } from "./index-writer.ts"
+import { candidates, type MatchKind } from "./search.ts"
+import { queryWords } from "./search-text.ts"
+import { createSourceFiles, type SourceFiles } from "./source-files.ts"
+import { createSourceTexts, excerptOf, type Excerpt, type SourceTexts } from "./source-text.ts"
 import { IndexLayoutNotReadyError } from "./store-sqlite.ts"
 import { CodeGraphUnavailableError, createStore } from "./store.ts"
-import { startWatcher, type Watcher } from "./watcher.ts"
-import * as graph from "./graph.ts"
-import type { Traversal } from "./graph.ts"
-import type { CodeGraphStore, FileRecord, GraphNode, SearchHit, StoreStats } from "./store.ts"
+import type {
+  FileRecord,
+  GraphNode,
+  IndexReader,
+  IndexStore,
+  SearchFilter,
+  StoreStats,
+} from "./store.ts"
+import { startWatcher, type Watcher, type WatcherOptions } from "./watcher.ts"
 
-export type { BunHashRuntime } from "./index-writer.ts"
+/** How long a question waits for changes it knows of. */
+export const CHANGE_WAIT_MS = 1_000
+/** How long the first question waits for the index to be compared with the files, or built. */
+export const FIRST_WAIT_MS = 20_000
+/** How long a comparison holds where nothing can be watched, at the least. */
+const UNWATCHED_CHECK_MS = 1_500
+/** And how many times as long as it took: comparing must not become the main work. */
+const UNWATCHED_CHECK_SHARE = 10
+/** How often everything is compared again although the watcher reports changes. */
+const WATCHED_CHECK_MS = 10 * 60_000
+/** How long after an environment failure the files it kept out are tried again. */
+const RETRY_MS = 30_000
+/** How long after the last event the changes are indexed without anybody asking. */
+const QUIET_MS = 2_000
+/** Past this many changed paths, comparing everything is less work. */
+const MANY_PATHS = 2_000
+/** First builds one process runs at a time; the others wait their turn. */
+const MAX_BUILDS = 2
 
-const SYNC_THROTTLE_MS = 1500
-
-/** Where a file-backed index's writer runs. */
-export type WriterPlacement = "worker" | "thread"
+/** Hits a search returns unless told otherwise. */
+const DEFAULT_LIMIT = 20
+/** Characters of source a hit or an inspected symbol shows unless told otherwise. */
+const DEFAULT_CHARS = 1_500
+/** Symbols listed when a name means more than one. */
+const MAX_CANDIDATES = 10
 
 export interface IndexServiceOptions {
   root: string
@@ -53,156 +71,152 @@ export interface IndexServiceOptions {
   dbPath?: string
   watch?: boolean
   now?: () => number
-  /** Omitted: `globalThis.Bun`. Null: always node:fs/crypto. */
-  bunRuntime?: Partial<BunHashRuntime> | null
   /** Experimental: two process-wide extraction threads; omitted defaults to serial. */
   extractionWorkers?: 0 | 2
-  /** Pin discovery order for reproducible comparisons; omitted preserves glob order. */
-  fileOrder?: "lexical"
   /** Bounded, content-free diagnostics for controlled extraction experiments. */
   onExtraction?: (event: ExtractionEvent) => void
-  /**
-   * Where a file-backed index is written. Omitted: on a worker thread, unless
-   * a test seam (`now`, `bunRuntime`) that cannot cross threads is set. An
-   * in-memory index is always written in this thread.
-   */
-  writer?: WriterPlacement
-  /** Where the writer ended up, once it starts: "fallback" when its thread could not. */
-  onWriter?: (placement: WriterPlacement | "fallback") => void
+  /** Whether an update is running, whenever that changes. */
+  onBusy?: (isBusy: boolean) => void
+  /** Hears of changes; tests stand in for the file system's own. */
+  startWatcher?: (root: string, options: WatcherOptions) => Watcher | null
 }
 
-export interface IndexStatus extends Omit<StoreStats, "binding"> {
-  /** "sqlite?" before the first query opens the store. */
-  binding: string
-  /** Why the code domain is unavailable (no SQLite binding, or an unopenable index). */
-  unavailable?: string
-  /** Where the index is written, once the writer runs. */
-  writer?: WriterPlacement
-  /** Why the writer runs on this thread, where it holds up everything else, instead of its own. */
-  writerFallback?: string
-  indexed: boolean
+export interface QueryOptions {
+  /** The longest this question waits for the index to catch up. */
+  waitMs?: number
+  /** Ends this question's waiting and reading; work others wait for goes on. */
+  signal?: AbortSignal
+}
+
+export interface Answer {
+  /** Grows with every change to the index; ids of symbols belong to one revision. */
+  revision: number
+  coverage: Coverage
+}
+
+export interface SearchOptions extends QueryOptions, SearchFilter {
+  limit?: number
+  /** The most characters of source each hit shows. */
+  maxChars?: number
+}
+
+export interface SearchHit {
+  node: GraphNode
+  match: MatchKind
+  /** The file's content hash: the revision `source` is taken from. */
+  hash: string
+  /** The symbol's source, around what matched. */
+  source: Excerpt
+}
+
+/** What a target (an id, a qualified name or a name) means. */
+export interface Lookup {
+  /** The one symbol it means, or null. */
+  node: GraphNode | null
+  /** The symbols it may mean when it is not certain; at most a few of them. */
+  candidates: GraphNode[]
+}
+
+export interface InspectOptions extends QueryOptions {
+  maxChars?: number
+}
+
+export interface TraverseOptions extends QueryOptions, TraversalOptions {
+  direction: "callers" | "callees" | "impact"
+}
+
+export interface FilesOptions extends QueryOptions {
+  /** Continue after this path. */
+  after?: string
+  limit: number
+  /** Only files at or below this path. */
+  under?: string
+  /** Only files the index cannot fully answer for. */
+  troubled?: boolean
+}
+
+export interface IndexStatus extends Answer {
   root: string
+  /** Whether changes are heard of as they happen. */
   watching: boolean
-  pending: number
-}
-
-/** The query surface the code-graph tools call. */
-export interface CodeGraphIndex {
-  ensureIndexed(): Promise<void>
-  /** Re-index what changed since the last sync; resolves to the changed-file count. */
-  syncStale(): Promise<number>
-  /** Full-text hits over symbols and Markdown sections, best first. */
-  search(query: unknown, opts?: { kind?: string; limit?: number }): SearchHit[]
-  getNode(idOrQname: string): GraphNode | null
-  /** The indexed file record (content hash, language), or null. */
-  getFile(path: string): FileRecord | null
-  snippetFor(node: GraphNode | null | undefined): string
-  callers(id: string, depth?: number): Traversal
-  callees(id: string, depth?: number): Traversal
-  impact(id: string, depth?: number): Traversal
-  files(): FileRecord[]
-  status(): IndexStatus
-  /** Cheap, unlike `status()`, whose counts read every edge and reference. */
-  progress(): IndexProgress
-  /** ⚠️ banner text for files pending re-index, or "" when current. */
-  stalenessBanner(): string
-}
-
-/** What a search needs to know about an index, without counting the whole graph. */
-export interface IndexProgress {
-  /** Files indexed so far (by this process or another one writing the same file). */
-  files: number
-  /** Files changed on disk and not yet re-indexed. */
-  pending: number
-  /** Why the code domain is unavailable, when it is. */
+  /** Why the index cannot be used here, when it cannot. */
   unavailable?: string
+  /** Why the index runs in the asking thread, which it can hold up, instead of its own. */
+  sharesThread?: string
 }
 
-export interface IndexService extends CodeGraphIndex {
+/** The questions the code index answers. */
+export interface CodeIndex {
+  /** Files that were written, moved or removed, by absolute path. */
+  reportChanges(paths: readonly string[]): void
+  search(query: string, options?: SearchOptions): Promise<Answer & { hits: SearchHit[] }>
+  /** A symbol with its source (null for a whole file, or when the file has just changed). */
+  inspect(
+    target: string,
+    options?: InspectOptions
+  ): Promise<Answer & Lookup & { source: Excerpt | null }>
+  traverse(
+    target: string,
+    options: TraverseOptions
+  ): Promise<Answer & Lookup & { traversal: Traversal | null }>
+  /** Files in path order; `next` continues where this page ended. */
+  files(options: FilesOptions): Promise<Answer & { files: FileRecord[]; next: string | null }>
+  /** How the index stands, without waiting for it. Starts it when nothing has yet. */
+  status(): Promise<IndexStatus>
+  /** Counts over the whole index, which take longer than `status`. */
+  statistics(): Promise<StoreStats>
+}
+
+export interface IndexService extends CodeIndex {
   root: string
-  readonly binding: string
-  /** Start the watcher (once indexed) for a holder that wants one. */
+  /** Bring the index up to date, as every question does first. */
+  refresh(options?: QueryOptions): Promise<void>
+  /** Whether an update is running. */
+  isBusy(): boolean
+  /** Hear of changes as they happen, for a holder that wants it. */
   watch(): void
   dispose(): void
 }
 
-/** How long a caller waits for an index before answering that it is still being built. */
-export const INDEX_WAIT_MS = 20_000
+// ---- first builds take turns ----
 
-/**
- * Bring `index` up to date, waiting at most `waitMs`: true once it is, false
- * while it is still being built. A sync that outlives the wait carries on;
- * its failure, if any, is the next caller's to see.
- */
-export async function syncWithin(index: CodeGraphIndex, waitMs: number): Promise<boolean> {
-  const sync = index.syncStale().then(() => true as const)
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const waited = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), waitMs)
-  })
+let builds = 0
+const waitingBuilds: (() => void)[] = []
+
+async function inBuildTurn<T>(build: () => Promise<T>): Promise<T> {
+  if (builds >= MAX_BUILDS) await new Promise<void>((resolve) => waitingBuilds.push(resolve))
+  else builds += 1
   try {
-    return await Promise.race([sync, waited])
+    return await build()
   } finally {
-    clearTimeout(timer)
-    // A rejection after the wait is not this caller's; keep it from going unhandled.
-    sync.catch(() => undefined)
+    // The turn passes on directly, so nobody can slip in between.
+    const next = waitingBuilds.shift()
+    if (next) next()
+    else builds -= 1
   }
 }
 
-/** The answer while an index is still being built: how far it is, and what to do meanwhile. */
-export function stillBuildingReason(files: number): string {
-  return `the code index of this repository is still being built (${files.toLocaleString("en-US")} files indexed so far); use the other sources or read files directly, and try again in a few minutes`
-}
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
 
 export function createIndexService(opts: IndexServiceOptions): IndexService {
   const root = path.resolve(opts.root)
   const now = opts.now ?? Date.now
-  const runtimeCandidate =
-    opts.bunRuntime === undefined
-      ? (globalThis as { Bun?: Partial<BunHashRuntime> }).Bun
-      : opts.bunRuntime
-  const bunRuntime = isBunHashRuntime(runtimeCandidate) ? runtimeCandidate : null
   const dbPath = opts.dbPath ?? path.join(root, ".cognia", "codegraph.db")
-  const testSeams = opts.now !== undefined || opts.bunRuntime !== undefined
-  let wantsWatch = opts.watch === true
 
-  /** The connection queries read; for an in-memory index, the writer's own store. */
-  let reader: CodeGraphStore | null = null
-  let readerIno: number | null = null
-  let writer: IndexWriter | null = null
-  let writerStarting: Promise<IndexWriter> | null = null
-  let writerPlacement: WriterPlacement | undefined
-  let writerFallback: string | undefined
-  /** Where the index lives, once decided: the file, or ":memory:" when it cannot be kept safely. */
-  let cachePath: string | null = null
-  // Set once opening the store has failed for good: every later query
-  // reports the same reason instead of deleting and rebuilding the index again.
-  let unavailable: CodeGraphUnavailableError | null = null
-  let initPromise: Promise<void> | null = null
-  let indexed = false
-  let watcher: Watcher | null = null
-  let lastSyncAt = 0
   let disposed = false
-  let syncing: Promise<number> | null = null
-  /** files known-changed (from the watcher) awaiting re-index → drives the banner */
-  const pendingPaths = new Set<string>()
-  let oversizedPaths = new Set<string>()
-  let canonicalRoot: string | undefined
-
-  // Direct snippet reads must never follow a file or directory symlink below
-  // the selected root, including a path from a persisted graph.
-  function sourcePath(rel: string): string | null {
-    try {
-      canonicalRoot ??= fs.realpathSync(root)
-    } catch {
-      return null
-    }
-    return resolveConfinedSourcePath(canonicalRoot, rel)
-  }
+  /** Set once opening the store has failed for good: trying again would delete it again. */
+  let unavailable: CodeGraphUnavailableError | null = null
 
   function assertActive(): void {
-    if (disposed) throw new Error("code graph index is disposed")
+    if (disposed) throw new Error("code index is closed")
   }
+
+  // ---- the writer ----
+
+  let writer: IndexWriter | null = null
+  /** Where the index lives, once decided: the file, or ":memory:" when it cannot be kept safely. */
+  let cachePath: string | null = null
 
   /** The index file, or ":memory:" when the cache path is not safe to write. */
   function resolveCachePath(): string {
@@ -217,7 +231,7 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
             canonicalisePartial(candidate) !== expected + suffix ||
             fs.lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink()
           ) {
-            throw new Error("CodeGraph cache must not follow symlinks")
+            throw new Error("the code index must not be reached through symbolic links")
           }
         }
         fs.mkdirSync(path.dirname(target), { recursive: true })
@@ -230,387 +244,461 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
     return target
   }
 
-  function noteUnavailable(error: unknown): void {
-    if (error instanceof CodeGraphUnavailableError) unavailable = error
-  }
-
-  /** A writer in this thread, over `store` when the caller already holds it. */
-  function threadWriter(store?: CodeGraphStore): IndexWriter {
-    return createIndexWriter({
+  function startedWriter(): IndexWriter {
+    if (writer) return writer
+    const target = resolveCachePath()
+    // One store for both sides: nothing else could see an in-memory index.
+    if (target === ":memory:") memory ??= createStore({ dbPath: target })
+    writer = createIndexWriter({
       root,
-      dbPath: resolveCachePath(),
+      dbPath: target,
       now,
-      bunRuntime,
+      ...(memory ? { store: memory } : {}),
       ...(opts.extractionWorkers !== undefined
         ? { extractionWorkers: opts.extractionWorkers }
         : {}),
-      ...(opts.fileOrder ? { fileOrder: opts.fileOrder } : {}),
       ...(opts.onExtraction ? { onExtraction: opts.onExtraction } : {}),
-      ...(store ? { store } : {}),
     })
+    return writer
   }
 
-  function observeWriter(placement: WriterPlacement | "fallback"): void {
-    writerPlacement = placement === "worker" ? "worker" : "thread"
+  // ---- the reading side ----
+
+  /** An in-memory index: the writer's own store. */
+  let memory: IndexStore | null = null
+  let reader: { store: IndexStore; ino: number } | null = null
+  let graph: { store: IndexReader; graph: Graph } | null = null
+
+  function closeReader(): void {
     try {
-      opts.onWriter?.(placement)
+      reader?.store.close()
     } catch {
-      /* Diagnostics cannot affect indexing. */
+      /* the old file is gone */
     }
-  }
-
-  async function startWriter(): Promise<IndexWriter> {
-    const target = resolveCachePath()
-    if (target === ":memory:") {
-      // One store for both sides: nothing else could see an in-memory index.
-      let store: CodeGraphStore
-      try {
-        store = createStore({ dbPath: target })
-      } catch (error) {
-        noteUnavailable(error)
-        throw error
-      }
-      reader = store
-      observeWriter("thread")
-      return threadWriter(store)
-    }
-    const placement = opts.writer ?? (testSeams ? "thread" : "worker")
-    if (placement === "worker") {
-      try {
-        const { spawnIndexWriterWorker } = await import("./index-writer-worker.ts")
-        const spawned = await spawnIndexWriterWorker({
-          root,
-          dbPath: target,
-          ...(opts.extractionWorkers !== undefined
-            ? { extractionWorkers: opts.extractionWorkers }
-            : {}),
-          ...(opts.fileOrder ? { fileOrder: opts.fileOrder } : {}),
-          ...(opts.onExtraction ? { onExtraction: opts.onExtraction } : {}),
-        })
-        observeWriter("worker")
-        return spawned
-      } catch (error) {
-        // A host where the thread cannot start writes in this one instead,
-        // and says so: a packaged host that lost its worker file still works,
-        // only slowly, which nobody would look for.
-        writerFallback = error instanceof Error ? error.message : String(error)
-        observeWriter("fallback")
-        return threadWriter()
-      }
-    }
-    observeWriter("thread")
-    return threadWriter()
-  }
-
-  async function writerFor(): Promise<IndexWriter> {
-    assertActive()
-    if (writer) return writer
-    writerStarting ??= startWriter().then(
-      (started) => {
-        writerStarting = null
-        if (disposed) {
-          started.dispose()
-          throw new Error("code graph index is disposed")
-        }
-        writer = started
-        return started
-      },
-      (error: unknown) => {
-        writerStarting = null
-        throw error
-      }
-    )
-    return writerStarting
+    reader = null
   }
 
   /**
-   * The read connection, opened once a writer has laid the file out (this
-   * process's or another's). Null until then. Reopened when the file was
-   * replaced (a layout reset or a corrupt-file rebuild).
+   * The connection to read, opened once a writer has laid the file out (this
+   * process's or another's). Null until then. Opened again when another file took
+   * its place (a new layout, a rebuild after damage).
    */
-  function readStore(): CodeGraphStore | null {
-    if (unavailable) return null
-    const target = cachePath ?? resolveCachePath()
-    if (target === ":memory:") return reader
+  function readStore(): IndexReader | null {
+    if (disposed || unavailable) return null
+    const target = resolveCachePath()
+    if (target === ":memory:") return memory
     let ino: number | null
     try {
       ino = fs.statSync(target).ino
     } catch {
       ino = null
     }
-    if (reader && readerIno === ino) return reader
-    if (reader) {
-      try {
-        reader.close()
-      } catch {
-        /* the old file is gone */
-      }
-      reader = null
-    }
+    if (reader && reader.ino === ino) return reader.store
+    closeReader()
     if (ino === null) return null
     try {
-      reader = createStore({ dbPath: target, reader: true })
-      readerIno = ino
+      reader = { store: createStore({ dbPath: target, reader: true }), ino }
+      return reader.store
     } catch (error) {
-      noteUnavailable(error)
-      if (!(error instanceof IndexLayoutNotReadyError)) {
-        // A file another writer holds mid-reset, or a binding problem the
-        // writer reports; queries wait for the next sync either way.
-      }
-      reader = null
+      if (error instanceof CodeGraphUnavailableError) unavailable = error
+      // Not laid out yet, or held by the writer that is doing it: the next
+      // question tries again. Anything else the writer runs into as well.
+      if (!(error instanceof IndexLayoutNotReadyError)) failure ??= messageOf(error)
+      return null
     }
-    return reader
   }
 
-  /** The open store; the query methods run only after `ensureIndexed()`. */
-  function openStore(): CodeGraphStore {
-    assertActive()
-    const store = indexed ? readStore() : null
-    if (!store) throw new Error("code graph is not indexed; await ensureIndexed() first")
-    return store
+  function graphOf(store: IndexReader): Graph {
+    if (graph?.store !== store) graph = { store, graph: createGraph(store) }
+    return graph.graph
   }
 
-  function applyReport(report: WriterSyncReport): void {
-    oversizedPaths = new Set(report.oversized)
+  // ---- changes heard of ----
+
+  /** Changed paths the index does not reflect yet. */
+  const pending = new Set<string>()
+  /** Those the running update looks at. */
+  let inFlight: readonly string[] = []
+  /** Something may have changed that nobody can name. */
+  let inDoubt = true
+  let isChecking = false
+  /** Changes heard of so far, and how many of them the index reflects. */
+  let heard = 1
+  let reflected = 0
+  let failure: string | null = null
+  let failedAt = 0
+  /** When everything was last compared, if it was, and how long that took. */
+  let checkedAt: number | null = null
+  let checkTook = 0
+
+  let canonicalRoot = ""
+  let sourceFiles: SourceFiles
+  let texts: SourceTexts
+
+  function prepareRoot(): void {
+    if (canonicalRoot) return
+    canonicalRoot = fs.realpathSync(root)
+    sourceFiles = createSourceFiles(canonicalRoot)
+    texts = createSourceTexts(canonicalRoot, MAX_FILE_BYTES)
   }
 
-  async function runWriter(files: WriterFiles): Promise<WriterSyncReport> {
-    const active = await writerFor()
+  function note(rel: string): void {
+    pending.add(rel)
+    heard += 1
+  }
+
+  function doubt(): void {
+    inDoubt = true
+    heard += 1
+  }
+
+  /** Whether an event at `rel` can change the index. */
+  function matters(rel: string, event: "rename" | "change"): boolean {
+    const kind = sourceFiles.expected(rel)
+    if (kind === "none") return false
+    if (kind !== "other") return true
+    if (event === "change") return false
+    if (sourceFiles.classify(rel) === "directory") return true
     try {
-      const report = await active.sync(files)
-      assertActive()
-      applyReport(report)
-      return report
-    } catch (error) {
-      noteUnavailable(error)
-      throw error
+      // It may have been a directory with indexed files in it.
+      return (readStore()?.listFiles({ under: rel, limit: 1 }).length ?? 0) > 0
+    } catch {
+      return true
     }
   }
 
-  /** Full build (or warm delta): index every changed/new file, drop the gone. */
-  async function buildAll(): Promise<void> {
-    await runWriter("all")
-    indexed = true
-    lastSyncAt = now()
+  function hear(rel: string, event: "rename" | "change"): void {
+    if (disposed || !matters(rel, event)) return
+    if (sourceFiles.expected(rel) === "rules") sourceFiles.refresh()
+    note(rel)
+    updateWhenQuiet()
   }
 
-  function maybeStartWatcher(): void {
-    assertActive()
-    if (!wantsWatch || watcher || !indexed) return
-    watcher = startWatcher(root, {
-      accept: (abs) => isSupportedFile(abs) || path.basename(abs) === ".gitignore",
-      onChange: (absPaths) => {
-        for (const abs of absPaths) {
-          const rel = toRel(abs)
-          if (rel) pendingPaths.add(rel)
+  let quiet: ReturnType<typeof setTimeout> | null = null
+  function updateWhenQuiet(): void {
+    if (quiet) clearTimeout(quiet)
+    quiet = setTimeout(() => {
+      quiet = null
+      if (!disposed && reflected < heard) void update()
+    }, QUIET_MS)
+    quiet.unref?.()
+  }
+
+  let wantsWatch = opts.watch === true
+  let watcher: Watcher | null = null
+  let cannotWatch = false
+
+  function maybeWatch(): void {
+    if (!wantsWatch || watcher || cannotWatch || disposed) return
+    watcher = (opts.startWatcher ?? startWatcher)(canonicalRoot, {
+      onChange: hear,
+      onLost(stopped) {
+        if (disposed) return
+        if (stopped) {
+          watcher = null
+          cannotWatch = true
         }
+        doubt()
+        updateWhenQuiet()
       },
     })
+    cannotWatch = watcher === null
+    // Whatever happened before now, it did not report.
+    if (watcher) doubt()
   }
 
-  async function ensureIndexed(): Promise<void> {
+  // ---- updating ----
+
+  let updating: Promise<void> | null = null
+
+  /** Bring the index up to date with what was heard of until now, or with everything. */
+  function update(everything = false): Promise<void> {
     assertActive()
-    if (unavailable) throw unavailable
-    if (!initPromise) {
-      initPromise = buildAll()
-        .then(() => maybeStartWatcher())
-        .catch((err: unknown) => {
-          initPromise = null
-          throw err
-        })
+    if (!updating) {
+      opts.onBusy?.(true)
+      updating = runUpdate(everything).finally(() => {
+        updating = null
+        opts.onBusy?.(false)
+      })
+      // Whoever waits for it sees the failure; it is also kept for the coverage.
+      updating.catch(() => undefined)
     }
-    return initPromise
+    return updating
+  }
+
+  async function runUpdate(everything: boolean): Promise<void> {
+    if (quiet) clearTimeout(quiet)
+    quiet = null
+    const upTo = heard
+    const wasInDoubt = inDoubt
+    const compareAll = everything || inDoubt || pending.size > MANY_PATHS
+    const paths = [...pending]
+    pending.clear()
+    inFlight = paths
+    inDoubt = false
+    isChecking = wasInDoubt
+    const startedAt = now()
+    let wasBuilt = false
+    try {
+      const active = startedWriter()
+      wasBuilt = isBuilt()
+      let report = compareAll
+        ? await (wasBuilt ? active.sync("all") : inBuildTurn(() => active.sync("all")))
+        : await active.sync(paths)
+      assertActive()
+      // What was written in a directory between looking there and watching it went
+      // unreported. New ones are rare after the first look.
+      const fresh = watcher?.cover(report.directories) ?? []
+      if (fresh.length > 0) {
+        const again = await active.sync(compareAll ? "all" : fresh)
+        assertActive()
+        if ((watcher?.cover(again.directories) ?? []).length > 0) doubt()
+        report = { ...again, failure: again.failure ?? report.failure }
+      }
+      reflected = Math.max(reflected, upTo)
+      failure = report.failure
+      if (failure) failedAt = now()
+      if (compareAll) {
+        // A first build says nothing about what comparing takes.
+        checkTook = wasBuilt ? now() - startedAt : 0
+        checkedAt = now()
+      }
+    } catch (error) {
+      if (disposed) throw error
+      for (const rel of paths) pending.add(rel)
+      inDoubt ||= wasInDoubt
+      failure = messageOf(error)
+      failedAt = now()
+      if (error instanceof CodeGraphUnavailableError) unavailable = error
+      throw error
+    } finally {
+      inFlight = []
+      isChecking = false
+    }
+  }
+
+  /** Whether a first build has finished, in this process or another. */
+  function isBuilt(): boolean {
+    const store = readStore()
+    if (!store) return false
+    return store.fact("building") === null && (checkedAt !== null || store.fileCounts().indexed > 0)
+  }
+
+  async function refresh({ waitMs, signal }: QueryOptions = {}): Promise<void> {
+    assertActive()
+    signal?.throwIfAborted()
+    if (unavailable) throw unavailable
+    prepareRoot()
+    maybeWatch()
+    const since = checkedAt === null ? Infinity : now() - checkedAt
+    if (!watcher && !inDoubt)
+      if (since >= Math.max(UNWATCHED_CHECK_MS, checkTook * UNWATCHED_CHECK_SHARE)) doubt()
+    // Files an environment failure kept out are looked at again, but not by every question.
+    if (failure && reflected >= heard && now() - failedAt >= RETRY_MS) heard += 1
+
+    const wanted = heard
+    if (reflected >= wanted) {
+      if (since >= WATCHED_CHECK_MS) void update(true)
+      return
+    }
+    const limit = waitMs ?? (checkedAt === null ? FIRST_WAIT_MS : CHANGE_WAIT_MS)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
+    const over = new Promise<"over">((resolve, reject) => {
+      timer = setTimeout(() => resolve("over"), limit)
+      onAbort = () => reject(signal!.reason)
+      signal?.addEventListener("abort", onAbort, { once: true })
+    })
+    over.catch(() => undefined)
+    try {
+      while (reflected < wanted) if ((await Promise.race([update(), over])) === "over") return
+    } catch (error) {
+      assertActive()
+      if (signal?.aborted || unavailable) throw error
+      // What was indexed before still answers, with the failure in its coverage.
+      if ((readStore()?.fileCounts().indexed ?? 0) === 0) throw error
+    } finally {
+      clearTimeout(timer)
+      if (onAbort) signal?.removeEventListener("abort", onAbort)
+    }
+  }
+
+  // ---- answering ----
+
+  const NO_FILES = { indexed: 0, pending: 0, skipped: 0, incomplete: 0 }
+
+  function standing(): Answer {
+    const store = readStore()
+    const { revision, files, isFirst } = store
+      ? store.read(() => ({
+          revision: store.revision(),
+          files: store.fileCounts(),
+          isFirst: store.fact("building") !== null,
+        }))
+      : { revision: 0, files: NO_FILES, isFirst: true }
+    const building = isFirst || (checkedAt === null && files.indexed === 0)
+    return {
+      revision,
+      coverage: {
+        building,
+        unchecked: !building && (inDoubt || isChecking),
+        stale: [...new Set([...inFlight, ...pending])].sort(),
+        files,
+        failure,
+      },
+    }
+  }
+
+  function lookup(store: IndexReader | null, target: string): Lookup {
+    if (!store) return { node: null, candidates: [] }
+    const exact = store.nodeById(target)
+    if (exact) return { node: exact, candidates: [] }
+    for (const find of [store.nodesByQualifiedName, store.nodesByName]) {
+      const found = find(target, MAX_CANDIDATES)
+      if (found.length === 1) return { node: found[0]!, candidates: [] }
+      if (found.length > 1) return { node: null, candidates: found }
+    }
+    return { node: null, candidates: [] }
   }
 
   /**
-   * Re-index files known/likely changed since the last sync. When the watcher
-   * is active this processes only its pending set; otherwise it throttled-walks
-   * for content-hash deltas. With nothing to re-index it still relinks what
-   * an earlier writer left dirty.
+   * Ask once; when that turns up a change nobody had reported, bring the index up
+   * to date and ask again.
    */
-  async function performSync(): Promise<number> {
-    await ensureIndexed()
-    if (pendingPaths.size > 0 || now() - lastSyncAt >= SYNC_THROTTLE_MS) {
-      const pending = [...pendingPaths]
-      const fullScan =
-        pending.length === 0 || pending.some((rel) => path.basename(rel) === ".gitignore")
-      pendingPaths.clear()
-      try {
-        const report = await runWriter(fullScan ? "all" : pending)
-        if (fullScan) lastSyncAt = now()
-        return report.changed
-      } catch (error) {
-        for (const rel of pending) pendingPaths.add(rel)
-        throw error
-      }
-    }
-    // Reading first is free; the writer, and its lease, only when there is work.
-    if (!readStore()?.resolutionCurrent()) await runWriter("none")
-    return 0
+  async function answer<T>(options: QueryOptions, ask: () => Promise<T>): Promise<T> {
+    await refresh(options)
+    const before = heard
+    const first = await ask()
+    if (heard === before) return first
+    await refresh(options)
+    return ask()
   }
 
-  async function syncStale(): Promise<number> {
-    assertActive()
-    syncing ??= performSync().finally(() => {
-      syncing = null
-    })
-    return syncing
-  }
-
-  /** Verbatim source for a node's line range, cached per file+hash. */
-  function getSnippet(node: GraphNode | null | undefined): string {
-    if (!node || node.kind === "file") return ""
-    const rel = node.file_path
-    const lines = readLines(rel)
-    if (!lines) return ""
-    const start = Math.max(1, node.start_line)
-    const end = Math.min(lines.length, node.end_line || start)
-    return lines.slice(start - 1, end).join("\n")
-  }
-
-  function readLines(rel: string): string[] | null {
-    const fileRec = indexed ? readStore()?.getFile(rel) : null
-    if (!fileRec) return null
-    try {
-      const abs = sourcePath(rel)
-      if (abs && fs.statSync(abs).size <= MAX_FILE_BYTES) {
-        const bytes = fs.readFileSync(abs)
-        const hash = bunRuntime
-          ? new bunRuntime.CryptoHasher("sha1").update(bytes).digest("hex")
-          : crypto.createHash("sha1").update(bytes).digest("hex")
-        if (bytes.length <= MAX_FILE_BYTES && hash === fileRec.content_hash) {
-          return bytes.toString("utf-8").split(/\r?\n/)
+  async function search(
+    query: string,
+    options: SearchOptions = {}
+  ): Promise<Answer & { hits: SearchHit[] }> {
+    const { limit = DEFAULT_LIMIT, maxChars = DEFAULT_CHARS, signal } = options
+    return answer(options, async () => {
+      const hits: SearchHit[] = []
+      const store = readStore()
+      const words = queryWords(query)
+      if (store && limit > 0)
+        for (const { node, match, hash } of candidates(
+          store,
+          query,
+          options,
+          Math.max(20, limit * 2)
+        )) {
+          const text = await texts.read(node.file_path, hash)
+          signal?.throwIfAborted()
+          assertActive()
+          // A hit in a file that has changed since would show the wrong lines: the
+          // next one takes its place, and the file is named as not up to date.
+          if (!text) note(node.file_path)
+          else hits.push({ node, match, hash, source: excerptOf(text, node, maxChars, words) })
+          if (hits.length === limit) break
         }
-      }
-    } catch {
-      // A file may be replaced between discovery and reading.
-    }
-    pendingPaths.add(rel)
-    return null
+      return { ...standing(), hits }
+    })
   }
-
-  function toRel(abs: string): string | null {
-    const rel = path.relative(root, abs)
-    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null
-    return rel.split(path.sep).join("/")
-  }
-
-  // ---- query surface (consumed by the code-graph tools) ----
 
   return {
     root,
-    get binding() {
-      return reader?.binding ?? "sqlite?"
-    },
+    refresh,
+    search,
 
-    ensureIndexed,
-    syncStale,
-
-    search(query, { kind, limit }: { kind?: string; limit?: number } = {}) {
-      return openStore().searchNodes(query, { kind, limit })
-    },
-    getNode(idOrQname) {
-      return openStore().getNode(idOrQname)
-    },
-    getFile(rel) {
-      return openStore().getFile(rel)
-    },
-    snippetFor(node) {
-      return getSnippet(node)
-    },
-    callers(id, depth) {
-      return graph.callers(openStore(), id, depth)
-    },
-    callees(id, depth) {
-      return graph.callees(openStore(), id, depth)
-    },
-    impact(id, depth) {
-      return graph.impact(openStore(), id, depth)
-    },
-    files() {
-      return openStore().allFiles()
-    },
-
-    status() {
-      const store = indexed ? readStore() : null
-      const s: Omit<IndexStatus, "indexed" | "root" | "watching" | "pending"> = store
-        ? store.stats()
-        : {
-            fileCount: 0,
-            nodeCount: 0,
-            edgeCount: 0,
-            unresolvedCount: 0,
-            languages: {},
-            binding: this.binding,
-          }
-      return {
-        indexed,
-        root,
-        watching: !!watcher?.supported,
-        pending: pendingPaths.size,
-        ...(writerPlacement ? { writer: writerPlacement } : {}),
-        ...(writerFallback ? { writerFallback } : {}),
-        ...(unavailable ? { unavailable: unavailable.message } : {}),
-        ...s,
+    reportChanges(paths) {
+      if (disposed || !canonicalRoot) return
+      for (const absolute of paths) {
+        const rel = path.relative(canonicalRoot, canonicalisePartial(absolute))
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue
+        hear(rel.split(path.sep).join("/"), "rename")
       }
     },
 
-    progress() {
-      // Not only once indexed: while another writer builds, its files show here.
-      let files = 0
-      try {
-        files = readStore()?.fileCount() ?? 0
-      } catch {
-        /* the count is only a progress hint */
-      }
+    inspect: (target, options = {}) =>
+      answer(options, async () => {
+        const store = readStore()
+        const found = lookup(store, target)
+        const hash = found.node && store!.file(found.node.file)?.content_hash
+        let source: Excerpt | null = null
+        if (found.node && hash && found.node.kind !== "file") {
+          const text = await texts.read(found.node.file_path, hash)
+          options.signal?.throwIfAborted()
+          assertActive()
+          if (text) source = excerptOf(text, found.node, options.maxChars ?? DEFAULT_CHARS)
+          else note(found.node.file_path)
+        }
+        return { ...standing(), ...found, source }
+      }),
+
+    async traverse(target, { direction, waitMs, signal, ...options }) {
+      await refresh({ ...(waitMs !== undefined ? { waitMs } : {}), ...(signal ? { signal } : {}) })
+      const store = readStore()
+      if (!store) return { ...standing(), node: null, candidates: [], traversal: null }
+      return store.read(() => {
+        const found = lookup(store, target)
+        const traversal = found.node && graphOf(store)[direction](found.node.key, options)
+        return { ...standing(), ...found, traversal }
+      })
+    },
+
+    async files({ after, limit, under, troubled, ...options }) {
+      await refresh(options)
+      const page =
+        readStore()?.listFiles({
+          limit: limit + 1,
+          ...(after !== undefined ? { after } : {}),
+          ...(under !== undefined ? { under } : {}),
+          ...(troubled ? { troubled } : {}),
+        }) ?? []
+      const files = page.slice(0, limit)
       return {
+        ...standing(),
         files,
-        pending: pendingPaths.size,
+        next: page.length > limit ? files[files.length - 1]!.path : null,
+      }
+    },
+
+    async status() {
+      if (!disposed && !unavailable) refresh({ waitMs: 0 }).catch(() => undefined)
+      return {
+        ...standing(),
+        root,
+        watching: watcher !== null,
         ...(unavailable ? { unavailable: unavailable.message } : {}),
       }
     },
 
-    stalenessBanner() {
-      const skipped =
-        oversizedPaths.size > 0
-          ? `⚠️ ${oversizedPaths.size} source file(s) skipped because they exceed 5 MiB.`
-          : ""
-      if (pendingPaths.size === 0) return skipped
-      const sample = [...pendingPaths].slice(0, 5).join(", ")
-      return (
-        `⚠️ ${pendingPaths.size} file(s) changed on disk and are pending re-index ` +
-        `(${sample}${pendingPaths.size > 5 ? ", …" : ""}). Read them directly for current content.` +
-        (skipped ? ` ${skipped}` : "")
-      )
-    },
+    statistics: async () =>
+      readStore()?.stats() ?? { fileCount: 0, nodeCount: 0, relationCount: 0, languages: {} },
+
+    isBusy: () => updating !== null,
 
     watch() {
       wantsWatch = true
-      if (!disposed) maybeStartWatcher()
+      if (canonicalRoot) maybeWatch()
     },
 
     dispose() {
       if (disposed) return
       disposed = true
-      try {
-        watcher?.dispose()
-      } catch {
-        /* ignore */
-      }
+      if (quiet) clearTimeout(quiet)
+      watcher?.dispose()
       watcher = null
-      // The writer releases its lease and closes its own connection.
+      // The writer gives up its lease and closes its own connection.
       writer?.dispose()
       writer = null
+      closeReader()
       try {
-        reader?.close()
+        memory?.close()
       } catch {
-        /* ignore */
+        /* already closed */
       }
-      reader = null
-      initPromise = null
-      indexed = false
-      oversizedPaths.clear()
-      pendingPaths.clear()
+      memory = null
+      graph = null
+      pending.clear()
     },
   }
 }

@@ -2,17 +2,22 @@
  * A session's repository as a `retrieval-domain` member (ADR-0115 §12, D6,
  * D16, D18), provided by the retrieval module itself:
  *
- * - **Search.** The repository's Code Graph index finds the candidates for
- *   the query (symbols and Markdown sections, `./code-search.ts`); the kernel
- *   then scores them with every other requested domain's rows. A whole index
- *   is never handed over: a repository holds far more nodes than a turn
- *   could tokenize.
+ * - **Search.** The repository's Code Graph index finds and ranks the hits
+ *   for the query (symbols and Markdown sections, `./code-search.ts`), and
+ *   the kernel keeps that order (ADR-0282): the index knows names, their
+ *   parts and their weights, which a second keyword pass over snippets would
+ *   undo. A whole index is never handed over: a repository holds far more
+ *   nodes than a turn could tokenize.
+ * - **What may be missing.** A first build still running, files changed a
+ *   moment ago and files the parser could not read come as notes beside the
+ *   hits, so an empty answer is not read as "there is no such code".
  * - **No rebuild.** Code Graph re-indexes from the files as they change; a
  *   retrieval profile change does not touch it (the code domain has no
  *   vectors), so it lists no corpora.
- * - **No turn injection.** Code is searched only when an agent calls a tool
- *  : the `retrieval_*` tools search the run's working directory while
- *   Code Graph is on (Settings → Tools), on the desktop, the CLI and a Host.
+ * - **No turn injection.** Code is searched only when an agent calls a tool:
+ *   the `retrieval_*` tools search the run's working directory while Code
+ *   Graph is on (Settings → Tools, off by default), on the desktop, the CLI
+ *   and a Host.
  *
  * A hit's details (the whole node, its callers, its blast radius) are the
  * `codegraph_*` tools' to read, by the node id the row carries.
@@ -49,7 +54,7 @@ export function codeHitOf(row: RetrievalSearchRow): CodeSearchHit | undefined {
   return hitOfRow.get(row)
 }
 
-function rowFor(hit: CodeSearchHit): RetrievalSearchRow {
+function rowFor(hit: CodeSearchHit, rank: number): RetrievalSearchRow {
   const row: RetrievalSearchRow = {
     id: hit.id,
     sourceId: hit.file,
@@ -65,6 +70,8 @@ function rowFor(hit: CodeSearchHit): RetrievalSearchRow {
       startOffset: hit.startOffset,
       endOffset: hit.endOffset,
     },
+    // The index gives an order, no scale: the reciprocal rank says just that.
+    score: 1 / (rank + 1),
   }
   hitOfRow.set(row, hit)
   return row
@@ -94,14 +101,17 @@ const codeTools: RetrievalDomainTools<"code"> = {
           qualifiedName: hit.qualifiedName,
           startLine: hit.startLine,
           endLine: hit.endLine,
-          ...(hit.language ? { language: hit.language } : {}),
+          // The offsets cite the snippet; so do these lines when it is a part.
+          ...(hit.isCut ? { snippetLines: [hit.snippetStartLine, hit.snippetEndLine] } : {}),
+          language: hit.language,
+          match: hit.match,
         },
       })
     }
     return described
   },
   guidance:
-    "Code hits are symbols and Markdown sections of the session's repository; a hit's id is a Code Graph node id: codegraph_node reads its whole source, codegraph_callers / codegraph_callees / codegraph_impact follow its relations.",
+    "Code hits are symbols and Markdown sections of the session's repository, best first; match says whether the name, all words or only some of them were found. It is not a text search of whole files: for a string literal or an error message, search the files. A hit's id is a Code Graph node id: codegraph_node reads its whole source, codegraph_callers / codegraph_callees / codegraph_impact follow its relations. Reasons under degraded say what the answer may be missing.",
 }
 
 export const port: RetrievalDomainPortBase<"code"> = {
@@ -111,18 +121,24 @@ export const port: RetrievalDomainPortBase<"code"> = {
   rebuildCorpus: async () => ({ status: "gone" }),
   async searchRows(scope, signal, request) {
     const query = request?.query.trim() ?? ""
-    if (!query) return { rows: [], generationKey: "code:none" }
+    if (!query) return { rows: [], generationKey: "code:none", ranked: true }
     const result = await searchCodeIndex(
       {
         cwd: scope.cwd,
         sandbox: scope.sandbox,
         query,
-        limit: Math.max(1, request!.candidates),
+        limit: Math.max(1, request!.topK),
+        ...(scope.filter ? { filter: scope.filter } : {}),
       },
       signal
     )
     if (result.status === "unavailable") throw new RetrievalDomainUnavailableError(result.reason)
-    return { rows: result.hits.map(rowFor), generationKey: `code:${result.generation}` }
+    return {
+      rows: result.hits.map(rowFor),
+      generationKey: `code:${result.generation}`,
+      ranked: true,
+      notes: result.notes,
+    }
   },
   tools: codeTools,
 }

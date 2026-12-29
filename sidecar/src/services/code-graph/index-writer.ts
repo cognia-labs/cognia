@@ -1,12 +1,10 @@
 // The code index's writer: everything that changes `.cognia/codegraph.db`.
 //
-// It walks the repository, hashes and extracts changed files, writes them,
-// drops files that went away and relinks the references those writes left
-// dirty (`resolver-pass.ts`). The index service runs it on a worker thread
-// for a file-backed index (`index-writer-worker.ts`), so none of that work,
-// nor the disk waits of its commits, holds up the thread that serves agent
-// sessions; an in-memory index has no file another thread could open, so its
-// writer runs in-thread.
+// It finds out which files changed, reads them and replaces what they
+// contribute (`model.ts`). A changed file costs one read and one transaction,
+// however many files import it: no other file's rows depend on it, except which
+// file an import means, and that only changes when files come, go or are moved,
+// or the configuration that decides it does.
 //
 // Several processes open the same file: the desktop sidecar, a CLI, the tool
 // bridge each external agent engine starts. Only one writes at a time. Before
@@ -20,18 +18,18 @@ import fsp from "node:fs/promises"
 import path from "node:path"
 import crypto from "node:crypto"
 import { randomUUID } from "node:crypto"
-import fastGlob from "fast-glob"
 
-import { loadIgnoreGlobs } from "../../platform/fs/gitignore.ts"
-import { isSecretPath } from "../../platform/fs/secret-paths.ts"
-import { isSupportedFile, languageFor } from "./languages/index.ts"
-import { extractFile } from "./extractor.ts"
-import type { ExtractResult } from "./extractor.ts"
 import type { ExtractionPool } from "./extraction-pool.ts"
+import { extractFile } from "./extractor.ts"
+import { languageFor } from "./languages/index.ts"
+import { fileNode, lineCount, type ExtractedFile } from "./model.ts"
+import { createModuleResolver, type ModuleResolver } from "./module-resolver.ts"
+import { ParserUnavailableError } from "./parser.ts"
 import { stagedResourceDir, standaloneResourceDir } from "./resources.ts"
-import { resolvePending } from "./resolver-pass.ts"
+import { createSourceFiles, isTestFile, resolveSourcePath } from "./source-files.ts"
+import { fileTails } from "./specifiers.ts"
 import { createStore, isSqliteBusy } from "./store.ts"
-import type { CodeGraphStore } from "./store.ts"
+import type { FileRecord, IndexStore, StoredModule } from "./store.ts"
 
 /** Files larger than this are not indexed. */
 export const MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -45,6 +43,17 @@ const LEASE_POLL_MS = 1_000
 const OPEN_RETRY_MS = 50
 /** Attempts before giving up on a file that stays held (about a minute). */
 const OPEN_ATTEMPTS = 1_200
+/**
+ * What one transaction holds at most. A small change is one transaction, so that
+ * a query sees all of it or none; a build is many, and searchable as it goes.
+ */
+const BATCH_FILES = 64
+const BATCH_BYTES = 4 * 1024 * 1024
+/**
+ * A file last written this close to when it was indexed may have been written
+ * again since with the same time on it, so its content is compared.
+ */
+const RACY_MS = 2_000
 
 interface BunCryptoHasher {
   update(bytes: Uint8Array): BunCryptoHasher
@@ -75,56 +84,41 @@ export interface IndexWriterOptions {
   bunRuntime?: Partial<BunHashRuntime> | null
   /** Experimental: two process-wide extraction threads; omitted defaults to serial. */
   extractionWorkers?: 0 | 2
-  /** Pin discovery order for reproducible comparisons; omitted preserves glob order. */
-  fileOrder?: "lexical"
   onExtraction?: (event: ExtractionEvent) => void
   /** The store to write, when the caller already opened it (an in-memory index). */
-  store?: CodeGraphStore
+  store?: IndexStore
   /** Waits between lease checks; tests shorten it. */
   leasePollMs?: number
   /** How the store opens (tests stand in a busy file); omitted: `createStore`. */
-  openStore?: (dbPath: string) => CodeGraphStore
+  openStore?: (dbPath: string) => IndexStore
 }
 
 /** Which files a sync looks at. */
 export type WriterFiles =
-  /** Walk every file: a first build, or a periodic rescan for changes a watcher missed. */
+  /** Find out what changed anywhere: a first build, or after changes nobody reported. */
   | "all"
-  /** Only these repository-relative paths (a watcher's changes). */
+  /** Only these root-relative paths, files or directories, there or gone. */
   | readonly string[]
-  /** No file: only relink what earlier writes left dirty. */
-  | "none"
 
 export interface WriterSyncReport {
   /** Files written or dropped. */
   changed: number
-  /** Files skipped for exceeding {@link MAX_FILE_BYTES}, as of this sync. */
-  oversized: string[]
   /** Whether this sync waited for another writer's lease first. */
   waitedForLease: boolean
+  /**
+   * Why some files could not be read although nothing is wrong with them (a
+   * grammar that does not load). They keep what was indexed before and are tried
+   * again by the next sync.
+   */
+  failure: string | null
+  /** The covered directories this sync looked through. */
+  directories: string[]
 }
 
 export interface IndexWriter {
-  /** Bring the index up to date with `files`, then relink what the writes left dirty. */
+  /** Bring the index up to date with `files`. */
   sync(files: WriterFiles): Promise<WriterSyncReport>
   dispose(): void
-}
-
-/**
- * Resolve a repo-relative source path below `canonicalRoot` without following
- * any file or directory symlink or exposing secret paths.
- */
-export function resolveConfinedSourcePath(canonicalRoot: string, rel: string): string | null {
-  if (path.isAbsolute(rel) || rel.split(/[\\/]/).some((part) => !part || part.startsWith(".")))
-    return null
-  try {
-    const expected = path.join(canonicalRoot, rel)
-    if (isSecretPath(expected)) return null
-    if (fs.realpathSync(expected) !== expected || !fs.lstatSync(expected).isFile()) return null
-    return expected
-  } catch {
-    return null
-  }
 }
 
 export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
@@ -144,25 +138,36 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
     !standaloneResourceDir() &&
     !stagedResourceDir()
 
-  let store: CodeGraphStore | null = opts.store ?? null
+  let store: IndexStore | null = opts.store ?? null
+  /** Which file `store` is open on: the path may come to name another one. */
+  let storeIno: number | null = null
   let disposed = false
   let pool: ExtractionPool | null = null
   let workerFailed = false
   let serialTail: Promise<unknown> = Promise.resolve()
   let holdsLease = false
   let renewedAt = 0
-  let canonicalRoot: string | undefined
-  const oversizedPaths = new Set<string>()
+  /** Files a sync could not read for a reason that is not theirs. */
+  const retry = new Set<string>()
 
   function assertActive(): void {
-    if (disposed) throw new Error("code graph index is disposed")
+    if (disposed) throw new Error("code index is closed")
   }
 
   /** The open store; `sync` opens it first (`openWhenFree`). */
-  function openStore(): CodeGraphStore {
+  function openStore(): IndexStore {
     assertActive()
     if (!store) throw new Error("code graph writer store is not open")
     return store
+  }
+
+  /** The file at the index path, or null when there is none (or it is in memory). */
+  function currentIno(): number | null {
+    try {
+      return opts.dbPath === ":memory:" ? null : fs.statSync(opts.dbPath).ino
+    } catch {
+      return null
+    }
   }
 
   /**
@@ -170,29 +175,31 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
    * Another process opening the same new file at the same moment can make
    * the open fail busy at once; that is a wait, never a reason to fail.
    */
-  async function openWhenFree(): Promise<CodeGraphStore> {
+  async function openWhenFree(): Promise<IndexStore> {
+    // The cache directory may have been moved or deleted, and another writer may
+    // have built a new index at its place: write that one, not the lost one.
+    if (store && !opts.store && storeIno !== currentIno()) {
+      try {
+        store.close()
+      } catch {
+        /* the old file is gone */
+      }
+      store = null
+      holdsLease = false
+      fs.mkdirSync(path.dirname(opts.dbPath), { recursive: true })
+    }
     for (let attempt = 1; ; attempt += 1) {
       assertActive()
       if (store) return store
       try {
         store = opts.openStore ? opts.openStore(opts.dbPath) : createStore({ dbPath: opts.dbPath })
+        storeIno = currentIno()
         return store
       } catch (error) {
         if (!isSqliteBusy(error) || attempt >= OPEN_ATTEMPTS) throw error
       }
       await new Promise((resolve) => setTimeout(resolve, OPEN_RETRY_MS))
     }
-  }
-
-  // Discovery and direct reads must never follow a file or directory symlink
-  // below the selected root, including a path from a persisted graph.
-  function sourcePath(rel: string): string | null {
-    try {
-      canonicalRoot ??= fs.realpathSync(root)
-    } catch {
-      return null
-    }
-    return resolveConfinedSourcePath(canonicalRoot, rel)
   }
 
   function observeExtraction(event: ExtractionEvent): void {
@@ -203,7 +210,7 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
     }
   }
 
-  async function extract(rel: string, source: string): Promise<ExtractResult> {
+  async function extract(rel: string, source: string): Promise<ExtractedFile> {
     assertActive()
     if (workersEnabled && !workerFailed) {
       try {
@@ -247,6 +254,7 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
     for (;;) {
       assertActive()
       const current = await openWhenFree()
+      assertActive()
       const held = current.writeLease()
       // Look before writing: a read never waits on the other writer's commits.
       if (!held || held.owner === owner || held.expiresAt <= now()) {
@@ -291,19 +299,22 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
 
   // ---- indexing ----
 
-  /** Walk the tree → repo-relative source paths we can extract. */
-  async function listSourceFiles(): Promise<string[]> {
-    const ignore = await loadIgnoreGlobs(root)
-    const all = await fastGlob("**/*", {
-      cwd: root,
-      onlyFiles: true,
-      dot: false,
-      followSymbolicLinks: false,
-      suppressErrors: true,
-      ignore,
+  // Set up by the first sync: opening an index does not read the repository.
+  let canonicalRoot = ""
+  let sourceFiles: ReturnType<typeof createSourceFiles>
+  let resolver: ModuleResolver
+
+  function prepareRoot(): void {
+    if (canonicalRoot) return
+    canonicalRoot = fs.realpathSync(root)
+    sourceFiles = createSourceFiles(canonicalRoot)
+    resolver = createModuleResolver({
+      root: canonicalRoot,
+      files: () =>
+        openStore()
+          .allFiles()
+          .map((file) => file.path),
     })
-    const supported = all.filter((rel) => isSupportedFile(rel))
-    return opts.fileOrder === "lexical" ? supported.sort() : supported
   }
 
   async function hashFile(abs: string): Promise<{ hash: string; size: number; buf: Uint8Array }> {
@@ -316,103 +327,359 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
     return { hash: crypto.createHash("sha1").update(buf).digest("hex"), size: buf.length, buf }
   }
 
-  /** Re-extract a single file into the store (or delete it when gone). */
-  async function prepareOne(rel: string): Promise<() => boolean> {
-    assertActive()
-    const abs = sourcePath(rel)
-    const existing = openStore().getFile(rel)
-    const remove = () => {
-      if (!existing) return false
-      openStore().deleteFile(rel)
-      return true
+  /** What to write for one file, once everything about it has been read. */
+  interface Prepared {
+    bytes: number
+    /** Null when there is nothing to write. Returns whether a query can tell. */
+    commit: (() => boolean) | null
+    failure?: string
+  }
+
+  const NOTHING: Prepared = { bytes: 0, commit: null }
+
+  /** What the file system says about a file is what the index has already read. */
+  function isUnchanged(file: FileRecord, stat: fs.Stats): boolean {
+    if (file.content_hash === null && file.skipped === null) return false
+    if (file.content_hash === "") return false
+    const modified = Math.floor(stat.mtimeMs)
+    return (
+      file.size === stat.size &&
+      file.modified_at === modified &&
+      modified < (file.indexed_at ?? 0) - RACY_MS
+    )
+  }
+
+  /** Those of `paths`, all covered, whose size or times are not as indexed. */
+  async function changedByTimes(paths: readonly string[]): Promise<string[]> {
+    const records = new Map(
+      openStore()
+        .allFiles()
+        .map((file) => [file.path, file])
+    )
+    const changed: string[] = []
+    for (let at = 0; at < paths.length; at += 1) {
+      const rel = paths[at]!
+      const known = records.get(rel)
+      try {
+        if (!known || !isUnchanged(known, fs.statSync(path.join(canonicalRoot, rel))))
+          changed.push(rel)
+      } catch {
+        changed.push(rel)
+      }
+      if (at % 500 === 499) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        assertActive()
+      }
     }
-    if (!abs) return remove
+    return changed
+  }
+
+  async function prepareFile(rel: string, isCovered: boolean): Promise<Prepared> {
+    const known = openStore().fileByPath(rel)
+    const drop: Prepared = known
+      ? { bytes: 0, commit: () => (openStore().removeFile(known.id), true) }
+      : NOTHING
+    const abs = isCovered ? resolveSourcePath(canonicalRoot, rel) : null
+    if (!abs) return drop
     let stat: fs.Stats
     try {
       stat = await fsp.stat(abs)
     } catch {
-      return remove
+      return drop
     }
-    if (stat.size > MAX_FILE_BYTES) {
-      oversizedPaths.add(rel)
-      return remove
+    const times = { size: stat.size, modified_at: Math.floor(stat.mtimeMs), indexed_at: now() }
+    const skip = (reason: "too-large" | "unreadable"): Prepared => ({
+      bytes: 0,
+      commit: () => {
+        openStore().skipFile(register(rel), reason, times)
+        return known?.skipped !== reason
+      },
+    })
+    if (stat.size > MAX_FILE_BYTES) return skip("too-large")
+    let read: Awaited<ReturnType<typeof hashFile>>
+    try {
+      read = await hashFile(abs)
+    } catch {
+      return fs.existsSync(abs) ? skip("unreadable") : drop
     }
-    const { hash, size, buf } = await hashFile(abs)
     assertActive()
-    if (size > MAX_FILE_BYTES) {
-      oversizedPaths.add(rel)
-      return remove
+    if (read.size > MAX_FILE_BYTES) return skip("too-large")
+    if (known?.content_hash === read.hash)
+      return { bytes: 0, commit: () => (openStore().touchFile(known.id, times), false) }
+    const source = new TextDecoder().decode(read.buf)
+    let extracted: ExtractedFile
+    try {
+      extracted = await extract(rel, source)
+    } catch (error) {
+      assertActive()
+      const failure = error instanceof Error ? error.message : String(error)
+      // Not this file's fault: what is indexed of it stays, and it is tried again.
+      if (error instanceof ParserUnavailableError) return { ...NOTHING, failure }
+      extracted = {
+        language: languageFor(rel),
+        nodes: [fileNode(rel, path.posix.basename(rel), lineCount(source))],
+        modules: [],
+        relations: [],
+        links: [],
+        errors: [`could not be read: ${failure}`],
+      }
     }
-    oversizedPaths.delete(rel)
-    if (existing && existing.content_hash === hash) return () => false
-    const source = new TextDecoder().decode(buf)
-    const result = await extract(rel, source)
-    return () => {
-      openStore().replaceFileGraph(rel, {
-        nodes: result.nodes,
-        edges: result.edges,
-        unresolved: result.unresolved,
-        file: {
-          path: rel,
-          content_hash: hash,
-          language: result.language ?? languageFor(rel),
-          size,
-          modified_at: Math.floor(stat.mtimeMs),
-          indexed_at: now(),
-          node_count: result.nodes.length - 1,
-          errors: result.errors.length ? JSON.stringify(result.errors) : null,
-        },
-      })
-      return true
+    const targets = extracted.modules.map((specifier) => ({
+      specifier,
+      target: resolver.resolve(rel, specifier),
+    }))
+    return {
+      bytes: read.size,
+      commit: () => {
+        openStore().putFile(
+          register(rel),
+          { content_hash: read.hash, ...times, size: read.size },
+          extracted,
+          targets.map(({ specifier, target }) => ({ specifier, ...placeOf(target) }))
+        )
+        return true
+      },
     }
   }
 
-  async function indexFiles(paths: readonly string[]): Promise<number> {
-    let changed = 0
-    const width = workersEnabled && !workerFailed ? 2 : 1
-    for (let i = 0; i < paths.length; i += width) {
-      assertActive()
-      const batch = paths.slice(i, i + width)
-      const prepared = await Promise.all(batch.map(prepareOne))
+  /** The file's id, which it gets when it is first heard of. */
+  function register(rel: string): number {
+    const known = openStore().fileByPath(rel)
+    return known?.id ?? openStore().addFile(rel, languageFor(rel)!, isTestFile(rel))
+  }
+
+  /** A resolved specifier as the index stores it; a file it does not cover is missing from it. */
+  function placeOf(
+    target: ReturnType<ModuleResolver["resolve"]>
+  ): Pick<StoredModule, "state" | "target"> {
+    if (target.state !== "file") return { state: target.state, target: null }
+    const file = openStore().fileByPath(target.path)
+    return file ? { state: "file", target: file.id } : { state: "missing", target: null }
+  }
+
+  interface Outcome {
+    changed: number
+    failure: string | null
+    directories: string[]
+  }
+
+  async function indexFiles(
+    paths: readonly string[],
+    isCovered: (rel: string) => boolean,
+    outcome: Outcome
+  ): Promise<void> {
+    let batch: (() => boolean)[] = []
+    let bytes = 0
+    const flush = () => {
+      if (batch.length === 0) return
+      const commits = batch
+      batch = []
+      bytes = 0
       renewLease()
-      // Worker completion order cannot change store insertion, ranking or
-      // ambiguous-reference tie breaks. Commit in the original path order.
-      for (const commit of prepared) if (commit()) changed++
+      openStore().write(() => {
+        let visible = false
+        for (const commit of commits)
+          if (commit()) {
+            visible = true
+            outcome.changed += 1
+          }
+        return visible
+      })
     }
-    return changed
+    const width = workersEnabled && !workerFailed ? 2 : 1
+    for (let at = 0; at < paths.length; at += width) {
+      assertActive()
+      const group = paths.slice(at, at + width)
+      const prepared = await Promise.all(group.map((rel) => prepareFile(rel, isCovered(rel))))
+      assertActive()
+      // Committed in path order, whichever extraction finished first.
+      prepared.forEach((file, index) => {
+        const rel = group[index]!
+        if (file.failure === undefined) retry.delete(rel)
+        else {
+          retry.add(rel)
+          outcome.failure ??= file.failure
+        }
+        if (!file.commit) return
+        batch.push(file.commit)
+        bytes += file.bytes
+      })
+      if (batch.length >= BATCH_FILES || bytes >= BATCH_BYTES) {
+        flush()
+        // Let a dispose or a thread message in between two batches.
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+    }
+    flush()
+  }
+
+  /**
+   * Look `modules` up again and record where they lead now. Resolves to the
+   * files to read again: what a file takes from a package is not kept, so when an
+   * import turns out to mean a file after all, that part is missing.
+   */
+  function relink(modules: readonly StoredModule[]): string[] {
+    const moved: { module: StoredModule; to: Pick<StoredModule, "state" | "target"> }[] = []
+    const reread = new Set<number>()
+    const seen = new Set<number>()
+    for (const request of modules) {
+      if (seen.has(request.id)) continue
+      seen.add(request.id)
+      const file = openStore().file(request.file)
+      if (!file) continue
+      const to = placeOf(resolver.resolve(file.path, request.specifier))
+      if (to.state === request.state && to.target === request.target) continue
+      moved.push({ module: request, to })
+      if ((to.state === "outside") !== (request.state === "outside")) reread.add(request.file)
+    }
+    if (moved.length === 0) return []
+    renewLease()
+    openStore().write(() => {
+      for (const { module: request, to } of moved)
+        openStore().setModule(request.id, to.state, to.target)
+      for (const id of reread) openStore().expireFile(id)
+      return true
+    })
+    return [...reread].map((id) => openStore().file(id)!.path)
+  }
+
+  /** The files that decide how imports resolve, by content. */
+  async function readConfigs(paths: readonly string[]): Promise<Record<string, string>> {
+    const out: Record<string, string> = {}
+    for (const rel of paths) {
+      try {
+        out[rel] = (await hashFile(path.join(canonicalRoot, rel))).hash
+      } catch {
+        // Gone again.
+      }
+    }
+    return out
+  }
+
+  /** What a set of reported paths comes to: files to look at, and what else to redo. */
+  function expand(
+    paths: readonly string[],
+    known: Readonly<Record<string, string>>
+  ): { files: string[]; configs: string[]; directories: string[] } | "all" {
+    const files = new Set<string>()
+    const configs = new Set<string>()
+    const directories: string[] = []
+    for (const reported of paths) {
+      const rel = path.posix.normalize(reported).replace(/\/$/, "")
+      const kind = sourceFiles.classify(rel)
+      if (kind === "rules") return "all"
+      if (kind === "config") configs.add(rel)
+      if (kind === "directory") {
+        const below = sourceFiles.list(rel)
+        for (const file of below.sources) files.add(file)
+        for (const config of below.configs) configs.add(config)
+        directories.push(...below.directories)
+      }
+      if (kind === "source") files.add(rel)
+      // Whatever was indexed at or below this path may be gone.
+      for (const file of openStore().listFiles({ under: rel, limit: Number.MAX_SAFE_INTEGER }))
+        files.add(file.path)
+      for (const config of Object.keys(known))
+        if (config === rel || config.startsWith(`${rel}/`)) configs.add(config)
+      // A removed ignore file is reported by a name that is no longer there.
+      if (path.posix.basename(rel) === ".gitignore") return "all"
+    }
+    return { files: [...files].sort(), configs: [...configs].sort(), directories }
+  }
+
+  async function update(files: WriterFiles): Promise<Outcome> {
+    const outcome: Outcome = { changed: 0, failure: null, directories: [] }
+    const current = openStore()
+    const known = JSON.parse(current.fact("config") ?? "{}") as Record<string, string>
+    const requested = files === "all" ? "all" : expand([...files, ...retry], known)
+
+    let look: string[]
+    let configs: Record<string, string>
+    let isCovered: (rel: string) => boolean
+    if (requested === "all") {
+      sourceFiles.refresh()
+      const onDisk = sourceFiles.list()
+      const covered = new Set(onDisk.sources)
+      isCovered = (rel) => covered.has(rel)
+      look = [
+        ...current
+          .allFiles()
+          .map((file) => file.path)
+          .filter((rel) => !covered.has(rel)),
+        ...onDisk.sources,
+      ]
+      configs = await readConfigs(onDisk.configs)
+      // Installing packages links those of a workspace, and changes nothing else.
+      const installed = fs.statSync(path.join(canonicalRoot, "node_modules"), {
+        throwIfNoEntry: false,
+      })
+      if (installed) configs["node_modules"] = String(Math.floor(installed.mtimeMs))
+      outcome.directories = onDisk.directories
+    } else {
+      look = requested.files
+      outcome.directories = requested.directories
+      const covered = new Set(look.filter((rel) => sourceFiles.classify(rel) === "source"))
+      isCovered = (rel) => covered.has(rel)
+      configs = { ...known }
+      for (const rel of requested.configs) delete configs[rel]
+      Object.assign(configs, await readConfigs(requested.configs))
+    }
+    assertActive()
+
+    const added = look.filter((rel) => isCovered(rel) && !current.fileByPath(rel))
+    const removed = look.filter((rel) => !isCovered(rel))
+    const isMoved = added.length > 0 || removed.length > 0
+    const configText = JSON.stringify(configs, Object.keys(configs).sort())
+    const isConfigured = configText !== JSON.stringify(known, Object.keys(known).sort())
+    if (isMoved || isConfigured) resolver.refresh()
+
+    const isFirst = current.fileCounts().indexed === 0 && added.length > 0
+    if (added.length > 0 || isFirst || isConfigured) {
+      renewLease()
+      // Known from the start: imports of a file not read yet find it, and a
+      // query can say how much is still to come.
+      current.write(() => {
+        if (isFirst) current.setFact("building", "1")
+        for (const rel of added) register(rel)
+        if (isConfigured) current.setFact("config", configText)
+        return added.length > 0
+      })
+    }
+
+    // Importers of a file that goes away look for another one.
+    const unresolved: StoredModule[] = removed.flatMap((rel) =>
+      current.modulesMeaning(current.fileByPath(rel)!.id)
+    )
+    // A path somebody named is read whatever its times say: they can be set back.
+    const toRead = requested === "all" ? await changedByTimes(look.filter(isCovered)) : null
+    await indexFiles(toRead ? [...removed, ...toRead] : look, isCovered, outcome)
+
+    if (isConfigured && !isFirst) unresolved.push(...current.allModules())
+    else if (!isFirst)
+      for (const rel of added) {
+        const { nearest, farther } = fileTails(rel)
+        unresolved.push(...current.modulesWithTail(nearest, false))
+        unresolved.push(...current.modulesWithTail(farther, true))
+      }
+    if (unresolved.length > 0) {
+      const reread = relink(unresolved.map((module) => current.module(module.id) ?? module))
+      if (reread.length > 0) await indexFiles(reread, () => true, outcome)
+    }
+    if (current.fact("building") !== null && files === "all")
+      current.write(() => (current.setFact("building", null), true))
+    return outcome
   }
 
   async function sync(files: WriterFiles): Promise<WriterSyncReport> {
     assertActive()
     const waitedForLease = await takeLease()
     try {
+      prepareRoot()
+      // An index that was never finished has to be built first, whatever changed.
       const current = openStore()
-      let changed = 0
-      if (files !== "none") {
-        const onDisk = await listSourceFiles()
-        const onDiskSet = new Set(onDisk)
-        changed += await indexFiles(
-          files === "all" ? onDisk : files.filter((rel) => onDiskSet.has(rel))
-        )
-        // Drop files removed from disk since the last index.
-        for (const f of current.allFiles()) {
-          if (!onDiskSet.has(f.path)) {
-            current.deleteFile(f.path)
-            changed++
-          }
-        }
-        for (const rel of oversizedPaths) if (!onDiskSet.has(rel)) oversizedPaths.delete(rel)
-      }
-      // Relink what these writes left dirty, and what a writer before this one
-      // left (the dirty names outlive it).
-      await resolvePending(current, {
-        stopped: () => disposed,
-        yieldBetweenPages: async () => {
-          renewLease()
-          await new Promise<void>((resolve) => setImmediate(resolve))
-        },
-      })
-      return { changed, oversized: [...oversizedPaths], waitedForLease }
+      const isBuilt = current.fact("building") === null && current.fileCounts().indexed > 0
+      const outcome = await update(isBuilt ? files : "all")
+      return { ...outcome, waitedForLease }
     } finally {
       releaseLease()
     }
@@ -435,7 +702,7 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
         }
       }
       store = null
-      oversizedPaths.clear()
+      retry.clear()
     },
   }
 }

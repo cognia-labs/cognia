@@ -2,7 +2,7 @@
 // The same module is also the worker entry, including after esbuild splitting.
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads"
 import { extractFile } from "./extractor.ts"
-import type { ExtractResult } from "./extractor.ts"
+import type { ExtractedFile } from "./model.ts"
 
 const ROLE = "cognia-code-graph-extraction"
 if (!isMainThread && workerData?.role === ROLE && parentPort) {
@@ -20,7 +20,7 @@ if (!isMainThread && workerData?.role === ROLE && parentPort) {
 }
 
 export interface ExtractionPool {
-  extract(filePath: string, source: string): Promise<ExtractResult>
+  extract(filePath: string, source: string): Promise<ExtractedFile>
   dispose(): void
 }
 interface PoolOptions {
@@ -33,7 +33,7 @@ interface Job {
   owner: symbol
   filePath: string
   source: string
-  resolve(result: ExtractResult): void
+  resolve(result: ExtractedFile): void
   reject(error: Error): void
   timer?: ReturnType<typeof setTimeout>
   cancelled?: boolean
@@ -128,7 +128,7 @@ function poolState(
         })
         slot.worker.on(
           "message",
-          (message: { id?: number; result?: ExtractResult; error?: string }) => {
+          (message: { id?: number; result?: ExtractedFile; error?: string }) => {
             if (!slots.includes(slot)) return
             const job = slot.job
             if (!job || message?.id !== job.id || !message.result || message.error) {

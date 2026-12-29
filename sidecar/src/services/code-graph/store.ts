@@ -9,18 +9,23 @@ import { createRequire } from "node:module"
 
 import { createSqliteStore } from "./store-sqlite.ts"
 import type { SqliteDatabase, SqliteDatabaseCtor } from "./store-sqlite.ts"
+import type { ExtractedFile, LinkRole, RelationKind } from "./model.ts"
+import type { ModuleTarget } from "./specifiers.ts"
 
 const require = createRequire(import.meta.url)
 
-// The graph model the store persists (the columns of ./schema.ts).
-
+/** A symbol, section or file as stored. `key` and `id` are certain within one revision. */
 export interface GraphNode {
+  key: number
   id: string
+  /** The file it is in (`files.id`), and that file's path and language. */
+  file: number
+  file_path: string
+  language: string
+  parent: number | null
   kind: string
   name: string
   qualified_name: string
-  file_path: string
-  language: string
   start_line: number
   start_col: number
   end_line: number
@@ -31,20 +36,89 @@ export interface GraphNode {
   is_exported: number
   is_async: number
   is_static: number
+  /** A later part of the Markdown section that is its parent. */
+  is_part: number
   return_type: string | null
-  updated_at: number
 }
 
-export interface GraphEdge {
-  source: string
-  target: string
-  kind: string
-  metadata: string | null
-  line: number | null
-  col: number | null
-  provenance: string
-  /** The reference a resolved edge links (`UnresolvedRef.id`); absent or null when extracted. */
-  ref_id?: number | null
+export type SkipReason = "too-large" | "unreadable"
+
+export interface FileRecord {
+  id: number
+  path: string
+  language: string
+  /** Null until the file has been indexed. */
+  content_hash: string | null
+  size: number | null
+  modified_at: number | null
+  indexed_at: number | null
+  first_node: number | null
+  last_node: number | null
+  /** JSON list of what could not be read in it. */
+  errors: string | null
+  skipped: SkipReason | null
+}
+
+/** A stored `ExtractedRelation`, its places as keys. */
+export interface StoredRelation {
+  source: number
+  kind: RelationKind
+  line: number
+  col: number
+  target: number | null
+  module: number | null
+  path: string | null
+  member: string | null
+  value: string | null
+}
+
+export interface StoredLink {
+  owner: number
+  role: LinkRole
+  name: string
+  target: number | null
+  module: number | null
+  path: string | null
+  instance: number
+}
+
+export interface StoredModule {
+  id: number
+  /** The file that names it. */
+  file: number
+  specifier: string
+  state: ModuleTarget["state"]
+  /** The file it means. */
+  target: number | null
+}
+
+/** A module as the writer resolved it: `target` is a file id. */
+export type ResolvedModule = Pick<StoredModule, "specifier" | "state" | "target">
+
+/** What limits a search, before the best hits are chosen. */
+export interface SearchFilter {
+  kinds?: readonly string[]
+  languages?: readonly string[]
+  /** Only files at or below one of these root-relative paths. */
+  paths?: readonly string[]
+  /** False leaves out test files. */
+  tests?: boolean
+}
+
+export interface FileCounts {
+  indexed: number
+  /** Known and not indexed yet. */
+  pending: number
+  skipped: number
+  /** Indexed, with parts the parser could not read. */
+  incomplete: number
+}
+
+export interface StoreStats {
+  fileCount: number
+  nodeCount: number
+  relationCount: number
+  languages: Record<string, number>
 }
 
 /** Who holds the index's write lease, and until when (epoch ms). */
@@ -53,127 +127,77 @@ export interface WriteLease {
   expiresAt: number
 }
 
-/** A name whose references need linking again, from `fromId` on. */
-export interface DirtyName {
-  name: string
-  fromId: number
+/** What queries read. Several calls agree with each other only inside `read`. */
+export interface IndexReader {
+  /** Run `fn` on one state of the index, whatever a writer commits meanwhile. */
+  read<T>(fn: () => T): T
+  /** Grows with every change a query can see. */
+  revision(): number
+  fact(key: string): string | null
+  fileCounts(): FileCounts
+  stats(): StoreStats
+  file(id: number): FileRecord | null
+  fileByPath(path: string): FileRecord | null
+  /** Files in path order, after `after`. */
+  listFiles(options: {
+    after?: string
+    limit: number
+    under?: string
+    troubled?: boolean
+  }): FileRecord[]
+  node(key: number): GraphNode | null
+  nodeById(id: string): GraphNode | null
+  nodesByQualifiedName(name: string, limit: number): GraphNode[]
+  nodesByName(name: string, limit: number): GraphNode[]
+  /** The symbols called `name` directly below `parent`, in source order. */
+  children(parent: number, name: string): GraphNode[]
+  relationsFrom(source: number): StoredRelation[]
+  relationsTo(target: number): StoredRelation[]
+  /** Relations to `path` of any module, or of the one at `module`. */
+  relationsAt(path: string, module?: number): StoredRelation[]
+  relationsNamed(member: string, limit: number): StoredRelation[]
+  module(id: number): StoredModule | null
+  modulesMeaning(file: number): StoredModule[]
+  modulesOf(file: number): StoredModule[]
+  links(owner: number, role: LinkRole, name?: string): StoredLink[]
+  linksThrough(module: number): StoredLink[]
+  /** Nodes matching a full-text expression, best first. */
+  search(expression: string, filter: SearchFilter, limit: number): GraphNode[]
+  /** Nodes with exactly this name or qualified name, exported ones first. */
+  searchName(name: string, filter: SearchFilter, limit: number): GraphNode[]
+  close(): void
 }
 
-/**
- * One batch of a resolution pass: drop the edges and marks of `refIds`, write
- * their new `edges` (each with its `ref_id`) and `resolvedIds`, and clear the
- * `finishedNames` whose references are all relinked.
- */
-export interface RelinkChange {
-  refIds: readonly number[]
-  edges: readonly GraphEdge[]
-  resolvedIds: readonly number[]
-  finishedNames: readonly string[]
-}
-
-export interface UnresolvedRef {
-  /** Assigned by the store on insert. */
-  id?: number
-  from_node_id: string
-  reference_name: string
-  reference_kind: string
-  line: number | null
-  col: number | null
-  candidates: string | null
-  file_path: string
-  language: string
-}
-
-export interface FileRecord {
-  path: string
-  content_hash: string
-  /** Null only for a file no extractor claims (the column is nullable). */
-  language: string | null
-  size: number
-  modified_at: number
-  indexed_at: number
-  node_count: number
-  errors: string | null
-}
-
-/** One full-text hit: the node and its relevance (higher is better). */
-export interface SearchHit {
-  node: GraphNode
-  score: number
-}
-
-/** One file's extracted graph, replaced as a unit. */
-export interface FileGraph {
-  nodes?: GraphNode[]
-  edges?: GraphEdge[]
-  unresolved?: UnresolvedRef[]
-  file?: FileRecord
-}
-
-export interface StoreStats {
-  fileCount: number
-  nodeCount: number
-  edgeCount: number
-  unresolvedCount: number
-  languages: Record<string, number>
-  binding: "sqlite"
-}
-
-/** The store contract `store.test.ts` runs against the SQLite store. */
-export interface CodeGraphStore {
-  binding: "sqlite"
-  upsertFile(rec: FileRecord): void
-  getFile(path: string): FileRecord | null
+/** What the writer needs besides. Changes happen inside `write`. */
+export interface IndexStore extends IndexReader {
+  /** One transaction; `revision` grows when `fn` resolves to true. */
+  write(fn: () => boolean): void
   allFiles(): FileRecord[]
-  deleteFile(path: string): void
-  insertNodes(list: readonly GraphNode[] | null | undefined): void
-  insertEdges(list: readonly GraphEdge[] | null | undefined): void
-  insertUnresolved(list: readonly UnresolvedRef[] | null | undefined): void
-  /**
-   * Transactional per-file replace: drop the file's existing graph, then
-   * insert the new nodes/edges/unresolved and upsert the file record.
-   */
-  replaceFileGraph(filePath: string, graph?: FileGraph): void
-  getNode(idOrQname: string): GraphNode | null
-  nodesByName(name: string): GraphNode[]
-  allNodes(): GraphNode[]
-  /** Full-text hits, best first; `score` is the negated BM25 rank (higher is better). */
-  searchNodes(query: unknown, opts?: { kind?: string | undefined; limit?: number }): SearchHit[]
-  edgesFrom(id: string, kind?: string): GraphEdge[]
-  edgesTo(id: string, kind?: string): GraphEdge[]
-  /**
-   * Up to `limit` names whose references need linking again, in name order,
-   * each from the reference id on that needs it. Every graph write records
-   * what it changed in its own transaction: a symbol's name and qualified
-   * name from 0, a new reference's name from its id, an import linked to a
-   * file that went away from that import's id.
-   */
-  dirtyNames(limit: number): DirtyName[]
-  /**
-   * When a file was added since the import references were last linked, mark
-   * every import reference's name dirty (an added file can be any of their
-   * targets) and clear that flag, in one transaction.
-   */
-  expandStaleImports(): void
-  /**
-   * Up to `limit` stored references (resolved or not) named `name`, in id
-   * order: from `fromId` on, after `afterId`.
-   */
-  referencesNamed(
-    name: string,
-    page: { fromId?: number; afterId?: number; limit: number }
-  ): UnresolvedRef[]
-  /** One batch of a resolution pass, written in one transaction. */
-  relinkReferences(change: RelinkChange): void
-  /**
-   * Whether every resolved edge is up to date: no dirty name and no added
-   * file the imports have not been relinked for. A pass that was interrupted
-   * (a crash, a quit) leaves this false, so the next sync resolves the rest
-   * even when no file changed.
-   */
-  resolutionCurrent(): boolean
-  /** How many files the index holds (cheap, unlike `stats`). */
-  fileCount(): number
+  addFile(path: string, language: string, isTest: boolean): number
+  /** Replace what the file contributes, with its modules in the file's order. */
+  putFile(
+    id: number,
+    record: Pick<FileRecord, "content_hash" | "size" | "modified_at" | "indexed_at">,
+    extracted: ExtractedFile,
+    modules: readonly ResolvedModule[]
+  ): void
+  /** The file was looked at and stays out of the index. */
+  skipFile(
+    id: number,
+    reason: SkipReason,
+    record: Pick<FileRecord, "size" | "modified_at" | "indexed_at">
+  ): void
+  /** Its content is unchanged, though its times or size were not. */
+  touchFile(id: number, record: Pick<FileRecord, "size" | "modified_at" | "indexed_at">): void
+  /** Have the file indexed again whatever its content hash. */
+  expireFile(id: number): void
+  /** Forget the file; imports that meant it are left without a target. */
+  removeFile(id: number): StoredModule[]
+  /** Modules whose tail is one of `tails`; `unresolved` leaves out those that mean a file. */
+  modulesWithTail(tails: readonly string[], unresolved: boolean): StoredModule[]
+  allModules(): StoredModule[]
+  setModule(id: number, state: ModuleTarget["state"], target: number | null): void
+  setFact(key: string, value: string | null): void
   /**
    * Take the write lease for `owner` until `now + ttlMs`, or renew it when
    * `owner` holds it: true then. False while another owner's lease is live.
@@ -183,10 +207,6 @@ export interface CodeGraphStore {
   releaseWriteLease(owner: string): void
   /** The lease as it stands (live or expired), or null when no one holds it. */
   writeLease(): WriteLease | null
-  unresolvedAll(): UnresolvedRef[]
-  deleteUnresolved(ids: Iterable<number | undefined>): void
-  stats(): StoreStats
-  close(): void
 }
 
 /** Prefer Bun's built-in SQLite, then retain the Node fallback for source hosts. */
@@ -278,7 +298,7 @@ export function createStore({
   dbPath: string
   reader?: boolean
   loadBinding?: () => SqliteDatabaseCtor | null
-}): CodeGraphStore {
+}): IndexStore {
   const Database = loadBinding()
   if (!Database) throw new CodeGraphUnavailableError("no-sqlite-binding", "")
   if (reader) return createSqliteStore(dbPath, Database, { reader: true })

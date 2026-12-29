@@ -35,6 +35,17 @@ export interface CodeParser {
   parse(source: unknown): ParsedTree
 }
 
+/**
+ * The parser or a grammar does not load, or gives no tree. That says nothing about
+ * the file being parsed, so nothing may be recorded about the file.
+ */
+export class ParserUnavailableError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "ParserUnavailableError"
+  }
+}
+
 /** Where web-tree-sitter looks for its own `tree-sitter.wasm` runtime. */
 export interface TreeSitterInitOptions {
   locateFile(file: string): string
@@ -113,7 +124,7 @@ async function ensureInit(): Promise<WebTreeSitter> {
       return mod
     })().catch((err: unknown) => {
       initPromise = null // allow a later retry
-      throw new Error(
+      throw new ParserUnavailableError(
         `web-tree-sitter runtime unavailable: ${(err as Error | null)?.message ?? err}`
       )
     })
@@ -132,7 +143,9 @@ async function loadLanguage(key: string): Promise<Language> {
       return mod.Language.load(bytes)
     })().catch((err: unknown) => {
       grammarCache.delete(key)
-      throw new Error(`failed to load grammar "${key}": ${(err as Error | null)?.message ?? err}`)
+      throw new ParserUnavailableError(
+        `failed to load grammar "${key}": ${(err as Error | null)?.message ?? err}`
+      )
     })
     grammarCache.set(key, pending)
   }
@@ -161,7 +174,8 @@ export async function getParser(grammarKey: string): Promise<CodeParser> {
     grammarKey,
     parse(source) {
       const tree = parser.parse(typeof source === "string" ? source : String(source ?? ""))
-      if (!tree) throw new Error(`parse produced no tree for grammar "${grammarKey}"`)
+      if (!tree)
+        throw new ParserUnavailableError(`parse produced no tree for grammar "${grammarKey}"`)
       // web-tree-sitter types its child lists `(Node | null)[]`, but a parsed
       // tree's `children` / `namedChildren` never hold null, so its nodes
       // satisfy the narrower `TreeNode` surface the extractor reads.

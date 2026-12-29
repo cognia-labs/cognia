@@ -33,6 +33,7 @@ import {
 } from "../../policy/permission/delegated-approval.ts"
 
 import { markTextOnlyGuards } from "./warm-pool.ts"
+import { buildCodeIndexHooks } from "../../hooks/code-index-changes.ts"
 import { buildLspHooks } from "../../hooks/lsp-diagnostics.ts"
 import { buildAgentHooks, mergeHookMaps } from "../../hooks/agent-hooks.ts"
 import { buildProfileToolHooks } from "./profile-hooks.ts"
@@ -532,6 +533,7 @@ export function buildAnthropicOptions({
             },
           })
         : undefined,
+      sendOptions.builtinTools?.codeGraph ? buildCodeIndexHooks(sendOptions.cwd) : undefined,
       buildAgentHooks(
         hooksWithoutNativeLayers(sendOptions.hooks, nativeLayers, nativeSettingWarnings),
         {

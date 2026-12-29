@@ -2,7 +2,9 @@
 // Resolver refresh preserves read/task/process state when a paused lease changes
 // its tool options; final disposal owns both resolver and process cleanup.
 import { makeLazyLspResolver } from "../services/lsp/lazy-resolver.ts"
+import { reportFileChanges } from "../services/code-graph/index-registry.ts"
 import { makeLazyCodeGraphResolver } from "../services/code-graph/lazy-resolver.ts"
+import { onFileUnlocked } from "./state/file-lock.ts"
 import { createReadTracker } from "./state/read-tracker.ts"
 import { createSessionTaskStore } from "./state/tasks.ts"
 import { createSessionBgShellRegistry } from "./state/host-background-shells.ts"
@@ -23,6 +25,10 @@ import { disposeSessionPartialRecoveries } from "./builtin/core-files/apply-patc
 import type { HostRpcCaller } from "./state/host-background-shells.ts"
 import type { BackgroundDelivery, BackgroundJobSettlement } from "./state/background-shells.ts"
 import { randomUUID } from "node:crypto"
+
+// What the tools write is in the next answer about the code, without waiting for the
+// file system to report it. The indexes are the process's, and so is this.
+onFileUnlocked((file) => reportFileChanges([file]))
 
 export type ToolSessionSendOptions = Parameters<typeof makeLazyLspResolver>[0]["sendOptions"] &
   Parameters<typeof makeLazyCodeGraphResolver>[0]["sendOptions"] & {

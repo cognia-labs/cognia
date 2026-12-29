@@ -17,6 +17,7 @@
 
 import type { CodeGraphSearchRequest } from "@cognia/agent-config-types"
 import { isTauri } from "@/lib/platform/detect"
+import type { RetrievalCodeFilter } from "@/types/modules/ports/retrieval-domain"
 import type { CodeSearchResult } from "../../sidecar/src/services/code-graph/index.ts"
 
 export type {
@@ -24,8 +25,11 @@ export type {
   CodeSearchResult,
 } from "../../sidecar/src/services/code-graph/index.ts"
 
+/** What a backend is asked: the feature call's request, limited to some of the code. */
+export type CodeSearchRequest = CodeGraphSearchRequest & { filter?: RetrievalCodeFilter }
+
 export type CodeSearchBackend = (
-  request: CodeGraphSearchRequest,
+  request: CodeSearchRequest,
   signal?: AbortSignal
 ) => Promise<CodeSearchResult>
 
@@ -53,15 +57,15 @@ const sidecarBackend: CodeSearchBackend = async (request, signal) => {
 
 function isResult(value: unknown): value is CodeSearchResult {
   if (!value || typeof value !== "object") return false
-  const result = value as { status?: unknown; hits?: unknown; reason?: unknown }
+  const result = value as { status?: unknown; hits?: unknown; notes?: unknown; reason?: unknown }
   return result.status === "ok"
-    ? Array.isArray(result.hits)
+    ? Array.isArray(result.hits) && Array.isArray(result.notes)
     : result.status === "unavailable" && typeof result.reason === "string"
 }
 
 /** Search the code index of the session at `request.cwd`. */
 export async function searchCodeIndex(
-  request: CodeGraphSearchRequest,
+  request: CodeSearchRequest,
   signal?: AbortSignal
 ): Promise<CodeSearchResult> {
   const backend = installed ?? (isTauri() ? sidecarBackend : undefined)

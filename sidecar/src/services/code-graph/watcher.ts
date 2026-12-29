@@ -1,97 +1,140 @@
-// Optional in-session file watcher.
+// Hears of changes below a directory as they happen.
 //
-// Uses `node:fs.watch` with recursive mode (supported on Windows + macOS; not
-// Linux). When recursive watching is unsupported it degrades to a no-op watcher
-// (`supported:false`) — the index-service then relies on per-query staleness
-// scans instead. Edits are debounced (default 2000ms, env-overridable) so a
-// burst collapses into a single `onChange(paths)` callback.
+// macOS and Windows report a whole tree through one watch. Elsewhere Node would
+// put a watch on every single file, dependencies included, so there each covered
+// directory is watched by itself (`cover`), which the indexer names as it finds
+// them.
+//
+// What a system reports is a hint, not a record: events are merged, lost under
+// load, and may come without a name. `onLost` says when that is known to have
+// happened; the caller compares with the files again.
 
 import fs from "node:fs"
 import path from "node:path"
 
-const MIN_DEBOUNCE = 100
-const MAX_DEBOUNCE = 60000
-
-/** The slice of `node:fs` the watcher uses, injectable for tests. */
+/** What the watcher needs of `node:fs`; tests stand in for it. */
 export interface WatchFs {
   watch(
-    root: string,
-    options: { recursive: boolean },
+    dir: string,
+    options: { recursive: boolean; persistent: boolean },
     listener: (event: string, filename: string | null) => void
-  ): { close(): void }
+  ): WatchHandle
+}
+
+export interface WatchHandle {
+  on(event: "error", listener: (error: Error) => void): unknown
+  close(): void
 }
 
 export interface WatcherOptions {
-  /** Absolute paths that changed within one debounce window. */
-  onChange: (paths: string[]) => void
-  accept?: (absPath: string) => boolean
-  debounceMs?: number
+  /**
+   * Something happened to this path, `/`-separated and relative to the root.
+   * `rename`: it may have come, gone or been replaced. `change`: only its content.
+   */
+  onChange: (rel: string, event: "rename" | "change") => void
+  /** Something changed and nobody knows what; `stopped` when nothing more will be reported. */
+  onLost: (stopped: boolean) => void
   fsImpl?: WatchFs
+  /** Whether one watch covers the tree below a directory. */
+  wholeTree?: boolean
 }
 
 export interface Watcher {
-  supported: boolean
+  /**
+   * Watch these directories, relative to the root, where a tree cannot be watched
+   * whole. Returns those that were not watched before: what happened in them until
+   * now was not reported.
+   */
+  cover(directories: readonly string[]): string[]
   dispose(): void
 }
 
-/** Resolve the debounce window from env, clamped to [100ms, 60s]. */
-export function resolveDebounceMs(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = Number(env.CODEGRAPH_WATCH_DEBOUNCE_MS)
-  if (!Number.isFinite(raw)) return 2000
-  return Math.max(MIN_DEBOUNCE, Math.min(MAX_DEBOUNCE, raw))
-}
+/** Start watching below `root`, a path without symbolic links; null where that is not possible. */
+export function startWatcher(root: string, opts: WatcherOptions): Watcher | null {
+  const { onChange, onLost, fsImpl = fs as WatchFs } = opts
+  const wholeTree =
+    opts.wholeTree ?? (process.platform === "darwin" || process.platform === "win32")
+  const handles = new Map<string, WatchHandle>()
+  let stopped = false
 
-/**
- * Start watching `root`. Returns `{ supported, dispose }`. `onChange` receives
- * an array of absolute paths that changed within a debounce window, already
- * filtered by `accept(absPath)` when provided.
- */
-export function startWatcher(root: string, opts: WatcherOptions): Watcher {
-  const { onChange, accept, fsImpl = fs } = opts
-  const debounceMs = opts.debounceMs ?? resolveDebounceMs()
-  const pending = new Set<string>()
-  let timer: ReturnType<typeof setTimeout> | null = null
-  let watcher: { close(): void } | null = null
+  function stop(): void {
+    stopped = true
+    for (const handle of handles.values()) close(handle)
+    handles.clear()
+  }
 
-  const flush = (): void => {
-    timer = null
-    if (pending.size === 0) return
-    const paths = [...pending]
-    pending.clear()
+  function close(handle: WatchHandle): void {
     try {
-      onChange(paths)
+      handle.close()
     } catch {
-      /* never let a sync error kill the watcher */
+      // Already closed by the system.
     }
   }
 
-  const schedule = (filename: string | null): void => {
-    if (!filename) return
-    const abs = path.isAbsolute(filename) ? filename : path.join(root, filename)
-    if (accept && !accept(abs)) return
-    pending.add(abs)
-    if (timer) clearTimeout(timer)
-    timer = setTimeout(flush, debounceMs)
-    if (typeof timer.unref === "function") timer.unref()
+  /** A watch holds on to the directory it was given, not to its name. */
+  function forget(rel: string): void {
+    for (const [dir, handle] of handles)
+      if (dir !== "" && (dir === rel || dir.startsWith(`${rel}/`))) {
+        close(handle)
+        handles.delete(dir)
+      }
+  }
+
+  function watch(dir: string): void {
+    const handle = fsImpl.watch(
+      path.join(root, dir),
+      // An index nobody asks is no reason to keep a process running.
+      { recursive: wholeTree, persistent: false },
+      (event, filename) => {
+        if (stopped) return
+        if (!filename) return onLost(false)
+        const name = filename.split(path.sep).join("/")
+        const rel = dir ? `${dir}/${name}` : name
+        const kind = event === "change" ? "change" : "rename"
+        if (kind === "rename" && !wholeTree) forget(rel)
+        onChange(rel, kind)
+      }
+    )
+    handle.on("error", () => {
+      if (stopped) return
+      if (!wholeTree && dir !== "" && !fs.existsSync(path.join(root, dir))) {
+        // The directory went away, which its parent reports.
+        close(handle)
+        handles.delete(dir)
+        return
+      }
+      stop()
+      onLost(true)
+    })
+    handles.set(dir, handle)
   }
 
   try {
-    watcher = fsImpl.watch(root, { recursive: true }, (_event, filename) => schedule(filename))
+    watch("")
   } catch {
-    return { supported: false, dispose() {} }
+    stop()
+    return null
   }
 
   return {
-    supported: true,
-    dispose() {
-      if (timer) clearTimeout(timer)
-      timer = null
-      pending.clear()
-      try {
-        watcher?.close()
-      } catch {
-        /* ignore */
+    cover(directories) {
+      if (wholeTree || stopped) return []
+      const added: string[] = []
+      for (const dir of directories) {
+        if (handles.has(dir)) continue
+        try {
+          watch(dir)
+          added.push(dir)
+        } catch {
+          if (!fs.existsSync(path.join(root, dir))) continue
+          // The system has no more watches to give: half a tree is worse than none.
+          stop()
+          onLost(true)
+          return []
+        }
       }
+      return added
     },
+    dispose: stop,
   }
 }

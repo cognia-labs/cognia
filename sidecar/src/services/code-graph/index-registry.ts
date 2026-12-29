@@ -3,15 +3,15 @@
 // Code search (`code-search.ts`) and every agent session's `codegraph_*` tools
 // (`lazy-resolver.ts`) ask for a repository's index here, so a process builds
 // and watches each repository once however many sessions use it: concurrent
-// syncs share the service's one sync in flight. The service stays open while
+// updates share the service's one update in flight. The service stays open while
 // anyone holds it and is disposed when the last holder lets go. Across
 // processes, the writer's lease keeps it to one build (`index-writer.ts`).
 
 import fs from "node:fs"
 import path from "node:path"
 
-import { createIndexService } from "./index-service.ts"
 import type { IndexService } from "./index-service.ts"
+import { createThreadedIndex } from "./index-worker.ts"
 
 /** A claim on a repository's index; `release` once, when done with it. */
 export interface IndexHold {
@@ -27,7 +27,7 @@ interface Entry {
 const entries = new Map<string, Entry>()
 
 /** How a repository's index is opened; tests swap it. */
-let openIndex = (root: string): IndexService => createIndexService({ root })
+let openIndex = (root: string): IndexService => createThreadedIndex({ root })
 
 /** Replace how indexes are opened (tests only); returns the previous opener. */
 export function setIndexOpener(
@@ -76,6 +76,21 @@ export function holdIndex(root: string, { watch = true }: { watch?: boolean } = 
         /* a failed close leaves nothing to retry */
       }
     },
+  }
+}
+
+/**
+ * Tell every open index about files this process wrote, moved or removed, by
+ * absolute path. The next question then waits for them, however late the file
+ * system reports them, or whether it does at all.
+ */
+export function reportFileChanges(paths: readonly string[]): void {
+  for (const { service } of entries.values()) {
+    try {
+      service.reportChanges(paths)
+    } catch {
+      /* whoever wrote the file has nothing to do with it; the watcher may still report it */
+    }
   }
 }
 

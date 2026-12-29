@@ -13,7 +13,7 @@ import assert from "node:assert/strict"
 import data from "../../../../lib/settings/builtin-tools-data.json" with { type: "json" }
 import { collectCogniaToolDefs } from "./registry.ts"
 import type { LazyLspResolver } from "../../services/lsp/lazy-resolver.ts"
-import type { CodeGraphIndex } from "../../services/code-graph/index-service.ts"
+import type { CodeIndex } from "../../services/code-graph/index-service.ts"
 import { READ_ONLY_TOOL_NAMES, TOOL_NAMES_BY_CATEGORY } from "../../policy/tool-catalog/catalog.ts"
 import { CORE_TOOL_NAMES } from "./core-files/index.ts"
 import { CODE_GRAPH_TOOL_NAMES } from "./code-graph/names.ts"
@@ -33,10 +33,7 @@ const fakeReadTracker = {
 const fakeLspResolver = { getDiagnostics: async () => [] } as unknown as LazyLspResolver
 // The code-graph tools are only built (not invoked) at collection time, so any
 // object satisfies the resolver-bound branch.
-const fakeCodeGraphResolver = {
-  syncStale: async () => {},
-  status: () => ({}),
-} as unknown as CodeGraphIndex
+const fakeCodeGraphResolver = {} as unknown as CodeIndex
 
 function collectAll(withBudget = false) {
   return collectCogniaToolDefs({

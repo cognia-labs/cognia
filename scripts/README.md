@@ -225,7 +225,8 @@ output is checked in, or harnesses tied to a specific record. Run them with
 | `dev/move-to-crate.mjs`                                            | Moves Rust modules from `src-tauri` into a crate without touching the shared index.                    |
 | `eval/certify/run-vendor-certification.mjs`, `rollback-bundle.mjs` | Billable vendor certification and its rollback (ADR-0090).                                             |
 | `eval/toolsearch-cache-probe.mjs`                                  | Wire-level tool-search cache experiment (`docs/evidence/2026-10-24-eval-tui-gap-audit.md`).            |
-| `eval/benchmarks/code-index-workers.mjs`, `host-first-request.mjs` | Host runtime measurements (`docs/evidence/2026-11-03-bun-host-runtime.md`).                            |
+| `eval/benchmarks/host-first-request.mjs`                           | Host runtime measurement (`docs/evidence/2026-11-03-bun-host-runtime.md`).                             |
+| `eval/benchmarks/code-index-{accuracy,workers}.mjs`                | Code index against the compiler, and its cost (`docs/evidence/2026-12-29-code-index-corrections.md`).  |
 | `gates/convergence/subsystem-deps.mjs`                             | Subsystem dependency inventory (`docs/research/feature-module-analysis-2026-11-04.md`).                |
 | `smoke/lark-live-smoke.mts`                                        | Live Lark smoke (`docs/content/docs/en/connectors/local-live-testing.mdx`).                            |
 | `smoke/lume-sandbox.mjs`                                           | Lume sandbox smoke (`docs/development/lume-sandbox.md`).                                               |

@@ -33,17 +33,13 @@ test("enabled with codeGraph + cwd, resolver exposes the query surface", () => {
   })
   assert.equal(r.codeGraphEnabled, true)
   for (const m of [
-    "ensureIndexed",
-    "syncStale",
+    "reportChanges",
     "search",
-    "getNode",
-    "getFile",
-    "callers",
-    "callees",
-    "impact",
+    "inspect",
+    "traverse",
     "files",
     "status",
-    "stalenessBanner",
+    "statistics",
   ] as const) {
     assert.equal(typeof r.codeGraphResolver![m], "function", m)
   }
@@ -61,9 +57,12 @@ test("the index service is built lazily (no .cognia until a query runs)", async 
   try {
     // Constructing the factory must not have indexed anything yet.
     assert.equal(fs.existsSync(path.join(root, ".cognia")), false)
+    // A write is no question: nobody has asked for an index yet.
+    r.codeGraphResolver!.reportChanges([path.join(root, "a.ts")])
+    assert.equal(fs.existsSync(path.join(root, ".cognia")), false)
     // First query builds the index.
-    await r.codeGraphResolver!.syncStale()
-    assert.ok(r.codeGraphResolver!.status().fileCount >= 1)
+    assert.equal((await r.codeGraphResolver!.search("a")).hits.length, 1)
+    assert.ok(fs.existsSync(path.join(root, ".cognia", "codegraph.db")))
   } finally {
     r.dispose()
   }
@@ -103,8 +102,8 @@ test("sandboxed graph indexing keeps its database inside a nested authorized wor
     log,
   })
   try {
-    await resolver.codeGraphResolver!.syncStale()
-    assert.equal(resolver.codeGraphResolver!.status().root, cwd)
+    await resolver.codeGraphResolver!.search("answer")
+    assert.equal((await resolver.codeGraphResolver!.status()).root, cwd)
     assert.equal(fs.existsSync(path.join(parent, ".cognia")), false)
   } finally {
     resolver.dispose()
@@ -130,7 +129,7 @@ test("sandboxed graph indexing rejects a cache symlink outside writable roots", 
   })
   try {
     assert.throws(
-      () => resolver.codeGraphResolver!.syncStale(),
+      () => resolver.codeGraphResolver!.search("x"),
       /outside authorized writable roots/
     )
     assert.deepEqual(await fsp.readdir(outside), [])
@@ -156,10 +155,10 @@ test("an in-scope cache symlink cannot authorize an out-of-scope index root", as
     },
   })
   try {
-    await resolver.codeGraphResolver!.syncStale()
-    assert.equal(resolver.codeGraphResolver!.status().root, cwd)
+    const { files } = await resolver.codeGraphResolver!.files({ limit: 10 })
+    assert.equal((await resolver.codeGraphResolver!.status()).root, cwd)
     assert.deepEqual(
-      resolver.codeGraphResolver!.files().map((file) => file.path),
+      files.map((file) => file.path),
       ["inside.ts"]
     )
   } finally {
@@ -184,9 +183,9 @@ test("an explicitly readable repository can use its authorized writable cache", 
     },
   })
   try {
-    await resolver.codeGraphResolver!.syncStale()
-    assert.equal(resolver.codeGraphResolver!.status().root, root)
-    assert.ok(resolver.codeGraphResolver!.files().some((file) => file.path === "outer.ts"))
+    const { files } = await resolver.codeGraphResolver!.files({ limit: 10 })
+    assert.equal((await resolver.codeGraphResolver!.status()).root, root)
+    assert.ok(files.some((file) => file.path === "outer.ts"))
   } finally {
     resolver.dispose()
     await fsp.rm(root, { recursive: true, force: true })

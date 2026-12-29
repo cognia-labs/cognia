@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { withFileLock, withFileLocks } from "./file-lock.ts"
+import { onFileUnlocked, withFileLock, withFileLocks } from "./file-lock.ts"
 
 test("withFileLock serializes work per key", async () => {
   const order: string[] = []
@@ -57,4 +57,30 @@ test("withFileLocks acquires deduplicated sorted locks without deadlock", async 
   const results = await Promise.all([first, second])
   assert.deepEqual(results, [1, 2])
   assert.deepEqual(events, ["first-start", "first-end", "second-start", "second-end"])
+})
+
+test("every file that was locked is announced before its tool goes on, failed or not", async () => {
+  const heard: string[] = []
+  const stop = onFileUnlocked((key) => void heard.push(key))
+  const stopFailing = onFileUnlocked(() => {
+    throw new Error("a listener's own trouble")
+  })
+  try {
+    await withFileLock("one", async () => undefined)
+    assert.deepEqual(heard, ["one"])
+    await assert.rejects(
+      withFileLock("two", async () => {
+        throw new Error("half written")
+      }),
+      /half written/
+    )
+    assert.deepEqual(heard, ["one", "two"])
+    await withFileLocks(["b", "a"], () => undefined)
+    assert.deepEqual(heard.slice(2).sort(), ["a", "b"])
+  } finally {
+    stop()
+    stopFailing()
+  }
+  await withFileLock("three", () => undefined)
+  assert.equal(heard.length, 4)
 })

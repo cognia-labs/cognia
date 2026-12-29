@@ -20,9 +20,9 @@
  *   reranker re-scores the pool, the kernel keeps the top-K within the token
  *   budget, and the heuristic grader can drop what stays weak.
  * - **Member-ranked domains.** A domain whose ranking is its own (memory,
- *   D33) hands over its hits best first. Searched alone, its order and scores
- *   stand; searched with others, its ranking and the kernel's are fused (RRF)
- *   before the top-K and the token budget are taken.
+ *   D33; code, ADR-0282) hands over its hits best first. Searched alone, its
+ *   order and scores stand; searched with others, its ranking and the kernel's
+ *   are fused (RRF) before the top-K and the token budget are taken.
  *
  * Keyword-only is a configured mode, not a degradation: without an embedding
  * the result is not marked degraded for the missing vector leg.
@@ -120,6 +120,8 @@ export interface RetrievalSearchResult {
   expansion?: "applied" | "pii-skip" | "failed"
   /** Why a member-ranked domain's own ranking is worse than its corpus allows. */
   memberReasons?: Array<{ domain: RetrievalDomainId; reason: RetrievalDegradeCode }>
+  /** What a domain says its rows may be missing, hits or not. */
+  domainNotes?: Array<{ domain: RetrievalDomainId; note: string }>
 }
 
 const EMPTY_RESULT = (limit: number): RetrievalSearchResult => ({
@@ -138,6 +140,7 @@ interface DomainRows {
   generationKey: string
   ranked?: true
   reasons?: readonly RetrievalDegradeCode[]
+  notes?: readonly string[]
 }
 
 /** A keyword index over a union of domain rows, keyed by `domain:id`. */
@@ -207,7 +210,7 @@ async function loadDomainRows(
       }
       try {
         const scope = scopes[domain] as never
-        const { rows, generationKey, ranked, reasons } = await member.searchRows(
+        const { rows, generationKey, ranked, reasons, notes } = await member.searchRows(
           scope,
           signal,
           request
@@ -218,6 +221,7 @@ async function loadDomainRows(
           generationKey,
           ...(ranked ? { ranked } : {}),
           ...(reasons?.length ? { reasons } : {}),
+          ...(notes?.length ? { notes } : {}),
         })
       } catch (error) {
         failed.push({ domain, reason: domainFailureReason(error) })
@@ -274,6 +278,25 @@ export async function searchRetrieval(input: SearchRetrievalInput): Promise<Retr
       topK,
     }),
   ])
+  const domainNotes = loaded.sets.flatMap(({ domain, notes }) =>
+    (notes ?? []).map((note) => ({ domain, note }))
+  )
+  const result = await rankRows(input, { query, topK, tokenLimit, runtime, loaded })
+  return domainNotes.length > 0 ? { ...result, domainNotes } : result
+}
+
+/** Rank the rows the domains handed over, and take the top-K within the token budget. */
+async function rankRows(
+  input: SearchRetrievalInput,
+  pass: {
+    query: string
+    topK: number
+    tokenLimit: number
+    runtime: RetrievalRuntime
+    loaded: Awaited<ReturnType<typeof loadDomainRows>>
+  }
+): Promise<RetrievalSearchResult> {
+  const { query, topK, tokenLimit, runtime, loaded } = pass
   const failedDomains = loaded.failed.map((failure) => failure.domain)
   // A member-ranked domain's own reasons count even when it found nothing.
   const byMember = loaded.sets.flatMap((set) =>
@@ -312,6 +335,7 @@ export async function searchRetrieval(input: SearchRetrievalInput): Promise<Retr
   const fused = fuseMemberRanked({
     scored,
     rankedSets,
+    keepRow: input.keepRow,
     topK,
     tokenLimit,
     memberReasons,
@@ -328,12 +352,13 @@ export async function searchRetrieval(input: SearchRetrievalInput): Promise<Retr
 function fuseMemberRanked(input: {
   scored: Omit<RetrievalSearchResult, "failedDomains" | "domainFailures"> | undefined
   rankedSets: readonly DomainRows[]
+  keepRow: SearchRetrievalInput["keepRow"]
   topK: number
   tokenLimit: number
   memberReasons: readonly RetrievalDegradeCode[]
   failed: ReadonlyArray<{ domain: RetrievalDomainId; reason: string }>
 }): RetrievalSearchResult {
-  const { scored, rankedSets, topK, tokenLimit } = input
+  const { scored, rankedSets, keepRow, topK, tokenLimit } = input
   const byKey = new Map<string, RetrievalSearchHit>()
   const rankings: Array<Array<{ id: string; score: number }>> = []
   if (scored && scored.hits.length > 0) {
@@ -346,8 +371,9 @@ function fuseMemberRanked(input: {
     )
   }
   for (const set of rankedSets) {
+    const rows = keepRow ? set.rows.filter((row) => keepRow(set.domain, row)) : set.rows
     rankings.push(
-      set.rows.slice(0, topK).map((row) => {
+      rows.slice(0, topK).map((row) => {
         const key = rowKey(set.domain, row.id)
         const score = row.score ?? 0
         byKey.set(key, { domain: set.domain, row, score })

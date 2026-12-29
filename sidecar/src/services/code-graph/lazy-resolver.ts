@@ -2,7 +2,7 @@
 //
 // Mirrors `src/services/lsp/lazy-resolver.ts`: the index (and thus the
 // better-sqlite3 / web-tree-sitter loads) is held only from the first tool
-// use, scoped to the session cwd, and degrades cleanly when unavailable. The
+// use, scoped to the session cwd. The
 // index itself is the process's one for that repository (`index-registry.ts`),
 // shared with code search and other sessions. Callers MUST invoke `dispose()`
 // at session end to let go of it.
@@ -13,7 +13,7 @@ import fs from "node:fs"
 import type { ProcessSandboxScope } from "../../platform/process/exec.ts"
 import { holdIndex } from "./index-registry.ts"
 import type { IndexHold } from "./index-registry.ts"
-import type { CodeGraphIndex, IndexService } from "./index-service.ts"
+import type { CodeIndex, IndexService } from "./index-service.ts"
 import { nearestRoot } from "../lsp/servers.ts"
 
 const ROOT_MARKERS = [".git", "package.json", "Cargo.toml", "pyproject.toml", "go.mod"]
@@ -87,7 +87,7 @@ export function makeLazyCodeGraphResolver({
 }: {
   sendOptions: CodeGraphSendOptions
   log?: (level: "info" | "warn" | "error", message: string) => void
-}): { codeGraphEnabled: boolean; codeGraphResolver: CodeGraphIndex | null; dispose(): void } {
+}): { codeGraphEnabled: boolean; codeGraphResolver: CodeIndex | null; dispose(): void } {
   const codeGraphEnabled = !!(sendOptions.builtinTools?.codeGraph && sendOptions.cwd)
   let hold: IndexHold | null = null
 
@@ -106,24 +106,16 @@ export function makeLazyCodeGraphResolver({
     return hold.service
   }
 
-  // A proxy that lazily builds the service on the first call. Every tool calls
-  // `syncStale()` (async) before any sync query, so the service always exists
-  // by the time a sync method runs — but ensureService() is cheap regardless.
-  const codeGraphResolver: CodeGraphIndex | null = codeGraphEnabled
+  // Opens the index with the first question asked of it, not with the session.
+  const codeGraphResolver: CodeIndex | null = codeGraphEnabled
     ? {
-        ensureIndexed: () => ensureService().ensureIndexed(),
-        syncStale: () => ensureService().syncStale(),
-        search: (...a) => ensureService().search(...a),
-        getNode: (...a) => ensureService().getNode(...a),
-        getFile: (...a) => ensureService().getFile(...a),
-        snippetFor: (...a) => ensureService().snippetFor(...a),
-        callers: (...a) => ensureService().callers(...a),
-        callees: (...a) => ensureService().callees(...a),
-        impact: (...a) => ensureService().impact(...a),
-        files: () => ensureService().files(),
+        reportChanges: (paths) => hold?.service.reportChanges(paths),
+        search: (...args) => ensureService().search(...args),
+        inspect: (...args) => ensureService().inspect(...args),
+        traverse: (...args) => ensureService().traverse(...args),
+        files: (...args) => ensureService().files(...args),
         status: () => ensureService().status(),
-        progress: () => ensureService().progress(),
-        stalenessBanner: () => ensureService().stalenessBanner(),
+        statistics: () => ensureService().statistics(),
       }
     : null
 

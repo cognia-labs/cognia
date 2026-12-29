@@ -7,12 +7,13 @@ import fsp from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
-import { heldIndexes, holdIndex, setIndexOpener } from "./index-registry.ts"
+import { heldIndexes, holdIndex, reportFileChanges, setIndexOpener } from "./index-registry.ts"
 import type { IndexService } from "./index-service.ts"
 
 /** A service that only counts what the registry does with it. */
 function fake(root: string) {
   const counts = { watch: 0, dispose: 0 }
+  const reported: string[] = []
   const service = {
     root,
     watch: () => {
@@ -21,8 +22,9 @@ function fake(root: string) {
     dispose: () => {
       counts.dispose += 1
     },
+    reportChanges: (paths: readonly string[]) => void reported.push(...paths),
   } as unknown as IndexService
-  return { service, counts }
+  return { service, counts, reported }
 }
 
 function withOpener(run: (opened: ReturnType<typeof fake>[]) => Promise<void> | void) {
@@ -104,6 +106,29 @@ test(
       ha.release()
       assert.equal(opened[1]!.counts.dispose, 0)
       hb.release()
+    } finally {
+      await fsp.rm(a, { recursive: true, force: true })
+      await fsp.rm(b, { recursive: true, force: true })
+    }
+  })
+)
+
+test(
+  "a written file is reported to every open index, and one that fails keeps none from hearing",
+  withOpener(async (opened) => {
+    const a = await fsp.mkdtemp(path.join(os.tmpdir(), "cg-registry-a-"))
+    const b = await fsp.mkdtemp(path.join(os.tmpdir(), "cg-registry-b-"))
+    try {
+      reportFileChanges(["/nobody/listens.ts"])
+      const holds = [holdIndex(a), holdIndex(b)]
+      opened[0]!.service.reportChanges = () => {
+        throw new Error("closing")
+      }
+      reportFileChanges([path.join(b, "x.ts")])
+      assert.deepEqual(opened[1]!.reported, [path.join(b, "x.ts")])
+      for (const hold of holds) hold.release()
+      reportFileChanges([path.join(b, "y.ts")])
+      assert.equal(opened[1]!.reported.length, 1)
     } finally {
       await fsp.rm(a, { recursive: true, force: true })
       await fsp.rm(b, { recursive: true, force: true })

@@ -5,8 +5,9 @@ import {
   languageFor,
   grammarKeyFor,
   isSupportedFile,
-  queriesFor,
+  descriptorFor,
   grammarAssets,
+  PARTIAL_LANGUAGES,
   SUPPORTED_LANGUAGES,
   GRAMMAR_KEYS,
   EXT_TO_LANGUAGE,
@@ -53,10 +54,10 @@ test("isSupportedFile reflects languageFor", () => {
   assert.equal(isSupportedFile("a.txt"), false)
 })
 
-test("queriesFor returns a bundle and throws for unknown", () => {
-  const ts = queriesFor("typescript")
-  assert.ok(ts.SYMBOL_TYPES.function_declaration)
-  assert.throws(() => queriesFor("cobol"), /unsupported language/)
+test("the partly followed languages are those read through a descriptor", () => {
+  for (const language of SUPPORTED_LANGUAGES)
+    assert.equal(descriptorFor(language) !== null, PARTIAL_LANGUAGES.has(language), language)
+  assert.equal(descriptorFor("cobol"), null)
 })
 
 test("SUPPORTED_LANGUAGES and GRAMMAR_KEYS are the expected sets", () => {

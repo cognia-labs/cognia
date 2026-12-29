@@ -37,7 +37,7 @@ async function loadCodeSearch(): Promise<CodeSearchModule> {
     loaded = await import("../../../sidecar/src/services/code-graph/index.ts")
   } else {
     // Loaded from the sidecar's own directory, so its SQLite binding, grammars
-    // and writer resolve there however the CLI itself was bundled.
+    // and worker resolve there however the CLI itself was bundled.
     const { resolveSidecarScript } = await import("./bootstrap")
     const entry = codeIndexEntry(path.dirname(resolveSidecarScript()))
     loaded = (await import(pathToFileURL(entry).href)) as CodeSearchModule
@@ -58,12 +58,8 @@ export function inProcessCodeSearch(
   return async (request, signal) => {
     signal?.throwIfAborted()
     const { searchCode } = await load()
-    const result = await searchCode({
-      cwd: request.cwd,
-      query: request.query,
-      ...(request.limit !== undefined ? { limit: request.limit } : {}),
-      sandbox: request.sandbox ?? null,
-    })
+    // Ends this caller's wait and its own work; the index goes on being built.
+    const result = await searchCode({ ...request, sandbox: request.sandbox ?? null }, signal)
     signal?.throwIfAborted()
     return result
   }

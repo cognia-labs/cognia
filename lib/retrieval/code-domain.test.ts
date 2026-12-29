@@ -1,12 +1,12 @@
 jest.mock("./code-search", () => ({ searchCodeIndex: jest.fn() }))
 
-import { searchCodeIndex, type CodeSearchHit } from "./code-search"
+import { searchCodeIndex, type CodeSearchHit, type CodeSearchResult } from "./code-search"
 import { NO_WORKING_DIRECTORY, codeHitOf, port } from "./code-domain"
 import { RetrievalDomainUnavailableError } from "./domain-errors"
 
 function hit(over: Partial<CodeSearchHit> = {}): CodeSearchHit {
   return {
-    id: "src/fmt.ts::formatInput::1",
+    id: "src/fmt.ts::formatInput",
     kind: "function",
     name: "formatInput",
     qualifiedName: "formatInput",
@@ -16,12 +16,32 @@ function hit(over: Partial<CodeSearchHit> = {}): CodeSearchHit {
     endLine: 3,
     signature: "function formatInput(s: string)",
     docstring: "Trims the input.",
+    match: "name",
     snippet: "export function formatInput(s: string) {\n  return s.trim()\n}",
-    score: 7.5,
-    contentHash: "a".repeat(40),
+    snippetStartLine: 1,
+    snippetEndLine: 3,
     startOffset: 0,
     endOffset: 58,
+    isCut: false,
+    contentHash: "a".repeat(40),
     ...over,
+  }
+}
+
+function found(hits: CodeSearchHit[], notes: string[] = []): CodeSearchResult {
+  return {
+    status: "ok",
+    root: "/repo",
+    hits,
+    generation: "gen-1",
+    coverage: {
+      building: false,
+      unchecked: false,
+      stale: [],
+      files: { indexed: 2, pending: 0, skipped: 0, incomplete: 0 },
+      failure: null,
+    },
+    notes,
   }
 }
 
@@ -30,9 +50,9 @@ const scope = { cwd: "/repo/src", sandbox: null }
 afterEach(() => jest.mocked(searchCodeIndex).mockReset())
 
 describe("code retrieval domain", () => {
-  it("hands the kernel the index's candidates for the query as rows", async () => {
+  it("hands over the index's hits in the index's order, as ranked rows", async () => {
     const section = hit({
-      id: "docs/a.md::docs/a.md#Format::4",
+      id: "docs/a.md::docs/a.md#Format",
       kind: "section",
       name: "Format",
       qualifiedName: "docs/a.md#Format",
@@ -42,25 +62,23 @@ describe("code retrieval domain", () => {
       docstring: "How input is formatted.",
       snippet: "## Format\n\nHow input is formatted.",
     })
-    jest.mocked(searchCodeIndex).mockResolvedValue({
-      status: "ok",
-      root: "/repo",
-      hits: [hit(), section],
-      generation: "gen-1",
-      pending: 0,
-    })
+    jest.mocked(searchCodeIndex).mockResolvedValue(found([section, hit()]))
     const result = await port.searchRows(scope, undefined, {
       query: " format ",
       candidates: 32,
       topK: 8,
     })
     expect(searchCodeIndex).toHaveBeenCalledWith(
-      { cwd: "/repo/src", sandbox: null, query: "format", limit: 32 },
+      { cwd: "/repo/src", sandbox: null, query: "format", limit: 8 },
       undefined
     )
     expect(result.generationKey).toBe("code:gen-1")
-    expect(result.rows.map((row) => row.id)).toEqual([hit().id, section.id])
-    const [fn] = result.rows
+    expect(result.ranked).toBe(true)
+    expect(result.rows.map((row) => [row.id, row.score])).toEqual([
+      [section.id, 1],
+      [hit().id, 0.5],
+    ])
+    const [, fn] = result.rows
     expect(fn).toMatchObject({
       sourceId: "src/fmt.ts",
       content: hit().snippet,
@@ -71,7 +89,24 @@ describe("code retrieval domain", () => {
     )
     expect(fn!.tokenCount).toBe(Math.ceil(hit().snippet.length / 4))
     expect(fn!.vectorCollection).toBeUndefined()
-    expect(codeHitOf(result.rows[1]!)?.kind).toBe("section")
+    expect(codeHitOf(result.rows[0]!)?.kind).toBe("section")
+  })
+
+  it("passes on the filter, the signal and what the answer may be missing", async () => {
+    jest.mocked(searchCodeIndex).mockResolvedValue(found([], ["The index is still being built."]))
+    const { signal } = new AbortController()
+    const filter = { paths: ["src"], tests: false }
+    const result = await port.searchRows({ ...scope, filter }, signal, {
+      query: "x",
+      candidates: 20,
+      topK: 5,
+    })
+    expect(searchCodeIndex).toHaveBeenCalledWith(
+      { cwd: "/repo/src", sandbox: null, query: "x", limit: 5, filter },
+      signal
+    )
+    expect(result.rows).toEqual([])
+    expect(result.notes).toEqual(["The index is still being built."])
   })
 
   it("reports the index's reason when code search is unavailable", async () => {
@@ -85,7 +120,11 @@ describe("code retrieval domain", () => {
   })
 
   it("searches nothing without a query, and has no corpora to rebuild", async () => {
-    expect(await port.searchRows(scope)).toEqual({ rows: [], generationKey: "code:none" })
+    expect(await port.searchRows(scope)).toEqual({
+      rows: [],
+      generationKey: "code:none",
+      ranked: true,
+    })
     expect(searchCodeIndex).not.toHaveBeenCalled()
     expect(await port.listCorpora()).toEqual([])
     expect(await port.rebuildCorpus("code:x", new AbortController().signal)).toEqual({
@@ -100,33 +139,47 @@ describe("code retrieval tools", () => {
   const turn = (fields: Record<string, unknown>) =>
     ({ host: "desktop", settings: null, hostDeps: {}, ...fields }) as never
 
-  it("search the run's working directory while Code Graph is on, on hosts with an index", () => {
+  const on = { builtinTools: { codeGraph: true } }
+  const cwd = { codeScope: { cwd: "/repo" } }
+
+  it("search the run's working directory, in its sandbox, while Code Graph is on", () => {
     const sandbox = { launcher: "x", writableRoots: ["/repo"], readableRoots: [], network: false }
-    expect(tools.scope(turn({ hostDeps: { codeScope: { cwd: "/repo", sandbox } } }))).toEqual({
-      cwd: "/repo",
-      sandbox,
-    })
-    expect(tools.scope(turn({ hostDeps: { codeScope: { cwd: "/repo" } } }))).toEqual({
-      cwd: "/repo",
-      sandbox: null,
-    })
-    expect(tools.scope(turn({ hostDeps: { codeScope: {} } }))).toEqual({
-      unavailable: NO_WORKING_DIRECTORY,
-    })
+    for (const host of ["desktop", "cli", "brain"]) {
+      expect(
+        tools.scope(
+          turn({ host, settings: on, hostDeps: { codeScope: { cwd: "/repo", sandbox } } })
+        )
+      ).toEqual({ cwd: "/repo", sandbox })
+      expect(tools.scope(turn({ host, settings: on, hostDeps: cwd }))).toEqual({
+        cwd: "/repo",
+        sandbox: null,
+      })
+    }
+    for (const hostDeps of [{}, { codeScope: {} }, { codeScope: { cwd: " " } }])
+      expect(tools.scope(turn({ settings: on, hostDeps }))).toEqual({
+        unavailable: NO_WORKING_DIRECTORY,
+      })
+  })
+
+  it("sit out by default, when switched off, and where there is no index", () => {
+    expect(tools.scope(turn({ hostDeps: cwd }))).toBeNull()
+    expect(tools.scope(turn({ settings: { builtinTools: {} }, hostDeps: cwd }))).toBeNull()
     const off = { builtinTools: { codeGraph: false } }
-    expect(tools.scope(turn({ settings: off, hostDeps: { codeScope: { cwd: "/r" } } }))).toBeNull()
+    expect(tools.scope(turn({ settings: off, hostDeps: cwd }))).toBeNull()
     for (const host of ["web", "mobile"])
-      expect(tools.scope(turn({ host, hostDeps: { codeScope: { cwd: "/r" } } }))).toBeNull()
+      expect(tools.scope(turn({ host, settings: on, hostDeps: cwd }))).toBeNull()
   })
 
   it("name a hit by its file and lines; code is read through Code Graph", async () => {
-    jest.mocked(searchCodeIndex).mockResolvedValue({
-      status: "ok",
-      root: "/repo",
-      hits: [hit()],
-      generation: "g",
-      pending: 0,
+    const cut = hit({
+      id: "src/big.ts::big",
+      file: "src/big.ts",
+      isCut: true,
+      endLine: 90,
+      snippetStartLine: 40,
+      snippetEndLine: 52,
     })
+    jest.mocked(searchCodeIndex).mockResolvedValue(found([hit(), cut]))
     const { rows } = await port.searchRows(scope, undefined, {
       query: "format",
       candidates: 5,
@@ -146,8 +199,10 @@ describe("code retrieval tools", () => {
         startLine: 1,
         endLine: 3,
         language: "typescript",
+        match: "name",
       },
     })
+    expect(described.get(cut.id)!.details).toMatchObject({ endLine: 90, snippetLines: [40, 52] })
     expect(tools.reader).toBeUndefined()
     expect(tools.guidance).toContain("codegraph_node")
   })

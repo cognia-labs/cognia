@@ -34,6 +34,7 @@ const failing = new Set<RetrievalDomainId>()
 const unavailable = new Map<RetrievalDomainId, string>()
 /** Domains that rank their own rows (memory, D33), with the reasons they report. */
 const ranking = new Map<RetrievalDomainId, readonly RetrievalDegradeCode[]>()
+const notes = new Map<RetrievalDomainId, string[]>()
 
 function member(domain: RetrievalDomainId): { module: string; port: RetrievalDomainPort } {
   return {
@@ -56,6 +57,7 @@ function member(domain: RetrievalDomainId): { module: string; port: RetrievalDom
                 ...(ranking.get(domain)!.length ? { reasons: ranking.get(domain) } : {}),
               }
             : {}),
+          ...(notes.has(domain) ? { notes: notes.get(domain) } : {}),
         }
       }),
     } as unknown as RetrievalDomainPort,
@@ -91,6 +93,7 @@ beforeEach(() => {
   failing.clear()
   unavailable.clear()
   ranking.clear()
+  notes.clear()
   jest.mocked(isRetrievalKillSwitchEngaged).mockResolvedValue(false)
   jest.mocked(loadPortCollection).mockResolvedValue({
     members: [member("project"), member("kb"), member("twin"), member("code"), member("memory")],
@@ -435,6 +438,37 @@ describe("searchRetrieval — member-ranked domains (D33)", () => {
     const first = result.hits.filter((hit) => hit.row.id === "m1" || hit.row.id === "k1")
     expect(first[0]!.score).toBeCloseTo(first[1]!.score)
     expect(result.hits.every((hit) => hit.score < 0.1)).toBe(true)
+  })
+
+  it("leaves out a member's rows the caller refuses, and fills their places", async () => {
+    ranking.set("code", [])
+    rowsByDomain.code = [
+      row("c1", "leaks", { score: 1 }),
+      row("c2", "fine", { score: 0.5 }),
+      row("c3", "fine too", { score: 0.3 }),
+    ]
+    const result = await searchRetrieval({
+      query: "x",
+      scopes: { code: { cwd: "/repo", sandbox: null } },
+      topK: 2,
+      keepRow: (_domain, { content }) => content !== "leaks",
+      runtime: keywordRuntime,
+    })
+    expect(result.hits.map((hit) => hit.row.id)).toEqual(["c2", "c3"])
+  })
+
+  it("passes on what a domain says its answer may be missing, hits or not", async () => {
+    ranking.set("code", [])
+    notes.set("code", ["The index is still being built."])
+    const domainNotes = [{ domain: "code", note: "The index is still being built." }]
+    const ask = (scopes: object) =>
+      searchRetrieval({ query: "refund", scopes, topK: 5, runtime: keywordRuntime })
+    const empty = await ask({ code: { cwd: "/repo", sandbox: null } })
+    expect(empty).toMatchObject({ hits: [], degraded: false, domainNotes })
+    rowsByDomain.kb = [row("k1", "refund policy")]
+    const mixed = await ask({ kb: {}, code: { cwd: "/repo", sandbox: null } })
+    expect(mixed.hits.map((hit) => hit.row.id)).toEqual(["k1"])
+    expect(mixed.domainNotes).toEqual(domainNotes)
   })
 
   it("reports the reasons a member gives, even when it found nothing", async () => {

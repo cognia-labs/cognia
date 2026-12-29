@@ -1,287 +1,304 @@
-import test from "node:test"
+// The tools over a real index of a small repository, and over made-up answers where
+// what matters is how an answer is put.
+
+import test, { type TestContext } from "node:test"
 import assert from "node:assert/strict"
+import fsp from "node:fs/promises"
+import path from "node:path"
 
 import { createCodeGraphTools, CODE_GRAPH_TOOL_NAMES, MAX_ROWS, MAX_SOURCE_CHARS } from "./tools.ts"
-import { findTool, firstText, firstJson } from "../../../../test-support/tool-result.ts"
-import type { CallableTool } from "../../../../test-support/tool-result.ts"
-import type { CodeGraphIndex } from "../../../services/code-graph/index-service.ts"
-import type { Reached } from "../../../services/code-graph/graph.ts"
-import type { GraphNode } from "../../../services/code-graph/store.ts"
+import { tmpRepo, type Files } from "../../../../test-support/code-index.ts"
+import { findTool, firstJson, firstText } from "../../../../test-support/tool-result.ts"
+import { createIndexService } from "../../../services/code-graph/index-service.ts"
+import type { CodeIndex } from "../../../services/code-graph/index-service.ts"
+import { onFileUnlocked, withFileLock } from "../../state/file-lock.ts"
 
-/** A compact node row as the tools emit it. */
 interface Row {
   id: string
-  qualified_name: string
-  distance?: number
+  kind: string
+  lines: string
+  distance: number
+  relation: string
+  at: string
+  through?: string
 }
 
-/** Every field the code-graph tools answer with; each test reads its own. */
-interface GraphOutput {
-  files: { symbols: number }[]
+/** Every field the tools answer with; each test reads its own. */
+interface Output {
   callers: Row[]
   callees: Row[]
   impacted: Row[]
-  impactCount: number
+  count: number
+  countIsAtLeast?: boolean
+  shown?: number
+  truncated?: string
+  uncertain?: {
+    count: number
+    samples: { name: string; at: string; in: string; why: string; candidates?: string[] }[]
+  }
+  notes?: string[]
+  ambiguous?: string
+  candidates: Row[]
   source: string
-  warning: string
-  is_exported: boolean
-  truncated?: boolean
-  total?: number
-  totalExact?: boolean
-  note?: string
+  files: Record<string, unknown>[] & Record<string, number>
+  next?: string
+  state: string
+  languages?: Record<string, number>
 }
 
-type FakeResolver = CodeGraphIndex & { _node: GraphNode; readonly syncCount: number }
+type Ask = (tool: string, args?: object, extra?: object) => Promise<Output>
 
-/** A fake resolver implementing the index-service query surface. */
-function fakeResolver(over: Partial<CodeGraphIndex> = {}): FakeResolver {
-  const node = {
-    id: "a.ts::foo::1",
-    kind: "function",
-    name: "foo",
-    qualified_name: "foo",
-    file_path: "a.ts",
-    start_line: 1,
-    end_line: 3,
-    signature: "function foo()",
-    docstring: "does foo",
-    visibility: null,
-    is_exported: 1,
-    is_async: 0,
+function asking(index: CodeIndex, options?: { waitMs?: number }) {
+  const tools = createCodeGraphTools(index, options)
+  const raw = (tool: string, args: object = {}, extra?: object) =>
+    findTool(tools, `codegraph_${tool}`).handler(
+      // What the schema fills in when the model leaves it out.
+      { depth: 3, details: false, only_incomplete: false, limit: MAX_ROWS, ...args },
+      extra
+    )
+  const ask: Ask = async (...args) => {
+    const result = await raw(...args)
+    assert.notEqual(result.isError, true, firstText(result))
+    return firstJson<Output>(result)
   }
-  let synced = 0
-  return {
-    _node: node,
-    get syncCount() {
-      return synced
-    },
-    async syncStale() {
-      synced++
-    },
-    async ensureIndexed() {},
-    status: () => ({
-      indexed: true,
-      fileCount: 1,
-      nodeCount: 1,
-      edgeCount: 0,
-      languages: { typescript: 1 },
-      binding: "sqlite",
-    }),
-    search: () => [{ node, score: 1 }],
-    getNode: (t: string) => (t === node.id || t === node.qualified_name ? node : null),
-    snippetFor: () => "function foo() { return 1; }",
-    callers: () => [{ node, distance: 1 }],
-    callees: () => [{ node, distance: 1 }],
-    impact: () => [{ node, distance: 1 }],
-    getFile: () => null,
-    files: () => [{ path: "a.ts", language: "typescript", node_count: 1, errors: null }],
-    stalenessBanner: () => "",
-    progress: () => ({ files: 1, pending: 0 }),
-    ...over,
-  } as unknown as FakeResolver
+  return { raw, ask }
 }
 
-/** Tools by name; `get` fails the test for an unknown name. */
-function byName(tools: readonly { name: string }[]): { get(name: string): CallableTool } {
-  return { get: (name) => findTool(tools, name) }
+async function over(t: TestContext, files: Files) {
+  const root = await tmpRepo(t, files)
+  const index = createIndexService({ root, dbPath: ":memory:" })
+  t.after(() => index.dispose())
+  return { root, index, ...asking(index) }
 }
-function parse(result: { content: readonly unknown[] }): GraphOutput {
-  return firstJson<GraphOutput>(result)
+
+const REPO: Files = {
+  "src/format.ts": "export function format(s: string) {\n  return s.trim()\n}",
+  "src/run.ts":
+    "import { format } from './format'\nexport function run(it: any) {\n  it.close()\n  return format('x')\n}\nexport function main() {\n  run({})\n}",
+  "src/store.ts": "export class Store { close() {} }",
+  "docs/guide.md": "# Setup\n\nRun pnpm install.\n",
 }
 
-test("createCodeGraphTools exposes exactly the named tool set, all callable", () => {
-  const tools = createCodeGraphTools(fakeResolver())
-  assert.deepEqual(tools.map((t) => t.name).sort(), [...CODE_GRAPH_TOOL_NAMES].sort())
-  for (const t of tools) assert.equal(typeof t.handler, "function")
-})
-
-test("every tool syncs the index before answering", async () => {
-  const resolver = fakeResolver()
-  const tools = byName(createCodeGraphTools(resolver))
-  await tools.get("codegraph_status").handler({})
-  assert.equal(resolver.syncCount, 1)
-})
-
-test("codegraph_node returns source + metadata", async () => {
-  const tools = byName(createCodeGraphTools(fakeResolver()))
-  const out = parse(await tools.get("codegraph_node").handler({ target: "foo" }))
-  assert.match(out.source, /return 1/)
-  assert.equal(out.is_exported, true)
-})
-
-test("codegraph_node errors clearly when the symbol is unknown", async () => {
-  const tools = byName(createCodeGraphTools(fakeResolver()))
-  const res = await tools.get("codegraph_node").handler({ target: "missing" })
-  assert.equal(res.isError, true)
-  assert.match(firstText(res), /no indexed symbol matches/)
-  assert.match(firstText(res), /retrieval_search/)
-})
-
-test("finding code is retrieval_search's job: no search, context or explore tool", () => {
-  const names = createCodeGraphTools(fakeResolver()).map((t) => t.name)
-  for (const gone of ["codegraph_search", "codegraph_context", "codegraph_explore"]) {
+test("the tools are exactly the named ones; finding code is retrieval_search's job", () => {
+  const names = createCodeGraphTools({} as CodeIndex).map((tool) => tool.name)
+  assert.deepEqual(names, [...CODE_GRAPH_TOOL_NAMES])
+  for (const gone of ["codegraph_search", "codegraph_context", "codegraph_explore"])
     assert.equal(names.includes(gone), false, gone)
-  }
+})
+
+test("a relation says where it is, what it is, and what it goes through", async (t) => {
+  const { ask } = await over(t, REPO)
+  const { callers, count, uncertain, notes } = await ask("callers", { target: "format" })
+  assert.equal(count, 2)
+  assert.deepEqual(callers, [
+    {
+      id: "src/run.ts::run",
+      kind: "function",
+      lines: "2-5",
+      distance: 1,
+      relation: "calls",
+      at: "src/run.ts:4",
+    },
+    {
+      id: "src/run.ts::main",
+      kind: "function",
+      lines: "6-8",
+      distance: 2,
+      relation: "calls",
+      at: "src/run.ts:7",
+      through: "src/run.ts::run",
+    },
+  ])
+  assert.equal(uncertain, undefined)
+  assert.equal(notes, undefined)
+  const { callees } = await ask("callees", { target: "main" })
   assert.deepEqual(
-    [...CODE_GRAPH_TOOL_NAMES],
+    callees.map(({ id, at, through }) => ({ id, at, through })),
     [
-      "codegraph_status",
-      "codegraph_node",
-      "codegraph_callers",
-      "codegraph_callees",
-      "codegraph_impact",
-      "codegraph_files",
+      { id: "src/run.ts::run", at: "src/run.ts:7", through: undefined },
+      { id: "src/format.ts::format", at: "src/run.ts:4", through: "src/run.ts::run" },
+    ]
+  )
+  const { impacted } = await ask("impact", { target: "format", depth: 1 })
+  // The import itself breaks as well when `format` goes.
+  assert.deepEqual(
+    impacted.map(({ id, relation }) => ({ id, relation })),
+    [
+      { id: "src/run.ts", relation: "imports" },
+      { id: "src/run.ts::run", relation: "calls" },
     ]
   )
 })
 
-test("codegraph_node reads a Markdown section like a symbol", async () => {
-  const resolver = fakeResolver()
-  const section = {
-    ...resolver._node,
-    id: "docs/a.md::docs/a.md#Setup::3",
-    kind: "section",
-    name: "Setup",
-    qualified_name: "docs/a.md#Setup",
-    file_path: "docs/a.md",
-    start_line: 3,
-    end_line: 6,
-    signature: "## Setup",
-    docstring: "Run pnpm install.",
-  }
-  resolver.getNode = (t: string) => (t === section.id ? section : null)
-  resolver.snippetFor = () => "## Setup\n\nRun pnpm install."
-  const tools = byName(createCodeGraphTools(resolver))
-  const out = parse(await tools.get("codegraph_node").handler({ target: section.id }))
-  assert.match(out.source, /Run pnpm install/)
-})
-
-test("callers / callees / impact carry distance", async () => {
-  const tools = byName(createCodeGraphTools(fakeResolver()))
-  const callers = parse(await tools.get("codegraph_callers").handler({ target: "foo", depth: 3 }))
-  assert.equal(callers.callers[0]!.distance, 1)
-  const impact = parse(await tools.get("codegraph_impact").handler({ target: "foo", depth: 4 }))
-  assert.equal(impact.impactCount, 1)
-})
-
-test("the staleness banner is prepended as a warning field", async () => {
-  const resolver = fakeResolver({ stalenessBanner: () => "⚠️ 2 file(s) pending" })
-  const tools = byName(createCodeGraphTools(resolver))
-  const out = parse(await tools.get("codegraph_status").handler({}))
-  assert.match(out.warning, /pending/)
-})
-
-test("codegraph_files surfaces per-file symbol counts", async () => {
-  const tools = byName(createCodeGraphTools(fakeResolver()))
-  const out = parse(await tools.get("codegraph_files").handler({}))
-  assert.equal(out.files[0]!.symbols, 1)
-})
-
-/** Build N distinct fake nodes for cap tests. */
-function manyNodes(n: number, base: GraphNode): Reached[] {
-  return Array.from({ length: n }, (_, i) => ({
-    id: `a.ts::foo::${i}`,
-    node: { ...base, id: `a.ts::foo::${i}`, qualified_name: `foo${i}` },
-    distance: 1,
-  }))
-}
-
-test("codegraph_impact row-caps the impacted array but keeps the true impactCount", async () => {
-  const resolver = fakeResolver()
-  const big = manyNodes(MAX_ROWS + 25, resolver._node)
-  resolver.impact = () => big
-  const tools = byName(createCodeGraphTools(resolver))
-  const out = parse(await tools.get("codegraph_impact").handler({ target: "foo", depth: 4 }))
-  assert.equal(out.impactCount, MAX_ROWS + 25) // true total, uncapped
-  assert.equal(out.impacted.length, MAX_ROWS) // array clipped
-  assert.equal(out.truncated, true)
-  assert.match(out.note ?? "", /more not shown/)
-})
-
-test("codegraph_callers / callees clip to MAX_ROWS with total + note", async () => {
-  const resolver = fakeResolver()
-  resolver.callers = () => manyNodes(MAX_ROWS + 5, resolver._node)
-  resolver.callees = () => manyNodes(MAX_ROWS + 5, resolver._node)
-  const tools = byName(createCodeGraphTools(resolver))
-  const callers = parse(await tools.get("codegraph_callers").handler({ target: "foo", depth: 3 }))
-  assert.equal(callers.callers.length, MAX_ROWS)
-  assert.equal(callers.total, MAX_ROWS + 5)
-  const callees = parse(await tools.get("codegraph_callees").handler({ target: "foo", depth: 3 }))
-  assert.equal(callees.callees.length, MAX_ROWS)
-  assert.equal(callees.truncated, true)
-})
-
-test("an uncapped list emits no truncation fields", async () => {
-  const tools = byName(createCodeGraphTools(fakeResolver()))
-  const callers = parse(await tools.get("codegraph_callers").handler({ target: "foo", depth: 3 }))
-  assert.equal(callers.callers.length, 1)
-  assert.equal(callers.truncated, undefined)
-  assert.equal(callers.note, undefined)
-})
-
-test("codegraph_node byte-caps a huge source body", async () => {
-  const resolver = fakeResolver()
-  resolver.snippetFor = () => "x".repeat(MAX_SOURCE_CHARS + 5_000)
-  const tools = byName(createCodeGraphTools(resolver))
-  const out = parse(await tools.get("codegraph_node").handler({ target: "foo" }))
-  assert.ok(out.source.length < MAX_SOURCE_CHARS + 200)
-  assert.match(out.source, /source truncated/)
-})
-
-test("a tool answers that the index is still being built once the wait is up, and the build carries on", async () => {
-  let finish!: () => void
-  let syncs = 0
-  const building = new Promise<void>((resolve) => {
-    finish = resolve
-  })
-  const resolver = fakeResolver({
-    syncStale: async () => {
-      syncs++
-      await building
-      return 0
+test("what is not certain is counted and explained apart from the list", async (t) => {
+  const { ask } = await over(t, REPO)
+  const { callers, uncertain } = await ask("callers", { target: "Store.close" })
+  assert.deepEqual(callers, [])
+  assert.equal(uncertain!.count, 1)
+  assert.deepEqual(uncertain!.samples, [
+    {
+      name: "close",
+      at: "src/run.ts:3",
+      in: "src/run.ts::run",
+      why: "the type of what it is called on is not known",
     },
-    progress: () => ({ files: 4321, pending: 0 }),
-  })
-  const tools = byName(createCodeGraphTools(resolver, { waitMs: 5 }))
-  const result = await tools.get("codegraph_callers").handler({ target: "foo" })
-  assert.match(firstText(result), /still being built \(4,321 files indexed so far\)/)
-  assert.equal(syncs, 1)
-  finish()
-  const fast = createCodeGraphTools(fakeResolver(), { waitMs: 5 })
-  const out = parse(await byName(fast).get("codegraph_callers").handler({ target: "foo" }))
-  assert.equal(out.callers.length, 1)
+  ])
+  const callees = await ask("callees", { target: "run" })
+  assert.deepEqual(callees.uncertain!.samples[0]!.candidates, ["src/store.ts::Store.close"])
 })
 
-test("a build that fails after the wait is reported to the next call, never unhandled", async () => {
-  let fail!: (error: Error) => void
-  let calls = 0
-  const resolver = fakeResolver({
-    syncStale: () => {
-      calls++
-      if (calls === 1)
-        return new Promise<number>((_, reject) => {
-          fail = reject
-        })
-      return Promise.reject(new Error("EIO while indexing"))
-    },
+test("a name with several meanings asks back; an unknown one says how to find it", async (t) => {
+  const { ask, raw } = await over(t, {
+    "a.ts": "export function save() {}",
+    "b.ts": "export function save() {}",
   })
-  const tools = byName(createCodeGraphTools(resolver, { waitMs: 5 }))
-  assert.match(firstText(await tools.get("codegraph_status").handler({})), /still being built/)
-  fail(new Error("late failure"))
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.match(firstText(await tools.get("codegraph_status").handler({})), /EIO while indexing/)
-})
-
-test("traversal limits mark all counts as lower bounds", async () => {
-  const resolver = fakeResolver()
-  resolver.callers =
-    resolver.callees =
-    resolver.impact =
-      () => Object.assign(manyNodes(500, resolver._node), { incomplete: true })
-  const tools = byName(createCodeGraphTools(resolver))
-  for (const name of ["callers", "callees", "impact"]) {
-    const output = parse(await tools.get("codegraph_" + name).handler({ target: "foo", depth: 1 }))
-    assert.equal(output.totalExact, false)
-    assert.match(output.note ?? "", /at least 500/)
+  for (const tool of ["node", "callers", "impact"]) {
+    const { ambiguous, candidates } = await ask(tool, { target: "save" })
+    assert.match(ambiguous!, /more than one symbol/)
+    assert.deepEqual(
+      candidates.map((row) => row.id),
+      ["a.ts::save", "b.ts::save"]
+    )
   }
+  const missing = await raw("node", { target: "nowhere" })
+  assert.equal(missing.isError, true)
+  assert.match(firstText(missing), /no indexed symbol matches "nowhere".*retrieval_search/)
+})
+
+test("a node comes with its source; a section reads like a symbol, a file has none", async (t) => {
+  const { ask } = await over(t, REPO)
+  assert.equal((await ask("node", { target: "format" })).source, REPO["src/format.ts"])
+  assert.match(
+    (await ask("node", { target: "docs/guide.md::docs/guide.md#Setup" })).source,
+    /Run pnpm install/
+  )
+  assert.equal((await ask("node", { target: "src/run.ts" })).source, undefined)
+})
+
+test("a huge source is cut, and says where it goes on", async (t) => {
+  const { ask } = await over(t, {
+    "a.ts": `export function huge() {\n${"  work()\n".repeat(3_000)}}`,
+  })
+  const { source, truncated } = await ask("node", { target: "huge" })
+  assert.equal(source.length, MAX_SOURCE_CHARS)
+  assert.match(truncated!, /ends at line 13\d\d; read the file from there/)
+})
+
+test("a long list is cut with its count, and a traversal at its limit counts at least", async (t) => {
+  const users = (count: number) =>
+    Array.from({ length: count }, (_, at) => `export function f${at}() { target() }`).join("\n")
+  const some = await over(t, { "a.ts": `export function target() {}\n${users(MAX_ROWS + 5)}` })
+  const cut = await some.ask("callers", { target: "target" })
+  assert.equal(cut.count, MAX_ROWS + 5)
+  assert.equal(cut.countIsAtLeast, undefined)
+  assert.equal(cut.callers.length, MAX_ROWS)
+  assert.equal(cut.shown, MAX_ROWS)
+  const many = await over(t, { "a.ts": `export function target() {}\n${users(501)}` })
+  const limited = await many.ask("callers", { target: "target" })
+  assert.equal(limited.count, 500)
+  assert.equal(limited.countIsAtLeast, true)
+})
+
+test("an empty list in a partly understood language is no evidence", async (t) => {
+  const { ask } = await over(t, { "a.py": "def lonely():\n    pass\n" })
+  assert.match((await ask("callers", { target: "lonely" })).notes!.join(), /Python is only partly/)
+})
+
+test("files come in pages, and the incomplete ones with the reason", async (t) => {
+  const { ask } = await over(t, {
+    ...REPO,
+    "half.ts": "export function whole() {}\nexport function (((",
+    "big.ts": "x".repeat(5 * 1024 * 1024 + 1),
+  })
+  const first = await ask("files", { limit: 2 })
+  assert.deepEqual(
+    first.files.map((file) => file.path),
+    ["big.ts", "docs/guide.md"]
+  )
+  assert.equal(first.next, "docs/guide.md")
+  const rest = await ask("files", { after: first.next!, under: "src" })
+  assert.deepEqual(
+    rest.files.map((file) => [file.path, file.symbols]),
+    [
+      ["src/format.ts", 1],
+      ["src/run.ts", 2],
+      ["src/store.ts", 2],
+    ]
+  )
+  assert.equal(rest.next, undefined)
+  const { files } = await ask("files", { only_incomplete: true })
+  assert.equal(files.length, 2)
+  assert.equal(files[0]!.left_out, "too-large")
+  assert.match(String((files[1]!.not_read as string[])[0]), /line 2/)
+})
+
+test("status does not wait; its details do the counting", async (t) => {
+  const { ask, index } = await over(t, REPO)
+  const before = await ask("status")
+  assert.equal(before.state, "building")
+  assert.match(before.notes!.join(), /still being built/)
+  await index.refresh()
+  const now = await ask("status")
+  assert.equal(now.state, "current")
+  assert.equal(now.files.indexed, 4)
+  assert.equal(now.languages, undefined)
+  assert.equal((await ask("status", { details: true })).languages!.typescript, 3)
+})
+
+test("what an answer may be missing comes with it", async () => {
+  const coverage = {
+    building: true,
+    unchecked: false,
+    stale: ["a.ts"],
+    files: { indexed: 1_234, pending: 5_000, skipped: 0, incomplete: 0 },
+    failure: null,
+  }
+  const { ask, raw } = asking({
+    files: async () => ({ revision: 1, coverage, files: [], next: null }),
+    inspect: async () => ({ revision: 1, coverage, node: null, candidates: [], source: null }),
+  } as unknown as CodeIndex)
+  const { notes } = await ask("files")
+  assert.match(notes![0]!, /still being built \(1,234 of 6,234 files so far\)/)
+  assert.match(notes![1]!, /Changed and not indexed yet.*a\.ts/)
+  // Not finding something means little while the index is being built.
+  assert.match(
+    firstText(await raw("node", { target: "x" })),
+    /no indexed symbol.*still being built/
+  )
+})
+
+test("the wait and the call's signal reach the index, and a failure is an error result", async () => {
+  const seen: { waitMs?: number; signal?: AbortSignal }[] = []
+  const { raw } = asking(
+    {
+      traverse: async (_target: string, options: { waitMs?: number; signal?: AbortSignal }) => {
+        seen.push(options)
+        throw new Error("EIO while reading")
+      },
+    } as unknown as CodeIndex,
+    { waitMs: 5 }
+  )
+  const { signal } = new AbortController()
+  const result = await raw("impact", { target: "x" }, { signal })
+  assert.equal(result.isError, true)
+  assert.match(firstText(result), /EIO while reading/)
+  assert.equal(seen[0]!.waitMs, 5)
+  assert.equal(seen[0]!.signal, signal)
+})
+
+test("what a tool writes is in the next answer", async (t) => {
+  const { ask, index, root } = await over(t, REPO)
+  await index.refresh()
+  // As the tool session wires it (src/tools/session.ts).
+  const stop = onFileUnlocked((file) => index.reportChanges([file]))
+  t.after(stop)
+  const file = path.join(root, "src/new.ts")
+  await withFileLock(file, () =>
+    fsp.writeFile(file, "import { format } from './format'\nexport const shout = () => format('!')")
+  )
+  const { callers } = await ask("callers", { target: "format", depth: 1 })
+  assert.deepEqual(
+    callers.map((row) => row.id),
+    ["src/run.ts::run", "src/new.ts::shout"]
+  )
 })

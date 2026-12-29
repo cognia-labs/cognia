@@ -48,7 +48,7 @@ The engine in `sidecar/src/services/code-graph` has 21 source files and about 5,
 6. **A guess is never shown as a fact.** Callers, callees and impact list and count only relations backed by an import, a scope or a declaration. Uncertain ones are reported apart, with their number and a few candidates. An empty answer therefore says whether it is reliable.
 7. **A query waits only for changes it knows about.** Known changes are the paths the host reports and the events of the file watcher. A query waits up to about one second for them, then answers and names the files that are not up to date. Without known changes it answers at once and does not scan the repository. A full comparison runs at start, after a lost watcher event and when ignore rules change.
 8. **The host decides what may be read and where the index lives.** It passes the root, the file rules and the cache location, all as serializable data, because the writer runs in a worker thread. Authorization, secret paths, sandbox scope, settings, sessions and ranking across domains stay in Cognia.
-9. **The library uses built-in SQLite and supports Node 24 or later and Bun.** `better-sqlite3` leaves the sidecar, the CLI and the build scripts. Module resolution comes from an existing library, `oxc-resolver`, not from our own code.
+9. **The library uses built-in SQLite and supports Node 24 or later and Bun.** `better-sqlite3` leaves the sidecar, the CLI and the build scripts. Module resolution comes from existing libraries, `get-tsconfig` and `enhanced-resolve`, not from our own code. Both are plain JavaScript, so the library has no native file. (Changed on 2026-12-29: this was `oxc-resolver`, whose native file would have to ship for every platform in each distribution.)
 10. **Code Graph stays off by default until it proves useful.** The same model does the same tasks with and without the index. The default changes only when no fewer tasks succeed, more navigation questions are answered correctly, and tokens or tool rounds fall by at least 15%.
 11. **Three abilities follow the first release, one at a time.** Each gets its own release and its own evaluation, in this order:
     - **Related tests** become part of `codegraph_impact`. They come from static relations and only suggest an order. They never claim that other tests can be skipped.
@@ -62,7 +62,7 @@ The engine in `sidecar/src/services/code-graph` has 21 source files and about 5,
 - Cognia keeps its own resolver. For TypeScript and JavaScript it has to cover aliases, workspace packages, re-exports, JSX and functions passed as values. Other languages stay behind CodeGraph.
 - After the move, a change to both the engine and a tool needs a release and a version update. That is why the move comes after the corrections.
 - A public library brings a stable interface, a changelog and issues from other people.
-- `oxc-resolver` brings a native file of about 1.5 MB for each platform. It ran inside a compiled Bun executable on macOS arm64. Linux and Windows still have to be checked.
+- Resolving in JavaScript costs about 4 s over the 175,000 imports of this repository, against 1.4 s with `oxc-resolver`. That is 2% of its first build.
 - Existing index files are rebuilt once. The index is a derived cache, so nothing is migrated.
 - The npm organization `cognia` does not appear to exist yet. If the name cannot be registered, decision 1 needs another package name.
 

@@ -1,23 +1,57 @@
-// The store contract, run against the SQLite store (the code graph's only
-// backend), and the facade's open/rebuild/unavailable behaviour (D17).
+// The index store on SQLite: what is written is what is read, and what opening does
+// to a file that is new, old, damaged or in use.
 
-import test from "node:test"
+import test, { type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { extractFile } from "./extractor.ts"
+import { searchExpressions } from "./search-text.ts"
 import { CodeGraphUnavailableError, createStore, isSqliteBusy, loadSqliteBinding } from "./store.ts"
-import {
-  createSqliteStore,
-  IndexLayoutNotReadyError,
-  SCHEMA_VERSION,
-  toFtsQuery,
-} from "./store-sqlite.ts"
+import { createSqliteStore, IndexLayoutNotReadyError, SCHEMA_VERSION } from "./store-sqlite.ts"
 import type { SqliteDatabaseCtor } from "./store-sqlite.ts"
-import type { CodeGraphStore, FileRecord, GraphEdge, GraphNode, UnresolvedRef } from "./store.ts"
+import type { IndexStore, ResolvedModule } from "./store.ts"
 
-const Database = loadSqliteBinding()
+const Database = loadSqliteBinding()!
+
+/** Index one file; imports are missing unless `modules` says otherwise. */
+async function put(
+  store: IndexStore,
+  file: string,
+  source: string,
+  modules: Record<string, Pick<ResolvedModule, "state" | "target">> = {}
+): Promise<number> {
+  const extracted = await extractFile(file, source)
+  let id = 0
+  store.write(() => {
+    id = store.fileByPath(file)?.id ?? store.addFile(file, extracted.language!, false)
+    store.putFile(
+      id,
+      { content_hash: source, size: source.length, modified_at: 1, indexed_at: 2 },
+      extracted,
+      extracted.modules.map((specifier) => ({
+        specifier,
+        ...(modules[specifier] ?? { state: "missing", target: null }),
+      }))
+    )
+    return true
+  })
+  return id
+}
+
+function open(t: TestContext): IndexStore {
+  const store = createStore({ dbPath: ":memory:" })
+  t.after(() => store.close())
+  return store
+}
+
+function tempIndexPath(t: TestContext): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "code-index-store-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  return path.join(dir, "index.db")
+}
 
 test("Bun runtimes prefer the built-in SQLite binding over better-sqlite3", () => {
   const calls: string[] = []
@@ -34,443 +68,206 @@ test("Bun runtimes prefer the built-in SQLite binding over better-sqlite3", () =
   assert.deepEqual(calls, ["bun:sqlite"])
 })
 
-function node(over: Partial<GraphNode> = {}): GraphNode {
-  return {
-    id: over.id ?? "a.ts::foo::1",
-    kind: over.kind ?? "function",
-    name: over.name ?? "foo",
-    qualified_name: over.qualified_name ?? over.name ?? "foo",
-    file_path: over.file_path ?? "a.ts",
-    language: over.language ?? "typescript",
-    start_line: over.start_line ?? 1,
-    start_col: 0,
-    end_line: 5,
-    end_col: 0,
-    docstring: over.docstring ?? null,
-    signature: over.signature ?? "function foo()",
-    visibility: null,
-    is_exported: over.is_exported ?? 0,
-    is_async: 0,
-    is_static: 0,
-    return_type: null,
-    updated_at: 0,
-    ...over,
-  }
-}
-function fileRec(path: string, over: Partial<FileRecord> = {}): FileRecord {
-  return {
-    path,
-    content_hash: "h",
-    language: over.language ?? "typescript",
-    size: 1,
-    modified_at: 1,
-    indexed_at: 1,
-    node_count: over.node_count ?? 1,
-    errors: null,
-  }
-}
+test("a file's contribution comes back as it was put, and is replaced as a whole", async (t) => {
+  const store = open(t)
+  const other = await put(store, "b.ts", "export function used() {}")
+  const id = await put(
+    store,
+    "a.ts",
+    "import { used } from './b'\nimport fs from 'fs'\nexport class A { m(cb) { used(); cb(); fs.x() } }",
+    { "./b": { state: "file", target: other }, fs: { state: "outside", target: null } }
+  )
+  const method = store.nodeById("a.ts::A.m")!
+  assert.equal(method.file_path, "a.ts")
+  assert.equal(method.language, "typescript")
+  assert.equal(store.node(method.parent!)!.id, "a.ts::A")
+  assert.deepEqual(store.children(method.parent!, "m"), [method])
+  const [module] = store.modulesMeaning(other)
+  // Nothing is kept about what lies outside the repository.
+  assert.deepEqual(
+    store
+      .relationsFrom(method.key)
+      .map(({ kind, target, module, path, value }) => ({ kind, target, module, path, value })),
+    [
+      { kind: "calls", target: null, module: module!.id, path: "used", value: null },
+      { kind: "calls", target: null, module: null, path: null, value: "cb" },
+    ]
+  )
+  assert.deepEqual(store.relationsAt("used").map((it) => it.source).length, 2)
+  assert.deepEqual(store.relationsAt("used", module!.id).length, 2)
+  assert.deepEqual(
+    store.modulesOf(id).map((it) => [it.specifier, it.state]),
+    [
+      ["./b", "file"],
+      ["fs", "outside"],
+    ]
+  )
 
-/** A fixture edge; the nullable columns default to null, as extracted rows carry them. */
-function edge(e: Pick<GraphEdge, "source" | "target" | "kind" | "provenance">): GraphEdge {
-  return { metadata: null, line: null, col: null, ...e }
-}
-
-/** A fixture reference; position and candidates default to null. */
-function ref(
-  r: Pick<
-    UnresolvedRef,
-    "from_node_id" | "reference_name" | "reference_kind" | "file_path" | "language"
-  >
-): UnresolvedRef {
-  return { line: null, col: null, candidates: null, ...r }
-}
-
-/** Run a behavioral contract against a freshly-built store. */
-function contract(makeStore: () => CodeGraphStore) {
-  return () => {
-    const s = makeStore()
-    try {
-      s.replaceFileGraph("a.ts", {
-        nodes: [
-          node({ id: "a.ts::parseConfig::1", name: "parseConfig", qualified_name: "parseConfig" }),
-          node({
-            id: "a.ts::Helper::9",
-            name: "Helper",
-            qualified_name: "Helper",
-            kind: "class",
-            start_line: 9,
-          }),
-        ],
-        edges: [
-          edge({
-            source: "a.ts::parseConfig::1",
-            target: "a.ts::Helper::9",
-            kind: "calls",
-            provenance: "resolved",
-          }),
-        ],
-        unresolved: [
-          ref({
-            from_node_id: "a.ts::parseConfig::1",
-            reference_name: "missing",
-            reference_kind: "calls",
-            file_path: "a.ts",
-            language: "typescript",
-          }),
-        ],
-        file: fileRec("a.ts", { node_count: 2 }),
-      })
-
-      // stats
-      const st = s.stats()
-      assert.equal(st.fileCount, 1)
-      assert.equal(st.nodeCount, 2)
-      assert.equal(st.edgeCount, 1)
-      assert.equal(st.unresolvedCount, 1)
-      assert.equal(st.languages.typescript, 1)
-
-      // getNode by id + qname
-      assert.equal(s.getNode("a.ts::parseConfig::1")!.name, "parseConfig")
-      assert.equal(s.getNode("Helper")!.kind, "class")
-      assert.equal(s.getNode("nope"), null)
-
-      // nodesByName
-      assert.equal(s.nodesByName("parseConfig").length, 1)
-
-      // search ranks exact-ish first, excludes the file node
-      const hits = s.searchNodes("parse", { limit: 5 })
-      assert.ok(hits.length >= 1)
-      assert.equal(hits[0]!.node.name, "parseConfig")
-      assert.ok(hits.every((h) => h.node.kind !== "file"))
-      // The negated BM25 rank: higher is better, best first.
-      assert.ok(hits.every((h, i) => i === 0 || hits[i - 1]!.score >= h.score))
-      assert.equal(s.searchNodes("", {}).length, 0)
-      const onlyClass = s.searchNodes("Helper", { kind: "class" })
-      assert.ok(onlyClass.every((h) => h.node.kind === "class"))
-
-      // edges
-      assert.equal(s.edgesFrom("a.ts::parseConfig::1").length, 1)
-      assert.equal(s.edgesFrom("a.ts::parseConfig::1", "calls").length, 1)
-      assert.equal(s.edgesFrom("a.ts::parseConfig::1", "imports").length, 0)
-      assert.equal(s.edgesTo("a.ts::Helper::9").length, 1)
-
-      // unresolved + delete
-      const refs = s.unresolvedAll()
-      assert.equal(refs.length, 1)
-      s.deleteUnresolved([refs[0]!.id])
-      assert.equal(s.unresolvedAll().length, 0)
-
-      // re-extract same file replaces, not duplicates
-      s.replaceFileGraph("a.ts", {
-        nodes: [
-          node({ id: "a.ts::parseConfig::1", name: "parseConfig", qualified_name: "parseConfig" }),
-        ],
-        edges: [],
-        unresolved: [],
-        file: fileRec("a.ts", { node_count: 1 }),
-      })
-      assert.equal(s.stats().nodeCount, 1)
-      assert.equal(s.stats().edgeCount, 0)
-
-      // deleteFile clears everything for the file
-      s.deleteFile("a.ts")
-      assert.equal(s.stats().fileCount, 0)
-      assert.equal(s.stats().nodeCount, 0)
-    } finally {
-      s.close()
-    }
-  }
-}
-
-test("a SQLite binding loads in this runtime", () => {
-  assert.ok(Database, "bun:sqlite or better-sqlite3 must load for the code graph to run")
-})
-
-test(
-  "sqlite store satisfies the contract",
-  contract(() => createSqliteStore(":memory:", Database!))
-)
-
-const callRef = (from: string, file: string, name: string) =>
-  ref({
-    from_node_id: from,
-    reference_name: name,
-    reference_kind: "calls",
-    file_path: file,
-    language: "typescript",
+  assert.equal(await put(store, "a.ts", "export const now = 1"), id)
+  assert.equal(store.nodeById("a.ts::A.m"), null)
+  assert.deepEqual(store.relationsAt("used"), [])
+  assert.deepEqual(store.modulesMeaning(other), [])
+  assert.deepEqual(
+    store.search(searchExpressions("used")!.all, {}, 10).map((it) => it.id),
+    ["b.ts::used"]
+  )
+  assert.deepEqual(store.stats(), {
+    fileCount: 2,
+    nodeCount: 2,
+    relationCount: 0,
+    languages: { typescript: 2 },
   })
-
-/** Clear the dirty set the way a finished pass would, linking nothing. */
-function clean(s: CodeGraphStore) {
-  s.expandStaleImports()
-  for (let page = s.dirtyNames(100); page.length; page = s.dirtyNames(100))
-    s.relinkReferences({
-      refIds: [],
-      edges: [],
-      resolvedIds: [],
-      finishedNames: page.map((d) => d.name),
-    })
-}
-
-const dirty = (s: CodeGraphStore) => s.dirtyNames(100).map((d) => `${d.name}@${d.fromId}`)
-
-test("graph writes record what needs linking again, and from which reference on", () => {
-  const s = createSqliteStore(":memory:", Database!)
-  try {
-    assert.equal(s.resolutionCurrent(), true, "an empty index has nothing to link")
-    s.replaceFileGraph("a.ts", {
-      nodes: [
-        node({ id: "a.ts", name: "a.ts", kind: "file" }),
-        node({ id: "a.ts::foo::1", name: "foo", qualified_name: "A.foo" }),
-      ],
-      unresolved: [callRef("a.ts::foo::1", "a.ts", "bar"), callRef("a.ts::foo::1", "a.ts", "bar")],
-      file: fileRec("a.ts"),
-    })
-    const [firstBar] = s.referencesNamed("bar", { limit: 1 })
-    // Symbols from 0 (never a file node), a new reference's name from its first id.
-    assert.deepEqual(dirty(s), ["A.foo@0", "bar@" + firstBar!.id, "foo@0"])
-    assert.equal(s.resolutionCurrent(), false)
-    assert.equal(s.fileCount(), 1)
-
-    clean(s)
-    assert.equal(s.resolutionCurrent(), true)
-    s.insertEdges([
-      edge({ source: "a.ts::foo::1", target: "a.ts", kind: "contains", provenance: "tree-sitter" }),
-    ])
-    assert.equal(s.resolutionCurrent(), true, "an edge is an output, not something to relink")
-
-    // Re-indexing the file: its old and new symbols; its new references from their ids.
-    s.replaceFileGraph("a.ts", {
-      nodes: [node({ id: "a.ts::qux::1", name: "qux" })],
-      unresolved: [callRef("a.ts::qux::1", "a.ts", "bar")],
-      file: fileRec("a.ts"),
-    })
-    const [newBar] = s.referencesNamed("bar", { limit: 1 })
-    assert.ok(newBar!.id! > firstBar!.id!, "a re-indexed file's references get new ids")
-    assert.deepEqual(dirty(s), ["A.foo@0", "bar@" + newBar!.id, "foo@0", "qux@0"])
-    clean(s)
-
-    // A symbol name dirtied after a reference name keeps the lower bound: 0.
-    s.insertUnresolved([callRef("a.ts::qux::1", "a.ts", "zed")])
-    s.insertNodes([node({ id: "z.ts::zed::1", name: "zed", file_path: "z.ts" })])
-    assert.deepEqual(dirty(s), ["zed@0"])
-    clean(s)
-
-    // A deleted file: its symbols.
-    s.deleteFile("a.ts")
-    assert.deepEqual(dirty(s), ["qux@0"])
-    clean(s)
-  } finally {
-    s.close()
-  }
 })
 
-test("an import linked to a file that goes away is dirtied from its own id", () => {
-  const s = createSqliteStore(":memory:", Database!)
-  try {
-    s.replaceFileGraph("lib.ts", {
-      nodes: [node({ id: "lib.ts", name: "lib.ts", kind: "file", file_path: "lib.ts" })],
-      file: fileRec("lib.ts"),
-    })
-    s.replaceFileGraph("main.ts", {
-      nodes: [node({ id: "main.ts", name: "main.ts", kind: "file", file_path: "main.ts" })],
-      unresolved: [
-        ref({
-          from_node_id: "main.ts",
-          reference_name: "./lib",
-          reference_kind: "imports",
-          file_path: "main.ts",
-          language: "typescript",
-        }),
-      ],
-      file: fileRec("main.ts"),
-    })
-    const [lib] = s.referencesNamed("./lib", { limit: 1 })
-    const linked = {
-      ...edge({ source: "main.ts", target: "lib.ts", kind: "imports", provenance: "resolved" }),
-      ref_id: lib!.id!,
-    }
-    clean(s)
-    s.relinkReferences({
-      refIds: [lib!.id!],
-      edges: [linked],
-      resolvedIds: [lib!.id!],
-      finishedNames: [],
-    })
-    assert.equal(s.resolutionCurrent(), true)
-
-    s.deleteFile("lib.ts")
-    assert.deepEqual(dirty(s), [`./lib@${lib!.id}`])
-    assert.deepEqual(s.edgesFrom("main.ts", "imports"), [])
-  } finally {
-    s.close()
-  }
+test("a removed file leaves nothing behind, and its importers without a target", async (t) => {
+  const store = open(t)
+  const target = await put(store, "b.ts", "export function used() {}")
+  const importer = await put(store, "a.ts", "import { used } from './b'\nused()", {
+    "./b": { state: "file", target },
+  })
+  let left: number[] = []
+  store.write(() => {
+    left = store.removeFile(target).map((module) => module.file)
+    return true
+  })
+  assert.deepEqual(left, [importer])
+  assert.equal(store.fileByPath("b.ts"), null)
+  assert.equal(store.nodeById("b.ts::used"), null)
+  assert.deepEqual(store.search(searchExpressions("used")!.any, {}, 10), [])
+  assert.deepEqual(
+    store.modulesOf(importer).map((it) => [it.state, it.target]),
+    [["missing", null]]
+  )
 })
 
-test("an added file stales every import until the imports are expanded", () => {
-  const s = createSqliteStore(":memory:", Database!)
-  try {
-    s.replaceFileGraph("main.ts", {
-      nodes: [node({ id: "main.ts", name: "main.ts", kind: "file", file_path: "main.ts" })],
-      unresolved: [
-        ref({
-          from_node_id: "main.ts",
-          reference_name: "./later",
-          reference_kind: "imports",
-          file_path: "main.ts",
-          language: "typescript",
-        }),
-      ],
-      file: fileRec("main.ts"),
-    })
-    clean(s)
-    s.replaceFileGraph("later.ts", { nodes: [], file: fileRec("later.ts") })
-    assert.equal(s.resolutionCurrent(), false)
-    assert.deepEqual(dirty(s), [], "the flag, not the names, until a pass expands it")
-    s.expandStaleImports()
-    assert.deepEqual(dirty(s), ["./later@0"])
-    clean(s)
-    assert.equal(s.resolutionCurrent(), true)
-    // Re-indexing a file the index has is not an addition.
-    s.replaceFileGraph("later.ts", { nodes: [], file: fileRec("later.ts") })
-    assert.equal(s.resolutionCurrent(), true)
-  } finally {
-    s.close()
-  }
+test("files are counted by what became of them", async (t) => {
+  const store = open(t)
+  await put(store, "good.ts", "export const a = 1")
+  await put(store, "half.ts", "export function (((")
+  const times = { size: 9, modified_at: 1, indexed_at: 2 }
+  store.write(() => {
+    store.addFile("later.ts", "typescript", false)
+    store.skipFile(store.addFile("huge.ts", "typescript", false), "too-large", times)
+    return false
+  })
+  assert.deepEqual(store.fileCounts(), { indexed: 2, pending: 1, skipped: 1, incomplete: 1 })
+  const paths = (options: object) => store.listFiles({ limit: 9, ...options }).map((it) => it.path)
+  assert.deepEqual(paths({}), ["good.ts", "half.ts", "huge.ts", "later.ts"])
+  assert.deepEqual(paths({ after: "good.ts", limit: 1 }), ["half.ts"])
+  assert.deepEqual(paths({ troubled: true }), ["half.ts", "huge.ts"])
+  // A file read again after it was too large is an ordinary one.
+  await put(store, "huge.ts", "export const b = 2")
+  assert.deepEqual(store.fileCounts(), { indexed: 3, pending: 1, skipped: 0, incomplete: 1 })
 })
 
-test("relinking a batch replaces only its references' edges, all or nothing", () => {
-  const s = createSqliteStore(":memory:", Database!)
-  try {
-    s.insertNodes([
-      node({ id: "a.ts::foo::1" }),
-      node({ id: "b.ts::bar::1", name: "bar", file_path: "b.ts" }),
-      node({ id: "b.ts::baz::1", name: "baz", file_path: "b.ts" }),
-    ])
-    s.insertUnresolved([
-      callRef("a.ts::foo::1", "a.ts", "bar"),
-      callRef("a.ts::foo::1", "a.ts", "baz"),
-    ])
-    const [bar] = s.referencesNamed("bar", { limit: 5 })
-    const [baz] = s.referencesNamed("baz", { limit: 5 })
-    const link = (target: string, refId: number) => ({
-      ...edge({ source: "a.ts::foo::1", target, kind: "calls", provenance: "resolved" }),
-      ref_id: refId,
-    })
-    s.insertEdges([
-      edge({
-        source: "a.ts::foo::1",
-        target: "b.ts::bar::1",
-        kind: "contains",
-        provenance: "tree-sitter",
+test("search filters before it chooses, and takes a path for what it is", async (t) => {
+  const store = open(t)
+  for (const file of ["src/a.ts", "src/b.md", "src_old/c.ts", "src/a%b/d.ts"])
+    await put(store, file, file.endsWith(".md") ? "# target\n" : "export function target() {}")
+  const find = (filter: object, limit = 9) => {
+    const byWords = store.search(searchExpressions("target")!.all, filter, limit)
+    const byName = store.searchName("target", filter, limit)
+    assert.deepEqual(byWords.map((it) => it.key).sort(), byName.map((it) => it.key).sort())
+    return byName.map((it) => it.file_path).sort()
+  }
+  assert.equal(find({}).length, 4)
+  assert.deepEqual(find({ kinds: ["section"] }), ["src/b.md"])
+  assert.deepEqual(find({ languages: ["markdown"] }, 1), ["src/b.md"])
+  assert.deepEqual(find({ paths: ["src"] }), ["src/a%b/d.ts", "src/a.ts", "src/b.md"])
+  assert.deepEqual(find({ paths: ["./src/a%b/"] }), ["src/a%b/d.ts"])
+  assert.deepEqual(find({ paths: ["src/a.ts", "src_old"], kinds: ["function"] }), [
+    "src/a.ts",
+    "src_old/c.ts",
+  ])
+})
+
+test("identifiers are found by their parts, and Chinese text by any run of it", async (t) => {
+  const store = open(t)
+  await put(store, "a.ts", "/** 读取代码索引的预算 */\nexport function parseHTMLFile() {}")
+  await put(store, "b.md", "# 设置\n\n检索范围可以修改。\n")
+  const find = (query: string) =>
+    store.search(searchExpressions(query)!.all, {}, 9).map((it) => it.name)
+  for (const query of ["html", "parse file", "HTMLFile", "代码索引", "索引", "预算", "引"])
+    assert.deepEqual(find(query), ["parseHTMLFile"], query)
+  assert.deepEqual(find("检索范围"), ["设置"])
+  assert.deepEqual(find("范围设置"), [])
+})
+
+test("the revision grows with changes a query can see; a failed change leaves none", async (t) => {
+  const store = open(t)
+  const start = store.revision()
+  await put(store, "a.ts", "export const a = 1")
+  assert.equal(store.revision(), start + 1)
+  store.write(() => {
+    store.touchFile(1, { size: 3, modified_at: 4, indexed_at: 5 })
+    return false
+  })
+  assert.equal(store.revision(), start + 1)
+  assert.equal(store.file(1)!.modified_at, 4)
+  assert.throws(
+    () =>
+      store.write(() => {
+        store.removeFile(1)
+        store.setFact("built", "yes")
+        throw new Error("disk full")
       }),
-    ])
-    s.relinkReferences({
-      refIds: [bar!.id!, baz!.id!],
-      edges: [link("b.ts::bar::1", bar!.id!), link("b.ts::baz::1", baz!.id!)],
-      resolvedIds: [bar!.id!, baz!.id!],
-      finishedNames: ["bar", "baz", "foo"],
-    })
-    assert.equal(s.edgesFrom("a.ts::foo::1").length, 3)
-    assert.equal(s.unresolvedAll().length, 0)
-    assert.equal(s.resolutionCurrent(), true)
+    /disk full/
+  )
+  assert.ok(store.nodeById("a.ts::a"))
+  assert.equal(store.fact("built"), null)
+  store.write(() => {
+    store.setFact("built", "yes")
+    store.expireFile(1)
+    return false
+  })
+  assert.equal(store.fact("built"), "yes")
+  assert.equal(store.file(1)!.content_hash, "")
+})
 
-    // Relinking bar to nothing replaces bar's edge and mark only.
-    s.relinkReferences({ refIds: [bar!.id!], edges: [], resolvedIds: [], finishedNames: [] })
-    const shown = () =>
-      s
-        .edgesFrom("a.ts::foo::1")
-        .map((e) => `${e.kind} ${e.target}`)
-        .sort()
-    assert.deepEqual(shown(), ["calls b.ts::baz::1", "contains b.ts::bar::1"])
-    assert.deepEqual(
-      s.unresolvedAll().map((r) => r.reference_name),
-      ["bar"]
-    )
+test("modules are found by what their specifier ends in", async (t) => {
+  const store = open(t)
+  const target = await put(store, "util.ts", "export const a = 1")
+  await put(store, "a.ts", "import './util.js'\nimport './gone/util'\nimport './else'", {
+    "./util.js": { state: "file", target },
+  })
+  const specifiers = (unresolved: boolean) =>
+    store.modulesWithTail(["util"], unresolved).map((it) => it.specifier)
+  assert.deepEqual(specifiers(false), ["./util.js", "./gone/util"])
+  assert.deepEqual(specifiers(true), ["./gone/util"])
+  store.write(() => {
+    store.setModule(store.modulesWithTail(["util"], true)[0]!.id, "file", target)
+    return true
+  })
+  assert.equal(store.modulesMeaning(target).length, 2)
+  assert.equal(store.allModules().length, 3)
+})
 
-    // A batch that fails writes nothing and keeps its names dirty.
-    s.insertNodes([node({ id: "c.ts::bar::1", name: "bar", file_path: "c.ts" })])
-    assert.throws(() =>
-      s.relinkReferences({
-        refIds: [bar!.id!],
-        edges: [link("c.ts::bar::1", bar!.id!)],
-        resolvedIds: [bar!.id!, bar!.id!],
-        finishedNames: ["bar"],
+test("a reader sees one state while a writer commits another", async (t) => {
+  const dbPath = tempIndexPath(t)
+  const writer = createStore({ dbPath })
+  await put(writer, "a.ts", "export const a = 1")
+  const reader = createStore({ dbPath, reader: true })
+  try {
+    const added = await extractFile("b.ts", "export const b = 1")
+    reader.read(() => {
+      assert.equal(reader.revision(), 1)
+      writer.write(() => {
+        writer.putFile(
+          writer.addFile("b.ts", "typescript", false),
+          { content_hash: "b", size: 1, modified_at: 1, indexed_at: 1 },
+          added,
+          []
+        )
+        return true
       })
-    )
-    assert.equal(s.edgesFrom("a.ts::foo::1").length, 2)
-    assert.deepEqual(dirty(s), ["bar@0"])
-
-    // More ids than one IN batch holds.
-    const many = Array.from({ length: 1_203 }, (_, i) => i + 10_000)
-    s.relinkReferences({ refIds: many, edges: [], resolvedIds: [], finishedNames: ["bar"] })
-    assert.deepEqual(dirty(s), [])
-
-    // Deleting a reference drops its edge and changes nothing else to resolve.
-    s.relinkReferences({
-      refIds: [bar!.id!],
-      edges: [link("c.ts::bar::1", bar!.id!)],
-      resolvedIds: [bar!.id!],
-      finishedNames: [],
+      assert.equal(reader.revision(), 1)
+      assert.equal(reader.nodeById("b.ts::b"), null)
     })
-    s.deleteUnresolved([bar!.id])
-    assert.deepEqual(shown(), ["calls b.ts::baz::1", "contains b.ts::bar::1"])
-    assert.deepEqual(dirty(s), [])
-    assert.deepEqual(s.referencesNamed("bar", { limit: 5 }), [])
+    assert.equal(reader.revision(), 2)
+    assert.ok(reader.nodeById("b.ts::b"))
   } finally {
-    s.close()
-  }
-})
-
-test("references read back by name in id order, from and after an id", () => {
-  const s = createSqliteStore(":memory:", Database!)
-  try {
-    s.insertUnresolved(
-      ["x", "y", "x", "x", "y", "x"].map((name) => callRef("a.ts::foo::1", "a.ts", name))
-    )
-    const ids = (page: { fromId?: number; afterId?: number; limit: number }) =>
-      s.referencesNamed("x", page).map((r) => r.id)
-    const all = ids({ limit: 10 })
-    assert.equal(all.length, 4)
-    assert.deepEqual(
-      all,
-      [...all].sort((a, b) => a! - b!)
-    )
-    assert.deepEqual(ids({ limit: 2 }), all.slice(0, 2))
-    assert.deepEqual(ids({ afterId: all[1]!, limit: 10 }), all.slice(2))
-    assert.deepEqual(ids({ fromId: all[2]!, limit: 10 }), all.slice(2))
-  } finally {
-    s.close()
-  }
-})
-
-test("an index file from an older layout is deleted and built again", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cg-layout-"))
-  const dbPath = path.join(dir, "codegraph.db")
-  try {
-    // v1: edges without the reference they link.
-    const old = new Database!(dbPath)
-    old.exec(
-      "CREATE TABLE edges (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL, metadata TEXT, line INTEGER, col INTEGER, provenance TEXT); INSERT INTO edges (source, target, kind) VALUES ('a', 'b', 'calls'); PRAGMA user_version = 1;"
-    )
-    old.close()
-    fs.writeFileSync(`${dbPath}-wal`, "stale")
-    const s = createSqliteStore(dbPath, Database!)
-    try {
-      assert.equal(s.stats().edgeCount, 0)
-      s.insertNodes([node()])
-      assert.deepEqual(dirty(s), ["foo@0"])
-    } finally {
-      s.close()
-    }
-    const reopened = createSqliteStore(dbPath, Database!)
-    try {
-      assert.deepEqual(dirty(reopened), ["foo@0"], "the current layout is kept")
-    } finally {
-      reopened.close()
-    }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
+    reader.close()
+    writer.close()
   }
 })
 
@@ -494,96 +291,68 @@ test("the write lease has one owner at a time, until it expires or is released",
   }
 })
 
-test("a reader opens only an index already at the current layout, and writes nothing", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cg-reader-"))
-  const dbPath = path.join(dir, "codegraph.db")
+test("an index from an older layout is deleted and laid out again; the current one is kept", async (t) => {
+  const dbPath = tempIndexPath(t)
+  const old = new Database(dbPath)
+  old.exec(
+    "CREATE TABLE edges (id INTEGER); INSERT INTO edges VALUES (1); PRAGMA user_version = 1;"
+  )
+  old.close()
+  fs.writeFileSync(`${dbPath}-wal`, "stale")
+  const store = createSqliteStore(dbPath, Database)
+  assert.deepEqual(store.allFiles(), [])
+  await put(store, "a.ts", "export const a = 1")
+  // A second open while the first is, and one after it.
+  const second = createSqliteStore(dbPath, Database)
+  assert.ok(second.nodeById("a.ts::a"))
+  second.close()
+  store.close()
+  const again = createSqliteStore(dbPath, Database)
+  assert.ok(again.nodeById("a.ts::a"))
+  again.close()
+  const raw = new Database(dbPath)
   try {
-    assert.throws(() => createStore({ dbPath, reader: true }), "no file: nothing to read")
-    assert.equal(fs.existsSync(dbPath), false, "a reader creates no file")
-
-    const old = new Database!(dbPath)
-    old.exec("CREATE TABLE edges (id INTEGER); PRAGMA user_version = 1;")
-    old.close()
-    assert.throws(() => createStore({ dbPath, reader: true }), IndexLayoutNotReadyError)
-    const untouched = new Database!(dbPath)
-    assert.deepEqual(untouched.prepare("PRAGMA user_version").get(), { user_version: 1 })
-    untouched.close()
-
-    const writer = createStore({ dbPath })
-    writer.insertNodes([node()])
-    const reader = createStore({ dbPath, reader: true })
-    try {
-      assert.equal(reader.getNode("a.ts::foo::1")?.name, "foo")
-      writer.insertNodes([node({ id: "a.ts::bar::2", name: "bar" })])
-      assert.equal(reader.getNode("a.ts::bar::2")?.name, "bar", "a reader sees committed writes")
-    } finally {
-      reader.close()
-      writer.close()
-    }
+    assert.deepEqual(raw.prepare("PRAGMA journal_mode").get(), { journal_mode: "wal" })
+    assert.deepEqual(raw.prepare("PRAGMA user_version").get(), { user_version: SCHEMA_VERSION })
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
+    raw.close()
   }
 })
 
-test("a file another connection holds is never deleted to be rebuilt", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cg-busy-"))
-  const dbPath = path.join(dir, "codegraph.db")
+test("a reader opens only an index already at the current layout, and creates nothing", (t) => {
+  const dbPath = tempIndexPath(t)
+  assert.throws(() => createStore({ dbPath, reader: true }), IndexLayoutNotReadyError)
+  assert.equal(fs.existsSync(dbPath), false)
+  const old = new Database(dbPath)
+  old.exec("CREATE TABLE edges (id INTEGER); PRAGMA user_version = 1;")
+  old.close()
+  assert.throws(() => createStore({ dbPath, reader: true }), IndexLayoutNotReadyError)
+  const untouched = new Database(dbPath)
+  assert.deepEqual(untouched.prepare("PRAGMA user_version").get(), { user_version: 1 })
+  untouched.close()
+})
+
+test("a file another connection holds is never deleted to be rebuilt", (t) => {
+  const dbPath = tempIndexPath(t)
   fs.writeFileSync(dbPath, "another process's index")
-  try {
-    const busy = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })
-    assert.equal(isSqliteBusy(busy), true)
-    assert.equal(
-      isSqliteBusy(Object.assign(new Error("x"), { code: "SQLITE_LOCKED_SHAREDCACHE" })),
-      true
-    )
-    assert.equal(isSqliteBusy(Object.assign(new Error("x"), { code: "SQLITE_CORRUPT" })), false)
-    assert.equal(isSqliteBusy(null), false)
-    class Locked {
-      constructor() {
-        throw busy
-      }
+  const busy = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })
+  assert.equal(isSqliteBusy(busy), true)
+  assert.equal(
+    isSqliteBusy(Object.assign(new Error("x"), { code: "SQLITE_LOCKED_SHAREDCACHE" })),
+    true
+  )
+  assert.equal(isSqliteBusy(Object.assign(new Error("x"), { code: "SQLITE_CORRUPT" })), false)
+  assert.equal(isSqliteBusy(null), false)
+  class Locked {
+    constructor() {
+      throw busy
     }
-    assert.throws(
-      () => createStore({ dbPath, loadBinding: () => Locked as unknown as SqliteDatabaseCtor }),
-      (error: unknown) => error === busy
-    )
-    assert.equal(fs.readFileSync(dbPath, "utf8"), "another process's index")
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
   }
-})
-
-test("a file mid-layout by another connection is waited for, then found current", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cg-layout-race-"))
-  const dbPath = path.join(dir, "codegraph.db")
-  try {
-    const first = createSqliteStore(dbPath, Database!)
-    first.insertNodes([node()])
-    // A second open finds the current layout and keeps what the first wrote,
-    // instead of taking the file for an old one.
-    const second = createSqliteStore(dbPath, Database!)
-    try {
-      assert.equal(second.getNode("a.ts::foo::1")?.name, "foo")
-    } finally {
-      second.close()
-      first.close()
-    }
-    const raw = new Database!(dbPath)
-    try {
-      assert.deepEqual(raw.prepare("PRAGMA journal_mode").get(), { journal_mode: "wal" })
-      assert.deepEqual(raw.prepare("PRAGMA user_version").get(), { user_version: SCHEMA_VERSION })
-    } finally {
-      raw.close()
-    }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test("createStore opens the SQLite store", () => {
-  const s = createStore({ dbPath: ":memory:" })
-  assert.equal(s.binding, "sqlite")
-  s.close()
+  assert.throws(
+    () => createStore({ dbPath, loadBinding: () => Locked as unknown as SqliteDatabaseCtor }),
+    (error: unknown) => error === busy
+  )
+  assert.equal(fs.readFileSync(dbPath, "utf8"), "another process's index")
 })
 
 test("createStore reports the code domain unavailable without a SQLite binding", () => {
@@ -596,26 +365,18 @@ test("createStore reports the code domain unavailable without a SQLite binding",
   )
 })
 
-function tempIndexPath(): string {
-  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cg-store-")), "codegraph.db")
-}
-
-test("createStore deletes a corrupt index and rebuilds it once", () => {
-  const dbPath = tempIndexPath()
+test("a damaged index is deleted and built again, once", async (t) => {
+  const dbPath = tempIndexPath(t)
   fs.writeFileSync(dbPath, "not a sqlite database")
   fs.writeFileSync(`${dbPath}-wal`, "stale write-ahead log")
-  const s = createStore({ dbPath })
-  try {
-    assert.equal(s.binding, "sqlite")
-    s.upsertFile(fileRec("a.ts"))
-    assert.equal(s.getFile("a.ts")!.path, "a.ts")
-  } finally {
-    s.close()
-  }
+  const store = createStore({ dbPath })
+  t.after(() => store.close())
+  await put(store, "a.ts", "export const a = 1")
+  assert.ok(store.nodeById("a.ts::a"))
 })
 
-test("createStore gives up after one rebuild and says why", () => {
-  const dbPath = tempIndexPath()
+test("createStore gives up after one rebuild and says why", (t) => {
+  const dbPath = tempIndexPath(t)
   let opens = 0
   const Unopenable = class {
     constructor() {
@@ -648,53 +409,3 @@ test("an in-memory index that cannot open is unavailable without a rebuild", () 
   )
   assert.equal(opens, 1)
 })
-
-test("toFtsQuery builds OR-of-prefix tokens and rejects empties", () => {
-  assert.equal(toFtsQuery("getUser name"), '"getUser"* OR "name"*')
-  // Any script's letters, so a Chinese heading is searchable.
-  assert.equal(toFtsQuery("检索 设置!"), '"检索"* OR "设置"*')
-  assert.equal(toFtsQuery("   "), null)
-  assert.equal(toFtsQuery(null), null)
-})
-
-test(
-  "search binds only declared parameters and filters literal fallback before limit",
-  { skip: !Database },
-  () => {
-    let fallback = false
-    class Strict extends Database! {
-      override prepare(sql: string) {
-        const statement = super.prepare(sql)
-        if (!sql.includes("nodes_fts MATCH")) return statement
-        const all = statement.all.bind(statement)
-        statement.all = (args: object) => {
-          if (fallback || Object.keys(args).some((k) => !sql.includes("@" + k)))
-            throw Error("invalid search")
-          return all(args)
-        }
-        return statement
-      }
-    }
-    const store = createSqliteStore(":memory:", Strict)
-    try {
-      store.replaceFileGraph("a.ts", {
-        nodes: [
-          node({ id: "first", name: "parse_config" }),
-          node({ id: "second", name: "parseXconfig", kind: "class" }),
-          node({ id: "third", name: "parse_config", kind: "class" }),
-        ],
-        edges: [],
-        unresolved: [],
-        file: fileRec("a.ts", { node_count: 3 }),
-      })
-      assert.ok(store.searchNodes("parse").some((hit) => hit.score > 0))
-      fallback = true
-      assert.equal(
-        store.searchNodes("parse_config", { kind: "class", limit: 1 })[0]?.node.id,
-        "third"
-      )
-    } finally {
-      store.close()
-    }
-  }
-)

@@ -13,7 +13,13 @@ import {
   installCodeSearchBackend,
 } from "./code-search-backend"
 
-const ok: CodeSearchResult = { status: "ok", root: "/repo", hits: [], generation: "g", pending: 0 }
+const ok = {
+  status: "ok",
+  root: "/repo",
+  hits: [],
+  generation: "g",
+  notes: [],
+} as unknown as CodeSearchResult
 
 describe("in-process code search", () => {
   it("resolves the Node sidecar installation before loading its database and workers", async () => {
@@ -31,7 +37,7 @@ describe("in-process code search", () => {
     )
   })
 
-  it("searches the Code Graph index with the session's directory and sandbox", async () => {
+  it("searches the Code Graph index with the session's directory, sandbox and signal", async () => {
     const searchCode = jest.fn(async () => ok)
     const backend = inProcessCodeSearch(async () => ({ searchCode }))
     const sandbox = {
@@ -40,17 +46,32 @@ describe("in-process code search", () => {
       readableRoots: [],
       network: false,
     }
-    await expect(backend({ cwd: "/repo/src", query: "format", limit: 9, sandbox })).resolves.toBe(
-      ok
-    )
-    expect(searchCode).toHaveBeenCalledWith({
+    const { signal } = new AbortController()
+    const request = {
       cwd: "/repo/src",
       query: "format",
       limit: 9,
       sandbox,
-    })
+      filter: { tests: false },
+    }
+    await expect(backend(request, signal)).resolves.toBe(ok)
+    expect(searchCode).toHaveBeenCalledWith(request, signal)
     await backend({ cwd: "/repo", query: "x" })
-    expect(searchCode).toHaveBeenLastCalledWith({ cwd: "/repo", query: "x", sandbox: null })
+    expect(searchCode).toHaveBeenLastCalledWith(
+      { cwd: "/repo", query: "x", sandbox: null },
+      undefined
+    )
+  })
+
+  it("answers nobody who has gone, even when the search came to an end", async () => {
+    const controller = new AbortController()
+    const backend = inProcessCodeSearch(async () => ({
+      searchCode: async () => {
+        controller.abort()
+        return ok
+      },
+    }))
+    await expect(backend({ cwd: "/repo", query: "x" }, controller.signal)).rejects.toBeDefined()
   })
 
   it("does not load the index for an aborted call", async () => {

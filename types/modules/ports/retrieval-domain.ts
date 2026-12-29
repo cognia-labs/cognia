@@ -15,11 +15,11 @@
 //   member hands it the searchable rows of a scope, already authorized; the
 //   kernel scores them by keyword (one BM25 index over every requested
 //   domain), adds the vector search path when an embedding is configured, reranks and
-//   budgets them. A domain too large to hand over whole (the code index) hands
-//   over the candidates its own index finds for the query instead. A domain
-//   whose ranking is its own (memory: recency, source trust, belief, the
-//   stable-key and as-of rules, D33) hands over its hits already ranked; the
-//   kernel keeps that order and fuses it with the other domains' ranking.
+//   budgets them. A domain whose ranking is its own hands over its hits already
+//   ranked; the kernel keeps that order and fuses it with the other domains'
+//   ranking. Memory does (recency, source trust, belief, the stable-key and
+//   as-of rules, D33), and so does code, which is too large to hand over whole
+//   and whose index weighs names against text (ADR-0282).
 // - **Turn injection.** A member that joins the turn's automatic retrieval
 //   (the `retrieval` prompt slot) says which scope the turn reads and how its
 //   hits are labelled in the prompt and reported for the UI.
@@ -53,6 +53,17 @@ export type RetrievalRebuildOutcome =
   /** The corpus no longer exists. */
   | { status: "gone" }
 
+/** Limits a code search before its best hits are chosen; what is absent does not limit it. */
+export interface RetrievalCodeFilter {
+  /** Files or directories, relative to the repository's root. */
+  paths?: readonly string[]
+  languages?: readonly string[]
+  /** Symbol kinds, or `section` for Markdown. */
+  kinds?: readonly string[]
+  /** False leaves out test files. */
+  tests?: boolean
+}
+
 /** What a search reads in each domain. */
 export interface RetrievalScopeMap {
   /** A workspace's knowledge files; only files still in the workspace are searched. */
@@ -81,6 +92,7 @@ export interface RetrievalScopeMap {
     cwd: string
     /** The session's process sandbox, when it has one: the index stays inside it. */
     sandbox: CodeGraphSearchRequest["sandbox"] | null
+    filter?: RetrievalCodeFilter
   }
   /**
    * One workflow run's read of long-term memory: personal memories and
@@ -111,9 +123,10 @@ export interface RetrievalSearchRowsRequest {
   /** The search's query, as the caller wrote it. */
   query: string
   /**
-   * The most candidates a domain that searches its own index should hand
-   * over. A domain that hands over its whole scope ignores the request; one
-   * that searches its own index hands over nothing without it.
+   * The most candidates a domain that searches its own index, without ranking
+   * its rows, should hand over. A domain that hands over its whole scope
+   * ignores the request; one that searches its own index hands over nothing
+   * without it.
    */
   candidates: number
   /**
@@ -154,6 +167,8 @@ export interface RetrievalDomainRows {
   ranked?: true
   /** Why the member's own ranking is worse than its corpus allows (a vector search path timed out). */
   reasons?: readonly RetrievalDegradeCode[]
+  /** What the rows may be missing and what to do about it, for the reader of the answer. */
+  notes?: readonly string[]
 }
 
 /** A row the kernel kept, with its final score. */

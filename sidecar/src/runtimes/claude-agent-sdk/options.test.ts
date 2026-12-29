@@ -9,6 +9,8 @@ import { dispatchAnthropic } from "./index.ts"
 import { buildToolSurface } from "./tool-surface.ts"
 import type { ToolPresentationOptions } from "../../tools/middleware/presentation.ts"
 import type { SendOptions } from "../../shared/wire/inbound.ts"
+import { holdIndex, setIndexOpener } from "../../services/code-graph/index-registry.ts"
+import type { IndexService } from "../../services/code-graph/index-service.ts"
 import { makeLazyLspResolver } from "../../services/lsp/lazy-resolver.ts"
 import { createLspResolver } from "../../services/lsp/resolver.ts"
 import { withProcessSandbox } from "../../platform/process/exec.ts"
@@ -1190,5 +1192,41 @@ test("an engine mode retains Cognia plugin handlers and warns on Cognia-only ext
     )
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("an edit by Claude's own tools reaches the open code indexes, while Code Graph is on", async () => {
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "claude-edit-")))
+  const reported: string[] = []
+  const previous = setIndexOpener(
+    (root) =>
+      ({
+        root,
+        watch() {},
+        dispose() {},
+        reportChanges: (paths: readonly string[]) => void reported.push(...paths),
+      }) as unknown as IndexService
+  )
+  const hold = holdIndex(cwd)
+  try {
+    for (const codeGraph of [false, true]) {
+      const { options } = captureClaudeRuntime(
+        { model: "model", cwd, toolSurface: "default", builtinTools: { codeGraph } } as SendOptions,
+        () => ({ async *[Symbol.asyncIterator]() {}, interrupt() {}, close() {} })
+      )
+      const input = {
+        hook_event_name: "PostToolUse",
+        tool_name: "Edit",
+        tool_input: { file_path: "src/a.ts" },
+      }
+      const { signal } = new AbortController()
+      for (const { hooks } of options.hooks?.PostToolUse ?? [])
+        for (const hook of hooks) await hook(input as never, "t", { signal })
+      assert.deepEqual(reported, codeGraph ? [path.join(cwd, "src/a.ts")] : [])
+    }
+  } finally {
+    hold.release()
+    setIndexOpener(previous)
+    fs.rmSync(cwd, { recursive: true, force: true })
   }
 })
