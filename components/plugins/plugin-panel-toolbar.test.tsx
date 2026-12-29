@@ -221,13 +221,22 @@ describe("PluginPanelToolbar", () => {
   it("B16 reconciles the toolbar's Git install through the manager without an onInstalled callback", async () => {
     renderRealWasmGitDialog = true
     const staged = {
-      manifest: { id: "demo.wasm", type: "wasm", version: "1.0.0" },
+      manifest: {
+        id: "demo.wasm",
+        name: "Demo",
+        version: "1.0.0",
+        description: "x",
+        type: "wasm",
+        capabilities: [],
+        wasmMain: "main.wasm",
+        wasm: { apiVersion: "0.1.0" },
+      },
       path: "/plugins/demo.wasm",
     }
     const decision = { pluginId: "demo.wasm", grantedPermissions: [], grantedPreopens: [] }
     mockRequestWasmGrant.mockResolvedValue({ decision })
     mockInstallWasmGit.mockImplementation(async (_args, review) => {
-      expect(await review(staged)).toEqual(decision)
+      expect(await review(staged)).toEqual({ grant: decision })
       return staged
     })
     render(<PluginPanelToolbar />)
