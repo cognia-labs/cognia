@@ -16,7 +16,6 @@ export const ADR_0272_DEFAULTS = {
   q2AutoPermanentDeleteBeforeConfirmation: false,
   q3MaxDesktopsPerMember: 1,
   q3MaxBackgroundTasksPerMember: 2,
-  minIsolationVersionFloor: "0.20.0",
   transferSingleFileMaxBytes: 8 * 1024 * 1024,
   transferPerConnectionMaxBytes: 32 * 1024 * 1024,
   clipboardTextMaxBytes: 1024 * 1024,

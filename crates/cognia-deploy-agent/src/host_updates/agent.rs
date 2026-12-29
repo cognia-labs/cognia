@@ -55,64 +55,55 @@ pub const ROLLBACK_RETRY: Duration = Duration::from_secs(5 * 60);
 /// Channels a host may follow (`normalize_channel` on the host).
 const CHANNELS: [&str; 2] = ["stable", "beta"];
 
-/// Env var setting the minimum version automatic rollback may downgrade to (ADR-0272 §4.1).
+/// Env var raising the oldest version automatic rollback may return to (ADR-0272 §4.1).
 pub const MIN_ISOLATION_VERSION_ENV: &str = "COGNIA_HOST_UPDATES_MIN_ISOLATION_VERSION";
-/// Default minimum isolation version floor in multi-tenant deployments.
-pub const DEFAULT_MULTI_TENANT_ISOLATION_FLOOR: &str = "0.20.0";
+/// The first stable release that keeps tenants apart: a multi-tenant Host never
+/// rolls back below it on its own. Written nowhere else (ADR-0284). Until that
+/// release has a number, this is the version the app carries.
+pub const MULTI_TENANT_ISOLATION_FLOOR: &str = "0.1.0";
 /// Opt-in flag required before enabling host-updates on a multi-tenant org Host.
 pub const ALLOW_MULTI_TENANT_UPDATES_ENV: &str = "COGNIA_HOST_UPDATES_ALLOW_MULTI_TENANT";
 
-/// Parse `major.minor.patch` (ignoring leading `v` and prerelease suffix) and check
-/// whether `candidate >= floor`.
+/// Whether `candidate` is `floor` or a later version, in SemVer order: a
+/// prerelease comes before its release. A version that cannot be read is an error.
 pub fn version_meets_floor(candidate: &str, floor: &str) -> Result<bool, String> {
-    let parse_triple = |raw: &str| -> Result<(u64, u64, u64), String> {
-        let core = raw
-            .trim()
-            .strip_prefix('v')
-            .unwrap_or(raw.trim())
-            .split(['-', '+'])
-            .next()
-            .unwrap_or("");
-        let mut parts = core.split('.');
-        let major = parts
-            .next()
-            .ok_or_else(|| format!("invalid version {raw:?}"))?
-            .parse::<u64>()
-            .map_err(|e| format!("invalid major in {raw:?}: {e}"))?;
-        let minor = parts
-            .next()
-            .ok_or_else(|| format!("invalid version {raw:?}"))?
-            .parse::<u64>()
-            .map_err(|e| format!("invalid minor in {raw:?}: {e}"))?;
-        let patch = parts
-            .next()
-            .ok_or_else(|| format!("invalid version {raw:?}"))?
-            .parse::<u64>()
-            .map_err(|e| format!("invalid patch in {raw:?}: {e}"))?;
-        Ok((major, minor, patch))
+    let read = |raw: &str| {
+        let version = raw.trim();
+        semver::Version::parse(version.strip_prefix('v').unwrap_or(version))
+            .map_err(|error| format!("invalid version {raw:?}: {error}"))
     };
-    Ok(parse_triple(candidate)? >= parse_triple(floor)?)
+    Ok(read(candidate)?.cmp_precedence(&read(floor)?).is_ge())
 }
 
-fn effective_rollback_floor(explicit: Option<&str>) -> Option<String> {
-    if let Some(floor) = explicit.filter(|s| !s.trim().is_empty()) {
-        return Some(floor.trim().to_string());
-    }
-    if let Ok(raw) = std::env::var(MIN_ISOLATION_VERSION_ENV) {
-        if !raw.trim().is_empty() {
-            return Some(raw.trim().to_string());
+fn is_multi_tenant() -> bool {
+    std::env::var("COGNIA_DEPLOYMENT_MODE").is_ok_and(|mode| {
+        matches!(
+            mode.trim().to_ascii_lowercase().as_str(),
+            "multi-tenant" | "multi_tenant" | "multitenant" | "cloud"
+        )
+    })
+}
+
+/// The oldest version a rollback may return to, or `None` for no limit.
+/// `requested` can raise the multi-tenant floor and not lower it. One that
+/// cannot be read is kept, so every rollback is refused until it is corrected.
+fn rollback_floor(multi_tenant: bool, requested: Option<&str>) -> Option<String> {
+    let requested = requested.map(str::trim).filter(|floor| !floor.is_empty());
+    match requested {
+        Some(floor)
+            if multi_tenant
+                && version_meets_floor(floor, MULTI_TENANT_ISOLATION_FLOOR) == Ok(false) =>
+        {
+            tracing::warn!(
+                requested = %floor,
+                floor = %MULTI_TENANT_ISOLATION_FLOOR,
+                "{MIN_ISOLATION_VERSION_ENV} is below the isolation floor and is ignored"
+            );
+            Some(MULTI_TENANT_ISOLATION_FLOOR.to_owned())
         }
+        Some(floor) => Some(floor.to_owned()),
+        None => multi_tenant.then(|| MULTI_TENANT_ISOLATION_FLOOR.to_owned()),
     }
-    let is_multi_tenant = std::env::var("COGNIA_DEPLOYMENT_MODE")
-        .ok()
-        .map(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "multi-tenant" | "multi_tenant" | "multitenant" | "cloud"
-            )
-        })
-        .unwrap_or(false);
-    is_multi_tenant.then(|| DEFAULT_MULTI_TENANT_ISOLATION_FLOOR.to_string())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -180,15 +171,8 @@ impl HostUpdateAgent {
         timing: Timing,
         clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Arc<Self> {
-        let is_multi_tenant = std::env::var("COGNIA_DEPLOYMENT_MODE")
-            .ok()
-            .map(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "multi-tenant" | "multi_tenant" | "multitenant" | "cloud"
-                )
-            })
-            .unwrap_or(false);
+        let multi_tenant = is_multi_tenant();
+        let requested_floor = std::env::var(MIN_ISOLATION_VERSION_ENV).ok();
         let allow_multi_tenant = std::env::var(ALLOW_MULTI_TENANT_UPDATES_ENV)
             .ok()
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
@@ -202,8 +186,8 @@ impl HostUpdateAgent {
             state,
             timing,
             clock,
-            min_rollback_version: effective_rollback_floor(None),
-            block_multi_tenant: is_multi_tenant && !allow_multi_tenant,
+            min_rollback_version: rollback_floor(multi_tenant, requested_floor.as_deref()),
+            block_multi_tenant: multi_tenant && !allow_multi_tenant,
             inner: Mutex::new(Inner {
                 phase: AgentPhase::Idle,
                 last_error: None,
@@ -232,7 +216,7 @@ impl HostUpdateAgent {
             state,
             timing,
             clock,
-            min_rollback_version: effective_rollback_floor(min_rollback_version.as_deref()),
+            min_rollback_version,
             block_multi_tenant,
             inner: Mutex::new(Inner {
                 phase: AgentPhase::Idle,
@@ -760,46 +744,35 @@ impl HostUpdateAgent {
             tracing::warn!(%error, "could not record the rollback before starting it");
         }
         if let Some(floor) = self.min_rollback_version.as_deref() {
-            match version_meets_floor(&pending.from, floor) {
-                Ok(true) => {}
-                Ok(false) => {
-                    let error = format!(
-                        "rollback_below_isolation_floor: refusing downgrade to {} below minimum isolation version {} (halt writes and perform forward repair)",
-                        pending.from, floor
-                    );
-                    tracing::error!(from = %pending.from, floor = %floor, %reason, "host update rollback refused by isolation floor");
-                    pending.rollback_error = Some(error.clone());
-                    let outcome = self.outcome(
-                        &pending,
-                        UpdateResult::RollbackFailed,
-                        format!("{reason}; {error}"),
-                    );
-                    let _ = self.state.load().and_then(|mut state| {
-                        state.pending = Some(pending.clone());
-                        state.last_outcome = Some(outcome.clone());
-                        self.state.save(&state)
-                    });
-                    let mut inner = self.inner.lock();
-                    inner.phase = AgentPhase::Idle;
-                    inner.last_error = Some(error);
-                    return outcome;
-                }
-                Err(parse_err) => {
-                    let error = format!(
-                        "rollback_below_isolation_floor: cannot verify version {} against floor {}: {}",
-                        pending.from, floor, parse_err
-                    );
-                    pending.rollback_error = Some(error.clone());
-                    let outcome = self.outcome(
-                        &pending,
-                        UpdateResult::RollbackFailed,
-                        format!("{reason}; {error}"),
-                    );
-                    let mut inner = self.inner.lock();
-                    inner.phase = AgentPhase::Idle;
-                    inner.last_error = Some(error);
-                    return outcome;
-                }
+            let refusal = match version_meets_floor(&pending.from, floor) {
+                Ok(true) => None,
+                Ok(false) => Some(format!(
+                    "refusing downgrade to {} below minimum isolation version {floor} (halt writes and perform forward repair)",
+                    pending.from
+                )),
+                Err(unreadable) => Some(format!(
+                    "cannot verify version {} against floor {floor}: {unreadable}",
+                    pending.from
+                )),
+            };
+            if let Some(refusal) = refusal {
+                let error = format!("rollback_below_isolation_floor: {refusal}");
+                tracing::error!(from = %pending.from, floor = %floor, %reason, %error, "host update rollback refused by isolation floor");
+                pending.rollback_error = Some(error.clone());
+                let outcome = self.outcome(
+                    &pending,
+                    UpdateResult::RollbackFailed,
+                    format!("{reason}; {error}"),
+                );
+                let _ = self.state.load().and_then(|mut state| {
+                    state.pending = Some(pending.clone());
+                    state.last_outcome = Some(outcome.clone());
+                    self.state.save(&state)
+                });
+                let mut inner = self.inner.lock();
+                inner.phase = AgentPhase::Idle;
+                inner.last_error = Some(error);
+                return outcome;
             }
         }
         let restore = pending.restore_value().map(str::to_owned);
@@ -1787,7 +1760,7 @@ pub(crate) mod tests {
             StateFile::new(tmp.path().join("state")),
             Timing::default(),
             Arc::new(|| BASE_MS),
-            Some("0.20.0".into()),
+            Some(MULTI_TENANT_ISOLATION_FLOOR.into()),
             true,
         );
         let err = agent.prepare_coded(&request("1.5.0")).await.unwrap_err();
@@ -1795,8 +1768,9 @@ pub(crate) mod tests {
         assert!(compose.pulls.lock().is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn rollback_refuses_downgrade_below_minimum_isolation_version_floor() {
+    /// Updates from `from`, has the new version refused, and answers how the
+    /// rollback under `floor` ended.
+    async fn roll_back_from(from: &str, floor: Option<&str>) -> (Harness, UpdateOutcome) {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join(".env"),
@@ -1804,11 +1778,13 @@ pub(crate) mod tests {
         )
         .unwrap();
         let compose = Arc::new(FakeCompose::new(tmp.path()));
+        let worker = Arc::new(worker());
+        let provenance = Arc::new(FakeProvenance::default());
         let start = tokio::time::Instant::now();
         let agent = HostUpdateAgent::with_isolation_policy(
             compose.clone(),
-            Arc::new(worker()),
-            Arc::new(FakeProvenance::default()),
+            worker.clone(),
+            provenance.clone(),
             Some(test_support::root()),
             StateFile::new(tmp.path().join("state")),
             Timing {
@@ -1817,22 +1793,121 @@ pub(crate) mod tests {
                 poll: Duration::from_secs(5),
             },
             Arc::new(move || BASE_MS + start.elapsed().as_millis() as i64),
-            Some("1.4.5".into()),
+            floor.map(str::to_owned),
             false,
         );
         let mut req = request("1.5.0");
-        req.current_version = "1.4.0".into();
+        req.current_version = from.into();
         let prepared = agent.prepare_update(&req).await.unwrap();
         *compose.readiness.lock() = vec![Readiness::Refused("brain_refused".into())];
+        *compose.old_readiness.lock() = Some(Readiness::Ready);
         agent.claim_activation(&prepared.attempt_id).unwrap();
         let outcome = agent.activate().await.unwrap();
-        assert_eq!(outcome.result, UpdateResult::RollbackFailed);
-        assert!(outcome
-            .reason
-            .as_deref()
-            .unwrap()
-            .contains("rollback_below_isolation_floor"));
-        // Must NOT have recreated the old 1.4.0 image below the isolation floor.
-        assert_eq!(*compose.recreates.lock(), vec![Some(digest_ref('b'))]);
+        let harness = Harness {
+            tmp,
+            compose,
+            worker,
+            provenance,
+            agent,
+        };
+        (harness, outcome)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rollback_at_or_above_the_isolation_floor_goes_ahead() {
+        for (from, floor) in [
+            ("1.4.0", Some(MULTI_TENANT_ISOLATION_FLOOR)),
+            ("0.1.0", Some(MULTI_TENANT_ISOLATION_FLOOR)),
+            ("1.4.0", Some("v1.4.0")),
+            ("dev-build", None),
+        ] {
+            let (h, outcome) = roll_back_from(from, floor).await;
+            assert_eq!(outcome.result, UpdateResult::RolledBack, "{from} {floor:?}");
+            assert_eq!(*h.compose.running.lock(), digest_ref('a'));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rollback_below_the_isolation_floor_or_to_an_unreadable_version_is_refused() {
+        for (from, floor, why) in [
+            ("1.4.0", "1.4.5", "below minimum isolation version 1.4.5"),
+            (
+                "0.1.0-beta.1",
+                MULTI_TENANT_ISOLATION_FLOOR,
+                "below minimum",
+            ),
+            (
+                "dev-build",
+                MULTI_TENANT_ISOLATION_FLOOR,
+                "cannot verify version",
+            ),
+            ("1.4.0", "newest", "cannot verify version"),
+        ] {
+            let (h, outcome) = roll_back_from(from, Some(floor)).await;
+            assert_eq!(outcome.result, UpdateResult::RollbackFailed, "{from}");
+            let reason = outcome.reason.as_deref().unwrap();
+            assert!(
+                reason.contains("rollback_below_isolation_floor"),
+                "{reason}"
+            );
+            assert!(reason.contains(why), "{reason}");
+            // The old image was not started again, and the refusal is on record.
+            assert_eq!(*h.compose.recreates.lock(), vec![Some(digest_ref('b'))]);
+            let state = h.agent.state.load().unwrap();
+            assert_eq!(
+                state.last_outcome.unwrap().result,
+                UpdateResult::RollbackFailed
+            );
+            assert!(state.pending.unwrap().rollback_error.is_some());
+        }
+    }
+
+    #[test]
+    fn versions_are_compared_in_semver_order() {
+        for (candidate, floor, meets) in [
+            ("0.1.0", "0.1.0", true),
+            ("v0.1.0", " 0.1.0 ", true),
+            ("0.1.0+build.7", "0.1.0", true),
+            ("0.1.0", "0.1.0+build.7", true),
+            ("0.10.0", "0.9.9", true),
+            ("0.1.0-beta.10", "0.1.0-beta.2", true),
+            ("0.2.0-beta.1", "0.1.0", true),
+            ("0.1.0-beta.1", "0.1.0", false),
+            ("0.0.9", "0.1.0", false),
+        ] {
+            assert_eq!(
+                version_meets_floor(candidate, floor),
+                Ok(meets),
+                "{candidate} against {floor}"
+            );
+        }
+        for unreadable in ["", "0.1", "0.1.0.1", "0.1.0-", "latest", "not-a-version"] {
+            assert!(version_meets_floor(unreadable, "0.1.0").is_err());
+            assert!(version_meets_floor("0.1.0", unreadable).is_err());
+        }
+    }
+
+    #[test]
+    fn the_setting_can_raise_the_multi_tenant_floor_and_not_lower_it() {
+        let built_in = Some(MULTI_TENANT_ISOLATION_FLOOR.to_owned());
+        assert_eq!(rollback_floor(true, None), built_in);
+        assert_eq!(rollback_floor(true, Some("  ")), built_in);
+        assert_eq!(rollback_floor(true, Some("0.0.1")), built_in);
+        assert_eq!(rollback_floor(true, Some("0.1.0-beta.1")), built_in);
+        assert_eq!(
+            rollback_floor(true, Some(" 0.4.0 ")).as_deref(),
+            Some("0.4.0")
+        );
+        // Kept, so that every rollback is refused rather than let through.
+        assert_eq!(
+            rollback_floor(true, Some("newest")).as_deref(),
+            Some("newest")
+        );
+        // A single-user Host has a limit only when its operator sets one.
+        assert_eq!(rollback_floor(false, None), None);
+        assert_eq!(
+            rollback_floor(false, Some("0.0.1")).as_deref(),
+            Some("0.0.1")
+        );
     }
 }

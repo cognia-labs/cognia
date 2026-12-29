@@ -36,6 +36,7 @@ rcgen = { workspace = true, features = ["pem"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 rustls-native-certs.workspace = true
 serde = { workspace = true, features = ["derive"] }
+semver = "1"
 serde_json.workspace = true
 serde_yaml = "0.9"
 # The CSI snapshot recovery point's own identity hash.

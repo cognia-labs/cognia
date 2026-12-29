@@ -32,8 +32,6 @@ pub const Q2_OFFBOARDING_QUARANTINE_DAYS: u32 = 30;
 pub const Q3_MAX_DESKTOPS_PER_MEMBER: u32 = 1;
 /// Q3: default launch cap of concurrent background tasks per organization member.
 pub const Q3_MAX_BG_TASKS_PER_MEMBER: u32 = 2;
-/// Minimum Host isolation version floor for multi-tenant automatic rollback (ADR-0272 §4.1).
-pub const MIN_MULTI_TENANT_ISOLATION_VERSION: &str = "0.20.0";
 
 // ADR-0272 F04: the seven mandatory multi-tenant quota environment variables.
 pub const WORKSPACE_ROOTS_DIR_ENV: &str = "COGNIA_WORKSPACE_ROOTS_DIR";
@@ -325,32 +323,6 @@ impl MultiTenantQuotaVars {
     }
 }
 
-/// Compare two `major.minor.patch` semver strings (stripping optional `v` prefix and `-prerelease`).
-pub fn is_version_at_least(candidate: &str, floor: &str) -> Result<bool, String> {
-    let parse_triple = |raw: &str| -> Result<(u64, u64, u64), String> {
-        let stripped = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
-        let core = stripped.split(['-', '+']).next().unwrap_or("");
-        let mut parts = core.split('.');
-        let major = parts
-            .next()
-            .ok_or_else(|| format!("invalid version {raw:?}"))?
-            .parse::<u64>()
-            .map_err(|e| format!("invalid major in {raw:?}: {e}"))?;
-        let minor = parts
-            .next()
-            .ok_or_else(|| format!("invalid version {raw:?}"))?
-            .parse::<u64>()
-            .map_err(|e| format!("invalid minor in {raw:?}: {e}"))?;
-        let patch = parts
-            .next()
-            .ok_or_else(|| format!("invalid version {raw:?}"))?
-            .parse::<u64>()
-            .map_err(|e| format!("invalid patch in {raw:?}: {e}"))?;
-        Ok((major, minor, patch))
-    };
-    Ok(parse_triple(candidate)? >= parse_triple(floor)?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,14 +461,5 @@ mod tests {
         assert!(MultiTenantQuotaVars::from_lookup(&valid, true, Some(tiny_budget))
             .unwrap_err()
             .contains("exceeds physical CPU budget"));
-    }
-
-    #[test]
-    fn enforces_isolation_version_floor_comparison() {
-        assert!(is_version_at_least("0.20.0", MIN_MULTI_TENANT_ISOLATION_VERSION).unwrap());
-        assert!(is_version_at_least("v0.21.3", MIN_MULTI_TENANT_ISOLATION_VERSION).unwrap());
-        assert!(!is_version_at_least("0.19.9", MIN_MULTI_TENANT_ISOLATION_VERSION).unwrap());
-        assert!(!is_version_at_least("v0.18.4", MIN_MULTI_TENANT_ISOLATION_VERSION).unwrap());
-        assert!(is_version_at_least("not-a-version", "0.20.0").is_err());
     }
 }
