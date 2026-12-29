@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import pytest
 
+import cognia
 from cognia.runtime import Runtime
 
 
 def assert_current_handshake(info):
-    assert info["sdk_version"] == "0.3.0"
+    assert info["sdk_version"] == cognia.__version__ == "0.4.0"
     assert info["protocol_version"] == "2.0.0"
     assert info["contract_version"] == "1.7.0"
     assert info["runtime_id"] == "python"

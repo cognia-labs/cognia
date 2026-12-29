@@ -2,7 +2,7 @@
 
 export const PLUGIN_CONTRACT_VERSION = "1.7.0" as const
 export const PLUGIN_PROTOCOL_VERSION = "2.0.0" as const
-export const PLUGIN_SDK_VERSION = "0.3.0" as const
+export const PLUGIN_SDK_VERSION = "0.4.0" as const
 export const PLUGIN_MINIMUM_SDK_VERSION = "0.1.0" as const
 export const PLUGIN_GATEWAY_CLIENT_VERSION = "2.0.0" as const
 export const PLUGIN_MINIMUM_GATEWAY_CLIENT_VERSION = "1.0.0" as const

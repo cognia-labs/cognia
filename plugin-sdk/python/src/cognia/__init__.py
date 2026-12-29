@@ -15,6 +15,7 @@ plugin's tools directly with ``python``.
 
 from __future__ import annotations
 
+from ._generated_contract import SDK_VERSION
 from . import types
 from .a2ui import A2UIComponent, A2UITemplate, define_component, define_template
 from .capability_contract import (
@@ -184,7 +185,7 @@ from .types import (
     json_type_for,
 )
 
-__version__ = "0.3.0"
+__version__ = SDK_VERSION
 
 __all__ = [
     "ctx",

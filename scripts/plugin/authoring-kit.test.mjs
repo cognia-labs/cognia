@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import {
+  assertNewSdkVersion,
   stripSourceConditions,
   declarationDependencies,
   readAuthoringKit,
@@ -19,6 +20,18 @@ test("reads the package archive from both list and package-keyed npm pack output
   assert.equal(packedFilename([entry], name), entry.filename)
   assert.equal(packedFilename({ [name]: entry }, name), entry.filename)
   assert.throws(() => packedFilename({}, name), /@cognia\/plugin-sdk/)
+})
+
+test("a pinned SDK version is not used again for other sources", () => {
+  const pinned = { sdkVersion: "0.3.0", sdkSourceSha256: "a" }
+  assert.throws(
+    () => assertNewSdkVersion(pinned, { sdkVersion: "0.3.0", sdkSourceSha256: "b" }),
+    /already has SDK 0\.3\.0 with other sources/
+  )
+  // The same kit again, a new version, and a Host that has pinned nothing yet.
+  assertNewSdkVersion(pinned, pinned)
+  assertNewSdkVersion(pinned, { sdkVersion: "0.4.0", sdkSourceSha256: "b" })
+  assertNewSdkVersion(undefined, pinned)
 })
 
 test("the distributed export map cannot select Host source", () => {

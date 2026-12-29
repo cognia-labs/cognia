@@ -8,8 +8,12 @@ import {
   validateApiSurfaceCompatibility,
   validatePluginPointCatalog,
   validateInterfaceCatalog,
+  verifySdkVersion,
   parseArgs,
 } from "./generate-contract.mjs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { describe, test } from "node:test"
 import assert from "node:assert/strict"
 
@@ -32,6 +36,30 @@ describe("plugin contract generator", () => {
     for (const id of ["agent.registerMcpServerPreset", "i18n.registerTranslations"]) {
       assert.match(row(id), /python/)
     }
+  })
+
+  test("refuses an SDK version that the packages do not carry", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "sdk-version-"))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const packages = (npm, python) => {
+      mkdirSync(join(root, "packages/plugin-sdk"), { recursive: true })
+      mkdirSync(join(root, "plugin-sdk/python"), { recursive: true })
+      writeFileSync(
+        join(root, "packages/plugin-sdk/package.json"),
+        JSON.stringify({ version: npm })
+      )
+      writeFileSync(
+        join(root, "plugin-sdk/python/pyproject.toml"),
+        `[project]\nname = "sdk"\nversion = "${python}"\n`
+      )
+    }
+    const named = { protocol: { sdkVersion: "0.4.0" } }
+    packages("0.4.0", "0.4.0")
+    verifySdkVersion(root, named)
+    packages("0.4.0", "0.3.0")
+    assert.throws(() => verifySdkVersion(root, named), /pyproject\.toml is 0\.3\.0/)
+    packages("0.5.0", "0.3.0")
+    assert.throws(() => verifySdkVersion(root, named), /package\.json is 0\.5\.0 and /)
   })
 
   test("parseArgs supports check mode and rejects unknown options", () => {

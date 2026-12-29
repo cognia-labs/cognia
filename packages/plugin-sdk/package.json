@@ -1,6 +1,6 @@
 {
   "name": "@cognia/plugin-sdk",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": false,
   "description": "Standalone TypeScript SDK for authoring Cognia plugins.",
   "license": "AGPL-3.0-only",

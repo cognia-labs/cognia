@@ -564,8 +564,34 @@ function writeOrCheck(path, content, check) {
   writeFileAtomic.sync(path, content)
 }
 
+/**
+ * The Host tells a plugin the catalog's SDK version, and the packages carry
+ * their own. If they differ, an author reads that a method exists in a version
+ * that never had it.
+ */
+export function verifySdkVersion(root, catalog) {
+  const { sdkVersion } = catalog.protocol
+  const npm = JSON.parse(
+    readFileSync(resolve(root, "packages/plugin-sdk/package.json"), "utf8")
+  ).version
+  const python = /^version = "([^"]+)"$/m.exec(
+    readFileSync(resolve(root, "plugin-sdk/python/pyproject.toml"), "utf8")
+  )?.[1]
+  const differs = Object.entries({
+    "packages/plugin-sdk/package.json": npm,
+    "plugin-sdk/python/pyproject.toml": python,
+  }).filter(([, version]) => version !== sdkVersion)
+  if (differs.length > 0)
+    throw new Error(
+      `The plugin contract catalog names SDK ${sdkVersion}, but ${differs
+        .map(([file, version]) => `${file} is ${version}`)
+        .join(" and ")}`
+    )
+}
+
 export function generate({ check = false } = {}) {
   const catalog = readCatalog()
+  verifySdkVersion(repoRoot, catalog)
   verifyPublicContextSurface(repoRoot, catalog)
   writeOrCheck(
     pluginPointCatalogPath,

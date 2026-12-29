@@ -1615,7 +1615,7 @@
   "protocol": {
     "version": "2.0.0",
     "minimumSdkVersion": "0.1.0",
-    "sdkVersion": "0.3.0",
+    "sdkVersion": "0.4.0",
     "gatewayClientVersion": "2.0.0",
     "minimumGatewayClientVersion": "1.0.0",
     "legacyAdapter": true

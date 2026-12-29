@@ -27,6 +27,8 @@ _DEFINE_REL = Path("packages/plugin-sdk/src/define")
 # hybrid Python plugin can construct, so they are intentionally not mirrored.
 JS_RUNTIME_ONLY: dict[str, str] = {
     "backup-destination": "the host invokes readiness, upload and download callbacks",
+    "discovery-source": "loads a JavaScript adapter from discoverySources[].entry",
+    "endpoint": "ctx.endpoints is open to JavaScript plugins only (frontend and hybrid)",
     "docs-provider": "the host invokes listAccounts, fetch and search callbacks",
     "issue-sync-provider": "the host invokes pull and pullPage callbacks",
     "sync-driver": "the host invokes paging and reconciliation callbacks",

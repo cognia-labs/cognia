@@ -221,6 +221,21 @@ async function packageDistribution({ root, stage, outDir, name, entries, sdk = f
   }
 }
 
+/**
+ * A plugin's author has only the version to tell two SDKs apart. Two kits with
+ * one version and different sources look the same and offer different methods.
+ */
+export function assertNewSdkVersion(pinned, authoring) {
+  if (
+    pinned?.sdkVersion === authoring.sdkVersion &&
+    pinned.sdkSourceSha256 !== authoring.sdkSourceSha256
+  )
+    throw new Error(
+      `The pinned authoring kit already has SDK ${authoring.sdkVersion} with other sources. ` +
+        "Raise the SDK version in packages/plugin-sdk/package.json, plugin-sdk/python/pyproject.toml and the plugin contract catalog."
+    )
+}
+
 export async function buildAuthoringKit({
   root = ROOT,
   outDir,
@@ -231,6 +246,10 @@ export async function buildAuthoringKit({
   root = path.resolve(root)
   outDir = path.resolve(outDir)
   const initialAuthoring = readHostAuthoringAbi(root)
+  if (writePin) {
+    const pin = path.join(root, AUTHORING_KIT_PIN)
+    assertNewSdkVersion(fs.existsSync(pin) ? json(pin).authoring : undefined, initialAuthoring)
+  }
   const { runtimeEntries } = await import(path.join(root, "packages/plugin-sdk/tsup.config.ts"))
   const sdkEntries = Object.fromEntries(
     Object.entries(runtimeEntries).map(([key, file]) => [
