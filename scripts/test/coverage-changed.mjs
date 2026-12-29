@@ -224,10 +224,11 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
   const sharedWeb =
     workspaceFiles.some((file) => SHARED_WEB_INPUTS.has(file)) ||
     any(/^(?:skills\/built-in\/|docs\/content\/docs\/.*\.mdx?$)/)
+  // A Rust test holds the Host's socket to the extension's protocol file.
   const rust =
     globalRust ||
     any(
-      /^(?:crates\/|src-tauri\/|scripts\/gates\/.*(?:rust|native|tauri)|metadata\/|cli\/src\/x\/agent-launcher\.ts$|hooks\/(?:builtin-hooks\.lockstep|matcher-conformance)\.json$|cli\/src\/serve\/fixtures\/bridge-frames\.json$)/
+      /^(?:crates\/|src-tauri\/|scripts\/gates\/.*(?:rust|native|tauri)|metadata\/|integrations\/browser-companion\.json$|packages\/companion-client\/src\/browser-agent-protocol\.json$|cli\/src\/x\/agent-launcher\.ts$|hooks\/(?:builtin-hooks\.lockstep|matcher-conformance)\.json$|cli\/src\/serve\/fixtures\/bridge-frames\.json$)/
     )
   return {
     globalJS,
@@ -251,12 +252,12 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
       ),
     docs: globalJS || any(/^docs\//),
     mobile: globalJS || any(/^mobile\/|^lib\/capacitor\/|\.mobile\.tsx?$|^next\.config\./),
-    browserExtension:
-      globalJS ||
-      rust ||
-      any(
-        /^(?:integrations\/browser-companion\.json|scripts\/gates\/check-browser-companion-contract\.mjs|src-tauri\/src\/lib\.rs)|^(?:protocol|packages|lib\/browser|lib\/browser-companion|src-tauri\/src\/companion_api|crates\/cognia-server|crates\/cognia-companion(?:-[^/]+)?)\//
-      ),
+    // The pinned Browser Companion, tested against its own deterministic Host:
+    // the pin and what the contract check reads (HOST_CONTRACT_INPUTS there).
+    // Nothing else in this repository reaches that job.
+    browserExtension: any(
+      /^(?:integrations\/browser-companion\.json|scripts\/gates\/check-browser-companion-contract(?:\.test)?\.mjs|protocol\/companion-(?:api-routes|commands|(?:request|response)-schemas)\.json|lib\/browser\/(?:automation-core|overlay)\.injected\.js)$|^(?:packages\/companion-client\/src|crates\/cognia-(?:companion|problem)\/src|lib\/browser-companion)\//
+    ),
     rust,
     gateway:
       rust ||

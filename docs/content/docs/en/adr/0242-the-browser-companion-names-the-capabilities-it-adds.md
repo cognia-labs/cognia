@@ -66,6 +66,17 @@ An agent records only in the tabs its session holds. The page and the side panel
 - `get_recording` is a read. A recording may be large, and the idempotency ledger never stores it.
 - Every new operation changes files the extension pins in `provenance/host-contract.json`. The extension refreshes its vendored `companion-client` and those hashes explicitly when it adopts this revision.
 
+## Amendment (2026-12-30): the check covers what the extension uses
+
+[ADR-0284](./0284-a-version-check-names-the-failure-it-prevents) keeps a check only when someone can name what breaks without it. The Host's check of a pinned extension compared a hash of 232 Host files, `Cargo.lock` among them. An unrelated crate or protocol edit asked for a refresh of the extension, while nobody could tell from the failure what had changed for it.
+
+- **Still byte for byte:** the portable client and the injected page scripts, which both sides run.
+- **By shape:** the routes and commands the extension calls, read from its source. `provenance/host-contract.json` now records their method, permission, approval, idempotency, request and response as last adopted. A new optional field, a field the extension never mentions or a change to another command passes. A field that is gone or newly required, a refused or unknown value, a different permission or a removed command fails and is named. The sign-in types come from the Rust handlers themselves.
+- **Error codes:** the extension keeps the Host codes it acts on in one list, `src/lib/host-error-codes.ts`, and each must still occur in the Host's source. On its first run this found one that no Host sends: `origin_mismatch`, for `device_origin_mismatch`.
+- **The socket:** the Rust test `published_contract_pins_the_host_profile_and_operations` compares the Host's envelope, profile, operations and features with `browser-agent-protocol.json`. The check no longer searches the Rust source for the profile name.
+
+In CI the extension job runs when one of these inputs changes, not for every Rust or package change. The pin and the protocol file also select the Rust tests. `agent-safe-v1` stays frozen.
+
 ## Rollout
 
 1. The Host change and this ADR land first. They change nothing for an extension that names neither feature.

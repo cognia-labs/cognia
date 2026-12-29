@@ -204,15 +204,6 @@ test("the Pro IDE E2E runs for its own pathway, and only for it", () => {
 })
 
 test("CI impact distinguishes an ordinary UI edit from native and independent workspace work", () => {
-  for (const file of [
-    "lib/browser/overlay.injected.js",
-    "lib/browser/extension-engine.ts",
-    "lib/browser-companion/service.ts",
-    "crates/cognia-companion/src/ws_browser_companion.rs",
-    "crates/cognia-companion-security/src/api.rs",
-    "src-tauri/src/companion_api/mod.rs",
-  ])
-    assert.equal(classifyCiImpact([file]).browserExtension, true, file)
   const ui = classifyCiImpact(["components/chat/message.tsx"])
   assert.equal(ui.frontend, true)
   assert.equal(ui.productionBuild, true)
@@ -282,27 +273,45 @@ test("CI impact distinguishes an ordinary UI edit from native and independent wo
     "next.config.ts",
   ])
     assert.equal(classifyCiImpact([file]).mobile, true, file)
+  assert.equal(classifyCiImpact(["packages/agent/src/index.ts"]).gateway, true)
+})
+
+test("only what the contract check reads selects the pinned extension", () => {
   for (const file of [
     "integrations/browser-companion.json",
     "scripts/gates/check-browser-companion-contract.mjs",
+    "packages/companion-client/src/session.ts",
     "lib/browser/overlay.injected.js",
-    "lib/browser/extension-engine.ts",
-    "crates/cognia-companion-security/src/security_store.rs",
-    "src-tauri/src/companion_api/mod.rs",
-    "src-tauri/src/lib.rs",
-    "crates/cognia-server/src/main.rs",
-    "src-tauri/Cargo.toml",
-    "src-tauri/src/main.rs",
-    "crates/cognia-headless-contract/src/lib.rs",
-    "crates/cognia-cli/assets/host-command-catalog.json",
+    "lib/browser/automation-core.injected.js",
+    "lib/browser-companion/service.ts",
+    "crates/cognia-companion/src/api.rs",
+    "protocol/companion-api-routes.json",
+    "protocol/companion-commands.json",
     "protocol/companion-request-schemas.json",
     "protocol/companion-response-schemas.json",
-    "Cargo.lock",
   ])
     assert.equal(classifyCiImpact([file]).browserExtension, true, file)
-  const packageChange = classifyCiImpact(["packages/agent/src/index.ts"])
-  assert.equal(packageChange.gateway, true)
-  assert.equal(packageChange.browserExtension, true)
+  for (const file of [
+    "crates/cognia-ocr/src/lib.rs",
+    "crates/cognia-git/src/lib.rs",
+    "crates/cognia-server/src/main.rs",
+    "src-tauri/src/lib.rs",
+    "Cargo.lock",
+    "pnpm-lock.yaml",
+    "packages/agent/src/index.ts",
+    "protocol/workflow-cron-vectors.json",
+    "lib/browser/extension-engine.ts",
+  ])
+    assert.equal(classifyCiImpact([file]).browserExtension, false, file)
+})
+
+test("the extension's pin and protocol file run the Rust test that holds the Host to them", () => {
+  for (const file of [
+    "integrations/browser-companion.json",
+    "packages/companion-client/src/browser-agent-protocol.json",
+  ])
+    assert.equal(classifyCiImpact([file]).rust, true, file)
+  assert.equal(classifyCiImpact(["packages/companion-client/src/session.ts"]).rust, false)
 })
 
 test("shared manifests, Rust graph and workflow changes conservatively fan out their runtime checks", () => {
@@ -313,7 +322,6 @@ test("shared manifests, Rust graph and workflow changes conservatively fan out t
     "sidecar",
     "docs",
     "mobile",
-    "browserExtension",
     "gateway",
     "productionBuild",
   ])
@@ -548,7 +556,6 @@ test("package patches affect every Jest suite while npm configuration exercises 
       "sidecar",
       "docs",
       "mobile",
-      "browserExtension",
       "gateway",
       "productionBuild",
     ])

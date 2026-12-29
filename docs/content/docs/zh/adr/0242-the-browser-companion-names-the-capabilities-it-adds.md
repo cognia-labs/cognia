@@ -66,6 +66,17 @@ Agent 只能在其会话持有的标签页中录制。页面和侧边栏都会�
 - `get_recording` 是读操作。录制内容可能很大，幂等账本从不保存它。
 - 每个新操作都会改变扩展在 `provenance/host-contract.json` 中固定了哈希的文件。扩展采用此版本时，需要显式刷新其 vendored 的 `companion-client` 以及这些哈希。
 
+## 修订（2026-12-30）：检查只覆盖扩展用到的内容
+
+[ADR-0284](./0284-a-version-check-names-the-failure-it-prevents) 规定，只有说得出去掉后会坏在哪里的检查才保留。Host 检查锁定的扩展时，原来比对 232 个 Host 文件的哈希，连 `Cargo.lock` 也在内。改一个无关的 crate 或协议条目，就要求扩展刷新一次，而失败信息说不出对扩展来说到底变了什么。
+
+- **仍逐字节比对：** 可移植客户端和注入页面的脚本，因为两边都运行它们。
+- **比对形状：** 扩展调用的路由和命令，直接从扩展源码读出。`provenance/host-contract.json` 改为记录上次采纳时它们的方法、权限、审批、幂等要求、入参和返回。新增可选字段、扩展从不提到的字段、其他命令的改动都能通过。字段消失或变为必填、值被拒绝或不认识、权限不同、命令被删，都会失败并指出是哪一处。登录相关的类型直接取自 Rust 处理函数。
+- **错误码：** 扩展把自己会处理的 Host 错误码集中写在 `src/lib/host-error-codes.ts`，每一个都必须仍出现在 Host 源码里。第一次运行就查出一个没有任何 Host 会发送的错误码：`origin_mismatch`，实际应为 `device_origin_mismatch`。
+- **Socket：** Rust 测试 `published_contract_pins_the_host_profile_and_operations` 把 Host 的信封、profile、操作和能力与 `browser-agent-protocol.json` 比对。检查不再到 Rust 源码里查找 profile 名称。
+
+在 CI 里，这些输入有变化时才运行扩展任务，不再是任何 Rust 或包的改动都运行。锁定版本和协议文件还会触发 Rust 测试。`agent-safe-v1` 仍然冻结。
+
 ## 发布
 
 1. Host 改动和本 ADR 先合入。对于没有声明这两项能力的扩展，它们不改变任何行为。
