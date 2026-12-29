@@ -39,7 +39,7 @@ A study of nine open source memory projects proposed moving `packages/memory` to
 2. **The unit is a stretch of work, and free rules decide whether to look at it.** A stretch ends when the session goes idle. A model is called only after a signal: a command or test that failed and then passed, a correction by the person, the same failure in another stretch, or the same procedure succeeding repeatedly. Automatic analysis runs at most 20 times a day by default. The rest waits for the next day. Starting it by hand is not limited.
 3. **It reads the conversation under the permission that memory already uses.** Temporary sessions and sessions that forbid learning are not read. Text is redacted before it leaves, and is not sent when redaction fails. Content from outside is evidence, never an instruction.
 4. **One failure is not a rule.** A failure is proposed only when it happens a second time or the person corrected it. A fact about the environment goes to project memory. Steps go to a skill, with the conditions under which they apply.
-5. **A person approves everything.** The proposal appears as a card in the conversation it came from, with a diff that can be edited. Proposals left open appear in the existing `/inbox/needs-me` list. Nothing takes effect before approval.
+5. **A person approves everything.** The proposal appears as a card in the conversation it came from, with a diff that can be edited. Proposals left open appear in the existing `/inbox/needs-me` list. A paired phone can approve, edit and dismiss them too, and the Host carries out the result. Nothing takes effect before approval.
 6. **A practice of one project goes to its repository, a general one to the skill library.** Repository skills are files that Claude Code and Codex load themselves. Cognia writes them to the working tree and never commits them. Library skills keep their earlier versions and can be restored. Both refuse an approval when the target changed after the proposal.
 7. **Use is recorded in separate steps.** For a learned skill these are: offered, called, the check that followed, and a correction by the person. A skill that is never used or often followed by failure leads to a proposal to change or retire it. The numbers show a correlation, not a cause.
 8. **Every message is learned from once, whichever engine wrote it.** Progress is stored per session and per kind of learning. It moves only after the result is saved or the answer was clearly "nothing to learn". Background sessions and external agents are included.
@@ -65,10 +65,11 @@ A study of nine open source memory projects proposed moving `packages/memory` to
 
 - One place shows what an agent learned, from what, and whether it helped. The person has to review proposals, and unreviewed ones have no effect.
 - A repository skill also works in Claude Code and Codex without Cognia. It can be published with the repository, so the card says which file it writes.
-- Learning from chats is off by default today. Passing the evaluation does not change that permission by itself. The plan asks how the two switches relate.
+- Learning from work gets its own switch. Learning from chats is off by default today, and passing the evaluation does not change that. After it passes, learning from work is on for people who already allow learning from chats. Anyone else is asked once, at the first signal.
 - More sessions are covered, but each message is processed once. Whether the number of model calls rises or falls has to be measured.
 - One evaluation needs about 80 real agent runs. That can show a large difference, not a small one.
 - No skill call event was found in the Codex client. Until that is settled, a use there counts as unknown, not as unused.
+- Approval on the phone extends the protocol between paired devices. The phone cannot approve while the Host is out of reach.
 - New tables hold learning progress, signals, skill versions, skill use and the digest. They are additions, and existing data is not rewritten.
 - Identity, permissions, storage, synchronisation and model access stay in the host. The package boundary does not fix defects there.
 
