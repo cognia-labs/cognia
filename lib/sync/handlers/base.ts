@@ -80,6 +80,46 @@ function rowTime(row: object): number | undefined {
   return time === undefined ? undefined : new Date(time).getTime()
 }
 
+/**
+ * Free the unique values `rows` bring, where a copy of a row the Host no longer
+ * has still holds one here: a project deleted there and a new one under its key.
+ * Both reach this device in one page, and `bulkPut` refuses the new row, so the
+ * table would fail on every pull from then on. A row made or edited here is not
+ * ours to remove and keeps its value.
+ */
+async function releaseUniqueValues<TRow extends { id: string }>(
+  table: Table<TRow, string>,
+  rows: readonly TRow[],
+  deletedIds: ReadonlySet<string>,
+  remove: (ids: string[]) => Promise<void>
+): Promise<void> {
+  const keyPath = table.schema?.primKey.keyPath
+  if (typeof keyPath !== "string") return
+  const read = (row: TRow, path: string) => (row as Record<string, unknown>)[path]
+  const released = new Set<string>()
+  for (const index of table.schema.indexes) {
+    if (!index.unique || index.multi || !index.keyPath) continue
+    const paths = [index.keyPath].flat()
+    const owners = new Map<string, unknown>()
+    const values: string[] = []
+    for (const row of rows) {
+      const parts = paths.map((path) => read(row, path))
+      if (parts.some((part) => part === undefined || part === null)) continue
+      values.push((Array.isArray(index.keyPath) ? parts : parts[0]) as string)
+      owners.set(JSON.stringify(parts), read(row, keyPath))
+    }
+    if (values.length === 0) continue
+    for (const held of await table.where(index.name).anyOf(values).toArray()) {
+      const id = String(read(held, keyPath))
+      if (owners.get(JSON.stringify(paths.map((path) => read(held, path)))) === id) continue
+      const { syncedFromHostAt } = held as TRow & { syncedFromHostAt?: number }
+      const unchangedCopy = syncedFromHostAt !== undefined && syncedFromHostAt === rowTime(held)
+      if (unchangedCopy || deletedIds.has(id)) released.add(id)
+    }
+  }
+  if (released.size > 0) await remove([...released])
+}
+
 const SYNC_RPC = "sync_pull"
 export const RETRIEVAL_CONTENT_PROTOCOL_VERSION = 1
 
@@ -221,9 +261,16 @@ export async function runSyncHandler<TRow extends { id: string }>(
       const t = target
       const mirrored = SNAPSHOT_MIRROR_TABLES.has(opts.table)
       const sliceSize = opts.applySliceSize ?? SYNC_APPLY_SLICE_SIZE
-      const applySlice = opts.applyRows ?? ((rows: TRow[]) => t.bulkPut(rows).then(() => undefined))
       const deleteSlice =
         opts.applyDeletes ?? ((ids: string[]) => t.bulkDelete(ids).then(() => undefined))
+      const deletedIds = new Set(delta.deleted_ids)
+      const applySlice =
+        opts.applyRows ??
+        (async (rows: TRow[]) => {
+          await releaseUniqueValues(t, rows, deletedIds, (ids) => deleteSlice(ids, assertCurrent))
+          assertCurrent()
+          await t.bulkPut(rows)
+        })
       const upserts = mirrored
         ? filtered.map((row) => {
             const syncedFromHostAt = rowTime(row)

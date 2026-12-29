@@ -11,6 +11,7 @@ import {
   reviveProject,
   syncIssueEvents,
   syncIssueCycles,
+  syncIssueProjects,
   syncIssueRuns,
   syncIssues,
   syncLabels,
@@ -99,6 +100,57 @@ describe("syncIssues", () => {
     const out = await syncIssues(makeTransport([issue("a"), issue("b")]), { since: 0 })
     expect(out.ok).toBe(true)
     expect((await getDb().issues.toArray()).map((row) => row.id).sort()).toEqual(["a", "b"])
+  })
+})
+
+describe("syncIssueProjects", () => {
+  const container = (id: string, key: string, updatedAt = 20) => ({
+    id,
+    projectId: "ws1",
+    key,
+    name: id,
+    status: "backlog",
+    priority: "none",
+    resources: [],
+    createdAt: 1,
+    updatedAt,
+  })
+  const keys = async () =>
+    Object.fromEntries((await getDb().issueProjects.toArray()).map((row) => [row.id, row.key]))
+
+  beforeEach(async () => {
+    await getDb().issueProjects.clear()
+    await getDb().issues.clear()
+  })
+
+  it("takes a new project under the key of one deleted since", async () => {
+    await syncIssueProjects(makeTransport([container("old", "WEB")]), { since: 0 })
+    const page = makeTransport([container("new", "WEB", 30)], ["old"], 30)
+    expect(await syncIssueProjects(page, { since: 20 })).toMatchObject({ ok: true })
+    expect(await keys()).toEqual({ new: "WEB" })
+  })
+
+  it("follows a Host whose data was replaced, projects and issues alike", async () => {
+    await syncIssueProjects(makeTransport([container("before", "WEB")]), { since: 0 })
+    await syncIssues(makeTransport([{ ...issue("before"), identifier: "WEB-1" }]), { since: 0 })
+    const rebuild = () => ({ since: 0, rebuild: new Set<string>() })
+    expect(
+      await syncIssueProjects(makeTransport([container("after", "WEB")]), rebuild())
+    ).toMatchObject({ ok: true })
+    expect(
+      await syncIssues(makeTransport([{ ...issue("after"), identifier: "WEB-1" }]), rebuild())
+    ).toMatchObject({ ok: true })
+    expect(await keys()).toEqual({ after: "WEB" })
+    expect((await getDb().issues.toArray()).map((row) => row.id)).toEqual(["after"])
+  })
+
+  it("does not remove a project made on this device to make room", async () => {
+    await getDb().issueProjects.put(container("mine", "WEB") as never)
+    const outcome = await syncIssueProjects(makeTransport([container("theirs", "WEB")]), {
+      since: 0,
+    })
+    expect(outcome).toMatchObject({ ok: false, failure: { table: "issueProjects" } })
+    expect(await keys()).toEqual({ mine: "WEB" })
   })
 })
 
