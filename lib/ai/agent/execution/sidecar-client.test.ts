@@ -10,6 +10,7 @@ jest.mock("@/lib/execution/personal-sink", () => ({
 
 import type { ModuleToolEntry } from "@/lib/modules/manifest-types"
 import { transport } from "@/lib/tauri"
+import { mirrorEditGeneration } from "@/lib/chat/engine-session"
 import { waitFor } from "@testing-library/react"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createExecutionRun, listExecutionRunEvents } from "@/lib/db/execution-runs"
@@ -2450,8 +2451,17 @@ describe("remote transcript authority", () => {
     )
   })
 
-  it("refuses a legacy remote send after mirror transcript invalidation", async () => {
-    mockGetSession.mockResolvedValue({ engineSession: { generation: "mirror-generation" } })
+  it("sends on with the generation that came with the Host's row", async () => {
+    mockGetSession.mockResolvedValue({
+      engineSession: { generation: "host-generation", invalidated: "host-generation" },
+    })
+    await sendPrompt("remote", "prompt", {})
+    expect(getActiveRemoteTransport()!.call).toHaveBeenCalledWith("agent_send", expect.anything())
+  })
+
+  it("refuses a remote send after this device changed its own copy", async () => {
+    const generation = mirrorEditGeneration()
+    mockGetSession.mockResolvedValue({ engineSession: { generation } })
     await expect(sendPrompt("remote", "prompt", {})).rejects.toMatchObject({
       code: "transcript_authoritative_host_required",
     })

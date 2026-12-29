@@ -201,18 +201,22 @@ export async function invalidateTranscriptRuntime(
 ): Promise<void> {
   const { isStandaloneChatMode } = await import("@/lib/runtime/standalone-mode")
   if (isStandaloneChatMode()) return
-  const [{ closeSession }, { getDb }, { updateEngineSession }, { withInvalidatedTranscript }] =
-    await Promise.all([
-      import("@/lib/ai/agent/execution/sidecar-client"),
-      import("@/lib/db/schema"),
-      import("@/lib/db/sessions"),
-      import("@/lib/chat/engine-session"),
-    ])
+  const [
+    { closeSession, turnsRunOnPairedHost },
+    { getDb },
+    { updateEngineSession },
+    { mirrorEditGeneration, withInvalidatedTranscript },
+  ] = await Promise.all([
+    import("@/lib/ai/agent/execution/sidecar-client"),
+    import("@/lib/db/schema"),
+    import("@/lib/db/sessions"),
+    import("@/lib/chat/engine-session"),
+  ])
   const databaseName = getDb().name
   const assertScope = () => {
     if (getDb().name !== databaseName) throw new Error("Transcript runtime database scope changed")
   }
-  const generation = crypto.randomUUID()
+  const generation = turnsRunOnPairedHost() ? mirrorEditGeneration() : crypto.randomUUID()
   const rollbacks = [...runtimeInvalidationListeners].map((listener) =>
     listener(databaseName, sessionId, generation, true)
   )

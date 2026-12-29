@@ -294,6 +294,22 @@ export function withInvalidatedTranscript(
   }
 }
 
+const MIRROR_EDIT_PREFIX = "mirror:"
+
+/**
+ * The generation of a transcript change that a device made to its own copy of
+ * a conversation another Host runs. That Host never saw the change. Its own
+ * generations reach the copy with its rows, and say nothing about the device.
+ */
+export function mirrorEditGeneration(): string {
+  return `${MIRROR_EDIT_PREFIX}${crypto.randomUUID()}`
+}
+
+/** Whether this device's copy was changed since the Host's row last replaced it. */
+export function editedInMirror(session: EngineSession | undefined): boolean {
+  return session?.generation?.startsWith(MIRROR_EDIT_PREFIX) === true
+}
+
 /** At most this many rewindable conversations are remembered, newest last. */
 export const REWINDABLE_CONVERSATIONS_MAX = 16
 

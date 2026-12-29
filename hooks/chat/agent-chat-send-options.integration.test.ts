@@ -14,6 +14,7 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   closeSession: jest.fn(async () => undefined),
   mcpRuntimeConfigurationMatches: jest.fn(() => true),
   sessionControl: jest.fn(async () => ({ retained: false })),
+  turnsRunOnPairedHost: jest.fn(() => false),
 }))
 jest.mock("@/lib/runtime/standalone-mode", () => ({
   ...jest.requireActual("@/lib/runtime/standalone-mode"),

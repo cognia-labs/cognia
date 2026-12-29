@@ -1,5 +1,7 @@
 import type { EngineSession } from "@cognia/agent-config-types"
 import {
+  editedInMirror,
+  mirrorEditGeneration,
   externalLink,
   externalLinks,
   externalPanelLink,
@@ -340,6 +342,17 @@ describe("rewindable conversations (ADR-0268 P2.5)", () => {
     ])
     // A row moved to another workspace or Host cannot reach these conversations.
     expect(withoutEngineLinks(base)?.rewindable).toBeUndefined()
+  })
+
+  it("tells a device's own edit of its copy from the Host's generation", () => {
+    const fromHost: EngineSession = { engine: "ai-sdk", generation: crypto.randomUUID() }
+    expect(editedInMirror(undefined)).toBe(false)
+    expect(editedInMirror(fromHost)).toBe(false)
+    const edited = withInvalidatedTranscript(fromHost, mirrorEditGeneration())
+    expect(editedInMirror(edited)).toBe(true)
+    // The Host's next row replaces the copy, and the mark with it.
+    expect(editedInMirror(withInvalidatedTranscript(edited, crypto.randomUUID()))).toBe(false)
+    expect(mirrorEditGeneration()).not.toBe(mirrorEditGeneration())
   })
 
   it("is forgotten by a destructive edit and kept by a rewind's own fence", () => {

@@ -4810,30 +4810,36 @@ async function sendChatTurn(
         }
       }
     }
+    const rewind = Boolean(callOptions?.branchTag || callOptions?.regenerateBranch)
+    // A paired Host prepares its own runtime when it admits the turn. Preparing
+    // here would close that runtime and mark this device's copy as edited,
+    // which only a rewind does.
+    const preparedByHost =
+      turnsRunOnPairedHost() && !rewind && !standaloneEngineTurn && !participantBinding
     await withTranscriptRuntimeLock(sessionId, async () => {
-      sendOptions = await prepareTranscriptRuntimeSend(sessionId, sendOptions, {
-        executionRunId,
-        currentMessageId:
-          callOptions?.regenerateBranch?.anchorId ??
-          (skipAppend ? turnMessageId(previousMessages) : userMsg.id),
-        // The AI SDK retained loop ignores new options. Rebuild aside runs
-        // so permission changes take effect and full parent snapshots do not accumulate.
-        replacesHistory: Boolean(
-          callOptions?.branchTag ||
-          callOptions?.regenerateBranch ||
-          (isSessionAside &&
-            !standaloneEngineTurn &&
-            asideProviderHistoryMode(sendOptions, false) === "rebuild")
-        ),
-        rewind: Boolean(callOptions?.branchTag || callOptions?.regenerateBranch),
-        skipHydration:
-          standaloneEngineTurn ||
-          Boolean(participantBinding) ||
-          Boolean(callOptions?.sharedRequest),
-        activeBranchByGroup:
-          useChatStore.getState().sessions[sessionId]?.activeBranchByGroup ??
-          session?.activeBranchByGroup,
-      })
+      if (!preparedByHost) {
+        sendOptions = await prepareTranscriptRuntimeSend(sessionId, sendOptions, {
+          executionRunId,
+          currentMessageId:
+            callOptions?.regenerateBranch?.anchorId ??
+            (skipAppend ? turnMessageId(previousMessages) : userMsg.id),
+          // The AI SDK retained loop ignores new options. Rebuild aside runs
+          // so permission changes take effect and full parent snapshots do not accumulate.
+          replacesHistory:
+            rewind ||
+            (isSessionAside &&
+              !standaloneEngineTurn &&
+              asideProviderHistoryMode(sendOptions, false) === "rebuild"),
+          rewind,
+          skipHydration:
+            standaloneEngineTurn ||
+            Boolean(participantBinding) ||
+            Boolean(callOptions?.sharedRequest),
+          activeBranchByGroup:
+            useChatStore.getState().sessions[sessionId]?.activeBranchByGroup ??
+            session?.activeBranchByGroup,
+        })
+      }
       // Early prompt assembly precedes direct-run admission. Reproject
       // with the admitted Host identity so an owner's own marked history
       // is restored for engines that consume the whole message list.

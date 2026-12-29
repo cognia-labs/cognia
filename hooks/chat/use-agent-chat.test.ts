@@ -2215,6 +2215,29 @@ describe("useAgentChat — actions", () => {
     expect(toolCallExecutionRunId(...call)).toBe("")
   })
 
+  it("leaves the transcript runtime of a paired turn to the Host that admits it", async () => {
+    turnsRunOnPairedHostMock.mockReturnValue(true)
+    enqueueHostStateIntentMock.mockResolvedValue({ id: "action-1", status: "pending" })
+    getSessionMock.mockResolvedValue({
+      id: "sess-1",
+      title: "Paired",
+      createdAt: 0,
+      updatedAt: 0,
+      engineSession: { generation: "host-1", invalidated: "host-1" },
+    })
+    resolveSendOptionsMock.mockResolvedValue({ provider: "openai", model: "gpt-5" })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+
+    await act(async () => {
+      await result.current.send("one more question")
+    })
+
+    expect(sendPromptMock).toHaveBeenCalled()
+    expect(sendPromptMock.mock.calls.at(-1)![2].transcriptInvalidationId).toBeUndefined()
+    expect(closeSessionIpcMock).not.toHaveBeenCalled()
+  })
+
   it("sends browser-selected provider credentials directly to the paired host", async () => {
     turnsRunOnPairedHostMock.mockReturnValue(true)
     enqueueHostStateIntentMock.mockResolvedValue({ id: "action-1", status: "pending" })

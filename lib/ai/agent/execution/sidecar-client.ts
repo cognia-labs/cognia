@@ -385,9 +385,11 @@ export async function sendPrompt(
     if (delivery?.transcriptRuntime === "frozen") {
       throw new TranscriptRuntimeRecoveryError("frozen_transcript_host_unverified")
     }
-    const { getSession } = await import("@/lib/db/sessions")
-    const mirror = await getSession(sessionId)
-    if (mirror?.engineSession?.generation || mirror?.engineSession?.invalidated) {
+    const [{ getSession }, { editedInMirror }] = await Promise.all([
+      import("@/lib/db/sessions"),
+      import("@/lib/chat/engine-session"),
+    ])
+    if (editedInMirror((await getSession(sessionId))?.engineSession)) {
       throw new TranscriptRuntimeRecoveryError("transcript_authoritative_host_required")
     }
     // The Host re-derives audience and canonical history at admission. A mirror

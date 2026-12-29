@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 
+import { editedInMirror } from "@/lib/chat/engine-session"
 import { isTauri } from "@/lib/platform/detect"
 import {
   acknowledgeTranscriptRuntime,
@@ -107,8 +108,10 @@ jest.mock("@/lib/db/sessions", () => ({
     return value
   },
 }))
+const pairedHost = jest.fn(() => false)
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   closeSession: (...args: unknown[]) => closeSession(...args),
+  turnsRunOnPairedHost: () => pairedHost(),
 }))
 jest.mock("@/lib/runtime/standalone-mode", () => ({ isStandaloneChatMode: () => standalone() }))
 jest.mock("@/lib/platform/detect", () => ({ isTauri: jest.fn(() => false) }))
@@ -143,6 +146,15 @@ describe("invalidateTranscriptRuntime", () => {
       invalidated: expect.any(String),
       generation: expect.any(String),
     })
+  })
+
+  it("marks a change to a device's copy as the device's own", async () => {
+    closeSession.mockResolvedValue(undefined)
+    await invalidateTranscriptRuntime("s1")
+    expect(editedInMirror(engineUpdate.mock.lastCall![1])).toBe(false)
+    pairedHost.mockReturnValueOnce(true)
+    await invalidateTranscriptRuntime("s1")
+    expect(editedInMirror(engineUpdate.mock.lastCall![1])).toBe(true)
   })
 
   it("forgets rewindable conversations on a destructive edit and keeps them for a rewind", async () => {
