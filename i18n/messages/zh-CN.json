@@ -45598,6 +45598,7 @@
         "hostProcessIsolationConflict": "这个环境要求隔离，但运行位置选了没有隔离的主机进程。请改其中一项。",
         "imageDigestNotPinned": "所选镜像未固定到摘要，实际运行的内容无法确定。",
         "imageNotRemote": "镜像是在此主机上构建的，{provider} 拿不到。请把运行位置改为此主机上的容器，或选择目录里的镜像。",
+        "isolationUnproven": "组织共用此主机，而目前没有证据表明这个镜像与所用的 Agent 运行时包能隔离运行。请另选镜像，或请主机管理员验证这个镜像。",
         "localContainerUnavailable": "该项目只在此主机上的容器里运行，但{reason, select, missing {此主机没有自己的沙箱} tier {此主机提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离} other {此主机的容器服务没有响应}}。",
         "orgHostProcessForbidden": "组织共用此主机，这里的工作只能在沙箱里运行。",
         "providerUnavailable": "{reason, select, none {现在没有沙箱能运行该项目：{local, select, missing {此主机没有自己的沙箱} tier {此主机提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离} other {此主机的容器服务没有响应}}；{remote, select, missing {没有默认的远程提供方} tier {{provider} 提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离} image {镜像是在此主机上构建的，{provider} 拿不到} other {{provider} 没有响应}}。} tier {该项目在 {provider} 上运行，但它提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离。} other {该项目在 {provider} 上运行，但它没有响应。}}",
@@ -62623,6 +62624,7 @@
         },
         "title": "镜像",
         "unpinned": "未固定到 digest，因此仅列出、不会被使用。",
+        "unproven": "与当前 Agent 运行时包的组合尚无有效的隔离证明，因此项目现在不能用它运行。证明由主机管理员运行探测得到。",
         "user": "以 {user} 身份运行",
         "userRoot": "以 root 身份运行"
       },

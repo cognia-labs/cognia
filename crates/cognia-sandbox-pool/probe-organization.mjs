@@ -2,7 +2,11 @@
 // the reserved volume subdirectory .cognia-probe with its own byte AND inode
 // cap (<=32 MiB, <=4096 inodes) and owner 10001. It must contain no user data.
 // Run separately for personalExecution and workspaceExecution every 2 minutes.
-// node probe-organization.mjs <path> <deployment-id> <generation> <baseline.json> <proof-directory>
+// node probe-organization.mjs <path> <deployment-id> <generation> <baseline.json> <proof-directory> [image] [bundle-digest]
+// It proves one image with one agent bundle: the baseline's default entry with
+// the current bundle, or the ones named. An image is a baseline entry's id or a
+// pinned reference (registry/repository@sha256:...). Every probe of a path fills
+// the same .cognia-probe area, so run them one after the other.
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
@@ -47,22 +51,44 @@ function pinned(image) {
   return name + "@" + image.digest
 }
 
-export function configure(path, deployment, generation, baseline) {
+function chosenImage(baseline, image) {
+  const pin = /^([^/@]+)\/([^@]+)@(sha256:[a-f0-9]{64})$/.exec(image)
+  if (pin) return { registry: pin[1], repository: pin[2], digest: pin[3] }
+  const entry = baseline.entries.find((e) => e.id === image)
+  if (!entry || entry.revokedAt != null) throw new Error("no such image in the baseline")
+  return entry.image
+}
+
+function chosenBundle({ bundle }, digest) {
+  const offered = [bundle?.current, ...(bundle?.retained ?? [])].find((b) => b?.digest === digest)
+  if (!offered) throw new Error("no such bundle in the baseline")
+  return offered
+}
+
+export function configure(path, deployment, generation, baseline, image, bundle) {
   if (!["personalExecution", "workspaceExecution"].includes(path)) throw new Error("invalid path")
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(deployment)) throw new Error("invalid deployment")
   if (!Number.isSafeInteger(generation) || generation <= 0) throw new Error("invalid generation")
   const entry = baseline.entries.find((e) => e.id === baseline.defaultEntryId)
   if (!baseline.multiTenant || !baseline.sandboxPool?.enabled || !entry || entry.revokedAt != null)
     throw new Error("organization baseline required")
+  const wanted = {
+    image: pinned(image ? chosenImage(baseline, image) : entry.image),
+    bundle: pinned(bundle ? chosenBundle(baseline, bundle) : baseline.bundle?.current),
+  }
+  const usual =
+    wanted.image === pinned(entry.image) && wanted.bundle === pinned(baseline.bundle.current)
+  const short = (reference) => reference.split("@sha256:")[1].slice(0, 12)
   return {
+    // The Host reads every <path>.json and <path>.<any name>.json.
+    file: usual ? path + ".json" : `${path}.${short(wanted.image)}-${short(wanted.bundle)}.json`,
     path,
     hostId: deployment,
     deploymentGeneration: generation,
     provider: "docker",
     policyDigest: "rev-" + baseline.revision,
     volume: deployment + (path === "personalExecution" ? "_private_volumes" : "_workspace_roots"),
-    image: pinned(entry.image),
-    bundle: pinned(baseline.bundle?.current),
+    ...wanted,
   }
 }
 
@@ -78,7 +104,7 @@ export function receipt(config, report, kernelVersion, provedAtMs) {
     !report.libc
   )
     throw new Error("incomplete guest evidence")
-  const { image, bundle, volume, ...identity } = config
+  const { file: _file, image, bundle, volume: _volume, ...identity } = config
   return {
     ...identity,
     kernelVersion,
@@ -94,20 +120,22 @@ export function receipt(config, report, kernelVersion, provedAtMs) {
   }
 }
 
-function execute([path, deployment, generation, baseline, directory]) {
+function execute([path, deployment, generation, baseline, directory, image, bundle]) {
   if (process.platform !== "linux" || process.getuid() !== 0)
     throw new Error("Linux operator required")
   const config = configure(
     path,
     deployment,
     Number(generation),
-    JSON.parse(readFileSync(baseline, "utf8"))
+    JSON.parse(readFileSync(baseline, "utf8")),
+    image,
+    bundle
   )
   const root = realpathSync(directory)
   const info = statSync(root)
   if (!info.isDirectory() || info.uid || info.mode & 0o022)
     throw new Error("untrusted proof directory")
-  const destination = join(root, path + ".json")
+  const destination = join(root, config.file)
   const id = "cognia-probe-" + randomUUID()
   const temporary = join(root, id)
   const docker = (...args) =>

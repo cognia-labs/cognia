@@ -48,6 +48,7 @@ import type {
   EgressPresetView,
   EnvironmentCatalogEntryView,
   EnvironmentCatalogView,
+  IsolationProofView,
   SizeClassView,
 } from "@/types/sandbox/environment-catalog"
 
@@ -110,6 +111,7 @@ export interface CatalogPage extends Page<CatalogEntryRow> {
   sizeClasses: SizeClassView[]
   egressPresets: EgressPresetView[]
   bundle?: { current: OfferedBundle; retained: OfferedBundle[] }
+  isolationProofs?: IsolationProofView[]
 }
 
 /** The declaration file the Host found, unparsed. */
@@ -621,6 +623,7 @@ export async function fetchEnvironmentCatalog(
             })),
           },
         }),
+    ...(first.isolationProofs === undefined ? {} : { isolationProofs: first.isolationProofs }),
   }
 }
 

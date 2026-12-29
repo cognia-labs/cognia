@@ -390,6 +390,19 @@ pub struct CatalogPage {
     /// Absent: no agent bundle is configured and nothing can be admitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<BundlePolicy>,
+    /// What an organization Host is proven to isolate now. It refuses a
+    /// project run of any other image and bundle. Absent: this Host asks for
+    /// no proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation_proofs: Option<Vec<IsolationProof>>,
+}
+
+/// An image and an agent bundle, by digest, proven to be isolated together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IsolationProof {
+    pub image: String,
+    pub bundle: String,
 }
 
 /// One declaration file, as bytes plus the digest of those bytes.
@@ -585,6 +598,25 @@ pub fn catalog_views(catalog: &EffectiveCatalog) -> Vec<CatalogEntryView> {
         .collect()
 }
 
+/// What a project run can use now on a Host that needs a proof for it. `None`
+/// on any other Host.
+fn isolation_proofs(services: &PoolServices) -> Option<Vec<IsolationProof>> {
+    use cognia_sandbox_pool::{boot::proven_combinations, capability_proof::CapabilityPath};
+    if !services.admission.baseline().multi_tenant {
+        return None;
+    }
+    let proven = proven_combinations(CapabilityPath::WorkspaceExecution).unwrap_or_else(|error| {
+        log::debug!("nothing is proven for project runs: {error}");
+        Vec::new()
+    });
+    Some(
+        proven
+            .into_iter()
+            .map(|(image, bundle)| IsolationProof { image, bundle })
+            .collect(),
+    )
+}
+
 pub fn catalog_rejections(catalog: &EffectiveCatalog) -> Vec<CatalogRejection> {
     catalog
         .rejected
@@ -660,6 +692,7 @@ pub fn catalog_page(
         size_classes: baseline.size_classes.clone(),
         egress_presets: baseline.egress_presets.clone(),
         bundle: baseline.bundle.clone(),
+        isolation_proofs: isolation_proofs(services),
     })
 }
 
@@ -758,16 +791,32 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         })
 }
 
-/// Re-admit a spec without starting anything.
+/// Re-admit a spec without starting anything. On an organization Host that
+/// includes the proof a project run of this image and bundle needs: without
+/// it the start is refused whatever admission says.
 pub fn preview_spec(
     services: &PoolServices,
     spec: &Value,
     available_tiers: Vec<IsolationTier>,
 ) -> SpecPreview {
-    use cognia_external_agent::sandbox_routing_backend::SandboxErrorKind;
-    use cognia_sandbox_pool::admission::SandboxAdmission as _;
+    use cognia_external_agent::sandbox_routing_backend::{SandboxErrorKind, SandboxSpawnError};
+    use cognia_sandbox_pool::admission::{AdmittedSandbox, SandboxAdmission as _};
+    use cognia_sandbox_pool::{boot::execution_proof, capability_proof::CapabilityPath};
 
-    match services.admission.admit(spec, &available_tiers) {
+    let proven = |admitted: AdmittedSandbox| {
+        let image = admitted.spec.image.registry_image();
+        if services.admission.multi_tenant() {
+            let digest = image.as_ref().map_or("", |image| image.digest.as_str());
+            execution_proof(
+                CapabilityPath::WorkspaceExecution,
+                digest,
+                &admitted.admission.bundle.digest,
+            )
+            .map_err(|reason| SandboxSpawnError::refused("execution_isolation_unavailable", reason))?;
+        }
+        Ok(admitted)
+    };
+    match services.admission.admit(spec, &available_tiers).and_then(proven) {
         Ok(admitted) => SpecPreview {
             admitted: true,
             spec_digest: Some(admitted.admission.spec_digest),
@@ -1470,6 +1519,44 @@ mod tests {
         assert!(!preview.fault);
         assert!(preview.refusal_code.is_some());
         assert_eq!(preview.available_tiers, vec![IsolationTier::Container]);
+    }
+
+    /// An organization Host runs only what is proven, so neither the catalog
+    /// nor a preview may promise a run it is going to refuse. Which receipts
+    /// count is the sandbox pool's own test.
+    #[test]
+    fn an_organization_host_promises_no_run_without_an_isolation_proof() {
+        let single = pool(Some(vec![IsolationTier::Container]));
+        let mut baseline = single.admission.baseline().clone();
+        baseline.multi_tenant = true;
+        baseline.isolation_floor = IsolationTier::Gvisor;
+        let shared = PoolServices {
+            admission: Arc::new(EnvironmentSandboxAdmission::new(
+                baseline,
+                EnvironmentStore::open_in_memory().expect("an in-memory store"),
+                RegistryCredentials::empty(),
+                false,
+            )),
+            ..pool(Some(vec![IsolationTier::Gvisor]))
+        };
+        let proofs = |services: &PoolServices| {
+            catalog_page(services, &PageRequest::default())
+                .expect("a catalog page")
+                .isolation_proofs
+        };
+        assert_eq!(proofs(&single), None);
+        assert_eq!(proofs(&shared), Some(Vec::new()));
+
+        let preview = |services: &PoolServices| {
+            let spec = person_environment_spec(&services.admission).expect("the default entry");
+            preview_spec(services, &spec, vec![IsolationTier::Gvisor])
+        };
+        assert!(preview(&single).admitted);
+        let refused = preview(&shared);
+        assert_eq!(
+            (refused.admitted, refused.fault, refused.refusal_code.as_deref()),
+            (false, false, Some("execution_isolation_unavailable"))
+        );
     }
 
     /// A cached entry this build cannot read is not the same as no entry: one

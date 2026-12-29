@@ -78,6 +78,7 @@
       "environmentUnavailable": "环境“{environment}”已停用或已删除。请为此对话另选一个环境。",
       "gpuNotSupported": "尚不支持 GPU 沙箱。",
       "imageDigestNotPinned": "所选镜像未固定到摘要，实际运行的内容无法确定。",
+      "isolationUnproven": "组织共用此主机，而目前没有证据表明这个镜像与所用的 Agent 运行时包能隔离运行。请另选镜像，或请主机管理员验证这个镜像。",
       "localContainerUnavailable": "该项目只在此主机上的容器里运行，但{reason, select, missing {此主机没有自己的沙箱} tier {此主机提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离} other {此主机的容器服务没有响应}}。",
       "runtimeSelectionInvalid": "该项目的运行环境设置无效。",
       "sandboxPoolDisabled": "此主机没有启用沙箱，而这项工作只在沙箱里运行。",

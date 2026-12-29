@@ -98,6 +98,7 @@ COGNIA_SMOKE_EXEC="kubectl -n cognia-kind exec -i cognia-server-0 --" \
   request's expiry and placement against its own authority before staging.
   Publish fresh root-owned `workspaceExecution.json` and `kube-<digest>.json`
   under `/run/cognia/proofs` through the operator's separate proof channel.
+  Prove every further image in a `workspaceExecution.<name>.json` of its own.
   Use the basename of `PlacementBinding::scratch_path` for the digest. Echo the
   request's unique `requestId` in the run receipt. The remaining fields are
   `provedAtMs` (at or after `requestedAtMs`), `expiresAtMs` (at most 30 seconds later), the serialized

@@ -124,6 +124,8 @@ export type EnvironmentRefusalCode =
   | "catalog_entry_unavailable"
   | "catalog_default_missing"
   | "image_digest_not_pinned"
+  /** An organization Host has no current isolation proof for the image and bundle. */
+  | "environment_isolation_unproven"
   | "environment_approval_pending"
   | "environment_declaration_invalid"
   | "environment_declaration_restricted"
@@ -251,6 +253,7 @@ export async function resolveEnvironmentSpec(
     const chosen = chooseSource(input, notices, steps)
     const sizeClassId = chooseSizeClass(input, chosen, steps)
     const bundle = chooseBundle(runtime, catalog.bundle, steps)
+    requireIsolationProof(catalog, chosen.image, bundle)
     const minimum = chooseIsolation(runtime, catalog, chosen, steps)
     const declared = chooseUser(chosen, steps)
     const egress = chooseEgress(input, chosen, steps)
@@ -532,6 +535,18 @@ function chooseBundle(
     detail: { releaseTag: pin.releaseTag },
   })
   return { digest: pin.digest, releaseTag: pin.releaseTag, pinned: true }
+}
+
+function requireIsolationProof(
+  { isolationProofs }: EnvironmentCatalogView,
+  image: SpecImage,
+  bundle: SpecBundle
+): void {
+  if (!isolationProofs) return
+  const proven =
+    image.kind !== "build" &&
+    isolationProofs.some((proof) => proof.image === image.digest && proof.bundle === bundle.digest)
+  if (!proven) throw new Refusal("environment_isolation_unproven")
 }
 
 function chooseIsolation(

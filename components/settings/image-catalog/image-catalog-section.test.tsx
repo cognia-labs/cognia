@@ -9,6 +9,7 @@ import type {
   CatalogEntryRecord,
   CatalogEntryRow,
 } from "@/lib/project-environment/environment-client"
+import type { IsolationProofView } from "@/types/sandbox/environment-catalog"
 import en from "@/i18n/messages/en/settings/imageCatalog.json"
 
 // The hook has its own suite; here it is a double the test drives.
@@ -236,6 +237,28 @@ describe("ImageCatalogSection", () => {
     expect(tenant).toHaveTextContent("Sizes: Small")
     expect(within(tenant).getByRole("button", { name: "Edit Node 22" })).toBeEnabled()
     expect(within(tenant).getByRole("button", { name: "Revoke Node 22" })).toBeEnabled()
+  })
+
+  it("marks the images an organization Host is not proven to isolate", () => {
+    const bundle = ready().facts!.bundle!.current.digest
+    const facts = (isolationProofs?: IsolationProofView[]) =>
+      ready({ facts: { ...ready().facts!, isolationProofs } })
+    const image = () => screen.getByTestId("catalog-entry-node-22")
+
+    // A Host that asks for no proof says nothing about it.
+    hookState = facts()
+    const { rerender } = render(<ImageCatalogSection />)
+    expect(image()).not.toHaveTextContent(en.entries.unproven)
+
+    hookState = facts([{ image: DIGEST, bundle: `sha256:${"c".repeat(64)}` }])
+    rerender(<ImageCatalogSection />)
+    expect(image()).toHaveTextContent(en.entries.unproven)
+    // An image that is never used needs no second reason.
+    expect(screen.getByTestId("catalog-entry-default")).not.toHaveTextContent(en.entries.unproven)
+
+    hookState = facts([{ image: DIGEST, bundle }])
+    rerender(<ImageCatalogSection />)
+    expect(image()).not.toHaveTextContent(en.entries.unproven)
   })
 
   it("says so when there are no images", () => {

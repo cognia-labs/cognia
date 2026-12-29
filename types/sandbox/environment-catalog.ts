@@ -68,6 +68,12 @@ export interface RejectedCatalogEntryView {
   message: string
 }
 
+/** An image and an agent bundle, by digest, proven to be isolated together. */
+export interface IsolationProofView {
+  image: string
+  bundle: string
+}
+
 export interface EnvironmentCatalogView {
   /** The deployment-level switch. Off: every project runs on the existing path. */
   poolEnabled: boolean
@@ -82,4 +88,9 @@ export interface EnvironmentCatalogView {
   egressPresets: EgressPresetView[]
   /** Absent: no agent bundle configured, nothing can be admitted. */
   bundle?: { current: Omit<SpecBundle, "pinned">; retained: Array<Omit<SpecBundle, "pinned">> }
+  /**
+   * What an organization Host is proven to isolate now. It refuses a project
+   * run of any other image and bundle. Absent: this Host asks for no proof.
+   */
+  isolationProofs?: IsolationProofView[]
 }

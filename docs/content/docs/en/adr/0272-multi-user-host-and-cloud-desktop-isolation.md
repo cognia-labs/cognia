@@ -39,6 +39,8 @@ Baseline security and multi-user reviews (`F01–F14`, `S01–S02`, `T01`) ident
 
 > Amended 2026-12-23 by [ADR-0276](./0276-a-member-desktop-runs-on-the-organizations-own-host-first): the first member desktop provider is the organization Host itself, and it settles with a usage receipt.
 
+> Amended 2026-12-30: a proof for `personalExecution` or `workspaceExecution` covers one image with one agent bundle, and a Host may hold several for a path, one file each. The Host reads them again for every answer, and its catalog lists the combinations a project run can use.
+
 ## Consequences
 
 - Single-user personal Hosts (`ADR-0224`) keep their existing local-only experience intact.

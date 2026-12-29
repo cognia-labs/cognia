@@ -441,6 +441,11 @@ function EntryRow({
   const { entry } = row
   const { image } = entry
   const name = `${image.registry}/${image.repository}`
+  const unproven =
+    facts.isolationProofs &&
+    !facts.isolationProofs.some(
+      (proof) => proof.image === image.digest && proof.bundle === facts.bundle?.current.digest
+    )
   const sizeLabel = (id: string) =>
     facts.sizeClasses.find((sizeClass) => sizeClass.id === id)?.label ?? id
 
@@ -472,6 +477,9 @@ function EntryRow({
         {image.digest ? null : (
           <p className="text-xs text-amber-700 dark:text-amber-400">{t("unpinned")}</p>
         )}
+        {image.digest && unproven ? (
+          <p className="text-xs text-amber-700 dark:text-amber-400">{t("unproven")}</p>
+        ) : null}
         <p className="text-xs text-muted-foreground">
           {t("floor", { tier: tTier(row.effectiveFloor) })} ·{" "}
           {entry.imageUser ? t("user", { user: entry.imageUser }) : t("userRoot")} ·{" "}

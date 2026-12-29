@@ -45598,6 +45598,7 @@
         "hostProcessIsolationConflict": "This environment requires isolation, and its run location is a host process, which has none. Change one of the two.",
         "imageDigestNotPinned": "The selected image is not pinned to a digest, so what would run is not fixed.",
         "imageNotRemote": "The image was built on this host, so {provider} cannot get it. Choose this host's container as the run location, or an image from the catalog.",
+        "isolationUnproven": "An organization shares this host, and nothing proves now that this image is isolated with the agent bundle it would use. Choose another image, or ask the host's operator to probe this one.",
         "localContainerUnavailable": "This project runs only in a container on this host, and {reason, select, missing {this host has no sandbox of its own} tier {this host does not offer {tier, select, gvisor {gVisor} vm {virtual machine} other {container}} isolation} other {its container service does not answer}}.",
         "orgHostProcessForbidden": "An organization shares this host, so nothing here runs outside a sandbox.",
         "providerUnavailable": "{reason, select, none {No sandbox can run this project now. {local, select, missing {This host has no sandbox of its own} tier {This host does not offer {tier, select, gvisor {gVisor} vm {virtual machine} other {container}} isolation} other {This host's container service does not answer}}, and {remote, select, missing {it has no default remote provider} tier {{provider} does not offer {tier, select, gvisor {gVisor} vm {virtual machine} other {container}} isolation} image {{provider} cannot get an image that was built on this host} other {{provider} does not answer}}.} tier {This project runs on {provider}, which does not offer {tier, select, gvisor {gVisor} vm {virtual machine} other {container}} isolation.} other {This project runs on {provider}, which does not answer.}}",
@@ -62623,6 +62624,7 @@
         },
         "title": "Images",
         "unpinned": "Not pinned to a digest, so it is listed but never used.",
+        "unproven": "Not proven to be isolated with the current agent bundle, so projects cannot run in it now. The host's operator proves an image by probing it.",
         "user": "Runs as {user}",
         "userRoot": "Runs as root"
       },

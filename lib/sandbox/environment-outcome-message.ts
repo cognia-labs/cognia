@@ -38,6 +38,7 @@ export const REFUSAL_KEYS: Record<EnvironmentRefusalCode, string> = {
   catalog_entry_unavailable: "refused.catalogEntryUnavailable",
   catalog_default_missing: "refused.catalogDefaultMissing",
   image_digest_not_pinned: "refused.imageDigestNotPinned",
+  environment_isolation_unproven: "refused.isolationUnproven",
   environment_approval_pending: "refused.approvalPending",
   environment_declaration_invalid: "refused.declarationInvalid",
   environment_declaration_restricted: "refused.declarationRestricted",

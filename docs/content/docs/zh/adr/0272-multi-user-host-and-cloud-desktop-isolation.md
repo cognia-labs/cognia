@@ -39,6 +39,8 @@ description: "同组织成员可共用常驻 Host 调度与策略，但每名成
 
 > 2026-12-23 由 [ADR-0276](./0276-a-member-desktop-runs-on-the-organizations-own-host-first) 修订：成员桌面的第一个提供方是组织 Host 自身，并以用量凭证结清。
 
+> 2026-12-30 修订：`personalExecution` 和 `workspaceExecution` 的一份证明只覆盖一个镜像与一个 Agent 运行时包的组合。同一条路径可以有多份证明，每份一个文件。Host 每次回答都重新读取，并在镜像目录里列出项目运行可用的组合。
+
 ## 影响
 
 - 个人单用户 Host（`ADR-0224`）保持既有本地体验不受破坏。

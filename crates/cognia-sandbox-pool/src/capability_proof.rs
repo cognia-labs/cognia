@@ -12,7 +12,6 @@
 //!   Never deduces `personalExecution` from a remote VM provider or `assistance`
 //!   from `memberDesktop`.
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -181,8 +180,8 @@ pub(crate) struct ProbeReceipt {
     host_id: String,
     deployment_generation: u64,
     provider: String,
-    image_digest: String,
-    template_digest: String,
+    pub(crate) image_digest: String,
+    pub(crate) template_digest: String,
     policy_digest: String,
     kernel_version: String,
     proved_at_ms: u64,
@@ -221,63 +220,6 @@ impl ProbeReceipt {
         };
         proof.satisfies_minimum_evidence()?;
         Ok(proof)
-    }
-}
-
-/// Live proof registry enforcing time-bounded attestation and instant drift shutdown.
-#[derive(Default)]
-pub struct CapabilityProofRegistry {
-    proofs: HashMap<CapabilityPath, CapabilityProof>,
-    drift_reasons: HashMap<CapabilityPath, String>,
-}
-
-impl CapabilityProofRegistry {
-    pub fn record_proof(&mut self, proof: CapabilityProof) -> Result<(), &'static str> {
-        proof.satisfies_minimum_evidence()?;
-        let path = proof.path;
-        self.drift_reasons.remove(&path);
-        self.proofs.insert(path, proof);
-        Ok(())
-    }
-
-    /// Close a path immediately when runtime/network/storage/config drifts (e.g. `runsc` lost).
-    pub fn record_drift(&mut self, path: CapabilityPath, reason: impl Into<String>) {
-        self.proofs.remove(&path);
-        self.drift_reasons.insert(path, reason.into());
-    }
-
-    /// Check whether `path` is currently admitted for `(host_id, deployment_generation, policy_digest)`.
-    pub fn verify_active(
-        &self,
-        path: CapabilityPath,
-        expected_host_id: &str,
-        expected_generation: u64,
-        expected_policy_digest: &str,
-        now: Instant,
-    ) -> Result<&CapabilityProof, String> {
-        if let Some(reason) = self.drift_reasons.get(&path) {
-            return Err(format!("capability_drift_closed:{reason}"));
-        }
-        let Some(proof) = self.proofs.get(&path) else {
-            return Err("sandbox_probe_required".into());
-        };
-        if now < proof.proved_at || now >= proof.expires_at {
-            return Err("capability_proof_expired".into());
-        }
-        if proof.host_id != expected_host_id
-            || proof.deployment_generation != expected_generation
-            || proof.policy_digest != expected_policy_digest
-        {
-            return Err("capability_proof_context_mismatch".into());
-        }
-        proof.satisfies_minimum_evidence().map_err(str::to_string)?;
-        Ok(proof)
-    }
-
-    pub fn ttl_remaining(&self, path: CapabilityPath, now: Instant) -> Option<Duration> {
-        self.proofs
-            .get(&path)
-            .map(|p| p.expires_at.saturating_duration_since(now))
     }
 }
 
@@ -369,10 +311,8 @@ mod tests {
     }
 
     #[test]
-    fn f14_proof_registry_separates_five_paths_and_closes_on_drift_or_expiry() {
+    fn f14_evidence_for_one_path_never_proves_another() {
         let t0 = Instant::now();
-        let mut reg = CapabilityProofRegistry::default();
-
         // Remote VM alone without local runsc + fixed mount proof CANNOT prove PersonalExecution
         let remote_only = CapabilityProof {
             path: CapabilityPath::PersonalExecution,
@@ -391,41 +331,21 @@ mod tests {
             proved_at: t0,
             expires_at: t0 + Duration::from_secs(300),
         };
-        assert_eq!(
-            reg.record_proof(remote_only.clone()),
-            Err("personal_exec_requires_local_runsc_and_fixed_mount_proof")
-        );
-
-        // Local runsc + fixed mount + Off + disk hard quota proves PersonalExecution
-        assert!(reg.record_proof(CapabilityProof {
-            local_runsc_mount_verified: true, ..remote_only.clone()
-        }).is_err());
-        let personal_ok = CapabilityProof {
-            provider: "docker".into(),
+        let mount_refusal = Err("personal_exec_requires_local_runsc_and_fixed_mount_proof");
+        assert_eq!(remote_only.satisfies_minimum_evidence(), mount_refusal);
+        let mounted_elsewhere = CapabilityProof {
             local_runsc_mount_verified: true,
-            ..remote_only
+            ..remote_only.clone()
         };
-        reg.record_proof(personal_ok).unwrap();
-        assert!(reg
-            .verify_active(CapabilityPath::PersonalExecution, "host-bj-01", 3, "pol_1", t0 + Duration::from_secs(60))
-            .is_ok());
-        // Expired proof closes entry
+        assert_eq!(mounted_elsewhere.satisfies_minimum_evidence(), mount_refusal);
+        // Local runsc + fixed mount + Off + disk hard quota proves PersonalExecution
+        let personal = CapabilityProof { provider: "docker".into(), ..mounted_elsewhere };
+        assert_eq!(personal.satisfies_minimum_evidence(), Ok(()));
+        // The same evidence never proves Assistance.
+        let assistance = CapabilityProof { path: CapabilityPath::Assistance, ..personal };
         assert_eq!(
-            reg.verify_active(CapabilityPath::PersonalExecution, "host-bj-01", 3, "pol_1", t0 + Duration::from_secs(300))
-                .unwrap_err(),
-            "capability_proof_expired"
-        );
-        // Drift immediately closes entry with explicit reason
-        reg.record_drift(CapabilityPath::PersonalExecution, "runsc_binary_missing");
-        assert!(reg
-            .verify_active(CapabilityPath::PersonalExecution, "host-bj-01", 3, "pol_1", t0)
-            .unwrap_err()
-            .contains("runsc_binary_missing"));
-        // Unrelated path (Assistance) is never implicitly proved
-        assert_eq!(
-            reg.verify_active(CapabilityPath::Assistance, "host-bj-01", 3, "pol_1", t0)
-                .unwrap_err(),
-            "sandbox_probe_required"
+            assistance.satisfies_minimum_evidence(),
+            Err("assistance_requires_per_recipient_stream_revoke_proof")
         );
     }
 }

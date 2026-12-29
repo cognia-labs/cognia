@@ -27,18 +27,7 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use parking_lot::RwLock;
-
-use crate::capability_proof::{
-    CapabilityPath, CapabilityProof, CapabilityProofRegistry, ProbeReceipt,
-};
-
-static CAPABILITY_PROOFS: OnceLock<RwLock<CapabilityProofRegistry>> = OnceLock::new();
-
-/// Process-wide F14 live capability proof registry shared by sandbox boot and diagnostics.
-pub fn capability_proof_registry() -> &'static RwLock<CapabilityProofRegistry> {
-    CAPABILITY_PROOFS.get_or_init(|| RwLock::new(CapabilityProofRegistry::default()))
-}
+use crate::capability_proof::{CapabilityPath, CapabilityProof, ProbeReceipt};
 
 static PROOF_CONTEXT: OnceLock<(String, u64)> = OnceLock::new();
 static PROOF_POLICY: OnceLock<String> = OnceLock::new();
@@ -52,56 +41,189 @@ pub fn install_proof_context(deployment_id: &str, generation: u64) -> Result<(),
     Ok(())
 }
 
-fn read_probe(path: CapabilityPath) -> Result<CapabilityProof, String> {
-    let root = std::env::var_os("COGNIA_ISOLATION_PROOFS_DIR").map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "/run/cognia/proofs".into());
-    if !root.is_absolute() || root.canonicalize().ok().as_deref() != Some(root.as_path()) {
-        return Err("sandbox_probe_required".into());
-    }
-    let name = serde_json::to_value(path).map_err(|_| "sandbox_probe_required")?;
-    let source = root.join(format!("{}.json", name.as_str().ok_or("sandbox_probe_required")?));
-    // Projected Kubernetes Secrets rotate via a ..data symlink inside
-    // the read-only mount. Resolve once and open the contained generation.
-    let source = source.canonicalize().map_err(|_| "sandbox_probe_required")?;
-    if !source.starts_with(&root) { return Err("sandbox_probe_untrusted".into()); }
-    let file = std::fs::File::open(&source).map_err(|_| "sandbox_probe_required")?;
-    let metadata = file.metadata().map_err(|_| "sandbox_probe_required")?;
-    if !metadata.is_file() || metadata.len() > 16_384 {
-        return Err("sandbox_probe_untrusted".into());
-    }
-    #[cfg(unix)] {
-        use std::os::unix::fs::MetadataExt;
-        let dir = root.metadata().map_err(|_| "sandbox_probe_untrusted")?;
-        if dir.uid() != 0 || metadata.uid() != 0 || (dir.mode() | metadata.mode()) & 0o022 != 0 {
-            return Err("sandbox_probe_untrusted".into());
-        }
-    }
-    let receipt: ProbeReceipt = serde_json::from_reader(file).map_err(|_| "sandbox_probe_invalid")?;
-    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map_err(|_| "sandbox_kernel_unknown")?;
-    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| "sandbox_clock_invalid")?.as_millis() as u64;
-    receipt.into_proof(path, kernel.trim(), wall, std::time::Instant::now()).map_err(str::to_owned)
+/// The operator's proofs of what this Host isolates (F14). They are read again
+/// for every answer, so one that is gone, stale or about another Host,
+/// deployment or policy opens nothing from that moment on.
+///
+/// A path may be proven for several combinations of image and bundle, one file
+/// each: `<path>.json`, or `<path>.<name>.json`. The name only keeps them apart;
+/// what a file proves is written in it.
+struct ProofSource<'a> {
+    root: &'a Path,
+    /// Who must own the directory and every proof in it.
+    owner: u32,
+    host: &'a str,
+    generation: u64,
+    policy: &'a str,
+    kernel: &'a str,
 }
 
-/// Re-read on every entry and just before the provider is contacted. A lost
-/// mount, stale timestamp or drift invalidates even a cached positive result.
+impl ProofSource<'_> {
+    /// The first current proof for `path` that `wanted` accepts, or the reason
+    /// there is none: of a proof that was wanted before any other's.
+    fn proof(
+        &self,
+        path: CapabilityPath,
+        wanted: impl Fn(&ProbeReceipt) -> bool,
+    ) -> Result<CapabilityProof, String> {
+        let (mut refused, mut other) = (None, None);
+        for receipt in self.receipts(path)? {
+            match receipt {
+                Ok(receipt) if wanted(&receipt) => match self.accept(path, receipt) {
+                    Ok(proof) => return Ok(proof),
+                    Err(reason) => refused = Some(reason),
+                },
+                Ok(_) => other = Some("capability_proof_context_mismatch"),
+                Err(reason) => other = other.or(Some(reason)),
+            }
+        }
+        Err(refused.or(other).unwrap_or("sandbox_probe_required").into())
+    }
+
+    /// Every image and bundle that is proven for `path` now.
+    fn combinations(&self, path: CapabilityPath) -> Result<Vec<(String, String)>, String> {
+        Ok(self
+            .receipts(path)?
+            .into_iter()
+            .flatten()
+            .filter_map(|receipt| self.accept(path, receipt).ok())
+            .map(|proof| (proof.image_digest, proof.template_digest))
+            .collect())
+    }
+
+    fn accept(
+        &self,
+        path: CapabilityPath,
+        receipt: ProbeReceipt,
+    ) -> Result<CapabilityProof, &'static str> {
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "sandbox_clock_invalid")?
+            .as_millis() as u64;
+        let proof = receipt.into_proof(path, self.kernel, wall, std::time::Instant::now())?;
+        if proof.host_id != self.host
+            || proof.deployment_generation != self.generation
+            || proof.policy_digest != self.policy
+        {
+            return Err("capability_proof_context_mismatch");
+        }
+        Ok(proof)
+    }
+
+    fn receipts(
+        &self,
+        path: CapabilityPath,
+    ) -> Result<Vec<Result<ProbeReceipt, &'static str>>, &'static str> {
+        if !self.root.is_absolute()
+            || self.root.canonicalize().ok().as_deref() != Some(self.root)
+        {
+            return Err("sandbox_probe_required");
+        }
+        let directory = self.root.metadata().map_err(|_| "sandbox_probe_untrusted")?;
+        if !self.trusted(&directory) {
+            return Err("sandbox_probe_untrusted");
+        }
+        let name = serde_json::to_value(path).map_err(|_| "sandbox_probe_required")?;
+        let prefix = format!("{}.", name.as_str().ok_or("sandbox_probe_required")?);
+        let entries = std::fs::read_dir(self.root).map_err(|_| "sandbox_probe_required")?;
+        Ok(entries
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json"))
+            })
+            .map(|entry| self.receipt(&entry.path()))
+            .collect())
+    }
+
+    fn receipt(&self, source: &Path) -> Result<ProbeReceipt, &'static str> {
+        // Projected Kubernetes Secrets rotate via a ..data symlink inside
+        // the read-only mount. Resolve once and open the contained generation.
+        let source = source.canonicalize().map_err(|_| "sandbox_probe_required")?;
+        if !source.starts_with(self.root) {
+            return Err("sandbox_probe_untrusted");
+        }
+        let file = std::fs::File::open(&source).map_err(|_| "sandbox_probe_required")?;
+        let metadata = file.metadata().map_err(|_| "sandbox_probe_required")?;
+        if !metadata.is_file() || metadata.len() > 16_384 || !self.trusted(&metadata) {
+            return Err("sandbox_probe_untrusted");
+        }
+        serde_json::from_reader(file).map_err(|_| "sandbox_probe_invalid")
+    }
+
+    #[cfg(unix)]
+    fn trusted(&self, metadata: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        metadata.uid() == self.owner && metadata.mode() & 0o022 == 0
+    }
+
+    #[cfg(not(unix))]
+    fn trusted(&self, _: &std::fs::Metadata) -> bool {
+        true
+    }
+}
+
+fn with_proofs<T>(
+    read: impl FnOnce(&ProofSource<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let (host, generation) = PROOF_CONTEXT.get().ok_or("capability_proof_context_missing")?;
+    let policy = PROOF_POLICY.get().ok_or("capability_proof_policy_missing")?;
+    let root = std::env::var_os("COGNIA_ISOLATION_PROOFS_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "/run/cognia/proofs".into());
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map_err(|_| "sandbox_kernel_unknown")?;
+    read(&ProofSource {
+        root: &root,
+        owner: 0,
+        host,
+        generation: *generation,
+        policy,
+        kernel: kernel.trim(),
+    })
+}
+
+/// Whether anything is proven for `path` now. Asked on every entry; what then
+/// runs needs the proof of its own image and bundle ([`execution_proof`]).
 pub fn require_active_proof(path: CapabilityPath) -> Result<(), String> {
-    active_proof(path).map(|_| ())
+    with_proofs(|proofs| proofs.proof(path, |_| true)).map(|_| ())
 }
 
 /// For a path that runs one image: a proof of another one opens nothing.
 pub fn require_active_proof_of(path: CapabilityPath, image_digest: &str) -> Result<(), String> {
-    if active_proof(path)?.image_digest != image_digest {
-        return Err("capability_proof_context_mismatch".into());
-    }
-    Ok(())
+    with_proofs(|proofs| proofs.proof(path, |receipt| receipt.image_digest == image_digest))
+        .map(|_| ())
+}
+
+/// The current proof for running exactly this image with this bundle.
+pub fn execution_proof(
+    path: CapabilityPath,
+    image_digest: &str,
+    bundle_digest: &str,
+) -> Result<CapabilityProof, String> {
+    with_proofs(|proofs| {
+        proofs.proof(path, |receipt| {
+            receipt.image_digest == image_digest && receipt.template_digest == bundle_digest
+        })
+    })
+}
+
+/// The (image digest, bundle digest) pairs a run on `path` can use now.
+pub fn proven_combinations(path: CapabilityPath) -> Result<Vec<(String, String)>, String> {
+    with_proofs(|proofs| proofs.combinations(path))
 }
 
 /// Reopen the operator receipt at commit time, including after any wait on
 /// the capacity authority. The baseline may have multiple approved images.
 pub fn verify_execution_proof(path: CapabilityPath,
     charge: &cognia_external_agent::spawn_authority::ExecutionCharge) -> Result<(), String> {
-    let proof = active_proof(path)?;
+    use cognia_external_agent::spawn_authority::ExecutionEvidence;
+    let ExecutionEvidence::Docker { image_digest, bundle_digest } = &charge.evidence else {
+        return Err("execution_isolation_unavailable".into());
+    };
+    let proof = execution_proof(path, image_digest, bundle_digest)?;
     match_execution_proof(path, &proof, &charge.evidence).map_err(str::to_owned)
 }
 
@@ -120,21 +242,6 @@ fn match_execution_proof(path: CapabilityPath, proof: &CapabilityProof,
         return Err("capability_proof_expired");
     }
     proof.satisfies_minimum_evidence()
-}
-
-pub(crate) fn active_proof(path: CapabilityPath) -> Result<CapabilityProof, String> {
-    let (host, generation) = PROOF_CONTEXT.get().ok_or("capability_proof_context_missing")?;
-    let policy = PROOF_POLICY.get().ok_or("capability_proof_policy_missing")?;
-    let mut proofs = capability_proof_registry().write();
-    if path != CapabilityPath::ProcessReady {
-        let proof = read_probe(path).inspect_err(|error| proofs.record_drift(path, error.clone()))?;
-        if proof.host_id != *host || proof.deployment_generation != *generation || proof.policy_digest != *policy {
-            proofs.record_drift(path, "capability_proof_context_mismatch");
-            return Err("capability_proof_context_mismatch".into());
-        }
-        proofs.record_proof(proof)?;
-    }
-    proofs.verify_active(path, host, *generation, policy, std::time::Instant::now()).cloned()
 }
 
 use cognia_environment::baseline::{load_baseline_from, BaselineInputs};
@@ -224,36 +331,11 @@ pub async fn install_for_deployment(
     preflight(PreflightInput { multi_tenant, execution, baseline: services.admission.baseline(),
         runtime: Some(probe.as_deref().map_err(String::as_str)) })?;
     if !pool.backend.routes_sandboxes() { return Err("COGNIA_SANDBOX_POOL_ENABLED did not install sandbox routing".into()); }
-    // Record ProcessReady only — personalExecution, workspaceExecution, memberDesktop,
-    // and assistance remain closed until their independent live F14 probes attest them.
-    if let Some(image_digest) = services
-        .admission
-        .baseline()
-        .bundle
-        .as_ref()
-        .map(|b| b.current.image().digest.clone())
-    {
-        let now = std::time::Instant::now();
-        let (host, generation) = PROOF_CONTEXT.get().ok_or("capability_proof_context_missing")?;
+    if services.admission.baseline().bundle.is_some() {
+        if PROOF_CONTEXT.get().is_none() { return Err("capability_proof_context_missing".into()); }
         let policy = format!("rev-{}", services.admission.baseline().revision);
         if PROOF_POLICY.get_or_init(|| policy.clone()) != &policy { return Err("capability_proof_context_mismatch".into()); }
-        capability_proof_registry().write().record_proof(CapabilityProof {
-            path: CapabilityPath::ProcessReady,
-            host_id: host.clone(),
-            deployment_generation: *generation,
-            provider: "cognia-server".into(),
-            image_digest,
-            policy_digest: policy,
-            kernel_version: std::env::consts::OS.into(),
-            storage_hard_quota_enforced: false,
-            local_runsc_mount_verified: false,
-            network_off_verified: false,
-            provider_freeze_and_receipt_verified: false,
-            per_recipient_stream_revoke_verified: false,
-            template_digest: String::new(),
-            proved_at: now,
-            expires_at: now + std::time::Duration::from_secs(300),
-        })?;
+        // Every path stays closed until its own live F14 probe attests it.
         for path in [CapabilityPath::PersonalExecution, CapabilityPath::WorkspaceExecution,
             CapabilityPath::MemberDesktop, CapabilityPath::Assistance] {
             if let Err(reason) = require_active_proof(path) {
@@ -575,6 +657,95 @@ fn docker_driver(
 mod tests {
     use super::*;
     use cognia_external_agent::exec_backend::LocalProcessBackend;
+
+    #[cfg(unix)]
+    #[test]
+    fn each_image_and_bundle_is_proven_on_its_own() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let digest = |fill: char| format!("sha256:{}", fill.to_string().repeat(64));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::set_permissions(&root, PermissionsExt::from_mode(0o755)).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let write = |name: &str, image: char, bundle: char, change: &[(&str, serde_json::Value)]| {
+            let mut receipt = serde_json::json!({
+                "path": "workspaceExecution", "hostId": "host", "deploymentGeneration": 3,
+                "provider": "docker", "imageDigest": digest(image), "templateDigest": digest(bundle),
+                "policyDigest": "rev-6", "kernelVersion": "6.1", "provedAtMs": now - 1_000,
+                "expiresAtMs": now + 200_000, "storageHardQuotaEnforced": true,
+                "localRunscMountVerified": true, "networkOffVerified": true,
+                "providerFreezeAndReceiptVerified": false, "perRecipientStreamRevokeVerified": false,
+            });
+            for (field, value) in change {
+                receipt[*field] = value.clone();
+            }
+            let file = root.join(name);
+            std::fs::write(&file, receipt.to_string()).unwrap();
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
+        };
+        let source = ProofSource {
+            root: &root,
+            owner: root.metadata().unwrap().uid(),
+            host: "host",
+            generation: 3,
+            policy: "rev-6",
+            kernel: "6.1",
+        };
+        let path = CapabilityPath::WorkspaceExecution;
+        let proven = |image: char, bundle: char| {
+            source
+                .proof(path, |receipt| {
+                    receipt.image_digest == digest(image) && receipt.template_digest == digest(bundle)
+                })
+                .map(|proof| (proof.image_digest, proof.template_digest))
+        };
+        let refused = |reason: &str| Err(reason.to_string());
+        assert_eq!(proven('a', 'b'), refused("sandbox_probe_required"));
+
+        // Two images with the current bundle and one with the retained one.
+        write("workspaceExecution.json", 'a', 'b', &[]);
+        write("workspaceExecution.python.json", 'c', 'b', &[]);
+        write("workspaceExecution.retained.json", 'a', 'd', &[]);
+        for (image, bundle) in [('a', 'b'), ('c', 'b'), ('a', 'd')] {
+            assert_eq!(proven(image, bundle), Ok((digest(image), digest(bundle))));
+        }
+        // Both halves are proven, but not together.
+        assert_eq!(proven('c', 'd'), refused("capability_proof_context_mismatch"));
+        let mut combinations = source.combinations(path).unwrap();
+        combinations.sort();
+        assert_eq!(
+            combinations,
+            [('a', 'b'), ('a', 'd'), ('c', 'b')].map(|(i, b)| (digest(i), digest(b)))
+        );
+        // Proofs of one path open no other.
+        let personal = source.proof(CapabilityPath::PersonalExecution, |_| true);
+        assert_eq!(personal.unwrap_err(), "sandbox_probe_required");
+
+        // One expires and says so; the others stay.
+        write("workspaceExecution.python.json", 'c', 'b',
+            &[("provedAtMs", (now - 240_000).into()), ("expiresAtMs", (now - 1).into())]);
+        assert_eq!(proven('c', 'b'), refused("capability_proof_expired"));
+        assert!(proven('a', 'b').is_ok() && proven('a', 'd').is_ok());
+
+        // One nobody can trust neither counts nor closes the others.
+        std::fs::set_permissions(root.join("workspaceExecution.retained.json"),
+            PermissionsExt::from_mode(0o666)).unwrap();
+        assert!(proven('a', 'd').is_err());
+        assert!(proven('a', 'b').is_ok());
+        for (field, value) in [("hostId", serde_json::json!("another")),
+            ("deploymentGeneration", serde_json::json!(4)), ("policyDigest", serde_json::json!("rev-7")),
+            ("kernelVersion", serde_json::json!("6.2"))] {
+            write("workspaceExecution.json", 'a', 'b', &[(field, value)]);
+            assert_eq!(proven('a', 'b'), refused("capability_proof_context_mismatch"), "{field}");
+        }
+        // A directory others may write to proves nothing.
+        write("workspaceExecution.json", 'a', 'b', &[]);
+        std::fs::set_permissions(&root, PermissionsExt::from_mode(0o777)).unwrap();
+        assert_eq!(proven('a', 'b'), refused("sandbox_probe_untrusted"));
+    }
 
     #[test]
     fn execution_proof_must_still_match_the_actual_runner_after_queueing() {

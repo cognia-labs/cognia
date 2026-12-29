@@ -78,6 +78,7 @@
       "environmentUnavailable": "The environment “{environment}” is disabled or no longer exists. Choose another one for this conversation.",
       "gpuNotSupported": "GPU sandboxes are not available yet.",
       "imageDigestNotPinned": "The selected image is not pinned to a digest, so what would run is not fixed.",
+      "isolationUnproven": "An organization shares this host, and nothing proves now that this image is isolated with the agent bundle it would use. Choose another image, or ask the host's operator to probe this one.",
       "localContainerUnavailable": "This project runs only in a container on this host, and {reason, select, missing {this host has no sandbox of its own} tier {this host does not offer {tier, select, gvisor {gVisor} vm {virtual machine} other {container}} isolation} other {its container service does not answer}}.",
       "runtimeSelectionInvalid": "The runtime-environment settings for this project are not valid.",
       "sandboxPoolDisabled": "Sandboxes are switched off on this host, and this work runs only in one.",

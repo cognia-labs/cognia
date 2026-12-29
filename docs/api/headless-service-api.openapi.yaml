@@ -57115,6 +57115,25 @@ paths:
                       - const: vm
                         description: A per-sandbox virtual machine (Kata, Firecracker, serverless pods).
                         type: string
+                  isolationProofs:
+                    description: |-
+                      What an organization Host is proven to isolate now. It refuses a
+                      project run of any other image and bundle. Absent: this Host asks for
+                      no proof.
+                    type:
+                      - array
+                      - "null"
+                    items:
+                      description: An image and an agent bundle, by digest, proven to be isolated together.
+                      type: object
+                      properties:
+                        bundle:
+                          type: string
+                        image:
+                          type: string
+                      required:
+                        - image
+                        - bundle
                   items:
                     items:
                       description: A catalog entry as a console reads it.

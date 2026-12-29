@@ -318,6 +318,14 @@ describe("fetchEnvironmentCatalog", () => {
     })
     expect(view.sizeClasses[0]?.id).toBe("small")
     expect(view.egressPresets[0]?.domains).toEqual(["registry.npmjs.org"])
+    expect(view).not.toHaveProperty("isolationProofs")
+  })
+
+  it("keeps an organization Host's proofs, and that it has none", async () => {
+    for (const isolationProofs of [[], [{ image: "sha256:i", bundle: "sha256:b" }]]) {
+      call.mockResolvedValueOnce({ ...pageOf([{ id: "e1" }]), isolationProofs } as never)
+      await expect(fetchEnvironmentCatalog()).resolves.toMatchObject({ isolationProofs })
+    }
   })
 
   // The catalog editor writes records back, so it needs them whole —

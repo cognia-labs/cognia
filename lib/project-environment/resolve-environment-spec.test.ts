@@ -377,6 +377,53 @@ describe("resolveEnvironmentSpec: precedence", () => {
   })
 })
 
+describe("resolveEnvironmentSpec: an organization Host's isolation proofs", () => {
+  const proof = (image: string, bundle: string) => ({
+    image: digest(image),
+    bundle: digest(bundle),
+  })
+  const resolve = (
+    isolationProofs: EnvironmentCatalogView["isolationProofs"],
+    over: Partial<ResolveEnvironmentSpecInput> = {}
+  ) =>
+    resolveEnvironmentSpec(
+      input({ catalog: catalog({ multiTenant: true, isolationProofs }), ...over })
+    )
+  const unproven = { kind: "refused", code: "environment_isolation_unproven" }
+
+  it("runs an image only with the bundle it is proven with", async () => {
+    // The Node image with the current bundle, the Python one with the retained.
+    const proofs = [proof("1", "b"), proof("2", "c")]
+    const pinned = { digest: digest("c"), releaseTag: "v1.1.0" }
+    await expect(resolve(proofs)).resolves.toMatchObject({ kind: "resolved" })
+    await expect(
+      resolve(proofs, { runtime: { ...AUTO, bundlePin: pinned } })
+    ).resolves.toMatchObject(unproven)
+    await expect(resolve(proofs, { runtime: entry("python-3.12") })).resolves.toMatchObject(
+      unproven
+    )
+    await expect(
+      resolve(proofs, { runtime: { ...entry("python-3.12"), bundlePin: pinned } })
+    ).resolves.toMatchObject({ kind: "resolved" })
+  })
+
+  it("asks the same of an image a repository declares", async () => {
+    const declaration = await devcontainerVerdict()
+    const approval = approvalFor(declaration)
+    const declared = { declaration, approval, repository: REPOSITORY }
+    await expect(resolve([proof("1", "b")], declared)).resolves.toMatchObject(unproven)
+    const image = approval.resolvedImage!.digest
+    await expect(resolve([{ image, bundle: digest("b") }], declared)).resolves.toMatchObject({
+      kind: "resolved",
+    })
+  })
+
+  it("runs nothing without a proof, and asks for none where the Host does not", async () => {
+    await expect(resolve([])).resolves.toMatchObject(unproven)
+    await expect(resolve(undefined)).resolves.toMatchObject({ kind: "resolved" })
+  })
+})
+
 describe("resolveEnvironmentSpec: declarations nobody approved", () => {
   it.each([
     ["no approval", undefined, "missing"],

@@ -84,11 +84,10 @@ pub trait SandboxAdmission: Send + Sync + 'static {
         use crate::capability_proof::CapabilityPath;
         let deny = |message: &str| SandboxSpawnError::refused("execution_isolation_unavailable", message);
         let path = if personal { CapabilityPath::PersonalExecution } else { CapabilityPath::WorkspaceExecution };
-        let proof = crate::boot::active_proof(path).map_err(|reason| deny(&reason))?;
         let image = admitted.spec.image.registry_image().ok_or_else(|| deny("registry image required"))?;
-        if proof.provider != "docker" || proof.image_digest != image.digest
-            || proof.template_digest != admitted.admission.bundle.image().digest
-            || !proof.local_runsc_mount_verified {
+        let proof = crate::boot::execution_proof(path, &image.digest, &admitted.admission.bundle.image().digest)
+            .map_err(|reason| deny(&reason))?;
+        if proof.provider != "docker" || !proof.local_runsc_mount_verified {
             return Err(deny("capability_proof_context_mismatch"));
         }
         verify_volume(root, personal, writable, u64::from(admitted.admission.size_class.volume_mib))

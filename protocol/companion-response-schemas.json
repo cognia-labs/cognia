@@ -13409,6 +13409,19 @@
       "enum": ["baseline", "tenant"],
       "type": "string"
     },
+    "IsolationProof": {
+      "description": "An image and an agent bundle, by digest, proven to be isolated together.",
+      "type": "object",
+      "properties": {
+        "bundle": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        }
+      },
+      "required": ["image", "bundle"]
+    },
     "IsolationTier": {
       "description": "Isolation tiers, weakest first. `Ord` is the strength order, so\n`max(a, b)` is the stricter of two requirements.",
       "oneOf": [
@@ -25908,6 +25921,13 @@
         "floor": {
           "$ref": "#/$defs/IsolationTier",
           "description": "The strictest of the baseline's and the tenant's floors."
+        },
+        "isolationProofs": {
+          "description": "What an organization Host is proven to isolate now. It refuses a\nproject run of any other image and bundle. Absent: this Host asks for\nno proof.",
+          "type": ["array", "null"],
+          "items": {
+            "$ref": "#/$defs/IsolationProof"
+          }
         },
         "items": {
           "items": {

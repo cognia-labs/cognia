@@ -1924,6 +1924,22 @@ node crates/cognia-sandbox-pool/probe-organization.mjs personalExecution "$COGNI
 node crates/cognia-sandbox-pool/probe-organization.mjs workspaceExecution "$COGNIA_DEPLOYMENT_ID" "$GENERATION" "$BASELINE" "$COGNIA_ISOLATION_PROOFS_DIR"
 ```
 
+These prove the baseline's default image with the current agent bundle. A
+project that uses anything else needs a proof of its own. Name the image as
+the sixth argument, by its baseline entry ID or as a pinned
+`registry/repository@sha256:…` reference, and a retained bundle by its digest
+as the seventh. Each combination gets its own file, so none replaces another.
+
+```bash
+node crates/cognia-sandbox-pool/probe-organization.mjs workspaceExecution "$COGNIA_DEPLOYMENT_ID" "$GENERATION" "$BASELINE" "$COGNIA_ISOLATION_PROOFS_DIR" node-22
+```
+
+Run the probes one after the other: they fill the same `.cognia-probe` area.
+A proof lasts four minutes, so one round over all combinations has to finish
+within that time. Settings → Image catalog marks each image without a proof
+for the current bundle, and a run of an unproven combination is refused before
+it starts.
+
 Keep the proof directory root-owned and read-only in the Host. An outdated
 or mismatched proof blocks a launch. Desktop and assistance require their
 own provider evidence. The bundled E2B adapter cannot provide it. Keep

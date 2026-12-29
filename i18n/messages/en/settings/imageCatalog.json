@@ -67,6 +67,7 @@
     },
     "title": "Images",
     "unpinned": "Not pinned to a digest, so it is listed but never used.",
+    "unproven": "Not proven to be isolated with the current agent bundle, so projects cannot run in it now. The host's operator proves an image by probing it.",
     "user": "Runs as {user}",
     "userRoot": "Runs as root"
   },

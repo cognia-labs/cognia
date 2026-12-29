@@ -30,6 +30,42 @@ test("a probe can touch only its own class of volume", () => {
   assert.throws(() => configure("personalExecution", "dep", 3, { ...baseline, multiTenant: false }))
 })
 
+test("every other image and bundle gets a proof of its own beside the default one", () => {
+  const digest = (fill) => "sha256:" + fill.repeat(64)
+  const several = {
+    ...baseline,
+    entries: [
+      ...baseline.entries,
+      { id: "node", image: { ...image, digest: digest("c") } },
+      { id: "old", image: { ...image, digest: digest("d") }, revokedAt: 1 },
+    ],
+    bundle: { ...baseline.bundle, retained: [{ ...image, digest: digest("e") }] },
+  }
+  const of = (...chosen) => configure("workspaceExecution", "dep", 3, several, ...chosen)
+  const file = (img, bundle) => `workspaceExecution.${img.repeat(12)}-${bundle.repeat(12)}.json`
+
+  assert.equal(of().file, "workspaceExecution.json")
+  assert.equal(of("default", digest("b")).file, "workspaceExecution.json")
+  assert.equal(of("node").file, file("c", "b"))
+  assert.equal(of("node").image, "ghcr.io/cognia/runner@" + digest("c"))
+  assert.equal(of(undefined, digest("e")).file, file("a", "e"))
+  // An image from an organization's own catalog, or an approved repository's.
+  const own = "docker.io/library/node@" + digest("f")
+  assert.equal(of(own, digest("e")).image, own)
+  assert.equal(of(own, digest("e")).file, file("f", "e"))
+
+  for (const bad of ["old", "unknown", "docker.io/library/node:22"]) assert.throws(() => of(bad))
+  assert.throws(() => of("node", digest("9")))
+
+  const proof = receipt(of("node", digest("e")), report, "6.1", 100)
+  assert.equal(proof.imageDigest, digest("c"))
+  assert.equal(proof.templateDigest, digest("e"))
+  assert.deepEqual(
+    ["file", "image", "bundle", "volume"].filter((key) => key in proof),
+    []
+  )
+})
+
 test("a partial or privileged guest report cannot produce an execution proof", () => {
   const config = configure("personalExecution", "dep", 3, baseline)
   for (const bad of [
