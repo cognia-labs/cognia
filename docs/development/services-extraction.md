@@ -18,7 +18,7 @@ Smaller contracts are kept as byte-identical copies beside the code that reads t
 
 ## The pin
 
-`integrations/cognia-services.json` names the revision. The Cargo dependency, both `package.json` entries and both lockfiles must name the same one; `pnpm cognia-services:check` fails otherwise. The `cognia-services` lane in `test.yml` checks the pinned revision out under `.cache/cognia-services` and:
+`integrations/cognia-services.json` names the revision. The Cargo dependency, both `package.json` entries and both lockfiles must name the same one; `pnpm cognia-services:check` fails otherwise. `pnpm cognia-services:pin <commit>` moves all of them and lists the contract copies the new revision changed. The `cognia-services` lane in `test.yml` checks the pinned revision out under `.cache/cognia-services` and:
 
 1. runs `scripts/gates/check-cognia-services.mjs --services-root .cache/cognia-services`, which also compares every copy above against that checkout, and fails when the account sync client (`lib/account-sync/sync-api.ts`) calls a route the pinned sync Worker does not serve;
 2. runs the signaling room-id vector of the pinned crate;

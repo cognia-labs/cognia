@@ -5,7 +5,7 @@
  * dependency and the `@cognia/sync-protocol` / `@cognia/status-contract`
  * packages. This check keeps every spelling of that revision equal and, given
  * a checkout of the pinned revision, verifies the contract copies the app
- * keeps beside its own code.
+ * keeps beside its own code. `pin-cognia-services.mjs` moves the pin.
  *
  *   node scripts/gates/check-cognia-services.mjs
  *       pin consistency only (Cargo.toml, package.json, cli/package.json and
@@ -24,6 +24,8 @@ import { existsSync, mkdirSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { parse as parseToml } from "smol-toml"
+import { parse as parseYaml } from "yaml"
 
 export const PIN_FILE = "integrations/cognia-services.json"
 export const SERVICES_REPOSITORY = "cognia-labs/cognia-services"
@@ -54,6 +56,9 @@ export const PACKAGE_REFERENCES = {
   "package.json": ["@cognia/status-contract", "@cognia/sync-protocol"],
   "cli/package.json": ["@cognia/sync-protocol"],
 }
+
+/** The lockfile importer of each manifest. */
+const IMPORTERS = { "package.json": ".", "cli/package.json": "cli" }
 
 const PACKAGE_DIRECTORIES = {
   "@cognia/status-contract": "/packages/status-contract",
@@ -140,15 +145,51 @@ export async function pinProblems(root) {
     }
   }
 
-  // Every lockfile mention of the repository must carry the pinned revision:
-  // a lock left behind by a pin bump installs the old contract silently.
-  for (const lockfile of ["Cargo.lock", "pnpm-lock.yaml"]) {
-    const lines = (await readFile(resolve(root, lockfile), "utf8")).split("\n")
-    const mentions = lines.filter((line) => line.includes("cognia-labs/cognia-services"))
-    if (mentions.length === 0) problems.push(`${lockfile} does not resolve ${SERVICES_REPOSITORY}`)
-    for (const line of mentions)
-      if (!line.includes(revision))
-        problems.push(`${lockfile} resolves a different revision: ${line.trim()}`)
+  // A lock left behind by a pin bump installs the old contract silently.
+  const [cargoLock, pnpmLock] = await Promise.all([
+    readFile(resolve(root, "Cargo.lock"), "utf8").then(parseToml),
+    readFile(resolve(root, "pnpm-lock.yaml"), "utf8").then(parseYaml),
+  ])
+  problems.push(...cargoLockProblems(cargoLock, revision), ...pnpmLockProblems(pnpmLock, revision))
+  return problems
+}
+
+/** Crates `Cargo.lock` resolves from the services repository at another revision. */
+export function cargoLockProblems(lock, revision) {
+  const expected = `git+${GIT_URL}?rev=${revision}#${revision}`
+  const crates = (lock.package ?? []).filter(
+    ({ name, source }) =>
+      name === "cognia-signaling-core" || source?.includes(`/${SERVICES_REPOSITORY}`)
+  )
+  if (crates.length === 0) return [`Cargo.lock does not resolve ${SERVICES_REPOSITORY}`]
+  return crates
+    .filter(({ source }) => source !== expected)
+    .map(({ name, source }) => `Cargo.lock resolves ${name} from ${source}, not ${expected}`)
+}
+
+/** Packages `pnpm-lock.yaml` resolves from the services repository at another revision. */
+export function pnpmLockProblems(lock, revision) {
+  const problems = []
+  const tarball = `https://codeload.github.com/${SERVICES_REPOSITORY}/tar.gz/${revision}`
+  for (const [manifest, names] of Object.entries(PACKAGE_REFERENCES)) {
+    const importer = lock.importers?.[IMPORTERS[manifest]]
+    const resolved = { ...importer?.dependencies, ...importer?.devDependencies }
+    for (const name of names) {
+      const expected = `${tarball}#path:${PACKAGE_DIRECTORIES[name]}`
+      if (resolved[name]?.version !== expected)
+        problems.push(
+          `pnpm-lock.yaml resolves ${name} of ${manifest} to ${resolved[name]?.version ?? "nothing"}, not ${expected}`
+        )
+    }
+  }
+  for (const [id, { resolution }] of Object.entries(lock.packages ?? {})) {
+    if (!id.includes(`/${SERVICES_REPOSITORY}/`)) continue
+    if (resolution?.tarball !== tarball)
+      problems.push(`pnpm-lock.yaml installs ${id} from ${resolution?.tarball}, not ${tarball}`)
+    else if (!resolution.integrity)
+      problems.push(
+        `pnpm-lock.yaml has no integrity for ${id}, so an install cannot verify it; rerun pnpm cognia-services:pin`
+      )
   }
   return problems
 }

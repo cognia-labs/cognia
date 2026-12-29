@@ -747,7 +747,9 @@ lane in `test.yml` checks out that revision and additionally:
   Worker's asset headers) and the signaling room-id vector of the pinned crate.
 
 A contract change lands in cognia-services first. Bump the pin here in the same
-change that updates the copies; `pnpm cognia-services:fetch` checks the pinned
+change that updates the copies: `pnpm cognia-services:pin <commit>` writes the
+revision everywhere, refreshes both lockfiles and lists the copies that changed.
+`pnpm cognia-services:fetch` checks the pinned
 revision out under `.cache/cognia-services` for local runs. The compose suites
 build the signaling and share images from that same checkout.
 

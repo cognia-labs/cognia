@@ -43,15 +43,33 @@ async function appFixture({ revision = SHA, cargoRev = revision, lockRev = revis
     const dependencies = Object.fromEntries(names.map((name) => [name, packageUrl(name, revision)]))
     await writeFile(join(root, manifest), JSON.stringify({ dependencies }))
   }
-  await writeFile(
-    join(root, "Cargo.lock"),
-    `source = "git+https://github.com/cognia-labs/cognia-services?rev=${lockRev}#${lockRev}"\n`
-  )
-  await writeFile(
-    join(root, "pnpm-lock.yaml"),
-    `version: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/${lockRev}#path:/packages/sync-protocol\n`
-  )
+  await writeFile(join(root, "Cargo.lock"), cargoLock(lockRev))
+  await writeFile(join(root, "pnpm-lock.yaml"), pnpmLock(lockRev))
   return root
+}
+
+const cargoLock = (revision, resolved = revision) =>
+  `version = 4\n\n[[package]]\nname = "cognia-signaling-core"\nversion = "0.1.0"\nsource = "git+https://github.com/cognia-labs/cognia-services?rev=${revision}#${resolved}"\n`
+
+const tarball = (revision) =>
+  `https://codeload.github.com/cognia-labs/cognia-services/tar.gz/${revision}`
+
+/** `leftover` is a package entry of a revision no importer uses any more. */
+const pnpmLock = (revision, { leftover, integrity = ", integrity: sha512-x" } = {}) => {
+  const version = (name, rev = revision) =>
+    `${tarball(rev)}#path:/packages/${name.replace("@cognia/", "")}`
+  const importers = Object.entries(PACKAGE_REFERENCES).map(
+    ([manifest, names]) =>
+      `  ${manifest === "package.json" ? "." : "cli"}:\n    dependencies:\n` +
+      names.map((name) => `      '${name}':\n        version: ${version(name)}\n`).join("")
+  )
+  const entry = (name, rev) =>
+    `  '${name}@${version(name, rev)}':\n    resolution: {tarball: ${tarball(rev)}${integrity}}\n`
+  return (
+    `importers:\n${importers.join("")}packages:\n` +
+    PACKAGE_REFERENCES["package.json"].map((name) => entry(name, revision)).join("") +
+    (leftover ? entry("@cognia/sync-protocol", leftover) : "")
+  )
 }
 
 test("the repository's own pin is spelled the same everywhere", async () => {
@@ -84,6 +102,35 @@ test("a consistent fixture passes and every drifting spelling is named", async (
     assert.ok(problems.some((problem) => problem.startsWith("pnpm-lock.yaml")))
   } finally {
     await rm(lock, { recursive: true, force: true })
+  }
+})
+
+test("a lockfile that is only partly on the pinned revision is reported", async () => {
+  const root = await appFixture()
+  const only = async (file, content, expected) => {
+    const before = await readFile(join(root, file), "utf8")
+    await writeFile(join(root, file), content)
+    const problems = await pinProblems(root)
+    assert.equal(problems.length, 1, problems.join("\n"))
+    assert.match(problems[0], expected)
+    await writeFile(join(root, file), before)
+  }
+  try {
+    await only("Cargo.lock", cargoLock(SHA, OTHER), /Cargo\.lock resolves cognia-signaling-core/)
+    await only("Cargo.lock", "version = 4\n", /Cargo\.lock does not resolve/)
+    await only("pnpm-lock.yaml", pnpmLock(SHA, { leftover: OTHER }), /pnpm-lock\.yaml installs/)
+    const unverified = pnpmLock(SHA, { integrity: "" })
+    await writeFile(join(root, "pnpm-lock.yaml"), unverified)
+    assert.ok((await pinProblems(root)).every((problem) => /has no integrity/.test(problem)))
+    assert.equal((await pinProblems(root)).length, 2)
+    await writeFile(join(root, "pnpm-lock.yaml"), pnpmLock(SHA))
+    await only(
+      "pnpm-lock.yaml",
+      pnpmLock(SHA).replace("  cli:", "  other:"),
+      /pnpm-lock\.yaml resolves @cognia\/sync-protocol of cli\/package\.json to nothing/
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })
 

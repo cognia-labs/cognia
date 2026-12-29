@@ -238,7 +238,8 @@ The `lint-staged` hook blocks a commit only when a staged file has errors.
 
 - Services and wire contracts land in [cognia-services](https://github.com/cognia-labs/cognia-services)
   before bumping `integrations/cognia-services.json`. Align Cargo, both package
-  manifests and lockfiles with `pnpm cognia-services:check`. Use
+  manifests and lockfiles with `pnpm cognia-services:check`. Move them all to
+  another commit with `pnpm cognia-services:pin <commit>`. Use
   `pnpm cognia-services:fetch` for suites reading the pinned sources.
   Only `services/workspace-runtime/` stays here.
 - Release first-party plugins in [cognia-plugins](https://github.com/cognia-labs/cognia-plugins).
