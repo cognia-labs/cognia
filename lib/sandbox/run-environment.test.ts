@@ -571,6 +571,43 @@ describe("sandbox targets (ADR-0221)", () => {
     })
   }
 
+  it.each<[string, RunTarget, { catalog: number; status: number }]>([
+    ["a process of the Host", { kind: "process" }, { catalog: 1, status: 0 }],
+    ["wherever the Host puts it", FOLLOW, { catalog: 1, status: 1 }],
+    ["any sandbox", { kind: "auto" }, { catalog: 1, status: 1 }],
+    ["a local sandbox", { kind: "local" }, { catalog: 1, status: 1 }],
+    ["one provider", { kind: "provider", providerId: "cloud" }, { catalog: 1, status: 1 }],
+  ])("reads each Host answer once for %s, and again for the next run", async (_, target, once) => {
+    let providers = [view("cloud", { isDefault: true })]
+    const read = {
+      catalog: jest.fn(async () => catalog()),
+      status: jest.fn(() => status(providers)()),
+    }
+    const place = () =>
+      prepareRunEnvironment(
+        request(),
+        targeted(target, {
+          // An always-on Host says in its catalog whether an organization shares it.
+          host: async (from) => ({ alwaysOn: true, multiTenant: (await from()).multiTenant }),
+          catalog: read.catalog,
+          driverStatus: read.status,
+        })
+      )
+    const first = await place()
+    expect(read.catalog).toHaveBeenCalledTimes(once.catalog)
+    expect(read.status).toHaveBeenCalledTimes(once.status)
+
+    // Nothing is kept between runs: a provider that went away is not used again.
+    providers = [view("cloud", { isDefault: true, reachable: false }), view("local")]
+    const second = await place()
+    expect(read.catalog).toHaveBeenCalledTimes(once.catalog * 2)
+    expect(read.status).toHaveBeenCalledTimes(once.status * 2)
+    if (target.kind === "auto" || target.kind === "follow") {
+      expect(first).toMatchObject({ target: { kind: "remote", providerId: "cloud" } })
+      expect(second).toMatchObject({ target: { kind: "local" } })
+    }
+  })
+
   it("names no provider for a Host with only its own driver", async () => {
     const outcome = await prepareRunEnvironment(
       request(),

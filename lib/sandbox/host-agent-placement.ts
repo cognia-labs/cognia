@@ -53,6 +53,9 @@ type HostProject = Pick<Project, "id" | "roots">
 
 export interface HostAgentPlacementSources {
   isHost(): boolean
+  /** One project with its directories on this Host ({@link withHostRoots}). */
+  project(projectId: string): Promise<HostProject | undefined>
+  /** All of them, for a run that names only a directory. */
   projects(): Promise<readonly HostProject[]>
   runEnvironment(): Promise<RunEnvironmentSources>
   place(
@@ -81,12 +84,11 @@ export async function placeHostAgentRun(
   sources: HostAgentPlacementSources = defaultHostAgentPlacementSources()
 ): Promise<HostAgentPlacement> {
   if (!sources.isHost()) return { kind: "not-a-host" }
-  const projects = await sources.projects()
   const path = input.projectPath ?? input.cwd
   const project = input.projectId
-    ? projects.find((candidate) => candidate.id === input.projectId)
+    ? await sources.project(input.projectId)
     : path
-      ? projectForCwd(projects, path)
+      ? projectForCwd(await sources.projects(), path)
       : undefined
   const projectId = project?.id ?? input.projectId
   const runEnvironment = await sources.runEnvironment()
@@ -207,41 +209,49 @@ export function withHostRoots<T extends HostProject>(
   })
 }
 
+/**
+ * The projects `wanted` accepts, with their directories on this Host. Nothing
+ * indexes handed-over checkouts, so finding them walks every session of these
+ * projects: ask for as few as the question needs.
+ */
+async function hostProjects(wanted: (project: HostProject) => boolean): Promise<HostProject[]> {
+  const [{ useProjectStore }, { knownHostRoots }, { getDb }] = await Promise.all([
+    import("@/stores/project/project-store"),
+    import("@/lib/remote-host/code-supply/host-project-source"),
+    import("@/lib/db/schema"),
+  ])
+  // No UI loads the store on a headless Host. An empty list would run an
+  // agent that names only its folder as a host process.
+  await useProjectStore.getState().load()
+  const projects = useProjectStore.getState().projects.filter(wanted)
+  // Best-effort: a read that fails names no checkouts, and the clones
+  // still count.
+  const handedOver = await Promise.resolve()
+    .then(() =>
+      getDb()
+        .sessions.where("projectId")
+        .anyOf(projects.map((project) => project.id))
+        .filter((session) => session.handoffSource === "thread-handoff" && !!session.workingDir)
+        .toArray()
+    )
+    .catch(() => [])
+  const checkouts = new Map<string, string[]>()
+  for (const session of handedOver) {
+    const list = checkouts.get(session.projectId!) ?? []
+    list.push(session.workingDir!)
+    checkouts.set(session.projectId!, list)
+  }
+  return withHostRoots(projects, (projectId) => [
+    ...knownHostRoots(projectId),
+    ...(checkouts.get(projectId) ?? []),
+  ])
+}
+
 export function defaultHostAgentPlacementSources(): HostAgentPlacementSources {
   return {
     isHost: isHeadlessHost,
-    projects: async () => {
-      const [{ useProjectStore }, { knownHostRoots }, { getDb }] = await Promise.all([
-        import("@/stores/project/project-store"),
-        import("@/lib/remote-host/code-supply/host-project-source"),
-        import("@/lib/db/schema"),
-      ])
-      // No UI loads the store on a headless Host. An empty list would run an
-      // agent that names only its folder as a host process.
-      await useProjectStore.getState().load()
-      const projects = useProjectStore.getState().projects
-      // Best-effort: a read that fails names no checkouts, and the clones
-      // still count.
-      const handedOver = await Promise.resolve()
-        .then(() =>
-          getDb()
-            .sessions.where("projectId")
-            .anyOf(projects.map((project) => project.id))
-            .filter((session) => session.handoffSource === "thread-handoff" && !!session.workingDir)
-            .toArray()
-        )
-        .catch(() => [])
-      const checkouts = new Map<string, string[]>()
-      for (const session of handedOver) {
-        const list = checkouts.get(session.projectId!) ?? []
-        list.push(session.workingDir!)
-        checkouts.set(session.projectId!, list)
-      }
-      return withHostRoots(projects, (projectId) => [
-        ...knownHostRoots(projectId),
-        ...(checkouts.get(projectId) ?? []),
-      ])
-    },
+    project: async (projectId) => (await hostProjects(({ id }) => id === projectId))[0],
+    projects: () => hostProjects(() => true),
     runEnvironment: async () => {
       const { defaultRunEnvironmentSources } = await import("./run-environment")
       return defaultRunEnvironmentSources()

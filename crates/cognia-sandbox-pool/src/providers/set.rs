@@ -191,8 +191,9 @@ impl ProviderSet {
         let default = self.default_remote.as_deref();
         let members = default.and_then(|id| self.members.get(id)).into_iter()
             .chain(self.members.values().filter(|member| Some(member.id.as_str()) != default));
-        for member in members {
-            match member.status.available_tiers().await {
+        let answers = members.map(|member| member.status.available_tiers());
+        for answer in futures_util::future::join_all(answers).await {
+            match answer {
                 Ok(available) => tiers.extend(available),
                 Err(error) => { if failure.is_none() { failure = Some(error); } }
             }
@@ -203,12 +204,17 @@ impl ProviderSet {
         Ok(tiers.into_iter().collect())
     }
 
-    /// Every member, as the console lists them.
-    pub async fn views(&self) -> Vec<ProviderView> {
-        let mut views = Vec::with_capacity(self.members.len());
-        for member in self.members.values() {
+    /// Every member, as the console lists them, and what the primary one
+    /// answered. Each member is asked once, all at the same time: the answer
+    /// takes as long as the slowest member, whose own limits bound it.
+    pub async fn sample(
+        &self,
+    ) -> (Result<Vec<IsolationTier>, SandboxSpawnError>, Vec<ProviderView>) {
+        let primary = &self.primary().id;
+        let sampled = self.members.values().map(|member| async move {
             let tiers = member.status.available_tiers().await;
-            views.push(ProviderView {
+            let answer = (&member.id == primary).then(|| tiers.clone());
+            let view = ProviderView {
                 id: member.id.clone(),
                 driver: member.status.driver().to_string(),
                 capabilities: member
@@ -229,9 +235,13 @@ impl ProviderSet {
                 }),
                 usage: member.status.remote_usage(),
                 capacity: member.status.capacity().await,
-            });
-        }
-        views
+            };
+            (answer, view)
+        });
+        let (answers, views): (Vec<_>, Vec<_>) =
+            futures_util::future::join_all(sampled).await.into_iter().unzip();
+        let answer = answers.into_iter().flatten().next();
+        (answer.expect("the primary is a member"), views)
     }
 
     fn owner_of(&self, agent_id: &str) -> Option<ProviderMember> {
@@ -927,6 +937,10 @@ mod tests {
         released: Mutex<Vec<(String, Vec<String>)>>,
         unreachable: bool,
         capacity: Option<crate::capacity::LedgerView>,
+        /// How long it takes to say which tiers it has, and how often it was
+        /// asked.
+        delay: Duration,
+        asked: Mutex<usize>,
     }
 
     #[async_trait]
@@ -1011,6 +1025,8 @@ mod tests {
             self.driver
         }
         async fn available_tiers(&self) -> Result<Vec<IsolationTier>, SandboxSpawnError> {
+            *self.asked.lock() += 1;
+            tokio::time::sleep(self.delay).await;
             if self.unreachable {
                 return Err(SandboxSpawnError::fault(
                     "sandbox_provider_unreachable",
@@ -1349,6 +1365,44 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_status_asks_every_member_once_and_takes_as_long_as_the_slowest() {
+        let answering = |id: &str, seconds: u64, unreachable: bool| {
+            let (mut member, _) = member(id, "docker", id != "local");
+            let status = Arc::new(Member {
+                tiers: vec![IsolationTier::Container],
+                delay: Duration::from_secs(seconds),
+                unreachable,
+                ..Default::default()
+            });
+            member.status = status.clone();
+            (member, status)
+        };
+        let (local, first) = answering("local", 1, false);
+        let (slow, second) = answering("slow", 3, false);
+        let (failing, third) = answering("failing", 2, true);
+        let set = ProviderSet::new(vec![local, slow, failing], Some("slow".into())).unwrap();
+        for timed in [true, false] {
+            let started = tokio::time::Instant::now();
+            if timed {
+                let (primary, views) = set.sample().await;
+                assert_eq!(primary.unwrap(), vec![IsolationTier::Container]);
+                let codes: Vec<_> = views
+                    .iter()
+                    .map(|view| (view.id.as_str(), view.unavailable_code.as_deref()))
+                    .collect();
+                let failed = Some("sandbox_provider_unreachable");
+                assert_eq!(codes, [("failing", failed), ("local", None), ("slow", None)]);
+            } else {
+                set.available_placement_tiers().await.unwrap();
+            }
+            assert_eq!(started.elapsed(), Duration::from_secs(3));
+        }
+        for member in [first, second, third] {
+            assert_eq!(*member.asked.lock(), 2, "once for each of the two questions");
+        }
+    }
+
     #[tokio::test]
     async fn the_console_sees_every_member_and_which_one_is_unreachable() {
         let (local, _) = member("local", "docker", false);
@@ -1380,7 +1434,8 @@ mod tests {
             }),
         };
         let set = ProviderSet::new(vec![local, cluster], Some("cluster".into())).unwrap();
-        let views = set.views().await;
+        let (primary, views) = set.sample().await;
+        assert_eq!(primary.unwrap(), vec![IsolationTier::Container], "the local driver's");
         let cluster = views.iter().find(|view| view.id == "cluster").unwrap();
         assert!(cluster.remote && cluster.is_default && !cluster.reachable);
         assert_eq!(

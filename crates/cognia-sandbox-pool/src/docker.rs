@@ -572,18 +572,28 @@ impl DockerSandboxBackend {
             .expect("validated image identity");
         let bundle = admitted.admission.bundle.image();
 
-        // Recheck after waiting: another cold spawn may have populated the
-        // cache. Still validate the user and workspace owner on every hit.
-        let lock = self.stage_lock(&format!("probe:{}:{}", image_digest, bundle.digest));
-        let guard = Arc::new(lock.lock_owned().await);
         let owner = host_owner(Path::new(cwd));
-
-        if let Some(entry) = self.admission.cached_probe(&image_digest, &bundle.digest)
-            .filter(|_| !self.multi_tenant() && !matches!(mount, RunnerMount::ReadOnly { .. })) {
-            if let Some(report) = cached_report(&entry, user, match_owner, owner) {
+        // What a tenant's workspace or a read-only mount answers is true for
+        // that start only: it is neither read from the cache nor recorded.
+        let reusable = !self.multi_tenant() && !matches!(mount, RunnerMount::ReadOnly { .. });
+        let mut leases = leases;
+        if reusable {
+            // Recheck after waiting: another cold spawn may have populated the
+            // cache. Still validate the user and workspace owner on every hit.
+            let lock = self.stage_lock(&format!("probe:{}:{}", image_digest, bundle.digest));
+            leases._stage = Some(Arc::new(lock.lock_owned().await));
+            let cached = self
+                .admission
+                .cached_probe(&image_digest, &bundle.digest)
+                .and_then(|entry| cached_report(&entry, user, match_owner, owner));
+            if let Some(report) = cached {
                 return refuse_probe(&report).map_or(Ok(report), Err);
             }
         }
+        // The probe proves the workspace writable with a marker file whose name
+        // is the same in every container, so one workspace is probed at a time.
+        let lock = self.stage_lock(&format!("probe-mount:{mount:?}"));
+        leases._mount = Some(Arc::new(lock.lock_owned().await));
 
         let mut cmd = vec![
             "probe".to_string(),
@@ -664,10 +674,7 @@ impl DockerSandboxBackend {
                 spec,
                 auth,
                 PROBE_TIMEOUT,
-                OperationLeases {
-                    _stage: Some(guard),
-                    ..leases
-                },
+                leases,
             )
             .await
             .map_err(|failure| match failure {
@@ -698,10 +705,11 @@ impl DockerSandboxBackend {
 
         // A workspace problem belongs to this workspace, not to the image, so
         // it is never what a later spawn reads back.
-        if !self.multi_tenant() && !matches!(mount, RunnerMount::ReadOnly { .. }) && !report
-            .problems
-            .iter()
-            .any(|problem| problem.code == ProbeCode::WorkspaceNotWritable)
+        if reusable
+            && !report
+                .problems
+                .iter()
+                .any(|problem| problem.code == ProbeCode::WorkspaceNotWritable)
         {
             self.admission.record_probe(
                 &image_digest,
@@ -906,6 +914,7 @@ struct OperationLeases {
     _capacity: Option<Lease>,
     _reservation: Option<Arc<RunnerReservation>>,
     _stage: Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
+    _mount: Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
     _workspace: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
     _bundle: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
 }
@@ -3560,6 +3569,90 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(helpers, 4, "one core install, one probe, two libc installs");
+    }
+
+    #[tokio::test]
+    async fn tenants_probe_one_image_side_by_side_and_one_workspace_at_a_time() {
+        use cognia_external_agent::spawn_authority::{with_execution_admission, ExecutionOrigin};
+        let environment = spec(EgressTier::Off, None);
+        let probe = report(vec![command("kiro-cli", None)], vec![]);
+        let harness = Harness::with_mode(
+            admitted(environment.clone(), IsolationTier::Gvisor),
+            probe.clone(),
+            0,
+            true,
+        );
+        let start = |workspace: &str, run: &str| {
+            let mut decision = p4_decision(true);
+            decision.binding.workspace_id = workspace.into();
+            decision.binding.run_id = run.into();
+            let base = harness.backend.workspace_roots.as_ref().unwrap();
+            let root = base.join(decision.binding.workspace_subpath());
+            std::fs::create_dir_all(&root).unwrap();
+            let mut config = spawn_config(run, "kiro-cli", &[], &environment);
+            config.env.clear();
+            config.cwd = Some(root.to_str().unwrap().into());
+            let placement = config.sandbox.as_mut().unwrap();
+            placement.stamp(decision.clone(), ExecutionOrigin::Derived).unwrap();
+            let backend = harness.backend.clone();
+            let sink = EmitterEventSink::new(harness.emitter.clone());
+            tokio::spawn(with_execution_admission(Some(decision), async move {
+                backend.spawn_sandboxed(config, sink).await
+            }))
+        };
+        // The bundle is staged before the starts that are compared.
+        start("warm", "warm").await.unwrap().unwrap();
+        harness.api.script_exits(|_| None);
+        let probes = |seen: usize| {
+            harness
+                .specs()
+                .iter()
+                .enumerate()
+                .filter(|(_, spec)| spec.cmd.first().is_some_and(|arg| arg == "probe"))
+                .map(|(index, _)| format!("ctr-{}", index + 1))
+                .skip(1 + seen)
+                .collect::<Vec<_>>()
+        };
+        let answer = |id: &str| {
+            let events = harness.api.handle_events(id);
+            let json = serde_json::to_vec(&probe).unwrap();
+            events.send(RunnerEvent::Stdout(json)).unwrap();
+            events.send(RunnerEvent::Exited { code: Some(0) }).unwrap();
+        };
+        let settle = || async {
+            for _ in 0..500 {
+                tokio::task::yield_now().await;
+            }
+        };
+
+        // Different workspaces: as many probes as there are preparation slots.
+        let starts: Vec<_> = (0..MAX_CONCURRENT_PREPARES)
+            .map(|n| start(&format!("tenant-{n}"), &format!("run-{n}")))
+            .collect();
+        settle().await;
+        let waiting = probes(0);
+        assert_eq!(waiting.len(), MAX_CONCURRENT_PREPARES);
+        waiting.iter().for_each(|id| answer(id));
+        for start in starts {
+            start.await.unwrap().unwrap();
+        }
+
+        // Two runs in one workspace: the second probes after the first.
+        let seen = waiting.len();
+        let starts = [start("shared", "one"), start("shared", "two")];
+        settle().await;
+        let first = probes(seen);
+        assert_eq!(first.len(), 1);
+        answer(&first[0]);
+        settle().await;
+        let second = probes(seen + 1);
+        assert_eq!(second.len(), 1);
+        answer(&second[0]);
+        for start in starts {
+            start.await.unwrap().unwrap();
+        }
+        assert!(harness.admission.probes.lock().is_empty(), "nothing is recorded for reuse");
+        harness.backend.kill_all().await.unwrap();
     }
 
     #[tokio::test]

@@ -71,6 +71,7 @@ function sources(overrides: Partial<HostAgentPlacementSources> = {}) {
   const runOnHost = jest.fn(async () => undefined)
   const all: HostAgentPlacementSources = {
     isHost: () => true,
+    project: async (id) => (PROJECTS as { id: string }[]).find((p) => p.id === id) as never,
     projects: async () => PROJECTS,
     runEnvironment: async () => base,
     place,
@@ -104,6 +105,17 @@ describe("placeHostAgentRun", () => {
       surface: "unattended",
     })
     expect(runEnvironment).toBe(await all.runEnvironment())
+  })
+
+  it("asks for one project when the run names it, and for all of them only to place a folder", async () => {
+    const projects = jest.fn(async () => PROJECTS)
+    const { all } = sources({ projects })
+    await placeHostAgentRun({ agentId: "a", projectId: "repo", cwd: "/workspaces/repo" }, all)
+    // A project this Host does not hold stays the one the run named.
+    await placeHostAgentRun({ agentId: "a", projectId: "gone", cwd: "/workspaces/repo" }, all)
+    expect(projects).not.toHaveBeenCalled()
+    await placeHostAgentRun({ agentId: "a", cwd: "/workspaces/repo" }, all)
+    expect(projects).toHaveBeenCalledTimes(1)
   })
 
   it("finds the project by the closest root holding the working directory", async () => {
@@ -308,6 +320,7 @@ describe("withHostRoots (ADR-0224 A11, A11b)", () => {
       { agentId: "agent-1", cwd: "/srv/executions/handoffs/one/apps/web" },
       {
         isHost: () => true,
+        project: async () => undefined,
         projects: async () => withHostRoots([project], () => ["/srv/executions/handoffs/one"]),
         runEnvironment: async () => ({ selection: async () => ({}) }) as never,
         place,
@@ -344,5 +357,48 @@ describe("defaultHostAgentPlacementSources", () => {
     useProjectStore.setState({ projects: [], loaded: false })
     const projects = await defaultHostAgentPlacementSources().projects()
     expect(projects.map((project) => project.id)).toContain("stored")
+  })
+
+  it("reads the sessions of the named project only, and every project's for a folder", async () => {
+    const stored = (id: string) => ({
+      id,
+      name: id,
+      roots: [{ id: "r", path: `/srv/${id}`, isPrimary: true }],
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      lastAccessedAt: new Date(0),
+    })
+    const session = (id: string, projectId: string, handedOver = false) => ({
+      id,
+      projectId,
+      title: id,
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      ...(handedOver && { handoffSource: "thread-handoff", workingDir: `/srv/handoffs/${id}` }),
+    })
+    await getDb().projects.bulkPut([stored("named"), stored("busy")] as never)
+    await getDb().sessions.bulkPut([
+      session("mine", "named", true),
+      session("theirs", "busy", true),
+      ...Array.from({ length: 200 }, (_, i) => session(`busy-${i}`, "busy")),
+    ] as never)
+    useProjectStore.setState({ projects: [], loaded: false })
+    const steps = jest.spyOn(IDBCursor.prototype, "continue")
+    const hosts = defaultHostAgentPlacementSources()
+    await hosts.projects() // loads the store, which is not what is counted here
+    steps.mockClear()
+
+    const named = await hosts.project("named")
+    expect(named?.roots.map((root) => root.path)).toEqual(["/srv/named", "/srv/handoffs/mine"])
+    expect(steps.mock.calls.length).toBeLessThan(5)
+
+    const all = await hosts.projects()
+    expect(steps.mock.calls.length).toBeGreaterThan(200)
+    expect(all.find(({ id }) => id === "busy")?.roots.map((root) => root.path)).toEqual([
+      "/srv/busy",
+      "/srv/handoffs/theirs",
+    ])
+    steps.mockRestore()
+    await expect(hosts.project("nowhere")).resolves.toBeUndefined()
   })
 })

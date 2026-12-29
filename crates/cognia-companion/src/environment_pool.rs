@@ -813,11 +813,15 @@ pub async fn driver_status(services: &PoolServices) -> DriverStatus {
                 .collect()
         })
         .unwrap_or_default();
-    let (available_tiers, reachable, unreachable_reason) =
-        match services.status.available_tiers().await {
-            Ok(tiers) => (tiers, true, None),
-            Err(error) => (Vec::new(), false, Some(error.message)),
-        };
+    // The set's top-level answer is one of its members', read once with them.
+    let (tiers, providers) = match services.providers.as_ref() {
+        Some(set) => set.sample().await,
+        None => (services.status.available_tiers().await, Vec::new()),
+    };
+    let (available_tiers, reachable, unreachable_reason) = match tiers {
+        Ok(tiers) => (tiers, true, None),
+        Err(error) => (Vec::new(), false, Some(error.message)),
+    };
     DriverStatus {
         driver: services.status.driver().to_string(),
         deployment_id: services.status.deployment_id().to_string(),
@@ -833,10 +837,7 @@ pub async fn driver_status(services: &PoolServices) -> DriverStatus {
             .as_ref()
             .map(|runtime| runtime.snapshot_capabilities("local"))
             .unwrap_or_default(),
-        providers: match services.providers.as_ref() {
-            Some(set) => set.views().await,
-            None => Vec::new(),
-        },
+        providers,
     }
 }
 
