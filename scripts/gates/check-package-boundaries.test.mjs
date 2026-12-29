@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -10,6 +11,7 @@ import {
   findEvalUiBoundaryViolations,
   findPackageBoundaryViolations,
   findPackageManifestViolations,
+  findSealedPackageViolations,
   findTypeForwarderViolations,
   findAgentHostBoundaryViolations,
 } from "./check-package-boundaries.mjs"
@@ -409,5 +411,52 @@ test("keeps the root barrel and package-only star forwarders out of app types", 
       .map((v) => v.file)
       .sort(),
     ["types/duplicate.ts", "types/index.ts"]
+  )
+})
+
+test("a sealed package is reached only through its declared entries", (t) => {
+  const { root, write } = fixture(t, "")
+  execFileSync("git", ["init", "-q"], { cwd: root })
+  const sealed = {
+    "@cognia/sealed": {
+      directory: "packages/sealed",
+      dependsOn: ["@cognia/primitives"],
+      deepPathBaseline: ["lib/old.ts", "lib/migrated.ts"],
+    },
+  }
+  write(
+    "packages/sealed/package.json",
+    JSON.stringify({ name: "@cognia/sealed", exports: { ".": "", "./types": "" } })
+  )
+  write(
+    "packages/sealed/src/index.ts",
+    [
+      'import { withTimeout } from "@cognia/primitives/with-timeout"',
+      'import { embed } from "@cognia/provider-embedding"',
+      'export * from "./types"',
+    ].join("\n")
+  )
+  write("packages/sealed/src/types/index.ts", "export type A = string")
+  write(
+    "lib/entries.ts",
+    [
+      'import { a } from "@cognia/sealed"',
+      'import type { A } from "@cognia/sealed/types"',
+      "// `@cognia/sealed/deep/comment` in prose is not an import.",
+    ].join("\n")
+  )
+  write("lib/deep.ts", 'const a = 1\nvoid import("@cognia/sealed/deep/value")')
+  write("lib/deep.test.ts", 'jest.mock("@cognia/sealed/deep/value")')
+  write("lib/old.ts", 'import { a } from "@cognia/sealed/deep/value"')
+  write("lib/migrated.ts", 'import { a } from "@cognia/sealed"')
+
+  assert.deepEqual(
+    findSealedPackageViolations(root, sealed).map(({ file, line, rule }) => [file, line, rule]),
+    [
+      ["packages/sealed/src/index.ts", 2, "sealed-package-dependency"],
+      ["lib/deep.test.ts", 1, "sealed-package-deep-path"],
+      ["lib/deep.ts", 2, "sealed-package-deep-path"],
+      ["lib/migrated.ts", 1, "stale-deep-path-baseline"],
+    ]
   )
 })

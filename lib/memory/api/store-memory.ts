@@ -30,16 +30,16 @@ import type {
   MemoryTrustState,
   MemoryType,
 } from "@cognia/plugin-contract/types/memory/memory"
-import { classifySensitiveMemoryTopic } from "@cognia/memory/control-plane/sensitive-topics"
-import { memoryRowWithinNamespaces, type TrustedMemoryCaller } from "@cognia/memory/types/caller"
-import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
-import { localUserCaller, resolveMemoryCaller } from "./caller"
-import type { MemoryWriteOrigin } from "@/lib/memory/memory-event-bus"
 import {
+  classifySensitiveMemoryTopic,
   consolidationCorroboratedId,
   consolidationOpMemoryId,
   type ConsolidationOp,
-} from "@/lib/memory/consolidate/consolidator"
+} from "@cognia/memory/write"
+import { memoryRowWithinNamespaces, type TrustedMemoryCaller } from "@cognia/memory/types"
+import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import { localUserCaller, resolveMemoryCaller } from "./caller"
+import type { MemoryWriteOrigin } from "@/lib/memory/memory-event-bus"
 import { withConsolidationTarget } from "@/lib/memory/write/guarded-consolidation-write"
 import type {
   StoreExternalMemoryInput,

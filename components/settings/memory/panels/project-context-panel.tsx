@@ -24,7 +24,7 @@ import type {
   ProjectMemoryIsolationMode,
 } from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryInsights } from "@/hooks/memory/use-memory-insights"
-import { maxCombinedRecallTokens } from "@cognia/memory/runtime/recall-budget"
+import { maxCombinedRecallTokens } from "@cognia/memory/retrieve"
 import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import { Label } from "@/components/ui/label"
 import {

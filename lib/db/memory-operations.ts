@@ -35,7 +35,7 @@ import type {
   MemoryAuditAction,
   MemoryOperationRow,
   MemoryOperationResultPayload,
-} from "@cognia/memory/types/governance"
+} from "@cognia/memory/types"
 import { preserveRevisionIfTextChanges } from "./memories"
 import { activeDatabaseName, getDb, onActiveDatabaseChange } from "./schema"
 import { registerDatabaseCacheReset } from "./database-cache-reset"

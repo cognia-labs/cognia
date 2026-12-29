@@ -17,7 +17,7 @@ import { isMemoryType, type MemoryScope } from "@cognia/plugin-contract/types/me
 import {
   RETRIEVAL_FEEDBACK_VERDICTS,
   type RetrievalFeedbackVerdict,
-} from "@cognia/memory/lifecycle/retrieval-feedback"
+} from "@cognia/memory/lifecycle"
 import type { ListMemoriesQuery, MemoryNamespaceTarget } from "@/lib/db/memories"
 import type { ManageMemoryCommand } from "./manage"
 

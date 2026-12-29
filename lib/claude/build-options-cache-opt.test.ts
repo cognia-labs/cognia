@@ -10,8 +10,8 @@
 // Memory runtime is dynamically imported by resolveSendOptions — mock it so
 // the test controls the recalled section without a vector store.
 const mApplyMemoryContext = jest.fn()
-jest.mock("@/lib/memory/runtime/apply-memory-context", () => ({
-  applyMemoryContext: (...args: unknown[]) => mApplyMemoryContext(...args),
+jest.mock("@/lib/memory/runtime/engine", () => ({
+  memoryEngine: { applyContext: (...args: unknown[]) => mApplyMemoryContext(...args) },
 }))
 
 // Twin runtime mock — returns a template with explicit stable/dynamic
@@ -37,7 +37,7 @@ async function resolveSendOptions(context: BuildOptionsContext) {
 }
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { AppSettings, Character, ChatSession } from "@cognia/agent-config-types"
-import { buildMemoryContextSnapshot } from "@cognia/memory"
+import { buildMemoryContextSnapshot } from "@cognia/memory/types"
 
 const MEMORY_SECTION = "## Memory\n\nRECALLED_FACT_FOR_THIS_TURN"
 // The resident routing section `buildVisualOutputSection` appends every turn.

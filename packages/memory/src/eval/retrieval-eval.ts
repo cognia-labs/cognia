@@ -6,7 +6,7 @@
  * `recall_eval` floor test; ADR-0115 requires "fixed bilingual retrieval
  * evals", which this provides for the memory domain.
  *
- * Runs the REAL retriever (`retrieveMemoriesWithOutcome`) over in-memory deps,
+ * Runs the REAL retriever (`createMemoryRetriever`) over in-memory deps,
  * so a ranking change anywhere in the pipeline shows up here. Deterministic:
  * the clock is fixed and the optional embedder is supplied by the caller.
  *
@@ -15,7 +15,7 @@
 
 import type { Memory, MemoryType } from "../types/memory"
 import {
-  retrieveMemoriesWithOutcome,
+  createMemoryRetriever,
   type MemoryRetrieverDeps,
   type RetrieveMemoriesInput,
 } from "../retrieve/retriever"
@@ -172,13 +172,14 @@ export async function runRetrievalEval(
   arms: readonly RetrievalEvalArm[]
 ): Promise<RetrievalEvalReport> {
   const maxK = Math.max(...EVAL_KS)
+  const retriever = createMemoryRetriever()
   const reports: RetrievalEvalArmReport[] = []
   for (const arm of arms) {
     const deps = await buildEvalDeps(dataset, arm)
     const perQuestion: RetrievalEvalQuestionResult[] = []
     const scored: { category: string; rankedIds: string[]; relevantIds: readonly string[] }[] = []
     for (const question of dataset.questions) {
-      const outcome = await retrieveMemoriesWithOutcome(
+      const outcome = await retriever.retrieveWithOutcome(
         {
           queryText: question.query,
           topK: maxK,

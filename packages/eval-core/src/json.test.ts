@@ -1,10 +1,8 @@
-import { extractJson } from "./extract-json"
-import { extractJson as extractEvalJson } from "@cognia/eval-core/json"
+import { extractJson } from "./json"
 import { extractJson as extractSharedJson } from "@cognia/primitives/extract-json"
 
 describe.each([
-  ["memory", extractJson],
-  ["eval-core", extractEvalJson],
+  ["eval-core", extractJson],
   ["primitives", extractSharedJson],
 ] as const)("%s extractJson shared behavior", (_name, parse) => {
   it.each<[string, unknown]>([

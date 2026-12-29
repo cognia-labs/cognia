@@ -29,19 +29,16 @@
  * never verdicts), and "we cannot check this" is not "this is false".
  */
 
-import type { MemoryEvidence } from "@cognia/memory/types/governance"
+import type { MemoryEvidence } from "@cognia/memory/types"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
+import { assessClaimSupport, type ClaimSupportVerdict } from "@cognia/memory/lifecycle"
 import {
-  assessClaimSupport,
-  type ClaimSupportVerdict,
-} from "@cognia/memory/lifecycle/claim-support"
-import { projectMiningExcerpt } from "@cognia/memory/extract/project-excerpt"
-import { isToolPart } from "@/lib/chat/mentions/tool-output-text"
-import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
-import {
+  projectMiningExcerpt,
   parseAttachmentEvidenceSourceId,
   type ProjectAttachmentEvidenceSource,
-} from "@cognia/memory/extract/project-attachment-evidence"
+} from "@cognia/memory/write"
+import { isToolPart } from "@/lib/chat/mentions/tool-output-text"
+import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { readAttachmentExtractedContent } from "@cognia/agent-config-types/attachment"
 
 export interface RevalidateClaimDeps {

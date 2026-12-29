@@ -28,7 +28,7 @@ import {
   forgetExternalMemory,
   type MutateExternalMemoryResult,
 } from "@/lib/memory/api/mutate-memory"
-import { toMemoryWireRow as toWireRow, type MemoryWireRow } from "@/lib/memory/api/wire"
+import { toMemoryWireRow as toWireRow, type MemoryWireRow } from "@cognia/memory"
 
 export type { MemoryWireRow }
 

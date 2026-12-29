@@ -26,7 +26,7 @@ import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory
 import type { MemoryRecallSources, ProjectContinuitySources } from "@/types/memory/context-sources"
 import { readProjectMemoryPolicy, resolveAgentMemoryPolicy } from "./agent-policy"
 import { resolveMemoryAgentNamespace } from "./twin-namespace"
-import type { ApplyMemoryContextDeps } from "./runtime/apply-memory-context"
+import type { ApplyMemoryContextDeps } from "@cognia/memory/retrieve"
 import type { PersonalMemoryContextDeps } from "./runtime/build-deps"
 
 declare module "@/lib/modules/manifest-types" {
@@ -131,7 +131,7 @@ export const contributions: readonly ContextContribution[] = [
         )
         .catch(() => undefined)
       if (!policy.canRecall) return null
-      const { applyMemoryContext } = await import("./runtime/apply-memory-context")
+      const { memoryEngine } = await import("./runtime/engine")
       const readableScopes = new Set(policy.readableScopes)
       const scopedDeps: ApplyMemoryContextDeps = {
         ...deps,
@@ -140,7 +140,7 @@ export const contributions: readonly ContextContribution[] = [
         loadProcedural: async (reader) =>
           (await deps.loadProcedural(reader)).filter((memory) => readableScopes.has(memory.scope)),
       }
-      const result = await applyMemoryContext({
+      const result = await memoryEngine.applyContext({
         userMessage: query,
         reader: {
           characterId: ctx.agent?.id,
@@ -203,7 +203,8 @@ export const contributions: readonly ContextContribution[] = [
       const inputs = await memoryInputs(ctx)
       if (!inputs) return null
       const { deps, query, config, policy, scope, projectId, shareQueryEmbedding } = inputs
-      const { evaluateProjectRecallGate } = await import("@cognia/memory/runtime/recall-gate")
+      const [{ evaluateProjectRecallGate, resolveProjectRecallBudget }, { memoryEngine }] =
+        await Promise.all([import("@cognia/memory/retrieve"), import("./runtime/engine")])
       const gate = evaluateProjectRecallGate({
         userMessage: query,
         projectId,
@@ -214,19 +215,13 @@ export const contributions: readonly ContextContribution[] = [
       // scope may not read them: the same narrowing recall applies.
       if (!gate.allowed || !policy.canRecall || !policy.readableScopes.includes("workspace"))
         return null
-      const [{ applyProjectContinuityContext }, { resolveProjectRecallBudget }] = await Promise.all(
-        [
-          import("@cognia/memory/runtime/project-continuity-context"),
-          import("@cognia/memory/runtime/recall-budget"),
-        ]
-      )
       const personal = ctx.prior as RecallHandoff | undefined
       const { limit } = resolveProjectRecallBudget({
         personalLimit: personal?.limit ?? config.recallTokenBudget,
         personalUsed: personal?.used ?? config.recallTokenBudget,
         projectBudget: config.projectRecallTokenBudget,
       })
-      const result = await applyProjectContinuityContext({
+      const result = await memoryEngine.applyProjectContinuity({
         userMessage: query,
         reader: { projectId, branch: scope.branch, path: scope.path },
         topK: config.projectRecallTopK,

@@ -16,15 +16,14 @@
  */
 
 import type { Memory, MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
-import type { ApplyMemoryContextDeps } from "./apply-memory-context"
-import { createProviderEmbeddingAdapter } from "@cognia/memory/runtime/provider-embedding-adapter"
+import type { ApplyMemoryContextDeps, MemoryReranker } from "@cognia/memory/retrieve"
+import { createProviderEmbeddingAdapter } from "./provider-embedding-adapter"
 import {
   tryBuildRetrievalReranker,
   tryBuildRetrievalVectorDeps,
   type RetrievalVectorDeps,
 } from "@/lib/retrieval/runtime"
 import { rerank } from "@/lib/retrieval/rerank"
-import type { MemoryReranker } from "@cognia/memory/retrieve/retriever"
 import {
   listActiveForReader,
   listActiveProcedural,

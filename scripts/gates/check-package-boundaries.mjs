@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { isBuiltin } from "node:module"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -251,6 +252,95 @@ export function findEvalUiBoundaryViolations(repoRoot = REPO_ROOT, rules = EVAL_
   })
 }
 
+/**
+ * Packages whose `exports` are their whole surface. `dependsOn` lists the only
+ * workspace packages their source may use.
+ */
+export const SEALED_PACKAGES = {
+  "@cognia/memory": {
+    directory: "packages/memory",
+    dependsOn: ["@cognia/primitives", "@cognia/rag", "@cognia/redact"],
+    // Files that still import a deeper path. This list only shrinks.
+    deepPathBaseline: [
+      "lib/data/apply-package.ts",
+      "lib/db/memory-governance.test.ts",
+      "lib/db/memory-governance.ts",
+      "lib/db/schema.ts",
+      "lib/memory/lifecycle/claim-deletion-closure.test.ts",
+      "lib/memory/lifecycle/claim-deletion-closure.ts",
+    ],
+  },
+}
+
+function filesMentioning(repoRoot, text) {
+  try {
+    return execFileSync(
+      "git",
+      ["grep", "--untracked", "-lF", text, "--", "*.ts", "*.tsx", "*.mts", "*.mjs", ":!docs"],
+      { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
+    )
+      .split("\n")
+      .filter(Boolean)
+  } catch (error) {
+    // `git grep` exits 1 when nothing matches.
+    if (error.status === 1) return []
+    throw error
+  }
+}
+
+/** A sealed package is reached through its declared entries, and nothing else. */
+export function findSealedPackageViolations(repoRoot = REPO_ROOT, sealed = SEALED_PACKAGES) {
+  const violations = []
+  for (const [name, { directory, dependsOn, deepPathBaseline }] of Object.entries(sealed)) {
+    for (const path of sourceFiles(join(repoRoot, directory, "src"))) {
+      const file = relative(repoRoot, path).split(sep).join("/")
+      for (const reference of extractModuleReferences(readFileSync(path, "utf8"), path)) {
+        const { specifier } = reference
+        if (specifier.startsWith(".")) continue
+        const dependency = specifier.match(/^(?:@[^/]+\/)?[^/]+/)?.[0]
+        if (!dependsOn.includes(dependency))
+          violations.push({
+            file,
+            ...reference,
+            rule: "sealed-package-dependency",
+            target: specifier,
+          })
+      }
+    }
+
+    const manifest = JSON.parse(readFileSync(join(repoRoot, directory, "package.json"), "utf8"))
+    const entries = new Set(Object.keys(manifest.exports).map((key) => name + key.slice(1)))
+    const stillDeep = new Set()
+    // Quoted specifiers rather than parsed imports: a test that mocks a deeper
+    // path pins it just as an import does.
+    const quoted = new RegExp(`["'](${name}/[^"']*)["']`, "g")
+    for (const file of filesMentioning(repoRoot, `${name}/`)) {
+      if (file.startsWith(`${directory}/`) || file.startsWith("scripts/gates/")) continue
+      const source = readFileSync(join(repoRoot, file), "utf8")
+      for (const match of source.matchAll(quoted)) {
+        if (entries.has(match[1])) continue
+        stillDeep.add(file)
+        if (deepPathBaseline.includes(file)) continue
+        violations.push({
+          file,
+          line: source.slice(0, match.index).split("\n").length,
+          rule: "sealed-package-deep-path",
+          target: match[1],
+        })
+      }
+    }
+    for (const file of deepPathBaseline)
+      if (!stillDeep.has(file))
+        violations.push({
+          file,
+          line: 1,
+          rule: "stale-deep-path-baseline",
+          target: "drop the entry",
+        })
+  }
+  return violations
+}
+
 /** Reverse boundary: application modules assemble ports, packages own runtime state. */
 export function findAgentHostBoundaryViolations(repoRoot = REPO_ROOT) {
   const resolveModule = moduleResolver(repoRoot)
@@ -426,6 +516,7 @@ export function main() {
     ...findTypeForwarderViolations(),
     ...findEvalUiBoundaryViolations(),
     ...findAgentHostBoundaryViolations(),
+    ...findSealedPackageViolations(),
   ]
   if (violations.length) {
     console.error(`[package-boundaries] ${violations.length} boundary/dependency violation(s):`)

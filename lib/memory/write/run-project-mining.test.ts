@@ -5,15 +5,18 @@ import {
   resolveProjectExtractPrompt,
   runProjectMining,
 } from "./run-project-mining"
-import { PROJECT_CLAIM_EXTRACT_SYSTEM_PROMPT } from "@cognia/memory/extract/project-extractor"
+import {
+  PROJECT_CLAIM_EXTRACT_SYSTEM_PROMPT,
+  type ProjectClaimCandidate,
+  type ConsolidateInput,
+  type ConsolidationOp,
+} from "@cognia/memory/write"
 import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
 import {
   __setPromptOverrideSnapshotForTests,
   buildPromptOverrideSnapshot,
 } from "@/lib/prompts/snapshot"
 import type { RunProjectMiningDeps, RunProjectMiningInput } from "./run-project-mining"
-import type { ProjectClaimCandidate } from "@cognia/memory/extract/project-extractor"
-import type { ConsolidateInput, ConsolidationOp } from "@/lib/memory/consolidate/consolidator"
 import { DEFAULT_MEMORY_CONFIG } from "@cognia/plugin-contract/types/memory/memory"
 
 const LEARNING_CONFIG = { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true }

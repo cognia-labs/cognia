@@ -17,12 +17,12 @@ import {
   canClaimProjectMiningRun,
   canTransitionProjectMiningRun,
   isTerminalProjectMiningRun,
-} from "@cognia/memory/lifecycle/project-mining-run"
+} from "@cognia/memory/lifecycle"
 import type {
   ProjectMiningRun,
   ProjectMiningRunEstimateRow,
   ProjectMiningRunStatus,
-} from "@cognia/memory/types/governance"
+} from "@cognia/memory/types"
 import { getDb } from "./schema"
 
 function newRunId(): string {

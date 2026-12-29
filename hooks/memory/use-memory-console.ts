@@ -41,7 +41,7 @@ import {
   type MemoryFilter,
   type MemoryQuickViewId,
   type MemorySortKey,
-} from "@/lib/memory/history-filter"
+} from "@cognia/memory"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 

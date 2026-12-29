@@ -10,7 +10,7 @@ import {
   narrowReaderToCaller,
 } from "./read-memory"
 import { localUserCaller } from "./caller"
-import type { TrustedMemoryCaller } from "@cognia/memory/types/caller"
+import type { TrustedMemoryCaller } from "@cognia/memory/types"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 const mockGetSettings = jest.fn()

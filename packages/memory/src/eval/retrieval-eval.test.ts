@@ -1,4 +1,3 @@
-import { __resetMemoryBm25Cache } from "../retrieve/retriever"
 import {
   GOLDEN_DATASET,
   GOLDEN_NEGATIVE_HISTORICAL,
@@ -44,8 +43,6 @@ const ARMS: RetrievalEvalArm[] = [
     input: { sessionRecallRouting: true, beliefRankingWeight: 1 },
   },
 ]
-
-beforeEach(() => __resetMemoryBm25Cache())
 
 describe("scoreRetrieval", () => {
   it("computes hit@k, recall@k and MRR", () => {

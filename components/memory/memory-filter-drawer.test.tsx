@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { fireEvent, render, screen } from "@testing-library/react"
-import type { MemoryFacets } from "@/lib/memory/history-filter"
+import type { MemoryFacets } from "@cognia/memory"
 import { MemoryFilterDrawer, type MemoryFilterDrawerProps } from "./memory-filter-drawer"
 
 const facets: MemoryFacets = {

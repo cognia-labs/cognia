@@ -29,10 +29,14 @@
  */
 
 import type { Memory, MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
-import { isDecayable, retentionScore, type RetentionParams } from "@cognia/memory/forget/retention"
-import { compactMemoryText } from "@cognia/memory/forget/compaction"
-import { planColdClusterDedup } from "@cognia/memory/forget/cold-cluster"
-import { sameMemoryNamespace } from "@/lib/memory/consolidate/consolidator"
+import {
+  isDecayable,
+  retentionScore,
+  type RetentionParams,
+  compactMemoryText,
+  planColdClusterDedup,
+} from "@cognia/memory/lifecycle"
+import { sameMemoryNamespace } from "@cognia/memory/write"
 
 export const MAX_SWEEP_CANDIDATES = 500
 

@@ -414,7 +414,7 @@ export interface SourcesPart {
    * snapshot's TTL already lapsed). Persisted with the message, so "what did
    * the model see" is auditable after the fact.
    */
-  memorySnapshot?: import("@cognia/memory").MemoryContextSnapshot
+  memorySnapshot?: import("@cognia/memory/types").MemoryContextSnapshot
 }
 
 export function isSourcesPart(part: unknown): part is SourcesPart {

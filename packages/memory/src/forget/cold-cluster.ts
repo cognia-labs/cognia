@@ -18,7 +18,7 @@
  * decision is testable without a database.
  */
 
-import { adaptiveEps, dbscan } from "@cognia/provider-embedding/density-clustering"
+import { adaptiveEps, dbscan } from "@cognia/primitives/density-clustering"
 import type { Memory } from "../types/memory"
 import { compactMemoryText } from "./compaction"
 

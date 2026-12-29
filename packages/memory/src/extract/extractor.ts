@@ -13,7 +13,8 @@
  * callers must contain rejection at their fire-and-forget boundary.
  */
 
-import { extractJson, type LlmClient } from "../llm"
+import { extractJson } from "@cognia/primitives/extract-json"
+import type { LlmClient } from "../types/llm"
 import { isMemoryType, type MemoryType } from "../types/memory"
 
 export class MemoryExtractionError extends Error {

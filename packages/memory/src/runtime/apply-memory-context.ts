@@ -6,7 +6,7 @@
  * user facts) and is appended to `baseSystem` by `resolveSendOptions` — it never
  * replaces it.
  *
- * Retrieval reuses `retrieveMemories` (which itself reuses the RAG BM25 +
+ * Retrieval reuses the engine's retriever (which itself reuses the RAG BM25 +
  * fusion). Procedural assembly reuses `assembleProceduralBlock`. Twin-overlap
  * dedupe drops memories whose text is already covered by the current turn's Twin
  * chunks, so the two sections don't repeat each other against the token budget.
@@ -21,8 +21,8 @@ import type {
 } from "../types/memory"
 import {
   applyStableKeyPrecedence,
-  retrieveMemoriesWithOutcome,
   isMemoryEligibleForRetrieval,
+  type MemoryRetriever,
   type MemoryRetrieverDeps,
 } from "../retrieve/retriever"
 import { memoryRuntimeDegraded } from "../control-plane/retrieval-telemetry"
@@ -101,8 +101,6 @@ export interface ApplyMemoryContextResult {
   snapshot: MemoryContextSnapshot
 }
 
-export { MEMORY_RECALL_PREAMBLE, PROCEDURAL_PRECEDENCE_NOTE, RECALL_HEADING }
-
 const RECALLED_TYPES: MemoryType[] = ["semantic", "episodic"]
 
 function normalizeForOverlap(text: string): string {
@@ -121,6 +119,7 @@ function overlapsTwin(memoryText: string, twinChunkTexts: string[]): boolean {
 }
 
 export async function applyMemoryContext(
+  retriever: MemoryRetriever,
   input: ApplyMemoryContextInput
 ): Promise<ApplyMemoryContextResult> {
   const query = input.userMessage.trim()
@@ -159,7 +158,7 @@ export async function applyMemoryContext(
     const [recallResult, proceduralResult] = await Promise.allSettled([
       Promise.resolve().then(() =>
         query
-          ? retrieveMemoriesWithOutcome(
+          ? retriever.retrieveWithOutcome(
               {
                 queryText: query,
                 signal: input.signal,

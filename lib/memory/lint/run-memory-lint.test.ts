@@ -14,8 +14,8 @@ jest.mock("@/lib/db/memories", () => ({
 jest.mock("@/lib/memory/runtime/build-deps", () => ({
   tryBuildMemoryVectorReader: (...a: unknown[]) => mockTryBuildReader(...a),
 }))
-jest.mock("@cognia/memory/lint/memory-lint", () => {
-  const actual = jest.requireActual("@cognia/memory/lint/memory-lint")
+jest.mock("@cognia/memory/lifecycle", () => {
+  const actual = jest.requireActual("@cognia/memory/lifecycle")
   return {
     ...actual,
     lintMemories: (...a: unknown[]) => {

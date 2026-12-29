@@ -8,14 +8,14 @@
  */
 
 import type { ChatSession, AppSettings } from "@cognia/agent-config-types"
-import { classifySensitiveMemoryTopic } from "@cognia/memory/control-plane/sensitive-topics"
-import type { MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
-import type { MemoryMaintenanceDeps } from "./maintenance"
 import {
+  classifySensitiveMemoryTopic,
   consolidationAuditAction,
   consolidationCorroboratedId,
   consolidationOpMemoryId,
-} from "@/lib/memory/consolidate/consolidator"
+} from "@cognia/memory/write"
+import type { MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
+import type { MemoryMaintenanceDeps } from "./maintenance"
 
 export async function buildEpisodicMaintenanceDeps(
   params: {
@@ -56,7 +56,7 @@ export async function buildEpisodicMaintenanceDeps(
   const contamination = params.contaminationState ?? "clean"
 
   const applyOperationGovernance = async (
-    operation: import("@/lib/memory/consolidate/consolidator").ConsolidationOp,
+    operation: import("@cognia/memory/write").ConsolidationOp,
     targetSessionId: string | undefined,
     targetContamination: import("@cognia/plugin-contract/types/memory/memory").MemoryContaminationState
   ) => {

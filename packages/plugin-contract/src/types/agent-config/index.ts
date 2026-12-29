@@ -5814,9 +5814,9 @@ export interface AppSettings {
    * `DEFAULT_MEMORY_CONFIG`. The `memories` rows themselves live in their own
    * Dexie table (schema v65). See `@/types/memory/memory`.
    */
-  memory?: Partial<import("@cognia/memory/types/memory").MemoryConfig>
+  memory?: Partial<import("@cognia/memory/types").MemoryConfig>
   /** View mode for the `/memory` management panel (`grid` | `list`). */
-  memoryView?: import("@cognia/memory/types/memory").MemoryViewMode
+  memoryView?: import("@cognia/memory/types").MemoryViewMode
   /**
    * Last time the user opened the Inbox tab (ms since epoch). Used by the
    * mobile bottom Tab Bar to compute an unread badge over the Chat tab —
@@ -7243,8 +7243,8 @@ export interface AgentMemoryPolicy {
     update: boolean
     forget: boolean
   }
-  readableScopes: import("@cognia/memory/types/memory").MemoryScope[]
-  writableScopes: import("@cognia/memory/types/memory").MemoryScope[]
+  readableScopes: import("@cognia/memory/types").MemoryScope[]
+  writableScopes: import("@cognia/memory/types").MemoryScope[]
   autoLearn: boolean
 }
 

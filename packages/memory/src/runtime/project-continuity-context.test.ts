@@ -1,10 +1,14 @@
 import {
-  applyProjectContinuityContext,
+  applyProjectContinuityContext as applyProjectContinuityContextWith,
   PROJECT_CONTINUITY_HEADING,
+  type ApplyProjectContinuityInput,
 } from "./project-continuity-context"
 import type { Memory } from "../types/memory"
-import type { MemoryRetrieverDeps } from "../retrieve/retriever"
+import { createMemoryRetriever, type MemoryRetrieverDeps } from "../retrieve/retriever"
 import { createContextManager } from "@cognia/rag/context-manager"
+
+const applyProjectContinuityContext = (input: ApplyProjectContinuityInput) =>
+  applyProjectContinuityContextWith(createMemoryRetriever(), input)
 
 function claim(id: string, text: string, over: Partial<Memory> = {}): Memory {
   const now = 1_700_000_000_000

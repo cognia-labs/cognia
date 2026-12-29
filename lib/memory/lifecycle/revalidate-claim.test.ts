@@ -4,10 +4,10 @@ import {
   buildClaimRevalidationDeps,
   type RevalidateClaimDeps,
 } from "./revalidate-claim"
-import type { MemoryEvidence } from "@cognia/memory/types/governance"
+import type { MemoryEvidence } from "@cognia/memory/types"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
-import { attachmentEvidenceSourceId } from "@cognia/memory/extract/project-attachment-evidence"
+import { attachmentEvidenceSourceId } from "@cognia/memory/write"
 
 const mockReadSource = jest.fn()
 const mockReadProject = jest.fn()

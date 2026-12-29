@@ -1,4 +1,4 @@
-import type { LlmClient } from "../llm"
+import type { LlmClient } from "../types/llm"
 import { extractMemories, MEMORY_EXTRACT_SYSTEM_PROMPT } from "./extractor"
 
 function client(reply: string | (() => Promise<string>)): LlmClient {

@@ -27,7 +27,7 @@ import { readAttachmentExtractedContent } from "@cognia/agent-config-types/attac
 import {
   attachmentEvidenceSourceId,
   type ProjectAttachmentEvidenceSource,
-} from "@cognia/memory/extract/project-attachment-evidence"
+} from "@cognia/memory/write"
 
 /**
  * Per-tool-part budget, applied ON TOP of `projectToolOutputText`'s own 8k cap.

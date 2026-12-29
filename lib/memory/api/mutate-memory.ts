@@ -16,9 +16,8 @@
  * resolution, vector upsert) stays outside that transaction by construction.
  */
 
-import { classifySensitiveMemoryTopic } from "@cognia/memory/control-plane/sensitive-topics"
-import type { TrustedMemoryCaller } from "@cognia/memory/types/caller"
-import { memoryRowWithinNamespaces } from "@cognia/memory/types/caller"
+import { classifySensitiveMemoryTopic } from "@cognia/memory/write"
+import { type TrustedMemoryCaller, memoryRowWithinNamespaces } from "@cognia/memory/types"
 import { captureDatabaseScope } from "@/lib/db/schema"
 import { clampImportance } from "./store-memory"
 import { localUserCaller, resolveMemoryCaller } from "./caller"

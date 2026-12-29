@@ -3,7 +3,7 @@ import {
   resolveMemoryTurnPolicy,
   type MemoryExternalContextSource,
   type MemorySessionPolicy,
-} from "@/lib/memory/control-plane/policy"
+} from "@cognia/memory"
 import {
   resolveMemoryConfig,
   type MemoryConfig,
@@ -223,7 +223,7 @@ export async function resolvePersistedAgentMemoryPolicy(input: {
 /** Carry the resolved operation ceiling into every target chosen by the judge. */
 export function consolidationPermissionsForAgent(
   policy: ResolvedAgentMemoryPolicy
-): import("@cognia/memory/consolidate/consolidator").ConsolidationPermissions {
+): import("@cognia/memory/write").ConsolidationPermissions {
   return {
     canUpdate: policy.canUpdate,
     canForget: policy.canForget,

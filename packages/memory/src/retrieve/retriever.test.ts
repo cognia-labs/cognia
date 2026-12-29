@@ -2,9 +2,8 @@ import type { Memory } from "../types/memory"
 import {
   applyStableKeyPrecedence,
   memoryScopeSpecificity,
-  retrieveMemories,
-  retrieveMemoriesWithOutcome,
-  __resetMemoryBm25Cache,
+  createMemoryRetriever,
+  type MemoryRetriever,
   isMemoryEligibleForRetrieval,
   type MemoryRetrieverDeps,
   applyRerank,
@@ -14,8 +13,14 @@ import {
 // The BM25 index is cached by corpus signature at module scope; reset between
 // cases so a shared cache key (e.g. `global::`) can't return another test's
 // corpus.
+let retriever = createMemoryRetriever()
+const retrieveMemories: MemoryRetriever["retrieve"] = (input, deps) =>
+  retriever.retrieve(input, deps)
+const retrieveMemoriesWithOutcome: MemoryRetriever["retrieveWithOutcome"] = (input, deps) =>
+  retriever.retrieveWithOutcome(input, deps)
+
 beforeEach(() => {
-  __resetMemoryBm25Cache()
+  retriever = createMemoryRetriever()
 })
 
 let seq = 0
@@ -95,7 +100,7 @@ describe("retrieveMemories", () => {
       { trustState: "quarantined" as const },
       { reviewStatus: "conflict" as const },
     ]) {
-      __resetMemoryBm25Cache()
+      retriever = createMemoryRetriever()
       const deps: MemoryRetrieverDeps = {
         loadCandidates: async () => [
           mem("The user prefers npm", {
@@ -154,7 +159,7 @@ describe("retrieveMemories", () => {
       deps
     )
     expect(personal).toEqual([])
-    __resetMemoryBm25Cache()
+    retriever = createMemoryRetriever()
     const project = await retrieveMemories(
       {
         queryText: "pnpm npm",
@@ -878,6 +883,75 @@ describe("bounded vector recall", () => {
     expect(result.reasons[0].code).toBe("retrieval_timeout")
     finish([{ id: "v", score: 1 }])
     await jest.advanceTimersByTimeAsync(0)
+  })
+
+  describe("identical requests waiting on one lookup", () => {
+    function sharedLookup() {
+      let finish!: (hits: { id: string; score: number }[]) => void
+      const signals: AbortSignal[] = []
+      const deps: MemoryRetrieverDeps = {
+        loadCandidates: async () => [
+          mem("package manager is pnpm", { id: "lexical" }),
+          mem("installs go through the workspace tool", { id: "semantic", vectorDocId: "v" }),
+        ],
+        vectorSearch: jest.fn(
+          (_embedding, _topK, plan) =>
+            new Promise<{ id: string; score: number }[]>((resolve) => {
+              signals.push(plan!.signal!)
+              finish = resolve
+            })
+        ),
+      }
+      const ask = (over: Partial<Parameters<typeof retrieveMemoriesWithOutcome>[0]>) =>
+        retrieveMemoriesWithOutcome(
+          { ...base, queryText: "pnpm", precomputedQueryEmbedding: [0.1], ...over },
+          deps
+        )
+      return { ask, deps, signals, finish: () => finish([{ id: "v", score: 0.9 }]) }
+    }
+
+    it("keeps the lookup running for the others when one caller cancels", async () => {
+      const lookup = sharedLookup()
+      const controller = new AbortController()
+      const leaving = lookup.ask({ signal: controller.signal })
+      const staying = lookup.ask({})
+      await jest.advanceTimersByTimeAsync(0)
+      expect(lookup.deps.vectorSearch).toHaveBeenCalledTimes(1)
+
+      controller.abort()
+      expect((await leaving).reasons[0].code).toBe("retrieval_timeout")
+      expect(lookup.signals[0].aborted).toBe(false)
+
+      lookup.finish()
+      const outcome = await staying
+      expect(outcome.reasons).toEqual([])
+      expect(outcome.hits.map((hit) => hit.memory.id)).toContain("semantic")
+    })
+
+    it("lets a caller with a longer deadline outlast one with a shorter deadline", async () => {
+      const lookup = sharedLookup()
+      const hurried = lookup.ask({ vectorTimeoutMs: 10 })
+      const patient = lookup.ask({ vectorTimeoutMs: 500 })
+      await jest.advanceTimersByTimeAsync(10)
+      expect((await hurried).reasons[0].code).toBe("retrieval_timeout")
+
+      await jest.advanceTimersByTimeAsync(100)
+      lookup.finish()
+      expect((await patient).hits.map((hit) => hit.memory.id)).toContain("semantic")
+    })
+
+    it("cancels the lookup once every caller has left", async () => {
+      const lookup = sharedLookup()
+      const first = lookup.ask({ vectorTimeoutMs: 10 })
+      const second = lookup.ask({ vectorTimeoutMs: 20 })
+      await jest.advanceTimersByTimeAsync(10)
+      expect(lookup.signals[0].aborted).toBe(false)
+      await jest.advanceTimersByTimeAsync(10)
+      expect(lookup.signals[0].aborted).toBe(true)
+      await Promise.all([first, second])
+      lookup.finish()
+      await jest.advanceTimersByTimeAsync(0)
+    })
   })
 
   it("caps stalled operations across newly constructed dependencies and releases slots when they settle", async () => {

@@ -1,6 +1,6 @@
 import { searchMemoriesExternal } from "./search-memory"
 import { localUserCaller, pluginCaller } from "./caller"
-import type { TrustedMemoryCaller } from "@cognia/memory/types/caller"
+import type { TrustedMemoryCaller } from "@cognia/memory/types"
 
 const mockGetSettings = jest.fn()
 jest.mock("@/lib/db/settings", () => ({
@@ -15,8 +15,8 @@ jest.mock("@/lib/memory/runtime/build-deps", () => ({
 }))
 
 const mockRetrieveMemories = jest.fn()
-jest.mock("@/lib/memory/retrieve/retriever", () => ({
-  retrieveMemories: (...args: unknown[]) => mockRetrieveMemories(...(args as [])),
+jest.mock("@/lib/memory/runtime/engine", () => ({
+  memoryEngine: { retrieve: (...args: unknown[]) => mockRetrieveMemories(...(args as [])) },
 }))
 
 const mockResolvePolicy = jest.fn()

@@ -3,7 +3,7 @@ import {
   type MemoryConfig,
 } from "@cognia/plugin-contract/types/memory/memory"
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { MemoryCandidate } from "@/lib/memory/extract/extractor"
+import type { MemoryCandidate } from "@cognia/memory/write"
 import {
   __setPromptOverrideSnapshotForTests,
   buildPromptOverrideSnapshot,

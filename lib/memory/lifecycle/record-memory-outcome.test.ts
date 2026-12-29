@@ -9,7 +9,7 @@ jest.mock("@/lib/db/memory-governance", () => ({
 }))
 
 import { recordMemoryCorroboration, recordMemoryJobOutcome } from "./record-memory-outcome"
-import type { ConsolidationOp } from "@/lib/memory/consolidate/consolidator"
+import type { ConsolidationOp } from "@cognia/memory/write"
 
 const JOB = { id: "job-1", sessionId: "s1" }
 const EVIDENCE = { kind: "message" as const, sourceId: "s1:m2:2", sourceRole: "user" as const }

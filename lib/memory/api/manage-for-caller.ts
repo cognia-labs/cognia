@@ -23,8 +23,7 @@
  *   - **Attribution.** A conflict resolution records the device as its actor.
  */
 
-import type { TrustedMemoryCaller } from "@cognia/memory/types/caller"
-import { memoryRowWithinNamespaces } from "@cognia/memory/types/caller"
+import { type TrustedMemoryCaller, memoryRowWithinNamespaces } from "@cognia/memory/types"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type {
   ManageMemoryCommand,

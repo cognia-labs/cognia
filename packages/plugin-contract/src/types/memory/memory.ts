@@ -1,6 +1,39 @@
 /**
- * Boundary shim — these type contracts moved into `@cognia/memory` so the
- * memory core has zero app imports. Kept so the ~80 existing
- * `@/types/memory/memory` importers stay unchanged.
+ * The memory record and settings as plugins see them. The contract lists each
+ * name, so a type added for the engine alone never becomes a plugin promise.
  */
-export * from "@cognia/memory/types/memory"
+export {
+  DEFAULT_MEMORY_CONFIG,
+  MEMORY_REVISION_REASONS,
+  MEMORY_SOURCE_CHANNELS,
+  MEMORY_TYPES,
+  PROJECT_MEMORY_KINDS,
+  SENSITIVE_MEMORY_CATEGORIES,
+  isMemoryRevisionReason,
+  isMemorySourceChannel,
+  isMemoryType,
+  isProjectClaim,
+  isProjectMemoryKind,
+  resolveMemoryConfig,
+  type Memory,
+  type MemoryBeliefInputs,
+  type MemoryConfig,
+  type MemoryContaminationState,
+  type MemoryEvidenceState,
+  type MemoryProvenance,
+  type MemoryReaderContext,
+  type MemoryReviewStatus,
+  type MemoryRevisionReason,
+  type MemoryScope,
+  type MemorySensitivity,
+  type MemorySourceChannel,
+  type MemoryStaleness,
+  type MemoryStatus,
+  type MemoryTrustState,
+  type MemoryType,
+  type MemoryViewMode,
+  type ProjectMemoryIsolationMode,
+  type ProjectMemoryKind,
+  type ProjectMemoryPolicy,
+  type SensitiveMemoryCategory,
+} from "@cognia/memory/types"

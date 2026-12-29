@@ -22,7 +22,7 @@
  */
 
 import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
-import type { ApplyMemoryContextDeps } from "@/lib/memory/runtime/apply-memory-context"
+import type { ApplyMemoryContextDeps } from "@cognia/memory/retrieve"
 import type { TwinRuntimeDepsForBuild } from "@/types/modules/ports/retrieval-runtime"
 
 /**

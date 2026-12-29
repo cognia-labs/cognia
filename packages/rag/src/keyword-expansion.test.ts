@@ -1,11 +1,9 @@
 import { buildExpandedKeywordQuery } from "./keyword-expansion"
 import { buildExpandedKeywordQuery as expandLegacyRagQuery } from "./query-expansion"
-import { buildExpandedKeywordQuery as expandMemoryQuery } from "@cognia/memory/retrieve/query-expansion"
 
 describe.each([
   ["rag", buildExpandedKeywordQuery],
   ["rag compatibility", expandLegacyRagQuery],
-  ["memory", expandMemoryQuery],
 ] as const)("%s buildExpandedKeywordQuery shared behavior", (_name, expand) => {
   it.each([
     ["", ""],

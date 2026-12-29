@@ -36,24 +36,24 @@ import {
 } from "@/lib/memory/write/project-transcript-text"
 import { withConsolidationTarget } from "@/lib/memory/write/guarded-consolidation-write"
 import { resolveMemoryConfig, type MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
-import type { MemoryEvidence, MemoryJob } from "@cognia/memory/types/governance"
+import type { MemoryEvidence, MemoryJob } from "@cognia/memory/types"
 import { startMemoryJobHeartbeat } from "@/lib/memory/lifecycle/job-heartbeat"
 import { recordMemoryJobOutcome } from "@/lib/memory/lifecycle/record-memory-outcome"
 import { resolveJobTranscriptWindow } from "@/lib/memory/lifecycle/transcript-window"
-import { detectMemoryExternalContext } from "@/lib/memory/control-plane/contamination"
-import { parseAttachmentEvidenceSourceId } from "@cognia/memory/extract/project-attachment-evidence"
-import { hasUntrustedMemoryContext } from "@/lib/memory/control-plane/policy"
-import { classifySensitiveMemoryTopic } from "@cognia/memory/control-plane/sensitive-topics"
-import { readProjectMemoryPolicy, resolveAgentMemoryPolicy } from "@/lib/memory/agent-policy"
 import {
+  detectMemoryExternalContext,
+  parseAttachmentEvidenceSourceId,
+  classifySensitiveMemoryTopic,
   consolidationAuditAction,
   consolidationOpMemoryId,
   type ConsolidationOp,
   type MemoryConsolidationNamespace,
-} from "@/lib/memory/consolidate/consolidator"
+  MemoryExtractionError,
+} from "@cognia/memory/write"
+import { hasUntrustedMemoryContext } from "@cognia/memory"
+import { readProjectMemoryPolicy, resolveAgentMemoryPolicy } from "@/lib/memory/agent-policy"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { hasNoLeakingPii } from "@cognia/redact"
-import { MemoryExtractionError } from "@cognia/memory/extract/extractor"
 
 export interface MemoryJobWorkerDeps {
   /** Atomically claims the next runnable memory job for `workerId`, or returns `undefined` if the queue is empty. */
@@ -1117,9 +1117,9 @@ async function processLifecycleSweep(
     { getDb },
   ] = await Promise.all([
     import("@/lib/memory/lifecycle/lifecycle-sweep"),
-    import("@cognia/memory/forget/retention"),
-    import("@cognia/memory/forget/compaction"),
-    import("@/lib/memory/consolidate/consolidator"),
+    import("@cognia/memory/lifecycle"),
+    import("@cognia/memory/lifecycle"),
+    import("@cognia/memory/write"),
     import("@/lib/memory/runtime/build-deps"),
     import("@/lib/db/memories"),
     import("@/lib/db/memory-governance"),

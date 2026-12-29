@@ -26,9 +26,10 @@ import {
 import {
   applyRetrievalFeedback,
   type RetrievalFeedbackVerdict,
-} from "@cognia/memory/lifecycle/retrieval-feedback"
-import { buildRevisionSnapshot, isRevisionSnapshot } from "@cognia/memory/lifecycle/revision"
-import { memoryScopeSpecificity } from "@cognia/memory/retrieve/retriever"
+  buildRevisionSnapshot,
+  isRevisionSnapshot,
+} from "@cognia/memory/lifecycle"
+import { memoryScopeSpecificity } from "@cognia/memory/retrieve"
 import { captureDatabaseScope, getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 import { newRowId } from "./row-id"

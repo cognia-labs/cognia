@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { renderHook } from "@testing-library/react"
-import type { MemoryFacets } from "@/lib/memory/history-filter"
+import type { MemoryFacets } from "@cognia/memory"
 import { useMemoryFacetGroups } from "./memory-facet-groups"
 
 const facets = {

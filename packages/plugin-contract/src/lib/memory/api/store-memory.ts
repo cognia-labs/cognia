@@ -1,7 +1,7 @@
 /**
  * The plugin contract's share of `lib/memory/api/store-memory.ts`, which re-exports these.
  */
-import type { ConsolidationOp } from "@cognia/memory/consolidate/consolidator"
+import type { ConsolidationOp } from "@cognia/memory/write"
 import type { MemoryScope, MemoryType } from "../../../types/memory/memory"
 
 export type StoreMemoryCoreResult =

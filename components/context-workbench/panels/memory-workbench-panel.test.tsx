@@ -82,7 +82,7 @@ jest.mock("@/hooks/memory/use-memory-command", () => ({
   useMemoryCommand: () => ({ run: mockRun, authority: "local" }),
 }))
 
-jest.mock("@/lib/memory/history-filter", () => ({
+jest.mock("@cognia/memory", () => ({
   filterAndSortMemories: jest.fn((all: typeof mockMemories, _opts: unknown) => all),
 }))
 
@@ -165,7 +165,7 @@ describe("MemoryWorkbenchPanel", () => {
 
   it("renders memory count label", () => {
     // filterAndSortMemories returns mockMemories (2 items)
-    const { filterAndSortMemories } = jest.requireMock("@/lib/memory/history-filter")
+    const { filterAndSortMemories } = jest.requireMock("@cognia/memory")
     filterAndSortMemories.mockReturnValue(mockMemories)
     render(<MemoryWorkbenchPanel />)
     // The count uses the mocked translation which replaces {count}
@@ -173,14 +173,14 @@ describe("MemoryWorkbenchPanel", () => {
   })
 
   it("shows empty state when no memories exist", () => {
-    const { filterAndSortMemories } = jest.requireMock("@/lib/memory/history-filter")
+    const { filterAndSortMemories } = jest.requireMock("@cognia/memory")
     filterAndSortMemories.mockReturnValue([])
     render(<MemoryWorkbenchPanel />)
     expect(screen.getByText("No memories yet")).toBeInTheDocument()
   })
 
   it("renders memory rows for each memory", () => {
-    const { filterAndSortMemories } = jest.requireMock("@/lib/memory/history-filter")
+    const { filterAndSortMemories } = jest.requireMock("@cognia/memory")
     filterAndSortMemories.mockReturnValue(mockMemories)
     render(<MemoryWorkbenchPanel />)
     expect(screen.getByTestId("memory-row-mem_1")).toBeInTheDocument()
@@ -188,7 +188,7 @@ describe("MemoryWorkbenchPanel", () => {
   })
 
   it("runs a pin command with the desired state when pin is toggled", () => {
-    const { filterAndSortMemories } = jest.requireMock("@/lib/memory/history-filter")
+    const { filterAndSortMemories } = jest.requireMock("@cognia/memory")
     filterAndSortMemories.mockReturnValue(mockMemories)
     render(<MemoryWorkbenchPanel />)
 
@@ -198,7 +198,7 @@ describe("MemoryWorkbenchPanel", () => {
   })
 
   it("asks before a permanent delete, and deletes only once confirmed", () => {
-    const { filterAndSortMemories } = jest.requireMock("@/lib/memory/history-filter")
+    const { filterAndSortMemories } = jest.requireMock("@cognia/memory")
     filterAndSortMemories.mockReturnValue(mockMemories)
     render(<MemoryWorkbenchPanel />)
 
@@ -211,7 +211,7 @@ describe("MemoryWorkbenchPanel", () => {
   })
 
   it("archives without asking — archive is restorable", () => {
-    const { filterAndSortMemories } = jest.requireMock("@/lib/memory/history-filter")
+    const { filterAndSortMemories } = jest.requireMock("@cognia/memory")
     filterAndSortMemories.mockReturnValue(mockMemories)
     render(<MemoryWorkbenchPanel />)
     fireEvent.click(screen.getAllByText("archive")[0])
@@ -227,7 +227,7 @@ describe("MemoryWorkbenchPanel", () => {
   })
 
   it("passes search query to filterAndSortMemories", () => {
-    const { filterAndSortMemories } = jest.requireMock("@/lib/memory/history-filter")
+    const { filterAndSortMemories } = jest.requireMock("@cognia/memory")
     filterAndSortMemories.mockReturnValue(mockMemories)
     render(<MemoryWorkbenchPanel />)
 

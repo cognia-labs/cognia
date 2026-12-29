@@ -66,7 +66,7 @@ import {
   mergeSources,
   type TwinRetrievedChunk,
 } from "./citations"
-import { markSnapshotDelivered } from "@cognia/memory"
+import { markSnapshotDelivered } from "@cognia/memory/types"
 import { artifactPartFromToolResult } from "@/lib/artifacts/tool-part"
 import type { UsageInfo } from "@cognia/plugin-contract/lib/claude/adapter"
 import { randomIdPart } from "@/lib/db/row-id"
@@ -1969,7 +1969,7 @@ export interface MemorySourcesContext {
    * `"prepared"` delivery receipt from `applyMemoryContext` — the merge below
    * upgrades it to `delivered` as it lands on the sources part.
    */
-  snapshot?: import("@cognia/memory").MemoryContextSnapshot
+  snapshot?: import("@cognia/memory/types").MemoryContextSnapshot
 }
 
 /**

@@ -1,6 +1,6 @@
-import type { MemoryJob } from "@cognia/memory/types/governance"
+import type { MemoryJob } from "@cognia/memory/types"
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
-import { attachmentEvidenceSourceId } from "@cognia/memory/extract/project-attachment-evidence"
+import { attachmentEvidenceSourceId } from "@cognia/memory/write"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import type {
   RunProjectMiningDeps,

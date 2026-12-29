@@ -1,13 +1,13 @@
 import type { ContextContribution, ContextTurnContext } from "@/lib/modules/manifest-types"
-import type { ApplyMemoryContextDeps } from "./runtime/apply-memory-context"
+import type { ApplyMemoryContextDeps } from "@cognia/memory/retrieve"
 
 const mockApplyMemory = jest.fn()
-jest.mock("./runtime/apply-memory-context", () => ({
-  applyMemoryContext: (input: unknown) => mockApplyMemory(input),
-}))
 const mockApplyContinuity = jest.fn()
-jest.mock("@cognia/memory/runtime/project-continuity-context", () => ({
-  applyProjectContinuityContext: (input: unknown) => mockApplyContinuity(input),
+jest.mock("./runtime/engine", () => ({
+  memoryEngine: {
+    applyContext: (input: unknown) => mockApplyMemory(input),
+    applyProjectContinuity: (input: unknown) => mockApplyContinuity(input),
+  },
 }))
 const mockAudit = jest.fn(async (_event: unknown) => undefined)
 jest.mock("@/lib/db/memory-governance", () => ({

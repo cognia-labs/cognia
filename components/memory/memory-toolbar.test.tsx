@@ -3,7 +3,7 @@
  */
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { MemoryFacets, MemoryFilter } from "@/lib/memory/history-filter"
+import type { MemoryFacets, MemoryFilter } from "@cognia/memory"
 import { MemoryToolbar } from "./memory-toolbar"
 
 const FACETS: MemoryFacets = {

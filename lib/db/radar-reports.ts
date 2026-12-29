@@ -5,7 +5,7 @@
  */
 
 import Dexie from "dexie"
-import { isMemoryEligibleForRetrieval } from "@cognia/memory/retrieve/retriever"
+import { isMemoryEligibleForRetrieval } from "@cognia/memory/retrieve"
 import type { RadarReport } from "@cognia/plugin-contract/types/radar/index"
 import { activeDatabaseEpoch, activeDatabaseName, getDb } from "./schema"
 

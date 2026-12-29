@@ -17,7 +17,7 @@ import { getDb } from "@/lib/db/schema"
 import type { ManageMemoryCommand } from "@/lib/memory/control-plane/manage"
 import { manageMemoryForCaller } from "./manage-for-caller"
 import { updateExternalMemory } from "./mutate-memory"
-import { isMemoryEligibleForRetrieval } from "@cognia/memory/retrieve/retriever"
+import { isMemoryEligibleForRetrieval } from "@cognia/memory/retrieve"
 import { companionCaller } from "./caller"
 
 const mockManage = jest.fn()

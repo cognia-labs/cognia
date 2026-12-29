@@ -3,7 +3,7 @@
  *
  * Memory keeps its own ranking: the eligibility and stable-key rules,
  * as-of history, per-type recency, source trust and belief weighting of
- * `retrieveMemoriesWithOutcome`. It hands the kernel its hits already ranked,
+ * the memory engine. It hands the kernel its hits already ranked,
  * and the kernel keeps that order (fused with the other domains' ranking when
  * a step searches several). Reranking follows the retrieval settings.
  *
@@ -81,13 +81,13 @@ export const port: RetrievalDomainPortBase<"memory"> = {
       { workflowCaller },
       { getSettings },
       { tryBuildMemoryDeps, withPersonalMemoryVisibility },
-      { retrieveMemoriesWithOutcome },
+      { memoryEngine },
     ] = await Promise.all([
       import("./api/read-memory"),
       import("./api/caller"),
       import("@/lib/db/settings"),
       import("./runtime/build-deps"),
-      import("./retrieve/retriever"),
+      import("./runtime/engine"),
     ])
     // The run's trigger binding supplies the governing persona and session;
     // `characterId` only narrows the namespace read.
@@ -116,7 +116,7 @@ export const port: RetrievalDomainPortBase<"memory"> = {
     // The execution run carries the verified reader, inherited identity
     // included; node params and trigger payloads cannot establish a person.
     const visible = withPersonalMemoryVisibility(baseDeps, undefined, scope.executionRunId)
-    const outcome = await retrieveMemoriesWithOutcome(
+    const outcome = await memoryEngine.retrieveWithOutcome(
       {
         queryText: query,
         reader,

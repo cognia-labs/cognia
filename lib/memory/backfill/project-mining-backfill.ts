@@ -30,11 +30,8 @@
  * cannot flood a queue that drains twenty jobs per tick.
  */
 
-import {
-  PROJECT_MINING_RUN_LEASE_TTL_MS,
-  estimateProjectMiningRun,
-} from "@cognia/memory/lifecycle/project-mining-run"
-import type { ProjectMiningRun } from "@cognia/memory/types/governance"
+import { PROJECT_MINING_RUN_LEASE_TTL_MS, estimateProjectMiningRun } from "@cognia/memory/lifecycle"
+import type { ProjectMiningRun } from "@cognia/memory/types"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 /** Sessions handed to the miner per step. */

@@ -26,7 +26,7 @@ import {
   type MemoryFacets,
   type MemoryFilter,
   type MemorySortKey,
-} from "@/lib/memory/history-filter"
+} from "@cognia/memory"
 import { cn } from "@/lib/utils"
 import { useMemoryFacetGroups } from "./memory-facet-groups"
 import { MEMORY_SORT_KEYS } from "./memory-toolbar"

@@ -24,7 +24,7 @@ jest.mock("@/lib/retrieval/runtime", () => ({
   tryBuildRetrievalVectorDeps: (...args: unknown[]) => mockTryBuildVectorDeps(...args),
   tryBuildRetrievalReranker: (...args: unknown[]) => mockTryBuildReranker(...args),
 }))
-jest.mock("@cognia/memory/runtime/provider-embedding-adapter", () => ({
+jest.mock("./provider-embedding-adapter", () => ({
   createProviderEmbeddingAdapter: (...args: unknown[]) =>
     mockCreateProviderEmbeddingAdapter(...args),
 }))
@@ -117,14 +117,11 @@ describe("personal memory provenance", () => {
         sourceSessionId: "source-session",
         sourceMessageId: "personal-source",
       })) as Memory
-      const deps = withPersonalMemoryVisibility(
-        {
-          loadCandidates: async () => (kind === "procedural" ? [] : [fact]),
-          loadProcedural: async () => (kind === "procedural" ? [fact] : []),
-        },
-        "reader",
-        child.id
-      )
+      // The contributions wrap these with the reader's visibility themselves.
+      const deps = {
+        loadCandidates: async () => (kind === "procedural" ? [] : [fact]),
+        loadProcedural: async () => (kind === "procedural" ? [fact] : []),
+      }
       const ctx = {
         session: { id: "reader", projectId: "p" },
         agent: null,
@@ -135,7 +132,11 @@ describe("personal memory provenance", () => {
         activeProject: null,
         query: { text: "pnpm releases", embedding: null },
         grant: null,
-        hostDeps: { memory: deps, memoryQuery: "pnpm releases" },
+        hostDeps: {
+          memory: deps,
+          memoryQuery: "pnpm releases",
+          memoryVisibility: { sessionId: "reader", executionRunId: child.id },
+        },
         kernelRetrieval: { identityTexts: [] },
       } as unknown as ContextTurnContext
       const section = await contributions
@@ -188,16 +189,16 @@ describe("personal memory provenance", () => {
       importance: 8,
       sourceMessageId: "public",
     })) as Memory
-    const deps = withPersonalMemoryVisibility(
-      { loadCandidates: async () => [fact], loadProcedural: async () => [] },
-      "reader",
-      run.id
-    )
+    const deps = { loadCandidates: async () => [fact], loadProcedural: async () => [] }
     const section = await contributions[0].produce({
       session: { id: "reader" },
       agent: null,
       settings: null,
-      hostDeps: { memory: deps, memoryQuery: "pnpm releases" },
+      hostDeps: {
+        memory: deps,
+        memoryQuery: "pnpm releases",
+        memoryVisibility: { sessionId: "reader", executionRunId: run.id },
+      },
       query: { text: "pnpm releases", embedding: null },
       kernelRetrieval: { identityTexts: [] },
     } as unknown as ContextTurnContext)

@@ -47,7 +47,7 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import { meaningfulTerms } from "@cognia/memory/retrieve/retriever"
+import { meaningfulTerms } from "@cognia/memory/retrieve"
 import { buildExpandedKeywordQuery } from "@cognia/rag/keyword-expansion"
 import { hasNoLeakingPii } from "@cognia/redact"
 

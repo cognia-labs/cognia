@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import type { MemoryCallerNamespaces } from "@cognia/memory/types/caller"
+import type { MemoryCallerNamespaces } from "@cognia/memory/types"
 import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"

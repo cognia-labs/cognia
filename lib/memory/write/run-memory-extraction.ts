@@ -21,22 +21,20 @@ import type {
   MemoryScope,
   MemoryType,
 } from "@cognia/plugin-contract/types/memory/memory"
-import { assessSalience } from "@/lib/memory/extract/salience"
 import {
+  assessSalience,
   extractMemories,
   MemoryExtractionError,
   MEMORY_EXTRACT_SYSTEM_PROMPT,
   type ExtractMemoriesInput,
   type MemoryCandidate,
-} from "@/lib/memory/extract/extractor"
-import {
   consolidate,
   CONSOLIDATE_DECIDE_SYSTEM_PROMPT,
   sameMemoryNamespace,
   type ConsolidateDeps,
   type ConsolidateInput,
   type ConsolidationOp,
-} from "@/lib/memory/consolidate/consolidator"
+} from "@cognia/memory/write"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
 import { hasNoLeakingPii, hasNoLeakingPiiDeep, redactText } from "@cognia/redact"
@@ -248,11 +246,11 @@ export async function buildAutoExtractionDeps(
 
   const [
     { tryBuildMemoryDeps, tryBuildMemoryVectorSink, withPersonalMemoryVisibility },
-    { retrieveMemories },
+    { memoryEngine },
     memDb,
   ] = await Promise.all([
     import("@/lib/memory/runtime/build-deps"),
-    import("@/lib/memory/retrieve/retriever"),
+    import("@/lib/memory/runtime/engine"),
     import("@/lib/db/memories"),
   ])
   dbScope.assertActive()
@@ -295,27 +293,29 @@ export async function buildAutoExtractionDeps(
     findSimilar: async (candidate, namespace) => {
       dbScope.assertActive()
       if (!memDeps) return []
-      const hits = await retrieveMemories(
-        {
-          queryText: candidate.text,
-          reader: namespace,
-          topK: 5,
-          relevanceFloor: 0,
-          types: [candidate.type],
-          // CROSS-CORPUS GUARD, mirroring the project miner's. Without it the
-          // judge can be shown a mined project claim and answer UPDATE, folding
-          // a fact about the repo into a memory the user stated about
-          // themselves — and the row keeps its personal identity, so it goes on
-          // rendering under "What you remember about the user".
-          claimFilter: "personal-only",
-          // A similarity lookup for the judge, not a recall: the user's recall
-          // preferences (LLM rerank, session routing, belief weight) do not apply.
-          rerank: false,
-          sessionRecallRouting: false,
-          beliefRankingWeight: 0,
-        },
-        withPersonalMemoryVisibility(memDeps)
-      ).catch(() => [])
+      const hits = await memoryEngine
+        .retrieve(
+          {
+            queryText: candidate.text,
+            reader: namespace,
+            topK: 5,
+            relevanceFloor: 0,
+            types: [candidate.type],
+            // CROSS-CORPUS GUARD, mirroring the project miner's. Without it the
+            // judge can be shown a mined project claim and answer UPDATE, folding
+            // a fact about the repo into a memory the user stated about
+            // themselves — and the row keeps its personal identity, so it goes on
+            // rendering under "What you remember about the user".
+            claimFilter: "personal-only",
+            // A similarity lookup for the judge, not a recall: the user's recall
+            // preferences (LLM rerank, session routing, belief weight) do not apply.
+            rerank: false,
+            sessionRecallRouting: false,
+            beliefRankingWeight: 0,
+          },
+          withPersonalMemoryVisibility(memDeps)
+        )
+        .catch(() => [])
       dbScope.assertActive()
       return hits.map((h) => h.memory).filter((memory) => sameMemoryNamespace(memory, namespace))
     },

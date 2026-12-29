@@ -6,7 +6,7 @@
  *  - The budget bar answers "what does this slider cost?" on every drag frame.
  *    It is a pure function of config + corpus averages; it runs no retrieval.
  *  - The dry-run answers "what would actually be injected?" and does so by
- *    calling `applyMemoryContext` — literally the same entry point
+ *    calling `memoryEngine.applyContext` — literally the same entry point
  *    `build-options.ts` uses for a real turn — so the list is not a simulation.
  *
  * The dry-run strips `deps.touch`: bumping `lastAccessedAt`/`accessCount` from a
@@ -71,14 +71,14 @@ export function RecallPreview({ config, averageTokens, activeCount }: RecallPrev
 
   const runDryRun = async () => {
     const trimmed = query.trim()
-    // `applyMemoryContext` throws on an empty query — block it at the edge.
+    // An empty query recalls nothing — block it at the edge.
     if (!trimmed || running) return
     setRunning(true)
     setError(null)
     try {
-      const [{ tryBuildMemoryDeps }, { applyMemoryContext }] = await Promise.all([
+      const [{ tryBuildMemoryDeps }, { memoryEngine }] = await Promise.all([
         import("@/lib/memory/runtime/build-deps"),
-        import("@/lib/memory/runtime/apply-memory-context"),
+        import("@/lib/memory/runtime/engine"),
       ])
       const deps = await tryBuildMemoryDeps(config)
       if (!deps) {
@@ -86,7 +86,7 @@ export function RecallPreview({ config, averageTokens, activeCount }: RecallPrev
         setError(t("errors.unavailable"))
         return
       }
-      const applied = await applyMemoryContext({
+      const applied = await memoryEngine.applyContext({
         userMessage: trimmed,
         topK: config.retrievalTopK,
         relevanceFloor: config.relevanceFloor,

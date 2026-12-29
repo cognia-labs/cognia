@@ -43,8 +43,8 @@ jest.mock("@/lib/memory/runtime/build-deps", () => ({
   tryBuildMemoryDeps: (...a: unknown[]) => mockTryBuildMemoryDeps(...a),
   tryBuildMemoryVectorSink: (...a: unknown[]) => mockTryBuildMemoryVectorSink(...a),
 }))
-jest.mock("@/lib/memory/retrieve/retriever", () => ({
-  retrieveMemories: (...a: unknown[]) => mockRetrieveMemories(...a),
+jest.mock("@/lib/memory/runtime/engine", () => ({
+  memoryEngine: { retrieve: (...a: unknown[]) => mockRetrieveMemories(...a) },
 }))
 jest.mock("@/lib/db/memories", () => ({
   createMemory: (...a: unknown[]) => mockCreateMemory(...a),
@@ -59,12 +59,9 @@ jest.mock("@/lib/db/schema", () => ({
     transaction: (_mode: string, _table: unknown, write: () => Promise<unknown>) => write(),
   }),
 }))
-jest.mock("@cognia/memory/extract/project-extractor", () => ({
-  ...jest.requireActual("@cognia/memory/extract/project-extractor"),
+jest.mock("@cognia/memory/write", () => ({
+  ...jest.requireActual("@cognia/memory/write"),
   extractProjectClaims: (...a: unknown[]) => mockExtractProjectClaims(...a),
-}))
-jest.mock("@/lib/memory/consolidate/consolidator", () => ({
-  ...jest.requireActual("@/lib/memory/consolidate/consolidator"),
   consolidate: (...a: unknown[]) => mockConsolidate(...a),
 }))
 

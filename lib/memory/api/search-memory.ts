@@ -1,7 +1,7 @@
 /**
  * Shared read path for external memory surfaces (plugin `ctx.memory.search`,
  * MCP `memory_search`, companion RPC `memory_search`). Thin, policy-aware
- * wrapper over `retrieveMemories`: it resolves the user's `MemoryConfig`,
+ * wrapper over the memory engine's `retrieve`: it resolves the user's `MemoryConfig`,
  * enforces the `enabled` / `temporary` gates (temporary mode blocks reads too —
  * "the current context neither reads nor writes memory"), and threads the
  * configured `relevanceFloor` / `decayHalfLifeDays` / `enableQueryExpansion`
@@ -19,7 +19,7 @@
  */
 
 import type { MemoryType } from "@cognia/plugin-contract/types/memory/memory"
-import type { TrustedMemoryCaller } from "@cognia/memory/types/caller"
+import type { TrustedMemoryCaller } from "@cognia/memory/types"
 import type { ExternalMemoryHit } from "@cognia/plugin-contract/lib/memory/api/search-memory"
 export type { ExternalMemoryHit } from "@cognia/plugin-contract/lib/memory/api/search-memory"
 
@@ -114,8 +114,8 @@ export async function searchMemoriesExternal(
   }
   if (input.touch === false) deps = { ...deps, touch: undefined }
 
-  const { retrieveMemories } = await import("@/lib/memory/retrieve/retriever")
-  const hits = await retrieveMemories(
+  const { memoryEngine } = await import("@/lib/memory/runtime/engine")
+  const hits = await memoryEngine.retrieve(
     {
       queryText: query,
       reader,

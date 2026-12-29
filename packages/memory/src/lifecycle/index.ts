@@ -1,0 +1,11 @@
+/** `@cognia/memory/lifecycle` — support, revisions, decay and upkeep checks. */
+export * from "./belief"
+export * from "./claim-support"
+export * from "./project-mining-run"
+export * from "./retrieval-feedback"
+export * from "./revision"
+export * from "../forget/cold-cluster"
+export * from "../forget/compaction"
+export * from "../forget/decay"
+export * from "../forget/retention"
+export * from "../lint/memory-lint"

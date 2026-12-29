@@ -4,7 +4,7 @@ import {
   projectMiningDedupeKey,
   selectProjectMiningWindows,
 } from "./project-mining-enqueue"
-import type { ProjectWindowMessage } from "@cognia/memory/extract/project-windows"
+import type { ProjectWindowMessage } from "@cognia/memory/write"
 
 /** A window's worth of text that clears the ≥2-signal salience bar. */
 const SALIENT_USER = "Why does pnpm build fail in packages/memory/src/index.ts?"

@@ -21,7 +21,7 @@ import {
   exportMemoriesBundle,
   previewMemoryImport,
   type MemoryExportFormat,
-} from "@cognia/memory/portability/memory-portability"
+} from "@cognia/memory/write"
 
 import type { Memory, MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 import type { ManageMemoryCommand } from "@/lib/memory/control-plane/manage"

@@ -10,7 +10,7 @@
 import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 
-import type { MemoryFacets, MemoryFilter } from "@/lib/memory/history-filter"
+import type { MemoryFacets, MemoryFilter } from "@cognia/memory"
 
 const MAX_TAG_OPTIONS = 12
 const MAX_BRANCH_OPTIONS = 12

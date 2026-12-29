@@ -15,7 +15,7 @@ import {
   consolidationOpMemoryId,
   type ConsolidateInput,
   type ConsolidationCandidate,
-} from "@/lib/memory/consolidate/consolidator"
+} from "@cognia/memory/write"
 import type {
   RunProjectMiningDeps,
   RunProjectMiningInput,
@@ -64,8 +64,8 @@ jest.mock("@/lib/memory/runtime/build-deps", () => ({
   withPersonalMemoryVisibility: (deps: unknown) => deps,
   filterPersonalMemories: (rows: unknown[]) => rows,
 }))
-jest.mock("@/lib/memory/retrieve/retriever", () => ({
-  retrieveMemories: () => mockRetrieveMemories(),
+jest.mock("@/lib/memory/runtime/engine", () => ({
+  memoryEngine: { retrieve: () => mockRetrieveMemories() },
 }))
 jest.mock("@/lib/memory/write/run-project-mining", () => ({
   buildProjectMiningDeps: (...args: unknown[]) => mockBuildProjectMiningDeps(...args),

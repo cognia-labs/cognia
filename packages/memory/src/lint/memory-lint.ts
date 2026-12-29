@@ -31,7 +31,7 @@
  * Pure — no I/O, clock injected.
  */
 
-import { cosineDistance } from "@cognia/provider-embedding/density-clustering"
+import { cosineDistance } from "@cognia/primitives/density-clustering"
 import type { Memory } from "../types/memory"
 import { isProjectClaim } from "../types/memory"
 import {

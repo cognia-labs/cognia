@@ -40,7 +40,7 @@ import {
 } from "lucide-react"
 
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
-import type { MemoryAuditEvent, MemoryEvidence } from "@cognia/memory/types/governance"
+import type { MemoryAuditEvent, MemoryEvidence } from "@cognia/memory/types"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -57,7 +57,7 @@ import { Slider } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import { useMemoryNamespaceOptions } from "@/components/memory/memory-namespace-picker"
 import { MemoryRevisionHistory } from "@/components/memory/memory-revision-history"
-import { beliefStrength } from "@cognia/memory/lifecycle/belief"
+import { beliefStrength } from "@cognia/memory/lifecycle"
 
 export interface MemoryInspectorPatch {
   text?: string

@@ -11,7 +11,7 @@
  * intersected at each operation, so revocation also affects cached callers.
  */
 
-import type { MemoryCallerNamespaces, TrustedMemoryCaller } from "@cognia/memory/types/caller"
+import type { MemoryCallerNamespaces, TrustedMemoryCaller } from "@cognia/memory/types"
 import type { MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 
 /** Stored restrictions can narrow a host binding, never widen it. */

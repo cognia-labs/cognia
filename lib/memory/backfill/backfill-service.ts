@@ -8,12 +8,9 @@
  */
 
 import Dexie from "dexie"
-import {
-  isTerminalProjectMiningRun,
-  projectMiningRunProgress,
-} from "@cognia/memory/lifecycle/project-mining-run"
+import { isTerminalProjectMiningRun, projectMiningRunProgress } from "@cognia/memory/lifecycle"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { ProjectMiningRun } from "@cognia/memory/types/governance"
+import type { ProjectMiningRun } from "@cognia/memory/types"
 import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"

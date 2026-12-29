@@ -1,7 +1,7 @@
 /**
  * Density clustering over embedding vectors — DBSCAN with an adaptive radius.
  *
- * `clusterBySimilarity` (`./embedding-utils`) is a greedy single-pass threshold
+ * `clusterBySimilarity` (`@cognia/provider-embedding`) is a greedy single-pass threshold
  * grouping: the first point claims every neighbour above a fixed similarity,
  * so the result depends on input order and chains never form. Near-duplicate
  * detection over a corpus of unknown density needs the opposite properties —
@@ -9,7 +9,7 @@
  * what DBSCAN with a k-distance "knee" gives. Ported from ai-memory's
  * `cold_cluster.rs`.
  *
- * Pure and dependency-free: no `ai` import, safe for any bundle.
+ * Pure and dependency-free, safe for any bundle.
  */
 
 /**

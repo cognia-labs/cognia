@@ -786,7 +786,7 @@ export interface BuildOptionsContext {
    * execution run (`hostDeps.memoryVisibility`) before anything is recalled.
    * Undefined → no memory recall.
    */
-  memoryDeps?: import("@cognia/memory/runtime/apply-memory-context").ApplyMemoryContextDeps
+  memoryDeps?: import("@cognia/memory/retrieve").ApplyMemoryContextDeps
   /**
    * The user's current message text for memory recall (`hostDeps.memoryQuery`).
    * Usually the same value as `twinUserMessage`; kept separate so a caller can

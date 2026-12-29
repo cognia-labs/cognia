@@ -5,13 +5,13 @@
  * and compaction read the recalled text.
  */
 
-import type { MemoryContextSnapshot } from "@cognia/memory"
 import type {
+  MemoryContextSnapshot,
   MemoryEvidenceState,
   MemoryReviewStatus,
   MemoryType,
   ProjectMemoryKind,
-} from "@cognia/memory/types/memory"
+} from "@cognia/memory/types"
 
 /** `contextSources["memory.recall"]`: the personal memories this turn recalled. */
 export interface MemoryRecallSources {

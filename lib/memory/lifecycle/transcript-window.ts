@@ -18,7 +18,7 @@
  * own terminal/retryable error classes.
  */
 
-import type { MemoryJob, MemoryJobCheckpoint } from "@cognia/memory/types/governance"
+import type { MemoryJob, MemoryJobCheckpoint } from "@cognia/memory/types"
 
 /** Minimum shape this module needs from a transcript entry. */
 export interface TranscriptWindowEntry {

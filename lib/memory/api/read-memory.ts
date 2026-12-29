@@ -24,12 +24,12 @@ import type {
   MemoryStatus,
   MemoryType,
 } from "@cognia/plugin-contract/types/memory/memory"
-import type { MemoryReaderContext } from "@cognia/memory/types/memory"
 import {
+  type MemoryReaderContext,
   memoryRowWithinNamespaces,
   narrowNamespaceValue,
   type TrustedMemoryCaller,
-} from "@cognia/memory/types/caller"
+} from "@cognia/memory/types"
 import type { ResolvedAgentMemoryPolicy } from "@/lib/memory/agent-policy"
 import { resolveMemoryCaller } from "./caller"
 

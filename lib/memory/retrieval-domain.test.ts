@@ -7,7 +7,7 @@ jest.mock("./runtime/build-deps", () => ({
   tryBuildMemoryDeps: jest.fn(),
   withPersonalMemoryVisibility: jest.fn(),
 }))
-jest.mock("./retrieve/retriever", () => ({ retrieveMemoriesWithOutcome: jest.fn() }))
+jest.mock("./runtime/engine", () => ({ memoryEngine: { retrieveWithOutcome: jest.fn() } }))
 jest.mock("@/lib/db/memories", () => ({ getMemory: jest.fn() }))
 jest.mock("./lifecycle/rebuild-vectors", () => ({ rebuildMemoryVectors: jest.fn() }))
 
@@ -18,7 +18,7 @@ import { DEFAULT_MEMORY_CONFIG, type Memory } from "@cognia/plugin-contract/type
 import type { RetrievalScopeMap } from "@/types/modules/ports/retrieval-domain"
 import { authorizeMemoryRead, narrowReaderToCaller } from "./api/read-memory"
 import { rebuildMemoryVectors } from "./lifecycle/rebuild-vectors"
-import { retrieveMemoriesWithOutcome } from "./retrieve/retriever"
+import { memoryEngine } from "./runtime/engine"
 import { tryBuildMemoryDeps, withPersonalMemoryVisibility } from "./runtime/build-deps"
 import { MEMORY_CORPUS_ID, port } from "./retrieval-domain"
 
@@ -64,7 +64,7 @@ beforeEach(() => {
   jest
     .mocked(withPersonalMemoryVisibility)
     .mockImplementation((deps) => ({ ...deps, markInjectedMemories }) as never)
-  jest.mocked(retrieveMemoriesWithOutcome).mockResolvedValue({
+  jest.mocked(memoryEngine.retrieveWithOutcome).mockResolvedValue({
     hits: [
       { memory: memory("m1", "prefers email"), relevance: 0.9, score: 0.8 },
       { memory: memory("secret", "hidden"), relevance: 0.5, score: 0.4 },
@@ -96,7 +96,7 @@ describe("searchRows", () => {
       undefined,
       "execution:workflow:run-1"
     )
-    const [input, deps] = jest.mocked(retrieveMemoriesWithOutcome).mock.calls[0]!
+    const [input, deps] = jest.mocked(memoryEngine.retrieveWithOutcome).mock.calls[0]!
     expect(input).toMatchObject({
       queryText: "email",
       reader: { characterId: "c-1", projectId: "p-1" },
@@ -146,7 +146,7 @@ describe("searchRows", () => {
     jest.mocked(narrowReaderToCaller).mockImplementation((input) => ({ ...input }))
     jest.mocked(tryBuildMemoryDeps).mockResolvedValue(undefined)
     await expect(port.searchRows(scope, undefined, request)).rejects.toThrow(/unavailable/)
-    expect(retrieveMemoriesWithOutcome).not.toHaveBeenCalled()
+    expect(memoryEngine.retrieveWithOutcome).not.toHaveBeenCalled()
   })
 
   it("searches nothing for a blank query", async () => {

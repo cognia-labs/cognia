@@ -27,7 +27,7 @@
 
 import type { Memory, MemoryReaderContext, ProjectMemoryKind } from "../types/memory"
 import { DEFAULT_MEMORY_CONFIG } from "../types/memory"
-import { retrieveMemoriesWithOutcome, type MemoryRetrieverDeps } from "../retrieve/retriever"
+import type { MemoryRetriever, MemoryRetrieverDeps } from "../retrieve/retriever"
 import { memoryRuntimeDegraded } from "../control-plane/retrieval-telemetry"
 import { createContextManager } from "@cognia/rag/context-manager"
 import { hasNoLeakingPii } from "@cognia/redact"
@@ -120,6 +120,7 @@ function claimFrom(memory: Memory, relevance: number): AppliedProjectClaim | und
 }
 
 export async function applyProjectContinuityContext(
+  retriever: MemoryRetriever,
   input: ApplyProjectContinuityInput
 ): Promise<ApplyProjectContinuityResult> {
   const maxTokens = Number.isFinite(input.maxTokens)
@@ -132,7 +133,7 @@ export async function applyProjectContinuityContext(
 
   const tokenCounter = createContextManager({ maxTokens: Math.max(1, maxTokens) })
   try {
-    const outcome = await retrieveMemoriesWithOutcome(
+    const outcome = await retriever.retrieveWithOutcome(
       {
         queryText: query,
         reader: input.reader,

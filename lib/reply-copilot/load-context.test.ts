@@ -18,7 +18,7 @@ jest.mock("@/lib/db/platform-identities", () => ({
     ...(row.note ? { note: row.note } : {}),
   }),
 }))
-jest.mock("@/lib/memory/retrieve/retriever", () => ({ retrieveMemories: jest.fn() }))
+jest.mock("@/lib/memory/runtime/engine", () => ({ memoryEngine: { retrieve: jest.fn() } }))
 jest.mock("@/lib/execution/personal-visibility", () => {
   const { withholdForReaders } = jest.requireActual<
     typeof import("@cognia/plugin-contract/types/execution/personal-visibility")
@@ -40,7 +40,7 @@ import {
   type LoadContextDeps,
 } from "./load-context"
 import { listRecentMessages } from "@/lib/db/messages"
-import { retrieveMemories } from "@/lib/memory/retrieve/retriever"
+import { memoryEngine } from "@/lib/memory/runtime/engine"
 import {
   LOCAL_PERSON_RUN,
   startToolExecutionRun,
@@ -177,7 +177,7 @@ describe("loadCopilotContext", () => {
 
 it("uses an admitted owner reader through personal copilot memory recall and releases it", async () => {
   jest
-    .mocked(retrieveMemories)
+    .mocked(memoryEngine.retrieve)
     .mockResolvedValueOnce([{ memory: { text: "Owner memory" } }] as never)
   expect(await recallCopilotMemory(optedIn, "owner draft")).toEqual(["Owner memory"])
   expect(startToolExecutionRun).toHaveBeenCalledWith(undefined, {

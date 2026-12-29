@@ -29,10 +29,7 @@ import {
   taskUpdatedAt,
   type ObligationKind,
 } from "@/lib/db/obligations"
-import {
-  applyStableKeyPrecedence,
-  isMemoryEligibleForRetrieval,
-} from "@cognia/memory/retrieve/retriever"
+import { applyStableKeyPrecedence, isMemoryEligibleForRetrieval } from "@cognia/memory/retrieve"
 import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/redact"
 import {
   collectExternalRadarSignals,

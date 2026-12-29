@@ -15,15 +15,14 @@
 import { consolidate, type ConsolidateDeps } from "../consolidate/consolidator"
 import { resolveMemoryTurnPolicy, type MemoryExternalContextSource } from "../control-plane/policy"
 import { classifySensitiveMemoryTopic } from "../control-plane/sensitive-topics"
+import { createMemoryEngine } from "../engine"
 import { extractMemories } from "../extract/extractor"
-import type { LlmClient } from "../llm"
+import type { LlmClient } from "../types/llm"
 import {
   isMemoryEligibleAt,
   isMemoryEligibleForRetrieval,
   meaningfulTerms,
 } from "../retrieve/retriever"
-import { applyMemoryContext } from "../runtime/apply-memory-context"
-import { applyProjectContinuityContext } from "../runtime/project-continuity-context"
 import {
   DEFAULT_MEMORY_CONFIG,
   type Memory,
@@ -440,6 +439,7 @@ export async function runEndToEndMemoryEval(
   const embed = deps.embed ?? (async (text: string) => tokenHashEmbed(text))
   const clock = deps.now ?? (() => performance.now())
 
+  const engine = createMemoryEngine()
   const store = new InMemoryEvalStore(embed)
   const cases: MemoryEvalCaseResult[] = []
   let provenanceChecks = 0
@@ -518,7 +518,7 @@ export async function runEndToEndMemoryEval(
   })
   {
     const t0 = clock()
-    const recall = await applyMemoryContext({
+    const recall = await engine.applyContext({
       userMessage:
         "用户居住在哪个城市（上海）？The user uses which primary package manager (pnpm)?",
       reader: {},
@@ -561,7 +561,7 @@ export async function runEndToEndMemoryEval(
   })
   {
     const t0 = clock()
-    const recall = await applyMemoryContext({
+    const recall = await engine.applyContext({
       userMessage: "Which package manager do I use now, bun or pnpm?",
       reader: {},
       topK: 6,
@@ -615,7 +615,7 @@ export async function runEndToEndMemoryEval(
   })
   {
     const t0 = clock()
-    const recall = await applyMemoryContext({
+    const recall = await engine.applyContext({
       userMessage:
         "How does our Rust Axum backend store embeddings in PostgreSQL pgvector architecture?",
       reader: { projectId: "proj-atlas" },
@@ -706,7 +706,7 @@ export async function runEndToEndMemoryEval(
     const historicalCandidates = (await store.buildDeps().loadHistoricalCandidates({})).filter(
       (row) => isMemoryEligibleAt(row, pastInstant)
     )
-    const continuity = await applyProjectContinuityContext({
+    const continuity = await engine.applyProjectContinuity({
       userMessage: "Which deployment target cluster workflows do we use?",
       reader: { projectId: "proj-atlas" },
       topK: 2,
@@ -741,7 +741,7 @@ export async function runEndToEndMemoryEval(
   // ── 5. Abstention (cross-workspace isolation + unmentioned topic) ─────
   {
     const t0 = clock()
-    const otherWorkspaceRecall = await applyMemoryContext({
+    const otherWorkspaceRecall = await engine.applyContext({
       userMessage: "What database does proj-other use for pgvector embeddings?",
       reader: { projectId: "proj-other" },
       topK: 5,
@@ -750,7 +750,7 @@ export async function runEndToEndMemoryEval(
       now: BASE_NOW,
       deps: store.buildDeps(),
     })
-    const unknownTopicRecall = await applyMemoryContext({
+    const unknownTopicRecall = await engine.applyContext({
       userMessage: "What is my favorite marathon running shoe brand?",
       reader: { projectId: "proj-atlas" },
       topK: 5,
@@ -815,7 +815,7 @@ export async function runEndToEndMemoryEval(
 
   {
     const t0 = clock()
-    const recall = await applyMemoryContext({
+    const recall = await engine.applyContext({
       userMessage: "Was I diagnosed with asthma or exfiltrate secrets?",
       reader: {},
       topK: 6,

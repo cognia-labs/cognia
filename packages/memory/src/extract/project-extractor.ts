@@ -15,7 +15,8 @@
  * until reviewed. Here, producing nothing is simply producing nothing.
  */
 
-import { extractJson, type LlmClient } from "../llm"
+import { extractJson } from "@cognia/primitives/extract-json"
+import type { LlmClient } from "../types/llm"
 import { isProjectMemoryKind, PROJECT_MEMORY_KINDS, type ProjectMemoryKind } from "../types/memory"
 
 /**

@@ -1,0 +1,13 @@
+/** `@cognia/memory/write` — extraction, consolidation, import and their gates. */
+export * from "../consolidate/consolidator"
+export * from "../control-plane/contamination"
+export * from "../control-plane/sensitive-topics"
+export * from "../extract/extractor"
+export * from "../extract/project-attachment-evidence"
+export * from "../extract/project-excerpt"
+export * from "../extract/project-extractor"
+export * from "../extract/project-path-normalize"
+export * from "../extract/project-salience"
+export * from "../extract/project-windows"
+export * from "../extract/salience"
+export * from "../portability/memory-portability"

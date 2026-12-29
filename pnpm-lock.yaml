@@ -2083,18 +2083,12 @@ importers:
       '@cognia/primitives':
         specifier: workspace:*
         version: link:../primitives
-      '@cognia/provider-embedding':
-        specifier: workspace:*
-        version: link:../provider-embedding
       '@cognia/rag':
         specifier: workspace:*
         version: link:../rag
       '@cognia/redact':
         specifier: workspace:*
         version: link:../redact
-      ai:
-        specifier: 7.1.7
-        version: 7.1.7(zod@4.6.7)
 
   packages/mermaid:
     dependencies:

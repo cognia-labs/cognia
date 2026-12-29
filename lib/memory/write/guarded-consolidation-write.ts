@@ -4,7 +4,7 @@ import {
   checkConsolidationTarget,
   type ConsolidationMutationResult,
   type ConsolidationTargetGuard,
-} from "@/lib/memory/consolidate/consolidator"
+} from "@cognia/memory/write"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 /** Shared by both write factories; DB CRUD stays policy-free. No vector I/O here. */

@@ -13,8 +13,9 @@ import {
   startToolExecutionRun,
   finishToolExecutionRun,
 } from "@/lib/execution/acting-authority"
-import { resolveMemoryTurnPolicy } from "@/lib/memory/control-plane/policy"
-import { retrieveMemories, type MemoryRetrieverDeps } from "@/lib/memory/retrieve/retriever"
+import { resolveMemoryTurnPolicy } from "@cognia/memory"
+import { memoryEngine } from "@/lib/memory/runtime/engine"
+import type { MemoryRetrieverDeps } from "@cognia/memory/retrieve"
 import {
   buildCopilotTranscript,
   type CopilotTranscript,
@@ -58,7 +59,7 @@ export async function recallCopilotMemory(
   const execution = await startToolExecutionRun(undefined, { localAuthorization: LOCAL_PERSON_RUN })
   let failed = true
   try {
-    const recalled = await retrieveMemories(
+    const recalled = await memoryEngine.retrieve(
       {
         queryText: query,
         topK: 5,

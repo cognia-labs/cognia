@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { renderHook, waitFor, act } from "@testing-library/react"
-import { MEMORY_JOB_KINDS } from "@cognia/memory/types/governance"
+import { MEMORY_JOB_KINDS } from "@cognia/memory/types"
 import {
   DEFAULT_MEMORY_CONFIG,
   type MemoryConfig,

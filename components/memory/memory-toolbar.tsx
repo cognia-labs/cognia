@@ -42,7 +42,7 @@ import {
   type MemoryFilter,
   type MemoryQuickViewId,
   type MemorySortKey,
-} from "@/lib/memory/history-filter"
+} from "@cognia/memory"
 import { cn } from "@/lib/utils"
 import { useMemoryFacetGroups } from "./memory-facet-groups"
 

@@ -5,7 +5,7 @@ import { createMemory, getMemory, moveMemoryToNamespace } from "@/lib/db/memorie
 import { DEFAULT_MEMORY_CONFIG, type Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { claimMemoryJob, enqueueMemoryJob, withMemoryJobWrite } from "@/lib/db/memory-governance"
-import type { ConsolidationPermissions } from "@/lib/memory/consolidate/consolidator"
+import type { ConsolidationPermissions } from "@cognia/memory/write"
 import { storeMemoryCore } from "@/lib/memory/api/store-memory"
 import { withConsolidationTarget } from "./guarded-consolidation-write"
 import { buildAutoExtractionDeps } from "./run-memory-extraction"
@@ -20,7 +20,7 @@ jest.mock("@/lib/memory/runtime/build-deps", () => ({
   tryBuildMemoryVectorSink: jest.fn(async () => undefined),
   withPersonalMemoryVisibility: (deps: unknown) => deps,
 }))
-jest.mock("@/lib/memory/retrieve/retriever", () => ({ retrieveMemories: jest.fn() }))
+jest.mock("@/lib/memory/runtime/engine", () => ({ memoryEngine: { retrieve: jest.fn() } }))
 jest.mock("@/lib/memory/agent-policy", () => ({
   ...jest.requireActual("@/lib/memory/agent-policy"),
   resolvePersistedAgentMemoryPolicy: jest.fn(),
@@ -28,7 +28,7 @@ jest.mock("@/lib/memory/agent-policy", () => ({
 
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { buildAgentBackedLlmClient } from "@/lib/ai/generation/agent-backed-client"
-import { retrieveMemories } from "@/lib/memory/retrieve/retriever"
+import { memoryEngine } from "@/lib/memory/runtime/engine"
 import { tryBuildMemoryVectorSink } from "@/lib/memory/runtime/build-deps"
 import {
   resolveAgentMemoryPolicy,
@@ -77,7 +77,7 @@ describe.each([
         provenance: "user",
       })
       jest
-        .mocked(retrieveMemories)
+        .mocked(memoryEngine.retrieve)
         .mockImplementation(async () => [{ memory: (await getMemory(target.id))! }] as never)
       let moved: Memory | undefined
       const complete = jest.fn(async () => {
@@ -121,7 +121,7 @@ describe.each([
       importance: 5,
       provenance: "user",
     })
-    jest.mocked(retrieveMemories).mockResolvedValue([{ memory: target }] as never)
+    jest.mocked(memoryEngine.retrieve).mockResolvedValue([{ memory: target }] as never)
     const complete = async () =>
       JSON.stringify({ op, targetId: target.id, mergedText: candidate.text })
     jest.mocked(buildUtilityLlmClient).mockReturnValue({ complete })
@@ -160,7 +160,7 @@ describe.each([
         importance: 5,
         provenance: "user",
       })
-      jest.mocked(retrieveMemories).mockResolvedValue([{ memory: target }] as never)
+      jest.mocked(memoryEngine.retrieve).mockResolvedValue([{ memory: target }] as never)
       const complete = async () =>
         JSON.stringify({ op, targetId: target.id, mergedText: candidate.text })
       jest.mocked(buildUtilityLlmClient).mockReturnValue({ complete })
@@ -193,7 +193,7 @@ describe.each([
         importance: 5,
         provenance: "user",
       })
-      jest.mocked(retrieveMemories).mockResolvedValue([{ memory: target }] as never)
+      jest.mocked(memoryEngine.retrieve).mockResolvedValue([{ memory: target }] as never)
       const complete = async () => JSON.stringify({ op: "DELETE", targetId: target.id })
       jest.mocked(buildUtilityLlmClient).mockReturnValue({ complete })
       jest.mocked(buildAgentBackedLlmClient).mockResolvedValue({ complete })
@@ -247,7 +247,7 @@ it.each(["UPDATE", "DELETE", "CONFLICT"])(
       importance: 5,
       provenance: "user",
     })
-    jest.mocked(retrieveMemories).mockResolvedValue([{ memory: target }] as never)
+    jest.mocked(memoryEngine.retrieve).mockResolvedValue([{ memory: target }] as never)
     jest.mocked(buildUtilityLlmClient).mockReturnValue({
       complete: async () => JSON.stringify({ op, targetId: target.id, mergedText: candidate.text }),
     })
@@ -306,7 +306,7 @@ it("keeps a DELETE replacement review-only when the target moves after its draft
     importance: 5,
     provenance: "user",
   })
-  jest.mocked(retrieveMemories).mockResolvedValue([{ memory: target }] as never)
+  jest.mocked(memoryEngine.retrieve).mockResolvedValue([{ memory: target }] as never)
   jest.mocked(buildUtilityLlmClient).mockReturnValue({
     complete: async () => JSON.stringify({ op: "DELETE", targetId: target.id }),
   })
@@ -363,7 +363,7 @@ it("rolls back DELETE invalidation and draft promotion together if canonical boo
     importance: 5,
     provenance: "user",
   })
-  jest.mocked(retrieveMemories).mockResolvedValue([{ memory: target }] as never)
+  jest.mocked(memoryEngine.retrieve).mockResolvedValue([{ memory: target }] as never)
   jest.mocked(buildUtilityLlmClient).mockReturnValue({
     complete: async () => JSON.stringify({ op: "DELETE", targetId: target.id }),
   })
@@ -395,7 +395,7 @@ it.each(["UPDATE", "DELETE", "CONFLICT"])(
       importance: 5,
       provenance: "user",
     })
-    jest.mocked(retrieveMemories).mockResolvedValue([{ memory: target }] as never)
+    jest.mocked(memoryEngine.retrieve).mockResolvedValue([{ memory: target }] as never)
     let moved: Memory | undefined
     jest.mocked(buildUtilityLlmClient).mockReturnValue({
       complete: async () => {
@@ -431,7 +431,7 @@ it("skips vector receipts and store governance patches after a post-update reloc
     importance: 5,
     provenance: "user",
   })
-  jest.mocked(retrieveMemories).mockResolvedValue([{ memory: target }] as never)
+  jest.mocked(memoryEngine.retrieve).mockResolvedValue([{ memory: target }] as never)
   jest.mocked(buildUtilityLlmClient).mockReturnValue({
     complete: async () =>
       JSON.stringify({ op: "UPDATE", targetId: target.id, mergedText: candidate.text }),
@@ -463,7 +463,7 @@ it("refuses canonical consolidation writes when the originating database scope r
     importance: 5,
     provenance: "user",
   })
-  jest.mocked(retrieveMemories).mockResolvedValue([{ memory: target }] as never)
+  jest.mocked(memoryEngine.retrieve).mockResolvedValue([{ memory: target }] as never)
   let active = true
   const scope = {
     databaseName: "account-a",

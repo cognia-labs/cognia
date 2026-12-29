@@ -1948,7 +1948,7 @@ async function memorySearchRpc(
     )
   )
   if (!result.ok) return result
-  const { toMemoryWireRow } = await import("@/lib/memory/api/wire")
+  const { toMemoryWireRow } = await import("@cognia/memory")
   return {
     ok: true,
     hits: result.hits.map((h) => ({
@@ -1985,7 +1985,7 @@ async function memoryListRpc(
     )
   )
   if (!result.ok) return result
-  const { toMemoryWireRow } = await import("@/lib/memory/api/wire")
+  const { toMemoryWireRow } = await import("@cognia/memory")
   return { ok: true, memories: result.memories.map(toMemoryWireRow) }
 }
 

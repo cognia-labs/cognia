@@ -1,17 +1,19 @@
 import type { Memory } from "../types/memory"
 import {
-  applyMemoryContext,
+  applyMemoryContext as applyMemoryContextWith,
+  type ApplyMemoryContextDeps,
+  type ApplyMemoryContextInput,
+} from "./apply-memory-context"
+import {
   MEMORY_RECALL_PREAMBLE,
   PROCEDURAL_PRECEDENCE_NOTE,
   RECALL_HEADING,
-  type ApplyMemoryContextDeps,
-} from "./apply-memory-context"
-import * as framing from "./recall-framing"
+} from "./recall-framing"
 import { createContextManager } from "@cognia/rag/context-manager"
-import { __resetMemoryBm25Cache } from "../retrieve/retriever"
+import { createMemoryRetriever } from "../retrieve/retriever"
 
-// Keep cache state independent between retrieval scenarios.
-beforeEach(() => __resetMemoryBm25Cache())
+const applyMemoryContext = (input: ApplyMemoryContextInput) =>
+  applyMemoryContextWith(createMemoryRetriever(), input)
 
 let seq = 0
 function mem(text: string, over: Partial<Memory> = {}): Memory {
@@ -449,12 +451,6 @@ describe("independent recall sources and delivery governance", () => {
 })
 
 describe("recall framing", () => {
-  it("re-exports the shared framing constants", () => {
-    expect(RECALL_HEADING).toBe(framing.RECALL_HEADING)
-    expect(MEMORY_RECALL_PREAMBLE).toBe(framing.MEMORY_RECALL_PREAMBLE)
-    expect(PROCEDURAL_PRECEDENCE_NOTE).toBe(framing.PROCEDURAL_PRECEDENCE_NOTE)
-  })
-
   it("places the data-only preamble right after the recall heading", async () => {
     const res = await applyMemoryContext({
       ...base,

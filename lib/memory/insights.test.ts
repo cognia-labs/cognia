@@ -7,11 +7,7 @@ import {
   MEMORY_PII_BLOCK_REASON,
 } from "./insights"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
-import {
-  MEMORY_JOB_KINDS,
-  type MemoryAuditEvent,
-  type MemoryJob,
-} from "@cognia/memory/types/governance"
+import { MEMORY_JOB_KINDS, type MemoryAuditEvent, type MemoryJob } from "@cognia/memory/types"
 
 const DAY = 24 * 60 * 60 * 1000
 const NOW = 1_800_000_000_000

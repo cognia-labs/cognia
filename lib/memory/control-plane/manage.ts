@@ -24,8 +24,8 @@ import {
   type ListMemoriesQuery,
   type MemoryNamespaceTarget,
 } from "@/lib/db/memories"
-import { classifySensitiveMemoryTopic } from "@cognia/memory/control-plane/sensitive-topics"
-import type { RetrievalFeedbackVerdict } from "@cognia/memory/lifecycle/retrieval-feedback"
+import { classifySensitiveMemoryTopic } from "@cognia/memory/write"
+import type { RetrievalFeedbackVerdict } from "@cognia/memory/lifecycle"
 import { appendMemoryAuditEvent, createMemoryEvidence } from "@/lib/db/memory-governance"
 import { noteMemoryVectorFailure } from "@/lib/memory/lifecycle/enqueue-reconcile"
 import { tryBuildMemoryVectorSink } from "@/lib/memory/runtime/build-deps"
@@ -157,7 +157,7 @@ export interface ManageMemoryCommitContext {
   /** Originating database partition/epoch scope, captured at command entry. */
   scope?: DatabaseScopeSnapshot
   /** Host-bound caller identity, when invoked from `manageMemoryForCaller`. */
-  caller?: import("@cognia/memory/types/caller").TrustedMemoryCaller
+  caller?: import("@cognia/memory/types").TrustedMemoryCaller
   /** Composite `${principalId}:${operationId}` stamped on audit rows for crash recovery. */
   operationKey?: string
 }

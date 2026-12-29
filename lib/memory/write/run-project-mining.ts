@@ -33,18 +33,14 @@ import type {
 import {
   assessProjectSalience,
   type ProjectSalienceSignal,
-} from "@cognia/memory/extract/project-salience"
-import { projectMiningExcerpt } from "@cognia/memory/extract/project-excerpt"
-import { normalizeProjectPaths } from "@cognia/memory/extract/project-path-normalize"
-import {
+  projectMiningExcerpt,
+  normalizeProjectPaths,
   extractProjectClaims,
   PROJECT_CLAIM_EXTRACT_SYSTEM_PROMPT,
   PROJECT_PROMPT_VERSION,
   type ExtractProjectClaimsInput,
   type ProjectClaimCandidate,
-} from "@cognia/memory/extract/project-extractor"
-import type { ProjectWindowMessage } from "@cognia/memory/extract/project-windows"
-import {
+  type ProjectWindowMessage,
   consolidate,
   deferConsolidationForReview,
   sameMemoryNamespace,
@@ -52,7 +48,9 @@ import {
   type ConsolidateInput,
   type ConsolidationCandidate,
   type ConsolidationOp,
-} from "@/lib/memory/consolidate/consolidator"
+  estimateMessageTokens,
+  DEFAULT_WINDOW_MAX_TOKENS,
+} from "@cognia/memory/write"
 import { withConsolidationTarget } from "./guarded-consolidation-write"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
@@ -69,10 +67,6 @@ import {
   projectMiningMessageText,
   projectMiningToolText,
 } from "./project-transcript-text"
-import {
-  estimateMessageTokens,
-  DEFAULT_WINDOW_MAX_TOKENS,
-} from "@cognia/memory/extract/project-windows"
 import { BM25Index } from "@cognia/rag/hybrid-search"
 
 /**
@@ -574,11 +568,11 @@ export async function buildProjectMiningDeps(
 
   const [
     { tryBuildMemoryDeps, tryBuildMemoryVectorSink, withPersonalMemoryVisibility },
-    { retrieveMemories },
+    { memoryEngine },
     memDb,
   ] = await Promise.all([
     import("@/lib/memory/runtime/build-deps"),
-    import("@/lib/memory/retrieve/retriever"),
+    import("@/lib/memory/runtime/engine"),
     import("@/lib/db/memories"),
   ])
   const [memDeps, vectorSink] = await Promise.all([
@@ -611,28 +605,30 @@ export async function buildProjectMiningDeps(
     },
     findSimilar: async (candidate, namespace) => {
       if (!memDeps) return []
-      const hits = await retrieveMemories(
-        {
-          queryText: candidate.text,
-          reader: { ...namespace, path: namespace.pathPattern },
-          topK: 5,
-          relevanceFloor: 0,
-          types: [candidate.type],
-          // CROSS-CORPUS GUARD. Without it the judge can be shown a personal
-          // memory and answer UPDATE, rewriting a fact the user stated about
-          // themselves with a fact mined about their repo — and the rewritten
-          // row keeps its personal identity, so it goes on rendering under
-          // "What you remember about the user". This is the write-side twin of
-          // the retriever's `claimFilter` partition.
-          claimFilter: "project-only",
-          // A similarity lookup for the judge, not a recall: the user's recall
-          // preferences (LLM rerank, session routing, belief weight) do not apply.
-          rerank: false,
-          sessionRecallRouting: false,
-          beliefRankingWeight: 0,
-        },
-        withPersonalMemoryVisibility(memDeps)
-      ).catch(() => [])
+      const hits = await memoryEngine
+        .retrieve(
+          {
+            queryText: candidate.text,
+            reader: { ...namespace, path: namespace.pathPattern },
+            topK: 5,
+            relevanceFloor: 0,
+            types: [candidate.type],
+            // CROSS-CORPUS GUARD. Without it the judge can be shown a personal
+            // memory and answer UPDATE, rewriting a fact the user stated about
+            // themselves with a fact mined about their repo — and the rewritten
+            // row keeps its personal identity, so it goes on rendering under
+            // "What you remember about the user". This is the write-side twin of
+            // the retriever's `claimFilter` partition.
+            claimFilter: "project-only",
+            // A similarity lookup for the judge, not a recall: the user's recall
+            // preferences (LLM rerank, session routing, belief weight) do not apply.
+            rerank: false,
+            sessionRecallRouting: false,
+            beliefRankingWeight: 0,
+          },
+          withPersonalMemoryVisibility(memDeps)
+        )
+        .catch(() => [])
       return hits
         .map((hit) => hit.memory)
         .filter((memory) => sameMemoryNamespace(memory, namespace))

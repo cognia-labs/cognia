@@ -18,7 +18,7 @@ import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import type { ProjectMiningRun } from "@cognia/memory/types/governance"
+import type { ProjectMiningRun } from "@cognia/memory/types"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 

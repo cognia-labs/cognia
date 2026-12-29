@@ -2,7 +2,7 @@
 
 /**
  * The `/memory` Health tab: rule-based lint findings over the memory store
- * (`@cognia/memory/lint/memory-lint`). Report-only — every finding links to the
+ * (`@cognia/memory/lifecycle`). Report-only — every finding links to the
  * memory it is about, and any change happens in the inspector, through the
  * usual commands.
  */

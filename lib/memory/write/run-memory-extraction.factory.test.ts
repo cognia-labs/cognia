@@ -10,7 +10,11 @@ import {
   type MemoryConfig,
 } from "@cognia/plugin-contract/types/memory/memory"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
-import type { ConsolidateDeps } from "@/lib/memory/consolidate/consolidator"
+import {
+  type ConsolidateDeps,
+  CONSOLIDATE_DECIDE_SYSTEM_PROMPT,
+  MEMORY_EXTRACT_SYSTEM_PROMPT,
+} from "@cognia/memory/write"
 
 const mockResolveMemoryPolicy = jest.fn()
 jest.mock("@/lib/memory/agent-policy", () => ({
@@ -39,8 +43,8 @@ jest.mock("@/lib/memory/runtime/build-deps", () => ({
   tryBuildMemoryDeps: (...a: unknown[]) => mockTryBuildMemoryDeps(...a),
   tryBuildMemoryVectorSink: (...a: unknown[]) => mockTryBuildMemoryVectorSink(...a),
 }))
-jest.mock("@/lib/memory/retrieve/retriever", () => ({
-  retrieveMemories: (...a: unknown[]) => mockRetrieveMemories(...a),
+jest.mock("@/lib/memory/runtime/engine", () => ({
+  memoryEngine: { retrieve: (...a: unknown[]) => mockRetrieveMemories(...a) },
 }))
 jest.mock("@/lib/db/memories", () => ({
   createMemory: (...a: unknown[]) => mockCreateMemory(...a),
@@ -60,18 +64,13 @@ jest.mock("@/lib/db/schema", () => ({
     transaction: (_mode: string, _table: unknown, write: () => Promise<unknown>) => write(),
   }),
 }))
-jest.mock("@/lib/memory/extract/extractor", () => ({
-  ...jest.requireActual("@/lib/memory/extract/extractor"),
+jest.mock("@cognia/memory/write", () => ({
+  ...jest.requireActual("@cognia/memory/write"),
   extractMemories: (...a: unknown[]) => mockExtractMemories(...a),
-}))
-jest.mock("@/lib/memory/consolidate/consolidator", () => ({
-  ...jest.requireActual("@/lib/memory/consolidate/consolidator"),
   consolidate: (...a: unknown[]) => mockConsolidate(...a),
   sameMemoryNamespace: () => true,
 }))
 
-import { CONSOLIDATE_DECIDE_SYSTEM_PROMPT } from "@/lib/memory/consolidate/consolidator"
-import { MEMORY_EXTRACT_SYSTEM_PROMPT } from "@/lib/memory/extract/extractor"
 import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
 import {
   __setPromptOverrideSnapshotForTests,

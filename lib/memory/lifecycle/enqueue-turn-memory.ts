@@ -19,11 +19,8 @@ import { getSession } from "@/lib/db/sessions"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { appendMemoryAuditEvent, enqueueMemoryJob } from "@/lib/db/memory-governance"
-import {
-  hasUntrustedMemoryContext,
-  type MemoryExternalContextSource,
-} from "@/lib/memory/control-plane/policy"
-import { detectMemoryExternalContext } from "@/lib/memory/control-plane/contamination"
+import { hasUntrustedMemoryContext, type MemoryExternalContextSource } from "@cognia/memory"
+import { detectMemoryExternalContext } from "@cognia/memory/write"
 import { readProjectMemoryPolicy, resolveAgentMemoryPolicy } from "@/lib/memory/agent-policy"
 import {
   auditMemoryScopeRefusal,

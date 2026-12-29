@@ -1,4 +1,4 @@
-import type { LlmClient } from "../llm"
+import type { LlmClient } from "../types/llm"
 import {
   PROJECT_CLAIM_EXTRACT_SYSTEM_PROMPT,
   PROJECT_PROMPT_VERSION,

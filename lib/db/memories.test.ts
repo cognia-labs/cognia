@@ -3,11 +3,8 @@ import { createDbTestFixture } from "./test-fixture"
 import { getDb } from "./schema"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { onMemoryWritten } from "@/lib/memory/memory-event-bus"
-import { wasLiveAt } from "@cognia/memory/lifecycle/revision"
-import {
-  applyStableKeyPrecedence,
-  isMemoryEligibleForRetrieval,
-} from "@cognia/memory/retrieve/retriever"
+import { wasLiveAt } from "@cognia/memory/lifecycle"
+import { applyStableKeyPrecedence, isMemoryEligibleForRetrieval } from "@cognia/memory/retrieve"
 import {
   ACCESS_BUMP_COOLDOWN_MS,
   countActive,

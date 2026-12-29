@@ -2,8 +2,7 @@ import {
   DEFAULT_MEMORY_CONFIG,
   type MemoryConfig,
 } from "@cognia/plugin-contract/types/memory/memory"
-import type { ConsolidationOp } from "@/lib/memory/consolidate/consolidator"
-import type { MemoryCandidate } from "@/lib/memory/extract/extractor"
+import type { ConsolidationOp, MemoryCandidate } from "@cognia/memory/write"
 import {
   runMemoryExtraction,
   sessionProvenance,

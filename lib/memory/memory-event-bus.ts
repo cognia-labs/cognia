@@ -20,7 +20,7 @@
  * re-enters the memory read gate that a trigger payload would otherwise bypass.
  */
 
-import type { Memory } from "@cognia/memory"
+import type { Memory } from "@cognia/memory/types"
 
 const EVENT_NAME = "memory:written"
 const bus: EventTarget = new EventTarget()

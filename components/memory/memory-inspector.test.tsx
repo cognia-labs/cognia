@@ -4,7 +4,7 @@
 import { render, screen, fireEvent, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
-import type { MemoryAuditEvent, MemoryEvidence } from "@cognia/memory/types/governance"
+import type { MemoryAuditEvent, MemoryEvidence } from "@cognia/memory/types"
 import { MemoryInspector } from "./memory-inspector"
 
 const NOW = 1_700_000_000_000

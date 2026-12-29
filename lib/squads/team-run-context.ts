@@ -231,7 +231,7 @@ export interface TeamRunContext {
    * unreachable; injection then degrades to no recall, which is what a Squad
    * turn did before this field existed.
    */
-  readonly memoryDeps?: import("@/lib/memory/runtime/apply-memory-context").ApplyMemoryContextDeps
+  readonly memoryDeps?: import("@cognia/memory/retrieve").ApplyMemoryContextDeps
   /**
    * Twins the lead may recruit as fresh members during adaptive re-planning
    * (see `replan-checkpoint.ts`). Empty when the team can't recruit or none

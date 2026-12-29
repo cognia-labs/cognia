@@ -20,6 +20,7 @@ import {
   type MemoryReaderContext,
   type MemoryType,
 } from "../types/memory"
+import { LruCache } from "@cognia/primitives/lru-cache"
 import { withTimeout, TimeoutError } from "@cognia/primitives/with-timeout"
 import { BM25Index, normalizeScores, reciprocalRankFusion } from "@cognia/rag/hybrid-search"
 import { tokenizeMultilingual } from "@cognia/rag/cjk-tokenizer"
@@ -38,6 +39,7 @@ import {
   veracityFor,
 } from "./scoring"
 import { isSessionRecallQuery, SESSION_RECALL_EPISODIC_BOOST } from "./session-recall-intent"
+import { createVectorWorkBudget, type VectorWorkBudget } from "./vector-work-budget"
 import { beliefStrength } from "../lifecycle/belief"
 import { memoryIdentity, textEffectiveFrom, wasLiveAt } from "../lifecycle/revision"
 
@@ -383,12 +385,18 @@ interface CachedMemoryBm25 {
   index: BM25Index
   documents: Map<string, string>
 }
-const memoryBm25Cache = new Map<string, CachedMemoryBm25>()
 // Two entries per reader, not one: a turn that recalls personal memory AND
 // project claims builds two indexes under two cache keys. Left at 4 this evicts
 // on every turn and the cache degrades into a re-tokenize loop — worst in a team
 // turn, whose members already compete for slots.
 const MAX_CACHED_CORPORA = 8
+
+/** What one retriever keeps between calls. Never shared between instances. */
+interface RetrieverState {
+  bm25: LruCache<CachedMemoryBm25>
+  vectorLegs: WeakMap<object, Map<string, InFlightVectorLeg>>
+  vectorWork: VectorWorkBudget
+}
 
 function matchesCorpus(cached: CachedMemoryBm25 | undefined, candidates: Memory[]): boolean {
   return (
@@ -398,31 +406,17 @@ function matchesCorpus(cached: CachedMemoryBm25 | undefined, candidates: Memory[
   )
 }
 
-function getMemoryBm25Index(cacheKey: string, candidates: Memory[]): BM25Index {
-  const cached = memoryBm25Cache.get(cacheKey)
-  if (cached && matchesCorpus(cached, candidates)) {
-    // Refresh LRU recency (most-recently-used moves to the end).
-    memoryBm25Cache.delete(cacheKey)
-    memoryBm25Cache.set(cacheKey, cached)
-    return cached.index
-  }
+function getMemoryBm25Index(
+  cache: RetrieverState["bm25"],
+  cacheKey: string,
+  candidates: Memory[]
+): { index: BM25Index; cacheHit: boolean } {
+  const cached = cache.get(cacheKey)
+  if (cached && matchesCorpus(cached, candidates)) return { index: cached.index, cacheHit: true }
   const index = new BM25Index()
   index.addDocuments(candidates.map((m) => ({ id: m.id, content: m.text })))
-  memoryBm25Cache.set(cacheKey, {
-    index,
-    documents: new Map(candidates.map((m) => [m.id, m.text])),
-  })
-  while (memoryBm25Cache.size > MAX_CACHED_CORPORA) {
-    const oldest = memoryBm25Cache.keys().next().value
-    if (oldest === undefined) break
-    memoryBm25Cache.delete(oldest)
-  }
-  return index
-}
-
-/** Test hook — drop cached indexes so cases don't leak corpus state. */
-export function __resetMemoryBm25Cache(): void {
-  memoryBm25Cache.clear()
+  cache.set(cacheKey, { index, documents: new Map(candidates.map((m) => [m.id, m.text])) })
+  return { index, cacheHit: false }
 }
 
 export function isMemoryEligibleForRetrieval(memory: Memory, now: number = Date.now()): boolean {
@@ -509,15 +503,32 @@ export function applyStableKeyPrecedence<T extends Memory>(rows: readonly T[]): 
   return rows.filter((row) => !row.key || winners.get(row.key.trim().toLocaleLowerCase()) === row)
 }
 
-/**
- * Compatibility wrapper. Seven call sites read the plain array, and four test
- * factories mock this shape, so the richer return is opt-in.
- */
-export async function retrieveMemories(
-  input: RetrieveMemoriesInput,
-  deps: MemoryRetrieverDeps
-): Promise<RetrievedMemory[]> {
-  return (await retrieveMemoriesWithOutcome(input, deps)).hits
+export interface MemoryRetriever {
+  /** The ranked hits alone. */
+  retrieve(input: RetrieveMemoriesInput, deps: MemoryRetrieverDeps): Promise<RetrievedMemory[]>
+  /** The hits plus why recall degraded and the trace it left. */
+  retrieveWithOutcome(
+    input: RetrieveMemoriesInput,
+    deps: MemoryRetrieverDeps
+  ): Promise<MemoryRetrievalOutcome>
+}
+
+export interface MemoryRetrieverOptions {
+  /** Shared by every retriever of one host. Omitted, the instance gets its own. */
+  vectorWork?: VectorWorkBudget
+}
+
+/** A retriever with its own lexical-index cache and in-flight vector lookups. */
+export function createMemoryRetriever(options: MemoryRetrieverOptions = {}): MemoryRetriever {
+  const state: RetrieverState = {
+    bm25: new LruCache(MAX_CACHED_CORPORA),
+    vectorLegs: new WeakMap(),
+    vectorWork: options.vectorWork ?? createVectorWorkBudget(),
+  }
+  return {
+    retrieve: async (input, deps) => (await retrieveWithOutcome(state, input, deps)).hits,
+    retrieveWithOutcome: (input, deps) => retrieveWithOutcome(state, input, deps),
+  }
 }
 
 /** Request fields win; a field the request leaves undefined falls back to `deps.defaults`. */
@@ -534,7 +545,8 @@ function withRecallDefaults(
   }
 }
 
-export async function retrieveMemoriesWithOutcome(
+async function retrieveWithOutcome(
+  state: RetrieverState,
   rawInput: RetrieveMemoriesInput,
   deps: MemoryRetrieverDeps
 ): Promise<MemoryRetrievalOutcome> {
@@ -657,10 +669,10 @@ export async function retrieveMemoriesWithOutcome(
     .slice()
     .sort()
     .join(",")}::${input.claimFilter ?? "all"}${asOf !== undefined ? "::historical" : ""}`
-  cacheHit = matchesCorpus(memoryBm25Cache.get(cacheKey), candidates)
-  const bm25 = getMemoryBm25Index(cacheKey, candidates)
+  const lexical = getMemoryBm25Index(state.bm25, cacheKey, candidates)
+  cacheHit = lexical.cacheHit
   const keywordQuery = input.enableQueryExpansion ? buildExpandedKeywordQuery(query) : query
-  const rawKeywordHits = bm25.search(keywordQuery, input.topK * OVERFETCH)
+  const rawKeywordHits = lexical.index.search(keywordQuery, input.topK * OVERFETCH)
 
   // Stopword gate: drop keyword hits that overlap the query only on stopwords.
   // BM25 returns any doc sharing a single term, and the min-max normalization
@@ -687,7 +699,7 @@ export async function retrieveMemoriesWithOutcome(
   const vectorOutcome =
     asOf !== undefined
       ? { hits: [], reasons: [] }
-      : await retrieveVectorLeg(query, [...byVectorDocId.keys()], input, deps)
+      : await retrieveVectorLeg(state, query, [...byVectorDocId.keys()], input, deps)
   reasons.push(...vectorOutcome.reasons)
   // A non-positive cosine is no semantic agreement at all. Fusion only reads
   // ranks, so such a hit would otherwise rank first in an empty field and
@@ -843,17 +855,17 @@ interface VectorLegOutcome {
   reasons: RetrievalDegradeReason[]
 }
 
+/**
+ * One vector lookup that any number of identical requests wait on. Each caller
+ * keeps its own deadline and abort signal; the lookup is cancelled only when
+ * the last of them has left.
+ */
 interface InFlightVectorLeg {
   controller: AbortController
   promise: Promise<VectorLegOutcome>
+  waiters: number
 }
 
-// A provider that ignores abort must not accumulate work forever. Retain timed-
-// out entries until their original promise settles; at capacity use lexical
-// fallback. The process-wide cap also covers rebuilt dependency wrappers.
-const inFlightVectorLegs = new WeakMap<object, Map<string, InFlightVectorLeg>>()
-let activeVectorLegCount = 0
-const MAX_IN_FLIGHT_VECTOR_LEGS = 8
 const VECTOR_TIMEOUT_MS = 700
 const timedOutVectorLeg = (): VectorLegOutcome => ({
   hits: [],
@@ -861,6 +873,7 @@ const timedOutVectorLeg = (): VectorLegOutcome => ({
 })
 
 async function retrieveVectorLeg(
+  state: RetrieverState,
   query: string,
   vectorDocIds: string[],
   input: RetrieveMemoriesInput,
@@ -882,10 +895,10 @@ async function retrieveVectorLeg(
     ? Math.max(0, requestedTimeout)
     : VECTOR_TIMEOUT_MS
   if (input.signal?.aborted || timeoutMs === 0) return timedOutVectorLeg()
-  let active = inFlightVectorLegs.get(deps)
+  let active = state.vectorLegs.get(deps)
   if (!active) {
     active = new Map()
-    inFlightVectorLegs.set(deps, active)
+    state.vectorLegs.set(deps, active)
   }
   // Reader/corpus and embedding identity are part of the key: no cross-scope
   // result sharing even when the same user text is submitted in parallel.
@@ -893,8 +906,10 @@ async function retrieveVectorLeg(
   let operation = active.get(key)
   if (operation?.controller.signal.aborted) return timedOutVectorLeg()
   if (!operation) {
-    if (activeVectorLegCount >= MAX_IN_FLIGHT_VECTOR_LEGS) return timedOutVectorLeg()
-    activeVectorLegCount += 1
+    // A provider that ignores abort keeps its slot until its promise settles, so
+    // abandoned lookups can never accumulate; at capacity recall stays lexical.
+    const releaseSlot = state.vectorWork.tryAcquire()
+    if (!releaseSlot) return timedOutVectorLeg()
     const controller = new AbortController()
     const { signal } = controller
     const promise = (async (): Promise<VectorLegOutcome> => {
@@ -940,31 +955,32 @@ async function retrieveVectorLeg(
         }
       }
     })()
-    operation = { controller, promise }
+    operation = { controller, promise, waiters: 0 }
     active.set(key, operation)
     // Both outcomes release the slot; no detached rejection can escape.
     const release = () => {
-      activeVectorLegCount -= 1
+      releaseSlot()
       active.delete(key)
     }
     void promise.then(release, release)
   }
   const running = operation
+  running.waiters += 1
   let onAbort: (() => void) | undefined
   const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => {
-      running.controller.abort()
-      reject(new TimeoutError("memory-vector-aborted", timeoutMs))
-    }
+    onAbort = () => reject(new TimeoutError("memory-vector-aborted", timeoutMs))
     input.signal?.addEventListener("abort", onAbort, { once: true })
   })
   try {
     return await withTimeout(Promise.race([running.promise, aborted]), timeoutMs, "memory-vector")
   } catch {
-    running.controller.abort()
     return timedOutVectorLeg()
   } finally {
     if (onAbort) input.signal?.removeEventListener("abort", onAbort)
+    running.waiters -= 1
+    // Aborting a settled lookup is a no-op, so this only reaches work every
+    // caller has given up on.
+    if (running.waiters === 0) running.controller.abort()
   }
 }
 

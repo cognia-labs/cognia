@@ -19,8 +19,8 @@ import {
   runEpisodicDistill,
   type RunEpisodicDistillDeps,
 } from "@/lib/memory/write/run-episodic-distill"
-import { evictOverflow, expireStale, type DecayDeps } from "@/lib/memory/forget/decay"
-import type { ConsolidationOp } from "@/lib/memory/consolidate/consolidator"
+import { evictOverflow, expireStale, type DecayDeps } from "@cognia/memory/lifecycle"
+import type { ConsolidationOp } from "@cognia/memory/write"
 import { retentionParamsFor } from "@/lib/memory/lifecycle/lifecycle-sweep"
 
 export interface MemoryMaintenanceInput {

@@ -14,7 +14,8 @@
  * to NOOP (never a destructive guess).
  */
 
-import { extractJson, type LlmClient } from "../llm"
+import { extractJson } from "@cognia/primitives/extract-json"
+import type { LlmClient } from "../types/llm"
 import type {
   Memory,
   MemoryProvenance,

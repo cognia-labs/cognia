@@ -24,12 +24,12 @@ import {
   buildProjectMiningWindows,
   type ProjectMiningWindow,
   type ProjectWindowMessage,
-} from "@cognia/memory/extract/project-windows"
-import { assessProjectSalience } from "@cognia/memory/extract/project-salience"
+  assessProjectSalience,
+} from "@cognia/memory/write"
 import { enqueueMemoryJob, type MemoryPersistenceScope } from "@/lib/db/memory-governance"
 import { projectMiningMessageText } from "@/lib/memory/write/project-transcript-text"
 import type { MemoryProvenance, MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
-import type { MemoryJob, MemoryJobCheckpoint } from "@cognia/memory/types/governance"
+import type { MemoryJob, MemoryJobCheckpoint } from "@cognia/memory/types"
 
 export interface SelectProjectMiningWindowsOptions {
   /**

@@ -13,8 +13,8 @@ const mockApplyMemoryContext = jest.fn()
 jest.mock("@/lib/memory/runtime/build-deps", () => ({
   tryBuildMemoryDeps: (...args: unknown[]) => mockTryBuildMemoryDeps(...args),
 }))
-jest.mock("@/lib/memory/runtime/apply-memory-context", () => ({
-  applyMemoryContext: (...args: unknown[]) => mockApplyMemoryContext(...args),
+jest.mock("@/lib/memory/runtime/engine", () => ({
+  memoryEngine: { applyContext: (...args: unknown[]) => mockApplyMemoryContext(...args) },
 }))
 jest.mock("@/components/chat/motion/motion-reveal", () => ({
   useFlowMotion: () => ({ reduce: true, durationScale: 1 }),

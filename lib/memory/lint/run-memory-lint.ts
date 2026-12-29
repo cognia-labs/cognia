@@ -1,5 +1,5 @@
 /**
- * App-side runner for memory lint (`@cognia/memory/lint/memory-lint`): loads
+ * App-side runner for memory lint (`@cognia/memory/lifecycle`): loads
  * the active rows and the user's retention knobs, reads stored vectors for the
  * durable rows when a compliant vector backend exists (for the suspected-
  * contradiction check), and returns the findings. Report-only — it writes
@@ -13,7 +13,7 @@ import {
   CONTRADICTION_MAX_MEMORIES,
   lintMemories,
   type MemoryLintFinding,
-} from "@cognia/memory/lint/memory-lint"
+} from "@cognia/memory/lifecycle"
 import { retentionParamsFor } from "@/lib/memory/lifecycle/lifecycle-sweep"
 
 export interface MemoryLintReport {

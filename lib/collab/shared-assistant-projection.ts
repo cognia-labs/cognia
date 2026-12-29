@@ -38,7 +38,7 @@ import {
   translateOffsetsThroughRedaction,
   type RedactionRecord,
 } from "@cognia/redact"
-import { normalizeProjectPaths } from "@cognia/memory/extract/project-path-normalize"
+import { normalizeProjectPaths } from "@cognia/memory/write"
 import { safeToolActivityMetadata, workspaceRelativePath } from "@/lib/execution/run-activity"
 import { bareToolName } from "@/lib/chat/tool-summary"
 import { shellCommandOf } from "@/lib/chat/shell-command"

@@ -19,14 +19,14 @@ import {
   bindMemoryGovernanceOutcome,
   createMemoryEvidence,
 } from "@/lib/db/memory-governance"
-import { classifySensitiveMemoryTopic } from "@cognia/memory/control-plane/sensitive-topics"
 import {
+  classifySensitiveMemoryTopic,
   consolidationAuditAction,
   consolidationCorroboratedId,
   consolidationOpMemoryId,
   type ConsolidationOp,
-} from "@/lib/memory/consolidate/consolidator"
-import type { MemoryEvidence, MemoryJob } from "@cognia/memory/types/governance"
+} from "@cognia/memory/write"
+import type { MemoryEvidence, MemoryJob } from "@cognia/memory/types"
 
 export interface RecordMemoryJobOutcomeInput {
   job: Pick<MemoryJob, "id" | "sessionId">

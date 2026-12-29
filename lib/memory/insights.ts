@@ -12,14 +12,14 @@
  */
 
 import { createContextManager } from "@cognia/rag/context-manager"
-import { computeMemoryStats, type MemoryStats } from "@/lib/memory/history-filter"
+import { computeMemoryStats, type MemoryStats } from "@cognia/memory"
 import type { Memory, MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 import {
   MEMORY_JOB_KINDS,
   type MemoryAuditEvent,
   type MemoryJob,
   type MemoryJobKind,
-} from "@cognia/memory/types/governance"
+} from "@cognia/memory/types"
 
 /**
  * Audit `reason` values written by the decay and PII-gate instrumentation.

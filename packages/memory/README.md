@@ -8,17 +8,31 @@ interfaces below. The app-side composition roots (`lib/memory/api/*`, `runtime/b
 `lifecycle/*`, `write/*`, `external/*`) construct those deps from Dexie + the twin embedding backend and
 call into this package.
 
+## Entries
+
+| Import                     | Holds                                                                  |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `@cognia/memory`           | `createMemoryEngine()`, the turn policy, list filters and the wire row |
+| `@cognia/memory/types`     | records, config, governance rows and the LLM port                      |
+| `@cognia/memory/retrieve`  | ranking, eligibility and prompt assembly                               |
+| `@cognia/memory/write`     | extraction, consolidation, import and the sensitivity gates            |
+| `@cognia/memory/lifecycle` | belief, revisions, decay, compaction and lint                          |
+| `@cognia/memory/eval`      | the labeled retrieval and end-to-end evals                             |
+
+Deeper paths are not part of the package: `pnpm audit:package-boundaries` rejects them. An engine
+instance owns its lexical-index cache and in-flight vector lookups; the host passes one vector work
+budget to every engine it creates (`lib/memory/runtime/engine.ts`).
+
 ## What's here
 
 - `extract/` — LLM extraction of durable user facts (`extractMemories(input, client)`)
 - `consolidate/` — LLM-judged ADD/UPDATE/DELETE/CONFLICT/NOOP consolidation (`ConsolidateDeps`)
-- `retrieve/` — hybrid BM25 + vector retrieval (`retrieveMemories(input, MemoryRetrieverDeps)`) + scoring
+- `retrieve/` — hybrid BM25 + vector retrieval (`createMemoryRetriever().retrieve(input, MemoryRetrieverDeps)`) + scoring
 - `forget/` — recency decay
 - `control-plane/` — injection policy + contamination classification
 - `runtime/apply-memory-context.ts` — the read-runtime system-prompt section builder (`ApplyMemoryContextDeps`)
 - `procedural.ts`, `history-filter.ts`, `api/wire.ts` (external-surface row projection)
-- `types/` — the `Memory` / governance type contracts (folded from `types/memory/`)
-- `llm/` — the provider-agnostic `LlmClient` contract + `extractJson` helper (vendored)
+- `types/` — the `Memory` / governance type contracts and the provider-agnostic `LlmClient` contract
 
 ## Consumers
 

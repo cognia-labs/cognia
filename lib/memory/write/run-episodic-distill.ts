@@ -14,8 +14,7 @@ import type {
   MemoryProvenance,
   MemoryScope,
 } from "@cognia/plugin-contract/types/memory/memory"
-import type { ConsolidateInput, ConsolidationOp } from "@/lib/memory/consolidate/consolidator"
-import type { MemoryCandidate } from "@/lib/memory/extract/extractor"
+import type { ConsolidateInput, ConsolidationOp, MemoryCandidate } from "@cognia/memory/write"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
