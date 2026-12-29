@@ -68,6 +68,13 @@ export function isDescendant(parent: string, child: string): boolean {
   return b === a || b.startsWith(a.endsWith("/") ? a : `${a}/`)
 }
 
+/** The path of `child` below `parent`, which it must be in ({@link isDescendant}). "" for itself. */
+export function pathWithin(parent: string, child: string): string {
+  return stripTrailingSep(child)
+    .slice(stripTrailingSep(parent).length)
+    .replace(/^[\\/]+/, "")
+}
+
 /**
  * Directory chain from `cwd` walking UP to (and including) `stopAt` when
  * `stopAt` is an ancestor of `cwd`; otherwise up to the filesystem root, capped

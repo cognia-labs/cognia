@@ -8,7 +8,7 @@
  */
 
 import type { PersistentProcessStartOptions } from "@cognia/plugin-contract/types/plugin/index"
-import { isDescendant } from "@/lib/agents/instructions/paths"
+import { isDescendant, pathWithin } from "@/lib/agents/instructions/paths"
 import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import {
   invocationSessionId,
@@ -94,8 +94,21 @@ async function rootsOfOwnProcesses(pluginId: string): Promise<string[]> {
   return records.flatMap(({ scope, root }) => (scope === "workspace" && root ? [root] : []))
 }
 
-/** The root a start works in. Rejects when there is none, or none of its own. */
-export async function resolveStartRoot(pluginId: string, origin: StartOrigin): Promise<string> {
+/** Where a start works. */
+export interface StartPlace {
+  root: string
+  /**
+   * The workspace that the root lies in: the root itself, or a directory above
+   * it when the plugin named a directory inside a workspace.
+   */
+  workspace: string
+}
+
+/** Where a start works. Rejects when that is nowhere, or not in a workspace of its own. */
+export async function resolveStartPlace(
+  pluginId: string,
+  origin: StartOrigin
+): Promise<StartPlace> {
   const { workspace, invocationId } = origin
   const callSession = invocationSessionId(invocationId)
   if (callSession) await requireSessionHere(callSession)
@@ -104,13 +117,13 @@ export async function resolveStartRoot(pluginId: string, origin: StartOrigin): P
     if (workspace.sessionId !== callSession) await requireSessionHere(workspace.sessionId)
     const root = await resolveSessionRoot(workspace.sessionId)
     if (!root) throw outside("The conversation has no workspace directory")
-    return root
+    return { root, workspace: root }
   }
 
   const ofCall = await resolveInvocationRoot(invocationId)
   if (!workspace) {
     if (!ofCall) throw outside("Name a workspace, or start from a tool call that has one")
-    return ofCall
+    return { root: ofCall, workspace: ofCall }
   }
   const { root } = workspace
   const { openWorkspaceRoots } = await import("@/lib/plugin/api/workspace-api")
@@ -122,8 +135,23 @@ export async function resolveStartRoot(pluginId: string, origin: StartOrigin): P
   ]
   // `isDescendant` compares text, so a path that climbs could look contained.
   const climbs = root.split(/[\\/]+/).includes("..")
-  if (climbs || !known.some((parent) => parent.trim() && isDescendant(parent, root))) {
-    throw outside(`${root} is not in a workspace of this app`)
-  }
-  return root
+  const around = climbs
+    ? []
+    : known
+        .filter((parent) => parent.trim() && isDescendant(parent, root))
+        .sort((a, b) => a.length - b.length)
+  if (around.length === 0) throw outside(`${root} is not in a workspace of this app`)
+  // The Host gave out this very directory.
+  if (around.some((parent) => isDescendant(root, parent))) return { root, workspace: root }
+  // Its name lies in the workspace. A link there may still lead out of it.
+  const [outermost] = around
+  const { statWorkspaceFile } = await import("@/lib/files/workspace-fs")
+  const found = await statWorkspaceFile(outermost, pathWithin(outermost, root)).catch(() => null)
+  if (!found?.isDir) throw outside(`${root} is no directory of the workspace ${outermost}`)
+  return { root, workspace: outermost }
+}
+
+/** The root a start works in, as {@link resolveStartPlace} finds it. */
+export async function resolveStartRoot(pluginId: string, origin: StartOrigin): Promise<string> {
+  return (await resolveStartPlace(pluginId, origin)).root
 }

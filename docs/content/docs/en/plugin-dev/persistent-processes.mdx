@@ -162,15 +162,17 @@ const file = await ctx.files.deliver({ path: "captures/run.mp4", chatSessionId }
 await ctx.fs.remove("captures/run.mp4")
 ```
 
-`deliver` needs `filesystem:read` and `session:write`. It refuses a file that is
-still being written. With `from: "call"` the path starts in the directory of the
+`deliver` needs `filesystem:read` and `session:write`. The program must be done
+with the file: one that still changes is refused. So is a link, a file outside
+the workspace, and one that may hold credentials, such as anything in `.git`. With `from: "call"` the path starts in the directory of the
 running tool call instead, for example for a build in the user's workspace.
 
 ## Show it beside the conversation
 
 `openPreview` shows the declared page in a tab of its own, and answers with the
 tab. The instance id is the handle: a second call brings the same tab back,
-`getPreview` finds it and `closePreview` closes it.
+`getPreview` finds it and `closePreview` closes it. With another `chatSessionId`
+the page also opens in that conversation, and `closePreview` closes them all.
 
 ```ts
 const tab = await ctx.persistentProcesses.openPreview(instanceId, { chatSessionId })
@@ -178,9 +180,10 @@ const tab = await ctx.persistentProcesses.openPreview(instanceId, { chatSessionI
 await ctx.persistentProcesses.closePreview(instanceId)
 ```
 
-The tab is yours while it shows the page's site. When the user goes to another
-site in it, `getPreview` answers `null` and `closePreview` leaves it alone. The
-tab stays when the process stops, so close it if it is of no use then.
+The tab is yours while it shows the page's site. An agent can look at the page
+and use it, but it opens other sites in a tab of its own. When the user goes to
+another site in it, `getPreview` answers `null` and `closePreview` leaves it
+alone. The tab stays when the process stops, so close it if it is of no use then.
 `ctx.browser.openTab`, `listTabs`, `showTab`, `closeTab` and `onTabClosed` do the
 same for any other http or https address.
 

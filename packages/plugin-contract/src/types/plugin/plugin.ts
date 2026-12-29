@@ -5664,7 +5664,11 @@ export interface PluginFileHandle {
 }
 
 export interface PluginFileDeliverOptions {
-  /** The file, relative to `from`. A link is refused. */
+  /**
+   * The file, relative to `from`. A link is refused, and so is a file that may
+   * hold credentials. The program must be done with the file: one that changes
+   * while the Host reads it is refused.
+   */
   path: string
   /**
    * The folder that `path` starts in. `data`, the default, is the one of

@@ -1597,8 +1597,15 @@ pub fn fs_read_workspace_file_chunk(
     rel_path: String,
     offset: u64,
     length: usize,
+    allow_sensitive: Option<bool>,
 ) -> Result<WorkspaceFileChunk, String> {
-    read_workspace_file_chunk(root, rel_path, offset, length, true)
+    read_workspace_file_chunk(
+        root,
+        rel_path,
+        offset,
+        length,
+        allow_sensitive.unwrap_or(true),
+    )
 }
 
 /// [`fs_read_workspace_file_chunk`] with the sensitive-name floor chosen by
@@ -5172,7 +5179,7 @@ mod tests {
         let root_str = root.to_string_lossy().to_string();
 
         let first =
-            fs_read_workspace_file_chunk(root_str.clone(), "data.bin".into(), 0, 4).unwrap();
+            fs_read_workspace_file_chunk(root_str.clone(), "data.bin".into(), 0, 4, None).unwrap();
         assert_eq!(first.bytes_read, 4);
         assert_eq!(first.size, 10);
         assert!(!first.eof);
@@ -5182,28 +5189,31 @@ mod tests {
                 .unwrap(),
             vec![0, 1, 2, 3]
         );
-        let last = fs_read_workspace_file_chunk(root_str.clone(), "data.bin".into(), 8, 4).unwrap();
+        let last =
+            fs_read_workspace_file_chunk(root_str.clone(), "data.bin".into(), 8, 4, None).unwrap();
         assert_eq!(last.bytes_read, 2);
         assert!(last.eof);
         let past =
-            fs_read_workspace_file_chunk(root_str.clone(), "data.bin".into(), 99, 4).unwrap();
+            fs_read_workspace_file_chunk(root_str.clone(), "data.bin".into(), 99, 4, None).unwrap();
         assert_eq!(past.bytes_read, 0);
         assert!(past.eof);
         assert_eq!(past.data_base64, "");
         let exact =
-            fs_read_workspace_file_chunk(root_str.clone(), "data.bin".into(), 6, 4).unwrap();
+            fs_read_workspace_file_chunk(root_str.clone(), "data.bin".into(), 6, 4, None).unwrap();
         assert!(exact.eof);
 
         // The length is capped at one share chunk.
         let capped =
-            fs_read_workspace_file_chunk(root_str.clone(), "data.bin".into(), 0, usize::MAX)
+            fs_read_workspace_file_chunk(root_str.clone(), "data.bin".into(), 0, usize::MAX, None)
                 .unwrap();
         assert_eq!(capped.bytes_read, 10);
 
         std::fs::create_dir_all(root.join("dir")).unwrap();
-        assert!(fs_read_workspace_file_chunk(root_str.clone(), "dir".into(), 0, 4).is_err());
-        assert!(fs_read_workspace_file_chunk(root_str.clone(), "../escape".into(), 0, 4).is_err());
-        assert!(fs_read_workspace_file_chunk(root_str, "missing".into(), 0, 4).is_err());
+        assert!(fs_read_workspace_file_chunk(root_str.clone(), "dir".into(), 0, 4, None).is_err());
+        assert!(
+            fs_read_workspace_file_chunk(root_str.clone(), "../escape".into(), 0, 4, None).is_err()
+        );
+        assert!(fs_read_workspace_file_chunk(root_str, "missing".into(), 0, 4, None).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5480,6 +5490,10 @@ mod tests {
             );
             assert!(read_workspace_file_base64(r.clone(), refused.into(), None, false).is_err());
             assert!(read_workspace_file_chunk(r.clone(), refused.into(), 0, 16, false).is_err());
+            assert!(
+                fs_read_workspace_file_chunk(r.clone(), refused.into(), 0, 16, Some(false))
+                    .is_err()
+            );
             // The desktop's own reads are unchanged.
             assert!(fs_read_workspace_file(r.clone(), refused.into(), None).is_ok());
             assert!(read_workspace_file_chunk(r.clone(), refused.into(), 0, 16, true).is_ok());
@@ -5978,11 +5992,11 @@ mod tests {
         // Equal-size atomic replacement changes `version`.
         std::fs::write(root.join("same.bin"), b"AAAA").unwrap();
         let first =
-            fs_read_workspace_file_chunk(root_str.clone(), "same.bin".into(), 0, 2).unwrap();
+            fs_read_workspace_file_chunk(root_str.clone(), "same.bin".into(), 0, 2, None).unwrap();
         std::fs::write(root.join("same.tmp"), b"BBBB").unwrap();
         std::fs::rename(root.join("same.tmp"), root.join("same.bin")).unwrap();
         let second =
-            fs_read_workspace_file_chunk(root_str.clone(), "same.bin".into(), 2, 2).unwrap();
+            fs_read_workspace_file_chunk(root_str.clone(), "same.bin".into(), 2, 2, None).unwrap();
         assert_eq!(first.size, second.size);
         assert_ne!(
             first.version, second.version,

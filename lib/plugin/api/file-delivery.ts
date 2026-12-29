@@ -11,13 +11,15 @@ import type {
 import { decodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 import { nanoid } from "nanoid"
 
+import { joinPath, pathWithin } from "@/lib/agents/instructions/paths"
 import type { WorkspaceFileChunk } from "@/lib/files/workspace-fs"
 import { loadPort } from "@/lib/modules/ports"
 import { invokePluginApi } from "@/lib/plugin/core/transport"
+import { sleep } from "@/lib/sync/scheduling"
 import {
   captureStartOrigin,
   conversationOfStart,
-  resolveStartRoot,
+  resolveStartPlace,
   type StartOrigin,
 } from "@/lib/plugin/persistent-processes/place"
 
@@ -25,6 +27,11 @@ import { requireApiPermissionWithConsent } from "./api-permission-gate"
 
 /** The largest slice that both readers return. */
 const CHUNK_BYTES = 4 * 1024 * 1024
+/**
+ * How long a file must stay as it is after its end was read. A small one is
+ * read in one go, so nothing else would tell that a program still writes to it.
+ */
+const SETTLE_MS = 500
 
 const idPrefix = (pluginId: string) => `plugin-file:${pluginId}:`
 
@@ -43,12 +50,18 @@ async function openSource(
     import("@/lib/files/sensitive-paths"),
     import("@/lib/files/workspace-fs"),
   ])
-  if (isSensitivePath(path)) throw new Error(`"${path}" may hold credentials`)
-  const root = await resolveStartRoot(pluginId, origin)
-  const stat = await statWorkspaceFile(root, path)
+  if (path.split(/[\\/]+/).includes("..")) throw new Error(`"${path}" leaves its folder`)
+  const { root, workspace } = await resolveStartPlace(pluginId, origin)
+  const file = joinPath(root, path)
+  // The plugin may have named a folder that is protected as a whole.
+  if (isSensitivePath(file)) throw new Error(`"${path}" may hold credentials`)
+  // Read from the workspace around it, and with the Host's own check: a folder
+  // on the way may be a link to a protected one, or out of the workspace.
+  const inWorkspace = pathWithin(workspace, file)
+  const stat = await statWorkspaceFile(workspace, inWorkspace)
   if (!stat.exists) throw new Error(`"${path}" does not exist`)
   if (stat.isSymlink || stat.isDir) throw new Error(`"${path}" is not a regular file`)
-  return (offset) => readWorkspaceFileChunk(root, path, offset, CHUNK_BYTES)
+  return (offset) => readWorkspaceFileChunk(workspace, inWorkspace, offset, CHUNK_BYTES, false)
 }
 
 async function readWhole(
@@ -61,6 +74,9 @@ async function readWhole(
   const parts: Blob[] = []
   let offset = 0
   let first: Awaited<ReturnType<ReadChunk>> | undefined
+  const busy = () => new Error(`"${path}" is still being written`)
+  const changed = (chunk: Awaited<ReturnType<ReadChunk>>) =>
+    chunk.size !== first?.size || chunk.version !== first.version
   while (true) {
     signal?.throwIfAborted()
     const chunk = await read(offset)
@@ -68,12 +84,14 @@ async function readWhole(
     if (chunk.size === 0) throw new Error(`"${path}" is empty`)
     if (chunk.size > maxBytes) throw new Error(`"${path}" is larger than ${maxBytes} bytes`)
     const cut = chunk.bytesRead === 0 && !chunk.eof
-    if (cut || chunk.size !== first.size || chunk.version !== first.version) {
-      throw new Error(`"${path}" is still being written`)
-    }
+    if (cut || changed(chunk)) throw busy()
     parts.push(new Blob([decodeBase64(chunk.dataBase64) as Uint8Array<ArrayBuffer>]))
     offset += chunk.bytesRead
-    if (chunk.eof) return parts
+    if (!chunk.eof) continue
+    await sleep(SETTLE_MS, signal)
+    signal?.throwIfAborted()
+    if (changed(await read(offset))) throw busy()
+    return parts
   }
 }
 

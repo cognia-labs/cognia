@@ -37,11 +37,17 @@ jest.mock("./client", () => ({
   listNativePersistentProcesses: (pluginId: string) => mockRecords(pluginId),
 }))
 
+const mockStat = jest.fn<Promise<{ exists: boolean; isDir: boolean }>, [string, string]>()
+jest.mock("@/lib/files/workspace-fs", () => ({
+  statWorkspaceFile: (root: string, path: string) => mockStat(root, path),
+}))
+
 import { forgetIssuedRoots, noteIssuedRoot } from "@/lib/plugin/workspace/issued-roots"
 import {
   captureStartOrigin,
   conversationDirectory,
   conversationOfStart,
+  resolveStartPlace,
   resolveStartRoot as resolveOrigin,
   sessionRunsHere,
 } from "./place"
@@ -64,6 +70,7 @@ beforeEach(() => {
   mockRemote.mockReset().mockReturnValue(false)
   mockOpenRoots.mockReset().mockResolvedValue(["/project"])
   mockRecords.mockReset().mockResolvedValue([])
+  mockStat.mockReset().mockResolvedValue({ exists: true, isDir: true })
   forgetIssuedRoots("demo")
 })
 
@@ -160,6 +167,38 @@ describe("resolveStartRoot", () => {
     await expect(start("/cache/clone")).rejects.toThrow("/cache/clone")
     noteIssuedRoot("demo", { root: "/cache/clone", origin: "clone" })
     await expect(start("/cache/clone")).resolves.toBe("/cache/clone")
+  })
+
+  it("follows a folder in a workspace to where it really is", async () => {
+    const place = (root: string) =>
+      resolveStartPlace("demo", captureStartOrigin("demo", { workspace: { root } }))
+    mockOpenRoots.mockResolvedValue(["/project/apps", "/project"])
+    await expect(place("/project/apps/web")).resolves.toEqual({
+      root: "/project/apps/web",
+      workspace: "/project",
+    })
+    expect(mockStat).toHaveBeenCalledWith("/project", "apps/web")
+
+    // The Host refuses to look at a link that leads out, and reports others as links.
+    for (const answer of [
+      Promise.reject(new Error("path escapes workspace")),
+      Promise.resolve({ exists: true, isDir: false }),
+      Promise.resolve({ exists: false, isDir: false }),
+    ]) {
+      mockStat.mockReturnValueOnce(answer)
+      await expect(place("/project/link")).rejects.toMatchObject({
+        reason: "directory_outside_workspace",
+      })
+    }
+
+    // A directory that the Host gave out itself is taken as it is.
+    mockStat.mockClear()
+    noteIssuedRoot("demo", { root: "/project/link", origin: "clone" })
+    await expect(place("/project/link/")).resolves.toEqual({
+      root: "/project/link/",
+      workspace: "/project/link/",
+    })
+    expect(mockStat).not.toHaveBeenCalled()
   })
 
   it("lets a plugin start again where a process of its own ran", async () => {

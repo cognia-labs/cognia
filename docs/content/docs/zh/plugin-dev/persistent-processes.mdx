@@ -152,12 +152,13 @@ const file = await ctx.files.deliver({ path: "captures/run.mp4", chatSessionId }
 await ctx.fs.remove("captures/run.mp4")
 ```
 
-`deliver` 需要 `filesystem:read` 和 `session:write`。仍在写入的文件会被拒绝。传入 `from: "call"` 时，路径从当前工具调用所在的目录算起，例如交付用户工作区里的构建产物。
+`deliver` 需要 `filesystem:read` 和 `session:write`。程序必须已经写完文件，仍在变化的文件会被拒绝。链接、工作区以外的文件，以及可能含有凭据的文件（例如 `.git` 里的任何内容）也会被拒绝。传入 `from: "call"` 时，路径从当前工具调用所在的目录算起，例如交付用户工作区里的构建产物。
 
 ## 在会话旁边显示
 
 `openPreview` 在单独的标签页里显示声明的页面，并返回这个标签页。实例 id 就是句柄：
 再次调用会把同一个标签页带到前面，`getPreview` 查找它，`closePreview` 关闭它。
+传入另一个 `chatSessionId` 时，页面也会在那个会话里打开，`closePreview` 会全部关闭。
 
 ```ts
 const tab = await ctx.persistentProcesses.openPreview(instanceId, { chatSessionId })
@@ -165,7 +166,8 @@ const tab = await ctx.persistentProcesses.openPreview(instanceId, { chatSessionI
 await ctx.persistentProcesses.closePreview(instanceId)
 ```
 
-标签页显示的还是这个页面所在的站点时，它属于你的插件。用户在里面打开了别的站点后，
+标签页显示的还是这个页面所在的站点时，它属于你的插件。Agent 可以查看和操作这个页面，
+但打开其他站点时会使用自己的标签页。用户在里面打开了别的站点后，
 `getPreview` 返回 `null`，`closePreview` 也不会关闭它。进程停止后标签页仍然保留，
 不再需要时请自行关闭。其他 http 或 https 地址可以用 `ctx.browser.openTab`、`listTabs`、
 `showTab`、`closeTab` 和 `onTabClosed` 做同样的事。

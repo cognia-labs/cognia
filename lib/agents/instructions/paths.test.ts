@@ -7,6 +7,7 @@ import {
   isRoot,
   pathKey,
   isDescendant,
+  pathWithin,
   ancestorChain,
   relLabel,
 } from "./paths"
@@ -25,6 +26,16 @@ describe("stripTrailingSep", () => {
     expect(stripTrailingSep("C:\\a\\")).toBe("C:\\a")
     expect(stripTrailingSep("/")).toBe("/")
     expect(stripTrailingSep("C:\\")).toBe("C:\\")
+  })
+})
+
+describe("pathWithin", () => {
+  it("names a path from the directory it is in", () => {
+    expect(pathWithin("/a", "/a/b/c.md")).toBe("b/c.md")
+    expect(pathWithin("/a/", "/a/b/")).toBe("b")
+    expect(pathWithin("/", "/a/b")).toBe("a/b")
+    expect(pathWithin("C:\\Proj", "c:\\proj\\src\\x.ts")).toBe("src\\x.ts")
+    expect(pathWithin("/a", "/a")).toBe("")
   })
 })
 

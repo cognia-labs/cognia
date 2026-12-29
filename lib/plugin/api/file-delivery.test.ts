@@ -17,11 +17,18 @@ jest.mock("@/lib/plugin/persistent-processes/place", () => {
   const actual = jest.requireActual("@/lib/plugin/persistent-processes/place")
   return {
     ...actual,
-    resolveStartRoot: jest.fn(async (_plugin: string, origin: { invocationId?: string }) =>
-      origin.invocationId ? `/work/${origin.invocationId}` : "/work/named"
+    resolveStartPlace: jest.fn(
+      async (_plugin: string, { invocationId, workspace }: StartOrigin) => {
+        const root = workspace && "root" in workspace ? workspace.root : `/work/${invocationId}`
+        return { root, workspace: root.startsWith("/project/") ? "/project" : root }
+      }
     ),
   }
 })
+const mockSleep = jest.fn<Promise<void>, [number, AbortSignal?]>()
+jest.mock("@/lib/sync/scheduling", () => ({
+  sleep: (...args: [number, AbortSignal?]) => mockSleep(...args),
+}))
 const mockSession = jest.fn<Promise<unknown>, [string]>()
 jest.mock("@/lib/db/sessions", () => ({ getSession: (id: string) => mockSession(id) }))
 const mockPut = jest.fn()
@@ -45,7 +52,7 @@ jest.mock("./api-permission-gate", () => ({
 
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
 
-import { resolveStartRoot } from "@/lib/plugin/persistent-processes/place"
+import { resolveStartPlace, type StartOrigin } from "@/lib/plugin/persistent-processes/place"
 import { deliverPluginFile, showDeliveredFile } from "./file-delivery"
 
 const slice = (content: string, offset: number, over: object = {}) => {
@@ -68,6 +75,7 @@ beforeEach(() => {
   mockContext = undefined
   mockLinks = { showUpload: mockShow }
   mockConsent.mockResolvedValue(undefined)
+  mockSleep.mockResolvedValue(undefined)
   mockSession.mockResolvedValue({ id: "chat" })
   mockStat.mockResolvedValue({ exists: true, isDir: false, isSymlink: false, size: 10 })
   mockInvoke.mockImplementation(async (_plugin, _api, { offset }) => slice("0123456789", offset))
@@ -85,6 +93,7 @@ it("stores a file from the plugin's data as an attachment, slice by slice", asyn
     ["fs:readChunk", "clips/run.mp4", 0],
     ["fs:readChunk", "clips/run.mp4", 4],
     ["fs:readChunk", "clips/run.mp4", 8],
+    ["fs:readChunk", "clips/run.mp4", 10],
   ])
   const { sessionId, assetId, filename, blob } = mockPut.mock.calls[0][0]
   expect({ sessionId, filename }).toEqual({ sessionId: "chat", filename: "run.mp4" })
@@ -118,7 +127,33 @@ it("reads the workspace of a named conversation and gives it the file", async ()
   await expect(deliver({ path: "out/a.txt", from })).resolves.toMatchObject({
     chatSessionId: "chat-3",
   })
-  expect(resolveStartRoot).toHaveBeenCalledWith("dev", { workspace: from, invocationId: undefined })
+  expect(resolveStartPlace).toHaveBeenCalledWith("dev", {
+    workspace: from,
+    invocationId: undefined,
+  })
+})
+
+it("reads a named folder from the workspace around it, where the Host checks the links", async () => {
+  const from = { root: "/project/apps/web" }
+  await deliver({ path: "out/a.txt", from, chatSessionId: "chat" })
+  expect(mockStat).toHaveBeenCalledWith("/project", "apps/web/out/a.txt")
+  expect(mockWorkspaceChunk.mock.calls[0]).toEqual([
+    "/project",
+    "apps/web/out/a.txt",
+    0,
+    expect.any(Number),
+    false,
+  ])
+})
+
+it.each([
+  ["/project/.git", "config", "may hold credentials"],
+  ["/home/.ssh", "known_hosts", "may hold credentials"],
+  ["/project/apps", "../.git/config", "leaves its folder"],
+  ["/project/apps", "web/../../secret.txt", "leaves its folder"],
+])("takes nothing out of %s as %s", async (root, path, reason) => {
+  await expect(deliver({ path, from: { root }, chatSessionId: "chat" })).rejects.toThrow(reason)
+  expect(mockStat).not.toHaveBeenCalled()
 })
 
 it("reads nothing without the permission", async () => {
@@ -135,6 +170,18 @@ it.each([
   mockInvoke.mockImplementation(async (_plugin, _api, { offset }) =>
     slice("0123456789", offset, offset ? over : {})
   )
+  await expect(deliver({ path: "a.mp4", chatSessionId: "chat" })).rejects.toThrow(
+    "still being written"
+  )
+  expect(mockPut).not.toHaveBeenCalled()
+})
+
+it("refuses a file that a program goes on writing to after its end was read", async () => {
+  let written = "0123"
+  mockInvoke.mockImplementation(async (_plugin, _api, { offset }) => slice(written, offset))
+  mockSleep.mockImplementation(async () => {
+    written = "0123456"
+  })
   await expect(deliver({ path: "a.mp4", chatSessionId: "chat" })).rejects.toThrow(
     "still being written"
   )

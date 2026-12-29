@@ -193,6 +193,12 @@ describe("read/write wrappers", () => {
       offset: 8,
       length: 4,
     })
+    callSpy.mockResolvedValueOnce(chunk)
+    await readWorkspaceFileChunk("/repo", "big.bin", 0, 4, false)
+    expect(callSpy).toHaveBeenLastCalledWith(
+      "fs_read_workspace_file_chunk",
+      expect.objectContaining({ allowSensitive: false })
+    )
   })
 
   it("writeWorkspaceFile stays unconditional and discards the host result", async () => {

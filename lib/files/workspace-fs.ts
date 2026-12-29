@@ -327,13 +327,16 @@ export async function readWorkspaceFileChunk(
   root: string,
   relPath: string,
   offset: number,
-  length: number
+  length: number,
+  /** Desktop-only: narrow the trusted Tauri reader to its sensitive-file floor. */
+  allowSensitive?: false
 ): Promise<WorkspaceFileChunk> {
   return transport.call<WorkspaceFileChunk>("fs_read_workspace_file_chunk", {
     ...workspaceRootArgs(root),
     relPath,
     offset,
     length,
+    ...(allowSensitive === false ? { allowSensitive } : {}),
   })
 }
 
