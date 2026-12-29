@@ -10458,6 +10458,20 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
+                "id": "fs.resolvePath",
+                "name": "resolvePath",
+                "requiredPermissions": [
+                    "filesystem:read",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
                 "id": "fs.watch",
                 "name": "watch",
                 "requiredPermissions": [
@@ -20368,6 +20382,35 @@ API_NAMESPACE_CONTRACTS = [
                     "filesystem:read",
                 ],
                 "consentTier": "none",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "files.deliver",
+                "name": "deliver",
+                "requiredPermissions": [
+                    "filesystem:read",
+                    "session:write",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": True,
+                "resourceEffect": {
+                    "kind": "host-owned",
+                },
+            },
+            {
+                "id": "files.showDelivered",
+                "name": "showDelivered",
+                "requiredPermissions": [
+                    "session:read",
+                ],
+                "consentTier": "policy",
                 "risk": "low",
                 "idempotent": True,
                 "cancellable": False,

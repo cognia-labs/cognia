@@ -1314,6 +1314,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.fs.stat": {
     kind: "none",
   },
+  "ctx.fs.resolvePath": {
+    kind: "none",
+  },
   "ctx.fs.watch": {
     kind: "returned-disposer",
   },
@@ -3113,6 +3116,12 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.files.readAttachment": {
     kind: "none",
   },
+  "ctx.files.deliver": {
+    kind: "host-owned",
+  },
+  "ctx.files.showDelivered": {
+    kind: "none",
+  },
   "ctx.skills.listBuiltIns": {
     kind: "none",
   },
@@ -3190,6 +3199,17 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   },
 } as const
 export const PLUGIN_API_WIRE_OPS = {
+  "fs:readChunk": {
+    id: "fs:readChunk",
+    idempotent: true,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: ["filesystem:read"],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
   "shell:spawn": {
     id: "shell:spawn",
     idempotent: false,

@@ -2152,6 +2152,7 @@ const FS_GUARD_MAP: Partial<Record<keyof PluginFileSystemAPI, PluginPermission>>
   readDir: "filesystem:read",
   stat: "filesystem:read",
   watch: "filesystem:read",
+  resolvePath: "filesystem:read",
   writeText: "filesystem:write",
   writeBinary: "filesystem:write",
   writeJson: "filesystem:write",
@@ -2699,6 +2700,12 @@ function createFileSystemAPI(pluginId: string): PluginFileSystemAPI {
           )
         )
       }
+    },
+
+    resolvePath: (path: string) => {
+      rateLimiter.check(pluginId, "fs:read")
+      if (!isPluginGatewayAvailable()) return notSupported("fs:resolvePath")
+      return invokePluginApi<string>(pluginId, "fs:resolvePath", { path })
     },
 
     getDataDir: () => dataDir,

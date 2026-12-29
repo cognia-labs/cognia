@@ -118,6 +118,8 @@ cognia plugin contract --plugin-type frontend --plugin-type hybrid --json
 
 `ctx.files.save({ suggestedName, mimeType, bytes })` 在每个外壳上都会把文件存到用户找得到的位置——桌面端弹出保存对话框，移动端写入 `Documents/cognia/exports/`，Web 端触发下载——并返回 `{ saved, platform, location }`，工具可以据此告诉用户文件在哪。
 
+`ctx.files.deliver({ path, chatSessionId })` 把程序写好的文件交给会话，最大 500 MB，内容不经过插件。用户在会话的文件列表里能找到它，`ctx.files.showDelivered(file)` 会在那里打开它。参见[一直写文件的程序](./persistent-processes#一直写文件直到被停止的程序)。
+
 ### 测试
 
 `@cognia/plugin-sdk/testing` 的 `createTestPluginContext()` 会按契约目录构建一个完整挂载的 context：每个方法都有记录调用的 stub，`storage` 与 `secrets` 是内存实现，`lifecycle.onDispose` 收集的清理函数可以执行，并支持按命名空间 `overrides`。请用它代替手写的 `{ … } as never` 局部 context——对始终存在的 API 使用可选链，正是这样混进插件代码的。

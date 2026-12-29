@@ -3,7 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::{
     ffi::OsString,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
 };
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
@@ -263,6 +263,61 @@ pub(crate) fn read_existing_plugin_file_bounded(
     Ok(bytes)
 }
 
+/// One slice of a file, and what the file was when the slice was read.
+pub(crate) struct PluginFileChunk {
+    pub bytes: Vec<u8>,
+    pub size: u64,
+    /// Changes whenever the file is written.
+    pub version: String,
+}
+
+/// Read up to `length` bytes at `offset`, for a file too large to read whole.
+/// Refuses a file that is written meanwhile. Past the end the slice is empty.
+pub(crate) fn read_existing_plugin_file_chunk(
+    root: &Path,
+    value: &str,
+    offset: u64,
+    length: usize,
+) -> Result<PluginFileChunk, String> {
+    let relative = validate_plugin_relative_path(value)?;
+    let (dir, file_name) = open_parent_dir(root, &relative, false)?;
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    let mut file = dir
+        .open_with(&file_name, &options)
+        .map_err(|error| format!("open plugin file without following links: {error}"))?;
+    let look = |file: &cap_std::fs::File| -> Result<(u64, String), String> {
+        let metadata = file
+            .metadata()
+            .map_err(|error| format!("stat opened plugin file: {error}"))?;
+        if !metadata.is_file() {
+            return Err("opened plugin entry is not a regular file".into());
+        }
+        let written = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.into_std().duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        Ok((metadata.len(), format!("{}:{written}", metadata.len())))
+    };
+    let (size, version) = look(&file)?;
+    let mut bytes = Vec::with_capacity(size.saturating_sub(offset).min(length as u64) as usize);
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| format!("seek in opened plugin file: {error}"))?;
+    (&mut file)
+        .take(length as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("read opened plugin file: {error}"))?;
+    if look(&file)?.1 != version {
+        return Err("plugin file changed while it was read".into());
+    }
+    Ok(PluginFileChunk {
+        bytes,
+        size,
+        version,
+    })
+}
+
 /// Resolve and read a native plugin entry through the same no-follow handle.
 pub(crate) fn read_existing_plugin_file(root: &Path, value: &str) -> Result<Vec<u8>, String> {
     let relative = validate_plugin_relative_path(value)?;
@@ -412,6 +467,38 @@ mod tests {
         assert!(error.starts_with(PLUGIN_FILE_TOO_LARGE));
         assert!(error.contains("exceeds maximum allowed size of 15 bytes"));
         assert!(read_existing_plugin_file_bounded(root.path(), "assets/icon.png", 0).is_err());
+    }
+
+    #[test]
+    fn a_large_file_is_read_in_slices_that_notice_a_write_in_between() {
+        let root = tempfile::tempdir().unwrap();
+        write_plugin_file(root.path(), "out/clip.mp4", b"0123456789").unwrap();
+        let read = |offset| read_existing_plugin_file_chunk(root.path(), "out/clip.mp4", offset, 4);
+        let first = read(0).unwrap();
+        assert_eq!((first.bytes.as_slice(), first.size), (&b"0123"[..], 10));
+        let last = read(8).unwrap();
+        assert_eq!(last.bytes, b"89");
+        assert_eq!(last.version, first.version);
+        assert!(read(10).unwrap().bytes.is_empty());
+
+        append_plugin_file(root.path(), "out/clip.mp4", b"more").unwrap();
+        assert_ne!(read(0).unwrap().version, first.version);
+        assert!(read_existing_plugin_file_chunk(root.path(), "out", 0, 4).is_err());
+        assert!(read_existing_plugin_file_chunk(root.path(), "../clip.mp4", 0, 4).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slice_is_never_read_through_a_link() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), b"secret").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret"), root.path().join("file"))
+            .unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("dir")).unwrap();
+        for path in ["file", "dir/secret"] {
+            assert!(read_existing_plugin_file_chunk(root.path(), path, 0, 4).is_err());
+        }
     }
 
     #[test]

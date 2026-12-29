@@ -3597,6 +3597,11 @@ export interface PluginFileSystemAPI {
   stat: (path: string) => Promise<FileStat>
   /** Watch for file changes */
   watch: (path: string, callback: (event: FileWatchEvent) => void) => () => void
+  /**
+   * The absolute path of `path` on the Host's machine, to tell a program where
+   * to read or write. `.` is the folder itself. Nothing has to be there yet.
+   */
+  resolvePath: (path: string) => Promise<string>
   /** Get plugin data directory */
   getDataDir: () => string
   /** Get plugin cache directory */
@@ -5650,6 +5655,40 @@ export interface PluginFileHandle {
   bytes: Uint8Array
 }
 
+export interface PluginFileDeliverOptions {
+  /** The file, relative to `from`. A link is refused. */
+  path: string
+  /**
+   * The folder that `path` starts in. `data`, the default, is the one of
+   * `ctx.fs`. `call`: where the running tool call works. Otherwise a workspace
+   * from `ctx.workspace`, or the one that a conversation works in.
+   */
+  from?:
+    | "data"
+    | "call"
+    | Pick<import("../../lib/plugin/workspace/acquire").PluginWorkspaceHandle, "root">
+    | { sessionId: string }
+  /** The conversation that gets the file. Default: the one that `from` or the tool call names. */
+  chatSessionId?: string
+  /** The id that the Host gave the tool call (`context.invocationId`). */
+  invocationId?: string
+  /** Default: the name in `path`. */
+  name?: string
+  /** Default: by the extension of the name. */
+  mimeType?: string
+  signal?: AbortSignal
+}
+
+/** An attachment of a conversation. The user finds it in the conversation's files. */
+export interface PluginDeliveredFile {
+  id: string
+  chatSessionId: string
+  name: string
+  mimeType: string
+  size: number
+  sha256: string
+}
+
 export interface PluginFilesAPI {
   open: (options?: {
     accept?: string[]
@@ -5669,6 +5708,18 @@ export interface PluginFilesAPI {
     location?: string
   }>
   readAttachment: (handle: string) => Promise<PluginFileHandle>
+  /**
+   * Give a conversation a file that a program made, such as a recording, a
+   * build or a report, up to 500 MB. The Host copies it, so the original may be
+   * removed afterwards. Rejects while something still writes to the file: stop
+   * the program first.
+   */
+  deliver: (options: PluginFileDeliverOptions) => Promise<PluginDeliveredFile>
+  /**
+   * Show a file that the plugin delivered in the files of its conversation.
+   * False when that conversation is not on screen or the user removed the file.
+   */
+  showDelivered: (file: Pick<PluginDeliveredFile, "id" | "chatSessionId">) => Promise<boolean>
 }
 
 export interface PluginBuiltInSkillSummary {

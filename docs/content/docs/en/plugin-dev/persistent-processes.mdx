@@ -126,6 +126,46 @@ plugin's data.
 
 A text value that begins with `-` is refused, so a value never becomes a flag.
 
+### A program that writes a file until it is stopped
+
+`ctx.fs.resolvePath` gives the program an absolute path in the plugin's own data.
+`SIGINT` lets most recorders finish the file before they end. Then
+`ctx.files.deliver` puts it among the files of the conversation.
+
+```json
+{
+  "id": "capture",
+  "label": "Capture",
+  "scope": "app",
+  "program": { "kind": "requires", "name": "ffmpeg" },
+  "argv": [{ "literal": "-i" }, { "param": "source" }, { "param": "target" }],
+  "parameters": {
+    "type": "object",
+    "properties": { "source": { "type": "string" }, "target": { "type": "string" } },
+    "required": ["source", "target"]
+  },
+  "keyParam": "source",
+  "ready": { "kind": "alive", "afterMs": 1000 },
+  "stop": { "signal": "SIGINT", "timeoutMs": 10000 }
+}
+```
+
+```ts
+await ctx.fs.mkdir("captures")
+const target = await ctx.fs.resolvePath("captures/run.mp4")
+const { instanceId } = await ctx.persistentProcesses.start("capture", {
+  params: { source, target },
+})
+// later
+await ctx.persistentProcesses.stop(instanceId)
+const file = await ctx.files.deliver({ path: "captures/run.mp4", chatSessionId })
+await ctx.fs.remove("captures/run.mp4")
+```
+
+`deliver` needs `filesystem:read` and `session:write`. It refuses a file that is
+still being written. With `from: "call"` the path starts in the directory of the
+running tool call instead, for example for a build in the user's workspace.
+
 ## Show it beside the conversation
 
 `openPreview` shows the declared page in a tab of its own, and answers with the

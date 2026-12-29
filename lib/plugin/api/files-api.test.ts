@@ -9,6 +9,12 @@ jest.mock("@/lib/files/file-bridge", () => ({
   saveBinaryFileAs: jest.fn(),
 }))
 
+const mockDeliver = jest.fn()
+jest.mock("./file-delivery", () => ({
+  deliverPluginFile: (...args: unknown[]) => mockDeliver(...args),
+  showDeliveredFile: jest.fn(async () => true),
+}))
+
 import { pickAndReadBinaryFiles, saveBinaryFileAs } from "@/lib/files/file-bridge"
 import { saveExport } from "@/lib/files/save-export"
 import { isCapacitor, isTauri } from "@/lib/platform/detect"
@@ -196,4 +202,33 @@ test("evicts oldest attachment handles when entry cap is exceeded", async () => 
   await expect(api.readAttachment(handles[0]!)).rejects.toThrow("not authorized")
   await expect(api.readAttachment(handles[65]!)).resolves.toMatchObject({ name: "f-65.txt" })
   revokePluginFileHandles("office")
+})
+
+it("delivers a file with the media type of its name, and says why it could not", async () => {
+  mockDeliver.mockImplementationOnce(async (_plugin, _options, mimeTypeOf) => ({
+    mimeType: mimeTypeOf("run.mp4"),
+  }))
+  const options = { path: "run.mp4", chatSessionId: "chat" }
+  await expect(createFilesAPI("office").deliver(options)).resolves.toEqual({
+    mimeType: "video/mp4",
+  })
+  mockDeliver.mockRejectedValueOnce(new Error('"run.mp4" is empty'))
+  await expect(createFilesAPI("office").deliver(options)).rejects.toThrow(
+    'files.deliver failed: "run.mp4" is empty'
+  )
+})
+
+it("passes a cancelled delivery on as it is", async () => {
+  const signal = AbortSignal.abort(new DOMException("stop", "AbortError"))
+  mockDeliver.mockRejectedValueOnce(new Error("late"))
+  await expect(
+    createFilesAPI("office").deliver({ path: "run.mp4", chatSessionId: "chat", signal })
+  ).rejects.toMatchObject({ name: "AbortError" })
+})
+
+it("shows a delivered file only with access to conversations", async () => {
+  const file = { id: "plugin-file:office:1", chatSessionId: "chat" }
+  expect(() => createFilesAPI("office").showDelivered(file)).toThrow("session:read")
+  initializePluginPermissions("office", ["session:read"])
+  await expect(createFilesAPI("office").showDelivered(file)).resolves.toBe(true)
 })

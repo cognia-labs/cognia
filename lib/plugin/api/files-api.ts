@@ -4,6 +4,7 @@ import { saveExport } from "@/lib/files/save-export"
 import { isCapacitor, isTauri } from "@/lib/platform/detect"
 import type { PluginFileHandle, PluginFilesAPI } from "@cognia/plugin-contract/types/plugin/index"
 import { createApiGuardedAPI } from "./api-permission-gate"
+import { deliverPluginFile, showDeliveredFile } from "./file-delivery"
 
 const DEFAULT_MAX_BYTES = 25 * 1024 * 1024
 const MAX_ATTACHMENT_HANDLE_ENTRIES = 64
@@ -271,6 +272,16 @@ export function createFilesAPI(pluginId: string): PluginFilesAPI {
       }
       return entry.file
     },
+    deliver: async (options) => {
+      try {
+        return await deliverPluginFile(pluginId, options, (name) => inferMime(name, undefined))
+      } catch (error) {
+        options.signal?.throwIfAborted()
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new Error(`files.deliver failed: ${reason}`, { cause: error })
+      }
+    },
+    showDelivered: (file) => showDeliveredFile(pluginId, file),
   }
 
   return createApiGuardedAPI(
@@ -280,7 +291,10 @@ export function createFilesAPI(pluginId: string): PluginFilesAPI {
       open: "filesystem:read",
       readAttachment: "filesystem:read",
       save: "filesystem:write",
+      showDelivered: "session:read",
     },
-    { unguarded: [] }
+    // `deliver` asks for its two permissions itself, after it has noted which
+    // tool call it belongs to: another one may run once the user has answered.
+    { unguarded: ["deliver"] }
   )
 }

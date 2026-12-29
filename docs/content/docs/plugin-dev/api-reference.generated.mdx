@@ -44,7 +44,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.export` | 8 | `export:session`, `export:project` | frontend, hybrid | internal |
 | `ctx.extensions` | 8 | `extension:ui` | frontend, hybrid | internal |
 | `ctx.externalAgents` | 21 | `agent:external:read`, `agent:external:manage` | frontend, hybrid, python | sensitive |
-| `ctx.fs` | 18 | `filesystem:write`, `filesystem:read` | frontend, hybrid, python | sensitive |
+| `ctx.fs` | 19 | `filesystem:write`, `filesystem:read` | frontend, hybrid, python | sensitive |
 | `ctx.git` | 33 | `git:read`, `git:write` | frontend, hybrid, python | internal |
 | `ctx.glance` | 3 | None | frontend, hybrid, python | internal |
 | `ctx.goals` | 17 | `goal:write`, `goal:read` | frontend, hybrid | internal |
@@ -105,7 +105,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.workspace` | 11 | `filesystem:read`, `network:fetch`, `git:read`, `filesystem:write`, `git:write`, `integrations:execute` | frontend, hybrid, python | internal |
 | `ctx.nodeRuntime` | 5 | `filesystem:read`, `filesystem:write`, `shell:execute`, `network:fetch` | frontend, hybrid, python | internal |
 | `ctx.libraries` | 6 | `ipc:call` | frontend, hybrid, python | internal |
-| `ctx.files` | 3 | `filesystem:read`, `filesystem:write` | frontend, hybrid | sensitive |
+| `ctx.files` | 5 | `filesystem:read`, `filesystem:write`, `session:write`, `session:read` | frontend, hybrid | sensitive |
 | `ctx.skills` | 2 | `builtin-skills:invoke` | frontend, hybrid | sensitive |
 | `ctx.plans` | 18 | `plan:read`, `plan:write` | frontend, hybrid | sensitive |
 | `ctx.hooks` | 5 | None | frontend, hybrid, python | internal |
@@ -673,6 +673,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `fs.readText` | `filesystem:read` | medium | Yes | frontend, hybrid, python |
 | `fs.remove` | `filesystem:write` | high | No | frontend, hybrid, python |
 | `fs.stat` | `filesystem:read` | medium | No | frontend, hybrid, python |
+| `fs.resolvePath` | `filesystem:read` | medium | Yes | frontend, hybrid, python |
 | `fs.watch` | `filesystem:read` | medium | No | frontend, hybrid |
 | `fs.writeBinary` | `filesystem:write` | high | No | frontend, hybrid, python |
 | `fs.writeJson` | `filesystem:write` | high | No | frontend, hybrid, python |
@@ -1575,6 +1576,8 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `files.open` | `filesystem:read` | medium | No | frontend, hybrid |
 | `files.save` | `filesystem:write` | high | No | frontend, hybrid |
 | `files.readAttachment` | `filesystem:read` | low | Yes | frontend, hybrid |
+| `files.deliver` | `filesystem:read`, `session:write` | medium | No | frontend, hybrid |
+| `files.showDelivered` | `session:read` | low | Yes | frontend, hybrid |
 
 ## `ctx.skills`
 

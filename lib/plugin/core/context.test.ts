@@ -5604,6 +5604,35 @@ describe("F2 retained plugin instance exposure", () => {
       )
     })
 
+    it("asks the Host for the absolute path of a file in the plugin's data", async () => {
+      mockIsTauri.mockReturnValue(true)
+      resetPermissionGuard()
+      getPermissionGuard().grant("path-fs", "filesystem:read", { grantedBy: "user" })
+      const ctx = createPluginContext(
+        createMockPlugin({ manifest: { ...mockManifest, id: "path-fs" } }),
+        mockManager
+      )
+      const mockInvoke = invoke as jest.MockedFunction<typeof invoke>
+      mockInvoke.mockReset().mockResolvedValue({
+        success: true,
+        data: "/data/path-fs/clips/run.mp4",
+        requestId: "req-path",
+        runtimeVersion: "2.0.0",
+        compat: { sdkVersion: "2.0.0", minSupportedSdk: "2.0.0", compatible: true },
+      })
+
+      await expect(ctx.fs.resolvePath("clips/run.mp4")).resolves.toBe("/data/path-fs/clips/run.mp4")
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "plugin_api_invoke",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            api: "fs:resolvePath",
+            payload: { path: "clips/run.mp4" },
+          }),
+        })
+      )
+    })
+
     it("P0-11: db.transaction generates unique txIds and preserves original error when rollback fails", async () => {
       mockIsTauri.mockReturnValue(true)
       resetPermissionGuard()

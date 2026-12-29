@@ -118,6 +118,42 @@ description: 声明一个长期运行的本地进程，例如开发服务器、�
 
 以 `-` 开头的文本取值会被拒绝，因此取值不会变成程序的选项。
 
+### 一直写文件、直到被停止的程序
+
+`ctx.fs.resolvePath` 给出插件自有数据目录里的绝对路径，供程序写入。`SIGINT` 能让大多数录制程序先把文件写完整再退出。之后用 `ctx.files.deliver` 把文件放进会话的文件列表。
+
+```json
+{
+  "id": "capture",
+  "label": "录制",
+  "scope": "app",
+  "program": { "kind": "requires", "name": "ffmpeg" },
+  "argv": [{ "literal": "-i" }, { "param": "source" }, { "param": "target" }],
+  "parameters": {
+    "type": "object",
+    "properties": { "source": { "type": "string" }, "target": { "type": "string" } },
+    "required": ["source", "target"]
+  },
+  "keyParam": "source",
+  "ready": { "kind": "alive", "afterMs": 1000 },
+  "stop": { "signal": "SIGINT", "timeoutMs": 10000 }
+}
+```
+
+```ts
+await ctx.fs.mkdir("captures")
+const target = await ctx.fs.resolvePath("captures/run.mp4")
+const { instanceId } = await ctx.persistentProcesses.start("capture", {
+  params: { source, target },
+})
+// later
+await ctx.persistentProcesses.stop(instanceId)
+const file = await ctx.files.deliver({ path: "captures/run.mp4", chatSessionId })
+await ctx.fs.remove("captures/run.mp4")
+```
+
+`deliver` 需要 `filesystem:read` 和 `session:write`。仍在写入的文件会被拒绝。传入 `from: "call"` 时，路径从当前工具调用所在的目录算起，例如交付用户工作区里的构建产物。
+
 ## 在会话旁边显示
 
 `openPreview` 在单独的标签页里显示声明的页面，并返回这个标签页。实例 id 就是句柄：

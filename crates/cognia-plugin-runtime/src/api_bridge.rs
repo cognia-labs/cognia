@@ -317,6 +317,7 @@ fn payload_bool(payload: &Value, key: &str, default: bool) -> bool {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const MAX_PLUGIN_FS_READ_BYTES: usize = 32 * 1024 * 1024; // 32 MiB hard read ceiling
+const MAX_PLUGIN_FS_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_SHELL_OUTPUT_BYTES: usize = 4 * 1024 * 1024; // 4 MiB cap per stream
 pub(crate) const MAX_SHELL_TIMEOUT_MS: u64 = 600_000; // 10 min hard timeout cap
 
@@ -392,6 +393,42 @@ fn handle_fs(
             )
             .map_err(|e| PluginApiError::internal(format!("fs:readBinary: {e}")))?;
             Ok(encode_binary_payload(bytes, payload))
+        }
+        "readChunk" => {
+            use base64::Engine;
+            let relative = payload_str(payload, "path")?;
+            resolve_scoped(state, plugin_id, &relative)?;
+            let number = |key: &str| {
+                payload.get(key).and_then(Value::as_u64).ok_or_else(|| {
+                    PluginApiError::invalid(format!("missing number field \"{key}\""))
+                })
+            };
+            let offset = number("offset")?;
+            let chunk = crate::contained_path::read_existing_plugin_file_chunk(
+                &plugin_files_dir(state, plugin_id)?,
+                &relative,
+                offset,
+                number("length")?.min(MAX_PLUGIN_FS_CHUNK_BYTES) as usize,
+            )
+            .map_err(|e| PluginApiError::internal(format!("fs:readChunk: {e}")))?;
+            let end = offset.saturating_add(chunk.bytes.len() as u64);
+            Ok(json!({
+                "dataBase64": base64::engine::general_purpose::STANDARD.encode(&chunk.bytes),
+                "offset": offset,
+                "bytesRead": chunk.bytes.len(),
+                "size": chunk.size,
+                "eof": end >= chunk.size,
+                "version": chunk.version,
+            }))
+        }
+        "resolvePath" => {
+            let relative = payload_str(payload, "path")?;
+            let path = if crate::contained_path::is_plugin_root_selector(&relative) {
+                plugin_files_dir(state, plugin_id)?
+            } else {
+                resolve_scoped(state, plugin_id, &relative)?
+            };
+            Ok(json!(path.to_string_lossy()))
         }
         "writeText" => {
             let relative = payload_str(payload, "path")?;
@@ -2425,9 +2462,10 @@ fn required_permission(domain: &str, op: &str) -> Option<&'static str> {
     match (domain, op) {
         ("nodeRuntime", "status") => Some("filesystem:read"),
         ("nodeRuntime", "prepare" | "cancel" | "probe" | "remove") => Some("shell:execute"),
-        ("fs", "readText" | "readBinary" | "exists" | "readDir" | "stat") => {
-            Some("filesystem:read")
-        }
+        (
+            "fs",
+            "readText" | "readBinary" | "readChunk" | "resolvePath" | "exists" | "readDir" | "stat",
+        ) => Some("filesystem:read"),
         ("fs", "writeText" | "appendText" | "writeBinary" | "mkdir" | "copy" | "move" | "remove") => {
             Some("filesystem:write")
         }
@@ -2917,6 +2955,8 @@ fn capability_table() -> Vec<PluginApiCapability> {
         ),
         cap("fs:readText", true, false, &["filesystem:read"]),
         cap("fs:readBinary", true, false, &["filesystem:read"]),
+        cap("fs:readChunk", true, false, &["filesystem:read"]),
+        cap("fs:resolvePath", true, false, &["filesystem:read"]),
         cap("fs:writeText", true, true, &["filesystem:write"]),
         cap("fs:appendText", true, true, &["filesystem:write"]),
         cap("fs:writeBinary", true, true, &["filesystem:write"]),
@@ -4154,6 +4194,48 @@ pub(crate) mod tests {
                 .contains("exceeds"));
         }
         assert!(!root.join("copy.txt").exists());
+    }
+
+    #[test]
+    fn a_program_gets_an_absolute_path_and_its_file_is_read_in_slices() {
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        let call = |op: &str, payload: Value| handle_fs(&state, "demo", op, &payload);
+        let folder = call("resolvePath", json!({ "path": "." })).unwrap();
+        let folder = PathBuf::from(folder.as_str().unwrap());
+        assert!(folder.is_absolute() && folder.is_dir());
+
+        // Nothing is there yet: the program makes the file.
+        call("mkdir", json!({ "path": "clips" })).unwrap();
+        let target = call("resolvePath", json!({ "path": "clips/run.mp4" })).unwrap();
+        let target = PathBuf::from(target.as_str().unwrap());
+        assert_eq!(target, folder.join("clips").join("run.mp4"));
+        std::fs::write(&target, b"abcdef").unwrap();
+
+        let chunk = |offset: u64| {
+            call(
+                "readChunk",
+                json!({ "path": "clips/run.mp4", "offset": offset, "length": 4 }),
+            )
+            .unwrap()
+        };
+        let first = chunk(0);
+        assert_eq!(first["dataBase64"], "YWJjZA==");
+        assert_eq!((&first["size"], &first["eof"]), (&json!(6), &json!(false)));
+        let last = chunk(4);
+        assert_eq!(
+            (&last["bytesRead"], &last["eof"]),
+            (&json!(2), &json!(true))
+        );
+        assert_eq!(last["version"], first["version"]);
+
+        for path in ["../other", "/etc/hosts", ""] {
+            assert!(
+                call("resolvePath", json!({ "path": path })).is_err(),
+                "{path}"
+            );
+        }
+        assert!(call("readChunk", json!({ "path": "clips/run.mp4" })).is_err());
     }
 
     #[tokio::test]

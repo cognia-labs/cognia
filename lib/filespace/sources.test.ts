@@ -75,6 +75,9 @@ describe("naming", () => {
     )
     expect(disambiguatedName("report.pdf", "attachment-99887766aabb")).toBe("report~99887766.pdf")
     expect(disambiguatedName("clip.mp4", "video-vjob_m9z12345_rand")).toBe("clip~m9z12345.mp4")
+    expect(disambiguatedName("clip.mp4", "plugin-file:my-plugin:k3j4h5g6f7")).toBe(
+      "clip~k3j4h5g6.mp4"
+    )
   })
 })
 

@@ -120,6 +120,8 @@ Everything else is bundled into the plugin. That is fine for ordinary libraries 
 
 `ctx.files.save({ suggestedName, mimeType, bytes })` saves where the user can find the file on every shell — a dialog on desktop, `Documents/cognia/exports/` on mobile, a download on web — and returns `{ saved, platform, location }` so a tool can say where it went.
 
+`ctx.files.deliver({ path, chatSessionId })` gives a conversation a file that a program wrote, up to 500 MB, without loading it into the plugin. The user finds it in the conversation's files, and `ctx.files.showDelivered(file)` opens it there. See [a program that writes a file](./persistent-processes#a-program-that-writes-a-file-until-it-is-stopped).
+
 ### Testing
 
 `createTestPluginContext()` from `@cognia/plugin-sdk/testing` returns a fully mounted context built from the contract catalog: recording stubs for every method, in-memory `storage` and `secrets`, `lifecycle.onDispose` disposers you can run, and per-namespace `overrides`. Test against it instead of a partial `{ … } as never` context, which is how optional chaining on always-present APIs creeps into plugin code.

@@ -486,6 +486,8 @@ export type {
   PluginContextAPI,
   PluginFilesAPI,
   PluginFileHandle,
+  PluginFileDeliverOptions,
+  PluginDeliveredFile,
   PluginSkillsAPI,
   PluginBuiltInSkillSummary,
 } from "@cognia/plugin-contract/types/plugin/plugin"

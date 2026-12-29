@@ -1,5 +1,5 @@
 // The `conversation-file-links` capability port (ADR-0222 §2, ADR-0250 §14):
-// copy a link to one file of a conversation, addressed inside its FileSpace.
+// point at one file of a conversation, addressed inside its FileSpace.
 // The filespace module (`lib/filespace/module.ts`) provides it. The chat
 // dock's editor asks for it instead of importing `lib/filespace/`, because
 // filespace already depends on the artifact module the dock lives in; with
@@ -20,6 +20,11 @@ export interface ConversationFileLinksPort {
    * lies in none of the conversation's mounts, so no link could open it.
    */
   copyLink(input: ConversationFileLinkInput): Promise<ConversationFileLinkResult>
+  /**
+   * Bring an upload forward in the files of the conversation. False when that
+   * conversation is not on screen or no longer has the upload.
+   */
+  showUpload(upload: { sessionId: string; assetId: string }): Promise<boolean>
 }
 
 declare module "@/lib/modules/ports" {

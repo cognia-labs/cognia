@@ -6962,6 +6962,18 @@
           }
         },
         {
+          "id": "fs.resolvePath",
+          "name": "resolvePath",
+          "requiredPermissions": ["filesystem:read"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
           "id": "fs.watch",
           "name": "watch",
           "requiredPermissions": ["filesystem:read"],
@@ -15380,6 +15392,30 @@
           "resourceEffect": {
             "kind": "none"
           }
+        },
+        {
+          "id": "files.deliver",
+          "name": "deliver",
+          "requiredPermissions": ["filesystem:read", "session:write"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": true,
+          "resourceEffect": {
+            "kind": "host-owned"
+          }
+        },
+        {
+          "id": "files.showDelivered",
+          "name": "showDelivered",
+          "requiredPermissions": ["session:read"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
         }
       ]
     },
@@ -15742,6 +15778,17 @@
     }
   ],
   "wireOps": [
+    {
+      "id": "fs:readChunk",
+      "idempotent": true,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": ["filesystem:read"],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
     {
       "id": "shell:spawn",
       "idempotent": false,

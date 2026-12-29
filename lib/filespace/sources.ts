@@ -48,7 +48,7 @@ interface NamedRow {
 
 /** Prefixes that upload/video/asset IDs share before their unique entropy starts. */
 const KNOWN_ID_PREFIXES =
-  /^(?:cognia-upload:upl_|cognia-upload:|attachment-|video-vjob_|video-|asset-|upl_)/i
+  /^(?:cognia-upload:upl_|cognia-upload:|attachment-|video-vjob_|video-|asset-|upl_|plugin-file:[^:]+:)/i
 
 function sanitizeIdChars(raw: string): string {
   return raw.replace(/[^A-Za-z0-9_-]/g, "")
