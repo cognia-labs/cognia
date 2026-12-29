@@ -112,7 +112,7 @@ describe("manual steps", () => {
   it("removes a manual step and its edits together", () => {
     let edits = insertManualStep(EMPTY_STEP_EDITS, 1, "temp")
     edits = setStepEdit(edits, -1, { verify: "x" })
-    edits = removeManualStep(edits, -1)
+    edits = removeManualStep(applyStepEdits(CAPTURED, edits), edits, -1)
     expect(edits.manual).toHaveLength(0)
     expect(edits.bySeq[-1]).toBeUndefined()
   })
@@ -133,10 +133,34 @@ describe("manual steps in a reordered timeline", () => {
   })
 
   it("leave nothing behind when removed, so their number can be used again", () => {
-    const removed = removeManualStep(insertManualStep(reordered(), 1, "a"), -1)
+    const added = insertManualStep(reordered(), 1, "a")
+    const removed = removeManualStep(applyStepEdits(CAPTURED, added), added, -1)
     expect(removed.order).toEqual([1, 3, 2])
     const again = insertManualStep(removed, 2, "z")
     expect(applyStepEdits(CAPTURED, again).map((v) => v.seq)).toEqual([1, 3, 2, -1])
+  })
+})
+
+describe("removing a manual step that others were placed after", () => {
+  const seqs = (edits: StepEdits) => applyStepEdits(CAPTURED, edits).map((v) => v.seq)
+  const remove = (edits: StepEdits, seq: number) =>
+    removeManualStep(applyStepEdits(CAPTURED, edits), edits, seq)
+
+  it("leaves the next one where it is", () => {
+    let edits = insertManualStep(EMPTY_STEP_EDITS, 1, "a")
+    edits = insertManualStep(edits, -1, "b")
+    expect(seqs(edits)).toEqual([1, -1, -2, 2, 3])
+    expect(seqs(remove(edits, -1))).toEqual([1, -2, 2, 3])
+  })
+
+  it("leaves several of them in their order, and new ones find their place", () => {
+    let edits = insertManualStep(EMPTY_STEP_EDITS, 1, "a")
+    edits = insertManualStep(edits, -1, "b")
+    edits = insertManualStep(edits, 1, "c")
+    expect(seqs(edits)).toEqual([1, -3, -1, -2, 2, 3])
+    edits = remove(edits, -1)
+    expect(seqs(edits)).toEqual([1, -3, -2, 2, 3])
+    expect(seqs(insertManualStep(edits, -3, "d"))).toEqual([1, -3, -4, -2, 2, 3])
   })
 })
 

@@ -415,6 +415,7 @@
     "draft": {
       "category": "分类",
       "content": "技能正文",
+      "contentHint": "{example} 这样的注释标明这一行对应哪个录制步骤，用来放置截图，保存时会自动移除。",
       "descriptionField": "描述",
       "diff": {
         "acceptAll": "采用新版本",
@@ -621,6 +622,7 @@
       "savedWithSkipped": "已保存「{name}」，有 {count} 张截图未附上。请检查所选截图和附件数量上限。",
       "screenshotAlt": "第 {step} 步截图",
       "saving": "正在保存…",
+      "staleHint": "它可能仍在描述你改过或排除的步骤。保存前请检查正文，或重新撰写。",
       "title": "保存并试用",
       "trial": {
         "description": "会新建一个只启用这一个技能的对话，结果不会被其它技能干扰。",

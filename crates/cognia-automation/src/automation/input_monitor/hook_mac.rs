@@ -160,6 +160,8 @@ pub(crate) fn cg_keycode_to_vk(keycode: i64) -> u32 {
         0x31 => 0x20,
         0x30 => 0x09,
         0x24 => 0x0D,
+        // The keypad's own Enter. Windows reports it as VK_RETURN too.
+        0x4C => 0x0D,
         // Escape → VK_ESCAPE. Not a recorder concern (`vk_to_char` drops it),
         // but the selection toolbar dismisses on it, and folding it into the
         // unmapped `0` bucket made that check unreachable on macOS.
@@ -427,6 +429,7 @@ mod tests {
         assert_eq!(cg_keycode_to_vk(0x1D), 0x30); // 0
                                                   // Commit + space.
         assert_eq!(cg_keycode_to_vk(0x24), 0x0D); // Return
+        assert_eq!(cg_keycode_to_vk(0x4C), 0x0D); // Keypad Enter
         assert_eq!(cg_keycode_to_vk(0x30), 0x09); // Tab
         assert_eq!(cg_keycode_to_vk(0x31), 0x20); // Space
                                                   // Escape is mapped: the selection toolbar keys its dismiss off it.

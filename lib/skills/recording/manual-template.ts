@@ -11,6 +11,7 @@
  * `next-intl` translator), so this module stays pure and locale-agnostic.
  */
 
+import { stepMarker } from "./asset-promotion"
 import { applyVariableMapping, inputsForSkillBody, type InputVariable } from "./input-variables"
 import {
   clickGesture,
@@ -101,7 +102,7 @@ function stepLines(
       const place = view.captured && stepPlace(view.captured)
       const moved = place && place !== last
       if (moved) last = place
-      return `${index + 1}. ${moved ? s.inPlace(place, line) : line}`
+      return `${index + 1}. ${moved ? s.inPlace(place, line) : line} ${stepMarker(index + 1)}`
     })
     .join("\n")
 }

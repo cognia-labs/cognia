@@ -28,6 +28,7 @@ import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
 
+import { stepMarker } from "./asset-promotion"
 import { applyVariableMapping, inputsForSkillBody, type InputVariable } from "./input-variables"
 import {
   clickGesture,
@@ -234,6 +235,13 @@ export function buildGenerationEnvelope(
     )
   }
   sections.push(...lines)
+  if (lines.length > 0) {
+    // Here and not in the prompt template, which the user may replace.
+    sections.push(
+      "",
+      `End every numbered line under "## Steps" with a comment naming the transcript lines it covers, such as ${stepMarker(3)} or ${stepMarker(3, 4)}. The comments place the screenshots and are removed when the skill is saved.`
+    )
+  }
 
   const verifications = included
     .filter((view) => view.verify)

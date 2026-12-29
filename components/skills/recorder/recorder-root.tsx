@@ -438,7 +438,7 @@ export function SkillRecorderRoot() {
               ) : null}
               <Button
                 size="sm"
-                disabled={confirmToolsFirst}
+                disabled={!selectableStages.includes("save")}
                 onClick={() => dispatch({ type: "SHOW_STAGE", stage: "save" })}
               >
                 {t("generate.continue")}

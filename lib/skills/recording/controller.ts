@@ -610,12 +610,11 @@ export async function saveSkill(
     const content = injectImageLinks(draft.content, readable, altFor, (asset) => {
       resources.push(asset)
     })
-    const linked = { ...draft, content }
-
     const { skillId } = await saveRecordedSkill({
       recordingId,
       bundleId,
-      draft: linked,
+      draft,
+      content,
       resources,
       edits: state.edits,
       revision: state.revision,
@@ -625,7 +624,7 @@ export async function saveSkill(
       includedCount: includedSteps(state.steps).length,
       bundleBytes: state.bundleBytes ?? 0,
     })
-    store().dispatch({ type: "SAVED", recordingId, skillId, draft: linked })
+    store().dispatch({ type: "SAVED", recordingId, skillId, draft: { ...draft, content } })
     return { skillId, skippedScreenshots: skipped + assets.length - resources.length }
   } catch (error) {
     // The transaction rolled back, so nothing the user wrote is gone.

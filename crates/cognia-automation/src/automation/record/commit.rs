@@ -294,12 +294,14 @@ impl Committer {
             CommitIntent::Scroll {
                 point,
                 dy,
+                modifiers,
                 target,
                 ts_ms,
             } => (
                 RecordedStep {
                     point: Some(point),
                     scroll_dy: Some(dy),
+                    modifiers: ModifierKey::held(modifiers),
                     ..RecordedStep::new(0, ts_ms, StepKind::Scroll)
                 },
                 target,

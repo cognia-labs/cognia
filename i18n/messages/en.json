@@ -70265,6 +70265,7 @@
       "draft": {
         "category": "Category",
         "content": "Skill",
+        "contentHint": "Comments such as {example} say which recorded step a line came from. They place the screenshots and are removed when you save.",
         "descriptionField": "Description",
         "diff": {
           "acceptAll": "Use the new version",
@@ -70471,6 +70472,7 @@
         "savedWithSkipped": "Saved “{name}” with {count, plural, one {# screenshot omitted} other {# screenshots omitted}}. Check the selected frames and the attachment limit.",
         "saving": "Saving…",
         "screenshotAlt": "Screenshot of step {step}",
+        "staleHint": "It may still describe steps you changed or left out. Check the text or write it again before you save.",
         "title": "Save and test",
         "trial": {
           "description": "Opens a new conversation with only this skill available, so nothing else can explain the result.",

@@ -13,6 +13,8 @@ import userEvent from "@testing-library/user-event"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
 import { draftOf, reachDraft, RECORDING, step } from "@/lib/skills/recording/test-support"
 
+import { insertManualStep } from "@/lib/skills/recording/step-model"
+
 import { StageSave } from "./stage-save"
 
 const DRAFT = draftOf({ name: "Monthly export" })
@@ -41,6 +43,13 @@ function trialStarted() {
   store().dispatch({ type: "TRIAL_STARTED", recordingId: RECORDING, sessionId: "session-1" })
 }
 
+const NO_HANDLERS = {
+  onSave: () => {},
+  onStartTrial: () => {},
+  onConfirmTrial: () => {},
+  onOpenEditor: () => {},
+}
+
 function renderStage() {
   const handlers = {
     onSave: jest.fn(),
@@ -57,6 +66,22 @@ beforeEach(() => {
 })
 
 describe("saving", () => {
+  it("says when the timeline changed after the draft was written", () => {
+    reachSave()
+    const { unmount } = render(<StageSave {...NO_HANDLERS} />)
+    expect(screen.queryByText("generate.stale")).not.toBeInTheDocument()
+    unmount()
+    store().dispatch({
+      type: "EDIT_STEPS",
+      edits: insertManualStep(store().edits, 1, "Wait for the list"),
+    })
+    const { onSave } = renderStage()
+    expect(screen.getByText("generate.stale")).toBeInTheDocument()
+    expect(screen.getByText("save.staleHint")).toBeInTheDocument()
+    expect(onSave).not.toHaveBeenCalled()
+    expect(screen.getByRole("button", { name: /save\.run/ })).toBeEnabled()
+  })
+
   it("saves the draft", async () => {
     reachSave()
     const { onSave } = renderStage()

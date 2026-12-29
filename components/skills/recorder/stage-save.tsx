@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
 import { useRecorderDraft, useRecorderPhase } from "@/hooks/skills/use-skill-recorder"
+import { draftIsStale } from "@/lib/skills/recording/state-machine"
 
 interface Props {
   onSave: () => void
@@ -39,6 +40,7 @@ export function StageSave({ onSave, onStartTrial, onConfirmTrial, onOpenEditor }
   const trialSessionId = useRecorderStore((state) => state.trialSessionId)
   const trialConfirmed = useRecorderStore((state) => state.trialConfirmed)
   const error = useRecorderStore((state) => state.error)
+  const stale = useRecorderStore(draftIsStale)
 
   const saving = phase === "saving"
 
@@ -51,6 +53,14 @@ export function StageSave({ onSave, onStartTrial, onConfirmTrial, onOpenEditor }
 
       {!savedSkillId ? (
         <>
+          {stale ? (
+            <Alert>
+              <AlertDescription className="space-y-1 text-xs">
+                <p>{t("generate.stale")}</p>
+                <p className="text-muted-foreground">{t("save.staleHint")}</p>
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <Button onClick={onSave} disabled={saving || !draft}>
             {saving ? <Spinner className="size-4" /> : <Save className="size-4" aria-hidden />}
             {saving ? t("save.saving") : t("save.run")}

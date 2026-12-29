@@ -181,7 +181,8 @@ it("has a model write the skill, asks about its tools, and saves it", async () =
     JSON.stringify({
       name: "Export an order",
       description: "Finds an order and exports it.",
-      content: "## Steps\n\n1. Search\n2. Type the order\n3. Export",
+      // Two recorded steps in one, as models write them.
+      content: "## Steps\n\n1. Search for the order <!-- from 1, 2 -->\n2. Export <!-- from 3 -->",
       allowedTools: ["Read", "Teleport"],
     })
   )
@@ -209,8 +210,11 @@ it("has a model write the skill, asks about its tools, and saves it", async () =
   const [skill] = await getDb().skills.toArray()
   expect(skill.allowedTools).toEqual(["Read"])
   // Each picture is with the step it was taken at.
-  expect(skill.content).toMatch(/1\. Search[^2]*Screenshot of step 1/)
-  expect(skill.content).toMatch(/3\. Export[\s\S]*Screenshot of step 3/)
+  expect(skill.content).toMatch(/1\. Search for the order\n\n +!\[Screenshot of step 1\]/)
+  expect(skill.content).toMatch(
+    /2\. Export\n\n +!\[Screenshot of step 2\]\(assets\/recording-step-003/
+  )
+  expect(skill.content).not.toContain("<!--")
 })
 
 it("picks a half-reviewed recording up where it was put away", async () => {

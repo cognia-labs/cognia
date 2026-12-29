@@ -40,7 +40,10 @@ function newResourceId(): string {
 export interface SaveRecordedSkillInput {
   recordingId: RecordingId
   bundleId: RecordingId
+  /** As the user left it. A later version of the skill starts from this. */
   draft: GeneratedDraft
+  /** The draft's text as the skill has it, with its screenshots linked. */
+  content: string
   resources: readonly Omit<SkillResourceDraft, "skillId">[]
   edits: StepEdits
   revision: number
@@ -98,7 +101,7 @@ export async function saveRecordedSkill(
     id: skillId,
     name: input.draft.name,
     description: input.draft.description,
-    content: input.draft.content,
+    content: input.content,
     allowedTools: input.draft.allowedTools,
     tags: input.draft.tags,
     isBuiltIn: false,

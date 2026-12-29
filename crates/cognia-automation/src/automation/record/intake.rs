@@ -211,6 +211,7 @@ impl Intake {
             InputEvent::Scroll { x, y, dy, ts_ms } => RawSignal::Scroll {
                 point: Point { x, y },
                 dy,
+                modifiers: self.desktop.held_modifiers(),
                 ts_ms,
             },
             // The secure state is sampled here rather than in the hook: the hook

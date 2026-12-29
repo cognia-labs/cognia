@@ -45,6 +45,8 @@ pub enum RawSignal {
     Scroll {
         point: Point,
         dy: i32,
+        /// Held while the wheel turned: with Ctrl or Cmd it zooms.
+        modifiers: InputModifiers,
         ts_ms: i64,
     },
     Key {
@@ -81,6 +83,7 @@ pub enum CommitIntent<T> {
     Scroll {
         point: Point,
         dy: i32,
+        modifiers: InputModifiers,
         target: T,
         ts_ms: i64,
     },
@@ -113,6 +116,7 @@ struct KeyRun<T> {
 struct ScrollRun<T> {
     point: Point,
     dy: i32,
+    modifiers: InputModifiers,
     target: T,
     last_ts: i64,
 }
@@ -195,12 +199,20 @@ impl<T> CoalesceState<T> {
             RawSignal::Key { press, ts_ms } => {
                 self.key(press, ts_ms, &mut || sample(&sig), &mut out);
             }
-            RawSignal::Scroll { point, dy, ts_ms } => {
+            RawSignal::Scroll {
+                point,
+                dy,
+                modifiers,
+                ts_ms,
+            } => {
                 self.last_click = None;
                 self.lone_modifier = None;
                 self.flush_keys(&mut out);
                 match &mut self.scroll {
-                    Some(run) if ts_ms - run.last_ts <= SCROLL_COALESCE_MS => {
+                    Some(run)
+                        if ts_ms - run.last_ts <= SCROLL_COALESCE_MS
+                            && run.modifiers == modifiers =>
+                    {
                         run.point = point;
                         run.dy += dy;
                         run.last_ts = ts_ms;
@@ -210,6 +222,7 @@ impl<T> CoalesceState<T> {
                         self.scroll = Some(ScrollRun {
                             point,
                             dy,
+                            modifiers,
                             target: sample(&sig),
                             last_ts: ts_ms,
                         });
@@ -361,6 +374,7 @@ impl<T> CoalesceState<T> {
             out.push(CommitIntent::Scroll {
                 point: run.point,
                 dy: run.dy,
+                modifiers: run.modifiers,
                 target: run.target,
                 ts_ms: run.last_ts,
             });
@@ -450,9 +464,19 @@ mod tests {
         }
 
         fn scroll(&mut self, dy: i32, ts_ms: i64) -> &mut Self {
+            self.scroll_holding(NONE, dy, ts_ms)
+        }
+
+        fn scroll_holding(
+            &mut self,
+            modifiers: InputModifiers,
+            dy: i32,
+            ts_ms: i64,
+        ) -> &mut Self {
             self.feed(RawSignal::Scroll {
                 point: Point { x: 10, y: 10 },
                 dy,
+                modifiers,
                 ts_ms,
             })
         }
@@ -709,6 +733,22 @@ mod tests {
                 target: 1,
                 ..
             }]
+        ));
+    }
+
+    #[test]
+    fn zooming_with_the_wheel_is_not_scrolling() {
+        let zoom = InputModifiers { ctrl: true, ..NONE };
+        let mut s = Script::default();
+        s.scroll(-1, 0)
+            .scroll_holding(zoom, 1, 50)
+            .scroll_holding(zoom, 1, 100);
+        assert!(matches!(
+            s.finish(),
+            [
+                CommitIntent::Scroll { dy: -1, modifiers: NONE, .. },
+                CommitIntent::Scroll { dy: 2, modifiers, .. },
+            ] if *modifiers == zoom
         ));
     }
 

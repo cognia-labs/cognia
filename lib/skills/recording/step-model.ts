@@ -179,13 +179,21 @@ export function insertManualStep(edits: StepEdits, afterSeq: number, intent: str
   }
 }
 
-export function removeManualStep(edits: StepEdits, seq: number): StepEdits {
+/**
+ * Another manual step may be placed after this one. The order on screen is
+ * written down so that the others stay where they are.
+ */
+export function removeManualStep(
+  views: readonly RecordedStepView[],
+  edits: StepEdits,
+  seq: number
+): StepEdits {
   const { [seq]: _dropped, ...rest } = edits.bySeq
   return {
     ...edits,
     bySeq: rest,
     manual: edits.manual.filter((step) => step.seq !== seq),
-    ...(edits.order ? { order: edits.order.filter((other) => other !== seq) } : {}),
+    order: views.map((view) => view.seq).filter((other) => other !== seq),
   }
 }
 

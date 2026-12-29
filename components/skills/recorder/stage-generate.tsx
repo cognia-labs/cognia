@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
+import { stepMarker } from "@/lib/skills/recording/asset-promotion"
 import { prepareGeneration, type PreparedGeneration } from "@/lib/skills/recording/controller"
 import { draftIsStale } from "@/lib/skills/recording/state-machine"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
@@ -263,12 +264,16 @@ export function StageGenerate({ onGenerate, onManualTemplate, hasModel }: Props)
             <Textarea
               id="recorder-draft-content"
               rows={12}
+              aria-describedby="recorder-draft-content-hint"
               className="font-mono text-xs"
               value={draft.content}
               onChange={(event) =>
                 dispatch({ type: "DRAFT_EDITED", patch: { content: event.target.value } })
               }
             />
+            <p id="recorder-draft-content-hint" className="text-xs text-muted-foreground">
+              {t("draft.contentHint", { example: stepMarker(3) })}
+            </p>
           </div>
         </section>
       ) : null}

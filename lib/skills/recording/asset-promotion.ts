@@ -8,7 +8,8 @@
  *
  * Links are inserted **under the step they belong to** rather than appended in a
  * block: a skill body where every image sits at the bottom tells the reader
- * nothing about which step it illustrates.
+ * nothing about which step it illustrates. The draft says which step that is, in
+ * [`stepMarker`] comments that are gone from the saved skill.
  */
 
 import type { SkillResourceDraft } from "@/lib/db/skill-resources"
@@ -88,14 +89,22 @@ export function buildResourceDrafts(
 }
 
 const STEP_LINE = /^([ \t]*)(\d+)[.)]\s+/
+const STEP_MARKER = /[ \t]*<!--[ \t]*from[ \t]+(\d+(?:[ \t]*,[ \t]*\d+)*)[ \t]*-->/gi
 const RECORDED_IMAGE = /^[ \t]*!\[[^\]]*\]\(assets\/recording-step-\d{3,}\.png\)[ \t]*$/
 
 /**
- * Insert relative image links under the numbered steps in `## Steps`.
- *
- * Matching is positional — the Nth numbered line gets the asset planned for the
- * Nth included step — because the model rewrites step text freely but preserves
- * the ordering it was given. Anything beyond the assets we have is left alone.
+ * Names the transcript lines a written step covers. A model merges, splits and
+ * renames steps, and so does the user, so counting lines says nothing about
+ * which recorded step a line came from.
+ */
+export function stepMarker(...numbers: number[]): string {
+  return `<!-- from ${numbers.join(", ")} -->`
+}
+
+/**
+ * Put each picture under the step that names its transcript line, and take the
+ * markers out. A picture no step names is left out: next to another step's
+ * text it would be worse than none.
  */
 export function injectImageLinks<T extends PromotedAsset>(
   markdown: string,
@@ -106,10 +115,8 @@ export function injectImageLinks<T extends PromotedAsset>(
   const eol = markdown.includes("\r\n") ? "\r\n" : "\n"
   const lines = markdown.split(/\r?\n/)
   const out: string[] = []
-  const byStep = new Map(assets.map((asset) => [asset.stepIndex, asset]))
-  let inSteps = false
-  let indent: string | undefined
-  let stepIndex = 0
+  const waiting = new Map(assets.map((asset) => [asset.stepIndex, asset]))
+  let item: { indent: string; content: string; index: number } | undefined
   let fence: string | undefined
 
   for (let i = 0; i < lines.length; i++) {
@@ -126,24 +133,33 @@ export function injectImageLinks<T extends PromotedAsset>(
       continue
     }
     if (RECORDED_IMAGE.test(line)) continue
-    if (/^##?\s+/.test(line)) {
-      // `## Steps` is the only section whose numbered lines are steps; the same
-      // pattern in `## Verify` is a checklist.
-      inSteps = /^##\s+(?:steps|步骤)\s*$/i.test(line)
+
+    if (/^#{1,6}\s+/.test(line)) item = undefined
+    const step = STEP_LINE.exec(line)
+    // The first list item sets the level of the steps; deeper ones are notes.
+    if (step && (!item || step[1].length <= item.indent.length)) {
+      item = {
+        indent: step[1],
+        content: step[1] + " ".repeat(step[2].length + 2),
+        index: item ? item.index + 1 : 0,
+      }
+    }
+
+    const numbers = [...line.matchAll(STEP_MARKER)].flatMap((match) => match[1].split(","))
+    if (numbers.length === 0) {
       out.push(line)
       continue
     }
-    out.push(line)
-    if (!inSteps) continue
-    const match = STEP_LINE.exec(line)
-    if (!match) continue
-    indent ??= match[1]
-    if (match[1] !== indent) continue
-    const padding = " ".repeat(match[2].length + 2)
-    const asset = byStep.get(stepIndex++)
-    if (!asset) continue
-    out.push("", `${indent}${padding}![${altFor(asset.stepIndex)}](${asset.path})`, "")
-    onLinked?.(asset)
+    const text = line.replace(STEP_MARKER, "")
+    if (text.trim()) out.push(text)
+    for (const number of numbers) {
+      const asset = waiting.get(Number(number) - 1)
+      if (!asset) continue
+      waiting.delete(asset.stepIndex)
+      const alt = altFor(item?.index ?? asset.stepIndex)
+      out.push("", `${item?.content ?? ""}![${alt}](${asset.path})`, "")
+      onLinked?.(asset)
+    }
   }
   return out.join(eol)
 }

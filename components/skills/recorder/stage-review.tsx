@@ -94,7 +94,7 @@ export function StageReview({ containerWidth }: { containerWidth: number }) {
       }
       onMove={(seq, delta) => applyEdits(reorderSteps(steps, edits, seq, delta))}
       onRemoveManual={(seq) => {
-        applyEdits(removeManualStep(edits, seq))
+        applyEdits(removeManualStep(steps, edits, seq))
         setUi({ selectedStepSeq: null })
       }}
     />

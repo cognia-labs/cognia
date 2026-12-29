@@ -171,10 +171,10 @@ describe("buildManualSkillDraft", () => {
     ])
     expect(content).toContain(
       [
-        "1. In March (Excel): Click B1",
-        "2. Click B2",
-        "3. Wait",
-        "4. In April (Excel): Click B3",
+        "1. In March (Excel): Click B1 <!-- from 1 -->",
+        "2. Click B2 <!-- from 2 -->",
+        "3. Wait <!-- from 3 -->",
+        "4. In April (Excel): Click B3 <!-- from 4 -->",
       ].join("\n")
     )
   })

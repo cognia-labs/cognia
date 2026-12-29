@@ -56,6 +56,13 @@ describe("what leaves the device", () => {
     expect(envelope.describedSteps).toBe(2)
   })
 
+  it("asks for the transcript lines of every step, whatever the prompt template says", () => {
+    const ask = (steps: RecordedStepView[]) =>
+      buildGenerationEnvelope(steps, options(), CATEGORY_IDS).userPrompt
+    expect(ask([view(1), view(2)])).toContain("such as <!-- from 3 --> or <!-- from 3, 4 -->")
+    expect(ask([])).not.toContain("<!--")
+  })
+
   it("never carries a screenshot, an asset id, or a coordinate", () => {
     const steps = [
       view(1, {

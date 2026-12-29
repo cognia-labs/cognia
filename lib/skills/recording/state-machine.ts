@@ -316,6 +316,14 @@ export function toolsNeedConfirmation(state: RecorderSnapshot): boolean {
   return (state.draft?.allowedTools.length ?? 0) > 0 && !state.toolsConfirmed
 }
 
+function canSave(state: RecorderSnapshot): boolean {
+  return (
+    state.draft !== null &&
+    !toolsNeedConfirmation(state) &&
+    reviewBlockers(state.steps, state.inputVariables).length === 0
+  )
+}
+
 /** The stages there is something to see on right now. */
 export function viewableStages(state: RecorderSnapshot): RecorderStage[] {
   switch (state.phase) {
@@ -326,7 +334,7 @@ export function viewableStages(state: RecorderSnapshot): RecorderStage[] {
     case "generating":
       return ["review", "generate"]
     case "draft":
-      return toolsNeedConfirmation(state) ? ["review", "generate"] : ["review", "generate", "save"]
+      return canSave(state) ? ["review", "generate", "save"] : ["review", "generate"]
     default:
       return [stageForPhase(state.phase)]
   }
@@ -527,8 +535,7 @@ export function reduceRecorder(
       return { ...state, toolsConfirmed: true }
 
     case "SAVE_REQUESTED":
-      if (!state.draft || toolsNeedConfirmation(state)) return null
-      return enter(state, "saving", { error: null })
+      return canSave(state) ? enter(state, "saving", { error: null }) : null
 
     case "SAVED":
       return enter(state, "saved", { savedSkillId: event.skillId, draft: event.draft })

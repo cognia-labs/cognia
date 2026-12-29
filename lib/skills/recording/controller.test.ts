@@ -649,13 +649,18 @@ describe("keeping the review", () => {
     const steps = [step(1, { assetId: "one" }), step(2)]
     client.recordReadAsset.mockResolvedValue({ assetId: "one", bytes: "AAAA" })
     reachReview(steps)
-    adoptManualDraft(draftOf(), "en")
+    const content = "## Steps\n1. First <!-- from 1 -->"
+    adoptManualDraft(draftOf({ content }), "en")
     await saveSkill(() => "alt")
     await new Promise((resolve) => setTimeout(resolve, 800))
     await closeRecorder()
     const saved = await row()
     expect(saved?.status).toBe("saved")
-    expect(saved?.draft?.content).toContain("assets/recording-step-001.png")
+    // The next version starts from this, so it still says which step is which.
+    expect(saved?.draft?.content).toBe(content)
+    expect((await getDb().skills.get(saved!.skillId!))?.content).toBe(
+      "## Steps\n1. First\n\n   ![alt](assets/recording-step-001.png)\n"
+    )
   })
 
   it("still writes them after a save that failed", async () => {
@@ -871,7 +876,10 @@ describe("saveSkill", () => {
   it("skips a frame it could not read rather than writing it empty", async () => {
     // An `<img>` pointing at a zero-byte resource is worse than no image.
     reachReview([step(1, { assetId: "asset-1" }), step(2, { assetId: "asset-2" })])
-    adoptManualDraft(draftOf({ name: "Manual", content: "## Steps\n1. Go\n2. Go" }), "en")
+    adoptManualDraft(
+      draftOf({ content: "## Steps\n1. Go <!-- from 1 -->\n2. Go <!-- from 2 -->" }),
+      "en"
+    )
     client.recordReadAsset.mockImplementation(async (_id: string, assetId: string) =>
       assetId === "asset-1" ? { assetId, mimeType: "image/png", bytes: "AAAA" } : null
     )
@@ -883,27 +891,28 @@ describe("saveSkill", () => {
 
   it("saves and announces only readable frames and keeps the second image with the second step", async () => {
     reachReview([step(1, { assetId: "one" }), step(2, { assetId: "two" })])
-    adoptManualDraft(draftOf({ name: "Manual", content: "## Steps\n1. First\n2. Second" }), "en")
+    adoptManualDraft(
+      draftOf({ content: "## Steps\n1. First <!-- from 1 -->\n2. Second <!-- from 2 -->" }),
+      "en"
+    )
     client.recordReadAsset.mockImplementation(async (_id: string, id: string) =>
       id === "two" ? { assetId: id, mimeType: "image/png", bytes: "BBBB" } : null
     )
     const result = await saveSkill((index) => "Step " + (index + 1))
     const [request] = saveRecordedSkill.mock.calls[0] as [
-      { draft: { content: string }; resources: { path: string }[]; selectedAssetIds: string[] },
+      { content: string; resources: { path: string }[]; selectedAssetIds: string[] },
     ]
-    expect(request.draft.content).not.toContain("recording-step-001")
-    expect(request.draft.content).toContain(
-      "2. Second\n\n   ![Step 2](assets/recording-step-002.png)"
-    )
+    expect(request.content).not.toContain("recording-step-001")
+    expect(request.content).toContain("2. Second\n\n   ![Step 2](assets/recording-step-002.png)")
     expect(request.resources.map((resource) => resource.path)).toEqual([
       "assets/recording-step-002.png",
     ])
     expect(request.selectedAssetIds).toEqual(["two"])
-    expect(store().draft?.content).toEqual(request.draft.content)
+    expect(store().draft?.content).toEqual(request.content)
     expect(result).toEqual({ skillId: "skill-1", skippedScreenshots: 1 })
   })
 
-  it("skips unbound screenshots when a saved draft no longer has a steps section", async () => {
+  it("leaves out a screenshot that no step of the draft names", async () => {
     reachReview([step(1, { assetId: "one" })])
     adoptManualDraft(
       draftOf({
@@ -921,9 +930,7 @@ describe("saveSkill", () => {
     const result = await saveSkill(() => "Step 1")
     expect(saveRecordedSkill).toHaveBeenCalledWith(
       expect.objectContaining({
-        draft: expect.objectContaining({
-          content: "## Procedure\r\n1. Open\r\n![Mine](assets/hand.png)",
-        }),
+        content: "## Procedure\r\n1. Open\r\n![Mine](assets/hand.png)",
         selectedAssetIds: [],
         resources: [],
       })
@@ -943,7 +950,10 @@ describe("saveSkill", () => {
 
   it("keeps a picture with the step it was numbered for when the timeline changed since", async () => {
     reachReview([step(1, { assetId: "one" }), step(2, { assetId: "two" })])
-    adoptManualDraft(draftOf({ content: "## Steps\n1. First\n2. Second" }), "en")
+    adoptManualDraft(
+      draftOf({ content: "## Steps\n1. First <!-- from 1 -->\n2. Second <!-- from 2 -->" }),
+      "en"
+    )
     store().dispatch({ type: "EDIT_STEPS", edits: excludeStep(store().edits, 1) })
     client.recordReadAsset.mockImplementation(async (_id: string, assetId: string) => ({
       assetId,
@@ -952,8 +962,8 @@ describe("saveSkill", () => {
     }))
 
     await saveSkill(() => "alt")
-    const [input] = saveRecordedSkill.mock.calls[0] as [{ draft: { content: string } }]
-    expect(input.draft.content).toBe(
+    const [input] = saveRecordedSkill.mock.calls[0] as [{ content: string }]
+    expect(input.content).toBe(
       "## Steps\n1. First\n2. Second\n\n   ![alt](assets/recording-step-002.png)\n"
     )
   })

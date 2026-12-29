@@ -24,6 +24,7 @@ function input(patch: Partial<SaveRecordedSkillInput> = {}): SaveRecordedSkillIn
     recordingId: RECORDING_ID,
     bundleId: RECORDING_ID,
     draft: DRAFT,
+    content: DRAFT.content,
     resources: [],
     edits: { bySeq: {}, manual: [] },
     revision: 7,
@@ -67,6 +68,11 @@ describe("saveRecordedSkill", () => {
     expect(await db.skillRecordings.get(RECORDING_ID)).toMatchObject({ skillId, status: "saved" })
     expect(await db.skillResources.count()).toBe(1)
     expect(await db.skills.count()).toBe(1)
+  })
+  it("keeps the draft as it was written and gives the skill the linked text", async () => {
+    const { skillId } = await saveRecordedSkill(input({ content: "linked" }))
+    expect((await getDb().skills.get(skillId))?.content).toBe("linked")
+    expect((await getDb().skillRecordings.get(RECORDING_ID))?.draft).toEqual(DRAFT)
   })
   it("saves the skill switched off", async () => {
     const { skillId } = await saveRecordedSkill(input())

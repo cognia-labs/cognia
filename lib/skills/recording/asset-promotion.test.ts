@@ -5,6 +5,7 @@ import {
   injectImageLinks,
   MAX_PROMOTED_SCREENSHOTS,
   planPromotion,
+  stepMarker,
   type PromotedAsset,
 } from "./asset-promotion"
 import type { RecordedStepView } from "./step-model"
@@ -160,89 +161,112 @@ describe("buildResourceDrafts", () => {
 
 describe("injectImageLinks", () => {
   const alt = (i: number) => `Step ${i + 1}`
-  const body = `## Steps
+  const frame = (seq: number) =>
+    view({ seq, captured: { seq, tsMs: 0, kind: "click", assetId: `a${seq}` } })
+  const plan = (...seqs: number[]) => planPromotion(seqs.map(frame)).assets
+  const path = (n: number) => `assets/recording-step-00${n}.png`
+  const lines = (markdown: string) => markdown.split("\n").filter((line) => line.trim())
 
-1. Open billing
-2. Click Export
+  it("puts each picture under the step that names it and takes the names out", () => {
+    const out = injectImageLinks(
+      `## Steps
+
+1. Open billing ${stepMarker(1)}
+2. Click Export ${stepMarker(2)}
 
 ## Verify
 
-1. The file downloads.`
-
-  it("puts each link under the step it illustrates", () => {
-    const out = injectImageLinks(
-      body,
-      [
-        { seq: 1, stepIndex: 0, assetId: "a", name: "n1.png", path: "assets/n1.png" },
-        { seq: 2, stepIndex: 1, assetId: "b", name: "n2.png", path: "assets/n2.png" },
-      ],
+1. The file downloads.`,
+      plan(1, 2),
       alt
     )
-    const lines = out.split("\n").filter((l) => l.trim())
     // The three-space continuation indent is what keeps the image inside the
     // list item instead of terminating the ordered list.
-    expect(lines).toEqual([
+    expect(lines(out)).toEqual([
       "## Steps",
       "1. Open billing",
-      "   ![Step 1](assets/n1.png)",
+      `   ![Step 1](${path(1)})`,
       "2. Click Export",
-      "   ![Step 2](assets/n2.png)",
+      `   ![Step 2](${path(2)})`,
       "## Verify",
       "1. The file downloads.",
     ])
   })
 
-  it("never touches numbered lines outside `## Steps`", () => {
-    // `## Verify` uses the same numbering for a checklist; an image there would
-    // claim a screenshot proves an assertion it was never taken for.
+  it("follows a step the writer merged, so the ones after it keep their picture", () => {
     const out = injectImageLinks(
-      body,
-      [
-        { seq: 1, stepIndex: 0, assetId: "a", name: "n1.png", path: "assets/n1.png" },
-        { seq: 2, stepIndex: 1, assetId: "b", name: "n2.png", path: "assets/n2.png" },
-        { seq: 3, stepIndex: 2, assetId: "c", name: "n3.png", path: "assets/n3.png" },
-      ],
+      `## Steps\n1. Enter the address ${stepMarker(1, 2)}\n2. Send ${stepMarker(3)}`,
+      plan(1, 2, 3),
       alt
     )
-    expect(out).not.toContain("n3.png")
+    expect(lines(out)).toEqual([
+      "## Steps",
+      "1. Enter the address",
+      `   ![Step 1](${path(1)})`,
+      `   ![Step 1](${path(2)})`,
+      "2. Send",
+      `   ![Step 2](${path(3)})`,
+    ])
   })
 
-  it("leaves steps beyond the planned assets alone", () => {
+  it("shows the picture of a step that was split once, at its first part", () => {
     const out = injectImageLinks(
-      body,
-      [{ seq: 1, stepIndex: 0, assetId: "a", name: "n1.png", path: "assets/n1.png" }],
+      `## Steps\n1. Open ${stepMarker(1)}\n2. Wait ${stepMarker(1)}\n3. Go ${stepMarker(2)}`,
+      plan(1, 2),
       alt
     )
-    expect(out).toContain("![Step 1](assets/n1.png)")
-    expect(out.match(/!\[/g)).toHaveLength(1)
+    expect(lines(out)).toEqual([
+      "## Steps",
+      "1. Open",
+      `   ![Step 1](${path(1)})`,
+      "2. Wait",
+      "3. Go",
+      `   ![Step 3](${path(2)})`,
+    ])
   })
 
-  it("returns the markdown untouched when nothing was promoted", () => {
-    expect(injectImageLinks(body, [], alt)).toBe(body)
+  it("leaves out the picture of a line the user deleted and moves no other", () => {
+    const linked: number[] = []
+    const out = injectImageLinks(`## Steps\n1. Send ${stepMarker(2)}`, plan(1, 2), alt, (asset) =>
+      linked.push(asset.seq)
+    )
+    expect(lines(out)).toEqual(["## Steps", "1. Send", `   ![Step 1](${path(2)})`])
+    expect(linked).toEqual([2])
   })
 
-  it("preserves the step's own indentation", () => {
-    const nested = "## Steps\n\n  1. Indented"
+  it.each(["Steps", "操作步骤", "Procedure"])("does not depend on the heading %s", (heading) => {
+    const out = injectImageLinks(`## ${heading}\n1. Go ${stepMarker(1)}`, plan(1), alt)
+    expect(out).toContain(`![Step 1](${path(1)})`)
+  })
+
+  it("adds nothing to steps that name no transcript line", () => {
+    const body = "## Steps\n1. Open\n2. Send"
+    expect(injectImageLinks(body, plan(1, 2), alt)).toBe(body)
+  })
+
+  it("takes the names out when there is no picture to show", () => {
+    expect(injectImageLinks(`1. Go ${stepMarker(1)}\n   ${stepMarker(2)}\nEnd`, [], alt)).toBe(
+      "1. Go\nEnd"
+    )
+  })
+
+  it("keeps a picture inside an indented step and counts notes as part of it", () => {
     const out = injectImageLinks(
-      nested,
-      [{ seq: 1, stepIndex: 0, assetId: "a", name: "n.png", path: "assets/n.png" }],
+      `## Steps\n  1. Open\n     1. Note ${stepMarker(1)}\n  2. Send ${stepMarker(2)}`,
+      plan(1, 2),
       alt
     )
-    expect(out).toContain("     ![Step 1](assets/n.png)")
+    expect(lines(out)).toEqual([
+      "## Steps",
+      "  1. Open",
+      "     1. Note",
+      `     ![Step 1](${path(1)})`,
+      "  2. Send",
+      `     ![Step 2](${path(2)})`,
+    ])
   })
 
-  it("matches the heading case-insensitively", () => {
-    const out = injectImageLinks(
-      "## STEPS\n\n1. Go",
-      [{ seq: 1, stepIndex: 0, assetId: "a", name: "n.png", path: "assets/n.png" }],
-      alt
-    )
-    expect(out).toContain("![Step 1](assets/n.png)")
-  })
-})
-
-describe("matching saved screenshots to the included timeline", () => {
-  it("preserves position through exclusions, manual steps, reordering and missing bytes", () => {
+  it("puts a missing frame nowhere, whatever was excluded or reordered", () => {
     const { assets } = planPromotion([
       view({ seq: 6, excluded: true }),
       view({ seq: 3, screenshotSelected: false }),
@@ -251,79 +275,32 @@ describe("matching saved screenshots to the included timeline", () => {
       view({ seq: 1, captured: { seq: 1, tsMs: 0, kind: "click", assetId: "ok" } }),
     ])
     const saved = buildResourceDrafts(assets, new Map([["ok", "AAAA"]]))
-    const markdown = "## Steps\n1. First\n2. Manual\n3. Missing\n4. Last\n## Verify\n1. Check"
-    const linked = injectImageLinks(markdown, saved, (i) => "Step " + (i + 1))
-    expect(linked).toContain("4. Last\n\n   ![Step 4](assets/recording-step-004.png)")
-    expect(linked.match(/!\[/g)).toHaveLength(1)
-    expect(linked).not.toContain("recording-step-003")
-  })
-
-  it("links the second selected step of a localized manual template", () => {
-    const { assets } = planPromotion([view({ screenshotSelected: false }), view({ seq: 2 })])
-    const body = "## 步骤\n1. Open\n2. Preview\n## 验证\n1. Verify"
-    expect(injectImageLinks(body, assets, (i) => "Step " + (i + 1))).toContain(
-      "1. Open\n2. Preview\n\n   ![Step 2](assets/recording-step-002.png)"
+    const body = [1, 2, 3, 4].map((n) => `${n}. Step ${stepMarker(n)}`).join("\n")
+    expect(injectImageLinks(body, saved, alt)).toBe(
+      `1. Step\n2. Step\n3. Step\n4. Step\n\n   ![Step 4](${path(4)})\n`
     )
   })
 
-  it("does not count nested notes or a separate next steps list as recorded steps", () => {
-    const { assets } = planPromotion([view({ screenshotSelected: false }), view({ seq: 2 })])
-    const body =
-      "## Next Steps\n1. Outside\n## Steps\n1. Open\n   1. Note\n2. Preview\n## Verify\n1. Verify"
-    const linked = injectImageLinks(body, assets, (i) => "Step " + (i + 1))
-    expect(linked).toContain("2. Preview\n\n   ![Step 2](assets/recording-step-002.png)")
-    expect(linked.match(/!\[/g)).toHaveLength(1)
-  })
-})
-
-it("refreshes recorder links when a saved version is duplicated, preserving hand-written images", () => {
-  const { assets } = planPromotion([view({ seq: 1 }), view({ seq: 2 })])
-  const body =
-    "## Steps\n1. Open\n2. Edit\n\n   ![User image](assets/manual.png)\n## Verify\n1. Check"
-  const alt = (i: number) => "Step " + (i + 1)
-  const linked = injectImageLinks(body, assets, alt)
-  expect(injectImageLinks(linked, assets, alt)).toBe(linked)
-  expect(injectImageLinks(linked, assets.slice(1), alt)).toBe(
-    injectImageLinks(body, assets.slice(1), alt)
-  )
-  expect(injectImageLinks(linked, [], alt)).toBe(body)
-})
-
-it.each(["\n", "\r\n"])(
-  "removes old recorder links after heading or list edits using %j",
-  (eol) => {
-    const { assets } = planPromotion([view()])
-    const alt = () => "Step 1"
-    const original = [
-      "## Steps",
-      "1. Open",
-      "   ![Mine](assets/manual.png)",
-      "![User reference](assets/recording-step-copy.png)",
-      "## Verify",
-      "1. Confirm",
-    ].join(eol)
-    const linked = injectImageLinks(original, assets, alt)
-    expect(linked).toContain(
-      ["1. Open", "", "   ![Step 1](assets/recording-step-001.png)", ""].join(eol)
-    )
-    expect(injectImageLinks(linked, assets, alt)).toBe(linked)
-    expect(injectImageLinks(linked, [], alt)).toBe(original)
-    for (const edit of [
-      (s: string) => s.replace("## Steps", "## Procedure"),
-      (s: string) => s.replace("1. Open", "- Open"),
-    ]) {
-      expect(injectImageLinks(edit(linked), [], alt)).toBe(edit(original))
-      expect(injectImageLinks(edit(linked), assets, alt)).toBe(edit(original))
+  it.each(["\n", "\r\n"])(
+    "replaces old recorder links and keeps the user's own, using %j",
+    (eol) => {
+      const body = (picture: string[]) =>
+        [
+          `1. Open${picture.length ? "" : ` ${stepMarker(1)}`}`,
+          ...picture,
+          "   ![Mine](assets/manual.png)",
+          "![User reference](assets/recording-step-copy.png)",
+        ].join(eol)
+      const linked = body(["", `   ![Step 1](${path(1)})`, ""])
+      expect(injectImageLinks(body([]), plan(1), alt)).toBe(linked)
+      expect(injectImageLinks(linked, [], alt)).toBe(body([]).replace(` ${stepMarker(1)}`, ""))
     }
-  }
-)
-
-it("preserves Markdown examples and never binds a screenshot to a fenced list", () => {
-  const { assets } = planPromotion([view()])
-  const example =
-    "```md\n## Steps\n1. Example\n\n   ![example](assets/recording-step-001.png)\n\n```"
-  const body = example + "\n## Steps\n1. Real"
-  expect(injectImageLinks(body, assets, () => "Real")).toBe(
-    body + "\n\n   ![Real](assets/recording-step-001.png)\n"
   )
+
+  it("leaves Markdown examples as they are", () => {
+    const example = `\`\`\`md\n1. Example ${stepMarker(1)}\n\n   ![example](${path(1)})\n\n\`\`\``
+    expect(injectImageLinks(`${example}\n1. Real ${stepMarker(1)}`, plan(1), alt)).toBe(
+      `${example}\n1. Real\n\n   ![Step 1](${path(1)})\n`
+    )
+  })
 })

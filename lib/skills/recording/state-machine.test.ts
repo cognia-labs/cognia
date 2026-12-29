@@ -14,7 +14,7 @@ import {
   type RecorderPhase,
   type RecorderSnapshot,
 } from "./state-machine"
-import { excludeStep, insertManualStep, setStepEdit } from "./step-model"
+import { EMPTY_STEP_EDITS, excludeStep, insertManualStep, setStepEdit } from "./step-model"
 import {
   draftOf,
   LIMITS,
@@ -519,6 +519,16 @@ describe("a draft and its timeline", () => {
 describe("the tools a draft asks for", () => {
   const withTools = () => generated(generating(), draftOf({ allowedTools: ["Read"] }))
 
+  it("wait, as saving does, while the timeline still has open points", () => {
+    const emptied = run(
+      [{ type: "EDIT_STEPS", edits: excludeStep(EMPTY_STEP_EDITS, 1) }],
+      generated(generating(review([step(1)])))
+    )
+    expect(reduceRecorder(emptied, { type: "SAVE_REQUESTED" })).toBeNull()
+    const restored = run([{ type: "EDIT_STEPS", edits: EMPTY_STEP_EDITS }], emptied)
+    expect(reduceRecorder(restored, { type: "SAVE_REQUESTED" })?.phase).toBe("saving")
+  })
+
   it("have to be confirmed before it can be saved", () => {
     const state = withTools()
     expect(toolsNeedConfirmation(state)).toBe(true)
@@ -568,6 +578,11 @@ describe("stages", () => {
     expect(viewableStages(review([step(1, { element: undefined })]))).toEqual(["review"])
     expect(viewableStages(review())).toEqual(["review", "generate"])
     expect(viewableStages(generated())).toEqual(["review", "generate", "save"])
+    const emptied = run(
+      [{ type: "EDIT_STEPS", edits: excludeStep(EMPTY_STEP_EDITS, 1) }],
+      generated(generating(review([step(1)])))
+    )
+    expect(viewableStages(emptied)).toEqual(["review", "generate"])
     expect(viewableStages(generated(generating(), draftOf({ allowedTools: ["Read"] })))).toEqual([
       "review",
       "generate",
