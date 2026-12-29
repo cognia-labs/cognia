@@ -290,6 +290,7 @@ export async function runRealAcpClientSdkConformance(): Promise<RealAcpClientCon
         sessionFork: false,
       },
     }),
+    runsInSandbox: () => false,
     resolveLaunchEnvironment: async (_cfg, base) => ({ ...base }),
     approvalPolicy: () => "approve",
     toolPreApproval: () => false,

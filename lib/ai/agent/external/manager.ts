@@ -786,7 +786,7 @@ export class ExternalAgentManager {
       this.isolatedPreparing.set(
         childId,
         (async () => {
-          recordSpawnPlacementDecision(childId, undefined, placement)
+          recordSpawnPlacementDecision(childId, cwd, placement)
           try {
             await this.addAgent(
               {
@@ -821,7 +821,7 @@ export class ExternalAgentManager {
         (placement ? placementIdentity(placement) : null)
     if (moved && child.executions > 0)
       throw new Error("The agent is still working where this conversation ran before")
-    recordSpawnPlacementDecision(childId, undefined, placement)
+    recordSpawnPlacementDecision(childId, cwd, placement)
     if (moved) await this.reconnect(childId)
     child.retired = false
     return child

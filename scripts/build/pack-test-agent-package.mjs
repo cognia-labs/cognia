@@ -321,6 +321,7 @@ const SPECS = {
         openWebSocket: async () => { throw new Error("no socket") },
         hostCapabilities: () => ({ kind: "headless", fs: { read: false, write: false }, terminal: false, terminalAuth: false,
           elicitation: { form: false, url: false, durableInteraction: false }, preview: {} }),
+        runsInSandbox: () => false,
         resolveLaunchEnvironment: async (_config, base) => base,
         approvalPolicy: () => null, toolPreApproval: () => false, outboundGate: () => true,
         dynamicMcpHost: () => undefined,

@@ -86,10 +86,8 @@ async function boot(): Promise<number> {
   const { startHostRuntime, stopHostRuntime } = await import("./host-runtime")
   if (needs === "host-runtime") {
     await startHostRuntime({
-      // A person brain runs no local external agents; skip installing the host
-      // only to uninstall it inside `serveCommand`. Match `resolveBrainProfile`
-      // (`cli/src/serve/brain-profile.ts`) exact check.
-      externalAgents: !(argv[0] === "serve" && process.env.COGNIA_BRAIN_PROFILE === "person"),
+      // `serve` installs the external-agent host of its own profile.
+      externalAgents: argv[0] !== "serve",
     })
   }
   const { main } = await import("./index")

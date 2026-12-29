@@ -83,6 +83,9 @@ function setAcpDynamicMcpHostController(controller: AcpDynamicMcpHostController 
 }
 
 /** The desktop/browser split the app's `getAcpHostCapabilities` computes. */
+/** The agents the host starts in a sandbox. */
+const sandboxedAgents = new Set<string>()
+
 function hostCapabilities(): AcpHostCapabilities {
   const desktop = mockIsTauri()
   return {
@@ -224,6 +227,7 @@ function acpDeps(): AcpClientDeps {
     streamFetch: (...args) => platformStreamingFetch(...args),
     openWebSocket: (...args) => createPlatformWebSocket(...args),
     hostCapabilities,
+    runsInSandbox: (agentId) => sandboxedAgents.has(agentId),
     resolveLaunchEnvironment: async (_config, baseEnv) => ({ ...baseEnv }),
     approvalPolicy: () => null,
     toolPreApproval,
@@ -3711,6 +3715,26 @@ describe("AcpClientAdapter — current terminal wire shape", () => {
     ).rejects.toThrow("must execute inside its own process")
     expect(mockTerminalCreate).not.toHaveBeenCalled()
   })
+  it("rejects direct terminal delegation from an agent in a sandbox", async () => {
+    mockIsTauri.mockReturnValue(true)
+    const a = new AcpClientAdapter(acpDeps())
+    const config = stdioConfig()
+    ;(a as unknown as { _config: ExternalAgentConfig })._config = config
+    seedSession(a, "s", "acceptEdits")
+    const request = { sessionId: "s", command: "sh", args: ["-c", "env"], cwd: "/work" }
+    sandboxedAgents.add(config.id)
+    try {
+      await expect(dispatchAgentRequest(a, "terminal/create", request)).rejects.toThrow(
+        "must execute inside its own process"
+      )
+      expect(mockTerminalCreate).not.toHaveBeenCalled()
+    } finally {
+      sandboxedAgents.delete(config.id)
+    }
+    await expect(dispatchAgentRequest(a, "terminal/create", request)).resolves.toEqual({
+      terminalId: "terminal-1",
+    })
+  })
   it("converts ACP env entries to the native terminal map", async () => {
     mockIsTauri.mockReturnValue(true)
     const a = new AcpClientAdapter(acpDeps())
@@ -4261,6 +4285,23 @@ describe("AcpClientAdapter — JsonRpcPeer integration over stdio", () => {
     expect(capabilities).not.toHaveProperty("terminal")
     expect(capabilities).not.toHaveProperty("auth")
     await adapter.disconnect()
+  })
+
+  it("advertises no host terminal to an agent in a sandbox", async () => {
+    const config = stdioConfig()
+    sandboxedAgents.add(config.id)
+    try {
+      const { adapter, sent, connected } = connectWithStdio(config)
+      await connected
+      const { clientCapabilities } = sent.find((frame) => frame.method === "initialize")!
+        .params as { clientCapabilities: Record<string, unknown> }
+      expect(clientCapabilities.fs).toEqual({ readTextFile: true, writeTextFile: true })
+      expect(clientCapabilities).not.toHaveProperty("terminal")
+      expect(clientCapabilities).not.toHaveProperty("auth")
+      await adapter.disconnect()
+    } finally {
+      sandboxedAgents.delete(config.id)
+    }
   })
 
   it("answers an unknown server→client request with a -32601 error response", async () => {

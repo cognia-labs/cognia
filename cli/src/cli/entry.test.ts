@@ -71,26 +71,13 @@ test("closes what the command opened although the command failed", async () => {
   expect(mockOrder).toEqual(["proxy", "runtime", "stop"])
 })
 
-test("serve skips the local external-agent host on a person brain only", async () => {
-  const prevProfile = process.env.COGNIA_BRAIN_PROFILE
-  const serve = ["serve", "--server-url", "http://127.0.0.1:1"]
-  try {
-    delete process.env.COGNIA_BRAIN_PROFILE
-    await boot(...serve)
-    process.env.COGNIA_BRAIN_PROFILE = "person"
-    await boot(...serve)
-    // `resolveBrainProfile` matches exactly; `serve` rejects other spellings.
-    process.env.COGNIA_BRAIN_PROFILE = "Person"
-    await boot(...serve)
-    expect(startHostRuntimeSpy.mock.calls).toEqual([
-      [{ externalAgents: true }],
-      [{ externalAgents: false }],
-      [{ externalAgents: true }],
-    ])
-  } finally {
-    if (prevProfile === undefined) delete process.env.COGNIA_BRAIN_PROFILE
-    else process.env.COGNIA_BRAIN_PROFILE = prevProfile
-  }
+test("serve leaves the external-agent host to its own profile", async () => {
+  await boot("serve", "--server-url", "http://127.0.0.1:1")
+  await boot("chat")
+  expect(startHostRuntimeSpy.mock.calls).toEqual([
+    [{ externalAgents: false }],
+    [{ externalAgents: true }],
+  ])
 })
 
 test.each([["--version"], ["help"], ["chat", "--help"], ["run", "-h"], ["definitely", "--help"]])(

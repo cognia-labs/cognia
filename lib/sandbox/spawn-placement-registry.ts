@@ -55,6 +55,8 @@ import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
  * arrangement `spawn-reclaim.ts` uses for in-flight spawn ids.
  */
 const current = new Map<string, SandboxPlacement>()
+/** The folder each of them was decided for, when its run named one. */
+const currentCwd = new Map<string, string>()
 /**
  * What the last resolution for each `(agent, directory)` decided: its
  * placement, or `null` when that run does not go in a sandbox. `null` is an
@@ -127,12 +129,15 @@ export function recordSpawnPlacementDecision(
   decided.set(agentId, byDirectory)
   if (placement) current.set(agentId, placement)
   else current.delete(agentId)
+  if (placement && cwd?.trim()) currentCwd.set(agentId, cwd)
+  else currentCwd.delete(agentId)
 }
 
 /** Forget one directory's decision, for a resolution that ended without one. */
 export function forgetSpawnPlacementDecision(agentId: string, cwd: string | undefined): void {
   decided.get(agentId)?.delete(placementDirectory(cwd))
   current.delete(agentId)
+  currentCwd.delete(agentId)
 }
 
 /**
@@ -156,6 +161,7 @@ export function spawnPlacementFor(agentId: string, cwd?: string): SandboxPlaceme
  */
 export function clearAllSpawnPlacementsForHostSwitch(): void {
   current.clear()
+  currentCwd.clear()
   decided.clear()
   spawned.clear()
   spawnedFor.clear()
@@ -178,6 +184,7 @@ export function registerSpawnPlacement(agentId: string, placement: SandboxPlacem
 /** Forget every placement and decision of `agentId`. */
 export function clearSpawnPlacement(agentId: string): void {
   current.delete(agentId)
+  currentCwd.delete(agentId)
   decided.delete(agentId)
 }
 
@@ -393,6 +400,7 @@ export function withSpawnOrigin(args: Record<string, unknown>): Record<string, u
 /** Drop every placement, spawn record, person hold and run hold. Tests only. */
 export function __resetSpawnPlacementsForTests(): void {
   current.clear()
+  currentCwd.clear()
   decided.clear()
   spawned.clear()
   spawnedFor.clear()
@@ -414,6 +422,12 @@ function placementOwner(processId: string): string | undefined {
   return undefined
 }
 
+/** Whether the latest decision for the agent of `processId` puts it in a sandbox. */
+export function runsInSandbox(processId: string): boolean {
+  const owner = placementOwner(processId)
+  return owner !== undefined && current.has(owner)
+}
+
 /**
  * The `spawn_external_agent` arguments with this agent's placement attached.
  *
@@ -426,6 +440,10 @@ function placementOwner(processId: string): string | undefined {
  * do not have that shape are returned untouched — a malformed spawn is the
  * Host's to refuse, and inventing an id here would attach a placement to the
  * wrong run.
+ *
+ * A placed spawn that names no folder (an agent's own process, a version
+ * probe) gets the one its placement was decided for: the Host would otherwise
+ * mount its whole workspaces directory into the sandbox.
  */
 export function withSpawnPlacement(args: Record<string, unknown>): Record<string, unknown> {
   if (decided.size === 0 && spawned.size === 0) return args
@@ -433,9 +451,10 @@ export function withSpawnPlacement(args: Record<string, unknown>): Record<string
   if (typeof config !== "object" || config === null) return args
   const { id, cwd } = config as { id?: unknown; cwd?: unknown }
   if (typeof id !== "string" || id === "") return args
-  const directory = typeof cwd === "string" ? cwd : undefined
+  const named = typeof cwd === "string" && cwd.trim() !== "" ? cwd : undefined
   const owner = placementOwner(id)
-  const placement = owner === undefined ? undefined : spawnPlacementFor(owner, directory)
+  const placement = owner === undefined ? undefined : spawnPlacementFor(owner, named)
+  const directory = named ?? (placement && currentCwd.get(owner!))
   const digest = placement ? placementIdentity(placement) : null
   spawned.delete(id)
   spawned.set(id, digest)
@@ -455,5 +474,12 @@ export function withSpawnPlacement(args: Record<string, unknown>): Record<string
     }
   }
   if (!placement) return args
-  return { ...args, config: { ...(config as Record<string, unknown>), sandbox: placement } }
+  return {
+    ...args,
+    config: {
+      ...(config as Record<string, unknown>),
+      ...(directory !== undefined && { cwd: directory }),
+      sandbox: placement,
+    },
+  }
 }

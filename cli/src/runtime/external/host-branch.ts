@@ -259,13 +259,17 @@ export function createCliExternalAgentHost(
 let defaultExternalAgentHost: InstalledExternalAgentHost | undefined
 let uninstallDefaultExternalAgentHost: (() => void) | undefined
 
+/** The CLI's external-agent host over the process-wide Node backend. */
+export function cliExternalAgentHost(): InstalledExternalAgentHost {
+  return (defaultExternalAgentHost ??= createCliExternalAgentHost(defaultBackend))
+}
+
 /**
- * Install the CLI's external-agent host over the process-wide Node backend.
+ * Install {@link cliExternalAgentHost}.
  * Idempotent; returns the uninstall function. Must run before any agent code.
  */
 export function installCliExternalAgentHost(): () => void {
-  defaultExternalAgentHost ??= createCliExternalAgentHost(defaultBackend)
-  const uninstall = installExternalAgentHost(defaultExternalAgentHost)
+  const uninstall = installExternalAgentHost(cliExternalAgentHost())
   uninstallDefaultExternalAgentHost = uninstall
   return uninstall
 }
@@ -273,10 +277,9 @@ export function installCliExternalAgentHost(): () => void {
 /**
  * Remove the CLI's own process table from the shared external-agent code.
  *
- * `cognia serve` runs inside the CLI binary, whose entry installs that host
- * for every role. A member's person brain must never start a
- * process in its own process: its agents run only in the Host's sandbox pool
- *, through the person plane it installs instead.
+ * `serve` installs a host of its own: a member's person brain runs its agents
+ * only in the Host's sandbox pool, through the person plane, and an operator's
+ * brain sends the placed ones there (`../../serve/external-agent-host`).
  */
 export function uninstallCliExternalAgentHost(): void {
   uninstallDefaultExternalAgentHost?.()

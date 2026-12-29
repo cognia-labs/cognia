@@ -208,9 +208,9 @@ export function countActiveBrainRuns(sources?: {
 
 /**
  * Uninstall the CLI's local external-agent host only when it is actually
- * installed. When `entry.ts` boots a `person-brain`, it skips installing
- * `host-branch` altogether, so checking the zero-dep installed-host slot first
- * avoids pulling `host-branch` into memory only to run a no-op uninstall.
+ * installed. `entry.ts` installs none for `serve`, so checking the zero-dep
+ * installed-host slot first avoids pulling `host-branch` into a person brain
+ * only to run a no-op uninstall.
  */
 export async function uninstallCliExternalAgentHostIfPresent(
   loadHostBranch: () => Promise<{ uninstallCliExternalAgentHost: () => void }> = () =>
@@ -385,12 +385,9 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   // agent workers, no account sync, no plugins.
   const personBrain = profile.host === "person-brain"
   initializePersonChat(profile.host, env)
-  if (personBrain) {
-    // A member's partition never spawns locally; its agents run in the Host's
-    // sandbox pool through the person plane its `person-agent` runtime
-    // installs. Only load `host-branch` if an outer entry installed the CLI host.
-    await uninstallCliExternalAgentHostIfPresent()
-  }
+  // Each profile installs its own host: an operator's below, over the control
+  // plane, and a member's with its `person-agent` runtime.
+  await uninstallCliExternalAgentHostIfPresent()
   const account = resolveLocalAccount(args, env)
   if (!account.ok) {
     out.error(`serve: ${account.error}\n`)
@@ -491,6 +488,9 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     eventsPath: "/internal/events",
   })
   setTransport(transport)
+  const uninstallExternalAgentHost = personBrain
+    ? () => {}
+    : await (await import("./external-agent-host")).installServeExternalAgentHost(transport)
   const { setExtensionHostFileReader } = await import("@/lib/browser/extension-engine")
   setExtensionHostFileReader(async (file) => new Uint8Array(await readFile(file)))
 
@@ -583,6 +583,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     // A stopping person brain forgets its partition key base (ADR-0253 §6).
     if (personBrain) clearPartitionArtifactKeyBase()
     collabReader?.stop()
+    uninstallExternalAgentHost()
     uninstallWorkerRuntime()
     workerPool?.close()
     bridge.close()

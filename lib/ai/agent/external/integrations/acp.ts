@@ -23,6 +23,7 @@ import { platformStreamingFetch } from "@/lib/network/platform-streaming-fetch"
 import { createPlatformWebSocket } from "@/lib/network/platform-websocket"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { isPathUnderRoot } from "@/lib/sandbox/policy-bridge"
+import { runsInSandbox } from "@/lib/sandbox/spawn-placement-registry"
 import { getAcpHostCapabilities } from "../agent-transport"
 import { buildAgentEnv } from "../config/env-builder"
 import { createAgentLogger } from "../host/agent-logger"
@@ -57,6 +58,7 @@ export function createAcpClientDeps(): AcpClientDeps {
     streamFetch: platformStreamingFetch,
     openWebSocket: createPlatformWebSocket,
     hostCapabilities: getAcpHostCapabilities,
+    runsInSandbox,
     resolveLaunchEnvironment: buildAgentEnv,
     approvalPolicy: configuredApprovalPolicy,
     toolPreApproval: isToolPreApproved,

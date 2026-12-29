@@ -676,7 +676,12 @@ describe("serveCommand", () => {
     const out = sink()
     const parentInput = new PassThrough()
 
+    const { getInstalledExternalAgentHost } =
+      await import("@/lib/ai/agent/external/host/installed-host")
+
     const onStarted = async (): Promise<void> => {
+      // Its agents that belong in a sandbox go to the server.
+      expect(getInstalledExternalAgentHost()?.kind).toBe("serve")
       // Seed one session row in the brain's Dexie.
       const { getDb } = await import("@/lib/db/schema")
       const now = Date.now()
@@ -830,6 +835,7 @@ describe("serveCommand", () => {
     }
 
     expect(code).toBe(0)
+    expect(getInstalledExternalAgentHost()).toBeNull()
     expect(mockBootOrder).toEqual(["durability-restored", "collab-activated", "runtimes-started"])
     // The next start need not wait for this one's Host state lease to lapse.
     expect(mockStopHostState.mock.calls).toEqual([[true]])

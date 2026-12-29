@@ -10,6 +10,7 @@ import {
   pooledSpawnAgentId,
   recordSpawnPlacementDecision,
   registerSpawnPlacement,
+  runsInSandbox,
   spawnOriginFor,
   spawnedPlacementDigest,
   spawnedPlacementDigestIn,
@@ -155,6 +156,16 @@ describe("withSpawnPlacement", () => {
 
     expect(sandboxOf(withSpawnPlacement({ config: { id: "pi-agent:session-1" } }))).toBe(current)
     expect(sandboxOf(withSpawnPlacement({ config: { id: "pi-agent:session-2" } }))).toBe(current)
+  })
+
+  it("says whether a process or a session of its agent goes in a sandbox", () => {
+    registerSpawnPlacement("pi-agent", placement())
+    expect(runsInSandbox("pi-agent")).toBe(true)
+    expect(runsInSandbox("pi-agent:session-1")).toBe(true)
+    expect(runsInSandbox("other-agent")).toBe(false)
+
+    recordSpawnPlacementDecision("pi-agent", "/proj", null)
+    expect(runsInSandbox("pi-agent:session-1")).toBe(false)
   })
 
   it("resolves a session to its own agent when agent ids nest", () => {
@@ -337,6 +348,26 @@ describe("one agent working in several directories", () => {
       sandboxOf(withSpawnPlacement({ config: { id: "pi-1:session-1", cwd } }))
     expect(session("/proj/a")).toBeUndefined()
     expect(session("/proj/b")).toBe(inB)
+  })
+
+  it("starts a placed process that names no directory in the one decided for", () => {
+    recordSpawnPlacementDecision("pi-1", "/proj/b", inB)
+    const probe = withSpawnPlacement({ config: { id: "pi-1:version-probe:1", command: "pi" } })
+    expect(probe.config).toEqual({
+      id: "pi-1:version-probe:1",
+      command: "pi",
+      cwd: "/proj/b",
+      sandbox: inB,
+    })
+    expect(spawnedPlacementDigestIn("pi-1", "/proj/b")).toBe("b".repeat(64))
+    expect(
+      withSpawnPlacement({ config: { id: "pi-1:s", cwd: "/proj/b/sub" } }).config
+    ).toMatchObject({ cwd: "/proj/b/sub", sandbox: inB })
+
+    // On the host it keeps the folder the host gives it.
+    recordSpawnPlacementDecision("pi-1", "/proj/a", null)
+    const onHost = { config: { id: "pi-1:version-probe:2", command: "pi" } }
+    expect(withSpawnPlacement(onHost)).toBe(onHost)
   })
 
   it("keeps a host pool's session process on the host", () => {

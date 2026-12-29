@@ -367,6 +367,8 @@ export interface AcpClientDeps {
   openWebSocket: AgentWebSocketFactory
   /** What this host can offer an ACP agent, read at every feature negotiation. */
   hostCapabilities: () => AcpHostCapabilities
+  /** Whether the host starts this configuration's agent in a sandbox. */
+  runsInSandbox: (agentId: string) => boolean
   /** The spawn environment (credentials, state root) for a configuration. */
   resolveLaunchEnvironment: AgentLaunchEnvironmentResolver
   /** The configuration's own approval lists, asked per permission request. */
@@ -833,6 +835,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
   private readonly streamFetch: AgentFetch
   private readonly openWebSocket: AgentWebSocketFactory
   private readonly hostCapabilities: () => AcpHostCapabilities
+  private readonly runsInSandbox: AcpClientDeps["runsInSandbox"]
   private readonly resolveLaunchEnvironment: AgentLaunchEnvironmentResolver
   private readonly approvalPolicy: AgentApprovalPolicy
   private readonly toolPreApproval: AgentToolPreApproval
@@ -853,6 +856,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     this.streamFetch = deps.streamFetch
     this.openWebSocket = deps.openWebSocket
     this.hostCapabilities = deps.hostCapabilities
+    this.runsInSandbox = deps.runsInSandbox
     this.resolveLaunchEnvironment = deps.resolveLaunchEnvironment
     this.approvalPolicy = deps.approvalPolicy
     this.toolPreApproval = deps.toolPreApproval
@@ -1132,6 +1136,16 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     }
   }
 
+  /**
+   * Whether this agent's commands must run where it runs. The host's terminals
+   * are outside that boundary.
+   */
+  private runsConfined(): boolean {
+    const config = this._config
+    if (!config) return false
+    return isIsolatedLaunch(config.process?.env) || this.runsInSandbox(config.id)
+  }
+
   private resolveFeatureProfile(): AcpFeatureProfile {
     const metadata = this._config?.metadata
     const preview =
@@ -1139,18 +1153,16 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         ? (metadata.acpPreviewFeatures as AcpPreviewEnablement)
         : undefined
     const host = this.hostCapabilities()
-    const isolated = isIsolatedLaunch(this._config?.process?.env)
+    const confined = this.runsConfined()
     const durableInteraction =
       host.elicitation.durableInteraction || metadata?.acpDurableInteractionController === true
     return resolveAcpFeatureProfile({
       role: "client",
       host: {
         ...host,
-        // An isolated engine already runs inside its sandbox. Never delegate
-        // commands to the generic host terminal outside that boundary.
-        terminal: host.terminal && !isolated,
+        terminal: host.terminal && !confined,
         fs: { read: this.files.available, write: this.files.available },
-        terminalAuth: host.terminal && !isolated && this._config?.transport === "stdio",
+        terminalAuth: host.terminal && !confined && this._config?.transport === "stdio",
         elicitation: {
           form: host.elicitation.form || durableInteraction,
           url: host.elicitation.url || durableInteraction,
@@ -5458,7 +5470,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
   private async handleTerminalCreate(
     params: AcpTerminalCreateParams
   ): Promise<{ terminalId: string }> {
-    if (isIsolatedLaunch(this._config?.process?.env)) {
+    if (this.runsConfined()) {
       throw new JsonRpcMethodError(
         -32601,
         "An isolated agent's commands must execute inside its own process"

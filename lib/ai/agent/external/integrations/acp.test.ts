@@ -11,6 +11,7 @@ import { createPlatformWebSocket } from "@/lib/network/platform-websocket"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { getAcpHostCapabilities } from "../agent-transport"
 import { buildAgentEnv } from "../config/env-builder"
+import { runsInSandbox } from "@/lib/sandbox/spawn-placement-registry"
 import { isTrustedLocalMcpCredential } from "../session/renderer-tool-host"
 import { configuredApprovalPolicy, isToolPreApproved } from "../policy/tool-preapproval"
 import {
@@ -31,6 +32,7 @@ describe("ACP host wiring", () => {
     expect(deps.streamFetch).toBe(platformStreamingFetch)
     expect(deps.openWebSocket).toBe(createPlatformWebSocket)
     expect(deps.hostCapabilities).toBe(getAcpHostCapabilities)
+    expect(deps.runsInSandbox).toBe(runsInSandbox)
     expect(deps.resolveLaunchEnvironment).toBe(buildAgentEnv)
     expect(deps.approvalPolicy).toBe(configuredApprovalPolicy)
     expect(deps.toolPreApproval).toBe(isToolPreApproved)
