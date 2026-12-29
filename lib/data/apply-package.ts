@@ -14,6 +14,7 @@ import {
   renewRestoreTransactionZone,
   type AuthoredIdMaps,
 } from "./authored-content"
+import { restoreConversationSettings } from "./conversation-settings-backup"
 // Which tables carry account-sync field clocks: the catalog's list, which
 // `lib/account-sync/data/tables.test.ts` pins to the per-field policy. The
 // account-sync module itself sits above the data layer.
@@ -665,6 +666,7 @@ async function applyBackupPackageLocked(
       db.messageMedia,
       db.messageMediaRefs,
       db.sessionState,
+      db.conversationOverrides,
       db.workspaceApprovals,
       db.tts_provider_keys,
       db.artifacts,
@@ -1655,6 +1657,7 @@ async function applyBackupPackageLocked(
           summary,
           keyOf: (r) => r.sessionId,
         })
+        await restoreConversationSettings(db, env.conversationOverrides, opts, summary)
         if (attachmentBackup) {
           const liveAssets = skippedSessionIds.size
             ? attachmentBackup.assets.filter((asset) => !skippedSessionIds.has(asset.sessionId))

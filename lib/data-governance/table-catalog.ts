@@ -521,6 +521,10 @@ export const PORTABLE_BACKUP_BINDINGS = {
   sessions: "sessions",
   messages: "messages",
   sessionState: "sessionState",
+  // How a platform conversation is answered, by whom, and how the inbox files
+  // it. Permissions and reply deadlines on the row stay behind
+  // (`lib/data/conversation-settings-backup.ts`).
+  conversationOverrides: "conversationOverrides",
   workspaceApprovals: "workspaceApprovals",
   artifacts: "artifacts",
   artifactVersions: "artifactVersions",

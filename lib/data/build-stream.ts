@@ -5,6 +5,7 @@ import {
   portableSessionReferences,
   type AuthoredIdMaps,
 } from "./authored-content"
+import { ExportedConversations } from "./conversation-settings-backup"
 import { PROFILE_STORE_SCHEMA_VERSION } from "@cognia/provider-types"
 import { isPortableVideoJob } from "@/lib/db/media-generation-jobs"
 import { COGSET_STATE_ID } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
@@ -355,6 +356,7 @@ async function* readSections(
   }
 
   const portableSessionIds = new Set<string>()
+  const conversations = new ExportedConversations()
   const emittedMessageMediaHashes = new Set<string>()
   const portableSessionsById = new Map<
     string,
@@ -368,6 +370,7 @@ async function* readSections(
       (row) => {
         if (!isSessionExposed(row, "standard-export")) return false
         portableSessionIds.add(row.id)
+        conversations.add(row)
         if (row.platformBinding) {
           portableSessionsById.set(row.id, { platformBinding: row.platformBinding })
         }
@@ -394,6 +397,13 @@ async function* readSections(
     )
     yield* tableSections("sessionState", db.sessionState, iterate, (row) =>
       portableSessionIds.has(row.sessionId)
+    )
+    yield* tableSections(
+      "conversationOverrides",
+      db.conversationOverrides,
+      iterate,
+      (row) => conversations.has(row),
+      (row) => conversations.portable(row)
     )
     const sessionAssets = await readSessionAssets(db, portableSessionIds)
     yield { later: (live) => exportSessionAssetRecords(live, sessionAssets, sourceChunkBytes) }

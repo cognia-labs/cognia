@@ -131,6 +131,7 @@ const TABLES = {
     "sessions",
     "messages",
     "sessionState",
+    "conversationOverrides",
     // The person a platform message's marks belong to.
     "adapterInstances",
     // A conversation's project and folder come along without the rest of the core data.

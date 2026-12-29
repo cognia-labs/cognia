@@ -185,6 +185,8 @@ Local export uses the v4 stream container; the v3 package remains supported by l
 
 Restore remaps graph references when duplicating data. Existing immutable workflow versions remain intact on overwrite; conflicting snapshots receive new identities. Imported drafts require local publishing, running Squads return paused, and machine provisioning consent is excluded. Knowledge originals return with a pending index; rebuild them through the existing knowledge-base controls. Derived vectors, running executions and arbitrary plugin-owned tables have separate lifecycle requirements.
 
+Chats of a platform conversation bring its settings with them: reply mode, responder, assignee, labels, status, quiet hours, mute and response-time target. Permissions given to the conversation (computer use, schedules, `yolo` approval, sending media to a model), running reply deadlines and the member list stay on the device, so give a permission again where you restore. A conversation that already has settings here keeps them unless you restore with **overwrite**, and permissions given here stay either way.
+
 Streaming pins emitted parent membership. If a new conversation appears after its organizational parents were exported, its content is retained with missing associations removed. The file is not a single database-wide point-in-time snapshot.
 
 ## Build a snapshot
@@ -279,7 +281,7 @@ Custom cron selections are enforced by the package builder:
 | Selection | Included payload |
 | --- | --- |
 | Settings only | `AppSettings` plus non-artifact persisted settings; never the API key |
-| Sessions only | exposed sessions, their messages, and session state |
+| Sessions only | exposed sessions, their messages, session state, and the settings of their platform conversations |
 | Plugins only | non-builtin plugin catalog, permissions, reviews, and analytics |
 | Everything | every portable domain above, including plugins and artifacts |
 | Full backup | only the checked sessions, settings, artifacts, and other database-content groups |

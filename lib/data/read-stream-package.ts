@@ -6,6 +6,7 @@ import {
   type AuthoredContentTable,
   type AuthoredIdMaps,
 } from "./authored-content"
+import { restoreConversationSettings } from "./conversation-settings-backup"
 import { readBackupStream } from "./stream-format"
 import {
   BackupSourceCollector,
@@ -31,6 +32,7 @@ import { withBackupLock } from "./backup-write-lock"
 import { newRowId } from "@/lib/db/row-id"
 import { CopyCandidates, planRestoreCopies, remapToCopies } from "./restore-copies"
 import { asPartialRestore, captureRestoreTarget } from "./restore-target"
+import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import { getDb, type DatabaseScopeSnapshot, type SessionStateRow } from "@/lib/db/schema"
 import { putMessageMedia } from "@/lib/db/message-media"
 import type { PetAssetsBackupPort } from "@/types/modules/ports/pet-assets-backup"
@@ -86,6 +88,7 @@ const SHAPES: Record<
   messageMediaChunks: "binary",
   retrievalTombstones: "rows",
   sessionState: "rows",
+  conversationOverrides: "rows",
   scheduledTasks: "rows",
   petState: "singleton",
   petCharacterBindings: "rows",
@@ -1152,6 +1155,22 @@ export async function applyBackupStreamPackage(
               })
             )
           }
+          mergeImportSummary(summary, batchSummary)
+          extras.onSectionProgress?.({ section, processedRows: rows.length })
+          continue
+        }
+
+        if (section === "conversationOverrides") {
+          if (!opts.includeSessions) continue
+          assertScope()
+          activeSection = "conversationOverrides"
+          const batchSummary = emptySummary()
+          await db.transaction(
+            "rw",
+            [db.conversationOverrides, db.sessions, db.syncTombstones],
+            () =>
+              restoreConversationSettings(db, rows as ConversationOverrideRow[], opts, batchSummary)
+          )
           mergeImportSummary(summary, batchSummary)
           extras.onSectionProgress?.({ section, processedRows: rows.length })
           continue

@@ -12,6 +12,7 @@ import {
   portableSessionReferences,
   type AuthoredIdMaps,
 } from "./authored-content"
+import { ExportedConversations } from "./conversation-settings-backup"
 import { withPluginStorage } from "@/lib/db/plugin-storage"
 import { getDb, type CogniaDB } from "@/lib/db/schema"
 import { isPortableVideoJob } from "@/lib/db/media-generation-jobs"
@@ -179,6 +180,7 @@ async function readPayload(
     sessions,
     messages,
     sessionState,
+    conversationOverrides,
     workspaceApprovals,
     artifacts,
     artifactVersions,
@@ -256,6 +258,7 @@ async function readPayload(
     opts.includeSessions ? readTable(db.sessions) : Promise.resolve([]),
     opts.includeSessions ? readTable(db.messages) : Promise.resolve([]),
     opts.includeSessions ? readTable(db.sessionState) : Promise.resolve([]),
+    opts.includeSessions ? readTable(db.conversationOverrides) : Promise.resolve([]),
     includeCoreData ? readTable(db.workspaceApprovals) : Promise.resolve([]),
     scope.artifacts ? readTable(db.artifacts) : Promise.resolve([]),
     scope.artifacts ? readTable(db.artifactVersions) : Promise.resolve([]),
@@ -523,6 +526,11 @@ async function readPayload(
     }
     payload.messages = exportedMessages
     payload.sessionState = sessionState.filter((state) => exportedSessionIds.has(state.sessionId))
+    const conversations = new ExportedConversations()
+    for (const session of exportedSessions) conversations.add(session)
+    payload.conversationOverrides = conversationOverrides
+      .filter((row) => conversations.has(row))
+      .map((row) => conversations.portable(row))
   }
   // Images and sources: the exported transcripts' media, plus whatever the
   // Files page keeps or owns (its conversations may not be exported, or may no

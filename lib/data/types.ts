@@ -24,6 +24,7 @@ import type {
   Team,
 } from "@cognia/agent-config-types"
 import type { WorkspaceApproval } from "@cognia/plugin-contract/lib/db/workspace-approvals"
+import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import type { SessionStateRow, TtsProviderKeyRow } from "@/lib/db/schema"
 import type {
   CanvasDocumentRow,
@@ -140,6 +141,8 @@ export interface BackupPayloadV3 extends AuthoredContentPayload {
   sessions?: ChatSession[]
   messages?: StoredMessage[]
   sessionState?: SessionStateRow[]
+  /** Settings of the platform conversations behind `sessions` (`conversation-settings-backup.ts`). */
+  conversationOverrides?: ConversationOverrideRow[]
   /** Session-owned original attachments; binary payload is chunked for portable serialization. */
   sessionAssets?: SessionAsset[]
   sessionAssetSourceChunks?: SessionAssetSourceChunk[]
