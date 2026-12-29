@@ -73,7 +73,7 @@ import {
   type TableDeltaReader,
   type UpdatedAtRow,
 } from "./delta"
-import { portableExecutionContext } from "@/lib/task-workspace/managed-workspace"
+import { portableExecutionContext } from "@/lib/task-workspace/session-execution-context"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { serveModuleSyncTable } from "./module-handlers"
 import { projectGoalEventForSync } from "./handlers/goals"

@@ -7,6 +7,10 @@
  * UI npm libraries, icon catalogs, or multi-megabyte UI message/capability JSON
  * files into their static module graph.
  *
+ * A second, stricter list covers what the brain loads before it can answer a
+ * client's first session list (`FIRST_ANSWER_ENTRIES`). Every file there delays
+ * that answer, and one import once pulled in a thousand of them (ADR-0250 §2).
+ *
  * Walks static `import` / `export … from` / `require` edges (skipping type-only
  * imports and dynamic `import()` boundaries), matching the exact graph model of
  * `scripts/gates/check-public-entry-closure.mjs`.
@@ -167,6 +171,32 @@ export const FORBIDDEN_BRAIN_PACKAGES = [
   { prefix: "motion/", reason: "UI animation library" },
 ]
 
+/** Loaded before the brain has answered a session list, beside `BRAIN_ENTRIES`. */
+export const FIRST_ANSWER_ENTRIES = [
+  ...BRAIN_ENTRIES,
+  "cli/src/account-sync/headless-sync.ts",
+  "lib/sync/desktop-sync-source.ts",
+  "lib/companion/desktop-message-source.ts",
+  "lib/companion/desktop-write-source.ts",
+]
+
+/** Load these on use (`await import()`) from the code above. */
+export const FIRST_ANSWER_PATHS = [
+  { path: "lib/workflow/runtime/orchestrator.ts", reason: "workflow engine" },
+  { path: "lib/scheduler/task-scheduler.ts", reason: "task scheduler" },
+  { prefix: "stores/settings/", reason: "settings store with the theme catalog" },
+]
+
+export const FIRST_ANSWER_PACKAGES = [
+  { exact: "culori", reason: "color library (151 files)" },
+  { exact: "date-fns", reason: "date library (304 files)" },
+  { exact: "yaml", reason: "YAML parser (72 files)" },
+  { exact: "gray-matter", reason: "front matter parser (45 files)" },
+  { exact: "jszip", reason: "ZIP library (34 files)" },
+  { exact: "ai", reason: "AI SDK" },
+  { prefix: "@octokit/", reason: "GitHub client" },
+]
+
 export function matchForbiddenPath(file, rules = FORBIDDEN_BRAIN_PATHS) {
   for (const rule of rules) {
     if (rule.path === file || (rule.prefix && file.startsWith(rule.prefix))) return rule
@@ -271,7 +301,16 @@ export function brainClosureAudit(
 
 export function runBrainBundleCheck(root = process.cwd()) {
   const ctx = createContext(root)
-  return brainClosureAudit(ctx)
+  const brain = brainClosureAudit(ctx)
+  const firstAnswer = brainClosureAudit(ctx, FIRST_ANSWER_ENTRIES, {
+    pathRules: FIRST_ANSWER_PATHS,
+    packageRules: FIRST_ANSWER_PACKAGES,
+  })
+  return {
+    entries: firstAnswer.entries,
+    staticFiles: firstAnswer.staticFiles,
+    violations: [...brain.violations, ...firstAnswer.violations],
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -21,6 +21,7 @@ import { dispatchPlacedWorkflowTrigger, type WorkflowAdmissionReceipt } from "./
 import { deterministicTriggerIdempotencyKey } from "./trigger-idempotency"
 import { createFileWatchRuns, type FileWatchRuns } from "./file-watch-runs"
 import { listenFileWatchStatus, listenTriggerEvents } from "./tauri-bridge"
+import { isTriggerEvent } from "./trigger-event"
 import { recordFileWatchStatus, recordTriggerListener } from "./trigger-registration-health"
 import { webhookAdmissionAck } from "./webhook-admission"
 
@@ -293,21 +294,4 @@ function resolveTriggerId(event: TriggerEvent): string | undefined {
   return typeof legacyTriggerId === "string" && legacyTriggerId.length > 0
     ? legacyTriggerId
     : undefined
-}
-
-/**
- * Type predicate for the raw event payload. Validates the minimum shape
- * the orchestrator needs before invoking; strict-checking belongs in zod
- * land and isn't worth the bundle weight here.
- */
-export function isTriggerEvent(value: unknown): value is TriggerEvent {
-  if (!value || typeof value !== "object") return false
-  const v = value as Record<string, unknown>
-  return (
-    typeof v.workflowId === "string" &&
-    typeof v.kind === "string" &&
-    typeof v.originAt === "number" &&
-    (v.triggerId === undefined || typeof v.triggerId === "string") &&
-    (v.occurrenceKey === undefined || typeof v.occurrenceKey === "string")
-  )
 }

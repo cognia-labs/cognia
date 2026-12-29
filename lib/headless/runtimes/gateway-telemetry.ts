@@ -1,6 +1,5 @@
 /** Persist native gateway usage/logs through the Host's authenticated events WS. */
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
-import { installGatewayTelemetrySubscription } from "@/lib/gateway/telemetry-subscription"
 import { transport } from "@/lib/tauri"
 import {
   GATEWAY_REQUEST_LOG_EVENT,
@@ -24,6 +23,8 @@ registerHeadlessRuntime({
     // serveCommand installs this CompanionTransport before bootstrapping us.
     // ctx.bridge is the separate request/response WS, not the event stream.
     const events = transport
+    const { installGatewayTelemetrySubscription } =
+      await import("@/lib/gateway/telemetry-subscription")
     let active = true
     const current = () => active && getActiveAccountId() === ctx.localAccountId
     const stop = installGatewayTelemetrySubscription(events, {

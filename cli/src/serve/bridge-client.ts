@@ -180,11 +180,23 @@ function defaultWsFactory(url: string): WebSocketLike {
   return new ctor(url)
 }
 
+/** The id a bridged request and its answer share; the sync channel spells it `request_id`. */
+function requestIdOf(value: unknown): string | undefined {
+  const { requestId, request_id: snakeId } = (value ?? {}) as Record<string, unknown>
+  const id = requestId ?? snakeId
+  return typeof id === "string" ? id : undefined
+}
+
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
+
 export class BridgeClient implements RuntimeBridge {
   private readonly opts: BridgeClientOptions
   private readonly handlers = new Map<string, Set<Handler>>()
   /** Requests that came while the runtimes that answer them were starting. */
   private held: Array<{ event: string; payload: unknown; at: number }> = []
+  /** Requests handed to a runtime during the start and not answered yet, by id. */
+  private readonly answering = new Set<string>()
+  private onAllAnswered: (() => void) | null = null
   private socket: WebSocketLike | null = null
   private state: BridgeClientState = "idle"
   private token: string
@@ -261,7 +273,31 @@ export class BridgeClient implements RuntimeBridge {
       return null
     }
     this.socket.send(serializeBridgeFrame(buildRespond(name, args)))
+    this.markAnswered(requestIdOf(args))
     return null
+  }
+
+  /**
+   * Resolves once every request a runtime has taken is answered, after at most
+   * `maxMs`. Starting a runtime loads its modules on the event loop, so a
+   * request taken just before would wait for all of it. A request that outlasts
+   * one wait is not waited for again.
+   */
+  async settleRequests(maxMs: number): Promise<void> {
+    // Frames that came while the loop was blocked are read on its next turn.
+    await nextTurn()
+    if (this.answering.size === 0) return
+    await new Promise<void>((resolve) => {
+      const cancel = this.schedule(resolve, maxMs)
+      this.onAllAnswered = () => {
+        cancel()
+        resolve()
+      }
+    })
+    this.onAllAnswered = null
+    this.answering.clear()
+    // And the answer leaves on the turn after it was written.
+    await nextTurn()
   }
 
   /**
@@ -283,6 +319,7 @@ export class BridgeClient implements RuntimeBridge {
       this.log("warn", `bridge respondMedia(${requestId}) dropped: not connected`)
       return
     }
+    this.markAnswered(requestId)
     if (bytes.byteLength > MAX_MEDIA_RESPONSE_BYTES) {
       // Refused here as well as at the caller: this is the last point that
       // knows the true encoded size, and an oversized frame is dropped by the
@@ -534,6 +571,8 @@ export class BridgeClient implements RuntimeBridge {
   private dispatch(event: string, payload: unknown): boolean {
     const set = this.handlers.get(event)
     if (!set || set.size === 0) return false
+    const requestId = requestIdOf(payload)
+    if (requestId && this.isStarting()) this.answering.add(requestId)
     for (const handler of set) {
       try {
         handler({ payload })
@@ -554,10 +593,19 @@ export class BridgeClient implements RuntimeBridge {
    * waited out the server's thirty seconds.
    */
   private hold(event: string, payload: unknown): boolean {
-    if (this.opts.runtimeHealth?.().bootstrapped !== false) return false
+    if (!this.isStarting()) return false
     if (this.held.length >= MAX_HELD_EVENTS) return false
     this.held.push({ event, payload, at: this.now() })
     return true
+  }
+
+  private isStarting(): boolean {
+    return this.opts.runtimeHealth?.().bootstrapped === false
+  }
+
+  private markAnswered(requestId: string | undefined): void {
+    if (requestId && this.answering.delete(requestId) && this.answering.size === 0)
+      this.onAllAnswered?.()
   }
 
   private deliverHeld(event: string): void {
@@ -581,6 +629,8 @@ export class BridgeClient implements RuntimeBridge {
     this.socket = null
     // The server fails its pending requests with the socket.
     this.held = []
+    this.answering.clear()
+    this.onAllAnswered?.()
     if (this.opts.reconnect === false) {
       this.end(cause)
       return

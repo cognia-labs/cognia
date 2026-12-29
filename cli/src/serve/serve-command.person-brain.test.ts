@@ -7,6 +7,7 @@ import {
 import {
   loadBrainRuntimeDependencies,
   prepareOperatorBridgeServices,
+  startupRequestGate,
   uninstallCliExternalAgentHostIfPresent,
 } from "./serve-command"
 
@@ -60,6 +61,20 @@ describe("uninstallCliExternalAgentHostIfPresent", () => {
   })
 })
 
+describe("startupRequestGate", () => {
+  it("lets one slow answer take all the time left, and the whole start no more than that", async () => {
+    let clock = 0
+    const answers = [300, 0, 5_000]
+    const settleRequests = jest.fn(async (maxMs: number) => {
+      clock += Math.min(maxMs, answers.shift() ?? 0)
+    })
+    const settle = startupRequestGate({ settleRequests }, () => clock)
+    for (let i = 0; i < 6; i += 1) await settle()
+    expect(settleRequests.mock.calls).toEqual([[1_000], [700], [700]])
+    expect(clock).toBe(1_000)
+  })
+})
+
 describe("person-brain profile service helpers", () => {
   it("prepareOperatorBridgeServices returns inert defaults on person-brain", async () => {
     const services = await prepareOperatorBridgeServices({
@@ -71,7 +86,6 @@ describe("person-brain profile service helpers", () => {
     })
     expect(services.workerPool).toBeNull()
     expect(services.workerHandlers).toEqual({})
-    expect(services.readStorageRetentionSnapshot()).toBeNull()
     expect(services.startup).toBeNull()
     const uninstall = await services.installWorkerRuntime()
     expect(() => uninstall()).not.toThrow()

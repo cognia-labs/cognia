@@ -27,8 +27,7 @@ import { accountSyncEnabled } from "@/lib/account-sync/feature-flag"
 import type { SyncSession } from "@/lib/account-sync/sync-session"
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
 import { getDefaultBackupPassphrase } from "@/lib/data/backup-key"
-import { writeEncryptedLocalBackup, type BackupFilesystem } from "@/lib/data/backup-scheduler"
-import { defaultExportFileName } from "@/lib/data/build-package"
+import type { BackupFilesystem } from "@/lib/data/backup-scheduler"
 import { appendBackupHistory } from "@/lib/db/backup-history"
 import { getSettings } from "@/lib/db/settings"
 import {
@@ -121,6 +120,11 @@ export interface BrainBackupInput {
 /** An encrypted backup of the brain's database, recorded in backup history; throws on failure. */
 export function brainBackup(input: BrainBackupInput): () => Promise<void> {
   return async () => {
+    // Loaded on use: a join is rare, and the brain waits for this file on every start.
+    const [{ writeEncryptedLocalBackup }, { defaultExportFileName }] = await Promise.all([
+      import("@/lib/data/backup-scheduler"),
+      import("@/lib/data/build-package"),
+    ])
     const settings = await getSettings()
     const directory = (settings.backupAutoSchedule?.dirPath || input.fallbackDir).replace(
       /[/\\]+$/,

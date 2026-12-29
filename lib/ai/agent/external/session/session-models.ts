@@ -38,7 +38,7 @@ import type {
   ExternalAgentCogniaModelBinding,
   ExternalAgentModelCapabilities,
 } from "@cognia/plugin-contract/types/agent/external-agent"
-import { parseGatewaySessionId } from "@/lib/ai/agent/external/config/gateway-task"
+import { parseGatewaySessionId } from "@cognia/agent-runtime-kit/gateway-task"
 import {
   EXTERNAL_AGENT_PROVIDER_ID,
   externalAgentIdFromProviderId,

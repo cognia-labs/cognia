@@ -298,6 +298,62 @@ describe("BridgeClient", () => {
       h.sockets[0].serverSend({ ...request("r"), event: "companion://unknown" })
       expect(log).toHaveBeenCalledWith("warn", "bridge: no handler for event companion://unknown")
     })
+
+    /** Whether `settled` has resolved, after the loop has turned a few times. */
+    async function isSettled(settled: Promise<void>): Promise<boolean> {
+      let done = false
+      void settled.then(() => (done = true))
+      for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve))
+      return done
+    }
+
+    it("is answered before the start goes on", async () => {
+      const { h, listen } = starting()
+      await handshake(h)
+      expect(await isSettled(h.client.settleRequests(100))).toBe(true)
+
+      h.sockets[0].serverSend(request("held"))
+      expect(await isSettled(h.client.settleRequests(100))).toBe(true) // Nobody answers it yet.
+      await listen()
+      h.sockets[0].serverSend(request("r2"))
+      const settled = h.client.settleRequests(100)
+      expect(await isSettled(settled)).toBe(false)
+      await h.client.invoke("companion_sync_pull_response", { requestId: "held" })
+      expect(await isSettled(settled)).toBe(false)
+      await h.client.invoke("companion_sync_pull_response", { requestId: "r2" })
+      expect(await isSettled(settled)).toBe(true)
+      expect(h.scheduled).toHaveLength(0)
+    })
+
+    it("puts the start off once, and no longer than the limit", async () => {
+      const { h, listen } = starting()
+      await handshake(h)
+      await listen()
+      h.sockets[0].serverSend(request("slow"))
+      const settled = h.client.settleRequests(100)
+      expect(await isSettled(settled)).toBe(false)
+      expect(h.scheduled.map(({ ms }) => ms)).toEqual([100])
+      h.scheduled[0].fn()
+      expect(await isSettled(settled)).toBe(true)
+      expect(await isSettled(h.client.settleRequests(100))).toBe(true)
+    })
+
+    it("does not hold up the start once its socket is gone, or once all is up", async () => {
+      const { h, state, listen } = starting()
+      await handshake(h)
+      await listen()
+      h.sockets[0].serverSend(request("lost"))
+      const settled = h.client.settleRequests(100)
+      h.sockets[0].fire("close", {})
+      expect(await isSettled(settled)).toBe(true)
+
+      state.bootstrapped = true
+      h.scheduled.at(-1)!.fn()
+      h.sockets[1].fire("open", {})
+      h.sockets[1].serverSend(helloAck())
+      h.sockets[1].serverSend(request("later"))
+      expect(await isSettled(h.client.settleRequests(100))).toBe(true)
+    })
   })
 
   it("invoke sends the respond frame with the args verbatim", async () => {

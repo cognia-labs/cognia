@@ -33,6 +33,34 @@ export interface CreateSessionExecutionContextInput {
 }
 
 /**
+ * What another device may learn of a managed context: its binding, never this
+ * device's paths, branch or environment.
+ */
+export function portableExecutionContext(
+  context: SessionExecutionContext
+): SessionExecutionContext {
+  if (context.workspaceBinding?.kind !== "managed") return context
+  const {
+    worktreePath: _worktreePath,
+    branch: _branch,
+    environment: _environment,
+    ...portable
+  } = context
+  return {
+    ...portable,
+    projectRoot: "",
+    execution: context.execution
+      ? { mode: context.execution.mode, base: context.execution.base, roots: [] }
+      : undefined,
+    taskWorkspace: {
+      taskId: context.taskWorkspace.taskId,
+      workspaceKey: context.taskWorkspace.workspaceKey,
+    },
+    managedWorkspace: { availability: "missing-on-device" },
+  }
+}
+
+/**
  * Give a managed context back the project id it was created without.
  *
  * `createManagedWorkspaceContext` stamps `projectId: ""` on every rootless

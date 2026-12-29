@@ -20,6 +20,7 @@ import type {
 } from "@cognia/plugin-contract/types/execution-context"
 import {
   createSessionExecutionContext,
+  portableExecutionContext,
   resolveSessionWorkspaceRoot,
 } from "./session-execution-context"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -291,30 +292,6 @@ export function createManagedWorkspaceContext(
     managedWorkspaceRoot: localRoot,
     now,
   })
-}
-
-export function portableExecutionContext(
-  context: SessionExecutionContext
-): SessionExecutionContext {
-  if (context.workspaceBinding?.kind !== "managed") return context
-  const {
-    worktreePath: _worktreePath,
-    branch: _branch,
-    environment: _environment,
-    ...portable
-  } = context
-  return {
-    ...portable,
-    projectRoot: "",
-    execution: context.execution
-      ? { mode: context.execution.mode, base: context.execution.base, roots: [] }
-      : undefined,
-    taskWorkspace: {
-      taskId: context.taskWorkspace.taskId,
-      workspaceKey: context.taskWorkspace.workspaceKey,
-    },
-    managedWorkspace: { availability: "missing-on-device" },
-  }
 }
 
 export function mergePortableManagedContext(

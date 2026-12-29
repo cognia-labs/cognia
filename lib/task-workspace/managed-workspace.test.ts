@@ -32,11 +32,11 @@ import {
   deleteManagedWorkspace,
   importManagedWorkspaceArchive,
   materializeManagedWorkspace,
-  portableExecutionContext,
   rebindManagedWorkspace,
   restoreManagedWorkspace,
   ManagedWorkspacePortLeaseCleanupError,
 } from "./managed-workspace"
+import { portableExecutionContext } from "./session-execution-context"
 import type { SessionScratchWorkspaceDeps } from "./managed-workspace"
 import type { WorkspaceBundle, WorkspacePortLease } from "./types"
 import {

@@ -30,7 +30,7 @@ import { readFile } from "node:fs/promises"
 import "../db/install-indexeddb"
 
 import { getExecutionBroker } from "@/lib/execution/broker"
-import type { getStorageRetentionSnapshot as GetStorageRetentionSnapshot } from "@/lib/storage/retention"
+import type { RetentionSnapshot } from "@/lib/storage/retention"
 import { bootstrapHeadlessRuntimes, type HeadlessRuntimeStatus } from "@/lib/headless/bootstrap"
 import type { HeadlessRuntimeContext } from "@/lib/headless/types"
 import type { RemoteWorkerDescriptor } from "@/lib/squads/workers/remote-worker-runtime"
@@ -167,6 +167,26 @@ export function projectWorkerPlacement(worker: RemoteWorkerDescriptor) {
   }
 }
 
+/**
+ * How long the start may be put off, in all, for requests already taken. The
+ * first list of a large account reads for hundreds of milliseconds; a shorter
+ * limit sends its answer behind the modules of every runtime.
+ */
+const START_REQUEST_BUDGET_MS = 1_000
+
+export function startupRequestGate(
+  bridge: Pick<BridgeClient, "settleRequests">,
+  now: () => number = () => performance.now()
+): () => Promise<void> {
+  let budget = START_REQUEST_BUDGET_MS
+  return async () => {
+    if (budget <= 0) return
+    const from = now()
+    await bridge.settleRequests(budget)
+    budget -= now() - from
+  }
+}
+
 let liveRemoteExternalRunCount: () => number = () => 0
 let liveSchedulerRunCount: () => number = () => 0
 
@@ -207,16 +227,15 @@ export async function uninstallCliExternalAgentHostIfPresent(
 export interface OperatorBridgeServices {
   workerPool: WorkerRpcPool | null
   workerHandlers: Pick<BridgeClientOptions, "onWorkerAttach" | "onWorkerFrame" | "onWorkerDetach">
-  readStorageRetentionSnapshot: typeof GetStorageRetentionSnapshot
   startup: ReturnType<typeof readBrainStartup> | null
   installWorkerRuntime: () => Promise<() => void>
 }
 
 /**
  * Prepare bridge-level services that belong only to an operator Host Brain
- * (code search, agent worker pool, storage retention health, and ADR-0260
- * startup recovery). On a data-only `person-brain`, returns inert defaults
- * without dynamically importing operator-only modules.
+ * (code search, agent worker pool, and ADR-0260 startup recovery). On a
+ * data-only `person-brain`, returns inert defaults without dynamically importing
+ * operator-only modules.
  */
 export async function prepareOperatorBridgeServices(options: {
   personBrain: boolean
@@ -229,18 +248,15 @@ export async function prepareOperatorBridgeServices(options: {
     return {
       workerPool: null,
       workerHandlers: {},
-      readStorageRetentionSnapshot: () => null,
       startup: null,
       installWorkerRuntime: async () => () => undefined,
     }
   }
 
-  const [{ installCodeSearchBackend }, { WorkerRpcPool }, { getStorageRetentionSnapshot }] =
-    await Promise.all([
-      import("../runtime/code-search-backend"),
-      import("@/lib/squads/workers/worker-rpc-pool"),
-      import("@/lib/storage/retention"),
-    ])
+  const [{ installCodeSearchBackend }, { WorkerRpcPool }] = await Promise.all([
+    import("../runtime/code-search-backend"),
+    import("@/lib/squads/workers/worker-rpc-pool"),
+  ])
   installCodeSearchBackend()
 
   const workerPool = new WorkerRpcPool({
@@ -277,7 +293,6 @@ export async function prepareOperatorBridgeServices(options: {
       onWorkerFrame: (connectionId, frame) => workerPool.receive(connectionId, frame),
       onWorkerDetach: ({ connectionId, reason }) => workerPool.detach(connectionId, reason),
     },
-    readStorageRetentionSnapshot: getStorageRetentionSnapshot,
     startup,
     installWorkerRuntime: async () =>
       (await import("@/lib/squads/workers/remote-worker-runtime")).installRemoteWorkerRuntime(
@@ -488,7 +503,9 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     bridgeRef,
     out,
   })
-  const { workerPool, workerHandlers, readStorageRetentionSnapshot, startup } = operatorServices
+  const { workerPool, workerHandlers, startup } = operatorServices
+  // Bound after the runtimes boot: nothing sweeps before, and the module is large.
+  let readStorageRetentionSnapshot: () => RetentionSnapshot | null = () => null
   const queuedWork = createQueuedWorkGauge()
   // Hello advertises runtime-health before bootstrap; publish changes immediately.
   let bootstrapped = false
@@ -612,6 +629,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
       localAccountId,
       bridge,
       notifyDbWrite: durability.notifyDbWrite,
+      settleRequests: startupRequestGate(bridge),
       ...runtimeDeps,
       ...(collabReader?.runtime ? { collab: collabReader.runtime } : {}),
       log: (level, message) => {
@@ -634,12 +652,14 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   // boot) so paired external turns and active/draining scheduled runs are never
   // dropped from the Brain's heartbeat `activeRuns` gauge. Skip `getTaskScheduler`
   // on `personBrain` where no operator scheduler singleton should be constructed.
-  const [remoteRunMod, schedulerMod] = await Promise.all([
+  const [remoteRunMod, schedulerMod, retentionMod] = await Promise.all([
     import("@/lib/ai/agent/external/runtimes/remote/remote-run-service").catch(() => null),
     personBrain
       ? Promise.resolve(null)
       : import("@/lib/scheduler/task-scheduler").catch(() => null),
+    personBrain ? Promise.resolve(null) : import("@/lib/storage/retention").catch(() => null),
   ])
+  if (retentionMod) readStorageRetentionSnapshot = retentionMod.getStorageRetentionSnapshot
   if (remoteRunMod?.countActiveRemoteExternalRuns) {
     liveRemoteExternalRunCount = remoteRunMod.countActiveRemoteExternalRuns
   }

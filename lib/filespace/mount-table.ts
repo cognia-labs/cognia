@@ -16,11 +16,7 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import { getSession } from "@/lib/db/sessions"
-import {
-  defaultLoadFileSpaceDeps,
-  loadConversationFileSpace,
-  type LoadedConversationFileSpace,
-} from "@/lib/filespace/load"
+import type { LoadedConversationFileSpace } from "@/lib/filespace/load"
 import { LOCAL_FILESPACE_HOST_ID } from "@/lib/filespace/resolve"
 import type { FileSpaceDexieEntry } from "@/types/filespace"
 import type { SessionMountsInput } from "@/types/filespace/live"
@@ -45,11 +41,15 @@ export interface MountTableDeps {
  */
 export const defaultMountTableDeps: MountTableDeps = {
   getSession,
-  loadSpace: (sessionId) =>
-    loadConversationFileSpace(sessionId, {
+  loadSpace: async (sessionId) => {
+    // Loaded on use: it brings the project, remote-host and settings stores.
+    const { defaultLoadFileSpaceDeps, loadConversationFileSpace } =
+      await import("@/lib/filespace/load")
+    return loadConversationFileSpace(sessionId, {
       ...defaultLoadFileSpaceDeps,
       host: () => ({ id: LOCAL_FILESPACE_HOST_ID, fsBackend: true, reachable: true }),
-    }),
+    })
+  },
 }
 
 function lastSegment(path: string): string {

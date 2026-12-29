@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url"
 
 import { createContext } from "./convergence/counter.mjs"
 import {
+  FIRST_ANSWER_PACKAGES,
+  FIRST_ANSWER_PATHS,
   brainClosureAudit,
   matchForbiddenPackage,
   matchForbiddenPath,
@@ -116,6 +118,32 @@ test("normalizes dot and parent segments in @/ and @cognia/ JSON imports so rule
     "i18n/messages/zh-CN.json",
     "packages/plugin-contract/contract/catalog.json",
   ])
+})
+
+test("keeps heavy packages out of what the first session list waits for", (t) => {
+  const entry = "lib/companion/desktop-write-source.ts"
+  const rules = { pathRules: FIRST_ANSWER_PATHS, packageRules: FIRST_ANSWER_PACKAGES }
+  const audit = (source) =>
+    brainClosureAudit(
+      fixture(t, {
+        [entry]: source,
+        "lib/guard.ts":
+          'import { run } from "@/lib/workflow/runtime/orchestrator"\nexport const guard = run\n',
+        "lib/workflow/runtime/orchestrator.ts":
+          'import { format } from "date-fns"\nexport const run = format\n',
+      }),
+      [entry],
+      rules
+    )
+  const eager = audit(
+    'import { guard } from "@/lib/guard"\nimport { App } from "@octokit/app"\nexport const x = [guard, App]\n'
+  )
+  assert.deepEqual(eager.violations.map((v) => v.target).sort(), [
+    "@octokit/app",
+    "lib/workflow/runtime/orchestrator.ts",
+  ])
+  const onUse = audit('export const x = async () => (await import("@/lib/guard")).guard\n')
+  assert.deepEqual(onUse.violations, [])
 })
 
 test("fails loudly when a configured Brain entry file does not exist", (t) => {

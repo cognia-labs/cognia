@@ -7,6 +7,7 @@ import {
   canBypassEnvironmentSetup,
   contextWithEnvironment,
   createSessionExecutionContext,
+  portableExecutionContext,
   repairManagedContextProjectId,
   transitionManagedWorktree,
 } from "./session-execution-context"
@@ -295,5 +296,47 @@ describe("choosing another environment", () => {
     expect(() => contextWithEnvironment({ id: "s" }, undefined, chosen, 2)).toThrow(
       "no workspace folder"
     )
+  })
+})
+
+describe("portableExecutionContext", () => {
+  it("keeps a managed binding and drops what only this device has", () => {
+    const local = {
+      ...createSessionExecutionContext({
+        sessionId: "session-1",
+        projectId: "project-1",
+        projectRoot: "/data/session-1",
+        requestedLocation: "managedWorktree",
+        isGitRepository: false,
+        managedWorkspaceId: "managed-workspace:session-1",
+        managedWorkspaceRoot: "/data/session-1",
+        environment: { kind: "none" },
+        now: 1,
+      }),
+      worktreePath: "/data/session-1",
+      branch: "chat/session-1",
+    }
+    const portable = portableExecutionContext(local)
+    expect(JSON.stringify(portable)).not.toContain("/data/")
+    expect(portable).toMatchObject({
+      projectId: "project-1",
+      projectRoot: "",
+      workspaceBinding: local.workspaceBinding,
+      managedWorkspace: { availability: "missing-on-device" },
+    })
+    for (const key of ["worktreePath", "branch", "environment"])
+      expect(portable).not.toHaveProperty(key)
+  })
+
+  it("returns a context without a managed workspace as it is", () => {
+    const context = createSessionExecutionContext({
+      sessionId: "session-1",
+      projectId: "project-1",
+      projectRoot: "/repo",
+      requestedLocation: "local",
+      isGitRepository: true,
+      now: 1,
+    })
+    expect(portableExecutionContext(context)).toBe(context)
   })
 })

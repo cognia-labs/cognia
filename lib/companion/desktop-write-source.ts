@@ -96,17 +96,6 @@ import {
   handleTeamTaskMove,
   handleTeamRunStart,
 } from "@/lib/companion/agent-team-write-handlers"
-import { roomSend, roomSquadHandoffDecide, roomStop } from "@/lib/companion/room-write-handlers"
-import { handleExecutionRunControl } from "@/lib/companion/execution-run-control-handler"
-import {
-  handleAgentTaskCancel,
-  handleAgentTaskComment,
-  handleAgentTaskMove,
-  handleAgentTaskPause,
-  handleAgentTaskResume,
-  handleAgentTaskStart,
-} from "@/lib/companion/agent-task-write-handlers"
-import { getGoalRuntime } from "@/lib/goal/runtime"
 import { isFilesRemoteCommand } from "@/lib/files-library/remote/commands"
 import { isPetRemoteCommand } from "@/lib/pet/remote/commands"
 import { isGlanceRemoteCommand } from "@/lib/glance/remote/commands"
@@ -117,10 +106,7 @@ import type { AppSettings, PendingApproval, StoredMessage } from "@cognia/agent-
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { enqueueIngestJob } from "@/lib/twin/ingest/enqueue"
 import { registerTwinSource } from "@/lib/twin/ingest/source-registration"
-import { stageFile } from "@/lib/twin/ingest/stage"
-import { reviewTwinDraft } from "@/lib/twin/review-draft"
-import { removeTwin, removeTwinSource } from "@/lib/twin/lifecycle"
-import { isTriggerEvent } from "@/lib/workflow/runtime/trigger-bridge"
+import { isTriggerEvent } from "@/lib/workflow/runtime/trigger-event"
 import { isCapabilityId } from "@/lib/platform/capabilities"
 import { recordDeviceCapabilities } from "@/lib/db/paired-devices"
 import {
@@ -138,7 +124,6 @@ import {
   listWorkflowSchedules,
 } from "@/lib/scheduler/sources/workflow-source"
 import { workflowScheduleSourceId } from "@/lib/scheduler/sources/workflow-schedule-id"
-import { dispatchScheduledTaskRpc, isScheduledTaskRpc } from "@/lib/scheduler/scheduled-task-rpc"
 import { createTwin, type TwinInput } from "@/lib/db/twins"
 import {
   listTwinSourcesByTwin,
@@ -163,6 +148,7 @@ import {
 } from "@/lib/db/twin-profile"
 import { getActiveGoalForSession, getGoal, listGoalsBySession } from "@/lib/db/goals"
 import { isTerminalGoalStatus, type GoalConfig } from "@cognia/plugin-contract/types/goal"
+import type { GoalRuntime } from "@/lib/goal/runtime"
 import type { GoalSubgoalsGenerateWireResult } from "@/lib/goal/subgoal-generation"
 import type {
   Playbook,
@@ -178,8 +164,6 @@ import {
   resumeJob,
   retryDeadLetterJob,
 } from "@/lib/db/twin-jobs"
-import { buildBackupPackage } from "@/lib/data/build-package"
-import { applyBackupPackage } from "@/lib/data/apply-package"
 import type {
   BackupPackageV3,
   ExportOptions,
@@ -484,8 +468,10 @@ export async function dispatchCommand(
     const { dispatchDifyBridgeCommand } = await import("@/lib/workflow/apps/dify-bridge-service")
     return dispatchDifyBridgeCommand(command, payload)
   }
-  if (isScheduledTaskRpc(command)) {
-    return dispatchScheduledTaskRpc(command, payload)
+  if (command.startsWith("scheduled_task_")) {
+    const { dispatchScheduledTaskRpc, isScheduledTaskRpc } =
+      await import("@/lib/scheduler/scheduled-task-rpc")
+    if (isScheduledTaskRpc(command)) return dispatchScheduledTaskRpc(command, payload)
   }
   const { isThreadHandoffCommand, dispatchThreadHandoffCommand } =
     await import("@/lib/thread-handoff/host-dispatch")
@@ -794,13 +780,15 @@ export async function dispatchCommand(
     // this host to run the turn on the process-wide runner and streams the
     // member events back. `room_send` answers on acceptance, not completion.
     case "room_send":
-      return roomSend(payload)
+      return (await import("@/lib/companion/room-write-handlers")).roomSend(payload)
     case "room_stop":
-      return roomStop(payload)
+      return (await import("@/lib/companion/room-write-handlers")).roomStop(payload)
     // A room member's hand-off to a Squad (ADR-0252 §4), decided on the
     // device a person answered its card on.
-    case "room_squad_handoff_decide":
+    case "room_squad_handoff_decide": {
+      const { roomSquadHandoffDecide } = await import("@/lib/companion/room-write-handlers")
       return roomSquadHandoffDecide(payload)
+    }
     // Remote Session Control — chunked attachment upload (ADR-0005 §4.5). The
     // bytes of a file staged on a phone reach the Host only through these five
     // arms; `message.enqueue` carries the ref they mint and nothing else.
@@ -885,22 +873,24 @@ export async function dispatchCommand(
         settings: await currentRouterFusionGateSettings(),
       })
       if (companion) return companion
+      const { handleExecutionRunControl } =
+        await import("@/lib/companion/execution-run-control-handler")
       return handleExecutionRunControl(payload)
     }
     // Single-Agent task board control. Task ownership is revalidated against
     // the live Dexie row before every Scheduler or state-machine action.
     case "agent_task_start":
-      return handleAgentTaskStart(payload)
+      return (await agentTaskHandlers()).handleAgentTaskStart(payload)
     case "agent_task_pause":
-      return handleAgentTaskPause(payload)
+      return (await agentTaskHandlers()).handleAgentTaskPause(payload)
     case "agent_task_resume":
-      return handleAgentTaskResume(payload)
+      return (await agentTaskHandlers()).handleAgentTaskResume(payload)
     case "agent_task_cancel":
-      return handleAgentTaskCancel(payload)
+      return (await agentTaskHandlers()).handleAgentTaskCancel(payload)
     case "agent_task_comment":
-      return handleAgentTaskComment(payload)
+      return (await agentTaskHandlers()).handleAgentTaskComment(payload)
     case "agent_task_move":
-      return handleAgentTaskMove(payload)
+      return (await agentTaskHandlers()).handleAgentTaskMove(payload)
     // Workflow CRUD (ADR-0027). Definitions live in Dexie; these
     // mirror the desktop editor's create/update/delete + schedule pause/resume
     // and a run listing + remote cancel.
@@ -1552,12 +1542,18 @@ function decodeChunk(command: string, raw: unknown): Uint8Array {
   return bytes
 }
 
+const agentTaskHandlers = () => import("@/lib/companion/agent-task-write-handlers")
+
+async function goalRuntime(): Promise<GoalRuntime> {
+  return (await import("@/lib/goal/runtime")).getGoalRuntime()
+}
+
 async function goalTransition(
   payload: Record<string, unknown>,
   action: "pause" | "resume" | "stop"
 ): Promise<{ goal: unknown }> {
   const goalId = requireGoalId(payload, `goal_${action}`)
-  const runtime = getGoalRuntime()
+  const runtime = await goalRuntime()
   const goal =
     action === "pause"
       ? await runtime.pauseGoal(goalId)
@@ -1604,7 +1600,7 @@ async function goalDelete(
 ): Promise<{ goalId: string; deleted: boolean }> {
   const goalId = requireGoalId(payload, "goal_delete")
   if (!(await getGoal(goalId))) return { goalId, deleted: false }
-  await getGoalRuntime().deleteGoal(goalId)
+  await (await goalRuntime()).deleteGoal(goalId)
   return { goalId, deleted: true }
 }
 
@@ -1615,7 +1611,7 @@ async function goalDelete(
  */
 async function goalContinue(payload: Record<string, unknown>): Promise<{ continued: boolean }> {
   const goalId = requireGoalId(payload, "goal_continue")
-  return { continued: getGoalRuntime().requestManualContinue(goalId) }
+  return { continued: (await goalRuntime()).requestManualContinue(goalId) }
 }
 
 /**
@@ -1724,7 +1720,7 @@ async function goalSubgoalMark(
   }
   const done = payload.done
   const before = (await getGoal(goalId))?.subgoals?.find((s) => s.id === subgoalId)?.done
-  const goal = await getGoalRuntime().setSubgoalDone(goalId, subgoalId, done)
+  const goal = await (await goalRuntime()).setSubgoalDone(goalId, subgoalId, done)
   const after = goal?.subgoals?.find((s) => s.id === subgoalId)?.done
   return { goal: goal ?? null, changed: before !== undefined && before !== after }
 }
@@ -1732,7 +1728,7 @@ async function goalSubgoalMark(
 /** Remove a goal's checklist, as the Subgoals tab's Clear does. */
 async function goalSubgoalsClear(payload: Record<string, unknown>): Promise<{ goal: unknown }> {
   const goalId = requireGoalId(payload, "goal_subgoals_clear")
-  const goal = await getGoalRuntime().clearSubgoals(goalId)
+  const goal = await (await goalRuntime()).clearSubgoals(goalId)
   return { goal: goal ?? null }
 }
 
@@ -1797,7 +1793,9 @@ async function goalCreate(payload: Record<string, unknown>): Promise<{ goal: unk
     throw new Error("goal_create.rawObjective is required")
   }
   const appSettings = await getSettings().catch(() => null)
-  const goal = await getGoalRuntime().createGoal({
+  const goal = await (
+    await goalRuntime()
+  ).createGoal({
     sessionId,
     rawObjective,
     characterId: payload.characterId as string | undefined,
@@ -1835,11 +1833,9 @@ async function goalUpdate(
     if (typeof rawObjective !== "string" || rawObjective.trim().length === 0) {
       throw new Error("goal_update.rawObjective must be a non-empty string")
     }
-    const result = await getGoalRuntime().updateObjective(
-      goalId,
-      rawObjective,
-      readNameHints(payload)
-    )
+    const result = await (
+      await goalRuntime()
+    ).updateObjective(goalId, rawObjective, readNameHints(payload))
     // `null` means the goal is missing/terminal or the objective is unchanged.
     if (result) {
       goal = result.goal
@@ -1875,7 +1871,7 @@ async function goalUpdate(
       }
     }
     if (!removedVerifier || Object.keys(patch).length > 0) {
-      goal = await getGoalRuntime().updateConfig(goalId, patch)
+      goal = await (await goalRuntime()).updateConfig(goalId, patch)
     }
   }
   // Fall back to the current persisted state when nothing changed, so the
@@ -3265,6 +3261,7 @@ async function deviceCapabilitiesReport(payload: Record<string, unknown>): Promi
  *  asynchronously and walks the redact → chunk → embed → persist pipeline. */
 async function twinIngestSource(payload: Record<string, unknown>): Promise<{ jobId: string }> {
   if (payload.kind === "twin_draft_accept" || payload.kind === "twin_draft_reject") {
+    const { reviewTwinDraft } = await import("@/lib/twin/review-draft")
     const result = await reviewTwinDraft({
       action: payload.kind === "twin_draft_accept" ? "accept" : "reject",
       draftId: String(payload.draftId ?? ""),
@@ -3481,6 +3478,7 @@ async function workflowScheduleSet(
 async function twinDelete(payload: Record<string, unknown>): Promise<{ result: unknown }> {
   const id = payload.id as string | undefined
   if (!id) throw new Error("twin_delete.id is required")
+  const { removeTwin } = await import("@/lib/twin/lifecycle")
   const result = await removeTwin(id)
   if (!result.ok) throw new Error(`twin_delete.${result.stage}: ${result.error}`)
   return { result: result.value ?? null }
@@ -3507,6 +3505,7 @@ async function twinSourceUpdate(payload: Record<string, unknown>): Promise<{ sou
 async function twinSourceDelete(payload: Record<string, unknown>): Promise<null> {
   const id = payload.id as string | undefined
   if (!id) throw new Error("twin_source_delete.id is required")
+  const { removeTwinSource } = await import("@/lib/twin/lifecycle")
   const result = await removeTwinSource(id)
   if (!result.ok) throw new Error(`twin_source_delete.${result.stage}: ${result.error}`)
   return null
@@ -3561,6 +3560,7 @@ async function twinDraftReview(payload: Record<string, unknown>): Promise<unknow
   if (action !== "accept" && action !== "reject") {
     throw new Error("twin_draft_review.action must be accept or reject")
   }
+  const { reviewTwinDraft } = await import("@/lib/twin/review-draft")
   return reviewTwinDraft({
     action,
     draftId,
@@ -3682,6 +3682,7 @@ async function registerInlineTwinSources(payload: Record<string, unknown>, twinI
       const file = new File([new Uint8Array(decodeBase64(payload.base64)).buffer], filename, {
         type: mime,
       })
+      const { stageFile } = await import("@/lib/twin/ingest/stage")
       const result = await stageFile(file, twinId)
       if (result.error) throw new Error(`Twin source staging failed: ${result.error.code}`)
       staged = result.staged
@@ -4011,6 +4012,7 @@ async function backupExport(
     includeApiKey: false,
     includeBuiltIns: opts.includeBuiltIns ?? false,
   }
+  const { buildBackupPackage } = await import("@/lib/data/build-package")
   const pkg = await buildBackupPackage(exportOptions)
   return { package: pkg }
 }
@@ -4035,6 +4037,7 @@ async function backupImport(
     retrievalDekPassphrase:
       typeof opts.retrievalDekPassphrase === "string" ? opts.retrievalDekPassphrase : undefined,
   }
+  const { applyBackupPackage } = await import("@/lib/data/apply-package")
   const summary = await applyBackupPackage(pkg, importOptions)
   return { summary }
 }

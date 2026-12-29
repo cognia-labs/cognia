@@ -91,6 +91,12 @@ export interface HeadlessRuntimeContext {
    * schedule a snapshot flush.
    */
   notifyDbWrite: () => void
+  /**
+   * Let requests that have already arrived be answered. Awaited before code
+   * that blocks the event loop while the host starts, so a client's first
+   * session list does not wait for every runtime. Bounded by the host.
+   */
+  settleRequests?: () => Promise<void>
   /** Host filesystem adapter for scheduled encrypted backups. */
   backupFilesystem?: import("@/lib/data/backup-scheduler").BackupFilesystem
   /** Node plugin host adapter; native disk lifecycle stays in cognia-server. */

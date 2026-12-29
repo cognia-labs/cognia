@@ -5,7 +5,6 @@ import type { WorkspaceProvisioning } from "./types"
 import { acquireWorkspaceBundle, getWorkspaceBundle } from "./client"
 import { runWorkspaceUserAction } from "./user-action"
 import type { WorkspaceBundle } from "./types"
-import { resolvePullRequestWorkspaceBase } from "./pull-request-base"
 import {
   provisioningForProject,
   provisioningForRepositoryRoot,
@@ -138,6 +137,8 @@ export async function ensureSessionExecutionBundle(input: {
     : (roots.find((root) => root.id === context.rootId) ?? primaryRootOf(project))
   if (!primaryRoot) throw new Error("managed execution requires at least one Project root")
   const requestedBase = context.execution?.base ?? { kind: "workingState" as const }
+  // Loaded on use: it brings the whole GitHub client.
+  const { resolvePullRequestWorkspaceBase } = await import("./pull-request-base")
   const resolvedBase = await resolvePullRequestWorkspaceBase(
     primaryRoot.path,
     requestedBase,

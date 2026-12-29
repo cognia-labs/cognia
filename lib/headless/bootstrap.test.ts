@@ -76,6 +76,23 @@ describe("bootstrapHeadlessRuntimes", () => {
     expect(order).toHaveLength(4)
   })
 
+  it("lets waiting requests be answered before each runtime starts", async () => {
+    const order: string[] = []
+    for (const name of ["first", "second"]) {
+      registerHeadlessRuntime({
+        name,
+        criticality: "optional",
+        hosts: ["brain"],
+        start: () => void order.push(name),
+      })
+    }
+    await bootstrapHeadlessRuntimes({
+      ...ctx(),
+      settleRequests: async () => void order.push("answers"),
+    })
+    expect(order).toEqual(["answers", "first", "answers", "second"])
+  })
+
   it("isolates a failing runtime and keeps starting the rest", async () => {
     registerHeadlessRuntime({
       name: "boom",

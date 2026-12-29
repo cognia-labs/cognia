@@ -104,6 +104,26 @@ describe("desktop-message-source headless smoke", () => {
     expect(listeners.size).toBe(0)
   })
 
+  it("answers a first session list before it loads the write commands", async () => {
+    jest.resetModules()
+    const registry = await import("../registry")
+    registry.__resetHeadlessRuntimesForTesting()
+    await import("./desktop-message-source")
+    const { bootstrapHeadlessRuntimes: bootstrap } = await import("../bootstrap")
+    const { bridge, listeners } = makeBridge()
+    const listening: string[][] = []
+    const result = await bootstrap({
+      ...makeCtx(bridge),
+      settleRequests: async () => void listening.push([...listeners.keys()]),
+    })
+    expect(result.failed).toEqual([])
+    const [beforeRuntime, beforeWrites] = listening
+    expect(beforeRuntime).toEqual([])
+    expect(beforeWrites).toContain("companion://session-list-request")
+    expect(beforeWrites).not.toContain("companion://desktop-write-request")
+    await result.stop()
+  })
+
   it("serves data but never the orchestration proxy in a person brain", async () => {
     jest.resetModules()
     const registry = await import("../registry")

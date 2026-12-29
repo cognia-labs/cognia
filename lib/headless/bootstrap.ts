@@ -166,6 +166,7 @@ export async function bootstrapHeadlessRuntimes(
     if (!runtime.hosts.includes(ctx.host)) continue
     const record: RuntimeRecord = { runtime, state: "restarting", restarts: 0 }
     records.set(runtime.name, record)
+    await ctx.settleRequests?.()
     const error = await start(record)
     if (record.state === "running") started.push(runtime.name)
     else failed.push({ name: runtime.name, error })

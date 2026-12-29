@@ -13,10 +13,7 @@ registerHeadlessRuntime({
   criticality: "required",
   hosts: ["brain", "person-brain"],
   start: async (ctx) => {
-    const [{ installDesktopMessageSource }, { installDesktopWriteSource }] = await Promise.all([
-      import("@/lib/companion/desktop-message-source"),
-      import("@/lib/companion/desktop-write-source"),
-    ])
+    const { installDesktopMessageSource } = await import("@/lib/companion/desktop-message-source")
     const unsubMessages = await installDesktopMessageSource({
       bridge: ctx.bridge,
       partition: ctx.host === "person-brain",
@@ -24,6 +21,10 @@ registerHeadlessRuntime({
     let unsubWrites: (() => void) | undefined
     let unsubOrchestration: () => void = () => undefined
     try {
+      // Loaded only now: it reaches far more code, and a client's first
+      // session list must not wait for that.
+      await ctx.settleRequests?.()
+      const { installDesktopWriteSource } = await import("@/lib/companion/desktop-write-source")
       unsubWrites = await installDesktopWriteSource({
         bridge: ctx.bridge,
         ...(ctx.host === "person-brain" ? { partition: true } : {}),

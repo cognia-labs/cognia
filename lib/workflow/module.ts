@@ -116,6 +116,8 @@ export default defineHostModule({
     "lib/workflow/runtime/run-resources.ts",
     "lib/workflow/runtime/start-from-im.ts",
     "lib/workflow/runtime/trigger-bridge.ts",
+    // The host's write commands check a trigger payload without the engine behind the bridge.
+    "lib/workflow/runtime/trigger-event.ts",
     "lib/workflow/runtime/trigger-subscriptions.ts",
     "lib/workflow/runtime/webhook-bridge.ts",
     "lib/workflow/triggers/registry.ts",
