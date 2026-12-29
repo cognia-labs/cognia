@@ -34,7 +34,7 @@ description: "小队记录来源模板，会话模板成为可携带产物，插
 ## 后果
 
 - Studio 的作用域控制、启动期实例工作区回填、受控标签页与由 URL 驱动的选择，关闭了 `lib/templates/service.ts` 里最后几个无人调用的方法。休眠测试仍钉住三个有意保持惰性的角落。
-- 小队模板首次发布是 0.1.0，因为 `service.publish` 拒绝与 `getPublishSuggestion` 不一致的版本号。改它是平台决定，不是小队决定。
+- 小队模板首次发布从 0.1.0 起，这是 `getPublishSuggestion` 给出的最低版本。2026-12-30 修订（[ADR-0284](./0284-a-version-check-names-the-failure-it-prevents)）：`service.publish` 原来拒绝其他任何幅度，现在接受更大的，只拒绝更小的；所有发布入口都用同一个对话框选择版本。
 - 伴侣同步写入的会话模板绕过了表的写入器，所以同步处理器自己宣布应用了的行，输入框订阅它。没应用任何行的拉取保持沉默。
 - 分享查看器用「原生壳，或页面 origin 不等于分享端点」判断自己是否在应用内，失败即关闭，绝不只看 `isTauri()`，因为浏览器在这里是一等的壳。
 - `ctx.commands` 与 `ctx.templates` 暴露给前端、混合与 Python 插件。宿主请求路由器不需要专门的路由，在目录里向 python 打开命名空间即可，接受回调的方法仍按名字拒绝。Python 插件在 `manifest.commands` 里声明命令，命令桥（`lib/plugin/bridge/commands-bridge.ts`）在「所有者优先」的分发路径上把一个结构化的调用对象交给它的 `@hook("onCommand")`。

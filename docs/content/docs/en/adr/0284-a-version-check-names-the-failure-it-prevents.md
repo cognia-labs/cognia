@@ -7,7 +7,7 @@ description: "A version check stays only when someone can say what breaks withou
 
 **Status:** Accepted (2026-12-29), being built. `docs/plans/2026-12-29-version-governance.md` is the plan and records what is done.
 **Date:** 2026-12-29
-**Amends, each as its part is built:** [ADR-0175](./0175-the-rpc-face-has-one-grammar-one-error-and-one-version) (what the Host and brain compare), [ADR-0211](./0211-public-status-measures-the-relay-it-names) (how the status page reaches its Worker), [ADR-0215](./0215-one-person-one-encrypted-sync-space-many-writable-hosts) (which version an operation carries), [ADR-0242](./0242-the-browser-companion-names-the-capabilities-it-adds) (what the extension check freezes), [ADR-0272](./0272-multi-user-host-and-cloud-desktop-isolation) §4.1 (the rollback floor)
+**Amends, each as its part is built:** [ADR-0164](./0164-templates-squads-and-commands-are-portable-and-iterable) (which version a template author may publish), [ADR-0175](./0175-the-rpc-face-has-one-grammar-one-error-and-one-version) (what the Host and brain compare), [ADR-0211](./0211-public-status-measures-the-relay-it-names) (how the status page reaches its Worker), [ADR-0215](./0215-one-person-one-encrypted-sync-space-many-writable-hosts) (which version an operation carries), [ADR-0242](./0242-the-browser-companion-names-the-capabilities-it-adds) (what the extension check freezes), [ADR-0272](./0272-multi-user-host-and-cloud-desktop-isolation) §4.1 (the rollback floor)
 **Related:** [ADR-0142](./0142-agent-sdk-two-layer-product) (Agent SDK and Host packages), [ADR-0266](./0266-a-single-host-release-is-one-signed-stack-with-its-recovery-point) (signed releases and recovery)
 
 ## Context

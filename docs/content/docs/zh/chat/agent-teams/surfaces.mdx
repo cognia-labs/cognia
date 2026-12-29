@@ -80,7 +80,7 @@ ADR-0140 移除了 `/agent-teams/workspace` 工作区。小队作为对话的执
 `squad-derive-actions.tsx` 提供两个。
 
 - **Duplicate** 通过 `duplicateSquad(squadId, { name, projectId })` 复制小队。对话框带一个工作区选择器，因为 `projectId` 现在是真正的 Dexie 边界，所以复制到另一个工作区是真的把副本挪过去。
-- **Save as template** 调用 store 的 `saveAsTemplate`，然后 await `publishSquadTemplateToPlatform`，好让草稿在任何人读取之前就已存在。一个默认勾选的复选框还会额外提供**发布为一个版本**，它会先跑 `service.getPublishSuggestion` 并确认版本跃迁，再调用 `service.publish`。
+- **Save as template** 调用 store 的 `saveAsTemplate`，然后 await `publishSquadTemplateToPlatform`，好让草稿在任何人读取之前就已存在。一个默认勾选的复选框还会额外提供**发布为一个版本**，它会先跑 `service.getPublishSuggestion`，在 `PublishConfirmDialog` 里选定版本，再调用 `service.publish`。
 
 ### 模板画廊
 
@@ -91,7 +91,7 @@ ADR-0140 移除了 `/agent-teams/workspace` 工作区。小队作为对话的执
 | **Use** | 下文的血缘路径 |
 | Edit | `updateTemplate`，然后把草稿重新镜像到平台 |
 | Duplicate | 复制成一个新 id、镜像它，并打开编辑器 |
-| **Publish** | `getPublishSuggestion`，然后用建议的跃迁调用 `service.publish` |
+| **Publish** | `getPublishSuggestion`，然后打开同一个版本对话框。默认是这次改动所需的最低版本，作者可以选更高的，`service.publish` 拒绝更低的 |
 | **Export package** | 列出未作废的发行版本，然后 `service.exportPackage` 并下载一个 `.cognia-template` |
 | **Fork** | `service.fork` 成一份新草稿 |
 | Delete | 删除本地模板 |

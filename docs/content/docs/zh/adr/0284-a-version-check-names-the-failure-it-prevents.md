@@ -7,7 +7,7 @@ description: "只有说得出去掉后会坏在哪里的版本检查才保留。
 
 **状态：** 已接受（2026-12-29），正在实现。计划和完成情况见 `docs/plans/2026-12-29-version-governance.md`。
 **日期：** 2026-12-29
-**修订（各随对应部分的实现一起改）：** [ADR-0175](./0175-the-rpc-face-has-one-grammar-one-error-and-one-version)（Host 与 Brain 比对什么）、[ADR-0211](./0211-public-status-measures-the-relay-it-names)（状态页怎样送到它的 Worker）、[ADR-0215](./0215-one-person-one-encrypted-sync-space-many-writable-hosts)（同步操作带哪个版本）、[ADR-0242](./0242-the-browser-companion-names-the-capabilities-it-adds)（扩展检查冻结什么）、[ADR-0272](./0272-multi-user-host-and-cloud-desktop-isolation) §4.1（回滚下限）
+**修订（各随对应部分的实现一起改）：** [ADR-0164](./0164-templates-squads-and-commands-are-portable-and-iterable)（模板作者可以发布哪个版本）、[ADR-0175](./0175-the-rpc-face-has-one-grammar-one-error-and-one-version)（Host 与 Brain 比对什么）、[ADR-0211](./0211-public-status-measures-the-relay-it-names)（状态页怎样送到它的 Worker）、[ADR-0215](./0215-one-person-one-encrypted-sync-space-many-writable-hosts)（同步操作带哪个版本）、[ADR-0242](./0242-the-browser-companion-names-the-capabilities-it-adds)（扩展检查冻结什么）、[ADR-0272](./0272-multi-user-host-and-cloud-desktop-isolation) §4.1（回滚下限）
 **相关：** [ADR-0142](./0142-agent-sdk-two-layer-product)（Agent SDK 与 Host 包）、[ADR-0266](./0266-a-single-host-release-is-one-signed-stack-with-its-recovery-point)（签名发布与恢复）
 
 ## 背景

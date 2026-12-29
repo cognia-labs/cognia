@@ -82,7 +82,7 @@ When no record exists the block says so explicitly rather than rendering nothing
 `squad-derive-actions.tsx` offers two.
 
 - **Duplicate** copies the Squad through `duplicateSquad(squadId, { name, projectId })`. The dialog includes a workspace picker, because `projectId` is a real Dexie boundary now, so copying into another workspace genuinely moves the copy.
-- **Save as template** calls the store's `saveAsTemplate`, then awaits `publishSquadTemplateToPlatform` so the draft exists before anything reads it. A checkbox, on by default, additionally offers to **publish it as a version**, which runs `service.getPublishSuggestion` and confirms the bump before calling `service.publish`.
+- **Save as template** calls the store's `saveAsTemplate`, then awaits `publishSquadTemplateToPlatform` so the draft exists before anything reads it. A checkbox, on by default, additionally offers to **publish it as a version**, which runs `service.getPublishSuggestion` and asks for the version in `PublishConfirmDialog` before calling `service.publish`.
 
 ### The template gallery
 
@@ -93,7 +93,7 @@ When no record exists the block says so explicitly rather than rendering nothing
 | **Use** | The lineage path, described below |
 | Edit | `updateTemplate`, then re-mirrors the draft to the platform |
 | Duplicate | Copies to a new id, mirrors it, and opens the editor |
-| **Publish** | `getPublishSuggestion`, then `service.publish` with the suggested bump |
+| **Publish** | `getPublishSuggestion`, then the same version dialog. It starts from the smallest version the change needs, the author may pick a larger one, and `service.publish` refuses a smaller one |
 | **Export package** | Lists non-yanked releases, then `service.exportPackage` and a `.cognia-template` download |
 | **Fork** | `service.fork` into a new draft |
 | Delete | Removes the local template |
