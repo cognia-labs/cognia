@@ -42,6 +42,7 @@ import {
   RevokeShareLinksOption,
   useRevokeShareLinksAfterDelete,
 } from "@/components/share/revoke-share-links-option"
+import { useAfterMenuClose } from "@/hooks/ui/use-after-menu-close"
 import { cn } from "@/lib/utils"
 
 export interface ChannelListBulkToolbarProps {
@@ -232,6 +233,7 @@ export function ChannelListBulkToolbar({
   const offersArchivedVerbs = empty ? archived : selectedArchived > 0
   const frozen = empty ? archived : selectedArchived > 0
   const bar = layout === "bar"
+  const { afterMenuClose, onCloseAutoFocus } = useAfterMenuClose()
 
   const pinAction = allPinned
     ? onUnpin
@@ -342,7 +344,7 @@ export function ChannelListBulkToolbar({
               {bar ? t("moveToFolder") : null}
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-56">
+          <DropdownMenuContent align="start" className="w-56" onCloseAutoFocus={onCloseAutoFocus}>
             {folders.some((folder) => blockedFolderIds.has(folder.id)) ? (
               <DropdownMenuLabel
                 className="text-[11px] font-normal text-muted-foreground"
@@ -366,7 +368,7 @@ export function ChannelListBulkToolbar({
               <>
                 {folders.length > 0 ? <DropdownMenuSeparator /> : null}
                 <DropdownMenuItem
-                  onSelect={() => void onNewFolder()}
+                  onSelect={() => afterMenuClose(() => void onNewFolder())}
                   data-testid="channel-list-bulk-folder-new"
                 >
                   <FolderPlusIcon className="size-4" />

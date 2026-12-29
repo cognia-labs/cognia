@@ -314,6 +314,7 @@ import {
 import type { ChatStatus } from "@/stores/chat/chat-store"
 import { inFlightIdSet } from "@/lib/chat/aggregate-run-state"
 
+import { useAfterMenuClose } from "@/hooks/ui/use-after-menu-close"
 import { useInlineRename } from "@/hooks/ui/use-inline-rename"
 
 const log = loggers.ui
@@ -3733,6 +3734,7 @@ function HeaderActions({
       ? t("viewArchivedCount", { count: archivedCount })
       : t("viewArchived")
   const compact = layout === "compact"
+  const { afterMenuClose, onCloseAutoFocus } = useAfterMenuClose()
   // One table for the row's six switches: they differ only in which key they
   // write, and a checkbox block per switch is how the submenu would drift from
   // the flat list it replaced.
@@ -3814,6 +3816,7 @@ function HeaderActions({
         side={compact ? "right" : "bottom"}
         align={compact ? "start" : "end"}
         className="w-60"
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         {compact ? (
           <DropdownMenuItem onSelect={onToggleView} data-testid="channel-list-toggle-view">
@@ -3873,7 +3876,7 @@ function HeaderActions({
               </DropdownMenuItem>
             ) : null}
             {onNewFolder ? (
-              <DropdownMenuItem onSelect={onNewFolder}>
+              <DropdownMenuItem onSelect={() => afterMenuClose(onNewFolder)}>
                 <FolderPlusIcon className="size-4" />
                 {t("newFolder")}
               </DropdownMenuItem>
@@ -5474,13 +5477,7 @@ function FolderSectionHeader({
   })
 
   const hasMenu = Boolean(onRename || onDelete || onMove || onSelectConversations)
-  const renameFromMenuRef = useRef(false)
-  const handleMenuCloseAutoFocus = (event: Event) => {
-    if (!renameFromMenuRef.current) return
-    renameFromMenuRef.current = false
-    event.preventDefault()
-    setEditing(true)
-  }
+  const { afterMenuClose, onCloseAutoFocus } = useAfterMenuClose()
   // One item list for the ⋯ button and the right-click menu, as the rows and
   // the squad headers have — a folder header was the one section header a
   // right-click did nothing on.
@@ -5491,15 +5488,12 @@ function FolderSectionHeader({
     last,
     onSelectConversations,
     onMove,
-    // Only marks the request; the field opens once the menu has closed
-    // (`onCloseAutoFocus`). A menu traps focus while it is up and hands it
-    // back as it unmounts — after its exit animation, so well after any
-    // zero-delay timer; a field focused before that was blurred, and a blur
-    // commits, so the rename ended the moment it began.
     onRename: onRename
-      ? () => {
-          renameFromMenuRef.current = true
-        }
+      ? () =>
+          afterMenuClose((event) => {
+            event.preventDefault()
+            setEditing(true)
+          })
       : undefined,
     onDelete: onDelete ? () => setConfirmOpen(true) : undefined,
   }
@@ -5561,7 +5555,7 @@ function FolderSectionHeader({
                   <MoreHorizontalIcon className="size-3.5" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" onCloseAutoFocus={handleMenuCloseAutoFocus}>
+              <DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>
                 <FolderMenuItems kit={DROPDOWN_MENU_KIT} surface="dropdown" {...menuItemsProps} />
               </DropdownMenuContent>
             </DropdownMenu>
@@ -5597,7 +5591,7 @@ function FolderSectionHeader({
       <ContextMenuContent
         className="w-52"
         data-testid={`folder-context-menu-${folder.id}`}
-        onCloseAutoFocus={handleMenuCloseAutoFocus}
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         <FolderMenuItems kit={CONTEXT_MENU_KIT} surface="context" {...menuItemsProps} />
       </ContextMenuContent>

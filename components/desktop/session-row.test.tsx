@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { act, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { HOVER_REVEAL_REQUIRED_VARIANTS } from "@/lib/ui/hover-reveal"
@@ -783,8 +783,14 @@ test("New folder… hands the row's own id to the list", async () => {
   fireEvent.keyDown(screen.getByTestId("session-row-dropdown-move-folder-s-1"), {
     key: "ArrowRight",
   })
+  let menuUp: boolean | null = null
+  onNewFolderWith.mockImplementation(() => {
+    menuUp = screen.queryByRole("menu") !== null
+  })
   await user.click(await screen.findByTestId("session-row-dropdown-folder-new-s-1"))
-  expect(onNewFolderWith).toHaveBeenCalledWith("s-1")
+  await waitFor(() => expect(onNewFolderWith).toHaveBeenCalledWith("s-1"))
+  // The closing menu would take the focus back from the new folder's name.
+  expect(menuUp).toBe(false)
 })
 
 test("New folder… is not offered to a row the new folder could not hold", async () => {

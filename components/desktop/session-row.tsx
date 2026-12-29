@@ -34,6 +34,7 @@ import {
 import { useSessionDesktopHandoffs } from "@/hooks/chat/use-session-desktop-handoffs"
 import { CONTEXT_MENU_KIT, DROPDOWN_MENU_KIT } from "@/components/shared/menu-kit"
 import type { ChatStatus } from "@/stores/chat/chat-store"
+import { useAfterMenuClose } from "@/hooks/ui/use-after-menu-close"
 import { useInlineRename } from "@/hooks/ui/use-inline-rename"
 import { useAppShortcutLabel } from "@/hooks/shortcuts/use-app-shortcut-label"
 import type { ConversationRowExtraActions } from "@/hooks/chat/use-conversation-row-actions"
@@ -450,22 +451,14 @@ function SessionRowImpl({
     if (locked) return
     setEditing(true)
   }
-  // A menu's Rename (⋯ or right-click) only marks the request; the field opens
-  // once that menu has closed (`onCloseAutoFocus`). Opened while the menu was
-  // still up, the menu's focus trap and its return-focus (the ⋯ trigger, or
-  // whatever held focus before the right-click) blurred the new field, and the
-  // blur committed the untouched draft: a cancelled rename before anything
-  // could be typed.
-  const renameFromMenuRef = useRef(false)
-  const requestRenameFromMenu = () => {
-    renameFromMenuRef.current = true
-  }
-  const handleMenuCloseAutoFocus = (event: Event) => {
-    if (!renameFromMenuRef.current) return
-    renameFromMenuRef.current = false
-    event.preventDefault()
-    startRename()
-  }
+  // A menu's Rename and New folder… (⋯ or right-click) wait for that menu to
+  // close: it would take the focus back from the name field they open.
+  const { afterMenuClose, onCloseAutoFocus } = useAfterMenuClose()
+  const requestRenameFromMenu = () =>
+    afterMenuClose((event) => {
+      event.preventDefault()
+      startRename()
+    })
 
   // Keys that act on the row itself while its button has focus. Everything
   // else (arrows, Enter, Escape) belongs to the list's container handler.
@@ -612,7 +605,9 @@ function SessionRowImpl({
       ? (folderId) => void onAssignToFolder(session.id, folderId)
       : undefined,
     onNewFolder:
-      onAssignToFolder && canFileInNewFolder ? () => onNewFolderWith!(session.id) : undefined,
+      onAssignToFolder && canFileInNewFolder
+        ? () => afterMenuClose(() => onNewFolderWith!(session.id))
+        : undefined,
     ...workspaceMove,
     ...continueAsProjectMenu,
     onHandoff: () => setHandoffDialogOpen(true),
@@ -976,7 +971,7 @@ function SessionRowImpl({
                       <MoreHorizontalIcon className="size-3.5" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" onCloseAutoFocus={handleMenuCloseAutoFocus}>
+                  <DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>
                     <SessionRowMenuItems
                       kit={DROPDOWN_MENU_KIT}
                       surface="dropdown"
@@ -1016,7 +1011,7 @@ function SessionRowImpl({
       <ContextMenuContent
         className="w-56"
         data-testid={`session-row-context-menu-${session.id}`}
-        onCloseAutoFocus={handleMenuCloseAutoFocus}
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         <SessionRowMenuItems kit={CONTEXT_MENU_KIT} surface="context" {...menuItemsProps} />
       </ContextMenuContent>

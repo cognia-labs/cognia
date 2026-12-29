@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { render, screen, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ChatSession } from "@cognia/agent-config-types"
 
@@ -308,8 +308,8 @@ describe("reading the selection's state", () => {
     })
     await user.click(screen.getByTestId("channel-list-bulk-move-to-folder"))
     await user.click(screen.getByTestId("channel-list-bulk-folder-new"))
-    expect(onNewFolder).toHaveBeenCalledWith(["a", "b"])
-    expect(onClear).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(onNewFolder).toHaveBeenCalledWith(["a", "b"]))
+    await waitFor(() => expect(onClear).toHaveBeenCalledTimes(1))
   })
 
   it("does not offer a new folder that could not hold a row from another workspace", () => {
@@ -330,14 +330,12 @@ describe("reading the selection's state", () => {
   it("keeps the selection when making the folder failed", async () => {
     const user = userEvent.setup()
     const onClear = jest.fn()
-    renderWith({
-      folders: [],
-      onMoveToFolder: jest.fn(),
-      onNewFolder: jest.fn(async () => false),
-      onClear,
-    })
+    const onNewFolder = jest.fn(async () => false)
+    renderWith({ folders: [], onMoveToFolder: jest.fn(), onNewFolder, onClear })
     await user.click(screen.getByTestId("channel-list-bulk-move-to-folder"))
     await user.click(screen.getByTestId("channel-list-bulk-folder-new"))
+    await waitFor(() => expect(onNewFolder).toHaveBeenCalledTimes(1))
+    await act(async () => {})
     expect(onClear).not.toHaveBeenCalled()
   })
 

@@ -2519,7 +2519,33 @@ test("New folder stays in the display menu and invokes onCreateFolder", async ()
   expect(screen.queryByRole("button", { name: "newFolder" })).toBeNull()
   await user.click(screen.getByRole("button", { name: "displayOptions" }))
   await user.click(screen.getByRole("menuitem", { name: "newFolder" }))
-  expect(onCreateFolder).toHaveBeenCalledWith("newFolderName")
+  await waitFor(() => expect(onCreateFolder).toHaveBeenCalledWith("newFolderName"))
+})
+
+// A menu gives the focus back when it unmounts, after its exit animation. A name
+// field that was up by then lost it, and the blur ended the rename.
+test("New folder waits for the display menu to close", async () => {
+  callQueue.push(characters, [], undefined)
+  const menuUp: boolean[] = []
+  const user = userEvent.setup()
+  render(
+    <ChannelList
+      sessions={[baseSession("a", { title: "A" })]}
+      activeSessionId={null}
+      onSelect={jest.fn()}
+      onNewDirect={jest.fn()}
+      onNewTeamConversation={jest.fn()}
+      onDelete={jest.fn()}
+      onRename={jest.fn()}
+      folders={[]}
+      onCreateFolder={jest.fn(() => {
+        menuUp.push(screen.queryByRole("menu") !== null)
+      })}
+    />
+  )
+  await user.click(screen.getByRole("button", { name: "displayOptions" }))
+  await user.click(screen.getByRole("menuitem", { name: "newFolder" }))
+  await waitFor(() => expect(menuUp).toEqual([false]))
 })
 
 test("the display menu carries the sort axis beside grouping", async () => {
@@ -2662,7 +2688,7 @@ test("a folder created from the list opens its name for editing straight away", 
   const { rerender } = render(<ChannelList {...props} folders={[]} />)
   await user.click(screen.getByRole("button", { name: "displayOptions" }))
   await user.click(screen.getByRole("menuitem", { name: "newFolder" }))
-  expect(onCreateFolder).toHaveBeenCalledWith("newFolderName")
+  await waitFor(() => expect(onCreateFolder).toHaveBeenCalledWith("newFolderName"))
   await act(async () => {})
   rerender(<ChannelList {...props} folders={[folder]} />)
 

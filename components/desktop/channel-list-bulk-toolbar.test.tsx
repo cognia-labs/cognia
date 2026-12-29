@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen } from "@testing-library/react"
+import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
@@ -83,12 +83,17 @@ test("offers Remove from folder only when part of the selection sits in one", as
 })
 
 test("makes a new folder for the selection, even before any folder exists", async () => {
-  const onNewFolder = jest.fn()
+  let menuUp: boolean | null = null
+  const onNewFolder = jest.fn(() => {
+    menuUp = screen.queryByRole("menu") !== null
+  })
   const user = userEvent.setup()
   setup({ folders: [], onMoveToFolder: jest.fn(), onNewFolder })
   await user.click(screen.getByTestId("channel-list-bulk-move-to-folder"))
   await user.click(screen.getByTestId("channel-list-bulk-folder-new"))
-  expect(onNewFolder).toHaveBeenCalledTimes(1)
+  await waitFor(() => expect(onNewFolder).toHaveBeenCalledTimes(1))
+  // The closing menu would take the focus back from the new folder's name.
+  expect(menuUp).toBe(false)
 })
 
 test("drops the folder control when it has nowhere to send the selection", () => {
