@@ -68,6 +68,16 @@ it("offers a blank page, the built-ins and saved templates", async () => {
   expect(screen.queryByRole("button", { name: "Template actions for Guide" })).toBeNull()
 })
 
+it("paints its cards on the raised tier, which a wallpaper shows through", () => {
+  render(<FilesTemplateStrip actions={actions()} />)
+  for (const name of ["New document from Blank document", "New document from Guide"]) {
+    const card = screen.getByRole("button", { name })
+    expect(card).toHaveAttribute("data-surface-layer", "raised")
+    expect(card).toHaveClass("bg-[var(--surface-bg)]")
+    expect(card).not.toHaveClass("bg-card")
+  }
+})
+
 it("edits and deletes a saved template from its menu", async () => {
   const a = actions()
   render(<FilesTemplateStrip actions={a} />)

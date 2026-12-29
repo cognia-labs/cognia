@@ -19,6 +19,7 @@ import {
   SaveDocumentTemplateDialog,
   type SaveDocumentTemplateRequest,
 } from "@/components/document-templates/save-document-template-dialog"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -35,7 +36,7 @@ import { cn } from "@/lib/utils"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
 const CARD_CLASS =
-  "flex h-full w-full min-w-0 flex-col items-start gap-2 rounded-xl border border-transparent bg-card shadow-(--card-shadow) p-3 text-left transition-colors outline-none hover:border-primary/40 hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring"
+  "flex h-full w-full min-w-0 flex-col items-start gap-2 rounded-xl border p-3 text-left transition-colors outline-none hover:border-primary/40 hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring"
 
 function TemplateCard({
   name,
@@ -55,21 +56,22 @@ function TemplateCard({
   const t = useTranslations("files")
   return (
     <li className="group relative w-48 shrink-0">
-      <button
-        type="button"
-        className={CARD_CLASS}
-        onClick={onOpen}
-        aria-label={t("templates.create", { name })}
-        data-testid={testId}
-      >
-        <span className="flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          <DocumentTemplateGlyph icon={icon} />
-        </span>
-        <span className="w-full truncate pr-6 text-sm font-medium">{name}</span>
-        {description ? (
-          <span className="line-clamp-2 text-xs text-muted-foreground">{description}</span>
-        ) : null}
-      </button>
+      <Surface asChild className={CARD_CLASS}>
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-label={t("templates.create", { name })}
+          data-testid={testId}
+        >
+          <span className="flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <DocumentTemplateGlyph icon={icon} />
+          </span>
+          <span className="w-full truncate pr-6 text-sm font-medium">{name}</span>
+          {description ? (
+            <span className="line-clamp-2 text-xs text-muted-foreground">{description}</span>
+          ) : null}
+        </button>
+      </Surface>
       {menu ? <div className="absolute top-2 right-2">{menu}</div> : null}
     </li>
   )

@@ -95,7 +95,7 @@ export function ModelField({
         align={align}
         side="bottom"
         className={cn(
-          "h-9 w-full justify-start gap-2 rounded-md bg-(--control-fill) px-3 text-sm text-foreground hover:bg-(--control-fill-hover) [&>svg:last-child]:ml-auto",
+          "h-9 w-full justify-start gap-2 rounded-md bg-[var(--control-bg,var(--control-fill))] px-3 text-sm text-foreground hover:bg-(--control-fill-hover) [&>svg:last-child]:ml-auto",
           className
         )}
       />

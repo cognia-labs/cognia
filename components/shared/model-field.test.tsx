@@ -73,6 +73,11 @@ it("says what runs while it is empty, and offers nothing to clear", () => {
   expect(screen.queryByRole("option", { name: "Same as the chat" })).toBeNull()
 })
 
+it("takes the wallpaper's control fill, like the fields beside it", () => {
+  renderField()
+  expect(screen.getByRole("button")).toHaveClass("bg-[var(--control-bg,var(--control-fill))]")
+})
+
 it("stores the provider together with the model", () => {
   const onChange = renderField()
   open()
