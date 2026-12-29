@@ -187,9 +187,12 @@ function makeRuntime(
       getDerivation: async () => undefined,
       getPublishSuggestion: async () => ({
         bump: "minor" as const,
-        reasons: ["Initial release"],
+        reasons: [{ code: "initial-release" as const }],
         currentVersion: null,
-        nextVersion: "0.1.0",
+        choices: [
+          { bump: "minor" as const, version: "0.1.0" },
+          { bump: "major" as const, version: "1.0.0" },
+        ],
       }),
       preflight,
       instantiate,
@@ -367,15 +370,40 @@ describe("AgentTeamTemplatesSection platform actions", () => {
     expect(badge).toHaveAttribute("data-state", "draft")
     expect(screen.getByTestId(`export-${userTpl.id}`)).toBeDisabled()
 
-    await act(async () => {
-      await user.click(screen.getByTestId(`publish-${userTpl.id}`))
-    })
+    // Publish asks for the version first, in the dialog the Studio uses.
+    await user.click(screen.getByTestId(`publish-${userTpl.id}`))
+    expect(await screen.findByTestId("template-publish-reasons")).toHaveTextContent("First release")
+    expect(publish).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId("template-publish-confirm"))
     await waitFor(() =>
       expect(publish).toHaveBeenCalledWith("legacy.agentTeam.user-1", {
         expectedRevision: 3,
         confirmedBump: "minor",
       })
     )
+    await waitFor(() => expect(screen.queryByTestId("template-publish-dialog")).toBeNull())
+    expect(toastSuccess).toHaveBeenCalled()
+  })
+
+  it("publishes the larger version the author picked, and keeps the dialog on a refusal", async () => {
+    const { runtime, publish } = makeRuntime({
+      drafts: { "legacy.agentTeam.user-1": { id: "legacy.agentTeam.user-1", revision: 3 } },
+    })
+    publish.mockRejectedValueOnce(new Error("draft changed before publication"))
+    const user = userEvent.setup()
+    render(<AgentTeamTemplatesSection runtime={runtime} />)
+    await screen.findByTestId(`platform-status-${userTpl.id}`)
+
+    await user.click(screen.getByTestId(`publish-${userTpl.id}`))
+    await user.click(await screen.findByTestId("template-publish-major"))
+    await user.click(screen.getByTestId("template-publish-confirm"))
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("draft changed before publication"))
+    expect(publish).toHaveBeenCalledWith("legacy.agentTeam.user-1", {
+      expectedRevision: 3,
+      confirmedBump: "major",
+    })
+    expect(screen.getByTestId("template-publish-dialog")).toBeInTheDocument()
   })
 
   it("offers Export once a version is published", async () => {

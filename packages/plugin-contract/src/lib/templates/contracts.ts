@@ -1,3 +1,5 @@
+import { parse } from "semver"
+import { isValidPluginVersion } from "../plugin/core/basic-validation"
 import { sha256Hex } from "../share/hash"
 import { tokenize } from "../workflow/runtime/expression"
 
@@ -167,8 +169,6 @@ const IDENTIFIER = /^[a-z0-9](?:[a-z0-9._:-]{0,126}[a-z0-9])?$/i
 export function isTemplateInputId(value: string): boolean {
   return IDENTIFIER.test(value)
 }
-
-const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
 
 const FORBIDDEN_PRIVATE_KEYS = new Set([
   "twinId",
@@ -494,11 +494,11 @@ export function validateTemplateDefinition(
   }
   if (
     ["published", "deprecated", "yanked"].includes(definition.status) &&
-    (!definition.version || !SEMVER.test(definition.version))
+    (!definition.version || !isValidPluginVersion(definition.version))
   ) {
     error("version.required", "version", "Published template releases require semantic versioning")
   }
-  if (definition.version && !SEMVER.test(definition.version)) {
+  if (definition.version && !isValidPluginVersion(definition.version)) {
     error("version.invalid", "version", "Template version must be valid SemVer")
   }
   if (new Set(definition.inputs.map((input) => input.id)).size !== definition.inputs.length) {
@@ -515,7 +515,7 @@ export function validateTemplateDefinition(
   for (const [index, dependency] of definition.dependencies.entries()) {
     if (
       dependency.kind === "template" &&
-      (!dependency.version || !SEMVER.test(dependency.version))
+      (!dependency.version || !isValidPluginVersion(dependency.version))
     ) {
       error(
         "dependency.template-version",
@@ -543,7 +543,7 @@ export function validateTemplateDefinition(
   }
   if (
     definition.compatibility.minHostVersion &&
-    !SEMVER.test(definition.compatibility.minHostVersion)
+    !isValidPluginVersion(definition.compatibility.minHostVersion)
   ) {
     error(
       "compatibility.min-host-version",
@@ -553,7 +553,7 @@ export function validateTemplateDefinition(
   }
   if (
     definition.compatibility.maxHostVersion &&
-    !SEMVER.test(definition.compatibility.maxHostVersion)
+    !isValidPluginVersion(definition.compatibility.maxHostVersion)
   ) {
     error(
       "compatibility.max-host-version",
@@ -573,64 +573,73 @@ export function validateTemplateDefinition(
   return { ok: issues.every((issue) => issue.severity !== "error"), issues }
 }
 
-export interface TemplateVersionSuggestion {
-  bump: TemplateVersionBump
-  reasons: string[]
+/** What makes a step as large as it is. A code, so the dialog can say it in any language. */
+export interface TemplateVersionReason {
+  code:
+    | "initial-release"
+    | "input-removed"
+    | "input-type-changed"
+    | "input-became-required"
+    | "input-added-without-default"
+    | "input-added-with-default"
+    | "input-added-optional"
+    | "dependency-added-required"
+    | "dependency-became-required"
+    | "dependency-added-optional"
+  /** The input or dependency it is about. */
+  id?: string
 }
 
+export interface TemplateVersionSuggestion {
+  bump: TemplateVersionBump
+  /** Empty when nothing a user of the template relies on has changed. */
+  reasons: TemplateVersionReason[]
+}
+
+/** The smallest step this change may be published as, and why. */
 export function suggestTemplateVersionBump(
   previous: TemplateDefinitionEnvelope,
   next: TemplateDefinitionEnvelope
 ): TemplateVersionSuggestion {
-  const reasons: string[] = []
-  const previousInputs = new Map(previous.inputs.map((input) => [input.id, input]))
-  const nextInputs = new Map(next.inputs.map((input) => [input.id, input]))
-  for (const [id, input] of previousInputs) {
-    const candidate = nextInputs.get(id)
-    if (!candidate) reasons.push(`Input "${id}" was removed`)
-    else if (candidate.kind !== input.kind) reasons.push(`Input "${id}" changed type`)
-    else if (!input.required && candidate.required) reasons.push(`Input "${id}" became required`)
-  }
-  for (const dependency of next.dependencies) {
-    const previousDependency = previous.dependencies.find(
-      (candidate) => candidate.id === dependency.id && candidate.kind === dependency.kind
-    )
-    if (!previousDependency && dependency.requirement === "required") {
-      reasons.push(`Required dependency "${dependency.id}" was added`)
+  const breaking: TemplateVersionReason[] = []
+  const additions: TemplateVersionReason[] = []
+  for (const input of previous.inputs) {
+    const candidate = next.inputs.find(({ id }) => id === input.id)
+    if (!candidate) breaking.push({ code: "input-removed", id: input.id })
+    else if (candidate.kind !== input.kind) {
+      breaking.push({ code: "input-type-changed", id: input.id })
+    } else if (!input.required && candidate.required) {
+      breaking.push({ code: "input-became-required", id: input.id })
     }
   }
-  if (reasons.length > 0) return { bump: "major", reasons }
-
-  const additions = next.inputs.filter((input) => !previousInputs.has(input.id))
-  if (additions.length > 0 || next.dependencies.length > previous.dependencies.length) {
-    return {
-      bump: "minor",
-      reasons: [
-        ...additions.map((input) => `Optional input "${input.id}" was added`),
-        ...(next.dependencies.length > previous.dependencies.length
-          ? ["Dependencies were added without introducing a required dependency"]
-          : []),
-      ],
+  for (const input of next.inputs) {
+    if (previous.inputs.some(({ id }) => id === input.id)) continue
+    if (!input.required) additions.push({ code: "input-added-optional", id: input.id })
+    else if ("defaultValue" in input && input.defaultValue !== undefined) {
+      additions.push({ code: "input-added-with-default", id: input.id })
+    } else {
+      // An existing copy has no value for it, and nothing to fall back on.
+      breaking.push({ code: "input-added-without-default", id: input.id })
     }
   }
-  return { bump: "patch", reasons: ["No public input or required dependency break was detected"] }
+  for (const { id, kind, requirement } of next.dependencies) {
+    const known = previous.dependencies.find((other) => other.id === id && other.kind === kind)
+    if (requirement === "required") {
+      if (!known) breaking.push({ code: "dependency-added-required", id })
+      else if (known.requirement !== "required") {
+        breaking.push({ code: "dependency-became-required", id })
+      }
+    } else if (!known) additions.push({ code: "dependency-added-optional", id })
+  }
+  if (breaking.length > 0) return { bump: "major", reasons: breaking }
+  return { bump: additions.length > 0 ? "minor" : "patch", reasons: additions }
 }
 
 export function incrementTemplateVersion(version: string, bump: TemplateVersionBump): string {
-  const match = SEMVER.exec(version)
-  if (!match) throw new Error(`Cannot increment invalid semantic version "${version}"`)
-  let major = Number(match[1])
-  let minor = Number(match[2])
-  let patch = Number(match[3])
-  if (bump === "major") {
-    major += 1
-    minor = 0
-    patch = 0
-  } else if (bump === "minor") {
-    minor += 1
-    patch = 0
-  } else {
-    patch += 1
-  }
-  return `${major}.${minor}.${patch}`
+  const current = parse(version)
+  if (!current) throw new Error(`Cannot increment invalid semantic version "${version}"`)
+  const { major, minor, patch } = current
+  if (bump === "major") return `${major + 1}.0.0`
+  if (bump === "minor") return `${major}.${minor + 1}.0`
+  return `${major}.${minor}.${patch + 1}`
 }

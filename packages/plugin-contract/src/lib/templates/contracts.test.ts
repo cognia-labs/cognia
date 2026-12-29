@@ -1,10 +1,12 @@
 import {
   TEMPLATE_API_VERSION,
   createTemplateDefinition,
+  incrementTemplateVersion,
   isCredentialKey,
   listTemplateTokens,
   suggestTemplateVersionBump,
   validateTemplateDefinition,
+  type TemplateDefinitionEnvelope,
 } from "./contracts"
 
 describe("template contracts", () => {
@@ -273,8 +275,101 @@ describe("template contracts", () => {
 
     expect(suggestTemplateVersionBump(base, breaking)).toMatchObject({
       bump: "major",
-      reasons: [expect.stringContaining("tone")],
+      reasons: [{ code: "input-removed", id: "tone" }],
     })
+  })
+
+  describe("the smallest step a change needs", () => {
+    const envelope = (overrides: Partial<TemplateDefinitionEnvelope>) =>
+      createTemplateDefinition({
+        id: "skill.summary",
+        domain: "skill",
+        status: "draft",
+        revision: 1,
+        metadata: { name: "Summary" },
+        payload: { content: "Summarize" },
+        inputs: [],
+        dependencies: [],
+        capabilities: [],
+        compatibility: { platforms: ["desktop"] },
+        provenance: { source: "user" },
+        ...overrides,
+      })
+    const topic = { id: "topic", kind: "string", label: "Topic", required: true } as const
+
+    it("is major for a new required input that existing copies have no value for", async () => {
+      expect(
+        suggestTemplateVersionBump(await envelope({}), await envelope({ inputs: [topic] }))
+      ).toEqual({ bump: "major", reasons: [{ code: "input-added-without-default", id: "topic" }] })
+    })
+
+    it("is minor when the new required input brings a default", async () => {
+      const next = await envelope({ inputs: [{ ...topic, defaultValue: "news" }] })
+      expect(suggestTemplateVersionBump(await envelope({}), next)).toEqual({
+        bump: "minor",
+        reasons: [{ code: "input-added-with-default", id: "topic" }],
+      })
+    })
+
+    it("is major when a dependency that was optional becomes required", async () => {
+      const search = {
+        id: "search",
+        kind: "tool",
+        requirement: "optional",
+        fallback: "omit",
+      } as const
+      const previous = await envelope({ dependencies: [search] })
+      const next = await envelope({ dependencies: [{ ...search, requirement: "required" }] })
+      expect(suggestTemplateVersionBump(previous, next)).toEqual({
+        bump: "major",
+        reasons: [{ code: "dependency-became-required", id: "search" }],
+      })
+      expect(suggestTemplateVersionBump(next, previous)).toEqual({ bump: "patch", reasons: [] })
+    })
+
+    it("is minor when an optional dependency replaces another", async () => {
+      const optional = { kind: "tool", requirement: "optional", fallback: "omit" } as const
+      const previous = await envelope({ dependencies: [{ id: "search", ...optional }] })
+      const next = await envelope({ dependencies: [{ id: "fetch", ...optional }] })
+      expect(suggestTemplateVersionBump(previous, next)).toEqual({
+        bump: "minor",
+        reasons: [{ code: "dependency-added-optional", id: "fetch" }],
+      })
+    })
+  })
+
+  it("refuses a version that cannot be ordered against another", async () => {
+    const definition = await createTemplateDefinition({
+      id: "skill.summary",
+      domain: "skill",
+      status: "published",
+      revision: 1,
+      version: "1.0.0-rc.01",
+      metadata: { name: "Summary" },
+      payload: { content: "Summarize" },
+      inputs: [],
+      dependencies: [],
+      capabilities: [],
+      compatibility: { platforms: ["desktop"], minHostVersion: "1.0.0-rc..1" },
+      provenance: { source: "user" },
+    })
+    expect(validateTemplateDefinition(definition).issues.map((issue) => issue.code)).toEqual(
+      expect.arrayContaining(["version.invalid", "compatibility.min-host-version"])
+    )
+    expect(
+      validateTemplateDefinition({
+        ...definition,
+        version: "1.0.0-rc.1+build.5",
+        compatibility: { platforms: ["desktop"], minHostVersion: "0.1.0" },
+      }).ok
+    ).toBe(true)
+  })
+
+  it("steps to a full release from a pre-release", () => {
+    expect(incrementTemplateVersion("1.2.3-rc.1", "patch")).toBe("1.2.4")
+    expect(incrementTemplateVersion("1.2.3", "minor")).toBe("1.3.0")
+    expect(incrementTemplateVersion("1.2.3", "major")).toBe("2.0.0")
+    expect(() => incrementTemplateVersion("latest", "patch")).toThrow(/invalid semantic version/)
   })
 })
 

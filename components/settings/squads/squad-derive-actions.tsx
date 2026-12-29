@@ -19,9 +19,7 @@
  * package bundles published releases, `exportPackage` refuses anything else,
  * and `fork` measures against a release. So the dialog offers to publish in the
  * same step, through `getPublishSuggestion` and `PublishConfirmDialog` rather
- * than a version this component invents. `publish` refuses a `confirmedBump`
- * that does not match its own conservative suggestion, and returns the reasons,
- * precisely so a human sees why a change is major before it becomes major.
+ * than a version this component invents.
  */
 
 import { useState } from "react"
@@ -129,7 +127,7 @@ export function SquadDeriveActions({
     if (!draft) return
     const suggestion = await resolved.service.getPublishSuggestion(definitionId)
     setPublishTarget({ definitionId, revision: draft.revision, name: template.name })
-    setPublishSuggestion({ ...suggestion, bump: suggestion.bump as TemplateVersionBump })
+    setPublishSuggestion(suggestion)
   }
 
   const confirmPublish = async (bump: TemplateVersionBump) => {

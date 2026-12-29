@@ -73462,8 +73462,8 @@
       "title": "Mobile template access"
     },
     "nav": {
-      "byType": "By type",
-      "label": "Template shelves"
+      "label": "Template shelves",
+      "byType": "By type"
     },
     "operations": {
       "bind": "Bind an existing resource",
@@ -73523,11 +73523,30 @@
         "patch": "Patch: no contract change"
       },
       "cancel": "Cancel",
+      "choice": {
+        "major": "Major",
+        "minor": "Minor",
+        "patch": "Patch"
+      },
       "confirm": "Publish {version}",
       "description": "Currently {current}. This release will be {next}.",
       "noReasons": "No differences that change the version.",
+      "reason": {
+        "dependency-added-optional": "Optional dependency “{id}” was added",
+        "dependency-added-required": "Required dependency “{id}” was added",
+        "dependency-became-required": "Dependency “{id}” became required",
+        "initial-release": "First release",
+        "input-added-optional": "Optional input “{id}” was added",
+        "input-added-with-default": "Required input “{id}” was added with a default",
+        "input-added-without-default": "Required input “{id}” was added without a default",
+        "input-became-required": "Input “{id}” became required",
+        "input-removed": "Input “{id}” was removed",
+        "input-type-changed": "Input “{id}” changed type"
+      },
+      "smallest": "smallest allowed",
       "title": "Publish this template",
-      "unreleased": "unreleased"
+      "unreleased": "unreleased",
+      "version": "Version"
     },
     "publisherIdentity": {
       "cancel": "Cancel",

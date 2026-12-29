@@ -6,6 +6,7 @@ let mockPlatform = "mobile"
 const mockSaveDraft = jest.fn()
 const mockDeleteDraft = jest.fn()
 const mockDeprecate = jest.fn()
+const mockPublish = jest.fn()
 const mockSetDefinitionWorkspace = jest.fn()
 let mockPackages: Array<Record<string, unknown>> = []
 
@@ -55,6 +56,17 @@ jest.mock("@/lib/templates/runtime", () => ({
       saveDraft: (...args: unknown[]) => mockSaveDraft(...args),
       deleteDraft: (...args: unknown[]) => mockDeleteDraft(...args),
       deprecate: (...args: unknown[]) => mockDeprecate(...args),
+      getPublishSuggestion: async () => ({
+        bump: "patch",
+        reasons: [],
+        currentVersion: "1.0.0",
+        choices: [
+          { bump: "patch", version: "1.0.1" },
+          { bump: "minor", version: "1.1.0" },
+          { bump: "major", version: "2.0.0" },
+        ],
+      }),
+      publish: (...args: unknown[]) => mockPublish(...args),
       setDefinitionWorkspace: (...args: unknown[]) => mockSetDefinitionWorkspace(...args),
       // The inspector reads fork lineage from the repository on every
       // selection. Unforked is the default in this suite.
@@ -115,6 +127,7 @@ describe("TemplateStudio", () => {
     mockSaveDraft.mockReset()
     mockDeleteDraft.mockReset()
     mockDeprecate.mockReset()
+    mockPublish.mockReset()
     mockSetDefinitionWorkspace.mockReset()
     mockPackages = []
     useProjectStore.setState({ activeProjectId: null })
@@ -274,6 +287,29 @@ describe("TemplateStudio", () => {
     })
 
     expect(mockDeprecate).toHaveBeenCalledWith("user.skill.notes", "1.2.0", "yanked")
+  })
+
+  it("publishes the larger version the author picked", async () => {
+    mockPlatform = "desktop"
+    catalogDefinitions = [draftDefinition()]
+    mockPublish.mockResolvedValue(draftDefinition({ status: "published", version: "1.1.0" }))
+    window.history.replaceState({}, "", "/templates?definition=user.skill.notes")
+    await act(async () => {
+      render(<TemplateStudio />)
+    })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "actions.publish" }))
+    })
+    expect(mockPublish).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("template-publish-minor"))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("template-publish-confirm"))
+    })
+    expect(mockPublish).toHaveBeenCalledWith("user.skill.notes", {
+      expectedRevision: 4,
+      confirmedBump: "minor",
+    })
   })
 
   it("opens the export picker rather than exporting one release blind", async () => {

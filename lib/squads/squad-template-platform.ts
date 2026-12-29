@@ -17,6 +17,7 @@
  * caller means, and reports the platform status a row is in. ADR-0100.
  */
 
+import { compare } from "semver"
 import type { TemplateCatalog } from "@/lib/templates/catalog"
 import { templateCatalog } from "@/lib/templates/catalog"
 import type { TemplateDefinitionEnvelope } from "@/lib/templates/contracts"
@@ -50,32 +51,6 @@ export function squadTemplateDefinitionId(
 }
 
 /**
- * Order two versions newest-last. Tolerates the `0.0.0-compat` the legacy
- * plugin bridge stamps: a pre-release suffix sorts below the same numbers
- * without one, which is what semver says, and what keeps a compat row from
- * outranking a real release that happens to share its numbers.
- *
- * @internal Test seam: exported for its unit tests, not for production callers.
- */
-export function compareTemplateVersions(left: string, right: string): number {
-  const parse = (value: string) => {
-    const [core, pre] = value.split("-", 2)
-    const parts = core.split(".").map((part) => Number.parseInt(part, 10) || 0)
-    return { parts, pre }
-  }
-  const a = parse(left)
-  const b = parse(right)
-  for (let index = 0; index < 3; index += 1) {
-    const diff = (a.parts[index] ?? 0) - (b.parts[index] ?? 0)
-    if (diff !== 0) return diff < 0 ? -1 : 1
-  }
-  if (a.pre === b.pre) return 0
-  if (a.pre === undefined) return 1
-  if (b.pre === undefined) return -1
-  return a.pre < b.pre ? -1 : 1
-}
-
-/**
  * Every catalog row carrying this definition id, whatever its source.
  *
  * @internal Test seam: exported for its unit tests, not for production callers.
@@ -106,9 +81,7 @@ export function resolveSquadTemplateDefinition(
   )
   const releases = rows.filter((row) => row.version !== null)
   if (releases.length > 0) {
-    return releases.reduce((best, row) =>
-      compareTemplateVersions(row.version!, best.version!) > 0 ? row : best
-    )
+    return releases.reduce((best, row) => (compare(row.version!, best.version!) > 0 ? row : best))
   }
   return rows[0]
 }
@@ -156,7 +129,7 @@ export async function readSquadTemplatePlatformStatus(
   ])
   const usable = releases
     .filter((release) => release.status !== "yanked" && release.version !== null)
-    .sort((left, right) => compareTemplateVersions(left.version!, right.version!))
+    .sort((left, right) => compare(left.version!, right.version!))
   return {
     definitionId,
     state: usable.length > 0 ? "published" : draft ? "draft" : "absent",

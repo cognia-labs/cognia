@@ -73462,8 +73462,8 @@
       "title": "移动端模板访问"
     },
     "nav": {
-      "byType": "按类型",
-      "label": "模板分类"
+      "label": "模板分类",
+      "byType": "按类型"
     },
     "operations": {
       "bind": "绑定现有资源",
@@ -73523,11 +73523,30 @@
         "patch": "修订版本：契约没有变化"
       },
       "cancel": "取消",
+      "choice": {
+        "major": "主版本",
+        "minor": "次版本",
+        "patch": "修订版本"
+      },
       "confirm": "发布 {version}",
       "description": "当前为 {current}，本次发布将是 {next}。",
       "noReasons": "没有会改变版本号的差异。",
+      "reason": {
+        "dependency-added-optional": "新增了可选依赖“{id}”",
+        "dependency-added-required": "新增了必需依赖“{id}”",
+        "dependency-became-required": "依赖“{id}”变为必需",
+        "initial-release": "首次发布",
+        "input-added-optional": "新增了可选输入项“{id}”",
+        "input-added-with-default": "新增了必填输入项“{id}”，有默认值",
+        "input-added-without-default": "新增了必填输入项“{id}”，没有默认值",
+        "input-became-required": "输入项“{id}”变为必填",
+        "input-removed": "移除了输入项“{id}”",
+        "input-type-changed": "输入项“{id}”的类型变了"
+      },
+      "smallest": "最低要求",
       "title": "发布该模板",
-      "unreleased": "尚未发布"
+      "unreleased": "尚未发布",
+      "version": "版本"
     },
     "publisherIdentity": {
       "cancel": "取消",

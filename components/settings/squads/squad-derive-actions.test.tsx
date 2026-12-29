@@ -40,6 +40,10 @@ const messages = {
       description: "{current} to {next}",
       unreleased: "unreleased",
       bump: { major: "Major", minor: "Minor", patch: "Patch" },
+      choice: { major: "Major", minor: "Minor", patch: "Patch" },
+      reason: { "initial-release": "First release" },
+      smallest: "smallest allowed",
+      version: "Version",
       noReasons: "No reasons",
       cancel: "Cancel",
       confirm: "Publish {version}",
@@ -56,9 +60,12 @@ function makeRuntime() {
   const publish = jest.fn(async () => ({ version: "0.1.0" }))
   const getPublishSuggestion = jest.fn(async () => ({
     bump: "minor" as const,
-    reasons: ["Initial release"],
+    reasons: [{ code: "initial-release" as const }],
     currentVersion: null,
-    nextVersion: "0.1.0",
+    choices: [
+      { bump: "minor" as const, version: "0.1.0" },
+      { bump: "major" as const, version: "1.0.0" },
+    ],
   }))
   const runtime = {
     catalog: {} as TemplateRuntime["catalog"],
@@ -182,6 +189,22 @@ describe("SquadDeriveActions", () => {
     )
     await waitFor(() =>
       expect(screen.getByTestId("squad-derive-message")).toHaveTextContent("0.1.0")
+    )
+  })
+
+  it("publishes the larger version the author picked", async () => {
+    const { runtime, publish } = makeRuntime()
+    renderActions(squadId, { runtime })
+    fireEvent.click(screen.getByTestId("squad-save-as-template"))
+    fireEvent.click(screen.getByTestId("squad-save-as-template-confirm"))
+    fireEvent.click(await screen.findByTestId("template-publish-major"))
+    fireEvent.click(screen.getByTestId("template-publish-confirm"))
+
+    await waitFor(() =>
+      expect(publish).toHaveBeenCalledWith(expect.stringContaining("legacy.agentTeam."), {
+        expectedRevision: 1,
+        confirmedBump: "major",
+      })
     )
   })
 

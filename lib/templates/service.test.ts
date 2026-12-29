@@ -1,6 +1,7 @@
 import JSZip from "jszip"
 import { generateKeyPairSync, sign } from "node:crypto"
 
+import { APP_VERSION } from "@/lib/app-version"
 import { TemplateCatalog } from "./catalog"
 import {
   createTemplateDefinition,
@@ -35,6 +36,17 @@ const skillAdapter: TemplateDomainAdapter = {
   snapshot: async () => ({ content: "snapshot" }),
   diff: () => ({ changes: [], conflicts: [] }),
   update: async () => ({ resources: [] }),
+}
+
+const plainSkill = {
+  id: "skill.plain",
+  domain: "skill" as const,
+  metadata: { name: "Plain" },
+  payload: { content: "plain" },
+  inputs: [],
+  dependencies: [],
+  capabilities: [],
+  compatibility: { platforms: ["desktop" as const] },
 }
 
 function makeService(options?: { isPublisherTrusted?: (publicKey: string) => Promise<boolean> }) {
@@ -233,6 +245,95 @@ describe("TemplateService lifecycle", () => {
     expect(plan.issues).toEqual([
       expect.objectContaining({ code: "host-version.unsupported", severity: "blocker" }),
     ])
+  })
+
+  it.each([
+    { hostVersion: "2.0.0-beta.1", minHostVersion: "2.0.0", status: "blocked" },
+    { hostVersion: "2.0.0-beta.10", minHostVersion: "2.0.0-beta.9", status: "ready" },
+    { hostVersion: "2.0.0", minHostVersion: "2.0.0", status: "ready" },
+    { hostVersion: "2.0.0", maxHostVersion: "2.0.0-beta.1", status: "blocked" },
+  ])(
+    "orders host $hostVersion against $minHostVersion to $maxHostVersion as SemVer does",
+    async ({ hostVersion, status, ...range }) => {
+      const service = new TemplateService({
+        repository: new InMemoryTemplateRepository(),
+        catalog: new TemplateCatalog(),
+        adapters: [skillAdapter],
+        hostVersion,
+      })
+      const draft = await service.createDraft({
+        ...plainSkill,
+        compatibility: { platforms: ["desktop"], ...range },
+      })
+      const plan = await service.preflight({
+        definitionId: draft.id,
+        platform: "desktop",
+        bindings: {},
+      })
+      expect(plan.status).toBe(status)
+    }
+  )
+
+  it("checks a template against the version of this app", async () => {
+    const { service } = makeService()
+    const draft = await service.createDraft({
+      ...plainSkill,
+      compatibility: { platforms: ["desktop"], minHostVersion: "9999.0.0" },
+    })
+    const plan = await service.preflight({
+      definitionId: draft.id,
+      platform: "desktop",
+      bindings: {},
+    })
+    expect(plan.issues[0]?.message).toContain(`current host is ${APP_VERSION}`)
+  })
+
+  it("publishes any step from the smallest the change needs, and nothing smaller", async () => {
+    const { service } = makeService()
+    const draft = await service.createDraft(plainSkill)
+    expect(await service.getPublishSuggestion(draft.id)).toEqual({
+      bump: "minor",
+      reasons: [{ code: "initial-release" }],
+      currentVersion: null,
+      choices: [
+        { bump: "minor", version: "0.1.0" },
+        { bump: "major", version: "1.0.0" },
+      ],
+    })
+    await expect(
+      service.publish(draft.id, { expectedRevision: draft.revision, confirmedBump: "patch" })
+    ).rejects.toThrow(/at least a minor version, not patch: initial-release/)
+    const first = await service.publish(draft.id, {
+      expectedRevision: draft.revision,
+      confirmedBump: "major",
+    })
+    expect(first.version).toBe("1.0.0")
+
+    const reworded = await service.saveDraft(
+      { ...draft, payload: { content: "reworded" } },
+      draft.revision
+    )
+    const suggestion = await service.getPublishSuggestion(draft.id)
+    expect(suggestion).toMatchObject({ bump: "patch", currentVersion: "1.0.0" })
+    expect(suggestion.choices.map(({ version }) => version)).toEqual(["1.0.1", "1.1.0", "2.0.0"])
+    const second = await service.publish(draft.id, {
+      expectedRevision: reworded.revision,
+      confirmedBump: "minor",
+    })
+    expect(second.version).toBe("1.1.0")
+
+    const breaking = await service.saveDraft(
+      { ...reworded, inputs: [{ id: "topic", kind: "string", label: "Topic", required: true }] },
+      reworded.revision
+    )
+    expect((await service.getPublishSuggestion(draft.id)).choices).toEqual([
+      { bump: "major", version: "2.0.0" },
+    ])
+    for (const confirmedBump of ["patch", "minor", "huge" as "major"] as const) {
+      await expect(
+        service.publish(draft.id, { expectedRevision: breaking.revision, confirmedBump })
+      ).rejects.toThrow(/at least a major version.*input-added-without-default \(topic\)/)
+    }
   })
 
   it("exposes migration rollback through the service boundary", async () => {

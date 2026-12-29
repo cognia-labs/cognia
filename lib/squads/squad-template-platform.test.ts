@@ -6,7 +6,6 @@ import type { AgentTeamTemplate } from "@cognia/plugin-contract/types/agent/agen
 
 import {
   catalogRowsFor,
-  compareTemplateVersions,
   readSquadTemplatePlatformStatus,
   resolveSquadTemplateDefinition,
   squadTemplateDefinitionId,
@@ -68,21 +67,6 @@ describe("squadTemplateDefinitionId", () => {
   })
 })
 
-describe("compareTemplateVersions", () => {
-  it("orders by numeric component", () => {
-    expect(compareTemplateVersions("1.2.0", "1.10.0")).toBe(-1)
-    expect(compareTemplateVersions("2.0.0", "1.9.9")).toBe(1)
-    expect(compareTemplateVersions("1.0.0", "1.0.0")).toBe(0)
-  })
-
-  it("sorts a pre-release below the same numbers without one", () => {
-    // The legacy plugin bridge stamps `0.0.0-compat`, which must never outrank
-    // a real release.
-    expect(compareTemplateVersions("0.0.0-compat", "0.0.0")).toBe(-1)
-    expect(compareTemplateVersions("0.0.0-compat", "1.0.0")).toBe(-1)
-  })
-})
-
 describe("resolveSquadTemplateDefinition", () => {
   it("prefers the newest release over the draft", async () => {
     const catalog = new TemplateCatalog()
@@ -92,6 +76,24 @@ describe("resolveSquadTemplateDefinition", () => {
       await definition({ id: "legacy.agentTeam.user-1", version: "1.1.0" }),
     ])
     expect(resolveSquadTemplateDefinition(userTemplate, {}, catalog)?.version).toBe("1.1.0")
+  })
+
+  it("orders releases as SemVer does, pre-releases included", async () => {
+    const catalog = new TemplateCatalog()
+    const newest = async (...versions: string[]) => {
+      catalog.replaceSource(
+        "user",
+        await Promise.all(
+          versions.map((version) => definition({ id: "legacy.agentTeam.user-1", version }))
+        )
+      )
+      return resolveSquadTemplateDefinition(userTemplate, {}, catalog)?.version
+    }
+    expect(await newest("1.2.0", "1.10.0")).toBe("1.10.0")
+    expect(await newest("1.0.0-beta.10", "1.0.0-beta.9")).toBe("1.0.0-beta.10")
+    // The legacy plugin bridge stamps `0.0.0-compat`, which must never outrank
+    // a real release.
+    expect(await newest("0.0.0", "0.0.0-compat")).toBe("0.0.0")
   })
 
   it("falls back to the draft when nothing is published", async () => {

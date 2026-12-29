@@ -77,6 +77,10 @@ import { toast } from "@/components/ui/sonner"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
+  PublishConfirmDialog,
+  type PublishSuggestion,
+} from "@/components/templates/publish-confirm-dialog"
+import {
   TemplateExportDialog,
   type TemplateExportRequest,
 } from "@/components/templates/template-export-dialog"
@@ -95,7 +99,7 @@ import {
   type SquadTemplateStatusRow,
 } from "@/hooks/squads/use-squad-template-platform-statuses"
 import { useApplySquadTemplate, useSquadTemplates } from "@/hooks/squads/use-squad-templates"
-import type { TemplateDefinitionEnvelope } from "@/lib/templates/contracts"
+import type { TemplateDefinitionEnvelope, TemplateVersionBump } from "@/lib/templates/contracts"
 import { makeTemplateDraftId } from "@/lib/templates/draft-id"
 import { downloadTemplatePackage, templatePackageFilename } from "@/lib/templates/download-package"
 import type { InspectedTemplatePackage } from "@/lib/templates/package"
@@ -144,6 +148,12 @@ export function AgentTeamTemplatesSection({ runtime }: AgentTeamTemplatesSection
   const [editing, setEditing] = useState<AgentTeamTemplate | null>(null)
   const [creating, setCreating] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [publishTarget, setPublishTarget] = useState<{
+    name: string
+    definitionId: string
+    revision: number
+    suggestion: PublishSuggestion
+  } | null>(null)
   const [exportTarget, setExportTarget] = useState<
     { origin: TemplateDefinitionEnvelope; releases: TemplateDefinitionEnvelope[] } | undefined
   >(undefined)
@@ -200,31 +210,36 @@ export function AgentTeamTemplatesSection({ runtime }: AgentTeamTemplatesSection
     [applyTemplate, router]
   )
 
-  /**
-   * Publish the platform draft this template mirrors.
-   *
-   * `publish` refuses a bump that does not match its own suggestion, so the
-   * suggestion is fetched and shown by the save dialog in `SquadDeriveActions`.
-   * Here the gallery is publishing an existing draft rather than a fresh save,
-   * and the same rule applies: take the service's suggestion, do not invent a
-   * version.
-   */
-  const handlePublish = useCallback(
+  /** Ask which version the platform draft behind this template becomes. */
+  const handleOpenPublish = useCallback(
     async (template: AgentTeamTemplate) => {
       const status = statuses.byTemplateId[template.id]
       if (!status?.draft) {
         toast.error(t("publishUnavailable"))
         return
       }
-      const suggestion = await resolvedRuntime.service.getPublishSuggestion(status.definitionId)
-      const published = await resolvedRuntime.service.publish(status.definitionId, {
-        expectedRevision: status.draft.revision,
-        confirmedBump: suggestion.bump,
+      setPublishTarget({
+        name: template.name,
+        definitionId: status.definitionId,
+        revision: status.draft.revision,
+        suggestion: await resolvedRuntime.service.getPublishSuggestion(status.definitionId),
       })
-      toast.success(t("publishedToast", { name: template.name, version: published.version }))
-      statuses.refresh()
     },
     [resolvedRuntime, statuses, t]
+  )
+
+  const confirmPublish = useCallback(
+    async (bump: TemplateVersionBump) => {
+      if (!publishTarget) return
+      const published = await resolvedRuntime.service.publish(publishTarget.definitionId, {
+        expectedRevision: publishTarget.revision,
+        confirmedBump: bump,
+      })
+      setPublishTarget(null)
+      toast.success(t("publishedToast", { name: publishTarget.name, version: published.version }))
+      statuses.refresh()
+    },
+    [publishTarget, resolvedRuntime, statuses, t]
   )
 
   const handleOpenExport = useCallback(
@@ -410,7 +425,7 @@ export function AgentTeamTemplatesSection({ runtime }: AgentTeamTemplatesSection
               warnings={pluginMeta?.warnings}
               platformStatus={statuses.byTemplateId[tpl.id]}
               busy={busy}
-              onPublish={guard(() => handlePublish(tpl))}
+              onPublish={guard(() => handleOpenPublish(tpl))}
               onExport={guard(() => handleOpenExport(tpl))}
               onFork={guard(() => handleFork(tpl))}
               editing={editing?.id === tpl.id}
@@ -462,6 +477,15 @@ export function AgentTeamTemplatesSection({ runtime }: AgentTeamTemplatesSection
           }}
         />
       )}
+
+      <PublishConfirmDialog
+        suggestion={publishTarget?.suggestion ?? null}
+        busy={busy}
+        onOpenChange={(open) => {
+          if (!open) setPublishTarget(null)
+        }}
+        onConfirm={(bump) => guard(() => confirmPublish(bump))()}
+      />
 
       {/* Reused whole. A package can bundle up to 256 releases, and the Studio
           already has the picker for choosing which. */}

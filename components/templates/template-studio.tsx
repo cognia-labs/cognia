@@ -564,18 +564,10 @@ export function TemplateStudio() {
     setInstances(await runtime.repository.listInstances(instanceScope))
   }
 
-  /**
-   * Ask for the version, then publish.
-   *
-   * `service.publish` refuses a `confirmedBump` that does not match its own
-   * conservative suggestion, and returns the reasons, precisely so a human sees
-   * why a change is major before it becomes major. Fetching the suggestion and
-   * handing it straight back satisfied the check and defeated the point.
-   */
+  /** Ask for the version, then publish. */
   const openPublish = async () => {
     if (!selected || selected.status !== "draft") return
-    const suggestion = await runtime.service.getPublishSuggestion(selected.id)
-    setPublishSuggestion({ ...suggestion, bump: suggestion.bump as TemplateVersionBump })
+    setPublishSuggestion(await runtime.service.getPublishSuggestion(selected.id))
   }
 
   const publish = async (bump: TemplateVersionBump) => {

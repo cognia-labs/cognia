@@ -3,6 +3,8 @@
  * preflight validation plans, package export/import with signature verification,
  * and instance instantiation against local resources.
  */
+import { compare } from "semver"
+import { APP_VERSION } from "@/lib/app-version"
 import { sha256Hex } from "@/lib/share/hash"
 import { encodeBase64 } from "@/lib/share/encoding"
 import { TemplateCatalog } from "./catalog"
@@ -25,6 +27,7 @@ import {
   type TemplatePlatform,
   type TemplateValidationIssue,
   type TemplateVersionBump,
+  type TemplateVersionSuggestion,
   type TemplateTrust,
 } from "./contracts"
 import {
@@ -203,14 +206,7 @@ export interface TemplateServiceOptions {
   resolveWorkspaceId?: () => Promise<string | undefined>
 }
 
-function compareSemver(left: string, right: string): number {
-  const l = left.split(/[+-]/, 1)[0].split(".").map(Number)
-  const r = right.split(/[+-]/, 1)[0].split(".").map(Number)
-  for (let index = 0; index < 3; index += 1) {
-    if (l[index] !== r[index]) return l[index] - r[index]
-  }
-  return 0
-}
+const BUMPS_SMALLEST_FIRST: readonly TemplateVersionBump[] = ["patch", "minor", "major"]
 
 export class TemplateService {
   private readonly repository: TemplateRepository
@@ -228,7 +224,7 @@ export class TemplateService {
     this.adapters = new Map(options.adapters.map((adapter) => [adapter.domain, adapter]))
     this.now = options.now ?? Date.now
     this.id = options.id ?? (() => crypto.randomUUID())
-    this.hostVersion = options.hostVersion ?? process.env.NEXT_PUBLIC_COGNIA_VERSION ?? "0.1.0"
+    this.hostVersion = options.hostVersion ?? APP_VERSION
     this.rollbackMigrationHandler = options.rollbackMigration
     this.isPublisherTrusted = options.isPublisherTrusted ?? (async () => false)
     this.resolveWorkspaceId = options.resolveWorkspaceId ?? (async () => undefined)
@@ -362,8 +358,8 @@ export class TemplateService {
     )
     let best: TemplateDefinitionEnvelope | undefined
     for (const release of releases) {
-      if (derivation.version && compareSemver(release.version!, derivation.version) <= 0) continue
-      if (!best || compareSemver(release.version!, best.version!) > 0) best = release
+      if (derivation.version && compare(release.version!, derivation.version) <= 0) continue
+      if (!best || compare(release.version!, best.version!) > 0) best = release
     }
     return best
   }
@@ -456,35 +452,41 @@ export class TemplateService {
     })
   }
 
+  /** The release a draft follows, and the smallest step away from it. */
+  private async releaseStep(draft: TemplateDefinitionEnvelope) {
+    const [previous] = (await this.repository.listReleases(draft.id)).sort((a, b) =>
+      compare(b.version!, a.version!)
+    )
+    const smallest: TemplateVersionSuggestion = previous
+      ? suggestTemplateVersionBump(previous, draft)
+      : { bump: "minor", reasons: [{ code: "initial-release" }] }
+    return { previous, smallest }
+  }
+
   /**
-   * The bump `publish` will accept, with the reasons behind it and the two
-   * versions they sit between.
+   * The smallest bump `publish` will accept, with the reasons behind it, and
+   * the version each allowed bump leads to, smallest first.
    *
-   * `currentVersion` / `nextVersion` are returned rather than left to the
-   * caller because the comparison that finds the latest release lives here:
-   * a UI that re-derived them would need its own semver ordering, and the
-   * point of this method is that the confirmation shows the same numbers
-   * `publish` is about to use.
+   * The versions are returned rather than left to the caller because the
+   * comparison that finds the latest release lives here: the confirmation has
+   * to show the same numbers `publish` is about to use.
    */
-  async getPublishSuggestion(id: string): Promise<{
-    bump: TemplateVersionBump
-    reasons: string[]
-    currentVersion: string | null
-    nextVersion: string
-  }> {
+  async getPublishSuggestion(id: string): Promise<
+    TemplateVersionSuggestion & {
+      currentVersion: string | null
+      choices: Array<{ bump: TemplateVersionBump; version: string }>
+    }
+  > {
     const draft = await this.repository.getDraft(id)
     if (!draft) throw new Error(`Template draft ${id} not found`)
-    const releases = (await this.repository.listReleases(id)).sort((a, b) =>
-      compareSemver(b.version!, a.version!)
-    )
-    const previous = releases[0]
-    const suggestion = previous
-      ? suggestTemplateVersionBump(previous, draft)
-      : { bump: "minor" as const, reasons: ["Initial release"] }
+    const { previous, smallest } = await this.releaseStep(draft)
+    const currentVersion = previous?.version ?? null
     return {
-      ...suggestion,
-      currentVersion: previous?.version ?? null,
-      nextVersion: incrementTemplateVersion(previous?.version ?? "0.0.0", suggestion.bump),
+      ...smallest,
+      currentVersion,
+      choices: BUMPS_SMALLEST_FIRST.slice(BUMPS_SMALLEST_FIRST.indexOf(smallest.bump)).map(
+        (bump) => ({ bump, version: incrementTemplateVersion(currentVersion ?? "0.0.0", bump) })
+      ),
     }
   }
 
@@ -565,16 +567,15 @@ export class TemplateService {
     if (draft.revision !== input.expectedRevision) {
       throw new Error(`Template draft ${id} changed before publication`)
     }
-    const releases = (await this.repository.listReleases(id)).sort((a, b) =>
-      compareSemver(b.version!, a.version!)
-    )
-    const previous = releases[0]
-    const suggestion = previous
-      ? suggestTemplateVersionBump(previous, draft)
-      : { bump: "minor" as const, reasons: ["Initial release"] }
-    if (input.confirmedBump !== suggestion.bump) {
+    const { previous, smallest } = await this.releaseStep(draft)
+    if (
+      BUMPS_SMALLEST_FIRST.indexOf(input.confirmedBump) <
+      BUMPS_SMALLEST_FIRST.indexOf(smallest.bump)
+    ) {
       throw new Error(
-        `Confirmed ${input.confirmedBump} bump does not match the conservative ${suggestion.bump} suggestion: ${suggestion.reasons.join("; ")}`
+        `This change needs at least a ${smallest.bump} version, not ${input.confirmedBump}: ${smallest.reasons
+          .map(({ code, id }) => (id ? `${code} (${id})` : code))
+          .join(", ")}`
       )
     }
     const version = incrementTemplateVersion(previous?.version ?? "0.0.0", input.confirmedBump)
@@ -954,8 +955,8 @@ export class TemplateService {
     const minHostVersion = definition.compatibility.minHostVersion
     const maxHostVersion = definition.compatibility.maxHostVersion
     if (
-      (minHostVersion && compareSemver(this.hostVersion, minHostVersion) < 0) ||
-      (maxHostVersion && compareSemver(this.hostVersion, maxHostVersion) > 0)
+      (minHostVersion && compare(this.hostVersion, minHostVersion) < 0) ||
+      (maxHostVersion && compare(this.hostVersion, maxHostVersion) > 0)
     ) {
       const requiredRange = [
         minHostVersion ? `>=${minHostVersion}` : "",

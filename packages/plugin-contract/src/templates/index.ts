@@ -145,9 +145,9 @@ export interface PluginTemplatesAPI {
   ): Promise<TemplateDefinitionEnvelope>
   /**
    * Turn a draft this plugin created into an immutable release.
-   * `confirmedBump` has to match the host's own conservative suggestion, so
-   * publishing a breaking change as a patch is refused rather than silently
-   * accepted.
+   * The host works out the smallest step the change needs. `confirmedBump` may
+   * be larger, never smaller: publishing a breaking change as a patch is
+   * refused.
    */
   publish(
     id: string,
