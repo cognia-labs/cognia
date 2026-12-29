@@ -1,5 +1,5 @@
 jest.mock("@/lib/db/mobile-outbound-queue", () => ({
-  enqueueHostStateIntentIfAvailable: jest.fn(async (input) => ({ id: input.actionId })),
+  enqueueHostStateIntentIfAvailable: jest.fn(),
   awaitHostStateIntentSettlement: jest.fn(async () => ({ outcome: "applied" })),
 }))
 jest.mock("@/lib/sync/host-state-service", () => ({ hydrateHostStateSession: jest.fn() }))
@@ -33,7 +33,10 @@ const options = () => ({
 
 beforeEach(() => {
   jest.clearAllMocks()
-  enqueue.mockImplementation(async (input) => ({ id: input.actionId }) as never)
+  enqueue.mockImplementation(
+    async ({ sessionId, action }) =>
+      ({ id: `${sessionId}:${action.kind.replace("session.", "")}` }) as never
+  )
   settle.mockResolvedValue({ outcome: "applied" })
   jest.mocked(closeSession).mockResolvedValue(undefined)
   jest.mocked(hydrateHostStateSession).mockResolvedValue(undefined)
@@ -63,7 +66,6 @@ it("waits for Host admission before the model and confirms the owned deletion", 
   ])
   expect(enqueue.mock.calls[0][0]).toEqual({
     sessionId: "utility-owned",
-    actionId: "utility-owned:create",
     action: {
       kind: "session.create",
       title: "Background utility",
@@ -79,6 +81,11 @@ it("waits for Host admission before the model and confirms the owned deletion", 
     })
   )
   expect(settle).toHaveBeenLastCalledWith("utility-owned:delete", { timeoutMs: 5000 })
+})
+
+it("leaves the action ids to the queue, since the Host only takes UUIDs", async () => {
+  await withHostUtilitySession(options(), run)
+  for (const [input] of enqueue.mock.calls) expect(input).not.toHaveProperty("actionId")
 })
 
 it.each(["pending", "rejected"] as const)("never sends on a %s create receipt", async (outcome) => {

@@ -49,9 +49,10 @@ export async function withHostUtilitySession<T>(
     throw new Error("Host utility session admission is unavailable")
   }
   const hydrate = () => hydrateHostStateSession({ transport, ...scope, sessionId, assertCurrent })
+  // The queue mints the action ids: they travel as the request's
+  // Idempotency-Key, and the Host refuses one that is not a UUID.
   const row = await enqueueHostStateIntentIfAvailable({
     sessionId,
-    actionId: `${sessionId}:create`,
     action: {
       kind: "session.create",
       title: "Background utility",
@@ -90,7 +91,6 @@ export async function withHostUtilitySession<T>(
       assertCurrent()
       const cleanup = await enqueueHostStateIntentIfAvailable({
         sessionId,
-        actionId: `${sessionId}:delete`,
         action: { kind: "session.delete" },
       })
       assertCurrent()

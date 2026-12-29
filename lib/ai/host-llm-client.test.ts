@@ -240,7 +240,6 @@ it("admits a fresh device session before dispatch and confirms its owned cleanup
   const id = run.mock.calls[0][0]
   expect(enqueue).toHaveBeenLastCalledWith({
     sessionId: id,
-    actionId: `${id}:delete`,
     action: { kind: "session.delete" },
   })
 })
