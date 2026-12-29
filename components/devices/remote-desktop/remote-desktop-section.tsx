@@ -29,6 +29,7 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react"
+import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { useRouter } from "next/navigation"
 import { useState } from "react"
@@ -59,6 +60,7 @@ import {
   useRemoteDesktopTargets,
   type RemoteDesktopTargetsDeps,
 } from "@/hooks/remote-desktop/use-remote-desktop-targets"
+import { getSandboxConnection } from "@/lib/db/sandbox-connections"
 import { remoteDesktopErrorMessage } from "@/lib/remote-desktop/error-messages"
 import { toRemoteDesktopError } from "@/lib/remote-desktop/host-client"
 import { remoteDesktopViewerHref } from "@/lib/remote-desktop/viewer-href"
@@ -81,6 +83,27 @@ export interface RemoteDesktopSectionProps {
   hostLabel?: string
   deps?: RemoteDesktopTargetsDeps
   launchDeps?: RemoteDesktopLaunchDeps
+}
+
+/**
+ * The viewer starts anew when the connection gets another container, so it has
+ * to be told which one the connection has now.
+ */
+function LocalSandboxDesktop({ connectionId }: { connectionId: string }) {
+  const connection = useLiveQuery(
+    async () => (await getSandboxConnection(connectionId)) ?? null,
+    [connectionId]
+  )
+  if (connection === undefined) return null
+  return (
+    <SandboxDesktopViewer
+      connectionId={connectionId}
+      containerId={
+        connection?.config.provider === "docker" ? connection.config.containerId : undefined
+      }
+      enabled
+    />
+  )
 }
 
 export function RemoteDesktopSection({ host, ...props }: RemoteDesktopSectionProps) {
@@ -364,10 +387,9 @@ function RemoteDesktopSectionForHost({
               </Button>
             </div>
             {native.selkies && host.kind === "local" ? (
-              <SandboxDesktopViewer
+              <LocalSandboxDesktop
                 key={native.target.id}
                 connectionId={native.target.id.slice("sandbox:".length)}
-                enabled
               />
             ) : (
               <NativeDesktopViewer

@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto"
 jest.mock("next-intl", () => {
   const messages = {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -22,7 +23,7 @@ jest.mock("next-intl", () => {
       },
   }
 })
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 const push = jest.fn()
@@ -41,6 +42,16 @@ jest.mock("./native-desktop-viewer", () => ({
   NativeDesktopViewer: () => <div role="region" aria-label="Native viewer" />,
 }))
 
+const mockSandboxViewer = jest.fn((props: { containerId?: string }) => (
+  <div role="region" aria-label="Sandbox viewer">
+    {props.containerId}
+  </div>
+))
+jest.mock("@/components/settings/automation/sandbox-desktop-viewer", () => ({
+  SandboxDesktopViewer: (props: { containerId?: string }) => mockSandboxViewer(props),
+}))
+
+import { createSandboxConnectionRow, putSandboxConnection } from "@/lib/db/sandbox-connections"
 import {
   __resetRemoteDesktopProvidersForTests,
   registerRemoteDesktopProvider,
@@ -167,6 +178,34 @@ describe("RemoteDesktopSection", () => {
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull()
     expect(screen.getAllByRole("button", { name: "Open desktop" })).toHaveLength(2)
     expect(screen.getAllByRole("button", { name: "Open desktop" })[0]).toBeEnabled()
+  })
+  it("tells the sandbox viewer which container the connection has now", async () => {
+    const runs = (containerId: string) =>
+      putSandboxConnection(
+        createSandboxConnectionRow({
+          id: "a",
+          name: "Sandbox",
+          driver: "computer-server",
+          config: { provider: "docker", image: "desktop", host: "127.0.0.1", port: 0, containerId },
+          now: 1,
+        })
+      )
+    await runs("first")
+    const row = target({
+      id: "sandbox:a",
+      kind: "native",
+      readOnly: true,
+      bindings: [binding({ id: "selkies", adapter: "cognia-frames", endpoint: null })],
+    })
+    render(<RemoteDesktopSection host={LOCAL} deps={{ list: async () => [row] }} />)
+    await userEvent.click(await screen.findByRole("button", { name: "Open desktop" }))
+    expect(await screen.findByRole("region", { name: "Sandbox viewer" })).toHaveTextContent("first")
+    await act(async () => {
+      await runs("rebuilt")
+    })
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Sandbox viewer" })).toHaveTextContent("rebuilt")
+    )
   })
   it("explains an empty list and offers to add one", async () => {
     registerVnc()

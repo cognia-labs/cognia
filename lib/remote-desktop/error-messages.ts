@@ -107,6 +107,9 @@ export function remoteDesktopErrorMessage(
   detail?: string
 ): { key: string; values: Record<string, string> } {
   if (!KNOWN.has(code)) return { key: "unknown", values: { code } }
+  // An older Host does not say which code to approve.
+  if (code === "remote_desktop_host_consent_required" && !detail)
+    return { key: "hostConsentPending", values: { code } }
   return {
     key: errorKeyOf(code as RemoteDesktopErrorCode),
     values: { detail: detail ?? "", code },

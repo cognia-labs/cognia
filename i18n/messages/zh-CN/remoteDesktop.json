@@ -202,6 +202,7 @@
     "adminLeaseRequired": "请先在主机上批准此更改：需要一次新的管理员批准。",
     "forbidden": "此设备无权在主机上执行该操作。所有者可在“设备”中授予权限。",
     "hostConsentRequired": "主机正在等待批准。请在主机上批准代码 {detail}，然后重试。",
+    "hostConsentPending": "主机正在等待批准。请在主机上批准该请求，然后重试。",
     "hostOutdated": "此主机的版本不支持远程桌面中转，请更新主机。",
     "hostUnavailable": "主机的远程桌面服务未运行。",
     "invalidRequest": "主机拒绝了格式错误的请求。{detail}",

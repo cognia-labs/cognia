@@ -19,15 +19,22 @@ describe("remote desktop error messages", () => {
     })
   })
 
+  it("does not name an approval code that the Host did not give", () => {
+    const code = "remote_desktop_host_consent_required"
+    expect(remoteDesktopErrorMessage(code, "XY99").key).toBe("hostConsentRequired")
+    const { key } = remoteDesktopErrorMessage(code)
+    for (const { errors } of [en, zh])
+      expect((errors as Record<string, string>)[key]).not.toMatch(/[{}]/)
+  })
+
   it("has a message for every code in both locales", () => {
     for (const messages of [en, zh]) {
       const errors = messages.errors as Record<string, string>
       for (const code of REMOTE_DESKTOP_ERROR_CODES) {
-        const message = errors[errorKeyOf(code)]
-        expect(message).toEqual(expect.any(String))
+        expect(errors[errorKeyOf(code)]).toEqual(expect.any(String))
         // A refusal without a detail must not show the placeholder either.
-        const { values } = remoteDesktopErrorMessage(code)
-        const named = [...message!.matchAll(/\{(\w+)\}/g)].map((match) => match[1])
+        const { key, values } = remoteDesktopErrorMessage(code)
+        const named = [...errors[key]!.matchAll(/\{(\w+)\}/g)].map((match) => match[1])
         expect(Object.keys(values)).toEqual(expect.arrayContaining(named))
       }
       expect(errors.unknown).toContain("{code}")

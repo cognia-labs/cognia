@@ -1591,6 +1591,24 @@ describe("Host clock", () => {
     }
   )
 
+  test("control taken right after a refresh does not end before the first picture", async () => {
+    const { source, desktop, result } = await watching()
+    await source.send({ fence: 1 })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    desktop.renew.mockImplementation(() => new Promise(() => {}))
+    act(() => {
+      void result.current.acquire()
+    })
+    await tick()
+    await tick(100)
+    expect(desktop.acquire).toHaveBeenCalledTimes(1)
+    expect(desktop.release).not.toHaveBeenCalled()
+    await source.send({ fence: 2 })
+    expect(result.current.controlling).toBe(true)
+  })
+
   test("pictures that keep arriving late are named, and end control", async () => {
     const { source, desktop, result } = await watching()
     await source.send({ fence: 1 })

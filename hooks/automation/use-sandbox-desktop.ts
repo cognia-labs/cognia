@@ -264,7 +264,10 @@ export function useSandboxDesktop(
       if (!lease) return
       const token = lease.token
       clearTimeout(expiry)
-      expiry = setTimeout(() => void release(), Math.max(0, clock.until(lease.expiresAt)))
+      const left = clock.until(lease.expiresAt)
+      // Before the first frame nothing says when the Host's time comes, and a
+      // timer without an end fires at once. The renewal places it.
+      if (Number.isFinite(left)) expiry = setTimeout(() => void release(), Math.max(0, left))
       renewal = setTimeout(async () => {
         try {
           const next = await desktop!.renew(lease!)

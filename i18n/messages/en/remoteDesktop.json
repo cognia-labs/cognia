@@ -202,6 +202,7 @@
     "adminLeaseRequired": "Approve this change on the Host first: it needs a fresh admin approval.",
     "forbidden": "This device is not allowed to do that on the Host. An owner can grant it in Devices.",
     "hostConsentRequired": "The Host is waiting for approval. Approve code {detail} on the Host, then try again.",
+    "hostConsentPending": "The Host is waiting for approval. Approve the request on the Host, then try again.",
     "hostOutdated": "This Host's version cannot broker remote desktops. Update the Host.",
     "hostUnavailable": "The Host's remote desktop service is not running.",
     "invalidRequest": "The Host refused a malformed request. {detail}",
