@@ -17,13 +17,15 @@ jest.mock("@/lib/plugin/cli-tools/binary-status", () => ({
 
 import { CHECK_INTERVAL_MS, CHECK_LIMIT_MS, useProgramInstall } from "./use-program-install"
 
+/** A started command whose shell never says that it ended. */
+const running = (sessionId: string) => ({ sessionId, ended: Promise.resolve(false) })
 const jq = { name: "jq", packages: { homebrew: "jq" } }
 
 beforeEach(() => {
   jest.useFakeTimers()
   jest.clearAllMocks()
   canRun.mockReturnValue(true)
-  runProgramInstall.mockResolvedValue("session-1")
+  runProgramInstall.mockResolvedValue(running("session-1"))
   findProgramInstall.mockImplementation(async ({ packages }) =>
     packages ? { manager: "homebrew", command: "brew install jq" } : null
   )
@@ -81,7 +83,7 @@ describe("useProgramInstall", () => {
     await act(async () => jest.advanceTimersByTimeAsync(CHECK_INTERVAL_MS * 3))
     expect(check).toHaveBeenCalledTimes(checks)
 
-    runProgramInstall.mockResolvedValue("session-2")
+    runProgramInstall.mockResolvedValue(running("session-2"))
     await act(() => hook.result.current.install("jq"))
     expect(hook.result.current).toMatchObject({ waiting: true, run: { sessionId: "session-2" } })
   })
@@ -92,5 +94,43 @@ describe("useProgramInstall", () => {
     hook.unmount()
     await jest.advanceTimersByTimeAsync(CHECK_INTERVAL_MS * 2)
     expect(check).not.toHaveBeenCalled()
+  })
+
+  it("frees the buttons as soon as a command ended without its program", async () => {
+    let end!: (seen: boolean) => void
+    runProgramInstall.mockResolvedValue({
+      sessionId: "session-1",
+      ended: new Promise((resolve) => (end = resolve)),
+    })
+    const { hook, check } = await start()
+    await act(() => hook.result.current.install("jq"))
+    expect(hook.result.current).toMatchObject({ waiting: true, notFound: false })
+    await act(async () => end(true))
+    // It looks once more first: the install may have worked.
+    expect(check).toHaveBeenCalledTimes(1)
+    expect(hook.result.current).toMatchObject({ waiting: false, notFound: true })
+
+    runProgramInstall.mockResolvedValue(running("session-2"))
+    await act(() => hook.result.current.install("jq"))
+    expect(hook.result.current).toMatchObject({ waiting: true, notFound: false })
+    hook.rerender({ missing: [] })
+    expect(hook.result.current).toMatchObject({ waiting: false, notFound: false })
+  })
+
+  it("lets the user stop waiting when the shell reports nothing", async () => {
+    const { hook } = await start()
+    await act(() => hook.result.current.install("jq"))
+    act(() => hook.result.current.stop())
+    expect(hook.result.current).toMatchObject({ waiting: false, notFound: false })
+  })
+
+  it("offers an install once a package manager is there, with the same programs missing", async () => {
+    findProgramInstall.mockResolvedValue(null)
+    const { hook, check } = await start()
+    expect(hook.result.current.commands).toEqual({})
+    findProgramInstall.mockResolvedValue({ manager: "homebrew", command: "brew install jq" })
+    await act(() => hook.result.current.checkNow())
+    expect(check).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.commands).toHaveProperty("jq")
   })
 })

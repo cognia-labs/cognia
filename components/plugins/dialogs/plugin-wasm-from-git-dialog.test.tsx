@@ -44,7 +44,16 @@ import { PluginWasmFromGitDialog } from "./plugin-wasm-from-git-dialog"
 import { GitToolchainMissingError } from "@/lib/plugin/package/git-installer"
 
 const sampleResult = {
-  manifest: { id: "demo.wasm", name: "Demo", version: "0.1.0", type: "wasm" },
+  manifest: {
+    id: "demo.wasm",
+    name: "Demo",
+    version: "0.1.0",
+    description: "x",
+    type: "wasm",
+    capabilities: [],
+    wasmMain: "main.wasm",
+    wasm: { apiVersion: "0.1.0" },
+  },
   path: "/plugins/demo.wasm",
   authorFingerprint: "abcd",
 }

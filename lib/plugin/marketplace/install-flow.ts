@@ -125,6 +125,8 @@ export interface PreInstallConfigPayload {
   pluginId: string
   /** Loose shape — the dialog renders whatever it can parse. */
   configSchema: Record<string, unknown>
+  /** The settings of the installed plugin that this install replaces. */
+  current?: Record<string, unknown>
   /**
    * The manifest's own locale bundles, so the dialog can resolve the schema's
    * `titleKey` / `descriptionKey` / `enumItemLabelKeys` before install, when
@@ -868,9 +870,13 @@ async function runReviewedInstall(
   if (hasConfigSchema(manifest) && !client.onPairedHost) {
     const schema = (manifest as { configSchema?: Record<string, unknown> }).configSchema!
     const i18n = (manifest as { i18n?: PluginManifest["i18n"] }).i18n
+    // An update starts from what the person set before. What the form does not
+    // show, such as a setting that this version no longer declares, stays too.
+    const current = (await getPlugin(pluginId))?.config
     const decision = await opts.requestConfig({
       pluginId,
       configSchema: schema,
+      ...(current ? { current } : {}),
       ...(i18n ? { i18n } : {}),
     })
     if (decision.result === "cancel") {
@@ -882,7 +888,7 @@ async function runReviewedInstall(
       typeof decision.value === "object" &&
       Object.keys(decision.value as Record<string, unknown>).length > 0
     ) {
-      configValue = decision.value as Record<string, unknown>
+      configValue = { ...current, ...(decision.value as Record<string, unknown>) }
     }
   }
 

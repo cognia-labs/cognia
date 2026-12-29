@@ -3,8 +3,8 @@
 /**
  * Install the missing programs of a plugin from the place that names them: the
  * install review and the dependency list. One command runs at a time, in a
- * terminal that the caller shows, and `check` is called while it runs because
- * the shell says nothing when an installer that asks questions is done.
+ * terminal that the caller shows. `check` is called while it runs, because not
+ * every shell reports the end of a command, and once more when one does.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -33,9 +33,18 @@ export interface UseProgramInstall {
   run: ProgramInstallRun | null
   /** The program of the running command is still missing and is being looked for. */
   waiting: boolean
+  /** The command ended, and its program is still missing. */
+  notFound: boolean
   /** The terminal did not start. */
   failed: boolean
   install: (program: string) => Promise<void>
+  /** Stop looking, so that a command can be started again. */
+  stop: () => void
+  /**
+   * Look for the programs now. Also finds a package manager that was not there
+   * before, while the same programs are missing.
+   */
+  checkNow: () => Promise<void>
 }
 
 export function useProgramInstall(
@@ -44,9 +53,18 @@ export function useProgramInstall(
 ): UseProgramInstall {
   const [commands, setCommands] = useState<Record<string, ProgramInstall>>({})
   const [run, setRun] = useState<ProgramInstallRun | null>(null)
-  const [expired, setExpired] = useState(false)
+  /** The terminal session that is no longer waited for, and whether its command ended. */
+  const [settled, setSettled] = useState<{ sessionId: string; ended: boolean } | null>(null)
   const [failed, setFailed] = useState(false)
+  const [round, setRound] = useState(0)
   const starting = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   const packagesKey = JSON.stringify(missing.map(({ name, packages }) => [name, packages]))
   useEffect(() => {
@@ -61,9 +79,12 @@ export function useProgramInstall(
     return () => {
       cancelled = true
     }
-  }, [packagesKey])
+  }, [packagesKey, round])
 
-  const waiting = !!run && !expired && missing.some(({ name }) => name === run.program)
+  const stillMissing = !!run && missing.some(({ name }) => name === run.program)
+  const done = run && settled?.sessionId === run.sessionId ? settled : null
+  const waiting = stillMissing && !done
+  const notFound = stillMissing && done?.ended === true
   const checkRef = useRef(check)
   useEffect(() => {
     checkRef.current = check
@@ -87,7 +108,7 @@ export function useProgramInstall(
   }, [waiting, sessionId])
   useEffect(() => {
     if (!sessionId) return
-    const limit = setTimeout(() => setExpired(true), CHECK_LIMIT_MS)
+    const limit = setTimeout(() => setSettled({ sessionId, ended: false }), CHECK_LIMIT_MS)
     return () => clearTimeout(limit)
   }, [sessionId])
 
@@ -98,9 +119,17 @@ export function useProgramInstall(
       starting.current = true
       setFailed(false)
       try {
-        const session = await runProgramInstall(program, command)
-        setExpired(false)
+        const { sessionId: session, ended } = await runProgramInstall(
+          program,
+          command,
+          CHECK_LIMIT_MS
+        )
         setRun({ program, command, sessionId: session })
+        void ended.then(async (seen) => {
+          if (!seen || !mounted.current) return
+          await checkRef.current().catch(() => undefined)
+          if (mounted.current) setSettled({ sessionId: session, ended: true })
+        })
       } catch (error) {
         console.warn(`[plugin-programs] the install of ${program} did not start:`, error)
         setFailed(true)
@@ -111,5 +140,13 @@ export function useProgramInstall(
     [commands]
   )
 
-  return { commands, run, waiting, failed, install }
+  const stop = useCallback(() => {
+    if (sessionId) setSettled({ sessionId, ended: false })
+  }, [sessionId])
+  const checkNow = useCallback(async () => {
+    await checkRef.current()
+    if (mounted.current) setRound((current) => current + 1)
+  }, [])
+
+  return { commands, run, waiting, notFound, failed, install, stop, checkNow }
 }

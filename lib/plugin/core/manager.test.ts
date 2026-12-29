@@ -2018,7 +2018,7 @@ describe("PluginManager", () => {
           "plugin_commit_staged_update",
           expect.anything()
         )
-        return decision
+        return { grant: decision, config: { region: "eu" } }
       })
       await manager.installWasmPluginFromGit({ repoUrl: "https://example.com/p.git" }, review)
       expect(review).toHaveBeenCalledWith(
@@ -2071,7 +2071,9 @@ describe("PluginManager", () => {
         const review = jest.fn(async () => {
           expect(store.plugins[manifest.id]).toBe(old)
           if (outcome === "reject") throw new Error("review failed")
-          return outcome === "cancel" ? null : { ...decision, pluginId: "another-plugin" }
+          return outcome === "cancel"
+            ? null
+            : { grant: { ...decision, pluginId: "another-plugin" } }
         })
         const install = manager.installWasmPluginFromGit(
           { repoUrl: "https://example.com/p.git" },
@@ -2140,7 +2142,7 @@ describe("PluginManager", () => {
           { repoUrl: "https://example.com/p.git" },
           async () => {
             events.push("review")
-            return decision
+            return { grant: decision }
           }
         )
         if (fail) {

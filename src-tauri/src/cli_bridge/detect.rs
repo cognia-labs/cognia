@@ -8,7 +8,14 @@
 //!
 //! Probing spawns a process, so results are cached with a short TTL to
 //! keep a polling UI cheap. The cache is keyed by `(name, version_arg)`.
+//!
+//! The name can come from the manifest of a package that nobody has agreed to
+//! yet. So it is only ever a bare name, looked up in the same directories that
+//! the plugin runtime starts programs from: a path would start whatever file
+//! the package names, and an app opened from the Finder or a desktop menu
+//! inherits a PATH without the folders that package managers install to.
 
+use cognia_terminal::path_scan::{augmented_user_path, find_programs, is_program_name};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -189,82 +196,72 @@ fn env_override_path(name: &str) -> Option<PathBuf> {
         .filter(|p| !p.as_os_str().is_empty() && p.is_file())
 }
 
-/// Run `<program> <version_arg>` and capture the first stdout line. Returns
-/// the trimmed version string on a zero exit, else an error string.
-fn probe(program: &str, version_arg: &str) -> BinaryDetectionResult {
-    match Command::new(program).arg(version_arg).output() {
-        Ok(output) if output.status.success() => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let version = stdout
-                .lines()
-                .next()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty());
-            BinaryDetectionResult {
-                available: true,
-                version,
-                path: which_path(program),
-                error: None,
-            }
-        }
-        Ok(output) => {
-            // Some CLIs print version to stderr or exit non-zero on
-            // `--version`; treat a populated stderr/stdout as "present but
-            // odd" rather than missing, but report the exit for debugging.
-            let combined = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let version = combined
-                .lines()
-                .next()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty());
-            let has_version = version.is_some();
-            BinaryDetectionResult {
-                available: has_version,
-                version,
-                path: which_path(program),
-                error: if has_version {
-                    None
-                } else {
-                    Some(format!("exited with status {}", output.status))
-                },
-            }
-        }
-        Err(e) => BinaryDetectionResult {
-            available: false,
-            version: None,
-            path: None,
-            error: Some(e.to_string()),
-        },
+fn search_path() -> String {
+    augmented_user_path(&std::env::var("PATH").unwrap_or_default())
+}
+
+/// Where `name` is. Resolution order: an explicit `COGNIA_<NAME>_PATH` pin,
+/// then managed dirs (an app-downloaded copy), then the search path.
+fn locate(name: &str, search_path: &str) -> Option<PathBuf> {
+    env_override_path(name)
+        .or_else(|| find_in_managed_dirs(name))
+        .or_else(|| find_programs(name, search_path).into_iter().next())
+}
+
+fn missing(error: impl Into<String>) -> BinaryDetectionResult {
+    BinaryDetectionResult {
+        available: false,
+        version: None,
+        path: None,
+        error: Some(error.into()),
     }
 }
 
-/// Best-effort absolute-path resolution via the platform `which`/`where`.
-/// Non-fatal — a None just means we couldn't resolve it, not that the
-/// binary is absent.
-fn which_path(program: &str) -> Option<String> {
-    let finder = if cfg!(windows) { "where" } else { "which" };
-    Command::new(finder)
-        .arg(program)
+/// Run `<program> <version_arg>` and read the version from its first line. The
+/// program gets the path it was found on: one that a package manager installed
+/// is often a script that looks its interpreter up there.
+fn probe(program: &Path, version_arg: &str, search_path: &str) -> BinaryDetectionResult {
+    let output = match Command::new(program)
+        .arg(version_arg)
+        .env("PATH", search_path)
         .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .next()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-        })
+    {
+        Ok(output) => output,
+        Err(error) => return missing(error.to_string()),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first_line = |text: &str| {
+        text.lines()
+            .next()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+    };
+    let version = if output.status.success() {
+        first_line(&stdout)
+    } else {
+        // Some CLIs print the version to stderr or exit non-zero on
+        // `--version`: present but odd, not missing.
+        first_line(&format!(
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    };
+    if !output.status.success() && version.is_none() {
+        return missing(format!("exited with status {}", output.status));
+    }
+    BinaryDetectionResult {
+        available: true,
+        version,
+        path: Some(program.to_string_lossy().into_owned()),
+        error: None,
+    }
 }
 
-/// Core detection used by the Tauri command and tests. Resolution order:
-/// an explicit `COGNIA_<NAME>_PATH` pin, then managed dirs (an
-/// app-downloaded copy), then PATH.
+/// Core detection used by the Tauri command and tests.
 pub fn detect(name: &str, version_arg: &str) -> BinaryDetectionResult {
+    if !is_program_name(name) {
+        return missing("not the name of a program");
+    }
     let key = (name.to_string(), version_arg.to_string());
     {
         let guard = cache().lock();
@@ -275,22 +272,10 @@ pub fn detect(name: &str, version_arg: &str) -> BinaryDetectionResult {
         }
     }
 
-    // An explicit `COGNIA_<NAME>_PATH` pin wins over every other source;
-    // then an app-managed copy (a download), then PATH.
-    let result = if let Some(custom) = env_override_path(name) {
-        let mut r = probe(&custom.to_string_lossy(), version_arg);
-        if r.available && r.path.is_none() {
-            r.path = Some(custom.to_string_lossy().into_owned());
-        }
-        r
-    } else if let Some(managed) = find_in_managed_dirs(name) {
-        let mut r = probe(&managed.to_string_lossy(), version_arg);
-        if r.available && r.path.is_none() {
-            r.path = Some(managed.to_string_lossy().into_owned());
-        }
-        r
-    } else {
-        probe(name, version_arg)
+    let search_path = search_path();
+    let result = match locate(name, &search_path) {
+        Some(program) => probe(&program, version_arg, &search_path),
+        None => missing("not found"),
     };
 
     cache().lock().insert(
@@ -343,6 +328,38 @@ mod tests {
     }
 
     #[test]
+    fn a_path_is_never_started() {
+        // The absolute path of a real program: found by name, refused by path.
+        let rustc = detect("rustc", "--version").path.expect("rustc has a path");
+        for name in [rustc.as_str(), "../rustc", r"\\host\share\x.exe", ""] {
+            let result = detect(name, "--version");
+            assert!(!result.available, "{name}: {result:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_finds_its_interpreter_on_the_search_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cognia-detect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, body) in [
+            ("demo-interp", "#!/bin/sh\necho 1.2.3\n"),
+            ("demo-tool", "#!/usr/bin/env demo-interp\n"),
+        ] {
+            let path = dir.join(file);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:/usr/bin:/bin", dir.display());
+        let tool = locate("demo-tool", &path).expect("found on the given path");
+        let result = probe(&tool, "--version", &path);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(result.version.as_deref(), Some("1.2.3"), "{result:?}");
+        assert_eq!(result.path, Some(tool.to_string_lossy().into_owned()));
+    }
+
+    #[test]
     fn cache_returns_same_result_within_ttl() {
         let a = detect("rustc", "--version");
         let b = detect("rustc", "--version");
@@ -389,7 +406,7 @@ mod tests {
         // A unique binary name keeps the probe cache cold and the env var
         // out of every other test's way. Point the override at rustc's real
         // path so the probe has something runnable on every platform.
-        let rustc = which_path("rustc").expect("rustc resolvable in a Rust test env");
+        let rustc = locate("rustc", &search_path()).expect("rustc resolvable in a Rust test env");
         let var = "COGNIA_COGNIA_DETECT_TEST_BIN_PATH";
         std::env::set_var(var, &rustc);
         let result = detect("cognia-detect-test-bin", "--version");

@@ -377,7 +377,10 @@ describe("PluginPreInstallDialog", () => {
     it("shows the command, runs it in a terminal and goes on once the program is there", async () => {
       jest.useFakeTimers()
       try {
-        mockRunProgramInstall.mockResolvedValue("session-1")
+        mockRunProgramInstall.mockResolvedValue({
+          sessionId: "session-1",
+          ended: Promise.resolve(false),
+        })
         const recheck = jest
           .fn()
           .mockResolvedValueOnce({ required: [ffmpeg], features: [] })
@@ -391,7 +394,11 @@ describe("PluginPreInstallDialog", () => {
           fireEvent.click(screen.getByTestId("program-install-ffmpeg"))
         })
         await act(async () => {})
-        expect(mockRunProgramInstall).toHaveBeenCalledWith("ffmpeg", "brew install ffmpeg")
+        expect(mockRunProgramInstall).toHaveBeenCalledWith(
+          "ffmpeg",
+          "brew install ffmpeg",
+          expect.any(Number)
+        )
         expect(screen.getByTestId("program-install-ffmpeg")).toBeDisabled()
         fireEvent.keyDown(screen.getByLabelText("terminal session-1"), { key: "Escape" })
         expect(onCancel).not.toHaveBeenCalled()

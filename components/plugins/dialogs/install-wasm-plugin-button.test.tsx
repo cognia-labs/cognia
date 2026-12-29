@@ -196,8 +196,11 @@ it("installs a compiled frontend ZIP without fabricating WASM grants", async () 
   expect(installFromLocalMock).not.toHaveBeenCalled()
   fireEvent.click(screen.getByTestId("pre-install-permission-continue"))
   await waitFor(() => expect(onInstalled).toHaveBeenCalledWith("demo.frontend"))
-  expect(installFromLocalMock).toHaveBeenCalledWith("/tmp/frontend.zip", undefined, {
-    expectedBundleSha256: "b".repeat(64),
-  })
+  expect(installFromLocalMock).toHaveBeenCalledWith(
+    "/tmp/frontend.zip",
+    undefined,
+    { expectedBundleSha256: "b".repeat(64) },
+    undefined
+  )
   expect(screen.queryByTestId("wasm-capability-grant-sheet")).not.toBeInTheDocument()
 })

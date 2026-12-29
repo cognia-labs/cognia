@@ -3,6 +3,7 @@
  */
 
 jest.mock("next-intl", () => ({
+  useLocale: () => "en",
   useTranslations: (namespace: string) => (key: string, vars?: Record<string, unknown>) => {
     const label =
       namespace === "plugins.cogpacks.import.agentPackages" ? `agentPackages.${key}` : key
@@ -68,7 +69,12 @@ function plan(overrides: Record<string, unknown> = {}) {
         install: jest.fn(),
         permissions: ["network:fetch"],
         optionalPermissions: [],
-        missingBinaries: [{ name: "rg" }],
+        missingBinaries: [
+          { name: "docker", anyOf: "engine" },
+          { name: "podman", anyOf: "engine" },
+          { name: "rg" },
+          { name: "ffmpeg", features: ["video"] },
+        ],
         conflicts: [{ severity: "medium", message: "command:clash" }],
         secretFields: ["token"],
         reviewAfterInstall: false,
@@ -450,7 +456,8 @@ describe("CogpackImportDialog", () => {
       screen.getByText('status.different-version:{"installed":"1.0.0","version":"2.0.0"}')
     ).toBeTruthy()
     expect(screen.getByText("unavailable.builtin-missing")).toBeTruthy()
-    expect(screen.getByText('missingBinaries:{"names":"rg"}')).toBeTruthy()
+    expect(screen.getByText('missingBinaries:{"names":"docker or podman, rg"}')).toBeTruthy()
+    expect(screen.getByText('missingFeatureBinaries:{"names":"ffmpeg"}')).toBeTruthy()
     expect(screen.getByText("command:clash")).toBeTruthy()
     expect(
       screen.getByText('dependency:{"plugin":"n:gh","dependency":"docs","constraint":"^1.0.0"}')

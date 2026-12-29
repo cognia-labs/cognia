@@ -64,6 +64,23 @@ export interface ProgramGaps {
   features: UnmetProgram[]
 }
 
+/**
+ * The programs in words: "docker or podman, ffmpeg". Of an `anyOf` group one
+ * is enough, so it counts as a single need.
+ */
+export function describePrograms(
+  programs: readonly Pick<PluginBinaryRequirement, "name" | "anyOf">[],
+  locale: string
+): string {
+  const needs = new Map<string, string[]>()
+  for (const { name, anyOf } of programs) {
+    const need = anyOf ? `any:${anyOf}` : `one:${name}`
+    needs.set(need, [...(needs.get(need) ?? []), name])
+  }
+  const either = new Intl.ListFormat(locale, { type: "disjunction" })
+  return [...needs.values()].map((names) => either.format(names)).join(", ")
+}
+
 export type ProgramProbe = (name: string) => Promise<{ available: boolean; version: string | null }>
 
 /** What the manifest needs on this system and `probe` does not find. */

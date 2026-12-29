@@ -294,12 +294,13 @@ export async function resolveCogpackMember(
             async (staged) => {
               const other = otherThanPinned(member, staged.manifest)
               if (other) throw new Error(other)
-              return reviewStagedWasm({
+              const grant = await reviewStagedWasm({
                 manifest: staged.manifest,
                 ...(staged.authorFingerprint
                   ? { authorFingerprint: staged.authorFingerprint }
                   : {}),
               })
+              return grant && { grant }
             },
             { signal }
           )

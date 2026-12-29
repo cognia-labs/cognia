@@ -118,6 +118,7 @@ export interface CogpackImportMemberPlan {
   permissions: PluginPermission[]
   optionalPermissions: PluginPermission[]
   networkAccess?: PluginManifest["networkAccess"]
+  /** With `features`: only those need the program, the plugin works without it. */
   missingBinaries: UnmetProgram[]
   conflicts: PreInstallConflict["reasons"]
   /** Secret fields to fill in: declared by the cogpack and the plugin itself. */
@@ -289,7 +290,10 @@ async function defaultPlanDeps(): Promise<CogpackImportPlanDeps> {
         (diagnostic) => diagnostic.severity === "error"
       ),
     detectConflicts: installFlow.detectConflicts,
-    missingBinaries: async (manifest) => (await findProgramGaps(manifest)).required,
+    missingBinaries: async (manifest) => {
+      const { required, features } = await findProgramGaps(manifest)
+      return [...required, ...features]
+    },
     listPreviousInstalls: listCogpackInstallsFor,
     getCogset: cogsets.getCogset,
     appVersion: APP_VERSION,

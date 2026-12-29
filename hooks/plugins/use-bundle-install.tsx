@@ -11,6 +11,7 @@
 import { useCallback, useMemo, type ReactNode } from "react"
 
 import { PluginPreInstallDialog } from "@/components/plugins/dialogs/plugin-pre-install-dialog"
+import { validatePluginManifest } from "@/lib/plugin/core/validation"
 import type { RunMarketplaceInstallResult } from "@/lib/plugin/marketplace/install-flow"
 import { shortFingerprint } from "@/lib/plugin/security/signature"
 import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
@@ -24,8 +25,14 @@ export interface BundleInstallRequest {
   manifest: PluginManifest
   /** Only for a verified signature. */
   authorFingerprint?: string
-  /** Called once, after the whole review. Gets the capabilities of a WASM plugin. */
-  commit: (grant: WasmCapabilityGrantDecision | undefined) => Promise<unknown>
+  /**
+   * Called once, after the whole review, with the capabilities of a WASM plugin
+   * and the settings to save in the same transaction as the package.
+   */
+  commit: (
+    grant: WasmCapabilityGrantDecision | undefined,
+    config: Record<string, unknown> | undefined
+  ) => Promise<unknown>
 }
 
 export interface UseBundleInstall {
@@ -50,7 +57,14 @@ export function useBundleInstall(): UseBundleInstall {
     ({ manifest, authorFingerprint, commit }: BundleInstallRequest) => {
       let grant: WasmCapabilityGrantDecision | undefined
       return runReview(manifest.id, manifest.version, manifest.name, {
-        getPlugin: async () => ({ manifest, name: manifest.name }),
+        getPlugin: async () => {
+          // The review acts on what the manifest says, for one it looks for the
+          // programs that it names, so a malformed one goes no further.
+          const { valid, errors } = validatePluginManifest(manifest)
+          if (!valid) throw new Error(`Invalid plugin manifest: ${errors.join(", ")}`)
+          return { manifest, name: manifest.name }
+        },
+        supportsTransactionalConfig: true,
         ...(manifest.type === "wasm"
           ? {
               reviewPermissions: async () => {
@@ -66,7 +80,7 @@ export function useBundleInstall(): UseBundleInstall {
               },
             }
           : {}),
-        installPlugin: () => commit(grant),
+        installPlugin: (_id, _version, options) => commit(grant, options?.config),
       })
     },
     [requestGrant, runReview]

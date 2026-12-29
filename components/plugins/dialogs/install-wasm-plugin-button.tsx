@@ -102,10 +102,13 @@ export function useInstallWasmFromLocal(
       const result = await install({
         manifest: preview.manifest,
         ...(preview.signatureVerified ? { authorFingerprint: preview.authorFingerprint } : {}),
-        commit: (grant) =>
-          getPluginManager().installPluginBundleFromLocalFile(picked.path, grant, {
-            expectedBundleSha256: preview.bundleSha256,
-          }),
+        commit: (grant, config) =>
+          getPluginManager().installPluginBundleFromLocalFile(
+            picked.path,
+            grant,
+            { expectedBundleSha256: preview.bundleSha256 },
+            config
+          ),
       })
       if (result.status === "failed") setError(result.message)
       else if (result.status === "installed") onInstalled?.(result.pluginId)

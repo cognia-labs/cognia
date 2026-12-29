@@ -11,10 +11,11 @@ jest.mock("@/lib/cli-bridge/detect-cli", () => ({
   detectCli: (name: string) => detectCli(name),
 }))
 const listPlugins = jest.fn()
+const getPlugin = jest.fn()
 jest.mock("@/lib/db/plugins", () => ({
   ...jest.requireActual("@/lib/db/plugins"),
   listPlugins: () => listPlugins(),
-  getPlugin: async () => null,
+  getPlugin: (id: string) => getPlugin(id),
 }))
 
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
@@ -48,6 +49,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   detectCli.mockResolvedValue({ available: false, version: null })
   listPlugins.mockResolvedValue([])
+  getPlugin.mockResolvedValue(null)
   const keep = (value: UseBundleInstall) => {
     bundle = value
   }
@@ -70,6 +72,50 @@ describe("useBundleInstall", () => {
     expect(commit).not.toHaveBeenCalled()
   })
 
+  it.each(["/bin/sh", "../adb", "\\\\host\\share\\x.exe"])(
+    "looks for nothing on behalf of a package that names %s as a program",
+    async (name) => {
+      const commit = jest.fn()
+      const manifest = { ...frontend, permissions: [], requires: { binaries: [{ name }] } }
+      await expect(bundle.install({ manifest, commit })).resolves.toMatchObject({
+        status: "failed",
+        message: "Its manifest is invalid.",
+      })
+      expect(detectCli).not.toHaveBeenCalled()
+      expect(commit).not.toHaveBeenCalled()
+    }
+  )
+
+  it("updates a plugin with the settings it has, saved together with the package", async () => {
+    getPlugin.mockResolvedValue({
+      id: base.id,
+      config: { server: "https://mine", token: "$secret", retired: 1 },
+    })
+    const commit = jest.fn().mockResolvedValue(undefined)
+    const configSchema = {
+      type: "object",
+      properties: {
+        server: { type: "string", default: "https://default" },
+        token: { type: "string" },
+        level: { type: "number", default: 3 },
+      },
+    }
+    const manifest = { ...frontend, permissions: [], configSchema } as PluginManifest
+    let result!: ReturnType<UseBundleInstall["install"]>
+    act(() => {
+      result = bundle.install({ manifest, commit })
+    })
+    expect(await screen.findByDisplayValue("https://mine")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("pre-install-config-confirm"))
+    await expect(result).resolves.toMatchObject({ status: "installed" })
+    expect(commit).toHaveBeenCalledWith(undefined, {
+      server: "https://mine",
+      token: "$secret",
+      level: 3,
+      retired: 1,
+    })
+  })
+
   it("reviews a package over an installed copy of the same plugin", async () => {
     listPlugins.mockResolvedValue([{ id: base.id, version: "0.9.0", manifest: frontend }])
     act(() => void bundle.install({ manifest: frontend, commit: jest.fn() }))
@@ -87,7 +133,7 @@ describe("useBundleInstall", () => {
       await expect(result).resolves.toEqual({ status: "installed", pluginId: base.id })
     })
     expect(screen.queryByTestId("pre-install-permission-continue")).not.toBeInTheDocument()
-    expect(commit).toHaveBeenCalledWith(expect.objectContaining({ pluginId: base.id }))
+    expect(commit).toHaveBeenCalledWith(expect.objectContaining({ pluginId: base.id }), undefined)
   })
 
   it("installs nothing when the capabilities are refused or the review is cancelled", async () => {

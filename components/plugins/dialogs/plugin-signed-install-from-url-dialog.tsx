@@ -145,7 +145,7 @@ export function PluginSignedInstallFromUrlDialog({
       const outcome = await reviewAndInstall({
         manifest: preview.manifest,
         ...(preview.signatureVerified ? { authorFingerprint: preview.authorFingerprint } : {}),
-        commit: async (grant) => {
+        commit: async (grant, config) => {
           setStage("installing")
           installed = await getPluginManager().installPluginBundleFromUrl(
             {
@@ -155,7 +155,8 @@ export function PluginSignedInstallFromUrlDialog({
               expectedBundleSha256: preview.bundleSha256,
               requireSignature: preview.signatureVerified,
             },
-            grant
+            grant,
+            { config }
           )
         },
       })

@@ -100,6 +100,25 @@ describe("PluginUpdateDialog", () => {
     expect(screen.getByText(/restartRequired/)).toBeVisible()
   })
 
+  it("says which programs the new version needs", async () => {
+    const client = makeClient([
+      { pluginId: "first", currentVersion: "1.0.0", latestVersion: "2.0.0" },
+    ])
+    client.installUpdate.mockResolvedValueOnce({
+      pluginId: "first",
+      previousVersion: "1.0.0",
+      newVersion: "2.0.0",
+      success: true,
+      duration: 1,
+      missingPrograms: [{ name: "ffmpeg" }],
+    })
+    __resetPluginUpdateClientForTests(client)
+    render(<PluginUpdateDialog open onClose={() => {}} />)
+    fireEvent.click(await screen.findByRole("button", { name: "install" }))
+    expect(await screen.findByText("programsMissing:first")).toBeVisible()
+    expect(screen.queryByText("upToDate")).not.toBeInTheDocument()
+  })
+
   it("cancels the running update, shows no error and stops the batch (I10)", async () => {
     const client = makeClient([
       { pluginId: "first", currentVersion: "1.0.0", latestVersion: "2.0.0" },

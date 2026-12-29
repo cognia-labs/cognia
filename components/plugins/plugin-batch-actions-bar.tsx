@@ -35,6 +35,7 @@ import {
 import { pluginUninstallBlockReason } from "@/hooks/plugins/use-plugin-uninstall"
 import { usePlugins } from "@/hooks/plugins/use-plugins"
 import { setPluginEnabledForHost } from "@/lib/plugin/core/set-plugin-enabled-for-host"
+import { describePrograms } from "@/lib/plugin/cli-tools/binary-status"
 import { cn } from "@/lib/utils"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { usePluginsStore } from "@/stores/plugins"
@@ -181,6 +182,14 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
             if (result.success) {
               ok++
               if (result.requiresRestart) restarts.push(u.pluginId)
+              if (result.missingPrograms) {
+                toast.warning(
+                  tUpdate("programsMissing", {
+                    name: u.pluginId,
+                    programs: describePrograms(result.missingPrograms, locale),
+                  })
+                )
+              }
             } else if (result.reviewRequired) {
               reviewRequiredPlugins.push(u.pluginId)
             } else {

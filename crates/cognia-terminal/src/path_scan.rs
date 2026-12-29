@@ -51,6 +51,50 @@ pub fn augmented_user_path(raw_path: &str) -> String {
         .unwrap_or_else(|| raw_path.to_string())
 }
 
+/// Whether `name` is the bare name of a program. One with a separator or a
+/// drive is a path, and would leave the directories that a search is about.
+pub fn is_program_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\\', ':']) && !matches!(name, "." | "..")
+}
+
+/// The programs that `name` can mean in the directories of `path_value`, best
+/// first. Nothing is started.
+pub fn find_programs(name: &str, path_value: &str) -> Vec<PathBuf> {
+    let suffixes: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat", ""]
+    } else {
+        &[""]
+    };
+    if !is_program_name(name) {
+        return Vec::new();
+    }
+    std::env::split_paths(path_value)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| {
+            suffixes
+                .iter()
+                .map(move |suffix| dir.join(format!("{name}{suffix}")))
+        })
+        .filter(|candidate| is_program(candidate))
+        .collect()
+}
+
+/// Whether `path` is a file that this system can start.
+pub fn is_program(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.is_file()
+    }
+}
+
 /// Hard ceiling regardless of the caller-requested limit.
 const MAX_LIMIT: usize = 200;
 /// How long a scan stays fresh.
@@ -324,5 +368,41 @@ mod tests {
         __clear_cache_for_testing();
         let third = list_path_executables_inner(&t.path_value(), "cached", 50);
         assert!(third.is_empty());
+    }
+
+    #[test]
+    fn finds_programs_by_their_bare_name_only() {
+        let _guard = test_lock();
+        let first = TempBin::new("find-a");
+        let second = TempBin::new("find-b");
+        first.exe("tool").plain_file("readme");
+        second.exe("tool");
+        let joined = std::env::join_paths([
+            PathBuf::from("relative"),
+            first.root.clone(),
+            second.root.clone(),
+        ])
+        .unwrap();
+        let path = joined.to_str().unwrap();
+        let found = find_programs("tool", path);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].starts_with(&first.root) && found[1].starts_with(&second.root));
+        #[cfg(not(windows))]
+        assert!(find_programs("readme", path).is_empty());
+
+        // Each of these exists or names a real place, and none is a bare name.
+        let absolute = found[0].to_string_lossy().into_owned();
+        for name in [
+            absolute.as_str(),
+            "../tool",
+            "a/tool",
+            "\\\\host\\x",
+            "C:tool",
+            "..",
+            "",
+        ] {
+            assert!(!is_program_name(name), "{name}");
+            assert!(find_programs(name, path).is_empty(), "{name}");
+        }
     }
 }

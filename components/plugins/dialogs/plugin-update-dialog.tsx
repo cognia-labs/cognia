@@ -6,7 +6,7 @@
 // inside a panel that doesn't always need the updater module.
 
 import { useEffect, useRef, useState } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { DownloadIcon, RefreshCcwIcon } from "lucide-react"
 import { Surface } from "@/components/surface/surface"
 import {
@@ -22,6 +22,7 @@ import { Progress } from "@/components/ui/progress"
 import { Badge } from "@/components/ui/badge"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
+import { describePrograms, type UnmetProgram } from "@/lib/plugin/cli-tools/binary-status"
 import type {
   ApprovedUpdateScopeReview,
   PluginUpdater,
@@ -86,6 +87,8 @@ function UpdateSession({
   const [cancelling, setCancelling] = useState(false)
   const [report, setReport] = useState<UpdateCheckReport | null>(null)
   const [restartIds, setRestartIds] = useState<string[]>([])
+  const [needs, setNeeds] = useState<Array<{ id: string; programs: UnmetProgram[] }>>([])
+  const locale = useLocale()
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [pendingReviews, setPendingReviews] = useState<Record<string, UpdateScopeReview>>({})
   const [checkError, setCheckError] = useState<string | null>(null)
@@ -149,6 +152,8 @@ function UpdateSession({
       if (result.cancelled) return false
       if (result.success) {
         if (result.requiresRestart) setRestartIds((ids) => [...ids, info.pluginId])
+        const programs = result.missingPrograms
+        if (programs) setNeeds((all) => [...all, { id: info.pluginId, programs }])
         setPendingReviews((prev) => {
           const next = { ...prev }
           delete next[info.pluginId]
@@ -249,6 +254,11 @@ function UpdateSession({
             {t("restartRequired", { name })}
           </p>
         ))}
+        {needs.map(({ id, programs }) => (
+          <p key={id} role="status" className="break-words text-sm">
+            {t("programsMissing", { name: id, programs: describePrograms(programs, locale) })}
+          </p>
+        ))}
 
         {/* A divided list between two hairlines, not a card inside the dialog:
             the dialog is already the frame. */}
@@ -258,7 +268,8 @@ function UpdateSession({
               report &&
               !report.failedIds.size &&
               !report.missingIds.size &&
-              !restartIds.length && (
+              !restartIds.length &&
+              !needs.length && (
                 <p className="p-4 text-center text-sm text-muted-foreground">
                   {report.checkedIds.size === (report.uncheckableIds?.size ?? 0)
                     ? t("unavailable")

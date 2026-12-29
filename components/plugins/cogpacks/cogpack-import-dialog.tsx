@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { ShieldAlertIcon, ShieldCheckIcon, ShieldQuestionIcon } from "lucide-react"
 
@@ -27,6 +27,7 @@ import { useWasmCapabilityGrant } from "@/hooks/plugins/use-wasm-capability-gran
 import { packageFormatErrorCode, type PackageFormatErrorCode } from "@/lib/packaging/archive-path"
 import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 import { requestPythonPreparePrompt } from "@/lib/plugin/python/prepare-prompt-requests"
+import { describePrograms } from "@/lib/plugin/cli-tools/binary-status"
 import { shortFingerprint } from "@/lib/plugin/security/signature"
 import { unmetCogpackDependencies } from "@/lib/plugin/cogpack/dependencies"
 import {
@@ -204,6 +205,7 @@ export function CogpackImportDialog({
   pluginName,
   onSwitch,
 }: CogpackImportDialogProps) {
+  const locale = useLocale()
   const t = useTranslations("plugins.cogpacks.import")
   const grant = useWasmCapabilityGrant()
   const workspaceRoot = useWorkspaceRoot()
@@ -574,6 +576,8 @@ export function CogpackImportDialog({
                         if (effective.leftOut.has(id)) return null
                         const installId = `cogpack-install-${id}`
                         const installs = effective.install.has(id)
+                        const needed = item.missingBinaries.filter((b) => !b.features?.length)
+                        const neededBySome = item.missingBinaries.filter((b) => b.features?.length)
                         return (
                           <li
                             key={id}
@@ -651,10 +655,17 @@ export function CogpackImportDialog({
                                 {t("reviewAfterInstall")}
                               </p>
                             )}
-                            {installs && item.missingBinaries.length > 0 && (
+                            {installs && needed.length > 0 && (
                               <p className="text-xs text-destructive">
                                 {t("missingBinaries", {
-                                  names: item.missingBinaries.map((b) => b.name).join(", "),
+                                  names: describePrograms(needed, locale),
+                                })}
+                              </p>
+                            )}
+                            {installs && neededBySome.length > 0 && (
+                              <p className="text-xs text-muted-foreground">
+                                {t("missingFeatureBinaries", {
+                                  names: describePrograms(neededBySome, locale),
                                 })}
                               </p>
                             )}

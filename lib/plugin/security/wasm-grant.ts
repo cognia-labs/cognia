@@ -29,6 +29,13 @@ export interface WasmCapabilityGrantDecision {
   grantedPreopens: string[]
 }
 
+/** What a person decided about a staged package before it is committed. */
+export interface StagedPackageReview {
+  grant: WasmCapabilityGrantDecision
+  /** Settings to save together with the package. */
+  config?: Record<string, unknown>
+}
+
 /**
  * What the grant sheet pre-selects for `manifest`: every declared permission
  * the WASM host actually implements, and every declared preopen. Also what a

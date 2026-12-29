@@ -277,6 +277,7 @@ import {
   clearWasmCapabilityGrant,
   getGrantedPreopens,
   manifestWithGrantedPreopens,
+  type StagedPackageReview,
   type WasmCapabilityGrantDecision,
 } from "@/lib/plugin/security/wasm-grant"
 import {
@@ -4463,13 +4464,15 @@ export class PluginManager {
   async installPluginBundleFromLocalFile(
     bundlePath: string,
     grantDecision?: WasmCapabilityGrantDecision,
-    options: Pick<LocalInstallArgs, "expectedBundleSha256"> = {}
+    options: Pick<LocalInstallArgs, "expectedBundleSha256"> = {},
+    config?: Record<string, unknown>
   ): Promise<Plugin> {
     const installed = await this.installStagedBundle(
       () => installPluginBundleFromLocalFile({ bundlePath, ...options, deferCommit: true }),
       "local",
       grantDecision,
-      true
+      true,
+      config
     )
     await recordInstalledPublisher(installed.result)
     await recordInstallOrigin({
@@ -4484,13 +4487,14 @@ export class PluginManager {
   async installPluginBundleFromUrl(
     args: HttpInstallArgs,
     grantDecision?: WasmCapabilityGrantDecision,
-    provenance?: { viaCogpack?: CogpackProvenance }
+    provenance?: { viaCogpack?: CogpackProvenance; config?: Record<string, unknown> }
   ): Promise<HttpInstallResult> {
     const installed = await this.installStagedBundle(
       () => installPluginBundleFromUrl({ ...args, deferCommit: true }),
       "marketplace",
       grantDecision,
-      true
+      true,
+      provenance?.config
     )
     await recordInstalledPublisher(installed.result)
     await recordInstallOrigin({
@@ -4564,7 +4568,7 @@ export class PluginManager {
   /** Review the fetched Git package before committing or stopping the old runtime. */
   async installWasmPluginFromGit(
     args: GitInstallArgs,
-    review: (staged: GitInstallResult) => Promise<WasmCapabilityGrantDecision | null>,
+    review: (staged: GitInstallResult) => Promise<StagedPackageReview | null>,
     options: { signal?: AbortSignal } = {}
   ): Promise<GitInstallResult | null> {
     try {
@@ -4630,7 +4634,7 @@ export class PluginManager {
     grantDecision?: WasmCapabilityGrantDecision,
     allowFrontend = false,
     initialConfig?: Record<string, unknown>,
-    reviewStaged?: (staged: T) => Promise<WasmCapabilityGrantDecision | null>,
+    reviewStaged?: (staged: T) => Promise<StagedPackageReview | null>,
     /** Cancels until the commit is sent; after that the install finishes or rolls back. */
     signal?: AbortSignal
   ): Promise<{ plugin: Plugin; result: T }> {
@@ -4683,12 +4687,13 @@ export class PluginManager {
       if (reviewStaged) {
         if (result.manifest.type !== "wasm")
           throw new Error('The bundle did not declare type: "wasm"')
-        const decision = await reviewStaged(result)
-        if (!decision) throw new PluginInstallCancelledError("Capability review cancelled")
-        if (decision.pluginId !== result.manifest.id) {
+        const review = await reviewStaged(result)
+        if (!review) throw new PluginInstallCancelledError("Capability review cancelled")
+        if (review.grant.pluginId !== result.manifest.id) {
           throw new Error("The capability decision does not match the previewed plugin")
         }
-        grantDecision = decision
+        grantDecision = review.grant
+        initialConfig = review.config
       }
 
       const pluginId = result.manifest.id

@@ -83,6 +83,7 @@ import type { Plugin, PluginManifest } from "@cognia/plugin-contract/types/plugi
 import type { PluginInstallOrigin } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import type { StagedPluginTransaction } from "../package/marketplace"
 import type { PluginGraphReservation } from "../core/lifecycle-coordinator"
+import { findProgramGaps, type UnmetProgram } from "../cli-tools/binary-status"
 // Type-only: erased at compile time, so the Open VSX modules stay behind the
 // dynamic imports in `checkOpenVsxUpdates` and out of the default bundle.
 import type { OpenVsxClient } from "@/lib/plugin/vscode-shim/openvsx-client"
@@ -143,6 +144,11 @@ export interface UpdateResult {
   /** Cancelled through {@link PluginUpdater.cancelUpdate} before the package changed. */
   cancelled?: true
   requiresRestart?: boolean
+  /**
+   * Programs that the installed version does not work without and that are not
+   * on this computer. An update does not wait for them, as enabling does not.
+   */
+  missingPrograms?: UnmetProgram[]
   reviewRequired?: UpdateScopeReview
   rollback?: {
     attempted: boolean
@@ -305,6 +311,19 @@ interface StagedRelease {
 
 /** Stands in for a pin when the pins could not be read. */
 const UNKNOWN_PIN: CogsetPin = { cogsetId: "", cogsetName: "", pinnedVersion: "" }
+
+/** Never fails the update: it is done by then. */
+async function missingProgramsOf(
+  manifest: PluginManifest
+): Promise<Pick<UpdateResult, "missingPrograms">> {
+  try {
+    const { required } = await findProgramGaps(manifest)
+    return required.length > 0 ? { missingPrograms: required } : {}
+  } catch (error) {
+    loggers.manager.warn(`[Updater] The programs of ${manifest.id} could not be checked:`, error)
+    return {}
+  }
+}
 
 export class PluginUpdater {
   private config: UpdaterConfig
@@ -1029,6 +1048,7 @@ export class PluginUpdater {
         newVersion: targetVersion,
         duration: Date.now() - startTime,
         requiresRestart: await this.requiresRestart(),
+        ...(await missingProgramsOf(staged.manifest)),
       }
 
       this.updateHistory.push(result)

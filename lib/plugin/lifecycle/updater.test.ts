@@ -1017,6 +1017,34 @@ describe("PluginUpdater", () => {
       expect(commitStagedPluginUpdate).toHaveBeenCalledTimes(1)
     })
 
+    it("names the programs that the new version does not work without", async () => {
+      const state = mockGetStoreState()
+      const update = async (binaries: object[]) => {
+        const manifest = {
+          ...state.plugins["plugin-a"].manifest,
+          version: "2.0.0",
+          requires: { features: [{ id: "video", label: "Video" }], binaries },
+        }
+        stagePluginUpdate.mockResolvedValueOnce({
+          transactionId: "programs-tx",
+          pluginId: "plugin-a",
+          version: "2.0.0",
+          stagedPath: "/staged",
+          manifest,
+        })
+        commitStagedPluginUpdate.mockImplementationOnce(async () => {
+          state.plugins["plugin-a"].manifest.version = "2.0.0"
+        })
+        return updater.installUpdate("plugin-a", "2.0.0")
+      }
+      const needs = await update([{ name: "adb" }, { name: "ffmpeg", features: ["video"] }])
+      expect(needs).toMatchObject({ success: true, missingPrograms: [{ name: "adb" }] })
+      expect(needs.missingPrograms).toHaveLength(1)
+      expect(await update([{ name: "ffmpeg", features: ["video"] }])).not.toHaveProperty(
+        "missingPrograms"
+      )
+    })
+
     it("persists approved WASM preopens (intersected with reviewed paths) before activation and rolls them back on failure (A11)", async () => {
       const { addApprovedWasmPreopens, clearWasmCapabilityGrant, getGrantedPreopens } =
         await import("@/lib/plugin/security/wasm-grant")

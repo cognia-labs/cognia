@@ -137,7 +137,10 @@ describe("PluginDependencyPanel", () => {
         available: name === "brew" || installed,
         version: name === "brew" || !installed ? null : "7.1.0",
       }))
-      runProgramInstallMock.mockResolvedValue("session-1")
+      runProgramInstallMock.mockResolvedValue({
+        sessionId: "session-1",
+        ended: Promise.resolve(false),
+      })
       renderPanel({
         requires: {
           features: [{ id: "video", label: "Video export" }],
@@ -151,7 +154,11 @@ describe("PluginDependencyPanel", () => {
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Install ffmpeg in a terminal" }))
       })
-      expect(runProgramInstallMock).toHaveBeenCalledWith("ffmpeg", "brew install ffmpeg")
+      expect(runProgramInstallMock).toHaveBeenCalledWith(
+        "ffmpeg",
+        "brew install ffmpeg",
+        expect.any(Number)
+      )
       installed = true
       await act(async () => jest.advanceTimersByTimeAsync(4_000))
       expect(row).toHaveTextContent("7.1.0")

@@ -27,7 +27,7 @@ import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
 import { GitToolchainMissingError, type GitInstallResult } from "@/lib/plugin/package/git-installer"
 import { getPluginManager } from "@/lib/plugin/core/manager"
-import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
+import type { StagedPackageReview } from "@/lib/plugin/security/wasm-grant"
 import type { RunMarketplaceInstallResult } from "@/lib/plugin/marketplace/install-flow"
 import { useBundleInstall } from "@/hooks/plugins/use-bundle-install"
 
@@ -83,12 +83,12 @@ export function PluginWasmFromGitDialog({
       const commit: Promise<GitInstallResult | null> = getPluginManager().installWasmPluginFromGit(
         { repoUrl: trimmedUrl, branch: branch.trim() || undefined },
         (staged) =>
-          new Promise<WasmCapabilityGrantDecision | null>((decide) => {
+          new Promise<StagedPackageReview | null>((decide) => {
             review = reviewAndInstall({
               manifest: staged.manifest,
               authorFingerprint: staged.authorFingerprint,
-              commit: (grant) => {
-                decide(grant ?? null)
+              commit: (grant, config) => {
+                decide(grant ? { grant, config } : null)
                 return commit
               },
             }).finally(() => decide(null))

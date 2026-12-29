@@ -103,6 +103,7 @@ const installUpdateMock = jest.fn(
     success: boolean
     error?: string
     requiresRestart?: boolean
+    missingPrograms?: Array<{ name: string; anyOf?: string }>
     rollback?: { attempted: boolean; succeeded: boolean }
     reviewRequired?: Record<string, unknown>
   }> => ({
@@ -165,6 +166,23 @@ describe("PluginBatchActionsBar", () => {
       expect(toastWarning).toHaveBeenCalledWith(
         'toggleResult:{"applied":1,"queued":0,"waiting":1,"failed":0,"skipped":0}',
         expect.objectContaining({ description: expect.stringContaining("A") })
+      )
+    )
+  })
+  it("names the programs that an updated plugin still needs", async () => {
+    mockRows[0].manifest = { id: "a", updateAvailable: true }
+    installUpdateMock.mockResolvedValueOnce({
+      success: true,
+      missingPrograms: [
+        { name: "docker", anyOf: "engine" },
+        { name: "podman", anyOf: "engine" },
+      ],
+    })
+    render(<PluginBatchActionsBar />)
+    fireEvent.click(screen.getByRole("button", { name: "updateAll:1" }))
+    await waitFor(() =>
+      expect(toastWarning).toHaveBeenCalledWith(
+        'programsMissing:{"name":"a","programs":"docker or podman"}'
       )
     )
   })

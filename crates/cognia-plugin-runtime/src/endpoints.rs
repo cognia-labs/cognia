@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cognia_terminal::path_scan::{augmented_user_path, find_programs, is_program};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -779,21 +780,6 @@ impl Refusal {
     }
 }
 
-fn is_program(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_file()
-    }
-}
-
 fn host_ip(url: &Url) -> Option<IpAddr> {
     url.host_str()?
         .trim_start_matches('[')
@@ -882,27 +868,14 @@ fn expand_home(path: &str) -> PathBuf {
 }
 
 fn search_path() -> String {
-    cognia_terminal::path_scan::augmented_user_path(&std::env::var("PATH").unwrap_or_default())
+    augmented_user_path(&std::env::var("PATH").unwrap_or_default())
 }
 
 /// Where the declared program is on this machine. It is not started.
 fn locate(name: &str, known_locations: &[String], path: &str) -> Vec<String> {
-    let suffixes: &[&str] = if cfg!(windows) {
-        &[".exe", ".cmd", ".bat", ""]
-    } else {
-        &[""]
-    };
-    // A name with a separator would leave the search directories.
-    let named = !name.is_empty() && !name.contains(['/', '\\']);
-    let on_path = std::env::split_paths(path)
-        .filter(|dir| named && dir.is_absolute())
-        .flat_map(|dir| {
-            suffixes
-                .iter()
-                .map(move |suffix| dir.join(format!("{name}{suffix}")))
-        });
+    let known = known_locations.iter().map(|path| expand_home(path));
     let mut found: Vec<String> = Vec::new();
-    for candidate in on_path.chain(known_locations.iter().map(|path| expand_home(path))) {
+    for candidate in find_programs(name, path).into_iter().chain(known) {
         let text = candidate.to_string_lossy().into_owned();
         if candidate.is_absolute() && !found.contains(&text) && is_program(&candidate) {
             found.push(text);

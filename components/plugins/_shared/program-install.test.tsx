@@ -15,6 +15,12 @@ jest.mock("@/components/terminal/terminal-instance", () => ({
   ),
 }))
 
+const mockOs = jest.fn(() => "macos")
+jest.mock("@/lib/platform/os", () => ({
+  ...jest.requireActual("@/lib/platform/os"),
+  detectDesktopOsFamily: () => mockOs(),
+}))
+
 import type { UseProgramInstall } from "@/hooks/plugins/use-program-install"
 import {
   keepEscapeInTerminal,
@@ -27,8 +33,11 @@ const setup = (over: Partial<UseProgramInstall> = {}): UseProgramInstall => ({
   commands: { jq: { manager: "homebrew", command: "brew install jq" } },
   run: null,
   waiting: false,
+  notFound: false,
   failed: false,
   install: jest.fn().mockResolvedValue(undefined),
+  stop: jest.fn(),
+  checkNow: jest.fn().mockResolvedValue(undefined),
   ...over,
 })
 const run = { program: "jq", command: "brew install jq", sessionId: "session-1" }
@@ -85,6 +94,20 @@ describe("ProgramInstallTerminal", () => {
     rerender(<ProgramInstallTerminal setup={setup({ run })} />)
     expect(screen.queryByRole("status")).not.toBeInTheDocument()
     expect(screen.getByLabelText("terminal session-1")).toBeInTheDocument()
+  })
+
+  it("lets the user stop waiting, and says when the command brought nothing", () => {
+    const state = setup({ run, waiting: true })
+    const { rerender } = render(<ProgramInstallTerminal setup={state} />)
+    fireEvent.click(screen.getByRole("button", { name: "stopWaiting" }))
+    expect(state.stop).toHaveBeenCalled()
+
+    rerender(<ProgramInstallTerminal setup={setup({ run, notFound: true })} />)
+    expect(screen.getByRole("alert")).toHaveTextContent('notFound:{"program":"jq"}')
+    // A running Windows app does not see a search path that an installer changed.
+    mockOs.mockReturnValue("windows")
+    rerender(<ProgramInstallTerminal setup={setup({ run, notFound: true })} />)
+    expect(screen.getByRole("alert")).toHaveTextContent('notFoundRestart:{"program":"jq"}')
   })
 
   it("leaves Escape to the terminal, and to nothing else", async () => {

@@ -45,6 +45,7 @@ import { useProgramInstall } from "@/hooks/plugins/use-program-install"
 import { DANGEROUS_PERMISSIONS } from "@/lib/plugin/security/permission-guard"
 import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { openUrl } from "@/lib/native/opener"
+import { detectDesktopOsFamily } from "@/lib/platform/os"
 import type {
   PreInstallConflict,
   PreInstallPermissionPayload,
@@ -498,7 +499,7 @@ function BinariesStep({
     setChecking(true)
     setStillMissing(false)
     try {
-      await check()
+      await setup.checkNow()
     } finally {
       setChecking(false)
       setStillMissing(true)
@@ -559,9 +560,13 @@ function BinariesStep({
           )
         )}
         <ProgramInstallTerminal setup={setup} />
-        {stillMissing && !setup.waiting && (
+        {stillMissing && !setup.waiting && !setup.notFound && (
           <p className="text-sm text-destructive" role="alert">
-            {t("binariesStillMissing")}
+            {t(
+              detectDesktopOsFamily() === "windows"
+                ? "binariesStillMissingRestart"
+                : "binariesStillMissing"
+            )}
           </p>
         )}
       </StepBody>
@@ -624,7 +629,7 @@ function ConfigStep({
     () => localizeConfigSchema(config.configSchema, config.i18n, locale),
     [config.configSchema, config.i18n, locale]
   )
-  const form = useConfigSchemaForm(localizedSchema, undefined)
+  const form = useConfigSchemaForm(localizedSchema, config.current)
   const hasFields = !form.schema.unknown && Object.keys(form.schema.fields).length > 0
 
   return (

@@ -11,6 +11,7 @@ import { DownloadIcon, Loader2Icon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import type { UseProgramInstall } from "@/hooks/plugins/use-program-install"
+import { detectDesktopOsFamily } from "@/lib/platform/os"
 import { resolvePluginI18nText } from "@/lib/plugin/i18n/config-schema-text"
 import type {
   PluginBinaryRequirement,
@@ -98,11 +99,29 @@ export function ProgramInstallTerminal({ setup }: { setup: UseProgramInstall }) 
     )
   }
   if (!setup.run) return null
+  // There an installer changes the search path, which a running app keeps.
+  const restartNeeded = detectDesktopOsFamily() === "windows"
   return (
     <div className="space-y-1.5">
       {setup.waiting && (
-        <p className="text-xs text-muted-foreground" role="status">
-          {t("waiting", { program: setup.run.program })}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 text-xs text-muted-foreground" role="status">
+            {t("waiting", { program: setup.run.program })}
+          </p>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 text-xs"
+            onClick={setup.stop}
+            data-testid="program-install-stop-waiting"
+          >
+            {t("stopWaiting")}
+          </Button>
+        </div>
+      )}
+      {setup.notFound && (
+        <p className="text-xs text-destructive" role="alert">
+          {t(restartNeeded ? "notFoundRestart" : "notFound", { program: setup.run.program })}
         </p>
       )}
       <div

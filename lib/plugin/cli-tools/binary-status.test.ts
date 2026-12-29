@@ -4,7 +4,22 @@ jest.mock("@/lib/cli-bridge/detect-cli", () => ({
   satisfiesMinVersion: jest.requireActual("@/lib/cli-bridge/detect-cli").satisfiesMinVersion,
 }))
 
-import { findProgramGaps, findProgramInstall, getPluginBinaryStatuses } from "./binary-status"
+import {
+  describePrograms,
+  findProgramGaps,
+  findProgramInstall,
+  getPluginBinaryStatuses,
+} from "./binary-status"
+
+it("counts the alternatives of a group as one need", () => {
+  const programs = [
+    { name: "docker", anyOf: "engine" },
+    { name: "ffmpeg" },
+    { name: "podman", anyOf: "engine" },
+  ]
+  expect(describePrograms(programs, "en")).toBe("docker or podman, ffmpeg")
+  expect(describePrograms(programs, "zh-CN")).toBe("docker或podman, ffmpeg")
+})
 
 describe("getPluginBinaryStatuses", () => {
   beforeEach(() => {

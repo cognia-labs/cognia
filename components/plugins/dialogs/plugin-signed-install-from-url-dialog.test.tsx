@@ -240,7 +240,8 @@ it("confirms the exact preview through manager registration only after capabilit
   await waitFor(() => expect(onInstalled).toHaveBeenCalledWith(result))
   expect(installMock).toHaveBeenCalledWith(
     expect.objectContaining({ expectedBundleSha256: "a".repeat(64) }),
-    expect.objectContaining({ pluginId: "demo.wasm" })
+    expect.objectContaining({ pluginId: "demo.wasm" }),
+    { config: undefined }
   )
 })
 
@@ -269,7 +270,8 @@ it("installs frontend bundles from the reviewed URL without requesting WASM capa
       bundleUrl: "https://example.com/frontend.zip",
       expectedBundleSha256: "b".repeat(64),
     }),
-    undefined
+    undefined,
+    { config: undefined }
   )
   expect(screen.queryByTestId("wasm-capability-grant-sheet")).not.toBeInTheDocument()
 })
