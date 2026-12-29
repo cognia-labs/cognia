@@ -8,7 +8,7 @@
 
 import { hasGitBridge } from "@/lib/git/commands"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
-import { noFolderMessage, workspaceFolder } from "../files/root"
+import { noFolderMessage, runFolder, workspaceFolder } from "../files/root"
 import { nonRetryable } from "../shared/executor-support"
 
 export function strParam(params: Record<string, unknown>, key: string): string | undefined {
@@ -30,7 +30,7 @@ export function pathsParam(params: Record<string, unknown>): string[] {
 
 /**
  * Resolve the target repository for a git node: an explicit `repoPath`, the
- * workspace named on the node, or the workspace the run belongs to.
+ * workspace named on the node, or the directory the run works in.
  *
  * The folder open in the Source Control panel is not among them. It says what
  * someone is looking at, it can change while the run works, and a commit or a
@@ -46,11 +46,15 @@ export async function resolveRepo(ctx: StepExecutionContext): Promise<string> {
   const explicit = strParam(ctx.params, "repoPath")
   if (explicit) return explicit
 
-  const projectId = strParam(ctx.params, "projectId") ?? ctx.projectId
-  if (!projectId) {
-    throw nonRetryable("action.git: no repository. Set repoPath, or run in a workspace.")
-  }
-  const folder = await workspaceFolder(projectId, "action.git")
-  if (!folder) throw nonRetryable(noFolderMessage("action.git", projectId))
-  return folder
+  const named = strParam(ctx.params, "projectId")
+  const folder = named
+    ? await workspaceFolder(named, "action.git")
+    : await runFolder(ctx, "action.git")
+  if (folder) return folder
+  const projectId = named ?? ctx.projectId
+  throw nonRetryable(
+    projectId
+      ? noFolderMessage("action.git", projectId)
+      : "action.git: no repository. Set repoPath, or run in a workspace."
+  )
 }

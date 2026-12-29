@@ -42,6 +42,7 @@ import type {
   WorkflowNode,
   WorkflowRetryPolicy,
   WorkflowRunLineage,
+  WorkflowRunOrigin,
   WorkflowRunSecurityContext,
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
@@ -113,7 +114,8 @@ export interface RunLoopContainerInput {
   /** Owning workspace, threaded to every body step. */
   projectId?: string
   executionBinding?: WorkflowExecutionBinding
-  /** Run origin; the risk gate fails body nodes closed when nobody is watching. */
+  /** Where the run works, and whether somebody is there to answer its body's steps. */
+  origin?: WorkflowRunOrigin
   triggeredBy?: WorkflowTriggeredFrom
   /**
    * Approval nodes approved in the scope enclosing this container (the run,
@@ -637,6 +639,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
           workflow: input.workflow,
           node: child,
           runId: input.runId,
+          ...(input.origin ? { attended: input.origin.attended } : {}),
           ...(input.triggeredBy ? { triggeredBy: input.triggeredBy } : {}),
           approvedApprovalIds: approvedApprovals,
           stepKey: input.cache.keyFor(memoKey),
@@ -673,6 +676,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
             ...(input.lineage ? { lineage: input.lineage } : {}),
             ...(input.securityContext ? { securityContext: input.securityContext } : {}),
             ...(input.projectId ? { projectId: input.projectId } : {}),
+            ...(input.origin ? { origin: input.origin } : {}),
             ...(input.executionBinding ? { executionBinding: input.executionBinding } : {}),
             extraUpstream: input.extraUpstream,
             staticData: input.staticData,

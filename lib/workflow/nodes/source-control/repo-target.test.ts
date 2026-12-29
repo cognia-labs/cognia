@@ -61,6 +61,18 @@ describe("resolveRepo", () => {
     expect(await resolveRepo(ctx({ projectId: "w2" }, "w1"))).toBe("/node-workspace")
   })
 
+  it("commits in the run's own worktree, unless the node names a workspace", async () => {
+    mockProjects.w1 = { roots: [{ path: "/run-workspace", isPrimary: true }] }
+    mockProjects.w2 = { roots: [{ path: "/node-workspace", isPrimary: true }] }
+    const inWorktree = (params: Record<string, unknown>) =>
+      resolveRepo({
+        ...ctx(params, "w1"),
+        origin: { attended: true, workspaceRoot: "/worktrees/task" },
+      })
+    expect(await inWorktree({})).toBe("/worktrees/task")
+    expect(await inWorktree({ projectId: "w2" })).toBe("/node-workspace")
+  })
+
   it("fails on a workspace that is not here instead of picking another folder", async () => {
     // The run's own workspace exists, and is still not where the node pointed.
     mockProjects.w1 = { roots: [{ path: "/workspace", isPrimary: true }] }

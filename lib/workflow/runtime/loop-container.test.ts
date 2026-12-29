@@ -97,6 +97,7 @@ async function run(
     lineage?: Parameters<typeof runLoopContainer>[0]["lineage"]
     securityContext?: Parameters<typeof runLoopContainer>[0]["securityContext"]
     triggeredBy?: Parameters<typeof runLoopContainer>[0]["triggeredBy"]
+    origin?: Parameters<typeof runLoopContainer>[0]["origin"]
     approvedApprovalIds?: ReadonlySet<string>
   } = {}
 ) {
@@ -118,6 +119,7 @@ async function run(
     lineage: opts.lineage,
     securityContext: opts.securityContext,
     ...(opts.triggeredBy ? { triggeredBy: opts.triggeredBy } : {}),
+    ...(opts.origin ? { origin: opts.origin } : {}),
     approvedApprovalIds: opts.approvedApprovalIds ?? new Set(),
     hookRun: { runId, attempt: 1 },
   })
@@ -1307,6 +1309,35 @@ describe("per-iteration identity, gating and routing replay", () => {
     await expect(
       run(workflow, loopNode, { triggeredBy: { source: "trigger" } })
     ).rejects.toBeInstanceOf(RiskGateRejected)
+  })
+
+  it("asks nobody in the loop of a run that a schedule's run started", async () => {
+    const { workflow, loopNode } = loopWorkflow({ mode: "times", times: 1 }, [
+      node("risky", "action.desktop.performAction", {}, "loop1"),
+    ])
+    workflow.settings.riskGating = true
+    await expect(run(workflow, loopNode, { origin: { attended: false } })).rejects.toBeInstanceOf(
+      RiskGateRejected
+    )
+  })
+
+  it("gives every body step the directory of the run", async () => {
+    const kind = "action.test.loop-place" as never
+    const seen: unknown[] = []
+    registerNodeExecutor({
+      kind,
+      typeVersion: 1,
+      execute: async (ctx) => {
+        seen.push(ctx.origin)
+        return { output: null }
+      },
+    })
+    const { workflow, loopNode } = loopWorkflow({ mode: "times", times: 2 }, [
+      node("body", kind, {}, "loop1"),
+    ])
+    const origin = { attended: true, workspaceRoot: "/worktrees/task" }
+    await run(workflow, loopNode, { origin })
+    expect(seen).toEqual([origin, origin])
   })
 
   it("does not run a body step's error branch when that step succeeds", async () => {

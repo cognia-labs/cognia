@@ -76492,6 +76492,18 @@
       },
       "subtitle": "跨工作流统一查看、筛选与处理人工审批节点和高风险门禁。",
       "systemActor": "系统",
+      "targets": {
+        "allow": "允许这个版本使用",
+        "failed": "未能保存你的选择",
+        "hint": "这个版本的步骤会操作下列对象。你自己启动的运行会先询问你。定时或触发的运行只能使用在这里打开的对象。发布新版本后，全部重新关闭。",
+        "keepBlocked": "保持禁止",
+        "openRun": "打开运行",
+        "refusedAt": "{date} 有一次运行因此停止",
+        "refusedHint": "定时或触发的运行在操作下列对象之前停止了。为已发布的版本允许后，再运行一次工作流即可。",
+        "refusedTitle": "无人可询问的运行",
+        "sourceAction": "{plugin} · {action}",
+        "title": "无人值守的运行"
+      },
       "title": "工作流审批中心",
       "toast": {
         "alreadyDecided": "该审批已被其他人处理。",

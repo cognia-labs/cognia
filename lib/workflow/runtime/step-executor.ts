@@ -12,6 +12,7 @@ import type {
   WorkflowNode,
   WorkflowRetryPolicy,
   WorkflowRunLineage,
+  WorkflowRunOrigin,
   WorkflowRunSecurityContext,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { nanoid } from "nanoid"
@@ -36,6 +37,7 @@ import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-valida
 import { setDeadlineTimer } from "@/lib/utils/long-timer"
 import { decisionInOutput, outputHandlesFor } from "@/lib/workflow/editor/node-handles"
 import { endsRun, StepRecordError } from "./run-stop"
+import { authorizeTarget, checkedTarget } from "./target-authorization"
 
 export interface RunStepInput {
   workflow: VisualWorkflow
@@ -63,6 +65,8 @@ export interface RunStepInput {
   securityContext?: WorkflowRunSecurityContext
   /** Owning workspace, so executors can resolve a directory without a UI store. */
   projectId?: string
+  /** Where the run came from; decides its directory and who may authorize a target. */
+  origin?: WorkflowRunOrigin
   /** Formal-run provenance inherited by every node executor. */
   executionBinding?: WorkflowExecutionBinding
   /**
@@ -140,6 +144,9 @@ export class StepOutcomeUnknownError extends Error {
     this.name = "StepOutcomeUnknownError"
   }
 }
+
+/** How long a plugin may take to say what its step acts on. */
+const TARGET_LOOKUP_MS = 30_000
 
 /** Writes of a completion before the run gives up on recording it. */
 const RECORD_ATTEMPTS = 3
@@ -429,6 +436,7 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
     ...(input.lineage ? { lineage: input.lineage } : {}),
     ...(input.securityContext ? { securityContext: input.securityContext } : {}),
     ...(input.projectId ? { projectId: input.projectId } : {}),
+    ...(input.origin ? { origin: input.origin } : {}),
     params: resolvedParamRecord,
     // Credential bindings live on the node's `data`, so `params` alone never
     // carries them; hand them over explicitly or every keyring-backed ref
@@ -468,6 +476,35 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
     try {
       assertCircuitClosed(input.workflow.id, node.id)
     } catch (err) {
+      throw await failBeforeExecution(err instanceof Error ? err : new Error(String(err)))
+    }
+  }
+
+  // Before the first attempt, so that a person's answer takes none of the step's
+  // own time and a retry does not ask again.
+  if (reg.target && reg.pluginId) {
+    const { pluginId, target: nameTarget } = reg
+    const named = await runAttempt(node, TARGET_LOOKUP_MS, signal, async (lookupSignal) =>
+      nameTarget({ ...ctx, signal: lookupSignal })
+    )
+    try {
+      if (!named.ok) throw named.error
+      const target = checkedTarget(named.value, node)
+      if (target) {
+        await authorizeTarget({
+          workflow: input.workflow,
+          node,
+          runId,
+          pluginId,
+          target,
+          origin: input.origin,
+          signal,
+        })
+        ctx.target = target
+      }
+    } catch (err) {
+      // The run's next owner asks, and logs, on its own.
+      if (isLeaseLostError(err)) throw err
       throw await failBeforeExecution(err instanceof Error ? err : new Error(String(err)))
     }
   }

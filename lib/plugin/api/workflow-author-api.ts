@@ -12,6 +12,8 @@ import {
   pluginDispatchContext,
   pluginExecutionContext,
 } from "@/lib/plugin/core/invocation-identity"
+import { invocationSessionId, resolveInvocationRoot } from "@/lib/plugin/core/invocation-root"
+import { getWorkflowRun } from "@/lib/db/workflows"
 import { remoteWorkflowSession } from "@/lib/task-workspace/remote-workflow"
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import { copyPersonalOperation } from "@/lib/execution/personal-operation"
@@ -21,6 +23,10 @@ import {
   recordConversationCallbackBinding,
 } from "@/lib/chat/conversation-channel"
 import type { ConversationWorkflowOrigin } from "@/types/modules/ports/conversation-channel"
+import type {
+  PluginRunWorkflowInput,
+  RunWorkflowInput,
+} from "@cognia/plugin-contract/lib/workflow/runtime/orchestrator"
 import type {
   WorkflowTriggeredFrom,
   WorkflowNodeKind,
@@ -71,6 +77,9 @@ export type {
   RecordPluginWorkflowCallbackInput,
   StageWorkflowProposalInput,
 } from "@cognia/plugin-contract/lib/plugin/api/workflow-author-api"
+
+/** How a workflow run is named among execution runs. */
+const WORKFLOW_RUN_PREFIX = "execution:workflow:"
 
 type RemoteSession = NonNullable<ReturnType<typeof remoteWorkflowSession>>
 const remoteEditors = new Map<
@@ -217,6 +226,44 @@ async function approvalChannel(origin: ConversationWorkflowOrigin) {
   return channel
 }
 
+/**
+ * The run a plugin starts, as the Host starts it. Only the fields a plugin may
+ * decide are taken over: a version it named would lend its draft what a person
+ * allowed for that version, and an existing run's id would let its graph
+ * continue under that run's identity.
+ */
+async function hostRunInput(
+  input: PluginRunWorkflowInput,
+  context: { sessionId?: string; executionRunId?: string; invocationId?: string }
+): Promise<RunWorkflowInput> {
+  const { sessionId, invocationId, ...rest } = input
+  const {
+    executionBinding: _binding,
+    origin: _origin,
+    projectId: _project,
+    ...run
+  } = rest as RunWorkflowInput
+  const call = invocationId ?? context.invocationId
+  const conversation = sessionId ?? invocationSessionId(call) ?? context.sessionId
+  // Asked before anything is awaited: the call may settle meanwhile.
+  const callRoot = resolveInvocationRoot(call)
+  if (run.runId && (await getWorkflowRun(run.runId)))
+    throw new Error(`Workflow run ${run.runId} already exists; a new run needs an id of its own`)
+  // Started from a step of a run nobody watches, it has nobody to ask either.
+  const caller = context.executionRunId?.startsWith(WORKFLOW_RUN_PREFIX)
+    ? await getWorkflowRun(context.executionRunId.slice(WORKFLOW_RUN_PREFIX.length))
+    : undefined
+  const workspaceRoot = conversation ? undefined : await callRoot
+  return {
+    ...run,
+    origin: {
+      ...(conversation ? { sessionId: conversation } : {}),
+      ...(workspaceRoot ? { workspaceRoot } : {}),
+      ...(caller?.origin?.attended === false ? { attended: false } : {}),
+    },
+  }
+}
+
 export function canStageRemoteWorkflowProposal(pluginId: string) {
   const view = currentRemoteEditor(pluginId)
   return view?.proposal === true && view.lease.propose
@@ -346,14 +393,17 @@ export function createWorkflowAuthorAPI(pluginId?: string): PluginWorkflowAuthor
     getNodeCatalogEntry: (kind) =>
       authoringCatalogEntry(nodeCatalogEntry(kind as WorkflowNodeKind)),
     refreshTemplateWarnings: refreshAllWorkflowTemplateWarnings,
-    runWorkflow: (...args) =>
-      invokeEgressMethod(
-        (pluginId ? pluginExecutionContext(pluginId) : undefined) ?? {},
+    runWorkflow: async (input) => {
+      const context = (pluginId ? pluginExecutionContext(pluginId) : undefined) ?? {}
+      const run = await hostRunInput(input, context)
+      return invokeEgressMethod(
+        context,
         runWorkflow as (...args: unknown[]) => unknown,
         {},
-        args,
+        [run],
         pluginId ?? "host-workflow"
-      ) as ReturnType<typeof runWorkflow>,
+      ) as ReturnType<typeof runWorkflow>
+    },
     executeRunWorkflowTyped: async (args) => {
       const context = (pluginId ? pluginExecutionContext(pluginId) : undefined) ?? {}
       const execute = () => executeRunWorkflowTyped(args, context)

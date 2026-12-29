@@ -1,6 +1,6 @@
 {
-  "latestVersion": 304,
-  "staticTableCount": 405,
+  "latestVersion": 306,
+  "staticTableCount": 406,
   "companionSyncTableCount": 61,
   "companionSyncTables": [
     "adapterInstances",
@@ -487,6 +487,7 @@
     "workflowReviews": "id, [accountId+workflowId], [versionId+status], accountId, status, updatedAt, versionId, workflowId",
     "workflowRunEvents": "id, [runId+sequence], [runId+stepId], [runId+ts], [runId+type+ts], projectId, runId",
     "workflowRuns": "id, *lockedVersionIds, [completedAt+deploymentId+status], [projectId+startedAt], [status+startedAt+workflowId], [syncActivityAt+id], [triggeredBySource+startedAt], [workflowId+acknowledgedAt], [workflowId+startedAt+completedAt+status+triggerKind], [workflowId+startedAt], [workflowId+status+startedAt], completedAt, lineage.parentRunId, projectId, startedAt, triggerKind, triggeredBySource, versionId, workflowId",
+    "workflowTargetGrants": "id, refusedAt, versionId, workflowId",
     "workflowTriggers": null,
     "workflowUnsavedEdits": "workflowId, updatedAt",
     "workflowVersions": "id, [workflowId+sequence], createdAt, digest, workflowId",

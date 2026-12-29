@@ -6882,3 +6882,38 @@ it("v289 adds the model calls of a run", async () => {
     await Dexie.delete(name)
   }
 })
+
+it("v306 adds the targets a published workflow version may act on", async () => {
+  const name = "workflow-target-grants-v306"
+  const { workflowTargetGrants: _targets, ...before } = CURRENT_SCHEMA
+  const previous = new Dexie(name)
+  previous.version(305).stores(before)
+  await previous.open()
+  await previous.table("workflowRuns").put({ id: "r1", workflowId: "w1", status: "succeeded" })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    // A run from before has no origin; it is worked out when the run goes on.
+    expect(await current.workflowRuns.get("r1")).toEqual({
+      id: "r1",
+      workflowId: "w1",
+      status: "succeeded",
+    })
+    const row = {
+      id: "t1",
+      workflowId: "w1",
+      versionId: "v1",
+      pluginId: "p",
+      targetId: "phone",
+      label: "Phone",
+      askedAt: 1,
+    }
+    await current.workflowTargetGrants.bulkPut([row, { ...row, id: "t2", refusedAt: 2 }])
+    expect(await current.workflowTargetGrants.where("versionId").equals("v1").count()).toBe(2)
+    expect(await current.workflowTargetGrants.orderBy("refusedAt").primaryKeys()).toEqual(["t2"])
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})

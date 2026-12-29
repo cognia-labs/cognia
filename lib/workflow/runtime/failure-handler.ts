@@ -14,7 +14,11 @@
  * recurses into its own catch handlers.
  */
 
-import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowNode,
+  WorkflowRunOrigin,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { createGraphScope } from "@/lib/workflow/definition/graph-scope"
 import type { SecretResolver } from "./secret-resolver"
 import { runWorkflow } from "./orchestrator"
@@ -47,6 +51,9 @@ export async function runCatchHandlers(input: {
   error: RunFailureError
   secretResolver?: SecretResolver
   signal?: AbortSignal
+  /** The failed run's own origin and project: its handler works in its place. */
+  origin?: WorkflowRunOrigin
+  projectId?: string
 }): Promise<CatchPhaseResult> {
   const catches = findCatchNodes(input.workflow)
   const runIds: string[] = []
@@ -63,6 +70,8 @@ export async function runCatchHandlers(input: {
       secretResolver: input.secretResolver,
       signal: input.signal,
       suppressCatch: true,
+      ...(input.origin ? { origin: input.origin } : {}),
+      ...(input.projectId ? { projectId: input.projectId } : {}),
     })
     runIds.push(result.runId)
   }

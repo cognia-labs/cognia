@@ -339,6 +339,10 @@ export async function finishWorkflowDeletion(workflow: WorkflowRow): Promise<voi
       await workflowUnsavedEdits.delete(workflow.id)
       await workflowViewportBookmarks.where("workflowId").equals(workflow.id).delete()
     },
+    async () => {
+      const { forgetTargets } = await import("@/lib/workflow/runtime/target-grants")
+      await forgetTargets({ workflowId: workflow.id })
+    },
     // A run that is still stopping keeps its row until it has ended.
     () => clearTerminalRunsForWorkflow(workflow.id),
     async () => {

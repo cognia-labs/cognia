@@ -205,6 +205,8 @@ export async function executeWorkflowTask(
         payload: payload.inputs ?? {},
         signal: runAbort.signal,
         triggeredBy: { source: "schedule" },
+        // The workspace the task was made for, not the one open when it fires.
+        ...(task.projectId ? { projectId: task.projectId } : {}),
         onAdmitted: async (admittedRunId) => {
           runId = admittedRunId
           followed = true

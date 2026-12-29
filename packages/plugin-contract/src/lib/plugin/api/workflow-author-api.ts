@@ -21,7 +21,7 @@ import type { PluginToolDef } from "../../../types/plugin"
 import type { ProposalOp } from "../../workflow/editor/proposal-types"
 import type { ProposalPayload } from "../../workflow/editor/proposal-store"
 import type { RFWorkflowEdge, RFWorkflowNode } from "../../workflow/editor/react-flow-converter"
-import type { RunWorkflowInput, RunWorkflowResult } from "../../workflow/runtime/orchestrator"
+import type { PluginRunWorkflowInput, RunWorkflowResult } from "../../workflow/runtime/orchestrator"
 import type { RunWorkflowTypedResult } from "../../workflow/publish/run-workflow-typed-tool"
 import type { Viewport } from "@xyflow/react"
 import type {
@@ -156,7 +156,7 @@ export interface PluginWorkflowAuthorAPI {
   listNodeCatalog(): readonly NodeCatalogEntry[]
   getNodeCatalogEntry(kind: string): NodeCatalogEntry
   refreshTemplateWarnings(): void
-  runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowResult>
+  runWorkflow(input: PluginRunWorkflowInput): Promise<RunWorkflowResult>
   executeRunWorkflowTyped(args: Record<string, unknown>): Promise<RunWorkflowTypedResult>
   getRunnerToolDefinition(): { name: string; definition: PluginToolDef }
   listWorkflowSummaries(limit?: number): Promise<WorkflowSummary[]>

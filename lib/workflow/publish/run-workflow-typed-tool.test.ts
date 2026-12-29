@@ -126,6 +126,21 @@ describe("executeRunWorkflowTyped", () => {
     }
   })
 
+  it("runs in the conversation whose agent called it", async () => {
+    await seedPublished("Summarizer")
+    const { getDb } = await import("@/lib/db/schema")
+    await getDb().sessions.put({ id: "calling", title: "Chat", projectId: "chat-project" } as never)
+    const r = await executeRunWorkflowTyped(
+      { name: "Summarizer", input: { topic: "ai" } },
+      { sessionId: "calling" }
+    )
+    if (!r.ok) throw new Error(r.error.message)
+    expect(await getDb().workflowRuns.get(r.runId!)).toMatchObject({
+      projectId: "chat-project",
+      origin: { sessionId: "calling" },
+    })
+  })
+
   it("reports output-schema-violation when the run output misses the contract", async () => {
     // The single trigger node yields no `summary` field, so a required output
     // schema must fail AFTER a successful run.

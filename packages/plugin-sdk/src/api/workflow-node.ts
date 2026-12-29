@@ -24,6 +24,8 @@ export type {
 } from "@cognia/plugin-contract/lib/workflow/nodes/registry"
 
 export type {
+  PluginNodeContext,
   PluginNodeDef,
   PluginNodeExecuteFn,
+  PluginNodeTargetFn,
 } from "@cognia/plugin-contract/types/plugin/plugin-workflow"

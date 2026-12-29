@@ -15,9 +15,9 @@
  */
 
 import { isTauri } from "@/lib/tauri"
-import { useGitStore } from "@/stores/git/git-store"
 import { registerNodeExecutor } from "../registry"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
+import { runFolder } from "../files/root"
 
 const CODEGEN_FRAMEWORKS = ["vue", "react", "angular", "svelte", "jquery"] as const
 type CodegenFramework = (typeof CODEGEN_FRAMEWORKS)[number]
@@ -89,38 +89,29 @@ function joinInsideWorkspace(root: string, rel: string): string {
   return clean ? base + sep + clean : base
 }
 
-/** Resolve the output path to an absolute path, joining under the workspace root. */
-export function resolveWebCloneOutput(output: string): { output: string; cwd?: string } {
-  const root = useGitStore.getState().rootDir
-  if (isAbsolutePath(output)) {
-    return { output, cwd: root ?? undefined }
-  }
-  if (!root) {
-    throw new Error(
-      "io.webClone: a relative output path needs an open workspace (Source Control) — or provide an absolute path"
-    )
-  }
-  return { output: joinInsideWorkspace(root, output), cwd: root }
-}
-
 /**
- * Resolve a local input path (`convertLocal`) under the workspace root. Same
- * confinement as the output path: absolute passes through, relative joins
- * under the workspace with `..` rejected.
+ * An authored path on disk: an absolute one as it is, a relative one inside the
+ * directory the run works in, with `..` refused.
  */
-export function resolveWebCloneInput(path: string): string {
-  const root = useGitStore.getState().rootDir
+export function resolveWebClonePath(
+  param: "output" | "convertLocal",
+  path: string,
+  root: string | undefined
+): string {
   if (isAbsolutePath(path)) return path
   if (!root) {
     throw new Error(
-      "io.webClone: a relative convertLocal path needs an open workspace (Source Control) — or provide an absolute path"
+      `io.webClone: a relative ${param} path needs a run in a workspace that has a folder — or provide an absolute path`
     )
   }
   return joinInsideWorkspace(root, path)
 }
 
 /** Build the engine options object from node params. Exported for tests. */
-export function buildWebCloneOptions(params: Record<string, unknown>): {
+export function buildWebCloneOptions(
+  params: Record<string, unknown>,
+  root?: string
+): {
   mode: "snapshot" | "convert"
   url?: string
   options: Record<string, unknown>
@@ -148,7 +139,7 @@ export function buildWebCloneOptions(params: Record<string, unknown>): {
   }
   const frameworkHint = strParam(params, "frameworkHint")
   const wantsCodegen = Boolean(framework)
-  const { output } = resolveWebCloneOutput(outputParam)
+  const output = resolveWebClonePath("output", outputParam, root)
 
   const options: Record<string, unknown> = {
     url: isConvert ? undefined : url,
@@ -166,7 +157,8 @@ export function buildWebCloneOptions(params: Record<string, unknown>): {
     extractComponents: boolParam(params, "extractComponents") || wantsCodegen || isConvert,
     allowPrivateHosts: boolParam(params, "allowPrivateHosts"),
   }
-  if (isConvert) options.convertLocal = resolveWebCloneInput(convertLocalParam!)
+  if (isConvert)
+    options.convertLocal = resolveWebClonePath("convertLocal", convertLocalParam!, root)
   if (frameworkHint) options.frameworkHint = frameworkHint
   const maxFileSize = numParam(params, "maxFileSize")
   if (maxFileSize !== undefined)
@@ -192,7 +184,12 @@ registerNodeExecutor({
         "io.webClone runs only on the desktop app (needs the vendored snapshot engine)"
       )
     }
-    const job = buildWebCloneOptions(ctx.params)
+    const relative = ["output", "convertLocal"].some((param) => {
+      const path = strParam(ctx.params, param)
+      return path !== undefined && !isAbsolutePath(path)
+    })
+    const root = relative ? await runFolder(ctx, "io.webClone") : undefined
+    const job = buildWebCloneOptions(ctx.params, root)
     ctx.log(
       "info",
       job.mode === "convert"

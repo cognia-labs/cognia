@@ -1272,8 +1272,21 @@ describe("schemaVersion 2 funnel", () => {
           viewport: { x: 0, y: 0, zoom: 1 },
           createdAt: 1,
         })
+        await getDb().workflowTargetGrants.put({
+          id: `grant_${wf.id}`,
+          workflowId: wf.id,
+          versionId: `v_${wf.id}`,
+          pluginId: "p",
+          targetId: "phone",
+          label: "Phone",
+          askedAt: 1,
+          allowedAt: 1,
+        })
       }
       await deleteWorkflow(gone.id)
+      expect(await getDb().workflowTargetGrants.toCollection().primaryKeys()).toEqual([
+        `grant_${kept.id}`,
+      ])
       expect(await getDb().workflowUnsavedEdits.toCollection().primaryKeys()).toEqual([kept.id])
       expect(await getDb().workflowViewportBookmarks.toCollection().primaryKeys()).toEqual([
         `vb_${kept.id}`,

@@ -423,7 +423,10 @@ describe("runPlan (orchestrated)", () => {
     expect(kinds).toContain("exit")
     // The synthesized workflow was handed to the orchestrator with a runId.
     expect(runWorkflowMock).toHaveBeenCalledWith(
-      expect.objectContaining({ runId: expect.stringContaining("plan_run_") })
+      expect.objectContaining({
+        runId: expect.stringContaining("plan_run_"),
+        origin: { sessionId: "ses_a" },
+      })
     )
   })
 

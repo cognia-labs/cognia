@@ -1227,6 +1227,33 @@ export interface WorkflowRunSecurityContext {
   botProvenance?: import("../bot/event").BotEventProvenanceV1
 }
 
+/**
+ * Where a run came from, established by the Host when it admits the run and
+ * kept for as long as the run exists: a restart resumes it in the same place,
+ * for the same conversation. Nothing a workflow, a payload or a plugin says
+ * changes it.
+ */
+export interface WorkflowRunOrigin {
+  /** The conversation that started the run. */
+  sessionId?: string
+  /**
+   * The directory the run works in: the conversation's own, which can be a
+   * managed worktree, else the primary folder of the run's project. Absent when
+   * there is none on this machine.
+   */
+  workspaceRoot?: string
+  /**
+   * The published version that runs. A failure handler carries the version it
+   * recovers for, which its own run row does not name. Absent for a draft.
+   */
+  versionId?: string
+  /**
+   * Whether somebody was there to answer a question when the run started. False
+   * for schedules, automatic triggers, bots and API calls.
+   */
+  attended: boolean
+}
+
 export interface WorkflowRunRow {
   id: string
   workflowId: string
@@ -1305,6 +1332,8 @@ export interface WorkflowRunRow {
    * `lib/connectors/run-presentation/runner.ts`.
    */
   triggeredBy?: WorkflowTriggeredFrom
+  /** Host-established provenance; absent on rows written before it existed. */
+  origin?: WorkflowRunOrigin
   /**
    * Denormalised copy of `triggeredBy.source` (Dexie v91), promoted to a
    * top-level INDEXED column because Dexie cannot index nested object props.
@@ -1455,6 +1484,24 @@ export interface StepUsage {
 }
 
 /**
+ * Something outside the workflow that a step acts on: a device, an account, a
+ * machine. The Host asks a person before a run may act on it and remembers the
+ * answer, so a plugin names it instead of asking on its own.
+ */
+export interface WorkflowStepTarget {
+  /**
+   * Stable identity of the target, up to 200 characters. Another id is another
+   * target and needs its own answer, so include whatever must not change
+   * silently (a serial number, not "the connected device").
+   */
+  id: string
+  /** What the person is asked about, such as "Pixel 8 (emulator-5554)". */
+  label: string
+  /** What the step does to it, in a few words. */
+  action?: string
+}
+
+/**
  * Per-step execution context. The runtime constructs one of these per
  * `(runId, stepId)` pair and passes it to the registered NodeExecutor.
  */
@@ -1486,6 +1533,10 @@ export interface StepExecutionContext<TParams = Record<string, unknown>> {
    * as one.
    */
   projectId?: string
+  /** Where the run came from and the directory it works in. */
+  origin?: WorkflowRunOrigin
+  /** What the step may act on, once authorized; set when its node names a target. */
+  target?: WorkflowStepTarget
   /**
    * Optional run-scoped agent-trace id. When set (e.g. by the eval workflow
    * target), AI nodes emit their LLM spans under this trace so the run can be

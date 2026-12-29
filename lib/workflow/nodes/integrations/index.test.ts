@@ -115,6 +115,23 @@ it("runs a plugin tool in the run's workspace, never the one on screen", async (
   await expect(run()).resolves.not.toHaveProperty("workspaceRoot")
 })
 
+it("runs a plugin tool in the run's own directory when it has one", async () => {
+  const { invokePluginTool } = await import("@/lib/plugin/core/invoke-plugin-tool")
+  jest.mocked(invokePluginTool).mockClear()
+  mockFindWorkspace.mockClear()
+  await getExecutor("action.plugin.invoke", 1)!.execute({
+    runId: "wf",
+    projectId: "project-1",
+    origin: { attended: true, workspaceRoot: "/worktrees/task" },
+    params: { pluginId: "integration", toolName: "build", args: {} },
+    signal: new AbortController().signal,
+  } as never)
+  expect(jest.mocked(invokePluginTool).mock.calls[0]![3]).toMatchObject({
+    workspaceRoot: "/worktrees/task",
+  })
+  expect(mockFindWorkspace).not.toHaveBeenCalled()
+})
+
 it("does not let generic plugin invocation bypass protected workflow OCR", async () => {
   const { invokePluginTool } = await import("@/lib/plugin/core/invoke-plugin-tool")
   jest.mocked(invokePluginTool).mockClear()

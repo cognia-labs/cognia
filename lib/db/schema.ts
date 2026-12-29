@@ -451,7 +451,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 304
+export const CURRENT_SCHEMA_VERSION = 306
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1361,6 +1361,9 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // v293: what an open workflow editor holds and has not saved. See
   // `lib/workflow/editor/unsaved-edits.ts`.
   workflowUnsavedEdits: "&workflowId, updatedAt",
+  // v306: the targets a published version asked for, and which of them runs that
+  // nobody watches may act on. See `lib/workflow/runtime/target-grants.ts`.
+  workflowTargetGrants: "&id, workflowId, versionId, refusedAt",
   // v294: read by its last change, as `botEventDeliveries` above. Never pruned.
   executionRunBindings: `${SCHEMA_V240.executionRunBindings}, updatedAt`,
   ...ENVIRONMENT_RUNS_SCHEMA,
@@ -1714,6 +1717,11 @@ export class CogniaDB extends Dexie {
   /** v293: unsaved edits of an open workflow editor, one copy per workflow. */
   workflowUnsavedEdits!: Table<
     import("@/lib/workflow/editor/unsaved-edits").WorkflowUnsavedEditsRow,
+    string
+  >
+  /** v306: targets a published workflow version may act on (ADR-0285). */
+  workflowTargetGrants!: Table<
+    import("@/lib/workflow/runtime/target-grants").WorkflowTargetGrantRow,
     string
   >
   /**

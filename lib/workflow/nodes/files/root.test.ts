@@ -11,8 +11,13 @@ jest.mock("@/lib/files/workspace-fs", () => ({
 import { fsRootMode, optionalRelPath, requireRelPath, resolveFsRoot } from "./root"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
-function ctxWith(params: Record<string, unknown>, projectId?: string): StepExecutionContext {
-  return { params, projectId } as unknown as StepExecutionContext
+function ctxWith(
+  params: Record<string, unknown>,
+  projectId?: string,
+  workspaceRoot?: string
+): StepExecutionContext {
+  const origin = workspaceRoot ? { origin: { attended: true, workspaceRoot } } : {}
+  return { params, projectId, ...origin } as unknown as StepExecutionContext
 }
 
 describe("resolveFsRoot", () => {
@@ -66,6 +71,27 @@ describe("resolveFsRoot", () => {
       mode: "project",
     })
     expect(listWorkspaceRoots).not.toHaveBeenCalled()
+  })
+
+  it("works in the run's own directory, not in the main checkout of its workspace", async () => {
+    const { getDb } = await import("@/lib/db/schema")
+    for (const id of ["proj_1", "proj_2"])
+      await getDb().projects.put({
+        id,
+        name: id,
+        createdAt: 1,
+        updatedAt: 1,
+        roots: [{ id: "r1", path: `/Users/me/${id}`, isPrimary: true }],
+      } as never)
+
+    expect(await resolveFsRoot(ctxWith({}, "proj_1", "/worktrees/task"))).toEqual({
+      root: "/worktrees/task",
+      mode: "project",
+    })
+    // A step that names a workspace means that one.
+    expect(
+      await resolveFsRoot(ctxWith({ projectId: "proj_2" }, "proj_1", "/worktrees/task"))
+    ).toEqual({ root: "/Users/me/proj_2", mode: "project" })
   })
 
   describe("a workspace that cannot be the target", () => {

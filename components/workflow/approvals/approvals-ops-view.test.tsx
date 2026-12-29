@@ -8,6 +8,10 @@ jest.mock("sonner", () => ({
   toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() },
 }))
 
+jest.mock("./workflow-targets", () => ({
+  RefusedTargets: () => <div data-testid="refused-targets" />,
+}))
+
 import { toast } from "sonner"
 import { WorkflowApprovalsOpsView } from "./approvals-ops-view"
 
@@ -124,6 +128,7 @@ describe("WorkflowApprovalsOpsView (Gap 6 Phase 1)", () => {
     expect(screen.getByTestId("approval-row-apr_bill")).toBeInTheDocument()
     expect(screen.getByTestId("approvals-kpi-pending")).toHaveTextContent("2")
     expect(screen.getByTestId("approvals-kpi-risk")).toHaveTextContent("1")
+    expect(screen.getByTestId("refused-targets")).toBeInTheDocument()
 
     fireEvent.change(screen.getByTestId("approvals-search"), { target: { value: "Ship v2.0" } })
     expect(screen.getByTestId("approval-row-apr_release")).toBeInTheDocument()

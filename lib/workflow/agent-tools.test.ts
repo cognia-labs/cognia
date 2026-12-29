@@ -72,7 +72,7 @@ describe("toolFamily", () => {
     } as never)
     expect(mockExecuteRunWorkflowTyped).toHaveBeenCalledWith(
       { name: "X", input: { a: 1 } },
-      { executionRunId: "host-caller" }
+      { executionRunId: "host-caller", sessionId: "s1" }
     )
     expect(result).toEqual({ ok: true, runId: "r1" })
   })

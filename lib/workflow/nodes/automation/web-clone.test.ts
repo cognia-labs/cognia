@@ -1,12 +1,8 @@
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
-let mockRootDir: string | null = "/repo"
 let mockIsTauri = true
 const invoke = jest.fn()
 
-jest.mock("@/stores/git/git-store", () => ({
-  useGitStore: { getState: () => ({ rootDir: mockRootDir }) },
-}))
 jest.mock("@/lib/tauri", () => ({
   isTauri: () => mockIsTauri,
 }))
@@ -16,74 +12,63 @@ jest.mock("@tauri-apps/api/core", () => ({
 
 import "./web-clone"
 import { getExecutor } from "../registry"
-import { buildWebCloneOptions, resolveWebCloneInput, resolveWebCloneOutput } from "./web-clone"
+import { buildWebCloneOptions, resolveWebClonePath } from "./web-clone"
 
 function run(params: Record<string, unknown>) {
   const reg = getExecutor("io.webClone" as never, 1)
   if (!reg) throw new Error("no executor for io.webClone")
-  return reg.execute({ params, log: () => {} } as unknown as StepExecutionContext)
+  return reg.execute({
+    params,
+    // A run from a conversation in a worktree; no panel is open.
+    origin: { workspaceRoot: "/repo", attended: true },
+    log: () => {},
+  } as unknown as StepExecutionContext)
 }
 
 beforeEach(() => {
   jest.clearAllMocks()
-  mockRootDir = "/repo"
   mockIsTauri = true
 })
 
-describe("resolveWebCloneOutput", () => {
-  it("passes an absolute POSIX path through unchanged", () => {
-    expect(resolveWebCloneOutput("/tmp/out.html").output).toBe("/tmp/out.html")
+describe("resolveWebClonePath", () => {
+  it.each(["/tmp/out.html", "C:\\snap\\out"])("passes the absolute path %s through", (path) => {
+    expect(resolveWebClonePath("output", path, "/repo")).toBe(path)
+    expect(resolveWebClonePath("output", path, undefined)).toBe(path)
   })
-  it("passes an absolute Windows path through unchanged", () => {
-    expect(resolveWebCloneOutput("C:\\snap\\out").output).toBe("C:\\snap\\out")
+  it("joins a relative path under the run's directory", () => {
+    expect(resolveWebClonePath("output", "out/site.a", "/repo")).toBe("/repo/out/site.a")
   })
-  it("joins a relative path under the workspace root", () => {
-    mockRootDir = "/repo"
-    expect(resolveWebCloneOutput("site").output).toBe("/repo/site")
-  })
-  it("throws for a relative path with no open workspace", () => {
-    mockRootDir = null
-    expect(() => resolveWebCloneOutput("site")).toThrow(/needs an open workspace/)
-  })
-  it("rejects a relative output that walks out of the workspace", () => {
-    // The plugin + sidecar tool both confine workspace-relative paths; a plain
-    // join left `..` free to write outside the workspace while still reading
-    // as workspace-relative.
-    expect(() => resolveWebCloneOutput("../escape")).toThrow(/must stay inside the workspace/)
-    expect(() => resolveWebCloneOutput("out/../../etc/passwd")).toThrow(
+  it.each(["output", "convertLocal"] as const)(
+    "refuses a relative %s when the run has no directory",
+    (param) => {
+      expect(() => resolveWebClonePath(param, "site", undefined)).toThrow(
+        new RegExp(`relative ${param} path needs a run in a workspace`)
+      )
+    }
+  )
+  it.each(["../escape", "out/../../etc/passwd"])("refuses %s, which leaves it", (path) => {
+    expect(() => resolveWebClonePath("output", path, "/repo")).toThrow(
       /must stay inside the workspace/
     )
-    expect(resolveWebCloneOutput("out/site.a").output).toBe("/repo/out/site.a")
-  })
-})
-
-describe("resolveWebCloneInput", () => {
-  it("passes an absolute path through unchanged", () => {
-    expect(resolveWebCloneInput("/tmp/snap")).toBe("/tmp/snap")
-  })
-  it("joins a relative path under the workspace root", () => {
-    expect(resolveWebCloneInput("snapshots/site")).toBe("/repo/snapshots/site")
-  })
-  it("rejects .. segments and bare-relative paths without a workspace", () => {
-    expect(() => resolveWebCloneInput("../outside")).toThrow(/must stay inside the workspace/)
-    mockRootDir = null
-    expect(() => resolveWebCloneInput("snapshots/site")).toThrow(/needs an open workspace/)
   })
 })
 
 describe("buildWebCloneOptions", () => {
   it("requires url and output", () => {
-    expect(() => buildWebCloneOptions({ output: "o" })).toThrow(/non-empty URL/)
-    expect(() => buildWebCloneOptions({ url: "https://x/" })).toThrow(/output path/)
+    expect(() => buildWebCloneOptions({ output: "o" }, "/repo")).toThrow(/non-empty URL/)
+    expect(() => buildWebCloneOptions({ url: "https://x/" }, "/repo")).toThrow(/output path/)
   })
   it("clamps tuning values and defaults mode to bundle", () => {
-    const job = buildWebCloneOptions({
-      url: "https://x/",
-      output: "/abs/out",
-      maxAssets: 99999,
-      concurrency: 0,
-      timeout: 1,
-    })
+    const job = buildWebCloneOptions(
+      {
+        url: "https://x/",
+        output: "/abs/out",
+        maxAssets: 99999,
+        concurrency: 0,
+        timeout: 1,
+      },
+      "/repo"
+    )
     expect(job.options.mode).toBe("bundle")
     expect(job.options.maxAssets).toBe(5000)
     expect(job.options.concurrency).toBe(1)
@@ -92,12 +77,15 @@ describe("buildWebCloneOptions", () => {
     expect(job.options.frameworkCodegen).toBeUndefined()
   })
   it("a framework implies component extraction + codegen options", () => {
-    const job = buildWebCloneOptions({
-      url: "https://x/",
-      output: "/abs/out",
-      framework: "react",
-      codegenGenerateDrafts: true,
-    })
+    const job = buildWebCloneOptions(
+      {
+        url: "https://x/",
+        output: "/abs/out",
+        framework: "react",
+        codegenGenerateDrafts: true,
+      },
+      "/repo"
+    )
     expect(job.options.extractComponents).toBe(true)
     expect(job.options.frameworkCodegen).toMatchObject({
       framework: "react",
@@ -107,15 +95,18 @@ describe("buildWebCloneOptions", () => {
   })
   it("rejects an unknown framework", () => {
     expect(() =>
-      buildWebCloneOptions({ url: "https://x/", output: "/o", framework: "qwik" })
+      buildWebCloneOptions({ url: "https://x/", output: "/o", framework: "qwik" }, "/repo")
     ).toThrow(/unknown framework/)
   })
   it("builds a convert job from convertLocal, url-free and confined", () => {
-    const job = buildWebCloneOptions({
-      convertLocal: "snapshots/site",
-      output: "out",
-      framework: "react",
-    })
+    const job = buildWebCloneOptions(
+      {
+        convertLocal: "snapshots/site",
+        output: "out",
+        framework: "react",
+      },
+      "/repo"
+    )
     expect(job.mode).toBe("convert")
     expect(job.url).toBeUndefined()
     expect(job.options.convertLocal).toBe("/repo/snapshots/site")
@@ -126,13 +117,13 @@ describe("buildWebCloneOptions", () => {
   })
   it("rejects url + convertLocal together", () => {
     expect(() =>
-      buildWebCloneOptions({ url: "https://x/", convertLocal: "snap", output: "o" })
+      buildWebCloneOptions({ url: "https://x/", convertLocal: "snap", output: "o" }, "/repo")
     ).toThrow(/mutually exclusive/)
   })
   it("rejects a convertLocal that walks out of the workspace", () => {
-    expect(() => buildWebCloneOptions({ convertLocal: "../outside", output: "o" })).toThrow(
-      /must stay inside the workspace/
-    )
+    expect(() =>
+      buildWebCloneOptions({ convertLocal: "../outside", output: "o" }, "/repo")
+    ).toThrow(/must stay inside the workspace/)
   })
 })
 

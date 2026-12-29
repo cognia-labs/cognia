@@ -12,6 +12,7 @@ import {
   canStageRemoteWorkflowProposal,
 } from "./workflow-author-api"
 import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
+import { openInvocationRoot } from "@/lib/plugin/core/invocation-root"
 import { remoteWorkflowSession } from "@/lib/task-workspace/remote-workflow"
 jest.mock("@/lib/task-workspace/remote-workflow", () => ({ remoteWorkflowSession: jest.fn() }))
 
@@ -94,6 +95,12 @@ jest.mock("@/lib/db/workflow-waitpoints", () => ({
 const mockPinPublication = jest.fn()
 jest.mock("@/lib/workflow/runtime/execution-authority", () => ({
   createPublishedWorkflowDependencyBinding: (...args: unknown[]) => mockPinPublication(...args),
+}))
+
+const mockWorkflowRun = jest.fn<Promise<unknown>, [string]>()
+jest.mock("@/lib/db/workflows", () => ({
+  ...jest.requireActual("@/lib/db/workflows"),
+  getWorkflowRun: (id: string) => mockWorkflowRun(id),
 }))
 
 const card = { surfaceId: "wfsurf:1", workflowName: "Daily", surface: { rootId: "root" } }
@@ -709,4 +716,104 @@ it("rejects a different workflow and invalid bytes before creating a remote revi
   await expect(createRemoteWorkflowEditor("target", "{")).rejects.toThrow(
     "Invalid remote workflow graph"
   )
+})
+
+describe("a run that a plugin starts", () => {
+  const api = createWorkflowAuthorAPI("runner")
+  const start = (
+    input: Record<string, unknown>,
+    context: { executionRunId?: string; invocationId?: string } = {}
+  ) =>
+    withPluginExecutionContext("runner", context, () =>
+      api.runWorkflow({ workflow: { id: "wf" }, trigger: {}, ...input } as never)
+    )
+  const started = () =>
+    jest.mocked(runWorkflow).mock.lastCall![0] as unknown as Record<string, unknown>
+  /** Run `body` while a call into the plugin with this id is open. */
+  async function duringCall(
+    call: { root?: string; sessionId?: string },
+    body: (invocationId: string) => Promise<unknown>
+  ) {
+    const close = openInvocationRoot("call-1", async () => call.root, {
+      sessionId: call.sessionId,
+    })
+    try {
+      await body("call-1")
+    } finally {
+      close()
+    }
+  }
+
+  beforeEach(() => {
+    jest
+      .mocked(runWorkflow)
+      .mockReset()
+      .mockResolvedValue({ status: "succeeded" } as never)
+    mockWorkflowRun.mockReset().mockResolvedValue(undefined)
+  })
+
+  it("belongs to the conversation whose call started it", async () => {
+    await duringCall({ root: "/worktrees/task", sessionId: "s1" }, async (invocationId) => {
+      await start({}, { invocationId })
+      expect(started().origin).toEqual({ sessionId: "s1" })
+      // The plugin may name the call itself when it has lost the context.
+      await start({ invocationId })
+      expect(started()).not.toHaveProperty("invocationId")
+      expect(started().origin).toEqual({ sessionId: "s1" })
+    })
+  })
+
+  it("works in the directory of a call that has no conversation", async () => {
+    await duringCall({ root: "/worktrees/task" }, async (invocationId) => {
+      await start({}, { invocationId })
+      expect(started().origin).toEqual({ workspaceRoot: "/worktrees/task" })
+    })
+  })
+
+  it("belongs to the conversation the plugin names", async () => {
+    await start({ sessionId: "named" })
+    expect(started().origin).toEqual({ sessionId: "named" })
+    expect(started()).not.toHaveProperty("sessionId")
+  })
+
+  it("takes no identity from the plugin", async () => {
+    await start({
+      runId: "fresh",
+      executionBinding: { versionId: "someone-elses-version" },
+      origin: { attended: true, versionId: "v1", workspaceRoot: "/etc" },
+      projectId: "other",
+    })
+    expect(started()).toEqual({
+      workflow: { id: "wf" },
+      trigger: {},
+      runId: "fresh",
+      origin: {},
+    })
+  })
+
+  it("cannot continue a run that exists with a graph of its own", async () => {
+    mockWorkflowRun.mockResolvedValue({ id: "taken" })
+    await expect(start({ runId: "taken" })).rejects.toThrow(/taken already exists/)
+    expect(runWorkflow).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [false, { attended: false }],
+    [true, {}],
+  ])("has somebody to ask only if the calling run had (%s)", async (attended, origin) => {
+    mockWorkflowRun.mockImplementation(async (id) =>
+      id === "caller" ? { id, origin: { attended } } : undefined
+    )
+    const { createDbTestFixture } = await import("@/lib/db/test-fixture")
+    const { startToolExecutionRun } = await import("@/lib/execution/acting-authority")
+    const fixture = createDbTestFixture()
+    await fixture.initialize()
+    try {
+      await startToolExecutionRun(undefined, { runId: "execution:workflow:caller" })
+      await start({}, { executionRunId: "execution:workflow:caller" })
+      expect(started().origin).toEqual(origin)
+    } finally {
+      await fixture.dispose()
+    }
+  })
 })

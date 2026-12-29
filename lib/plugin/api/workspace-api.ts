@@ -33,6 +33,7 @@ import {
 import { allRootPaths } from "@/lib/workspace/roots"
 import { getActiveWorkspaceRoot } from "./workspace-root"
 import { pluginHasApiPermission } from "./permission-api"
+import { hasApiOrGuardPermission } from "./api-permission-gate"
 import { getPermissionGuard } from "../security/permission-guard"
 import { getPluginConsentBroker } from "../security/consent-broker"
 import {
@@ -64,9 +65,41 @@ import {
   noteIssuedRoot,
 } from "@/lib/plugin/workspace/issued-roots"
 import type { PluginWorkspaceAPI } from "@cognia/plugin-contract/lib/plugin/api/workspace-api"
+import type { PluginWorkspaceHandle } from "@cognia/plugin-contract/lib/plugin/workspace/acquire"
+import type { WorkflowRunOrigin } from "@cognia/plugin-contract/types/workflow/visual"
 export type { PluginWorkspaceAPI } from "@cognia/plugin-contract/lib/plugin/api/workspace-api"
 
 const ownedByPlugin = new Map<string, Set<string>>()
+
+/**
+ * The directory a workflow run works in, as a handle for the plugin whose step
+ * runs. It is the run's own, which can be a managed worktree outside every open
+ * project, and never the folder on screen.
+ */
+export async function acquireRunWorkspace(
+  pluginId: string,
+  run: { origin?: WorkflowRunOrigin; projectId?: string }
+): Promise<PluginWorkspaceHandle> {
+  if (!hasApiOrGuardPermission(pluginId, "filesystem:read"))
+    throw noRunWorkspace("Workflow workspace requires filesystem:read")
+  const root = run.origin?.workspaceRoot
+  if (!root)
+    throw noRunWorkspace(
+      run.origin?.sessionId
+        ? "The conversation this workflow run came from has no directory on this machine"
+        : run.projectId
+          ? `Workflow project ${run.projectId} has no folder on this machine`
+          : "This workflow run has no project"
+    )
+  return acquireWorkspace(
+    { kind: "local-path", path: root },
+    defaultAcquireDeps(pluginId, () => [root])
+  )
+}
+
+/** Running the step again would find the same thing missing. */
+const noRunWorkspace = (message: string) =>
+  Object.assign(new Error(message), { retryable: false as const })
 
 export function createWorkspaceAPI(
   pluginId: string,

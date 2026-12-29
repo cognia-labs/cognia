@@ -139,6 +139,25 @@ describe("terminal-failure catch phase (A1/A2)", () => {
     )
   })
 
+  it("recovers where the failed run worked, and for whoever was there", async () => {
+    const wf = buildWorkflow(
+      [triggerNode, failingNode, catchNode],
+      [{ id: "e1", source: "n_start", target: "n_fail" }]
+    )
+    const result = await runWorkflow({
+      workflow: wf,
+      trigger,
+      triggeredBy: { source: "schedule" },
+      origin: { workspaceRoot: "/worktrees/task" },
+      projectId: "scheduled-project",
+    })
+    const runs = await getDb().workflowRuns.toArray()
+    expect(runs.find((row) => row.id !== result.runId)).toMatchObject({
+      projectId: "scheduled-project",
+      origin: { attended: false, workspaceRoot: "/worktrees/task" },
+    })
+  })
+
   it("does NOT run catch nodes when onFailure.runCatchNodes is false", async () => {
     const wf = buildWorkflow(
       [triggerNode, failingNode, catchNode],

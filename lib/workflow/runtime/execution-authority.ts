@@ -7,7 +7,6 @@ import { nanoid } from "nanoid"
 import { generateTraceId } from "@cognia/logging"
 import Dexie from "dexie"
 
-import { resolveScopeProjectId } from "@/lib/db/project-scope"
 import { getDb } from "@/lib/db/schema"
 import { settleRunInvocation } from "@/lib/db/workflow-invocations"
 import {
@@ -15,7 +14,7 @@ import {
   findArchivedWorkspace,
   WORKSPACE_ARCHIVED_CODE,
 } from "@/lib/workspace/archived-workspace"
-import { isInteractiveRun } from "./risk-gate"
+import { isAttendedStart, resolveRunOrigin } from "./run-origin"
 import {
   resolveLockedWorkflowDeployment,
   resolveWorkflowDeployment,
@@ -40,6 +39,7 @@ import type {
   VisualWorkflow,
   WorkflowNodeKind,
   WorkflowRunLineage,
+  WorkflowRunOrigin,
   WorkflowRunSecurityContext,
   WorkflowRunRow,
   WorkflowTriggerBinding,
@@ -117,6 +117,10 @@ export interface ExecuteDeployedWorkflowInput {
   payload: unknown
   signal?: AbortSignal
   triggeredBy?: WorkflowTriggeredFrom
+  /** What the caller knows about where the run came from; see `resolveRunOrigin`. */
+  origin?: Partial<WorkflowRunOrigin>
+  /** The project of the run or task this one belongs to. */
+  projectId?: string
   traceId?: string
   /** Host tool-call run; distinct from workflow-to-workflow lineage. */
   authorityParentRunId?: string
@@ -481,28 +485,18 @@ export async function executeDeployedWorkflow(
     payload: input.payload,
     originAt: input.triggerOriginAt ?? now,
   }
-  const payloadRecord =
-    input.payload && typeof input.payload === "object"
-      ? (input.payload as Record<string, unknown>)
-      : undefined
-  const explicitProjectId =
-    typeof payloadRecord?.projectId === "string" && payloadRecord.projectId.trim().length > 0
-      ? payloadRecord.projectId.trim()
-      : undefined
-  const scopedProjectId =
-    explicitProjectId ?? (await resolveScopeProjectId().catch(() => undefined))
+  const { origin, projectId: scopedProjectId } = await resolveRunOrigin({
+    origin: input.origin,
+    projectId: input.projectId,
+    triggeredBy: input.triggeredBy,
+    entrypoint: input.entrypoint,
+    versionId: resolved.version.id,
+    payload: input.payload,
+  })
   // Archived workspaces accept no new background runs (webhooks, cron,
   // issue/memory triggers, IM/API triggers, bots). Check before admission writes
   // any invocation or pending run row, or acknowledges the trigger.
-  const isBackgroundEntrypoint =
-    input.entrypoint === "trigger" ||
-    input.entrypoint === "schedule" ||
-    input.entrypoint === "http" ||
-    input.entrypoint === "bot"
-  const isBackgroundAdmission = input.triggeredBy
-    ? !isInteractiveRun(input.triggeredBy)
-    : isBackgroundEntrypoint
-  if (isBackgroundAdmission && scopedProjectId) {
+  if (!isAttendedStart(input.triggeredBy, input.entrypoint) && scopedProjectId) {
     const archived = await findArchivedWorkspace([scopedProjectId])
     if (archived) {
       throw new WorkflowAdmissionError(
@@ -517,6 +511,7 @@ export async function executeDeployedWorkflow(
     id: proposedRunId,
     workflowId: resolved.workflow.id,
     ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
+    origin,
     versionId: resolved.version.id,
     deploymentId: resolved.deployment.id,
     deploymentRevision: resolved.deployment.revision,
@@ -1097,6 +1092,10 @@ export async function retryWorkflowRun(
     requestedRunId,
     ...(seed.traceId ? { traceId: seed.traceId } : {}),
     triggeredBy: input.triggeredBy ?? { source: "ui" },
+    // The same work again: same conversation and project. Its directory is
+    // looked up anew, because the worktree of the first run may be gone.
+    ...(seed.origin?.sessionId ? { origin: { sessionId: seed.origin.sessionId } } : {}),
+    ...(seed.projectId ? { projectId: seed.projectId } : {}),
     ...(input.onAdmitted ? { onAdmitted: input.onAdmitted } : {}),
     ...(input.onPersisted ? { onPersisted: input.onPersisted } : {}),
     lineage: {

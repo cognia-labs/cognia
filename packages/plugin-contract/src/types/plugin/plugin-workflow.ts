@@ -21,12 +21,39 @@ import type {
   StepExecutionContext,
   StepExecutionResult,
   WorkflowNodeCategory,
+  WorkflowStepTarget,
 } from "../workflow/visual"
 import type { CapabilityId } from "../../lib/platform/capabilities"
+import type { PluginWorkspaceHandle } from "../../lib/plugin/workspace/acquire"
 import type { PluginIconName } from "./plugin-icon"
 
-/** Node executor function — same shape as built-in node executors. */
-export type PluginNodeExecuteFn = (ctx: StepExecutionContext) => Promise<StepExecutionResult>
+/** What a plugin node receives beside the step itself. */
+export interface PluginNodeContext extends StepExecutionContext {
+  /**
+   * Identity of this step's call into the plugin. Pass it to the APIs that ask
+   * where a call works (`ctx.persistentProcesses.start`, `ctx.files.deliver`):
+   * it stands for the run's directory and conversation.
+   */
+  invocationId?: string
+  /**
+   * The directory this run works in (`ctx.origin.workspaceRoot`) as a handle
+   * for `ctx.workspace`. Needs `filesystem:read`. Rejects when the run has no
+   * directory on this machine.
+   */
+  acquireRunWorkspace?: () => Promise<PluginWorkspaceHandle>
+}
+
+/** Node executor function: a built-in one, plus what the Host adds for a plugin. */
+export type PluginNodeExecuteFn = (ctx: PluginNodeContext) => Promise<StepExecutionResult>
+
+/**
+ * Name what a step is about to act on, from its resolved params. Only look
+ * things up here: nothing has been authorized yet. `null` means this step
+ * touches nothing that needs an answer.
+ */
+export type PluginNodeTargetFn = (
+  ctx: PluginNodeContext
+) => WorkflowStepTarget | null | Promise<WorkflowStepTarget | null>
 
 /**
  * A node definition the plugin contributes to the workflow editor catalog.
@@ -95,6 +122,20 @@ export interface PluginNodeDef {
   retryable?: boolean
   /** Per-node timeout (ms). Falls back to the workflow's default. */
   timeoutMs?: number
+  /**
+   * Set it when the step acts on something outside the workflow. The Host asks
+   * for the target before `execute`:
+   *
+   * - with somebody there, it asks once per run and target, and the answer
+   *   survives a restart;
+   * - for a schedule or a trigger, the target must have been allowed beforehand
+   *   for the published version that runs. Otherwise the step fails and says
+   *   where to allow it.
+   *
+   * `execute` receives the authorized target as `ctx.target`. It should still
+   * check that the target it reaches is that one.
+   */
+  target?: PluginNodeTargetFn
   /** The actual executor invoked by the orchestrator. */
   execute: PluginNodeExecuteFn
 }

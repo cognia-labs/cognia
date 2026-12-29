@@ -143,8 +143,9 @@ export default defineHostModule({
     // "Use" on a plugin's template; without it the template library opens.
     "workflow-from-template?",
   ],
-  // What an open editor holds and has not saved (`./editor/unsaved-edits.ts`).
-  tables: ["workflowUnsavedEdits"],
+  // What an open editor holds and has not saved (`./editor/unsaved-edits.ts`), and
+  // the targets published versions may act on (`./runtime/target-grants.ts`).
+  tables: ["workflowTargetGrants", "workflowUnsavedEdits"],
   // The companion pulls of the definitions and folders a paired client mirrors,
   // which hold back a row the client's queued Host write has not landed for yet.
   syncHandlers: {

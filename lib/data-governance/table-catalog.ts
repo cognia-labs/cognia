@@ -474,6 +474,7 @@ export const CORE_TABLE_NAMES = [
   "workflowReviews",
   "workflowRunEvents",
   "workflowRuns",
+  "workflowTargetGrants",
   "workflowUnsavedEdits",
   "workflowVersions",
   "workflowViewportBookmarks",

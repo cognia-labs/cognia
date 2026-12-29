@@ -33,13 +33,12 @@ import { announceEndedWaitpoints, cancelRunWaitpoints } from "@/lib/db/workflow-
 import { setDeadlineTimer } from "@/lib/utils/long-timer"
 import { decisionInOutput } from "@/lib/workflow/editor/node-handles"
 import type { WorkflowWaitpoint } from "@cognia/plugin-contract/types/workflow/waitpoint"
-import { resolveScopeProjectId } from "@/lib/db/project-scope"
 import {
   archivedWorkspaceRunMessage,
   findArchivedWorkspace,
   WORKSPACE_ARCHIVED_CODE,
 } from "@/lib/workspace/archived-workspace"
-import { isInteractiveRun } from "./risk-gate"
+import { isAttendedStart, resolveRunOrigin } from "./run-origin"
 import { DEFAULT_MAX_CONCURRENCY } from "@cognia/plugin-contract/types/workflow/visual"
 import type { PersistRunStateInput } from "@cognia/plugin-contract/types/workflow/visual"
 import { validateWorkflow, type ValidatedVisualWorkflow } from "@/lib/workflow/definition/validate"
@@ -85,6 +84,7 @@ import {
 } from "./step-executor"
 import { endsRun, isBudgetStop, needsHuman, StepRecordError } from "./run-stop"
 import { applyNodeRiskGate } from "./risk-gate"
+import { TargetNotAuthorizedError } from "./target-authorization"
 import { runLoopContainer } from "./loop-container"
 import { withStartInputs } from "./start-inputs"
 import { completionFollowsEdge, handleNodeFailure, isErrorEdge } from "./node-failure"
@@ -426,37 +426,25 @@ async function driveWorkflowRun(
     }),
     startedAt,
   })
-  // Workspace isolation (Dexie v86): a run belongs to the active workspace at
-  // trigger time. Shared workflow definitions, per-workspace run history.
-  const activeProjectId = await resolveScopeProjectId()
-  const triggerPayloadRecord =
-    trigger.payload && typeof trigger.payload === "object"
-      ? (trigger.payload as Record<string, unknown>)
-      : undefined
-  const payloadProjectId =
-    typeof triggerPayloadRecord?.projectId === "string" &&
-    triggerPayloadRecord.projectId.trim().length > 0
-      ? triggerPayloadRecord.projectId.trim()
-      : undefined
-  const projectId = existingRow?.projectId ?? payloadProjectId ?? activeProjectId
+  // Workflow definitions are shared; a run belongs to one workspace and works in
+  // one place. A re-entered run keeps those it was admitted with.
+  const placed = existingRow?.origin
+    ? { origin: existingRow.origin, projectId: existingRow.projectId }
+    : await resolveRunOrigin({
+        origin: input.origin,
+        projectId: existingRow?.projectId ?? input.projectId,
+        triggeredBy,
+        entrypoint: executionBinding?.entrypoint,
+        versionId: executionBinding?.versionId,
+        payload: trigger.payload,
+      })
+  const { origin, projectId } = placed
   // Archived workspaces accept no new background runs (webhooks, issue
   // events, memory triggers, IM/API/bot/schedule triggers). Runs already running
-  // finish, and interactive UI/desktop/chat runs stay untouched (`isInteractiveRun`).
-  const effectiveEntrypoint =
-    executionBinding?.entrypoint ?? existingRow?.executionBinding?.entrypoint
-  const isBackgroundEntrypoint =
-    effectiveEntrypoint === "trigger" ||
-    effectiveEntrypoint === "schedule" ||
-    effectiveEntrypoint === "http" ||
-    effectiveEntrypoint === "bot"
-  const effectiveTriggeredBy = triggeredBy ?? existingRow?.triggeredBy
+  // finish, with the runs they start; so do runs a person starts.
   const isFreshOrPending = !existingRow || existingRow.status === "pending"
-  const isBackgroundStart =
-    isFreshOrPending &&
-    (effectiveTriggeredBy !== undefined
-      ? !isInteractiveRun(effectiveTriggeredBy)
-      : isBackgroundEntrypoint)
-  if (isBackgroundStart && projectId) {
+  const startedByNobody = !isAttendedStart(triggeredBy, executionBinding?.entrypoint)
+  if (isFreshOrPending && startedByNobody && projectId) {
     const archived = await findArchivedWorkspace([projectId])
     if (archived) {
       const message = archivedWorkspaceRunMessage(archived)
@@ -493,6 +481,7 @@ async function driveWorkflowRun(
     lineage,
     securityContext,
     projectId,
+    origin,
     status: "running",
     triggerKind: trigger.kind,
     ...(trigger.triggerId ? { triggerId: trigger.triggerId } : {}),
@@ -1058,8 +1047,8 @@ async function driveWorkflowRun(
         // Someone at this device started it, at whichever trigger: a run that
         // names nobody counts only when it is a manual one.
         isFreshOrPending &&
-          !isBackgroundStart &&
-          (effectiveTriggeredBy !== undefined || trigger.kind === "trigger.manual")
+          !startedByNobody &&
+          (triggeredBy !== undefined || trigger.kind === "trigger.manual")
       )
     } catch (error) {
       approvalError = error instanceof Error ? error.message : String(error)
@@ -1454,6 +1443,7 @@ async function driveWorkflowRun(
             workflow: validated as VisualWorkflow,
             node,
             runId,
+            attended: origin.attended,
             ...(triggeredBy ? { triggeredBy } : {}),
             approvedApprovalIds: approvedApprovals,
             signal: stepAc.signal,
@@ -1488,6 +1478,7 @@ async function driveWorkflowRun(
                 traceId,
                 lineage,
                 securityContext,
+                origin,
                 ...(projectId ? { projectId } : {}),
                 ...(executionBinding ? { executionBinding } : {}),
                 ...(triggeredBy ? { triggeredBy } : {}),
@@ -1510,6 +1501,7 @@ async function driveWorkflowRun(
                 traceId,
                 lineage,
                 securityContext,
+                origin,
                 ...(projectId ? { projectId } : {}),
                 ...(executionBinding ? { executionBinding } : {}),
               })
@@ -1663,7 +1655,12 @@ async function driveWorkflowRun(
         // errorPolicy: "stop" (default) — abort the whole run so concurrent
         // siblings observing ac.signal cancel early. Subsequent throws after
         // firstFailure are ignored.
-        if (!firstFailure) firstFailure = { stepId, err }
+        if (!firstFailure)
+          firstFailure = {
+            stepId,
+            err,
+            ...(err instanceof TargetNotAuthorizedError ? { code: err.code } : {}),
+          }
         ac.abort(errorObj)
       } finally {
         ac.signal.removeEventListener("abort", onRunAbort)
@@ -1873,6 +1870,8 @@ async function driveWorkflowRun(
             error: { stepId, message, code: errorCode },
             secretResolver: input.secretResolver,
             signal: input.signal,
+            origin,
+            ...(projectId ? { projectId } : {}),
           })
         }
       } catch {

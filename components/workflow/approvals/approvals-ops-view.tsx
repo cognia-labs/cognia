@@ -50,6 +50,7 @@ import {
   type ApprovalDecision,
 } from "@/lib/workflow/runtime/approval-registry"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
+import { RefusedTargets } from "./workflow-targets"
 import type { WorkflowWaitpointStatus } from "@cognia/plugin-contract/types/workflow/waitpoint"
 
 function statusBadgeVariant(
@@ -202,6 +203,8 @@ export function WorkflowApprovalsOpsView() {
             </CardContent>
           </Card>
         </div>
+
+        <RefusedTargets />
 
         {/* Multi-facet filter bar */}
         <div className="flex flex-wrap items-center gap-2">

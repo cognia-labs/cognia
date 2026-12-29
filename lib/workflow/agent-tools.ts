@@ -63,6 +63,7 @@ export const toolFamily: ModuleToolFamily = {
     const { executeRunWorkflowTyped } = await import("./publish/run-workflow-typed-tool")
     return executeRunWorkflowTyped(args, {
       executionRunId: call.executionRunId,
+      ...(call.sessionId ? { sessionId: call.sessionId } : {}),
       ...(call.signal ? { signal: call.signal } : {}),
     })
   },

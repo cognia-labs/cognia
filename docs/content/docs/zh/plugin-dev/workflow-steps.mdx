@@ -1,0 +1,105 @@
+---
+title: 工作流步骤
+description: 插件的工作流节点能从所属运行得到什么：运行的目录和会话、步骤要操作的目标以及由谁允许，还有插件如何启动自己的运行。
+---
+
+# 工作流步骤
+
+插件用 `ctx.workflow.registerNode` 向工作流编辑器添加节点。
+运行中的每个步骤都会由 Host 调用它的 `execute`。
+本页说明步骤能从所属运行得到什么（[ADR-0285](../adr/0285-a-workflow-run-carries-where-it-came-from)）。
+
+## 运行在哪里工作
+
+运行会保存自己的启动位置。
+请从步骤上下文读取，不要使用屏幕上打开的文件夹。
+
+| 字段 | 含义 |
+| --- | --- |
+| `step.origin.workspaceRoot` | 运行的目录。从工作树里的会话启动时，就是那个工作树。 |
+| `step.origin.sessionId` | 启动该运行的会话（如果有）。 |
+| `step.origin.versionId` | 正在运行的已发布版本。草稿没有此字段。 |
+| `step.origin.attended` | 是否有人可以回答。定时、触发以及由它们启动的运行为 `false`。 |
+| `step.projectId` | 运行所属的项目。 |
+| `step.invocationId` | 本次调用的标识。传给需要知道调用位置的 API。 |
+| `step.acquireRunWorkspace()` | 以 `ctx.workspace` 句柄的形式返回运行的目录。需要 `filesystem:read`。 |
+
+运行在本机没有目录时，`acquireRunWorkspace` 会拒绝。
+错误信息会说明缺少什么，步骤不会重试。
+
+```ts title="src/index.ts"
+ctx.workflow.registerNode({
+  kind: "action.preview",
+  typeVersion: 1,
+  category: "action",
+  label: "Start preview",
+  description: "Starts the preview server of the run's project",
+  iconName: "Play",
+  paramsSchema: { type: "object" },
+  async execute(step) {
+    const server = await ctx.persistentProcesses.start("preview", {
+      invocationId: step.invocationId,
+    })
+    return { output: { instanceId: server.instanceId } }
+  },
+})
+```
+
+## 操作外部对象的步骤
+
+步骤要操作设备、账号或另一台机器时，请设置 `target`。
+Host 会在 `execute` 之前调用它，并自己请求许可。
+
+```ts title="src/index.ts"
+ctx.workflow.registerNode({
+  kind: "action.tap",
+  typeVersion: 1,
+  category: "action",
+  label: "Tap",
+  description: "Taps a point on a phone",
+  iconName: "Smartphone",
+  paramsSchema: {
+    type: "object",
+    required: ["device"],
+    properties: { device: { type: "string" }, x: { type: "number" }, y: { type: "number" } },
+  },
+  async target(step) {
+    const phone = await findPhone(step.params.device)
+    return { id: phone.serial, label: phone.name, action: "Tap the screen" }
+  },
+  async execute(step) {
+    await tap(step.target!.id, step.params)
+    return { output: null }
+  },
+})
+```
+
+| 运行的启动方式 | 结果 |
+| --- | --- |
+| 由人启动 | 每个目标在该次运行中询问一次。重启后答案仍然有效。 |
+| 由定时或触发启动 | 必须事先对已发布版本允许该目标。否则步骤以 `target-not-allowed-unattended` 失败。 |
+
+可以在工作流的发布设置里允许目标，也可以在审批页面的已停止运行列表里允许。
+许可只对一个版本和一个目标有效。
+新版本从全部关闭开始。
+
+`target` 的规则：
+
+- 同一对象始终使用同一个 `id`，例如序列号。长度为 1 到 200 个字符。
+- 只做查询。此时还没有任何许可。
+- 在 30 秒内返回。
+- 步骤不涉及需要许可的对象时，返回 `null`。
+- 在 `execute` 中操作 `step.target`，并确认它仍是同一个对象。
+
+## 启动运行
+
+`ctx.workflow.runWorkflow` 在发起调用的会话或目录里启动运行。
+
+| 字段 | 含义 |
+| --- | --- |
+| `sessionId` | 运行所属的会话，用于调用本身没有说明的情况。 |
+| `invocationId` | 运行来自哪次调用，用于插件稍后才启动的情况。 |
+| `runId` | 自定义 id。不能是已有运行的 id。 |
+
+插件不能指定运行哪个已发布版本，也不能声称有人在场。
+从定时运行的步骤里启动的运行，同样没有人可以询问。

@@ -1,6 +1,7 @@
 /** Portable workflow execution contracts. Runtime calls live on `ctx.workflow`. */
 
 export type {
+  PluginRunWorkflowInput,
   RunWorkflowInput,
   RunWorkflowResult,
 } from "@cognia/plugin-contract/lib/workflow/runtime/orchestrator"

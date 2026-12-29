@@ -382,6 +382,7 @@ async function runStepWork(
           },
           triggerKind: "trigger.manual",
           payload: step.params.triggerPayload ?? {},
+          ...(runCtx.plan.sessionId ? { origin: { sessionId: runCtx.plan.sessionId } } : {}),
           signal,
         })
       } catch (error) {

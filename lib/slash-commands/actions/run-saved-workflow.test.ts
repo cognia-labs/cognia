@@ -101,8 +101,11 @@ describe("handleRunWorkflow", () => {
     const ctx = makeCtx("Daily Report")
     await handleRunWorkflow(ctx)
     expect(runWorkflow).toHaveBeenCalledTimes(1)
-    const arg = runWorkflow.mock.calls[0][0] as unknown as { triggeredBy: { source: string } }
-    expect(arg.triggeredBy.source).toBe("chat")
+    expect(runWorkflow.mock.calls[0][0]).toMatchObject({
+      triggeredBy: { source: "chat" },
+      // The run works where this conversation does.
+      origin: { sessionId: "s1" },
+    })
     const chip = (ctx.pushSystemMessage as jest.Mock).mock.calls[0][0]
     expect(chip).toMatchObject({ kind: "slash-result", commandId: "workflow" })
   })

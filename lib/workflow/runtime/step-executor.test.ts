@@ -16,6 +16,7 @@ import "@/lib/workflow/nodes/data/flow"
 import { getExecutor, registerNodeExecutor } from "@/lib/workflow/nodes/registry"
 import { IdempotencyCache } from "./idempotency"
 import { createRunLogger, listRunEvents } from "./event-log"
+import { targetGrantId } from "./target-grants"
 import { NoopSecretResolver } from "./secret-resolver"
 import { CircuitOpenError, resetCircuitBreaker } from "./circuit-breaker"
 import { addPluginCatalogEntry, __resetPluginCatalogForTesting } from "@/lib/workflow/nodes/catalog"
@@ -1331,5 +1332,116 @@ describe("runStep routing replay (resume)", () => {
     })
     expect(replayed).toMatchObject({ fromCache: true, route: "error" })
     expect(execSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe("a step that names what it acts on", () => {
+  const kind = "demo.action.tap" as WorkflowNode["type"]
+  const execute = jest.fn(async (ctx: StepExecutionContext) => ({ output: { on: ctx.target } }))
+  const target = jest.fn<Promise<unknown>, [StepExecutionContext]>()
+  const phone = { id: "phone-1", label: "Test phone" }
+
+  async function tapInput(over: Partial<RunStepInput> = {}): Promise<RunStepInput> {
+    registerNodeExecutor({
+      kind,
+      typeVersion: 1,
+      pluginId: "demo",
+      execute,
+      target: target as never,
+    })
+    const tap: WorkflowNode = { ...node, type: kind, data: { label: "Tap", params: { x: 3 } } }
+    const input = await buildInput({})
+    return {
+      ...input,
+      node: tap,
+      workflow: { ...input.workflow, nodes: [tap] },
+      retryPolicy: { attempts: 1, backoff: "fixed", baseMs: 0 },
+      origin: { attended: false, versionId: "v1", workspaceRoot: "/repo/tree" },
+      ...over,
+    }
+  }
+  const allow = () =>
+    getDb().workflowTargetGrants.put({
+      id: targetGrantId({ versionId: "v1", pluginId: "demo", targetId: phone.id }),
+      workflowId: "wf",
+      versionId: "v1",
+      pluginId: "demo",
+      targetId: phone.id,
+      label: phone.label,
+      askedAt: 1,
+      allowedAt: 1,
+    })
+
+  beforeEach(() => {
+    execute.mockReset().mockImplementation(async (ctx) => ({ output: { on: ctx.target } }))
+    target.mockReset().mockResolvedValue(phone)
+  })
+
+  it("does not run where nobody allowed it, and says so in the log", async () => {
+    await expect(runStep(await tapInput())).rejects.toMatchObject({
+      code: "target-not-allowed-unattended",
+    })
+    expect(execute).not.toHaveBeenCalled()
+    expect((await listRunEvents("run_1")).map((event) => event.type)).toContain("step_failed")
+  })
+
+  it("hands an allowed target to the step, with the run's directory", async () => {
+    await allow()
+    expect(await runStep(await tapInput())).toMatchObject({ output: { on: phone } })
+    expect(target).toHaveBeenCalledWith(
+      expect.objectContaining({
+        params: { x: 3 },
+        origin: expect.objectContaining({ workspaceRoot: "/repo/tree" }),
+      })
+    )
+  })
+
+  it("asks what the target is once, however often the step is tried", async () => {
+    await allow()
+    execute.mockRejectedValueOnce(new Error("busy"))
+    const input = await tapInput({ retryPolicy: { attempts: 2, backoff: "fixed", baseMs: 0 } })
+    await runStep(input)
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(target).toHaveBeenCalledTimes(1)
+  })
+
+  it("runs without asking when the step says it acts on nothing", async () => {
+    target.mockResolvedValue(null)
+    expect((await runStep(await tapInput())).output).toEqual({ on: undefined })
+    expect(await getDb().workflowTargetGrants.count()).toBe(0)
+  })
+
+  it.each([
+    ["fails to name one", () => target.mockRejectedValue(new Error("no device")), "no device"],
+    ["names one badly", () => target.mockResolvedValue({ id: "x" }), "without a label"],
+  ])("does not run when the plugin %s", async (_, arrange, message) => {
+    arrange()
+    await expect(runStep(await tapInput())).rejects.toThrow(message)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it("does not wait forever for a plugin that never names one", async () => {
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "queueMicrotask", "nextTick"] })
+    try {
+      const input = await tapInput()
+      target.mockImplementation(() => new Promise(() => {}))
+      const step = expect(runStep(input)).rejects.toThrow(/timed out|timeout/i)
+      while (!target.mock.calls.length) await new Promise((resolve) => setImmediate(resolve))
+      for (let i = 0; i < 40; i++) {
+        jest.advanceTimersByTime(1_000)
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+      await step
+      expect(execute).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("asks nothing when the output is pinned", async () => {
+    const input = await tapInput({ honorPinData: true })
+    input.workflow = { ...input.workflow, pinData: { n1: { output: "pinned" } } as never }
+    await runStep(input)
+    expect(target).not.toHaveBeenCalled()
   })
 })

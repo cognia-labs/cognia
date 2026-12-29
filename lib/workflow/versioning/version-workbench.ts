@@ -2,6 +2,7 @@ import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
 import { getWorkflow } from "@/lib/db/workflows"
 import { deleteUnusedHttpCredentials } from "@/lib/workflow/credentials/unused-credentials"
+import { forgetTargets } from "@/lib/workflow/runtime/target-grants"
 import { workflowContentOf } from "@/lib/workflow/definition/content"
 import { updateWorkflowWithPublication } from "@/lib/workflow/publish/publication-lifecycle"
 import { lockedVersionIds } from "@/lib/workflow/versioning/locked-versions"
@@ -184,6 +185,7 @@ export async function deleteWorkflowVersion(workflowId: string, versionId: strin
       db.workflowInvocations,
       db.workflowRuns,
       db.workflowConversations,
+      db.workflowTargetGrants,
     ],
     async () => {
       // Single atomic check + delete inside the rw transaction avoids running
@@ -191,6 +193,7 @@ export async function deleteWorkflowVersion(workflowId: string, versionId: strin
       const latest = await getWorkflowVersionDetails(workflowId, versionId)
       if (!latest.deletable) throw new WorkflowVersionInUseError(latest.deleteBlockers)
       await db.workflowVersions.delete(versionId)
+      await forgetTargets({ versionId })
       return latest.version
     }
   )

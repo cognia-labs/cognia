@@ -567,6 +567,10 @@ registerNodeExecutor({
           parentStepId: ctx.stepId,
         },
         securityContext: ctx.securityContext,
+        // The child works where its parent does, and nobody is there to answer
+        // it if nobody was there for the parent. Its version is its own.
+        ...(ctx.origin ? { origin: ctx.origin } : {}),
+        ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
       })
     } catch (error) {
       if (error instanceof WorkflowAdmissionError) {

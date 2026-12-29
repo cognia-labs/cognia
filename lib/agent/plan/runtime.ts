@@ -1072,6 +1072,7 @@ class PlanRuntime {
         },
         runId,
         signal: ac.signal,
+        ...(executing.sessionId ? { origin: { sessionId: executing.sessionId } } : {}),
       })
       const status = await this.settleOwnRun(planId, result)
       // Step-failure auto-replan (ADR-0045 §4): when a client is supplied and

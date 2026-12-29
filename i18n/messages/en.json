@@ -76492,6 +76492,18 @@
       },
       "subtitle": "Review and resolve pending approval nodes and risk gates across all workflows.",
       "systemActor": "system",
+      "targets": {
+        "allow": "Allow for this version",
+        "failed": "The answer could not be saved",
+        "hint": "Steps of this version act on these. A run you start asks you first. A scheduled or triggered run may use only what you turn on here. A new version starts with everything off.",
+        "keepBlocked": "Keep blocked",
+        "openRun": "Open run",
+        "refusedAt": "A run was stopped on {date}",
+        "refusedHint": "A scheduled or triggered run stopped before it acted on these. Allow one for the published version, then run the workflow again.",
+        "refusedTitle": "Runs that had nobody to ask",
+        "sourceAction": "{plugin} · {action}",
+        "title": "Runs nobody watches"
+      },
       "title": "Workflow Approvals",
       "toast": {
         "alreadyDecided": "This approval was already decided.",

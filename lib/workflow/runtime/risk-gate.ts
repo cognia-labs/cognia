@@ -4,11 +4,9 @@
  * Before the orchestrator runs a risky node, this asks a human — unless the
  * workflow already asks one upstream. It is the workflow surface's expression of
  * the same thesis as Phases 1 and 2: classify deterministically, then raise the
- * checkpoint the surface already has. There is no new gate mechanism here — the
- * wait is `action.approval.request`'s own machinery
- * (`registerPendingApproval` + a `step.long_running.checkpoint` + `subscribeWake`),
- * reused verbatim so an auto-gate resumes after a crash exactly like an authored
- * approval node does, and the same pending-approval UI answers it.
+ * checkpoint the surface already has (`./run-question.ts`), so an auto-gate
+ * resumes after a crash exactly like an authored approval node does, and the same
+ * pending-approval UI answers it.
  *
  * Three rules:
  *
@@ -32,27 +30,16 @@ import type {
   WorkflowNode,
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
-import { listRunEvents, appendEvent } from "./event-log"
-import { findApprovalCheckpoint } from "./long-step-runner"
-import {
-  approvalId,
-  registerPendingApproval,
-  type ApprovalResponse,
-  type PendingApproval,
-} from "./approval-registry"
-import { waitForWorkflowWaitpoint } from "./waitpoint-repository"
-import { notifyApprovalRequested, notifyApprovalResolved } from "./approval-notify"
+import { approvalId } from "./approval-registry"
 import { ancestorsOf } from "./run-single-node"
 import { classifyNodeRisk } from "./node-risk"
+import { askDuringRun } from "./run-question"
 
 /**
  * Distinct from `APPROVAL_CHECKPOINT_KEY` so a resumed run can tell an
  * auto-gate apart from an authored approval node on the same step id.
  */
 export const RISK_GATE_CHECKPOINT_KEY = "risk-gate"
-
-/** Wait budget before an unanswered gate rejects. Mirrors the approval node. */
-const DEFAULT_TIMEOUT_MS = 3_600_000
 
 /** The trigger sources with a human in front of the app. */
 const INTERACTIVE_SOURCES: ReadonlyArray<WorkflowTriggeredFrom["source"]> = [
@@ -79,6 +66,12 @@ export interface RiskGateInput {
   node: WorkflowNode
   runId: string
   triggeredBy?: WorkflowTriggeredFrom
+  /**
+   * Whether somebody is there to answer, from the run's origin. A child run and
+   * a failure handler name no trigger of their own, so `triggeredBy` alone would
+   * leave them waiting for a person who was never there.
+   */
+  attended?: boolean
   /**
    * `action.approval.request` node ids that executed and were approved in the
    * scope this node runs in (the run, plus the enclosing loop iterations).
@@ -170,88 +163,33 @@ export async function applyNodeRiskGate(input: RiskGateInput): Promise<void> {
   const surfaces = assessment.surfaces.map((s) => s.id).join(", ")
 
   // ── Headless: fail closed ──
-  if (triggeredBy && !isInteractiveRun(triggeredBy)) {
+  if (!(input.attended ?? isInteractiveRun(triggeredBy))) {
     throw new RiskGateRejected(
       node.id,
-      `Node ${node.id} (${node.type}) touches ${assessment.reason} and this run is headless (source=${triggeredBy.source}); add an action.approval.request upstream, run it interactively, or set riskGating=false on the workflow`
+      `Node ${node.id} (${node.type}) touches ${assessment.reason} and nobody is there to answer it (source=${triggeredBy?.source ?? "parent run"}); add an action.approval.request upstream, run it interactively, or set riskGating=false on the workflow`
     )
   }
 
-  // ── Interactive: reuse the approval node's wait, verbatim ──
-  const id = approvalId(runId, input.stepKey ?? node.id)
-
-  let requestedAt = Date.now()
-  let fresh = true
-  try {
-    const events = await listRunEvents(runId, "step.long_running.checkpoint")
-    const prior = findApprovalCheckpoint(events, node.id, RISK_GATE_CHECKPOINT_KEY, id)
-    if (prior) {
-      requestedAt = prior.requestedAt
-      fresh = false
-    }
-  } catch {
-    // No readable event log (unit-level runs) — treat as fresh.
-  }
-
-  const timeoutAt = requestedAt + DEFAULT_TIMEOUT_MS
-  const entry: PendingApproval = {
-    approvalId: id,
+  // ── Interactive: ask, and wait for the answer ──
+  const answer = await askDuringRun({
+    approvalId: approvalId(runId, input.stepKey ?? node.id),
     runId,
     workflowId: workflow.id,
     stepId: node.id,
     title: `Approve ${node.type}?`,
     message: `This step touches ${surfaces}. Approve to run it, or reject to stop the run.`,
-    requestedAt,
-    timeoutAt,
-    kind: "risk_gate",
-  }
-
-  await registerPendingApproval(entry)
-  if (fresh) {
-    try {
-      await appendEvent({
-        runId,
-        stepId: node.id,
-        type: "step.long_running.checkpoint",
-        payload: {
-          checkpointKey: RISK_GATE_CHECKPOINT_KEY,
-          state: { approvalId: id, requestedAt },
-        },
-      })
-    } catch (err) {
-      console.warn("risk gate: checkpoint persistence failed", err)
-    }
-    await notifyApprovalRequested(entry)
-  }
-
-  // The durable row decides, even past the deadline: a decision persisted in
-  // time stands after a late resume, and a still-pending row past its
-  // deadline is expired by the wait itself (an unanswered gate is a
-  // rejection, never a silent pass).
-  const waitpoint = await waitForWorkflowWaitpoint(id, { signal, cancelOnAbort: true })
-  if (waitpoint.status === "timed_out" || waitpoint.status === "cancelled") {
-    // Tell foreground devices the question is gone before the gate refuses.
-    void notifyApprovalResolved(entry, waitpoint.status)
-  }
-  if (waitpoint.status === "timed_out") {
-    throw new RiskGateRejected(node.id, `Risk gate for ${node.id} timed out unanswered`)
-  }
-  if (waitpoint.status === "cancelled") {
-    throw new RiskGateRejected(node.id, `Risk gate for ${node.id} was cancelled`)
-  }
-  const resolution = waitpoint.resolution
-  if (!resolution || (resolution.outcome !== "approved" && resolution.outcome !== "rejected")) {
-    throw new RiskGateRejected(node.id, `Risk gate for ${node.id} has an invalid decision`)
-  }
-  const response: ApprovalResponse = {
-    decision: resolution.outcome,
-    respondedBy: resolution.respondedBy ?? "unknown",
-  }
-  void notifyApprovalResolved(entry, response.decision)
-  if (response.decision !== "approved") {
-    throw new RiskGateRejected(
-      node.id,
-      `Risk gate for ${node.id} (${surfaces}) rejected by ${response.respondedBy}`
-    )
-  }
+    checkpointKey: RISK_GATE_CHECKPOINT_KEY,
+    signal,
+    withdrawOnAbort: true,
+  })
+  if (answer.outcome === "approved") return
+  throw new RiskGateRejected(
+    node.id,
+    {
+      timed_out: `Risk gate for ${node.id} timed out unanswered`,
+      cancelled: `Risk gate for ${node.id} was cancelled`,
+      invalid: `Risk gate for ${node.id} has an invalid decision`,
+      rejected: `Risk gate for ${node.id} (${surfaces}) rejected by ${answer.respondedBy}`,
+    }[answer.outcome]
+  )
 }

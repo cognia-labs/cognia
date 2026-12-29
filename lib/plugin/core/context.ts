@@ -125,6 +125,7 @@ import {
 import { resolvePluginHostRuntime } from "@/lib/plugin/runtime/host-runtime"
 import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type {
+  PluginNodeContext,
   PluginNodeDef,
   PluginTriggerDef,
   PluginTriggerEmitOptions,
@@ -140,6 +141,7 @@ import { pluginParamsSchemaProblems } from "@/lib/workflow/nodes/plugin-params"
 import { runTriggerPassthrough } from "@/lib/workflow/nodes/triggers/passthrough"
 import {
   isWorkflowNodeKind,
+  type StepExecutionContext,
   type WorkflowNodeKind,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { registerMcpServerPreset } from "@/lib/plugin/registries/mcp-server-preset-registry"
@@ -201,10 +203,11 @@ import { createDocsProvidersAPI } from "../api/docs-providers-api"
 import { createSyncAPI } from "../api/sync-api"
 import { createPromptsAPI } from "../api/prompts-api"
 import { createAgentConfigAPI } from "../api/agent-config-api"
-import { createWorkspaceAPI } from "../api/workspace-api"
+import { acquireRunWorkspace, createWorkspaceAPI } from "../api/workspace-api"
 import { createModalAPI } from "../api/modal-api"
 import { createWebviewAPI } from "../api/webview-api"
 import { pluginChildRunOrigin, pluginExecutionContext } from "./invocation-identity"
+import { captureInvocationRoot, openInvocationRoot } from "./invocation-root"
 import { createAuthAPI, getHostPkceTokenRequestExemptKeys } from "../api/auth-api"
 import { createUriAPI } from "../api/uri-api"
 import { createRemoteDesktopAPI } from "../api/remote-desktop-api"
@@ -4469,22 +4472,50 @@ function reviewParamsSchema(
   }
 }
 
+/**
+ * Call into a plugin for one workflow step. The call is an invocation like a
+ * tool call: APIs that ask where a call works get the run's directory and
+ * conversation, not what is on screen.
+ */
+async function callPluginNode<T>(
+  pluginId: string,
+  ctx: StepExecutionContext,
+  call: (ctx: PluginNodeContext) => T | Promise<T>
+): Promise<T> {
+  const invocationId = nanoid()
+  const executionRunId = `execution:workflow:${ctx.runId}`
+  const close = openInvocationRoot(
+    invocationId,
+    captureInvocationRoot({ workspaceRoot: ctx.origin?.workspaceRoot ?? null }),
+    { executionRunId, sessionId: ctx.origin?.sessionId }
+  )
+  try {
+    const identity = { executionRunId, invocationId }
+    return await withPluginContentDispatch(pluginId, identity, () =>
+      call({
+        ...ctx,
+        invocationId,
+        acquireRunWorkspace: () => acquireRunWorkspace(pluginId, ctx),
+      })
+    )
+  } finally {
+    close()
+  }
+}
+
 export function createWorkflowAPI(pluginId: string): PluginWorkflowAPI {
   return {
     ...createWorkflowAuthorAPI(pluginId),
     registerNode(def: PluginNodeDef): () => void {
       const kind = contributedKind(pluginId, def.kind)
+      const { target } = def
       const executor: NodeExecutorRegistration = {
         kind,
         typeVersion: def.typeVersion,
-        execute: (ctx) =>
-          withPluginContentDispatch(
-            pluginId,
-            {
-              executionRunId: `execution:workflow:${ctx.runId}`,
-            },
-            () => def.execute(ctx)
-          ),
+        execute: (ctx) => callPluginNode(pluginId, ctx, (call) => def.execute(call)),
+        ...(target
+          ? { target: (ctx) => callPluginNode(pluginId, ctx, (call) => target.call(def, call)) }
+          : {}),
         retryable: def.retryable,
         timeoutMs: def.timeoutMs,
         // Tag the owner so the registry's first-wins-cross-plugin policy can

@@ -202,7 +202,7 @@ export interface PersistentProcessStartOptions {
   workspace?: Pick<PluginWorkspaceHandle, "root"> | { sessionId: string }
   /** Directory inside the workspace. Default: its root. */
   directory?: string
-  /** The id that the Host gave the tool call (`context.invocationId`). */
+  /** The id that the Host gave the tool call or workflow step (`context.invocationId`). */
   invocationId?: string
   params?: Record<string, unknown>
 }

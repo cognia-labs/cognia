@@ -7,6 +7,7 @@ import type {
   TriggerEvent,
   VisualWorkflow,
   WorkflowRunLineage,
+  WorkflowRunOrigin,
   WorkflowRunSecurityContext,
   WorkflowTriggeredFrom,
 } from "../../../types/workflow/visual"
@@ -51,6 +52,13 @@ export interface RunWorkflowInput {
    */
   triggeredBy?: WorkflowTriggeredFrom
   /**
+   * What the caller knows about where the run came from; the rest is worked out
+   * at admission.
+   */
+  origin?: Partial<WorkflowRunOrigin>
+  /** The project of the run this one belongs to. */
+  projectId?: string
+  /**
    * Honor `workflow.pinData` — pinned nodes return their frozen value instead
    * of executing. Set ONLY for editor manual runs ("Run" / "Run this step");
    * never for production triggers. Threaded into every `runStep`.
@@ -87,6 +95,26 @@ export interface RunWorkflowInput {
   suppressCatch?: boolean
   /** Called after the durable run row exists, before any step executes. */
   onPersisted?: (runId: string) => void
+}
+
+/**
+ * What a plugin says about a run it starts. The Host decides the rest: the
+ * published version, the project, the directory, and whether somebody is there
+ * to answer are never taken from the plugin.
+ */
+export interface PluginRunWorkflowInput extends Omit<
+  RunWorkflowInput,
+  "executionBinding" | "origin" | "projectId"
+> {
+  /** A new run's id. One that already names a run is refused. */
+  runId?: string
+  /**
+   * The conversation the run belongs to. It works in that conversation's
+   * directory. Without it, the run belongs to the tool call it starts from.
+   */
+  sessionId?: string
+  /** The tool call it starts from, when the plugin has several at once. */
+  invocationId?: string
 }
 
 export interface RunWorkflowResult {

@@ -6,6 +6,7 @@ import { defaultWorkflowAppDraft } from "@/lib/db/workflow-apps"
 import { createWorkflow, getWorkflow, updateWorkflow } from "@/lib/db/workflows"
 import { parseWorkflowImport, parseWorkflowsImport } from "@/lib/workflow/editor/workflow-json"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
+import { listVersionTargets, recordTarget } from "@/lib/workflow/runtime/target-grants"
 import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
 import type { WorkflowInvocation } from "@cognia/plugin-contract/types/workflow/deployment"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
@@ -132,6 +133,25 @@ describe("workflow version workbench", () => {
 
     expect(await getDb().workflowVersions.get(first.versionId)).toBeUndefined()
     expect(mockDeleteUnusedKeys).toHaveBeenCalledWith([expect.objectContaining({ name: "First" })])
+  })
+
+  it("forgets what the deleted version was allowed to act on, and only that", async () => {
+    const workflow = await createWorkflow({ name: "First", nodes: [], edges: [] })
+    const first = await publishWorkflow(workflow.id, 10)
+    await updateWorkflow(workflow.id, { name: "Second" })
+    const second = await publishWorkflow(workflow.id, 20)
+    for (const versionId of [first.versionId, second.versionId])
+      await recordTarget({
+        workflowId: workflow.id,
+        versionId,
+        pluginId: "p",
+        target: { id: "phone", label: "Phone" },
+      })
+
+    await deleteWorkflowVersion(workflow.id, first.versionId)
+
+    expect(await listVersionTargets(first.versionId)).toEqual([])
+    expect(await listVersionTargets(second.versionId)).toHaveLength(1)
   })
 
   it("reports references and refuses to delete versions used by app releases", async () => {

@@ -72,8 +72,9 @@ export async function resolveFsRoot(ctx: StepExecutionContext): Promise<Resolved
   let allowed: (root: WorkspaceRoot) => boolean = () => true
   if (mode === "project") {
     const named = trimmedString(params, "projectId")
-    const projectId = named ?? ctx.projectId
-    const root = projectId && (await workspaceFolder(projectId, "action.fs"))
+    const root = named
+      ? await workspaceFolder(named, "action.fs")
+      : await runFolder(ctx, "action.fs")
     if (root) return { root, mode }
     if (named) throw nonRetryable(noFolderMessage("action.fs", named))
     allowed = ({ source }) => source === "headless-workspaces-dir"
@@ -120,6 +121,19 @@ export async function workspaceFolder(
     )
   }
   return workspace.folder
+}
+
+/**
+ * The directory a run works in, for a step that names no workspace: the one it
+ * was admitted with, which for a run from a conversation is that conversation's
+ * own worktree, else the folder of the run's workspace.
+ */
+export async function runFolder(
+  ctx: Pick<StepExecutionContext, "origin" | "projectId">,
+  kind: string
+): Promise<string | undefined> {
+  if (ctx.origin?.workspaceRoot) return ctx.origin.workspaceRoot
+  return ctx.projectId ? workspaceFolder(ctx.projectId, kind) : undefined
 }
 
 /**

@@ -81,6 +81,7 @@ import type {
   WorkflowPublication,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
+import { VersionTargets } from "@/components/workflow/approvals/workflow-targets"
 import { HostPublishSection } from "./host-publish-section"
 import {
   EMPTY_VERSION_LABEL,
@@ -468,6 +469,7 @@ function LocalPublishSection({
           </div>
         </div>
       )}
+      {activeVersionId ? <VersionTargets versionId={activeVersionId} /> : null}
       {stagingDeployment?.status === "active" ? (
         <div
           className="space-y-1.5 rounded border border-border bg-muted/30 p-2 text-[11px]"

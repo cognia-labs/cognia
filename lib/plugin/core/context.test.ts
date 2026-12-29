@@ -829,7 +829,12 @@ describe("createPluginContext", () => {
         await getExecutor("test-plugin.action.format" as never, 1)!.execute({
           runId: "service-workflow",
         } as never)
-        expect(seen).toEqual([{ executionRunId: "execution:workflow:service-workflow" }])
+        expect(seen).toEqual([
+          {
+            executionRunId: "execution:workflow:service-workflow",
+            invocationId: expect.any(String),
+          },
+        ])
         expect(pluginExecutionContext("test-plugin")).toBeUndefined()
 
         dispose()

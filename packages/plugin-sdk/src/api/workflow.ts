@@ -15,8 +15,10 @@
 export { prefixPluginKind } from "@cognia/plugin-contract/lib/plugin/bridge/kind-prefix"
 
 export type {
+  PluginNodeContext,
   PluginNodeDef,
   PluginNodeExecuteFn,
+  PluginNodeTargetFn,
   PluginTriggerDef,
   PluginTriggerHandle,
   PluginTriggerStartContext,
@@ -43,5 +45,7 @@ export type {
   WorkflowNode,
   WorkflowNodeData,
   WorkflowNodeKind,
+  WorkflowRunOrigin,
+  WorkflowStepTarget,
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"

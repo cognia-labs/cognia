@@ -365,10 +365,12 @@ registerNodeExecutor({
           signal: ctx.signal,
           reason: "workflow:action.plugin.invoke",
           executionRunId: `execution:workflow:${ctx.runId}`,
-          // The run's workspace, not the one on screen when this step runs.
-          ...(ctx.projectId
-            ? { workspaceRoot: (await findWorkspace(ctx.projectId))?.folder ?? null }
-            : {}),
+          // The run's directory, not the one on screen when this step runs.
+          ...(ctx.origin?.workspaceRoot
+            ? { workspaceRoot: ctx.origin.workspaceRoot }
+            : ctx.projectId
+              ? { workspaceRoot: (await findWorkspace(ctx.projectId))?.folder ?? null }
+              : {}),
         })
         return {
           output: {

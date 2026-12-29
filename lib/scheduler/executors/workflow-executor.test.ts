@@ -201,6 +201,17 @@ describe("executeWorkflowTask", () => {
     })
   })
 
+  it("runs in the workspace the task was made for, not the one open when it fires", async () => {
+    await executeWorkflowTask(
+      { ...makeTask({ workflowId: "wf1" }), projectId: "task-project" },
+      makeExecution(),
+      new AbortController().signal
+    )
+    expect(executeDeployedWorkflowMock.mock.calls[0][0]).toMatchObject({
+      projectId: "task-project",
+    })
+  })
+
   it("enters through a cron trigger node when triggerId is set", async () => {
     await executeWorkflowTask(
       makeTask({ workflowId: "wf1", triggerId: "trig-9" }),

@@ -38,7 +38,7 @@ export async function executeRunWorkflowTyped(
   args: Record<string, unknown>,
   context?: Pick<
     PersonalCredentialContext,
-    "executionRunId" | "executionRunReserved" | "executionRunParentId"
+    "sessionId" | "executionRunId" | "executionRunReserved" | "executionRunParentId"
   > & { signal?: AbortSignal }
 ): Promise<RunWorkflowTypedResult> {
   try {
@@ -112,6 +112,7 @@ export async function executeRunWorkflowTyped(
           : {}),
         triggerKind: "trigger.manual",
         payload: { input, source: "api" },
+        ...(context?.sessionId ? { origin: { sessionId: context.sessionId } } : {}),
       })
     }
     const result = execution.result

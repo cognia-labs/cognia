@@ -626,6 +626,54 @@ describe("ExecutionAuthority", () => {
     expect(invocation?.lockedVersionIds).toEqual([childPublication.versionId])
   })
 
+  it("runs a child where its parent runs, and with nobody to ask when the parent had nobody", async () => {
+    const child = await createWorkflow({ name: "Child", nodes: [], edges: [] })
+    const childVersion = (await publishWorkflow(child.id, 5)).versionId
+    const parent = await createWorkflow({
+      name: "Parent",
+      nodes: [
+        {
+          id: "start",
+          type: "trigger.manual",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "start", params: {} },
+        },
+        {
+          id: "child-step",
+          type: "flow.subworkflow",
+          typeVersion: 1,
+          position: { x: 200, y: 0 },
+          data: { label: "child", params: { workflowId: child.id } },
+        },
+      ],
+      edges: [{ id: "e1", source: "start", target: "child-step" }],
+    })
+    const parentVersion = (await publishWorkflow(parent.id, 10)).versionId
+
+    const execution = await executeDeployedWorkflow({
+      workflowId: parent.id,
+      entrypoint: "schedule",
+      caller: "scheduler:task:t",
+      triggerKind: "trigger.manual",
+      payload: {},
+      triggeredBy: { source: "schedule" },
+      projectId: "task-project",
+      origin: { workspaceRoot: "/worktrees/task" },
+    })
+
+    const rows = await getDb().workflowRuns.toArray()
+    expect(rows.find((row) => row.id === execution.runId)).toMatchObject({
+      projectId: "task-project",
+      origin: { attended: false, workspaceRoot: "/worktrees/task", versionId: parentVersion },
+    })
+    // What was allowed for the parent's version says nothing about the child's.
+    expect(rows.find((row) => row.workflowId === child.id)).toMatchObject({
+      projectId: "task-project",
+      origin: { attended: false, workspaceRoot: "/worktrees/task", versionId: childVersion },
+    })
+  })
+
   it("rejects dependency cycles before creating run state", async () => {
     const workflow = await createWorkflow({ name: "Recursive", nodes: [], edges: [] })
     await updateWorkflow(workflow.id, {
@@ -993,6 +1041,38 @@ describe("ExecutionAuthority", () => {
     expect((await getDb().workflowRuns.get(fromThread.runId))?.triggeredBy).toMatchObject({
       source: "im",
       conversationKey: "lark:lark-1:chat-1",
+    })
+  })
+
+  it("retries in the conversation and project of the first run, with its person there", async () => {
+    await getDb().sessions.put({
+      id: "asked-here",
+      title: "Chat",
+      projectId: "chat-project",
+    } as never)
+    const workflow = await createWorkflow({ name: "Again", nodes: [], edges: [] })
+    await publishWorkflow(workflow.id, 10)
+    const seed = await executeDeployedWorkflow({
+      workflowId: workflow.id,
+      entrypoint: "http",
+      caller: "client:seed",
+      triggerKind: "trigger.manual",
+      payload: { input: {} },
+      origin: { sessionId: "asked-here" },
+    })
+    const retried = await retryWorkflowRun({
+      runId: seed.runId,
+      mode: "current-deployment",
+      operatedBy: "operator:alice",
+    })
+    const [first, second] = await getDb().workflowRuns.bulkGet([seed.runId, retried.runId])
+    expect(first).toMatchObject({
+      projectId: "chat-project",
+      origin: { sessionId: "asked-here", attended: false },
+    })
+    expect(second).toMatchObject({
+      projectId: "chat-project",
+      origin: { sessionId: "asked-here", attended: true },
     })
   })
 
@@ -1753,4 +1833,29 @@ it("refuses deployed background workflow admission in an archived workspace befo
     await persistActiveProjectId(null)
     await db.projects.delete("ws-archived-admit")
   }
+})
+
+it("lets a run that is already going start its child in a workspace archived since", async () => {
+  const db = getDb()
+  await db.projects.put({
+    id: "ws-archived-child",
+    name: "Archived since",
+    roots: [],
+    isArchived: true,
+    createdAt: 1,
+    updatedAt: 1,
+  } as never)
+  const child = await createWorkflow({ name: "Child of a scheduled run", nodes: [], edges: [] })
+  await publishWorkflow(child.id, 10)
+  await expect(
+    executeDeployedWorkflow({
+      workflowId: child.id,
+      entrypoint: "subworkflow",
+      caller: "workflow-run:parent",
+      triggerKind: "trigger.manual",
+      payload: {},
+      projectId: "ws-archived-child",
+      origin: { attended: false },
+    })
+  ).resolves.toMatchObject({ runId: expect.any(String) })
 })

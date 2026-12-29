@@ -73,6 +73,11 @@ jest.mock("@/lib/workflow/versioning/version-workbench", () => ({
 }))
 
 let writeAuthority: "local" | "host" = "local"
+jest.mock("@/components/workflow/approvals/workflow-targets", () => ({
+  VersionTargets: ({ versionId }: { versionId: string }) => (
+    <div data-testid="version-targets">{versionId}</div>
+  ),
+}))
 jest.mock("@/lib/workflow/remote/write-authority", () => ({
   workflowWriteAuthority: () => writeAuthority,
 }))
@@ -248,6 +253,8 @@ describe("WorkflowPublishSection", () => {
     expect(await screen.findByTestId("deployment-summary")).toHaveTextContent(
       "Production v2 · revision 4 · active"
     )
+    // What runs nobody watches may act on is set for the version in production.
+    expect(screen.getByTestId("version-targets")).toHaveTextContent("version_2")
     fireEvent.click(screen.getByText("Roll back"))
     await waitFor(() =>
       expect(rollbackWorkflow).toHaveBeenCalledWith("wf1", "version_1", expect.any(Number))

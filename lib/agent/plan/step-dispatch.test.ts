@@ -379,6 +379,7 @@ describe("dispatchPlanStepNode — sub_workflow", () => {
       lineage: { rootRunId: "r1", parentRunId: "r1", parentStepId: "s1" },
       triggerKind: "trigger.manual",
       payload: { input: 1 },
+      origin: { sessionId: "ses" },
     })
     expect(res.output).toEqual({
       runId: "run_c",

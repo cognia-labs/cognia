@@ -16,6 +16,7 @@
     "pet",
     "pi-packages",
     "python-environments",
-    "scheduler"
+    "scheduler",
+    "workflow-steps"
   ]
 }

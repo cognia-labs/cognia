@@ -1,0 +1,105 @@
+---
+title: Workflow steps
+description: What a plugin's workflow node receives from the run it is part of. The run's directory and conversation, the target a step acts on and who allows it, and how a plugin starts a run of its own.
+---
+
+# Workflow steps
+
+A plugin adds a node to the workflow editor with `ctx.workflow.registerNode`.
+The Host calls its `execute` for each step of a run.
+This page covers what the step gets from its run ([ADR-0285](../adr/0285-a-workflow-run-carries-where-it-came-from)).
+
+## Where the run works
+
+A run keeps the place it was started from.
+Read it from the step's context, and do not use the folder on screen.
+
+| Field | Meaning |
+| --- | --- |
+| `step.origin.workspaceRoot` | The run's directory. For a run from a conversation in a worktree, that worktree. |
+| `step.origin.sessionId` | The conversation that started the run, if any. |
+| `step.origin.versionId` | The published version that runs. Absent for a draft. |
+| `step.origin.attended` | Whether a person is there to answer. `false` for schedules and triggers, and for runs they start. |
+| `step.projectId` | The run's project. |
+| `step.invocationId` | Identity of this call. Pass it to APIs that ask where a call works. |
+| `step.acquireRunWorkspace()` | The run's directory as a handle for `ctx.workspace`. Needs `filesystem:read`. |
+
+`acquireRunWorkspace` rejects when the run has no directory on this machine.
+The error says what is missing, and the step is not tried again.
+
+```ts title="src/index.ts"
+ctx.workflow.registerNode({
+  kind: "action.preview",
+  typeVersion: 1,
+  category: "action",
+  label: "Start preview",
+  description: "Starts the preview server of the run's project",
+  iconName: "Play",
+  paramsSchema: { type: "object" },
+  async execute(step) {
+    const server = await ctx.persistentProcesses.start("preview", {
+      invocationId: step.invocationId,
+    })
+    return { output: { instanceId: server.instanceId } }
+  },
+})
+```
+
+## A step that acts on something outside
+
+Set `target` when the step reaches a device, an account or another machine.
+The Host calls it before `execute` and asks for permission itself.
+
+```ts title="src/index.ts"
+ctx.workflow.registerNode({
+  kind: "action.tap",
+  typeVersion: 1,
+  category: "action",
+  label: "Tap",
+  description: "Taps a point on a phone",
+  iconName: "Smartphone",
+  paramsSchema: {
+    type: "object",
+    required: ["device"],
+    properties: { device: { type: "string" }, x: { type: "number" }, y: { type: "number" } },
+  },
+  async target(step) {
+    const phone = await findPhone(step.params.device)
+    return { id: phone.serial, label: phone.name, action: "Tap the screen" }
+  },
+  async execute(step) {
+    await tap(step.target!.id, step.params)
+    return { output: null }
+  },
+})
+```
+
+| How the run was started | What happens |
+| --- | --- |
+| By a person | They are asked once for each target of the run. The answer survives a restart. |
+| By a schedule or a trigger | The target must have been allowed for the published version. Otherwise the step fails with `target-not-allowed-unattended`. |
+
+A person allows a target in the workflow's publish settings, or from the list of stopped runs on the approvals page.
+The answer is for one version and one target.
+A new version starts with everything off.
+
+Rules for `target`:
+
+- Use an `id` that stays the same for the same thing, such as a serial number. It has 1 to 200 characters.
+- Only look things up. Nothing has been allowed yet.
+- Answer within 30 seconds.
+- Return `null` when this step touches nothing that needs an answer.
+- In `execute`, act on `step.target` and check that it is still the same thing.
+
+## Starting a run
+
+`ctx.workflow.runWorkflow` starts a run in the conversation or the directory of the call it is made from.
+
+| Field | Meaning |
+| --- | --- |
+| `sessionId` | The conversation the run belongs to, when the call does not say it. |
+| `invocationId` | The call the run comes from, when the plugin starts it later. |
+| `runId` | An id of your own. It must not belong to a run that exists. |
+
+A plugin cannot say which published version runs or that somebody is there.
+A run started from a step of a scheduled run has nobody to ask either.

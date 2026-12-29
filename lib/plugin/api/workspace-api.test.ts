@@ -1,5 +1,6 @@
 import {
   __resetWorkspaceApiForTesting,
+  acquireRunWorkspace,
   clearWorkspaceBackendsForPluginContext,
   createWorkspaceAPI,
 } from "./workspace-api"
@@ -333,5 +334,41 @@ it("S2 gates workspace acquisition before consent or backend callbacks", async (
     await expect(
       createWorkspaceAPI("s2-workspace").acquire({ kind: "current-project" })
     ).rejects.toMatchObject({ code: "personal-egress-denied" })
+  })
+})
+
+describe("the directory of a workflow run", () => {
+  beforeEach(() => getPermissionGuard().grant("p", "filesystem:read"))
+  afterEach(resetPermissionGuard)
+
+  it("is the run's own, though no open project holds it", async () => {
+    const handle = await acquireRunWorkspace("p", {
+      projectId: "p1",
+      origin: { attended: true, sessionId: "s1", workspaceRoot: "/worktrees/task" },
+    })
+    expect(handle).toMatchObject({ root: "/worktrees/task", ephemeral: false })
+  })
+
+  it("needs permission to read files", async () => {
+    getPermissionGuard().revoke("p", "filesystem:read")
+    await expect(
+      acquireRunWorkspace("p", { origin: { attended: true, workspaceRoot: "/repo" } })
+    ).rejects.toThrow("filesystem:read")
+  })
+
+  it.each([
+    ["has no project", {}, /no project/],
+    ["has a project without a folder", { projectId: "empty" }, /empty has no folder/],
+    // Its project's folder here is another checkout than the one it means.
+    [
+      "comes from a conversation that works elsewhere",
+      { projectId: "p1", origin: { attended: true, sessionId: "remote" } },
+      /no directory on this machine/,
+    ],
+  ])("is refused, without another try, when the run %s", async (_, run, message) => {
+    await expect(acquireRunWorkspace("p", run)).rejects.toMatchObject({
+      message: expect.stringMatching(message),
+      retryable: false,
+    })
   })
 })

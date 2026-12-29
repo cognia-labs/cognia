@@ -167,7 +167,12 @@ export async function handleRunWorkflow(ctx: SlashContext): Promise<void> {
   }
   // Fire-and-forget — the global toaster reports progress; swallow rejections so
   // an orchestrator failure doesn't surface as an unhandled rejection.
-  void runWorkflow({ workflow, trigger, triggeredBy: { source: "chat" } }).catch(() => undefined)
+  void runWorkflow({
+    workflow,
+    trigger,
+    triggeredBy: { source: "chat" },
+    ...(ctx.activeSessionId ? { origin: { sessionId: ctx.activeSessionId } } : {}),
+  }).catch(() => undefined)
 
   ctx.pushSystemMessage({
     kind: "slash-result",

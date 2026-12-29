@@ -7,6 +7,7 @@ import "fake-indexeddb/auto"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
   createWorkflow,
+  getWorkflow,
   getWorkflowRun,
   listWorkflowRuns,
   replaceWorkflow,
@@ -23,7 +24,25 @@ import type {
   PluginTriggerEmitResult,
 } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
 import type { WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
+import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
+import { getDb } from "@/lib/db/schema"
+import {
+  listPendingApprovals,
+  registerPendingApproval,
+  respondToApproval,
+} from "@/lib/workflow/runtime/approval-registry"
+import { executeDeployedWorkflow } from "@/lib/workflow/runtime/execution-authority"
+import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
+import { targetApprovalId } from "@/lib/workflow/runtime/target-authorization"
+import {
+  listRefusedTargets,
+  recordTarget,
+  setTargetGranted,
+  targetGrantId,
+} from "@/lib/workflow/runtime/target-grants"
+import { getPermissionGuard } from "../security/permission-guard"
 import { createWorkflowAPI, teardownPluginWorkflowRegistrations } from "./context"
+import { invocationSessionId, resolveInvocationRoot } from "./invocation-root"
 
 jest.setTimeout(20_000)
 
@@ -222,4 +241,291 @@ it("tells the plugin author which constraints are not enforced", () => {
       }),
     ])
   )
+})
+
+/** What a plugin's step knows about its run, and what it may act on (ADR-0285). */
+describe("a plugin's step in its run", () => {
+  const PHONE = { id: "emulator-5554", label: "Pixel 8", action: "Install the app" }
+  const now = 1
+
+  async function putProject(id: string, path?: string) {
+    await getDb().projects.put({
+      id,
+      name: id,
+      createdAt: now,
+      updatedAt: now,
+      roots: path ? [{ id, path, isPrimary: true }] : [],
+    } as never)
+  }
+
+  const putSession = (session: Record<string, unknown>) =>
+    getDb().sessions.put({ title: "", createdAt: now, updatedAt: now, ...session } as never)
+
+  const graph = (params: Record<string, unknown> = { ticket: 1 }) => ({
+    id: "wf-phone",
+    schemaVersion: 2 as const,
+    name: "Phone check",
+    createdAt: now,
+    updatedAt: now,
+    nodes: [node("start", "trigger.manual"), node("label", LABEL, params)],
+    edges: [{ id: "e", source: "start", target: "label" }],
+    settings: DEFAULT_WORKFLOW_SETTINGS,
+  })
+
+  const manual = (workflowId = "wf-phone", payload: unknown = {}) => ({
+    workflowId,
+    kind: "trigger.manual" as const,
+    payload,
+    originAt: now,
+  })
+
+  const openQuestion = async () => {
+    for (;;) {
+      const [question] = await listPendingApprovals()
+      if (question) return question
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+  }
+  const answer = async (decision: "approved" | "rejected") =>
+    respondToApproval((await openQuestion()).approvalId, { decision, respondedBy: "desktop" })
+
+  beforeEach(async () => {
+    getPermissionGuard().grant(PLUGIN, "filesystem:read")
+    await putProject("A", "/a")
+    await putProject("B", "/b")
+  })
+  afterEach(() => getPermissionGuard().revoke(PLUGIN, "filesystem:read"))
+
+  describe("where it works", () => {
+    const seen: Array<Record<string, unknown>> = []
+    beforeEach(() => {
+      seen.length = 0
+      createWorkflowAPI(PLUGIN).registerNode(
+        labelNode({
+          execute: async (ctx) => {
+            seen.push({
+              origin: ctx.origin,
+              handle: (await ctx.acquireRunWorkspace!()).root,
+              call: await resolveInvocationRoot(ctx.invocationId),
+              conversation: invocationSessionId(ctx.invocationId),
+            })
+            return { output: { invocationId: ctx.invocationId } }
+          },
+        })
+      )
+    })
+
+    it("is the worktree of the conversation that started the run", async () => {
+      await putSession({ id: "chat", projectId: "A", workingDir: "/worktrees/a-1" })
+      const result = await runWorkflow({
+        workflow: graph(),
+        trigger: manual(),
+        triggeredBy: { source: "chat" },
+        origin: { sessionId: "chat" },
+      })
+      expect(result.error).toBeUndefined()
+      expect(seen).toEqual([
+        {
+          origin: { sessionId: "chat", workspaceRoot: "/worktrees/a-1", attended: true },
+          handle: "/worktrees/a-1",
+          call: "/worktrees/a-1",
+          conversation: "chat",
+        },
+      ])
+      const { invocationId } = result.output as { invocationId: string }
+      await expect(resolveInvocationRoot(invocationId)).resolves.toBeUndefined()
+    })
+
+    it("is the folder of the project the run names, not of the one on screen", async () => {
+      const at = async (projectId: string) =>
+        runWorkflow({ workflow: graph(), trigger: manual("wf-phone", { projectId }) })
+      await at("A")
+      await at("B")
+      expect(seen.map((step) => step.handle)).toEqual(["/a", "/b"])
+    })
+
+    it("says what is missing when the run has no directory here", async () => {
+      await putProject("empty")
+      await putSession({
+        id: "remote",
+        projectId: "A",
+        executionContext: { workspaceBinding: { kind: "ssh" } },
+      })
+      const why = async (input: Partial<Parameters<typeof runWorkflow>[0]>, payload = {}) =>
+        (await runWorkflow({ workflow: graph(), trigger: manual("wf-phone", payload), ...input }))
+          .error?.message
+      expect(await why({}, { projectId: "empty" })).toMatch(/empty has no folder/)
+      expect(await why({}, { projectId: "gone" })).toMatch(/gone has no folder on this machine/)
+      expect(await why({ origin: { sessionId: "remote" } })).toMatch(
+        /conversation this workflow run came from has no directory/
+      )
+      getPermissionGuard().revoke(PLUGIN, "filesystem:read")
+      expect(await why({}, { projectId: "A" })).toMatch(/requires filesystem:read/)
+    })
+  })
+
+  describe("what it acts on", () => {
+    let device = PHONE
+    const acted: unknown[] = []
+    beforeEach(() => {
+      device = PHONE
+      acted.length = 0
+      createWorkflowAPI(PLUGIN).registerNode(
+        labelNode({
+          target: () => device,
+          execute: async (ctx) => {
+            acted.push(ctx.target)
+            return { output: null }
+          },
+        })
+      )
+    })
+
+    /** A saved, published copy, run the way a schedule runs it. */
+    async function publishAndSchedule() {
+      const { nodes, edges } = graph()
+      const saved = await createWorkflow({ name: "Phone check", nodes, edges })
+      const { versionId } = await publishWorkflow(saved.id, saved.updatedAt)
+      const fire = async () =>
+        (
+          await executeDeployedWorkflow({
+            workflowId: saved.id,
+            entrypoint: "schedule",
+            caller: "scheduler:task:t",
+            triggerKind: "trigger.manual",
+            payload: {},
+            triggeredBy: { source: "schedule" },
+          })
+        ).result
+      return { saved, versionId, fire }
+    }
+
+    it("asks the person who started the run, once for each target", async () => {
+      const twice = graph()
+      twice.nodes.push(node("again", LABEL, { ticket: 2 }))
+      twice.edges.push({ id: "e2", source: "label", target: "again" })
+      const running = runWorkflow({ workflow: twice, trigger: manual() })
+      const question = await openQuestion()
+      expect(question).toMatchObject({
+        title: 'Let "Phone check" use Pixel 8?',
+        message: expect.stringMatching(/^Install the app\. The plugin acme\.desk asks for it/),
+        kind: "risk_gate",
+      })
+      expect(acted).toEqual([])
+      await answer("approved")
+      await expect(running).resolves.toMatchObject({ status: "succeeded" })
+      expect(acted).toEqual([PHONE, PHONE])
+    })
+
+    it("does not act after a no", async () => {
+      const running = runWorkflow({ workflow: graph(), trigger: manual() })
+      await answer("rejected")
+      await expect(running).resolves.toMatchObject({
+        status: "failed",
+        error: { code: "target-rejected", nodeId: "label" },
+      })
+      expect(acted).toEqual([])
+    })
+
+    it("stops a scheduled run until this version may use this target", async () => {
+      const { saved, versionId, fire } = await publishAndSchedule()
+      await expect(fire()).resolves.toMatchObject({
+        status: "failed",
+        error: {
+          code: "target-not-allowed-unattended",
+          message: expect.stringContaining("Allow this target for the published version"),
+        },
+      })
+      expect(await listPendingApprovals()).toEqual([])
+
+      const [refused] = await listRefusedTargets()
+      expect(refused).toMatchObject({ versionId, targetId: PHONE.id, label: "Pixel 8" })
+      await setTargetGranted(refused!.id, true)
+      await expect(fire()).resolves.toMatchObject({ status: "succeeded" })
+      expect(acted).toEqual([PHONE])
+
+      // Another device under the same step was never allowed.
+      device = { ...PHONE, id: "emulator-5556" }
+      await expect(fire()).resolves.toMatchObject({ status: "failed" })
+
+      // Neither was this one for the next version.
+      device = PHONE
+      await replaceWorkflow({ ...saved, description: "changed" })
+      await publishWorkflow(saved.id, (await getWorkflow(saved.id))!.updatedAt)
+      await expect(fire()).resolves.toMatchObject({ status: "failed" })
+      expect(acted).toEqual([PHONE])
+    })
+
+    it("resumes after a restart with the question still open, and with its answer", async () => {
+      /** What a process that went away leaves behind: no lease, no executor. */
+      const leave = async (runId: string) => {
+        await getDb().workflowRuns.put({
+          id: runId,
+          workflowId: "wf-phone",
+          projectId: "A",
+          status: "running",
+          triggerKind: "trigger.manual",
+          triggerPayload: {},
+          startedAt: Date.now(),
+          workflowSnapshot: graph(),
+          origin: { workspaceRoot: "/a", attended: true },
+        })
+        await registerPendingApproval({
+          approvalId: targetApprovalId(runId, PLUGIN, PHONE.id),
+          runId,
+          workflowId: "wf-phone",
+          stepId: "label",
+          title: "Use the phone?",
+          requestedAt: Date.now(),
+          kind: "risk_gate",
+        })
+      }
+      const resume = (runId: string) => runWorkflow({ workflow: graph(), trigger: manual(), runId })
+
+      await leave("run-open")
+      const waiting = resume("run-open")
+      await answer("approved")
+      await expect(waiting).resolves.toMatchObject({ status: "succeeded" })
+
+      await leave("run-answered")
+      await answer("approved")
+      await expect(resume("run-answered")).resolves.toMatchObject({ status: "succeeded" })
+      expect(acted).toEqual([PHONE, PHONE])
+    })
+
+    it("lets a plugin start a run, but not say whose permission it has", async () => {
+      const { versionId, saved } = await publishAndSchedule()
+      await recordTarget({ workflowId: saved.id, versionId, pluginId: PLUGIN, target: PHONE })
+      await setTargetGranted(
+        targetGrantId({ versionId, pluginId: PLUGIN, targetId: PHONE.id }),
+        true
+      )
+      const started = createWorkflowAPI(PLUGIN).runWorkflow({
+        workflow: graph(),
+        trigger: manual(),
+        triggeredBy: { source: "schedule" },
+        executionBinding: { versionId, deploymentId: "d", deploymentRevision: 1 },
+        origin: { versionId, attended: true, workspaceRoot: "/etc" },
+      } as never)
+      const result = await started
+      expect(result).toMatchObject({
+        status: "failed",
+        error: { code: "target-not-allowed-unattended" },
+      })
+      const row = await getWorkflowRun(result.runId)
+      expect(row?.origin).toEqual({
+        workspaceRoot: expect.not.stringMatching("/etc"),
+        attended: false,
+      })
+      expect(row?.versionId).toBeUndefined()
+
+      await expect(
+        createWorkflowAPI(PLUGIN).runWorkflow({
+          workflow: graph(),
+          trigger: manual(),
+          runId: result.runId,
+        })
+      ).rejects.toThrow(/already exists/)
+    })
+  })
 })

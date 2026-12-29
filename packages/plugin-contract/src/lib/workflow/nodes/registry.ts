@@ -19,6 +19,7 @@ import type {
   StepExecutionContext,
   StepExecutionResult,
   WorkflowNodeKind,
+  WorkflowStepTarget,
 } from "../../../types/workflow/visual"
 import { createOverlayRegistry } from "../../plugin/registries/createOverlayRegistry"
 import { loggers } from "@cognia/logging"
@@ -57,6 +58,13 @@ export interface NodeExecutorRegistration {
   /** Maximum runtime in ms; the orchestrator aborts after. Default uses workflow setting. */
   timeoutMs?: number
   observes?: NodeObservation
+  /**
+   * What the step acts on outside the workflow, asked before it runs. The run
+   * goes on only once that target is authorized for it.
+   */
+  target?: (
+    ctx: StepExecutionContext
+  ) => WorkflowStepTarget | null | Promise<WorkflowStepTarget | null>
   /**
    * Owning plugin id. Absent for host built-ins (treated as
    * `BUILTIN_PLUGIN_ID`). Set by `ctx.workflow.registerNode` so cross-plugin
