@@ -27,6 +27,26 @@ export interface ResolvedBrowserEngine {
   tier: TrustTier
 }
 
+export interface BrowserStepNeeds {
+  /** The step finds elements by what a recording saved about them. */
+  recordedTargets?: boolean
+}
+
+/** A shared Host leaves this out of what it offers its members. */
+const RECORDED_TARGET_OPERATION = "browser_recording_ref"
+
+function noRecordedTargets(kind: string): Error {
+  return nonRetryable(
+    `${kind}: the browser this run uses cannot find recorded elements, so nothing was replayed. ` +
+      `A shared Host does not offer it to its members. ` +
+      `Run the workflow on the desktop app or on a Host of your own.`
+  )
+}
+
+function lacksRecordedTargets(operations: readonly string[] | undefined): boolean {
+  return operations !== undefined && !operations.includes(RECORDED_TARGET_OPERATION)
+}
+
 async function primeGrantsOnce(runId: string): Promise<void> {
   if (isRunBrowserGrantsPrimed(runId)) return
   markRunBrowserGrantsPrimed(runId)
@@ -79,9 +99,13 @@ export function assertBrowserUrlAllowed(
 export async function resolveRunBrowserEngine(
   ctx: StepExecutionContext,
   url: string,
-  kind: string
+  kind: string,
+  needs: BrowserStepNeeds = {}
 ): Promise<ResolvedBrowserEngine> {
-  const resolved = await resolveRunBrowserEngineUngated(ctx, url, kind)
+  const resolved = await resolveRunBrowserEngineUngated(ctx, url, kind, needs)
+  if (needs.recordedTargets && !resolved.engine.resolveRecordedTarget) {
+    throw noRecordedTargets(kind)
+  }
   return {
     ...resolved,
     engine: gateBrowserEngine(
@@ -95,13 +119,17 @@ export async function resolveRunBrowserEngine(
 async function resolveRunBrowserEngineUngated(
   ctx: StepExecutionContext,
   url: string,
-  kind: string
+  kind: string,
+  needs: BrowserStepNeeds
 ): Promise<ResolvedBrowserEngine> {
   await primeGrantsOnce(ctx.runId)
   const tier = assertBrowserUrlAllowed(url, kind, ctx.projectId)
 
   const existing = getRunBrowserSession(ctx.runId)
   if (existing) {
+    if (needs.recordedTargets && lacksRecordedTargets(existing.operations)) {
+      throw noRecordedTargets(kind)
+    }
     return { engine: existing.engine, backend: existing.backend ?? "remote-chromium", tier }
   }
 
@@ -140,12 +168,13 @@ async function resolveRunBrowserEngineUngated(
   // A pane-bound remote engine is deliberately NOT reused. ADR-0085 binds one
   // BrowserSession to one parent chat session, so a background run taking over
   // the user's page is the same defect as stealing their focus.
-  return { ...(await ensureRunRemoteSession(ctx, kind)), tier }
+  return { ...(await ensureRunRemoteSession(ctx, kind, needs)), tier }
 }
 
 async function ensureRunRemoteSession(
   ctx: StepExecutionContext,
-  kind: string
+  kind: string,
+  needs: BrowserStepNeeds
 ): Promise<{ engine: BrowserEngine; backend: "remote-chromium" }> {
   const workspaceId = ctx.projectId ?? "default"
   const approval = getRunBrowserApproval(ctx.runId)
@@ -177,13 +206,19 @@ async function ensureRunRemoteSession(
   }
 
   const readiness = await caller
-    .call<{ capabilities?: string[] }>("browser_capability", { workspaceId, userEnabled: true })
+    .call<{ capabilities?: string[]; operations?: string[] }>("browser_capability", {
+      workspaceId,
+      userEnabled: true,
+    })
     .catch(() => null)
   if (!readiness?.capabilities?.includes("browser")) {
     throw nonRetryable(
       `${kind}: the remote browser is switched off for this workspace, and no browser pane is ` +
         `open to borrow. Enable it under Settings, Companion, Remote browser.`
     )
+  }
+  if (needs.recordedTargets && lacksRecordedTargets(readiness.operations)) {
+    throw noRecordedTargets(kind)
   }
 
   const grants = await listGrantDomains(workspaceId)
@@ -201,7 +236,11 @@ async function ensureRunRemoteSession(
   })
 
   const engine = new RemoteChromiumEngine(summary.id, caller)
-  registerRunBrowserSession(ctx.runId, { browserSessionId: summary.id, engine })
+  registerRunBrowserSession(ctx.runId, {
+    browserSessionId: summary.id,
+    operations: readiness.operations,
+    engine,
+  })
   return { engine, backend: "remote-chromium" }
 }
 

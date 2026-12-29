@@ -26,6 +26,7 @@ jest.mock("@/lib/tauri", () => ({ transport: { call: (c: string, a?: unknown) =>
 jest.mock("@/lib/browser/remote-chromium-engine", () => ({
   RemoteChromiumEngine: function Double(this: Record<string, unknown>, id: string) {
     this.browserSessionId = id
+    this.resolveRecordedTarget = async () => "e1"
   } as unknown as new (id: string) => unknown,
 }))
 
@@ -172,6 +173,57 @@ describe("resolveRunBrowserEngine", () => {
       )
     }
     expect(call.mock.calls.filter(([name]) => name === "browser_session_ensure")).toHaveLength(1)
+  })
+
+  describe("a step that needs recorded elements", () => {
+    const needs = { recordedTargets: true }
+    const offer = (operations?: string[]) =>
+      call.mockImplementation(async (command: string) => {
+        if (command === "browser_runtime_status") return { compiled: true, healthy: true }
+        if (command === "browser_capability") return { capabilities: ["browser"], operations }
+        if (command === "browser_session_ensure") return { id: "bs1" }
+        return null
+      })
+    const refused =
+      /k: the browser this run uses cannot find recorded elements, so nothing was replayed/
+
+    it("stops before a page opens on a Host that does not offer them", async () => {
+      offer(["browser_session_ensure", "browser_click"])
+      await expect(
+        resolveRunBrowserEngine(ctx(), "http://localhost/", "k", needs)
+      ).rejects.toMatchObject({ message: expect.stringMatching(refused), retryable: false })
+      expect(call).not.toHaveBeenCalledWith("browser_session_ensure", expect.anything())
+      expect(getRunBrowserSession("run1")).toBeUndefined()
+    })
+
+    it("stops on a session an earlier step opened there, which other steps keep", async () => {
+      offer(["browser_session_ensure", "browser_click"])
+      await resolveRunBrowserEngine(ctx(), "http://localhost/", "k")
+      await expect(resolveRunBrowserEngine(ctx(), "http://localhost/", "k", needs)).rejects.toThrow(
+        refused
+      )
+      await expect(resolveRunBrowserEngine(ctx(), "http://localhost/", "k")).resolves.toBeDefined()
+    })
+
+    it.each([[["browser_recording_ref"]], [undefined]])(
+      "goes on where the Host offers them or does not say (%p)",
+      async (operations) => {
+        offer(operations)
+        const { backend } = await resolveRunBrowserEngine(ctx(), "http://localhost/", "k", needs)
+        expect(backend).toBe("remote-chromium")
+        await expect(
+          resolveRunBrowserEngine(ctx(), "http://localhost/", "k", needs)
+        ).resolves.toBeDefined()
+      }
+    )
+
+    it("stops on an engine that cannot find them", async () => {
+      routeEngine.mockReturnValue({ engine: {}, backend: "embedded", tier: "trusted" })
+      hasEmbedOwner.mockReturnValue(true)
+      await expect(resolveRunBrowserEngine(ctx(), "http://localhost/", "k", needs)).rejects.toThrow(
+        refused
+      )
+    })
   })
 
   it("denies rather than permits when priming the grants fails", async () => {

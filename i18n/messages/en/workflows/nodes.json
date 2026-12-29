@@ -123,7 +123,7 @@
         }
       },
       "replayFlow": {
-        "description": "Replay a recorded browser flow. Desktop only: the replayer addresses elements through the embedded pane.",
+        "description": "Replay a recorded browser flow. The recording has to be on the device that runs the workflow. A shared Host does not offer this to its members.",
         "label": "Replay recorded flow",
         "fields": {
           "recordingId": {

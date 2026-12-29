@@ -467,7 +467,8 @@ registerNodeExecutor({
     const { engine } = await resolveRunBrowserEngine(
       ctx,
       recording.baseUrl,
-      "action.browser.replayFlow"
+      "action.browser.replayFlow",
+      { recordedTargets: recording.steps.some((step) => "target" in step && !!step.target) }
     )
     const result = await replayFlow(recording, engine, {
       secretFor: (key, pageUrl) => requireStepKey(ctx, key, pageUrl),

@@ -317,6 +317,15 @@ describe("capability requirements (ADR 0060)", () => {
     expect(nodeCatalogEntry("trigger.desktop.event").requires).toEqual(["uia-automation"])
   })
 
+  it("asks the same of every browser node, replay included", () => {
+    const browserKinds = NODE_CATALOG.filter((e) => e.kind.startsWith("action.browser."))
+    expect(browserKinds.map((e) => e.kind)).toContain("action.browser.replayFlow")
+    for (const e of browserKinds) {
+      expect(e.requires).toEqual(["browser"])
+      expect(e.desktopOnly).toBeUndefined()
+    }
+  })
+
   it("webhook nodes require always-on; git nodes require shell; terminal nodes require pty", () => {
     expect(nodeCatalogEntry("trigger.webhook").requires).toEqual(["always-on"])
     expect(nodeCatalogEntry("io.webhook.respond").requires).toEqual(["always-on"])

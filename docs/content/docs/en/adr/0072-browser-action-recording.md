@@ -272,3 +272,16 @@ The built-in browser's visit history is the opposite case: `browserHistory`
 (schema v229, `lib/db/browser-history.ts`) keeps the pages the preview arrived
 at so the history menu and the empty pane survive a restart, and it is
 account-local, capped at 500 rows, not synced and not in the backup.
+
+## Addendum (2026-12-29) — replay is judged by the browser, not by the desktop
+
+The workflow node `action.browser.replayFlow` was marked desktop only because the
+embedded pane was the one engine that could resolve a recorded element. The local
+and the remote Chromium engines implement `resolveRecordedTarget` too, so the node
+now asks for a browser like its siblings.
+
+- A shared Host does not offer its members `browser_recording_ref`. The node reads
+  the operations the Host lists and stops before a page opens, saying so. It does
+  not work around the refusal.
+- A recording without recorded elements (keys, waits, navigation) replays there.
+- Flows stay on the device that recorded them. The run needs the recording locally.

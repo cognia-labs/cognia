@@ -30,6 +30,8 @@ export interface RunBrowserSession {
   browserSessionId?: string
   /** The shared local-Chromium owner id, for `releaseOwner`. */
   localOwner?: string
+  /** The commands this Host offers the caller. Absent when it did not say. */
+  operations?: readonly string[]
   engine: BrowserEngine
 }
 

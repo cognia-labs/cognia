@@ -141,3 +141,12 @@ human clicks in the pane ──► overlay.injected.js  [capture-phase passive l
 已保存的 flow 是无法重建的用户作品，但此前备份与恢复会把它们丢掉。`browserRecordings` 现为可移植备份表（`BackupPayloadV3.browserRecordings`，属于核心数据范围）；以「保留两份」恢复时会生成新 id，使导入的 flow 与本地同 id 的 flow 并存。这只针对用户自己的备份文件修订了「flow 永不离开本机」：flow 依然没有注册到 `lib/sync`，也依然不含任何凭据。
 
 内置浏览器的访问记录恰好相反：`browserHistory`（schema v229，`lib/db/browser-history.ts`）记录预览到达过的页面，让历史菜单和空白预览在重启后仍可用；它按账户隔离、上限 500 行、不同步、不进备份。
+
+## 补充（2026-12-29）：能否回放由浏览器能力决定，不再限定桌面
+
+工作流节点 `action.browser.replayFlow` 原先标为仅桌面可用，因为当时只有内嵌面板能找回录制的元素。
+本机 Chromium 和远程 Chromium 现在也实现了 `resolveRecordedTarget`，因此该节点和其他浏览器节点一样，只要求有浏览器。
+
+- 共享 Host 不向成员提供 `browser_recording_ref`。节点会读取 Host 列出的操作，在打开页面之前停下并说明原因，不会绕过限制。
+- 不涉及录制元素的流程（按键、等待、跳转）仍可在那里回放。
+- 流程只保存在录制它的设备上，运行时需要本机有这份录制。

@@ -1485,11 +1485,10 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
   "action.browser.replayFlow": {
     label: "Replay recorded flow",
     description:
-      "Replay a recorded browser flow (ADR-0072). Desktop only: the replayer addresses elements through the embedded pane.",
+      "Replay a recorded browser flow. The recording has to be on the device that runs the workflow. A shared Host does not offer this to its members.",
     iconName: "Repeat2",
     keywords: ["browser", "replay", "recording", "flow", "macro", "automation"],
-    desktopOnly: true,
-    requires: ["browser", "webview"],
+    requires: ["browser"],
     paramsSchema: {
       type: "object",
       required: ["recordingId"],

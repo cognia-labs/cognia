@@ -97,6 +97,7 @@ function makeEngine() {
     screenshot: jest.fn(async () => ({ bytes: "AAAA", width: 800, height: 600 })),
     readConsole: jest.fn(async () => []),
     readNetwork: jest.fn(async () => []),
+    resolveRecordedTarget: jest.fn(async () => "e1"),
   }
 }
 
@@ -781,6 +782,44 @@ describe("action.browser.replayFlow", () => {
       failedStepIndex: 1,
       act: "press_key",
       state,
+    })
+  })
+
+  describe("on a shared Host, which does not find recorded elements", () => {
+    const record = (steps: unknown[]) =>
+      getRecording.mockResolvedValue({
+        id: "rec1",
+        name: "Login",
+        baseUrl: "http://localhost:3000/",
+        steps: [{ act: "navigate", at: 0, url: "http://localhost:3000/" }, ...steps],
+        createdAt: 1,
+        updatedAt: 1,
+      })
+    beforeEach(() => {
+      call.mockImplementation(async (command: string) => {
+        if (command === "browser_runtime_status") return { compiled: true, healthy: true }
+        if (command === "browser_capability")
+          return { capabilities: ["browser"], operations: ["browser_session_ensure"] }
+        if (command === "browser_session_ensure") return { id: "bs1" }
+        return null
+      })
+      replayFlow.mockResolvedValue({ ok: true, steps: [] })
+    })
+
+    it("says so before anything is replayed", async () => {
+      record([{ act: "click", at: 1, target: { selector: "#go", role: "button", name: "Go" } }])
+      await expect(run("action.browser.replayFlow", { recordingId: "rec1" })).rejects.toThrow(
+        /cannot find recorded elements, so nothing was replayed/
+      )
+      expect(replayFlow).not.toHaveBeenCalled()
+    })
+
+    it("still replays a recording that names no element", async () => {
+      record([{ act: "press_key", at: 1, key: "Enter" }])
+      await expect(
+        output("action.browser.replayFlow", { recordingId: "rec1" })
+      ).resolves.toMatchObject({ ok: true })
+      expect(replayFlow).toHaveBeenCalledTimes(1)
     })
   })
 
