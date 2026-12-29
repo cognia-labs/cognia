@@ -15,6 +15,8 @@ interface CapturedRoute {
 let routes: CapturedRoute[] = []
 let capturedConfig: { skipWaiting?: boolean; clientsClaim?: boolean } = {}
 const swMessageListeners: Array<(event: { data: unknown }) => void> = []
+const swActivateListeners: Array<(event: { waitUntil: (work: Promise<unknown>) => void }) => void> =
+  []
 const skipWaitingMock = jest.fn(async () => {})
 
 Object.defineProperty(globalThis, "skipWaiting", {
@@ -29,6 +31,9 @@ Object.defineProperty(globalThis, "addEventListener", {
   value: (type: string, listener: EventListenerOrEventListenerObject) => {
     if (type === "message" && typeof listener === "function") {
       swMessageListeners.push(listener as unknown as (event: { data: unknown }) => void)
+    }
+    if (type === "activate" && typeof listener === "function") {
+      swActivateListeners.push(listener as unknown as (typeof swActivateListeners)[number])
     }
     origAddEventListener?.(type, listener)
   },
@@ -66,6 +71,12 @@ jest.mock("serwist", () => {
   }
 })
 jest.mock("@serwist/next/worker", () => ({ defaultCache: [] }))
+jest.mock("@/lib/pwa/cross-origin-requests", () => ({
+  ...jest.requireActual<typeof import("@/lib/pwa/cross-origin-requests")>(
+    "@/lib/pwa/cross-origin-requests"
+  ),
+  deleteStoredCrossOriginAnswers: jest.fn(async () => {}),
+}))
 
 import { ScriptCacheFirst } from "@/lib/pwa/script-cache-first"
 
@@ -131,5 +142,41 @@ describe("deferred worker activation (HU-01)", () => {
     expect(skipWaitingMock).not.toHaveBeenCalled()
     for (const listener of swMessageListeners) listener({ data: { type: "SKIP_WAITING" } })
     expect(skipWaitingMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("requests to other origins", () => {
+  const crossOriginRouteFor = (href: string, destination: string) =>
+    routes.find((route) =>
+      route.matcher({
+        url: new URL(href),
+        sameOrigin: false,
+        request: { destination, headers: new Headers() },
+      })
+    )?.handler
+
+  // The paths of the app's own cached files, on a server that is not the app's.
+  it.each([
+    "https://api.example/v1/items",
+    "https://api.example/plugins/list",
+    `https://api.example/_cognia/builtin-plugins/some-plugin/${SHA}.cjs`,
+  ])("sends %s to the network and keeps no copy", (href) => {
+    expect(crossOriginRouteFor(href, "")).toMatchObject({ strategy: "NetworkOnly" })
+  })
+
+  it("keeps images from other origins for offline use", () => {
+    expect(crossOriginRouteFor("https://cdn.example/avatar.png", "image")).toMatchObject({
+      strategy: "StaleWhileRevalidate",
+      cacheName: "images",
+    })
+  })
+
+  it("deletes what an earlier worker stored before it finishes activating", async () => {
+    const { deleteStoredCrossOriginAnswers } = await import("@/lib/pwa/cross-origin-requests")
+    const work: Promise<unknown>[] = []
+    for (const listener of swActivateListeners) listener({ waitUntil: (p) => work.push(p) })
+    expect(deleteStoredCrossOriginAnswers).toHaveBeenCalledTimes(1)
+    expect(work).toHaveLength(1)
+    await expect(work[0]).resolves.toBeUndefined()
   })
 })

@@ -26,16 +26,21 @@
  *     `/_cognia/builtin-plugins/`, whose URLs survive a release.
  *   - **StaleWhileRevalidate** for images so avatars / OCR previews load
  *     instantly on repeat visits.
+ *   - **NetworkOnly** for every other request to another origin
+ *     (`lib/pwa/cross-origin-requests.ts`).
  *   - **defaultCache** handles the remaining static assets (unhashed
  *     JS/CSS, fonts, documents and RSC payloads) with Serwist's runtime rules.
  *
  * Skip rules:
  *   - `companion://*` schemes (Tauri IPC) — never cache.
- *   - Responses with `Cache-Control: no-store`.
- *   - Cross-origin requests not in scope.
+ *   - Cross-origin requests other than images.
  *   - `Range`-header requests (Monaco worker chunks).
  */
 
+import {
+  deleteStoredCrossOriginAnswers,
+  isUncachedCrossOriginRequest,
+} from "../lib/pwa/cross-origin-requests"
 import { defaultCache } from "@serwist/next/worker"
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist"
 import { ExpirationPlugin, NetworkFirst, NetworkOnly, Serwist, StaleWhileRevalidate } from "serwist"
@@ -91,6 +96,7 @@ const serwist = new Serwist({
     ],
   },
   runtimeCaching: [
+    { matcher: isUncachedCrossOriginRequest, handler: new NetworkOnly() },
     {
       // A Range request (media seeking) gets a partial response the Cache API
       // refuses to store; let it through to the network.
@@ -159,6 +165,10 @@ const serwist = new Serwist({
 })
 
 serwist.addEventListeners()
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(deleteStoredCrossOriginAnswers())
+})
 
 self.addEventListener("message", (event) => {
   if ((event.data as { type?: unknown } | null)?.type === "SKIP_WAITING") {
