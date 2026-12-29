@@ -44,7 +44,7 @@ There is no stable release to stay compatible with. The repository has no GitHub
 
 4. **The database gate compares tables, not source text.** Its baseline lists the primary key and indexes of every table. A changed structure without a higher version is refused, also when the baseline is being rewritten. A lower version is refused too, so the repeated `>= N` assertions in the schema tests go. The tests that upgrade a real older database stay.
 5. **A new version number does not erase saved settings.** Stores read what was saved, fill missing fields with defaults, and replace only a field of the wrong type. A store that has to start over says so explicitly. The conversions for old shapes that were deleted in November 2026 do not return.
-6. **A sync operation carries the lowest version that can read it.** The sender derives it from the fields the operation contains, and a snapshot carries the highest of its rows. Receivers keep the present rule and hold back what is newer than they are. An unrelated new field no longer delays chat messages.
+6. **A sync operation carries the lowest version that can read it.** The sender derives it from every field the row has had, not only those the operation contains: a device that held back the operation which created a row would otherwise build a partial row from the next one. A snapshot carries the highest of its rows. Receivers keep the present rule and hold back what is newer than they are. An unrelated new field no longer delays chat messages.
 
 ### Protocols and packages
 

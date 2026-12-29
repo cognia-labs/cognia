@@ -15,7 +15,7 @@
 
 import Dexie from "dexie"
 
-import { utf8, type FoldedRegistry, type OpPayload } from "@cognia/sync-protocol"
+import { utf8, type FoldedRegistry } from "@cognia/sync-protocol"
 
 import type { DeviceKeys, EpochKeyChain } from "@/lib/account-sync/crypto"
 import type {
@@ -26,9 +26,9 @@ import type {
 import type { CogniaDB } from "@/lib/db/schema"
 
 import { CursorMovedError, assertBound, assertRunning, cursorOf, type SyncBinding } from "./binding"
-import { payloadStores, readPayloads, type PayloadRequest } from "./pusher"
+import { payloadStores, readPayloads, type PayloadRequest, type RowPayload } from "./pusher"
 import { chunkDescriptor, signSnapshotManifest, snapshotCipher } from "./snapshot-format"
-import { SYNCED_TABLES, SYNC_SCHEMA_VERSION } from "./tables"
+import { SYNCED_TABLES, tableSchemaVersion } from "./tables"
 import type { AccountSyncCaptureState, SyncFieldClocksRow, SyncedTableName } from "./types"
 
 /** Rows a chunk collects before it is sealed, as JSON bytes. */
@@ -72,7 +72,7 @@ export async function completeUpTo(binding: SyncBinding): Promise<number | null>
 async function rowPayloads(
   db: CogniaDB,
   clocks: readonly SyncFieldClocksRow[]
-): Promise<OpPayload[]> {
+): Promise<RowPayload[]> {
   const requests = clocks.map(({ table, rowId, fields }): PayloadRequest => ({
     table,
     rowId,
@@ -86,7 +86,12 @@ async function rowPayloads(
     return [
       ...(tombstone === undefined
         ? []
-        : [{ t: table, id: rowId, k: "delete" as const, at: tombstone }]),
+        : [
+            {
+              payload: { t: table, id: rowId, k: "delete" as const, at: tombstone },
+              schemaVer: tableSchemaVersion(table),
+            },
+          ]),
       ...(upsert ? [upsert] : []),
     ]
   })
@@ -96,16 +101,14 @@ async function rowPayloads(
 async function* accountPayloads(
   binding: SyncBinding,
   upToSeq: number
-): AsyncGenerator<OpPayload[]> {
+): AsyncGenerator<RowPayload[]> {
   const { db, spaceId } = binding
   for (const table of SYNCED_TABLES) {
     let after: [SyncedTableName, string] | null = null
     for (;;) {
       const from: unknown[] = after ?? [table]
-      const page: { last: SyncFieldClocksRow; payloads: OpPayload[] } | null = await db.transaction(
-        "r",
-        payloadStores(db),
-        async () => {
+      const page: { last: SyncFieldClocksRow; payloads: RowPayload[] } | null =
+        await db.transaction("r", payloadStores(db), async () => {
           await assertBound(binding)
           // Emptied and pulling again (`join.ts`): what is left is not the account.
           if ((await cursorOf(db, spaceId)).serverSeq < upToSeq) throw new CursorMovedError()
@@ -117,8 +120,7 @@ async function* accountPayloads(
           return clocks.length === 0
             ? null
             : { last: clocks.at(-1)!, payloads: await rowPayloads(db, clocks) }
-        }
-      )
+        })
       if (!page) break
       after = [table, page.last.rowId]
       yield page.payloads
@@ -151,6 +153,8 @@ export async function produceSnapshot(deps: ProduceSnapshotDeps): Promise<Snapsh
   const chunks: SnapshotChunkDescriptor[] = []
   let texts: string[] = []
   let bytes = 0
+  // One row needs the whole snapshot's reader to be that new.
+  let schemaVer = 1
   const flush = async () => {
     if (texts.length === 0) return
     const sealed = await cipher.seal(chunks.length, texts)
@@ -164,7 +168,8 @@ export async function produceSnapshot(deps: ProduceSnapshotDeps): Promise<Snapsh
     chunks.push(await chunkDescriptor(sealed))
   }
   for await (const payloads of accountPayloads(binding, upToSeq)) {
-    for (const payload of payloads) {
+    for (const { payload, schemaVer: needed } of payloads) {
+      schemaVer = Math.max(schemaVer, needed)
       const text = JSON.stringify(payload)
       const size = utf8(text).length
       if (bytes + size > target) await flush()
@@ -180,7 +185,7 @@ export async function produceSnapshot(deps: ProduceSnapshotDeps): Promise<Snapsh
     spaceId,
     upToSeq,
     epoch,
-    schemaVer: SYNC_SCHEMA_VERSION,
+    schemaVer,
     createdBy: device.deviceId,
     createdAt: deps.now(),
     chunks,

@@ -53,9 +53,10 @@ import {
   SETTINGS_MERGED_BY_PROPERTY,
   SETTINGS_ROW_ID,
   SYNCED_TABLES,
-  SYNC_SCHEMA_VERSION,
   TABLE_POLICIES,
+  rowSchemaVersion,
   syncedFields,
+  tableSchemaVersion,
 } from "./tables"
 import type {
   AccountSyncCaptureState,
@@ -87,9 +88,14 @@ export interface PushResult {
   tooLarge: string[]
 }
 
-interface Outgoing {
-  entry: AccountSyncOutboxRow
+/** One row's op payload, and the lowest sync schema that reads it (`rowSchemaVersion`). */
+export interface RowPayload {
   payload: OpPayload
+  schemaVer: number
+}
+
+interface Outgoing extends RowPayload {
+  entry: AccountSyncOutboxRow
 }
 
 /** What to read a row's payload for: the fields queued, or with `resend` all of them. */
@@ -157,6 +163,17 @@ function payloadFor(
   return { t: entry.table, id: entry.rowId, k: "upsert", f, ...(u ? { u } : {}) }
 }
 
+function payloadSchemaVersion(
+  { table, rowId, deleted }: PayloadRequest,
+  clocks: SyncFieldClocksRow | undefined
+): number {
+  if (deleted) return tableSchemaVersion(table)
+  return rowSchemaVersion(table, rowId, [
+    ...Object.keys(clocks?.fields ?? {}),
+    ...Object.keys(clocks?.unknown ?? {}),
+  ])
+}
+
 /** The stores {@link readPayloads} reads; a caller's transaction must cover them all. */
 export function payloadStores(db: CogniaDB) {
   return [
@@ -184,7 +201,7 @@ function readOutgoing(
     const payloads = await readPayloads(db, entries)
     return entries.map((entry, index) => {
       const payload = payloads[index]
-      return payload ? { entry, payload } : null
+      return payload ? { entry, ...payload } : null
     })
   })
 }
@@ -197,7 +214,7 @@ function readOutgoing(
 export async function readPayloads(
   db: CogniaDB,
   entries: readonly PayloadRequest[]
-): Promise<(OpPayload | null)[]> {
+): Promise<(RowPayload | null)[]> {
   const keys = entries.map((entry) => [entry.table, entry.rowId] as [string, string])
   const clocks = await db.syncFieldClocks.bulkGet(keys)
   let settingsRow: Record<string, unknown> | undefined
@@ -219,7 +236,7 @@ export async function readPayloads(
     const found = (await db.table(table).bulkGet(ids)) as (Record<string, unknown> | undefined)[]
     ids.forEach((id, index) => rows.set(`${table}\u0000${id}`, found[index]))
   }
-  const payloads: (OpPayload | null)[] = []
+  const payloads: (RowPayload | null)[] = []
   for (const [index, entry] of entries.entries()) {
     let row =
       entry.table === "settings" ? settingsRow : rows.get(`${entry.table}\u0000${entry.rowId}`)
@@ -237,7 +254,7 @@ export async function readPayloads(
       const clock = maxHlc(Object.values(payload.f).map(([, at]) => at))
       if (clock) payload.f.metadata = [row.metadata, clock]
     }
-    payloads.push(payload)
+    payloads.push(payload && { payload, schemaVer: payloadSchemaVersion(entry, clocks[index]) })
   }
   return payloads
 }
@@ -290,7 +307,7 @@ async function sealAll(
       deviceSeq: firstSeq + ops.length,
       hlc: payloadClock(item.payload),
       epoch: deps.epoch,
-      schemaVer: SYNC_SCHEMA_VERSION,
+      schemaVer: item.schemaVer,
       cls: TABLE_POLICIES[item.entry.table].cls === "settings" ? ("s" as const) : ("c" as const),
     }
     const { nonce, ct } = await encryptWithCachedKey(aesKey, deps.spaceId, header, plaintext)

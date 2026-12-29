@@ -594,7 +594,7 @@ async function mergeInTransaction(
           ...Object.entries(payload.f),
         ]) {
           const kind = Object.hasOwn(policy.fields, name) ? policy.fields[name] : undefined
-          if (kind === "sync") known[name] = entry
+          if (typeof kind === "number") known[name] = entry
           else if (kind === undefined) unknownIn[name] = entry
         }
         const merged = mergeUpsert(row !== undefined, clocks, known)

@@ -321,6 +321,18 @@ A pull waits up to 25 s for new ops. A hibernating WebSocket announces ops and r
 - **Join.** `join.ts` seeds on its own when either side is empty, and otherwise asks merge or replace after an encrypted ADR-0001 backup.
 - **Engine.** `engine.ts` holds one Web Lock per database. It runs a debounced push lane, and a pull lane over the socket that falls back to long-poll. It runs only on the profile's own database, never on a companion mirror.
 
+Amended 2026-12-29 ([ADR-0284](./0284-a-version-check-names-the-failure-it-prevents)):
+an op carries the lowest sync schema that reads its row, not the newest one the
+sender knows. `tables.ts` records for every synced field and settings key the
+schema it joined in, and a field without one fails the typecheck. An op takes
+the highest of the fields its row has a clock for, a delete the lowest of its
+table, a snapshot the highest of its rows, and a field the sender does not know
+the sender's newest. So one new field on a preset no longer makes a device that
+has not updated hold back ordinary chats. The rule covers the whole row on
+purpose: with only the fields one op sends, a device that parked the op which
+created a preset would build one without content from the rename after it.
+Receivers did not change. A snapshot is still taken or refused as a whole.
+
 The schema is v236. The two-and-three-client convergence suite (`sync.integration.test.ts`) runs the real client against an extended fake server.
 
 **The app.** The account page's sync section shows a status line and the per-class switches (content, shared settings). It also shows parked and too-large notices and **Sync now**. A merge-or-replace dialog shows counts per table. The section is labelled **Preview** instead of "nothing syncs yet".

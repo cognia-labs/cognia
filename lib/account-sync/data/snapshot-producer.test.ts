@@ -82,7 +82,8 @@ describe("produceSnapshot", () => {
       spaceId: TEST_SPACE,
       upToSeq: cursor.serverSeq,
       epoch: 1,
-      schemaVer: SYNC_SCHEMA_VERSION,
+      // Nothing in it needs a newer reader than the first schema.
+      schemaVer: 1,
       createdBy: (await a.keys()).deviceId,
       createdAt: 777,
     })
@@ -113,8 +114,27 @@ describe("produceSnapshot", () => {
     await a.round()
     const hlc = encodeHlc({ ms: 5, c: 0, deviceId: (await a.keys()).deviceId })
     await a.db.syncFieldClocks.update(["sessions", "s1"], { unknown: { mood: ["calm", hlc] } })
-    await produce(a)
+    const manifest = await produce(a)
     expect((await contents(server, a)).flat()[0]).toMatchObject({ u: { mood: ["calm", hlc] } })
+    expect(manifest?.schemaVer).toBe(SYNC_SCHEMA_VERSION)
+    closeAll(devices)
+  })
+
+  it("needs as new a reader as the one row that asks for the newest", async () => {
+    const { devices, a } = await producer()
+    const preset = (extra: Record<string, unknown> = {}) =>
+      ({ id: "p1", name: "Terse", content: "Be brief", ...extra }) as never
+    await a.db.sessions.put(session("s1"))
+    await a.db.promptPresets.put(preset())
+    await a.round()
+    expect((await produce(a))?.schemaVer).toBe(4)
+    await a.db.promptPresets.put(preset({ providerId: "openai" }))
+    await a.round()
+    expect((await produce(a))?.schemaVer).toBe(5)
+    await a.db.promptPresets.delete("p1")
+    await a.round()
+    // Its delete is all that is left of it.
+    expect((await produce(a))?.schemaVer).toBe(4)
     closeAll(devices)
   })
 

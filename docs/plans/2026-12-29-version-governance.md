@@ -131,7 +131,7 @@ S12 剩下的情况是 WIT 次版本变化时，纯 JS 插件也会被拒。按 
 **WP7 账户同步** · `lib/account-sync/data/`
 
 - `tables.ts` 记录每个字段从哪个版本开始同步。现有字段按版本 1–5 的历史填写，新字段不写就编译不过。按属性合并的设置键不低于 3。
-- `pusher.ts` 取操作里各字段的最高值，`snapshot-producer.ts` 取全部行的最高值。`applier.ts` 和 `snapshot-restore.ts` 的判断不变。
+- `pusher.ts` 取这一行所有带时钟字段的最高值，`snapshot-producer.ts` 取全部行的最高值。只看单个操作带的字段不够：旧设备暂存了创建操作后，会用下一个操作拼出残缺的行。删除操作取所在表的最低值。`applier.ts` 和 `snapshot-restore.ts` 的判断不变。
 - 原样转发的未知字段按当前版本标注。
 - 测试固定为 5 的断言，改为各类操作应有的版本。双向重放覆盖：普通聊天、`providerId`、删除、设置合并、快照恢复。
 - 在 `cognia-services` 的 `docs/protocols/account-sync-protocol.md` 第 9 节写明发送方规则。服务端不用改。

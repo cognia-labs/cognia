@@ -2,6 +2,7 @@ import { SETTINGS_SYNC } from "@cognia/agent-config-types/settings-sync"
 import { ACCOUNT_SYNC_TABLES, DATA_TABLE_CATALOG } from "@/lib/data-governance/table-catalog"
 
 import {
+  SETTINGS_MERGED_BY_PROPERTY,
   SYNC_SCHEMA_VERSION,
   SYNCED_SETTINGS_KEYS,
   SYNCED_TABLES,
@@ -9,16 +10,99 @@ import {
   describeSyncedTables,
   isSyncedTable,
   localFields,
+  rowSchemaVersion,
   syncedFields,
   syncsEveryRow,
+  tableSchemaVersion,
 } from "./tables"
+
+/** `table.field` of every synced field, by the schema that first carries it. */
+function fieldsByVersion(): Map<number, string[]> {
+  const found = new Map<number, string[]>()
+  for (const table of SYNCED_TABLES)
+    for (const name of syncedFields(TABLE_POLICIES[table])) {
+      const since = TABLE_POLICIES[table].fields[name] as number
+      found.set(since, [...(found.get(since) ?? []), `${table}.${name}`])
+    }
+  return found
+}
 
 describe("account sync table policies", () => {
   it("syncs creator provenance since schema 2 without transferring plugin ownership", () => {
-    expect(SYNC_SCHEMA_VERSION).toBeGreaterThanOrEqual(2)
-    expect(TABLE_POLICIES.sessions.fields.programmaticCreator).toBe("sync")
+    expect(TABLE_POLICIES.sessions.fields.programmaticCreator).toBe(2)
     expect(syncedFields(TABLE_POLICIES.sessions)).toContain("programmaticCreator")
     expect(syncedFields(TABLE_POLICIES.sessions)).not.toContain("agentTurnOwner")
+  })
+
+  it("name the schema each field joined in, and never reuse one for a later field", () => {
+    const fields = fieldsByVersion()
+    expect(Math.max(...fields.keys())).toBeLessThanOrEqual(SYNC_SCHEMA_VERSION)
+    // Builds of a version already out do not know a field added to it later:
+    // they would take the op and lose the field. A new field changes no count
+    // here. It raises SYNC_SCHEMA_VERSION and adds a line for the new version.
+    expect(Object.fromEntries([...fields].map(([since, names]) => [since, names.length]))).toEqual({
+      1: 229,
+      2: 3,
+      3: 1,
+      4: 63,
+      5: 4,
+    })
+    expect(fields.get(2)).toEqual([
+      "sessions.programmaticCreator",
+      "characters.harness",
+      "settings.mobileGlanceLayout",
+    ])
+    expect(fields.get(3)).toEqual(["settings.profile"])
+    const newTables = SYNCED_TABLES.filter((table) => tableSchemaVersion(table) === 4)
+    expect(newTables).toEqual([
+      "projects",
+      "sessionFolders",
+      "promptPresets",
+      "promptOverrides",
+      "chatTemplates",
+    ])
+    expect(
+      fields.get(4)!.filter((name) => !newTables.some((t) => name.startsWith(`${t}.`)))
+    ).toEqual([
+      "sessions.activePresetId",
+      "sessions.folderId",
+      "sessions.projectId",
+      "messages.projectId",
+      "skills.agent",
+      "skills.context",
+      "memories.projectId",
+      "settings.customCssScope",
+    ])
+    expect(fields.get(5)).toEqual([
+      "sessions.engineMode",
+      "promptPresets.providerId",
+      "settings.defaultProvider",
+      "settings.seasonalEffects",
+    ])
+  })
+
+  it("ask of a reader only what the row holds", () => {
+    // An ordinary conversation and its messages: every build that syncs.
+    expect(rowSchemaVersion("sessions", "s1", ["title", "model", "updatedAt"])).toBe(1)
+    expect(rowSchemaVersion("messages", "m1", ["sessionId", "role", "parts"])).toBe(1)
+    expect(rowSchemaVersion("sessions", "s1", ["title", "projectId"])).toBe(4)
+    expect(rowSchemaVersion("promptPresets", "p1", ["name", "content"])).toBe(4)
+    expect(rowSchemaVersion("promptPresets", "p1", ["name", "providerId"])).toBe(5)
+    // A settings row is its key, whatever fields carry its value.
+    expect(rowSchemaVersion("settings", "theme", ["value"])).toBe(1)
+    expect(rowSchemaVersion("settings", "profile", ["value.bio"])).toBe(3)
+    expect(rowSchemaVersion("settings", "profile", ["value"])).toBe(3)
+  })
+
+  it("send a field this build does not know at its own version, never lower", () => {
+    expect(rowSchemaVersion("sessions", "s1", ["title", "mood"])).toBe(SYNC_SCHEMA_VERSION)
+    expect(rowSchemaVersion("sessions", "s1", ["constructor"])).toBe(SYNC_SCHEMA_VERSION)
+    expect(rowSchemaVersion("settings", "mood", ["value"])).toBe(SYNC_SCHEMA_VERSION)
+  })
+
+  it("merge a settings key by property only for builds that do", () => {
+    for (const key of SETTINGS_MERGED_BY_PROPERTY)
+      expect(rowSchemaVersion("settings", key, [])).toBeGreaterThanOrEqual(3)
   })
 
   it("cover exactly the tables the data catalog marks account-e2e, with the same class", () => {
@@ -70,12 +154,6 @@ describe("account sync table policies", () => {
     expect(TABLE_POLICIES.promptPresets.fields.mcpServerIds).toBe("local")
     expect(TABLE_POLICIES.promptPresets.fields.workingDir).toBe("local")
     expect(TABLE_POLICIES.chatTemplates.fields.usageCount).toBe("local")
-    expect(SYNC_SCHEMA_VERSION).toBe(5)
-    expect(TABLE_POLICIES.promptPresets.fields.providerId).toBe("sync")
-    expect(TABLE_POLICIES.sessions.fields.projectId).toBe("sync")
-    expect(TABLE_POLICIES.sessions.fields.folderId).toBe("sync")
-    expect(TABLE_POLICIES.sessions.fields.activePresetId).toBe("sync")
-    expect(TABLE_POLICIES.memories.fields.projectId).toBe("sync")
     expect(syncedFields(TABLE_POLICIES.messages)).toEqual([
       "createdAt",
       "metadata",
@@ -112,7 +190,6 @@ describe("account sync table policies", () => {
     // The digest rides the engine pointer, which is the Host's own.
     expect(TABLE_POLICIES.sessions.fields.engineSession).toBe("local")
     expect(syncedFields(TABLE_POLICIES.sessions)).not.toContain("engineSession")
-    expect(SYNC_SCHEMA_VERSION).toBeGreaterThanOrEqual(2)
   })
 
   it("keeps Host-attached acceptance run authority device-local", () => {
@@ -127,12 +204,12 @@ describe("account sync table policies", () => {
       .sort()
     expect([...SYNCED_SETTINGS_KEYS].sort()).toEqual(shared)
     expect(syncedFields(TABLE_POLICIES.settings)).toEqual(shared)
-    expect(TABLE_POLICIES.settings.fields.profile).toBe("sync")
+    expect(syncedFields(TABLE_POLICIES.settings)).toContain("profile")
     expect(TABLE_POLICIES.settings.fields.gitSettings).toBe("local")
     expect(TABLE_POLICIES.settings.fields.id).toBe("local")
   })
 
-  it("never sync built-ins, while syncing project-bound memories in schema v4", () => {
+  it("never sync built-ins, while syncing project-bound memories", () => {
     expect(TABLE_POLICIES.characters.syncsRow({ isBuiltIn: true })).toBe(false)
     expect(TABLE_POLICIES.characters.syncsRow({ isBuiltIn: false })).toBe(true)
     expect(TABLE_POLICIES.skills.syncsRow({ source: "builtin" })).toBe(false)

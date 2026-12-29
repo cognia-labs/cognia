@@ -57,8 +57,11 @@ description: Phase 3 of account sync — chats, messages, characters, skills, me
 New rows of these tables get their id from `newRowId` (`lib/db/row-id.ts`): a prefix, the time and 16
 characters from the secure random source, so rows made on two devices never share one.
 
-Every field of every synced row type is classified `sync` or `local` in `tables.ts`, typed
-against the row type, so a new field fails the typecheck until someone decides. Settings travel
+Every field of every synced row type is classified in `tables.ts`: `local`, or the sync schema
+version it syncs since. The maps are typed against the row types, so a new field fails the
+typecheck until someone decides. To sync a new field, raise `SYNC_SCHEMA_VERSION` and give the
+field that number. Never give it an older one: builds of that version would take the op and lose
+the field. Settings travel
 as one virtual row per key. A key whose value is an object of independent preferences merges by
 property (`SETTINGS_MERGED_BY_PROPERTY`, so far `profile`): each changed property travels on its own,
 so a name changed on one device and a bio edited on another at the same time both stay. Two
@@ -89,6 +92,11 @@ device with a fast clock cannot win forever.
 That covers ops from a newer sync schema ("Update Cognia to see them") and ops under an epoch key
 it does not hold yet (applied after the next device list update). Fields a device does not know
 are kept with their clocks and sent back untouched on its next write.
+
+An op names the lowest sync schema that reads its row: the highest among the fields the row has
+had (`rowSchemaVersion`). A device that has not updated therefore keeps up with everything it can
+read, and holds back only the rows that use a newer field. Those rows stay as they were until the
+update, then catch up. A snapshot asks for the highest schema among its rows.
 
 ## Snapshots
 

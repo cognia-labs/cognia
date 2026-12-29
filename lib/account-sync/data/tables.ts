@@ -4,7 +4,8 @@
  * Every field of every synced row type is classified here, and the maps are
  * typed against the row types: a field added to `ChatSession`, `StoredMessage`,
  * `Character`, `Skill` or `Memory` fails the typecheck until someone decides
- * whether it syncs. `local` fields stay on the device that wrote them:
+ * whether it syncs, and since which schema version ({@link SyncedSince}).
+ * `local` fields stay on the device that wrote them:
  *
  * - device facts: paths, sandboxes, runtime and SDK session ids, connector
  *   bindings (connectors move with execution leases, phase 4), import mirrors
@@ -36,14 +37,14 @@ import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
 import type { SyncedTableName } from "./types"
 
-/** `key`: the row id, carried as the op's `id`, never as a field. */
-export type FieldPolicy = "sync" | "local" | "key"
-
 /**
- * The sync schema version (protocol §9): raise it when a synced field is
- * added or starts syncing, or a settings key changes how it merges. An op
- * from a higher version is parked until this build is updated, so an older
- * build never drops what it cannot read.
+ * The newest sync schema this build reads (protocol §9): raise it when a
+ * synced field is added or starts syncing, or a settings key changes how it
+ * merges, and give that field the new number below. An op from a higher
+ * version is parked until this build is updated, so an older build never drops
+ * what it cannot read. What this build sends carries the lowest version that
+ * reads the row ({@link rowSchemaVersion}), so a new field holds back only the
+ * rows that have it.
  *
  * 2: session creator provenance.
  * 3: settings keys merged by property ({@link SETTINGS_MERGED_BY_PROPERTY}).
@@ -53,6 +54,21 @@ export type FieldPolicy = "sync" | "local" | "key"
  * 5: a preset's `providerId`.
  */
 export const SYNC_SCHEMA_VERSION = 5
+
+/**
+ * The first sync schema whose every build applies the field. A field added
+ * without a raise belongs to the next version: builds of the version it was
+ * added under may lack it. Never lower a number or reuse a version for a new
+ * field once a build with it may be on someone's device: that build would take
+ * the op and lose the field.
+ */
+export type SyncedSince = 1 | 2 | 3 | 4 | typeof SYNC_SCHEMA_VERSION
+
+/**
+ * A number: the field syncs, since that schema. `key`: the row id, carried as
+ * the op's `id`, never as a field.
+ */
+export type FieldPolicy = SyncedSince | "local" | "key"
 
 /**
  * Rows a table keeps on the device whatever their fields, named for the
@@ -81,61 +97,61 @@ export interface TablePolicy {
 
 const SESSION_FIELDS = {
   id: "key",
-  title: "sync",
-  titleAuto: "sync",
-  kind: "sync",
-  visibility: "sync",
-  origin: "sync",
+  title: 1,
+  titleAuto: 1,
+  kind: 1,
+  visibility: 1,
+  origin: 1,
   // Provenance is portable; the marker grants no ownership of plugin turns.
-  programmaticCreator: "sync",
-  characterId: "sync",
-  disabledSkillIds: "sync",
-  trialSkillId: "sync",
-  memoryUse: "sync",
-  memoryLearn: "sync",
-  messageDisplayOverride: "sync",
-  executionPolicy: "sync",
+  programmaticCreator: 2,
+  characterId: 1,
+  disabledSkillIds: 1,
+  trialSkillId: 1,
+  memoryUse: 1,
+  memoryLearn: 1,
+  messageDisplayOverride: 1,
+  executionPolicy: 1,
   // Reading provider ids and corpus bindings belong to this device's runtime.
   knowledgeReading: "local",
-  permissionMode: "sync",
-  pinned: "sync",
-  manualOrder: "sync",
-  manualOrderSection: "sync",
-  lastMessagePreview: "sync",
-  lastMessageAt: "sync",
-  model: "sync",
-  providerOverride: "sync",
+  permissionMode: 1,
+  pinned: 1,
+  manualOrder: 1,
+  manualOrderSection: 1,
+  lastMessagePreview: 1,
+  lastMessageAt: 1,
+  model: 1,
+  providerOverride: 1,
   // A member partition's Host-bundled runtime; meaningless on another device.
   agentRuntimeId: "local",
-  systemPrompt: "sync",
-  scratchpad: "sync",
-  roomSettings: "sync",
-  activeBranchByGroup: "sync",
-  parentSessionId: "sync",
-  crossSessionInboundPolicy: "sync",
-  branchedFromMessageId: "sync",
-  branchKind: "sync",
-  branchSeed: "sync",
-  bareMode: "sync",
-  debugMode: "sync",
-  briefMode: "sync",
-  outputStyle: "sync",
-  customOutputStyle: "sync",
-  compactionOverride: "sync",
-  maxThinkingTokens: "sync",
-  effort: "sync",
-  thinkingLevel: "sync",
-  toolFilter: "sync",
-  archivedAt: "sync",
-  createdAt: "sync",
-  updatedAt: "sync",
-  // Organizational foreign keys unlocked in schema v4 (`projects`, `sessionFolders`, `promptPresets`).
-  projectId: "sync",
+  systemPrompt: 1,
+  scratchpad: 1,
+  roomSettings: 1,
+  activeBranchByGroup: 1,
+  parentSessionId: 1,
+  crossSessionInboundPolicy: 1,
+  branchedFromMessageId: 1,
+  branchKind: 1,
+  branchSeed: 1,
+  bareMode: 1,
+  debugMode: 1,
+  briefMode: 1,
+  outputStyle: 1,
+  customOutputStyle: 1,
+  compactionOverride: 1,
+  maxThinkingTokens: 1,
+  effort: 1,
+  thinkingLevel: 1,
+  toolFilter: 1,
+  archivedAt: 1,
+  createdAt: 1,
+  updatedAt: 1,
+  // References to `projects`, `sessionFolders` and `promptPresets`, which sync since then.
+  projectId: 4,
   issueId: "local",
   teamId: "local",
   squadId: "local",
-  folderId: "sync",
-  activePresetId: "sync",
+  folderId: 4,
+  activePresetId: 4,
   accountId: "local",
   // Unattended turn ownership names this host's plugin or Bot installation.
   agentTurnOwner: "local",
@@ -181,7 +197,7 @@ const SESSION_FIELDS = {
   composition: "local",
   // How an official engine runs (ADR-0268 §2) names no process: the thread
   // keeps it on whichever device runs its Claude Code or Codex.
-  engineMode: "sync",
+  engineMode: 5,
   externalAgentModels: "local",
   // Delivery authority is tied to the original local Host configuration.
   deliverySourceHosts: "local",
@@ -218,16 +234,16 @@ const SESSION_FIELDS = {
 
 const MESSAGE_FIELDS = {
   id: "key",
-  sessionId: "sync",
-  turnKey: "sync",
-  role: "sync",
-  parts: "sync",
-  senderId: "sync",
-  senderKind: "sync",
-  metadata: "sync",
-  createdAt: "sync",
+  sessionId: 1,
+  turnKey: 1,
+  role: 1,
+  parts: 1,
+  senderId: 1,
+  senderKind: 1,
+  metadata: 1,
+  createdAt: 1,
   workingSetSnapshot: "local",
-  projectId: "sync",
+  projectId: 4,
   collaboration: "local",
   platformMessageId: "local",
   platformConversationKey: "local",
@@ -235,51 +251,51 @@ const MESSAGE_FIELDS = {
 
 const CHARACTER_FIELDS = {
   id: "key",
-  name: "sync",
-  description: "sync",
-  avatarColor: "sync",
-  avatarEmoji: "sync",
-  systemPrompt: "sync",
-  modelRouting: "sync",
-  executionPolicy: "sync",
-  memoryPolicy: "sync",
-  model: "sync",
-  providerId: "sync",
-  permissionMode: "sync",
-  allowedTools: "sync",
-  disallowedTools: "sync",
-  skillIds: "sync",
-  maxThinkingTokens: "sync",
-  bareMode: "sync",
-  debugMode: "sync",
-  briefMode: "sync",
-  outputStyle: "sync",
-  customOutputStyle: "sync",
-  compactionOverride: "sync",
-  instructionsOverride: "sync",
-  disablePluginTools: "sync",
-  toolFilter: "sync",
-  toolSearchRuntimeOverride: "sync",
-  variant: "sync",
+  name: 1,
+  description: 1,
+  avatarColor: 1,
+  avatarEmoji: 1,
+  systemPrompt: 1,
+  modelRouting: 1,
+  executionPolicy: 1,
+  memoryPolicy: 1,
+  model: 1,
+  providerId: 1,
+  permissionMode: 1,
+  allowedTools: 1,
+  disallowedTools: 1,
+  skillIds: 1,
+  maxThinkingTokens: 1,
+  bareMode: 1,
+  debugMode: 1,
+  briefMode: 1,
+  outputStyle: 1,
+  customOutputStyle: 1,
+  compactionOverride: 1,
+  instructionsOverride: 1,
+  disablePluginTools: 1,
+  toolFilter: 1,
+  toolSearchRuntimeOverride: 1,
+  variant: 1,
   // ADR-0237 harness sections: profile text and declarative rules, like the prompt.
-  harness: "sync",
-  a2uiEnabled: "sync",
-  a2uiCatalogId: "sync",
-  enableComputerUse: "sync",
-  enableBrowserTools: "sync",
-  enableOcr: "sync",
-  enableBuiltInSkills: "sync",
-  sourcePluginId: "sync",
-  sourcePackId: "sync",
-  clonedFromPackCharacterId: "sync",
-  packVersionAtClone: "sync",
-  pristineSnapshot: "sync",
-  persona: "sync",
-  voiceProfile: "sync",
-  availableOnPlatforms: "sync",
-  isBuiltIn: "sync",
-  createdAt: "sync",
-  updatedAt: "sync",
+  harness: 2,
+  a2uiEnabled: 1,
+  a2uiCatalogId: 1,
+  enableComputerUse: 1,
+  enableBrowserTools: 1,
+  enableOcr: 1,
+  enableBuiltInSkills: 1,
+  sourcePluginId: 1,
+  sourcePackId: 1,
+  clonedFromPackCharacterId: 1,
+  packVersionAtClone: 1,
+  pristineSnapshot: 1,
+  persona: 1,
+  voiceProfile: 1,
+  availableOnPlatforms: 1,
+  isBuiltIn: 1,
+  createdAt: 1,
+  updatedAt: 1,
   // References to tables account sync does not carry yet.
   knowledgeBaseIds: "local",
   knowledgeReading: "local",
@@ -305,32 +321,32 @@ const CHARACTER_FIELDS = {
 
 const SKILL_FIELDS = {
   id: "key",
-  slug: "sync",
-  name: "sync",
-  description: "sync",
-  compatibility: "sync",
-  metadata: "sync",
-  invocationPolicy: "sync",
-  context: "sync",
-  agent: "sync",
-  frontmatterExtensions: "sync",
-  codexOpenAiYaml: "sync",
-  content: "sync",
-  allowedTools: "sync",
-  tags: "sync",
-  isBuiltIn: "sync",
-  source: "sync",
-  status: "sync",
-  category: "sync",
-  version: "sync",
-  author: "sync",
-  license: "sync",
-  canonicalId: "sync",
-  marketplaceSkillId: "sync",
-  marketplaceHash: "sync",
-  kind: "sync",
-  createdAt: "sync",
-  updatedAt: "sync",
+  slug: 1,
+  name: 1,
+  description: 1,
+  compatibility: 1,
+  metadata: 1,
+  invocationPolicy: 1,
+  context: 4,
+  agent: 4,
+  frontmatterExtensions: 1,
+  codexOpenAiYaml: 1,
+  content: 1,
+  allowedTools: 1,
+  tags: 1,
+  isBuiltIn: 1,
+  source: 1,
+  status: 1,
+  category: 1,
+  version: 1,
+  author: 1,
+  license: 1,
+  canonicalId: 1,
+  marketplaceSkillId: 1,
+  marketplaceHash: 1,
+  kind: 1,
+  createdAt: 1,
+  updatedAt: 1,
   workflowId: "local",
   usageCount: "local",
   lastUsedAt: "local",
@@ -345,51 +361,51 @@ const SKILL_FIELDS = {
 
 const MEMORY_FIELDS = {
   id: "key",
-  scope: "sync",
-  characterId: "sync",
-  agentId: "sync",
-  branch: "sync",
-  pathPattern: "sync",
-  type: "sync",
-  text: "sync",
-  key: "sync",
-  tags: "sync",
-  importance: "sync",
-  createdAt: "sync",
-  updatedAt: "sync",
-  version: "sync",
-  status: "sync",
-  invalidatedAt: "sync",
-  supersededById: "sync",
-  pinned: "sync",
-  provenance: "sync",
-  sourceSessionId: "sync",
-  sourceMessageId: "sync",
-  sourceChannel: "sync",
-  sourcePluginId: "sync",
-  evidenceState: "sync",
-  reviewStatus: "sync",
-  conflictWithIds: "sync",
-  contaminationState: "sync",
-  sensitivity: "sync",
-  confidence: "sync",
-  expiresAt: "sync",
-  staleness: "sync",
-  trustState: "sync",
-  sourceRevision: "sync",
-  evidenceHash: "sync",
-  extractor: "sync",
-  retrievalFeedback: "sync",
-  scopeRationale: "sync",
-  projectMemoryKind: "sync",
-  observedAt: "sync",
-  validatedAt: "sync",
-  revisionOf: "sync",
-  revisionReason: "sync",
-  revisedAt: "sync",
-  compactedAt: "sync",
-  beliefInputs: "sync",
-  projectId: "sync",
+  scope: 1,
+  characterId: 1,
+  agentId: 1,
+  branch: 1,
+  pathPattern: 1,
+  type: 1,
+  text: 1,
+  key: 1,
+  tags: 1,
+  importance: 1,
+  createdAt: 1,
+  updatedAt: 1,
+  version: 1,
+  status: 1,
+  invalidatedAt: 1,
+  supersededById: 1,
+  pinned: 1,
+  provenance: 1,
+  sourceSessionId: 1,
+  sourceMessageId: 1,
+  sourceChannel: 1,
+  sourcePluginId: 1,
+  evidenceState: 1,
+  reviewStatus: 1,
+  conflictWithIds: 1,
+  contaminationState: 1,
+  sensitivity: 1,
+  confidence: 1,
+  expiresAt: 1,
+  staleness: 1,
+  trustState: 1,
+  sourceRevision: 1,
+  evidenceHash: 1,
+  extractor: 1,
+  retrievalFeedback: 1,
+  scopeRationale: 1,
+  projectMemoryKind: 1,
+  observedAt: 1,
+  validatedAt: 1,
+  revisionOf: 1,
+  revisionReason: 1,
+  revisedAt: 1,
+  compactedAt: 1,
+  beliefInputs: 1,
+  projectId: 4,
   // Each device keeps (and rebuilds) its own vector index and access stats.
   vectorDocId: "local",
   // Certifies THIS device's vector index; another device must re-embed.
@@ -400,20 +416,20 @@ const MEMORY_FIELDS = {
 
 const PROJECT_FIELDS = {
   id: "key",
-  name: "sync",
-  pinned: "sync",
-  defaultCharacterId: "sync",
-  description: "sync",
-  customInstructions: "sync",
-  tags: "sync",
-  isArchived: "sync",
-  createdAt: "sync",
-  updatedAt: "sync",
-  metadata: "sync",
-  knowledgeSettings: "sync",
-  capabilityOverlay: "sync",
-  repository: "sync",
-  coordinator: "sync",
+  name: 4,
+  pinned: 4,
+  defaultCharacterId: 4,
+  description: 4,
+  customInstructions: 4,
+  tags: 4,
+  isArchived: 4,
+  createdAt: 4,
+  updatedAt: 4,
+  metadata: 4,
+  knowledgeSettings: 4,
+  capabilityOverlay: 4,
+  repository: 4,
+  coordinator: 4,
   // Machine-bound filesystem mounts, local environments, counters, and consent.
   roots: "local",
   rootDir: "local",
@@ -432,35 +448,35 @@ const PROJECT_FIELDS = {
 
 const SESSION_FOLDER_FIELDS = {
   id: "key",
-  projectId: "sync",
-  name: "sync",
-  order: "sync",
-  createdAt: "sync",
-  updatedAt: "sync",
+  projectId: 4,
+  name: 4,
+  order: 4,
+  createdAt: 4,
+  updatedAt: 4,
 } as const satisfies Record<keyof SessionFolder, FieldPolicy>
 
 const PROMPT_PRESET_FIELDS = {
   id: "key",
-  name: "sync",
-  content: "sync",
-  createdAt: "sync",
-  updatedAt: "sync",
-  description: "sync",
-  icon: "sync",
-  color: "sync",
-  category: "sync",
-  model: "sync",
-  providerId: "sync",
-  permissionMode: "sync",
-  effort: "sync",
-  allowedTools: "sync",
-  disallowedTools: "sync",
-  skillIds: "sync",
-  agentModeId: "sync",
-  isDefault: "sync",
-  isFavorite: "sync",
-  isBuiltIn: "sync",
-  sortOrder: "sync",
+  name: 4,
+  content: 4,
+  createdAt: 4,
+  updatedAt: 4,
+  description: 4,
+  icon: 4,
+  color: 4,
+  category: 4,
+  model: 4,
+  providerId: 5,
+  permissionMode: 4,
+  effort: 4,
+  allowedTools: 4,
+  disallowedTools: 4,
+  skillIds: 4,
+  agentModeId: 4,
+  isDefault: 4,
+  isFavorite: 4,
+  isBuiltIn: 4,
+  sortOrder: 4,
   // Device-local MCP server ids, filesystem path, and usage stats.
   mcpServerIds: "local",
   workingDir: "local",
@@ -470,37 +486,117 @@ const PROMPT_PRESET_FIELDS = {
 
 const PROMPT_OVERRIDE_FIELDS = {
   id: "key",
-  promptId: "sync",
-  scope: "sync",
-  targetId: "sync",
-  activeRevisionId: "sync",
-  draftRevisionId: "sync",
-  rev: "sync",
-  createdAt: "sync",
-  updatedAt: "sync",
+  promptId: 4,
+  scope: 4,
+  targetId: 4,
+  activeRevisionId: 4,
+  draftRevisionId: 4,
+  rev: 4,
+  createdAt: 4,
+  updatedAt: 4,
 } as const satisfies Record<keyof PromptOverrideBindingRow, FieldPolicy>
 
 const CHAT_TEMPLATE_FIELDS = {
   id: "key",
-  name: "sync",
-  description: "sync",
-  body: "sync",
-  params: "sync",
-  launchSpec: "sync",
-  revision: "sync",
-  lastParams: "sync",
-  createdAt: "sync",
-  updatedAt: "sync",
+  name: 4,
+  description: 4,
+  body: 4,
+  params: 4,
+  launchSpec: 4,
+  revision: 4,
+  lastParams: 4,
+  createdAt: 4,
+  updatedAt: 4,
   usageCount: "local",
   lastUsedAt: "local",
 } as const satisfies Record<keyof ChatTemplateRow, FieldPolicy>
 
-/** The settings keys that sync: those `SETTINGS_SYNC` classifies `shared`. */
-export const SYNCED_SETTINGS_KEYS: ReadonlySet<string> = new Set(
-  Object.entries(SETTINGS_SYNC)
-    .filter(([, entry]) => entry.category === "shared")
-    .map(([key]) => key)
-)
+type SharedSettingsKey = {
+  [Key in keyof typeof SETTINGS_SYNC]: (typeof SETTINGS_SYNC)[Key]["category"] extends "shared"
+    ? Key
+    : never
+}[keyof typeof SETTINGS_SYNC]
+
+/** The settings keys that sync: exactly those `SETTINGS_SYNC` classifies `shared`. */
+const SETTINGS_SINCE = {
+  // Merged by property ({@link SETTINGS_MERGED_BY_PROPERTY}): an older build would
+  // take a property for the whole value.
+  profile: 3,
+  costBudget: 1,
+  defaultModel: 1,
+  defaultSystemPrompt: 1,
+  permissionMode: 1,
+  defaultMaxThinkingTokens: 1,
+  bareMode: 1,
+  debugMode: 1,
+  briefMode: 1,
+  streamPartialMessages: 1,
+  compaction: 1,
+  instructions: 1,
+  conversationTitle: 1,
+  composerBehavior: 1,
+  inlineQuestions: 1,
+  conversationTimeline: 1,
+  conversationSidebar: 1,
+  theme: 1,
+  fontScale: 1,
+  language: 1,
+  reduceMotion: 1,
+  telemetryEnabled: 1,
+  sttLanguage: 1,
+  pinnedWorkflowIds: 1,
+  sidebarLayout: 1,
+  sessionSummaryCard: 1,
+  mobileGlanceLayout: 2,
+  notificationPreferences: 1,
+  lastInboxViewedAt: 1,
+  ttsProvider: 1,
+  systemVoice: 1,
+  openaiVoice: 1,
+  geminiVoice: 1,
+  edgeVoice: 1,
+  elevenlabsVoice: 1,
+  lmntVoice: 1,
+  humeVoice: 1,
+  cartesiaVoice: 1,
+  deepgramVoice: 1,
+  xiaomiVoice: 1,
+  mistralVoiceId: 1,
+  ttsEnabled: 1,
+  ttsRate: 1,
+  ttsPitch: 1,
+  ttsVolume: 1,
+  ttsAutoPlay: 1,
+  searchEnabled: 1,
+  searchMaxResults: 1,
+  searchFallbackEnabled: 1,
+  defaultSearchProvider: 1,
+  evalSettings: 1,
+  colorTheme: 1,
+  customThemes: 1,
+  activeCustomThemeId: 1,
+  activePluginThemeId: 1,
+  accentColor: 1,
+  defaultProvider: 5,
+  surfaceSkillsEnabled: 1,
+  onboardingProfile: 1,
+  customCss: 1,
+  customCssEnabled: 1,
+  importedVscodeThemes: 1,
+  density: 1,
+  radius: 1,
+  motion: 1,
+  messageDisplay: 1,
+  typographyExt: 1,
+  a11y: 1,
+  autoMode: 1,
+  customCssScope: 4,
+  stylePack: 1,
+  seasonalEffects: 5,
+  mobileComputerUseEnabled: 1,
+} as const satisfies Record<SharedSettingsKey, SyncedSince>
+
+export const SYNCED_SETTINGS_KEYS: ReadonlySet<string> = new Set(Object.keys(SETTINGS_SINCE))
 
 /**
  * Shared settings keys merged by property (protocol §7.2, §9): each changed
@@ -517,9 +613,10 @@ export const SETTINGS_MERGED_BY_PROPERTY: ReadonlySet<string> = new Set([
   "profile",
 ] satisfies (keyof AppSettings)[])
 
-const SETTINGS_FIELDS: Readonly<Record<string, FieldPolicy>> = Object.fromEntries(
-  Object.keys(SETTINGS_SYNC).map((key) => [key, SYNCED_SETTINGS_KEYS.has(key) ? "sync" : "local"])
-) satisfies Partial<Record<keyof AppSettings, FieldPolicy>>
+const SETTINGS_FIELDS: Readonly<Record<string, FieldPolicy>> = {
+  ...Object.fromEntries(Object.keys(SETTINGS_SYNC).map((key) => [key, "local" as const])),
+  ...SETTINGS_SINCE,
+}
 
 /** The row filter of tables whose every row syncs (callers may skip reading rows). */
 export const syncsEveryRow = () => true
@@ -563,7 +660,6 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     table: "memories",
     cls: "content",
     fields: MEMORY_FIELDS,
-    // Projects sync as of schema v4, unlocking project-scoped memories across devices.
     syncsRow: always,
     excludes: null,
     diff: true,
@@ -628,8 +724,38 @@ export function isSyncedTable(name: string): name is SyncedTableName {
 /** The fields of `policy` that sync, in a stable order. */
 export function syncedFields(policy: TablePolicy): string[] {
   return Object.keys(policy.fields)
-    .filter((name) => policy.fields[name] === "sync")
+    .filter((name) => typeof policy.fields[name] === "number")
     .sort()
+}
+
+/** The first schema a synced field or settings key is read in; the current one if unknown here. */
+function sinceOf(table: SyncedTableName, name: string): number {
+  const policy = TABLE_POLICIES[table].fields[name]
+  return typeof policy === "number" ? policy : SYNC_SCHEMA_VERSION
+}
+
+/** The lowest schema that syncs `table` at all: what a delete needs. */
+export function tableSchemaVersion(table: SyncedTableName): number {
+  return Math.min(...syncedFields(TABLE_POLICIES[table]).map((name) => sinceOf(table, name)))
+}
+
+/**
+ * The lowest schema whose builds read a row in full (protocol §9), which is
+ * what its ops carry. `fields` are all those the row has a clock for, not only
+ * the ones an op sends: a build that parked the op that created the row would
+ * otherwise make a partial row out of the next one. A field this build does
+ * not know came from a newer one, whose version it cannot name: the current.
+ */
+export function rowSchemaVersion(
+  table: SyncedTableName,
+  rowId: string,
+  fields: Iterable<string>
+): number {
+  // A settings row is one key: the key decides, not its `value` fields.
+  if (table === "settings") return sinceOf(table, rowId)
+  let version = tableSchemaVersion(table)
+  for (const name of fields) version = Math.max(version, sinceOf(table, name))
+  return version
 }
 
 /** The fields of `policy` that stay on the device that wrote them, in a stable order. */

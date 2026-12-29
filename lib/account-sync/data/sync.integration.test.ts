@@ -147,7 +147,8 @@ describe("replicating data", () => {
         })
       )
       await settleAll(devices)
-      expect(server.batches[0].ops[0].schemaVer).toBe(SYNC_SCHEMA_VERSION)
+      // A build that does not know the creator would let this into the personal lane.
+      expect(server.batches[0].ops[0].schemaVer).toBe(2)
       const received = await b.db.sessions.get("plugin-root")
       expect(received?.programmaticCreator).toBe("plugin:example")
       expect(received?.agentTurnOwner).toBeUndefined()
