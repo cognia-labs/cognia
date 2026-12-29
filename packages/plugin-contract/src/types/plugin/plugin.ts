@@ -5553,10 +5553,18 @@ export interface PluginCanvasAPI {
  * Artifact creation options
  */
 export interface CreateArtifactOptions {
+  /** Nothing is created once it has aborted. */
+  signal?: AbortSignal
   title: string
   content: string
   language: ArtifactLanguage
+  /**
+   * The conversation that owns the artifact, and with it the project. Default:
+   * the one of the running call. Rejects when it no longer exists.
+   */
   sessionId?: string
+  /** The id that the Host gave the tool call or workflow step (`context.invocationId`). */
+  invocationId?: string
   messageId?: string
   type?: ArtifactType | "text"
   metadata?: Artifact["metadata"]

@@ -5,7 +5,14 @@ import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workfl
 
 const mockHere = jest.fn(async (_id: string) => true)
 jest.mock("@/lib/plugin/persistent-processes/place", () => ({
-  sessionRunsHere: (id: string) => mockHere(id),
+  conversationDirectory: async (id: string) =>
+    (await mockHere(id))
+      ? jest
+          .requireActual<typeof import("@/lib/plugin/core/invocation-root")>(
+            "@/lib/plugin/core/invocation-root"
+          )
+          .resolveSessionRoot(id)
+      : undefined,
 }))
 
 import { isAttendedStart, resolveRunOrigin } from "./run-origin"

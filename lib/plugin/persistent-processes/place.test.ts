@@ -40,6 +40,7 @@ jest.mock("./client", () => ({
 import { forgetIssuedRoots, noteIssuedRoot } from "@/lib/plugin/workspace/issued-roots"
 import {
   captureStartOrigin,
+  conversationDirectory,
   conversationOfStart,
   resolveStartRoot as resolveOrigin,
   sessionRunsHere,
@@ -94,6 +95,12 @@ describe("sessionRunsHere", () => {
     mockSession.mockResolvedValue(undefined)
     await expect(sessionRunsHere("s1")).resolves.toBe(false)
   })
+})
+
+it("knows no directory here for a conversation that works elsewhere", async () => {
+  await expect(conversationDirectory("s1")).resolves.toBe("/session")
+  mockSettings.mockResolvedValue({ sandboxDefaultEnabled: true })
+  await expect(conversationDirectory("s1")).resolves.toBeUndefined()
 })
 
 describe("resolveStartRoot", () => {

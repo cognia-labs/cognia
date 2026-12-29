@@ -8,6 +8,10 @@ import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-iden
 import { selectActiveArtifactId, useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { resolveArtifactToolProjectId } from "@/lib/artifacts/agent-tools"
+import { invocationSessionId, resolveInvocationRoot } from "@/lib/plugin/core/invocation-root"
+import { captureStartOrigin, conversationDirectory } from "@/lib/plugin/persistent-processes/place"
 import {
   buildArtifactSourceMetadata,
   clearRegisteredArtifactRenderers,
@@ -69,8 +73,6 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
     },
 
     createArtifact: async (options: CreateArtifactOptions): Promise<string> => {
-      const store = useArtifactStore.getState()
-      const sessionId = options.sessionId || ""
       const messageId = options.messageId || ""
       const resolvedType = options.type === "text" ? "document" : options.type || "code"
       const requestedKind = options.kind ?? `${pluginId}/artifact`
@@ -82,7 +84,16 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
       if (!Number.isInteger(schemaVersion) || schemaVersion < 1) {
         throw new Error("artifact schemaVersion must be a positive integer")
       }
-      const artifact = store.createArtifact({
+      const scope = captureDatabaseScope()
+      const { signal } = options
+      const { sessionId, workspaceRoot } = await artifactPlace(pluginId, options)
+      const projectId = await resolveArtifactToolProjectId(sessionId, undefined, {
+        requireSession: true,
+      })
+      scope.assertActive()
+      signal?.throwIfAborted()
+      const artifact = useArtifactStore.getState().createArtifact({
+        projectId,
         sessionId,
         messageId,
         type: resolvedType,
@@ -101,7 +112,12 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
             metadata: options.metadata,
           }),
           ...options.metadata,
-          plugin: { kind, schemaVersion, ownerPluginId: pluginId },
+          plugin: {
+            kind,
+            schemaVersion,
+            ownerPluginId: pluginId,
+            ...(workspaceRoot ? { workspaceRoot } : {}),
+          },
         },
       })
       const id = typeof artifact === "string" ? artifact : artifact?.id || ""
@@ -316,6 +332,41 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
       },
     }
   )
+}
+
+/**
+ * The conversation an artifact belongs to and the directory it was made in. The
+ * directory is the running call's, never one that the plugin names or the one
+ * on screen. Without a call it is the conversation's.
+ */
+async function artifactPlace(
+  pluginId: string,
+  options: Pick<CreateArtifactOptions, "sessionId" | "invocationId">
+): Promise<{ sessionId: string; workspaceRoot?: string }> {
+  // Taken before the first await: the call may settle, or another may start.
+  const { invocationId } = captureStartOrigin(pluginId, { invocationId: options.invocationId })
+  const callSession = invocationSessionId(invocationId)
+  const callRoot = resolveInvocationRoot(invocationId)
+  const sessionId =
+    options.sessionId ??
+    // A delegated child has no conversation of its own that could keep it.
+    (callSession && (await sessionExists(callSession)) ? callSession : "")
+  try {
+    const place = callSession ?? (invocationId ? undefined : sessionId)
+    const here = place ? await conversationDirectory(place) : undefined
+    // A call keeps the directory it began in, also when its conversation moves.
+    const workspaceRoot = place && !here ? undefined : ((await callRoot) ?? here)
+    return { sessionId, workspaceRoot }
+  } catch (error) {
+    // The artifact is worth more than where it came from.
+    console.warn(`plugin ${pluginId}: the directory of an artifact is unknown`, error)
+    return { sessionId }
+  }
+}
+
+async function sessionExists(sessionId: string): Promise<boolean> {
+  const { getSession } = await import("@/lib/db/sessions")
+  return (await getSession(sessionId)) !== undefined
 }
 
 function assertOwnedArtifact(

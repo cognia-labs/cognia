@@ -61,6 +61,11 @@ async function requireSessionHere(sessionId: string): Promise<void> {
   }
 }
 
+/** The directory a conversation works in on this machine. Undefined when it has none here. */
+export async function conversationDirectory(sessionId: string): Promise<string | undefined> {
+  return (await sessionRunsHere(sessionId)) ? resolveSessionRoot(sessionId) : undefined
+}
+
 /** What names the workspace of a start. */
 export type StartOrigin = Pick<PersistentProcessStartOptions, "workspace" | "invocationId">
 

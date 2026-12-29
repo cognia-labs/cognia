@@ -80,6 +80,14 @@ it("addresses immutable delivery content, excluding mutable access bookkeeping",
   } as const
   const snapshot = deliverySnapshot(source)
   const receipt = createDeliveryReceipt("artifact:a", { snapshot })
+  const plugin = { kind: "p/report", schemaVersion: 1, ownerPluginId: "p" }
+  // The issue's other readers learn what made it, not a path on that machine.
+  expect(
+    deliverySnapshot({
+      ...source,
+      metadata: { plugin: { ...plugin, workspaceRoot: "/worktrees/task" } },
+    }).metadata
+  ).toEqual({ plugin })
   expect(snapshot.metadata).not.toHaveProperty("lastAccessedAt")
   expect(
     deliveryDigest("artifact:a", { snapshot: deliverySnapshot({ ...source, updatedAt: 4 }) })

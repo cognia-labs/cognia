@@ -366,12 +366,14 @@ export function resolveArtifactToolDeps(): ArtifactToolDeps {
  */
 export async function resolveArtifactToolProjectId(
   sessionId: string,
-  workflowProjectId?: string
+  workflowProjectId?: string,
+  options?: { requireSession: boolean }
 ): Promise<string | null> {
   const activeProject = useProjectStore.getState().activeProjectId
   if (!sessionId) return workflowProjectId ?? activeProject
   const { getSession } = await import("@/lib/db/sessions")
   const session = await getSession(sessionId)
+  if (!session && options?.requireSession) throw new Error("The artifact session no longer exists")
   return sessionWorkspaceId(session) ?? (session?.executionContext ? null : activeProject)
 }
 

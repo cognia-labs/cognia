@@ -69,13 +69,8 @@ async function readConversation(sessionId: string): Promise<Conversation | undef
   if (!session) return undefined
   const projectId = session.projectId ? { projectId: session.projectId } : {}
   try {
-    const [{ sessionRunsHere }, { resolveSessionRoot }] = await Promise.all([
-      import("@/lib/plugin/persistent-processes/place"),
-      import("@/lib/plugin/core/invocation-root"),
-    ])
-    const root = (await sessionRunsHere(sessionId))
-      ? await resolveSessionRoot(sessionId)
-      : undefined
+    const { conversationDirectory } = await import("@/lib/plugin/persistent-processes/place")
+    const root = await conversationDirectory(sessionId)
     return { ...projectId, ...(root ? { root } : {}) }
   } catch (error) {
     // The run still has its project. Steps that need a directory say so.

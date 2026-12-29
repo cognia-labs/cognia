@@ -491,6 +491,13 @@ export interface ArtifactMetadata {
     kind: string
     schemaVersion: number
     ownerPluginId: string
+    /**
+     * The directory the artifact was made in, such as a conversation's worktree:
+     * where the plugin's call worked, or the conversation it was made for. The
+     * Host finds it and a plugin cannot set it. Absent when there was none on
+     * the machine that made the artifact.
+     */
+    workspaceRoot?: string
   }
   // For code artifacts
   runnable?: boolean

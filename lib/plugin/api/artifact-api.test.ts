@@ -51,6 +51,9 @@ jest.mock("@/stores/settings", () => ({
 }))
 const mockRestoreArtifactVersion = jest.fn()
 const mockGetArtifactVersions = jest.fn(() => [] as Array<Record<string, unknown>>)
+jest.mock("@/lib/db/sessions", () => ({
+  getSession: jest.fn(async () => ({ projectId: "session-project" })),
+}))
 
 // The active artifact is bucketed per conversation now, so the API resolves it
 // through the store's selector plus the chat store's active session.
@@ -305,6 +308,7 @@ describe("Artifact API", () => {
         },
       })
 
+      expect(mockArtifacts[id]).toMatchObject({ projectId: "session-project" })
       expect(mockArtifacts[id].metadata).toEqual(
         expect.objectContaining({
           sourceOrigin: "manual",

@@ -21,7 +21,9 @@ import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { ArtifactRow } from "@/lib/db/artifact-types"
 
 export function deliverySnapshot(artifact: Artifact | ArtifactRow): IssueDeliverableSnapshot {
-  const { lastAccessedAt: _accessed, ...metadata } = artifact.metadata ?? {}
+  const { lastAccessedAt: _accessed, plugin, ...metadata } = artifact.metadata ?? {}
+  // A path on the machine that made it tells the issue's other readers nothing.
+  const { workspaceRoot: _root, ...descriptor } = plugin ?? {}
   return JSON.parse(
     JSON.stringify({
       id: artifact.id,
@@ -33,7 +35,9 @@ export function deliverySnapshot(artifact: Artifact | ArtifactRow): IssueDeliver
       content: artifact.content,
       language: artifact.language,
       version: artifact.version,
-      ...(artifact.metadata ? { metadata } : {}),
+      ...(artifact.metadata
+        ? { metadata: { ...metadata, ...(plugin ? { plugin: descriptor } : {}) } }
+        : {}),
     })
   ) as IssueDeliverableSnapshot
 }
