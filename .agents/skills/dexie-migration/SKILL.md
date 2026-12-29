@@ -21,7 +21,8 @@ description: Change Cognia's Dexie (IndexedDB) schema in lib/db/schema.ts safely
    a bump is silently ignored on existing databases. Drop a table by setting
    it to `null`, never by deleting the key. Add a new table to
    `CORE_TABLE_NAMES` in `lib/data-governance/table-catalog.ts`, then run
-   `pnpm db:governance:write`.
+   `pnpm db:governance:write`. It refuses a changed table at an unchanged
+   version, a lower version, and a table that was left out.
 4. **Data backfills:** ask the user before adding an `.upgrade()` step. Only the
    v240–v242 and v298 versions carry one; the others declare stores alone, so
    rows written before the change must stay readable without the new field.
@@ -29,8 +30,9 @@ description: Change Cognia's Dexie (IndexedDB) schema in lib/db/schema.ts safely
    every store the step does not declare. A
    database whose `storageLayout` marker does not match is never upgraded:
    `lib/db/boot.ts` sends the user to an explicit reset. Keep that path.
-5. **Update `lib/db/schema.test.ts`** in the same change (the version
-   assertion and any shape tests).
+5. **Update `lib/db/schema.test.ts`** in the same change: open a database of the
+   previous version, upgrade it and read its old rows. Don't assert
+   `CURRENT_SCHEMA_VERSION >= N`; the gate in step 3 already refuses a lower one.
 6. **Update consumers** (`lib/db/*.ts` table accessors, types) and their
    co-located tests.
 7. **Verify**: `pnpm test -- lib/db` and `pnpm typecheck`.

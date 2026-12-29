@@ -18,7 +18,7 @@ description: 浏览器、Headless 和原生存储的归属、保留、恢复及�
 
 `lib/db/storage-layout.ts` 在打开已有账号数据前检查布局标记。缺少标记表、布局不同或 schema 较新时拒绝打开，原数据仍保留在磁盘上；重置需要单独的用户操作。同一受支持布局内较低的 schema 可以获得新表，但不会自动转换旧行结构。
 
-策略权威来源是 `lib/data-governance/table-catalog.ts`，包含表角色、保护方式、账号作用域、备份和同步范围、保留执行方、级联关系及查询预算。`docs/data-governance.generated.json` 记录当前 schema 和同步覆盖，使用原生命令更新并校验：
+策略权威来源是 `lib/data-governance/table-catalog.ts`，包含表角色、保护方式、账号作用域、备份和同步范围、保留执行方、级联关系及查询预算。`docs/data-governance.generated.json` 列出每张表的主键和索引、schema 版本以及同步覆盖。更新和校验都会与上一次提交比较，遇到以下情况会拒绝：表变了但版本号没升，版本号降低，或者删表时没有设为 `null` 而是直接去掉。命令如下：
 
 ```bash
 pnpm db:governance:write

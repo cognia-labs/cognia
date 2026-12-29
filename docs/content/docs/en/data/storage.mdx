@@ -23,7 +23,7 @@ The data stays on disk. A reset requires a separate, explicit user action.
 Lower schema versions within the supported layout can acquire new stores.
 This does not automatically transform old row shapes.
 
-The policy authority is `lib/data-governance/table-catalog.ts`: table role, protection, account scope, backup/sync participation, retention owner, cascade relationships, and query budgets. `docs/data-governance.generated.json` records current schema and sync coverage. Run:
+The policy authority is `lib/data-governance/table-catalog.ts`: table role, protection, account scope, backup/sync participation, retention owner, cascade relationships, and query budgets. `docs/data-governance.generated.json` lists the primary key and indexes of every table, the schema version, and sync coverage. Both commands compare it with the last commit. They refuse a table that changed while the version stayed the same, a lower version, and a table left out instead of set to `null`. Run:
 
 ```bash
 pnpm db:governance:write

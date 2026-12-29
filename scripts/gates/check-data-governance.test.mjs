@@ -3,23 +3,42 @@ import test from "node:test"
 
 import {
   assertDeleteStrategies,
+  assertSchemaFollows,
   deleteStrategies,
+  evaluateSchema,
   handlerTableNames,
   quotedValues,
   rustTombstoneFlags,
   schemaSummary,
 } from "./check-data-governance.mjs"
 
-const SCHEMA = [
-  "export const CURRENT_SCHEMA_VERSION = 213",
-  "",
-  "export const CURRENT_SCHEMA: Record<string, string | null> = {",
-  '  sessions: "id, updatedAt",',
-  "  droppedTable: null,",
-  "}",
-  "",
-  "let somethingElse = 0",
-].join("\n")
+// The shapes lib/db/schema.ts uses: a frozen base, a constant that is only
+// referred to, a spread, and an index list extended through a template string.
+const SCHEMA = `
+export const CURRENT_SCHEMA_VERSION = 213
+
+const BASE: Record<string, string | null> = {
+  sessions: "id, updatedAt",
+  "media-packs": "++id, *tags",
+}
+const PACKS = { packs: "&id, displayName" }
+
+/** Every table. */
+export const CURRENT_SCHEMA: Record<string, string | null> = {
+  ...BASE,
+  ...PACKS,
+  sessions: \`\${BASE.sessions}, [ownerId+updatedAt]\`,
+  droppedTable: null,
+}
+
+let somethingElse = 0
+`
+
+/** `schemaSummary` after one edit, which must have found its target. */
+function edited(from, to, source = SCHEMA) {
+  assert.ok(source.includes(from), from)
+  return schemaSummary(source.replace(from, to))
+}
 
 test("quotedValues reads a const string tuple", () => {
   assert.deepEqual(
@@ -28,33 +47,107 @@ test("quotedValues reads a const string tuple", () => {
   )
 })
 
-test("schemaSummary reads the declared version rather than counting blocks", () => {
-  assert.equal(schemaSummary(SCHEMA).latestVersion, 213)
+test("schemaSummary lists what every table holds, whatever constant says so", () => {
+  assert.deepEqual(schemaSummary(SCHEMA), {
+    latestVersion: 213,
+    tables: {
+      droppedTable: null,
+      "media-packs": "++id, *tags",
+      packs: "id, displayName",
+      sessions: "id, [ownerId+updatedAt], updatedAt",
+    },
+  })
 })
 
-test("schemaSummary reports a deterministic digest", () => {
-  assert.equal(schemaSummary(SCHEMA).schemaSha256, schemaSummary(SCHEMA).schemaSha256)
+test("schemaSummary sees an index changed in a constant the schema refers to", () => {
+  assert.equal(
+    edited('"&id, displayName"', '"&id, displayName, size"').tables.packs,
+    "id, displayName, size"
+  )
+  assert.equal(
+    edited('"id, updatedAt"', '"id, updatedAt, kind"').tables.sessions,
+    "id, [ownerId+updatedAt], kind, updatedAt"
+  )
 })
 
-test("schemaSummary digest changes when a store spec changes", () => {
-  const edited = SCHEMA.replace('"id, updatedAt"', '"id, updatedAt, createdAt"')
-  assert.notEqual(schemaSummary(SCHEMA).schemaSha256, schemaSummary(edited).schemaSha256)
+test("schemaSummary ignores what no database can tell apart", () => {
+  const before = schemaSummary(SCHEMA)
+  for (const [what, source] of Object.entries({
+    comment: SCHEMA.replace("  ...PACKS,", "  // Media packs of a pet.\n  ...PACKS,"),
+    "line endings": SCHEMA.replaceAll("\n", "\r\n"),
+    "spaces in an index list": SCHEMA.replace('"&id, displayName"', '"&id,displayName"'),
+    "order of tables": SCHEMA.replace("  ...BASE,\n  ...PACKS,", "  ...PACKS,\n  ...BASE,"),
+    "order of indexes": SCHEMA.replace(
+      "`${BASE.sessions}, [ownerId+updatedAt]`",
+      '"id, [ownerId+updatedAt], updatedAt"'
+    ),
+    "code after the declaration": `${SCHEMA}\nlet added = 1\n`,
+  }))
+    assert.deepEqual(schemaSummary(source), before, what)
 })
 
-test("schemaSummary digest ignores code after the declaration", () => {
-  const trailing = `${SCHEMA}\nlet added = 1\n`
-  assert.equal(schemaSummary(SCHEMA).schemaSha256, schemaSummary(trailing).schemaSha256)
+test("schemaSummary sees a changed primary key, uniqueness and a dropped table", () => {
+  assert.equal(edited('"++id, *tags"', '"id, *tags"').tables["media-packs"], "id, *tags")
+  assert.equal(edited('"++id, *tags"', '"++id, &*tags"').tables["media-packs"], "++id, &*tags")
+  assert.equal(edited("  ...PACKS,", "  packs: null,").tables.packs, null)
 })
 
-test("schemaSummary refuses a file with no version constant", () => {
-  const source = SCHEMA.replace("export const CURRENT_SCHEMA_VERSION = 213", "")
-  assert.throws(() => schemaSummary(source), /CURRENT_SCHEMA_VERSION/)
-})
-
-test("schemaSummary refuses a file with no schema declaration", () => {
+test("schemaSummary refuses a file with no version constant or no schema", () => {
+  assert.throws(
+    () => edited("export const CURRENT_SCHEMA_VERSION = 213", ""),
+    /CURRENT_SCHEMA_VERSION/
+  )
   assert.throws(
     () => schemaSummary("export const CURRENT_SCHEMA_VERSION = 213\n"),
     /CURRENT_SCHEMA declaration/
+  )
+})
+
+test("evaluateSchema names an expression it cannot work out instead of skipping it", () => {
+  const imported = SCHEMA.replace("  ...PACKS,", "  ...IMPORTED_SCHEMA,")
+  assert.throws(() => evaluateSchema(imported), /schema\.ts:13: cannot evaluate IMPORTED_SCHEMA/)
+  const called = SCHEMA.replace("  ...PACKS,", "  packs: index(),")
+  assert.throws(() => evaluateSchema(called), /cannot evaluate index\(\)/)
+  const absent = SCHEMA.replace("BASE.sessions", "BASE.session")
+  assert.throws(() => evaluateSchema(absent), /cannot evaluate BASE\.session/)
+})
+
+test("assertSchemaFollows accepts an unchanged schema, a raised version and a first baseline", () => {
+  const committed = schemaSummary(SCHEMA)
+  assertSchemaFollows(committed, schemaSummary(SCHEMA))
+  assertSchemaFollows(committed, edited("VERSION = 213", "VERSION = 214"))
+  const raised = SCHEMA.replace("VERSION = 213", "VERSION = 214")
+  assertSchemaFollows(committed, edited('"&id, displayName"', '"&id, size"', raised))
+  assertSchemaFollows(committed, edited("  ...PACKS,", "  packs: null,", raised))
+  assertSchemaFollows(null, committed)
+})
+
+test("assertSchemaFollows refuses a table changed, added or dropped at the same version", () => {
+  const committed = schemaSummary(SCHEMA)
+  for (const [name, next] of [
+    ["packs", edited('"&id, displayName"', '"&id, size"')],
+    ["added", edited("  ...PACKS,", '  ...PACKS,\n  added: "id",')],
+    ["packs", edited("  ...PACKS,", "  packs: null,")],
+  ])
+    assert.throws(
+      () => assertSchemaFollows(committed, next),
+      new RegExp(`stayed at 213: ${name}\\. Raise the version`)
+    )
+})
+
+test("assertSchemaFollows refuses a lower version and a table that was only left out", () => {
+  const committed = schemaSummary(SCHEMA)
+  assert.throws(
+    () => assertSchemaFollows(committed, edited("VERSION = 213", "VERSION = 212")),
+    /went down from 213 to 212/
+  )
+  assert.throws(
+    () =>
+      assertSchemaFollows(
+        committed,
+        edited("  ...PACKS,\n", "", SCHEMA.replace("VERSION = 213", "VERSION = 214"))
+      ),
+    /without being dropped: packs/
   )
 })
 

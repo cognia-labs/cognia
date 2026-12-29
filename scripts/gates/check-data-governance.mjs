@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 
-import { createHash } from "node:crypto"
+import { execFileSync } from "node:child_process"
 import { readFile, writeFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
+import Dexie from "dexie"
+import ts from "typescript"
 import { COMPANION_SOURCES } from "./lib/companion-source-paths.mjs"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
+const BASELINE = "docs/data-governance.generated.json"
 
 export function quotedValues(source, declaration) {
   const start = source.indexOf(declaration)
@@ -17,33 +20,141 @@ export function quotedValues(source, declaration) {
 }
 
 /**
- * Fingerprint the single current schema declaration.
+ * The value of `CURRENT_SCHEMA`, with every spread, reference and template
+ * string worked out from the constants of the file.
  *
- * This used to hash the append-only version chain, on the theory that history
- * is immutable and any edit to it is data corruption. `schema.ts` now declares
- * one cumulative version instead, so the thing worth pinning is the CURRENT
- * store set: the baseline turns any unreviewed edit to `CURRENT_SCHEMA` into a
- * gate failure, and re-running `pnpm db:governance:write` is the deliberate
- * acknowledgement.
- *
- * The version number is read from `CURRENT_SCHEMA_VERSION` rather than counted,
- * and the baseline records it, so lowering or forgetting to raise it is caught
- * here. IndexedDB only upgrades on an increase, so an un-bumped edit would
- * otherwise be silently ignored by every existing database.
+ * Importing the module would pull in half of the app. Reading its text misses
+ * an index changed in a constant the declaration only refers to. An expression
+ * this cannot work out is an error, never a gap in the baseline.
+ */
+export function evaluateSchema(source) {
+  const file = ts.createSourceFile("schema.ts", source, ts.ScriptTarget.Latest, true)
+  const constants = new Map()
+  for (const statement of file.statements) {
+    if (!ts.isVariableStatement(statement)) continue
+    for (const { name, initializer } of statement.declarationList.declarations)
+      if (ts.isIdentifier(name) && initializer) constants.set(name.text, initializer)
+  }
+
+  const evaluated = new Map()
+  const reference = (name, node) => {
+    if (evaluated.has(name)) return evaluated.get(name)
+    if (!constants.has(name)) unreadable(node)
+    const value = evaluate(constants.get(name))
+    evaluated.set(name, value)
+    return value
+  }
+  const unreadable = (node) => {
+    const { line } = file.getLineAndCharacterOfPosition(node.getStart(file))
+    throw new Error(`lib/db/schema.ts:${line + 1}: cannot evaluate ${node.getText(file)}`)
+  }
+  const evaluate = (node) => {
+    if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return evaluate(node.expression)
+    if (ts.isParenthesizedExpression(node)) return evaluate(node.expression)
+    if (ts.isStringLiteralLike(node)) return node.text
+    if (node.kind === ts.SyntaxKind.NullKeyword) return null
+    if (ts.isIdentifier(node)) return reference(node.text, node)
+    if (ts.isPropertyAccessExpression(node)) {
+      const value = evaluate(node.expression)?.[node.name.text]
+      return value === undefined ? unreadable(node) : value
+    }
+    if (ts.isTemplateExpression(node))
+      return node.templateSpans.reduce((text, { expression, literal }) => {
+        const value = evaluate(expression)
+        return typeof value === "string" ? text + value + literal.text : unreadable(expression)
+      }, node.head.text)
+    if (ts.isObjectLiteralExpression(node)) {
+      const value = {}
+      for (const property of node.properties) {
+        if (ts.isSpreadAssignment(property)) Object.assign(value, evaluate(property.expression))
+        else if (ts.isPropertyAssignment(property) && !ts.isComputedPropertyName(property.name))
+          value[property.name.text] = evaluate(property.initializer)
+        else unreadable(property)
+      }
+      return value
+    }
+    return unreadable(node)
+  }
+
+  if (!constants.has("CURRENT_SCHEMA"))
+    throw new Error("Unable to locate the CURRENT_SCHEMA declaration")
+  return evaluate(constants.get("CURRENT_SCHEMA"))
+}
+
+/**
+ * What the declared schema makes IndexedDB hold: per table its primary key and
+ * then its indexes, as Dexie reads them, or `null` for a dropped table. The
+ * order of tables and of indexes changes nothing in a database, so both are
+ * sorted.
  */
 export function schemaSummary(source) {
   const versionMatch = source.match(/^export const CURRENT_SCHEMA_VERSION = (\d+)$/m)
   if (!versionMatch) throw new Error("Unable to locate CURRENT_SCHEMA_VERSION in lib/db/schema.ts")
 
-  const start = source.indexOf("export const CURRENT_SCHEMA: Record<string, string | null> = {")
-  if (start < 0) throw new Error("Unable to locate the CURRENT_SCHEMA declaration")
-  const end = source.indexOf("\n}\n", start)
-  if (end < 0) throw new Error("Unterminated CURRENT_SCHEMA declaration")
-  const declaration = `${source.slice(start, end).replaceAll("\r\n", "\n").trimEnd()}\n}\n`
-
+  const declared = evaluateSchema(source)
+  const parsed = new Dexie("data-governance")
+  parsed.version(1).stores(declared)
+  const structures = new Map(
+    parsed.tables.map(({ name, schema }) => [
+      name,
+      [schema.primKey.src, ...schema.indexes.map((index) => index.src).sort()].join(", "),
+    ])
+  )
   return {
     latestVersion: Number(versionMatch[1]),
-    schemaSha256: createHash("sha256").update(declaration).digest("hex"),
+    tables: Object.fromEntries(
+      Object.keys(declared)
+        .sort()
+        .map((name) => [name, structures.get(name) ?? null])
+    ),
+  }
+}
+
+/**
+ * Refuse a schema that existing databases would not follow. IndexedDB runs an
+ * upgrade only when the version number increases, so a table changed without
+ * one keeps its old shape on every device that already has the database.
+ *
+ * `previous` is the baseline of the last commit, not the file on disk: writing
+ * the baseline twice must not turn a refused change into the accepted one.
+ */
+export function assertSchemaFollows(previous, next) {
+  if (!previous?.tables) return
+  if (next.latestVersion < previous.latestVersion)
+    throw new Error(
+      `CURRENT_SCHEMA_VERSION went down from ${previous.latestVersion} to ${next.latestVersion}; ` +
+        "existing databases are already on the higher one"
+    )
+  const missing = Object.keys(previous.tables).filter((name) => !(name in next.tables))
+  if (missing.length > 0)
+    throw new Error(
+      `Tables left CURRENT_SCHEMA without being dropped: ${missing.join(", ")}. ` +
+        "Set a dropped table to null; Dexie keeps one that is only left out"
+    )
+  if (next.latestVersion > previous.latestVersion) return
+  const changed = Object.keys(next.tables).filter(
+    (name) => !(name in previous.tables) || previous.tables[name] !== next.tables[name]
+  )
+  if (changed.length > 0)
+    throw new Error(
+      `Tables changed while CURRENT_SCHEMA_VERSION stayed at ${next.latestVersion}: ${changed.join(", ")}. ` +
+        "Raise the version, or existing databases never get the change"
+    )
+}
+
+/** The baseline of the last commit, or `null` where there is none to compare with. */
+function committedBaseline(base) {
+  try {
+    return JSON.parse(
+      execFileSync("git", ["show", `HEAD:${BASELINE}`], {
+        cwd: base,
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+    )
+  } catch {
+    return null
   }
 }
 
@@ -159,18 +270,21 @@ export async function collectGovernanceSummary(base = root) {
   assertSame(protocolTables, rustTables, "Catalog/Rust sync")
   assertDeleteStrategies(protocolTables, deleteStrategies(catalog), rustTombstoneFlags(rustBlock))
 
+  const { latestVersion, tables } = schemaSummary(schema)
   return {
-    ...schemaSummary(schema),
+    latestVersion,
     staticTableCount: schemaTables.length,
     companionSyncTableCount: protocolTables.length,
     companionSyncTables: protocolTables,
     catalog: "lib/data-governance/table-catalog.ts",
+    tables,
   }
 }
 
 async function main() {
   const summary = await collectGovernanceSummary()
-  const outputPath = path.join(root, "docs/data-governance.generated.json")
+  assertSchemaFollows(committedBaseline(root), summary)
+  const outputPath = path.join(root, BASELINE)
   const rendered = `${JSON.stringify(summary, null, 2)}\n`
   if (process.argv.includes("--write")) {
     await writeFile(outputPath, rendered)
