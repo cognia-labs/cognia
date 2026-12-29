@@ -105,6 +105,11 @@ export async function resolveInvocationRoot(
   return invocationId ? openRoots.get(invocationId)?.root() : undefined
 }
 
+/** The run that a running invocation belongs to, if any. */
+export function invocationExecutionRunId(invocationId: string | undefined): string | undefined {
+  return (invocationId && openRoots.get(invocationId)?.executionRunId) || undefined
+}
+
 /** The conversation that a running invocation belongs to, if any. */
 export function invocationSessionId(invocationId: string | undefined): string | undefined {
   return invocationId ? openRoots.get(invocationId)?.sessionId : undefined

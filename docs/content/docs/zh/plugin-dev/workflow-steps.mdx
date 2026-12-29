@@ -81,7 +81,7 @@ ctx.workflow.registerNode({
 
 可以在工作流的发布设置里允许目标，也可以在审批页面的已停止运行列表里允许。
 许可只对一个版本和一个目标有效。
-新版本从全部关闭开始。
+新版本从全部关闭开始。旧版本仍可使用的目标也列在那里，可以关闭。
 
 `target` 的规则：
 
@@ -93,7 +93,7 @@ ctx.workflow.registerNode({
 
 ## 启动运行
 
-`ctx.workflow.runWorkflow` 在发起调用的会话或目录里启动运行。
+`ctx.workflow.runWorkflow` 在发起调用的会话、目录和项目里启动运行。
 
 | 字段 | 含义 |
 | --- | --- |

@@ -25,6 +25,7 @@ import {
   executeDeployedWorkflow,
   WorkflowAdmissionError,
 } from "@/lib/workflow/runtime/execution-authority"
+import { originOfCaller, type CallerOrigin } from "@/lib/workflow/runtime/run-origin"
 import type { RunWorkflowTypedResult } from "@cognia/plugin-contract/lib/workflow/publish/run-workflow-typed-tool"
 export type { RunWorkflowTypedResult } from "@cognia/plugin-contract/lib/workflow/publish/run-workflow-typed-tool"
 
@@ -39,7 +40,9 @@ export async function executeRunWorkflowTyped(
   context?: Pick<
     PersonalCredentialContext,
     "sessionId" | "executionRunId" | "executionRunReserved" | "executionRunParentId"
-  > & { signal?: AbortSignal }
+  > & { signal?: AbortSignal },
+  /** What the run takes over; worked out from `context` when the caller does not know it. */
+  startedIn?: CallerOrigin
 ): Promise<RunWorkflowTypedResult> {
   try {
     const name = String(args.name ?? "").trim()
@@ -101,6 +104,7 @@ export async function executeRunWorkflowTyped(
       }
     } else {
       const parentRunId = await authorityParentRunId(context)
+      const caller = startedIn ?? (await originOfCaller(context?.executionRunId))
       execution = await executeDeployedWorkflow({
         ...(context?.signal ? { signal: context.signal } : {}),
         workflowId: lookup.workflowId,
@@ -112,7 +116,11 @@ export async function executeRunWorkflowTyped(
           : {}),
         triggerKind: "trigger.manual",
         payload: { input, source: "api" },
-        ...(context?.sessionId ? { origin: { sessionId: context.sessionId } } : {}),
+        origin: {
+          ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
+          ...caller?.origin,
+        },
+        ...(caller?.projectId ? { projectId: caller.projectId } : {}),
       })
     }
     const result = execution.result

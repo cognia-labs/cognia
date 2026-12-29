@@ -469,7 +469,7 @@ function LocalPublishSection({
           </div>
         </div>
       )}
-      {activeVersionId ? <VersionTargets versionId={activeVersionId} /> : null}
+      <VersionTargets workflowId={workflowId} versionId={activeVersionId} />
       {stagingDeployment?.status === "active" ? (
         <div
           className="space-y-1.5 rounded border border-border bg-muted/30 p-2 text-[11px]"

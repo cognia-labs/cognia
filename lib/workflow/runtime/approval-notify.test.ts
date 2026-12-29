@@ -4,6 +4,7 @@ import {
   APPROVAL_REQUEST_CHANNEL,
   APPROVAL_RESOLVED_CHANNEL,
   APPROVAL_RESPOND_COMMAND,
+  announceRunWaitsEnded,
   installApprovalNotificationActions,
   notifyApprovalRequested,
   notifyApprovalResolved,
@@ -18,6 +19,8 @@ import {
   dispatchNotificationCommand,
   __resetNotificationCommandsForTesting,
 } from "@/lib/notifications/action-registry"
+import { getDb } from "@/lib/db/schema"
+import { cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
   __resetHostEventPublisherForTests,
@@ -178,3 +181,24 @@ describe("installApprovalNotificationActions", () => {
 })
 
 import "fake-indexeddb/auto"
+
+it("withdraws the approvals that ended with their run from every device", async () => {
+  await registerPendingApproval({ ...entry, timeoutAt: Date.now() + 60_000 })
+  const ended = await getDb().transaction("rw", getDb().workflowWaitpoints, () =>
+    cancelRunWaitpoints(entry.runId, Date.now())
+  )
+  const publish = jest.fn(async (..._event: unknown[]) => undefined)
+  setHostEventPublisher(publish)
+  await announceRunWaitsEnded([...ended, { ...ended[0]!, id: "timer", kind: "sleep" } as never])
+  expect(publish.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+    [
+      APPROVAL_RESOLVED_CHANNEL,
+      {
+        approvalId: entry.approvalId,
+        runId: entry.runId,
+        workflowId: entry.workflowId,
+        decision: "cancelled",
+      },
+    ],
+  ])
+})

@@ -20,6 +20,7 @@ jest.mock("@/lib/workspace/session-cwd", () => ({
 import {
   captureInvocationRoot,
   invocationSessionId,
+  invocationExecutionRunId,
   openInvocationRoot,
   resolveInvocationRoot,
 } from "./invocation-root"
@@ -115,4 +116,15 @@ describe("resolveInvocationRoot", () => {
     expect(invocationSessionId("call")).toBeUndefined()
     expect(invocationSessionId(undefined)).toBeUndefined()
   })
+})
+
+it("names the run of a call that is open", () => {
+  const close = openInvocationRoot("in-run", async () => undefined, { executionRunId: "run-1" })
+  const closeBare = openInvocationRoot("bare", async () => undefined)
+  expect(invocationExecutionRunId("in-run")).toBe("run-1")
+  for (const id of ["bare", "unknown", undefined])
+    expect(invocationExecutionRunId(id)).toBeUndefined()
+  close()
+  closeBare()
+  expect(invocationExecutionRunId("in-run")).toBeUndefined()
 })

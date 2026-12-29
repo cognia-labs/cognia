@@ -113,6 +113,46 @@ async function finishedRun(result: PluginTriggerEmitResult) {
   }
 }
 
+it("uses the folder of the step's project when nothing says where the run works", async () => {
+  const { getDb } = await import("@/lib/db/schema")
+  const { getPermissionGuard } = await import("../security/permission-guard")
+  const guard = getPermissionGuard()
+  for (const id of ["A", "B", "empty"]) {
+    await getDb().projects.put({
+      id,
+      name: id,
+      createdAt: 1,
+      updatedAt: 1,
+      roots: id === "empty" ? [] : [{ id, path: "/" + id, isPrimary: true }],
+    } as never)
+  }
+  createWorkflowAPI(PLUGIN).registerNode(
+    labelNode({
+      execute: async (ctx) => ({ output: { root: (await ctx.acquireRunWorkspace!()).root } }),
+    })
+  )
+  const run = (projectId?: string) =>
+    getExecutor(LABEL as never, 1)!.execute({
+      projectId,
+      params: { projectId: "B" },
+      signal: new AbortController().signal,
+      runId: "run-" + projectId,
+    } as never)
+  guard.grant(PLUGIN, "filesystem:read")
+  try {
+    await expect(Promise.all([run("A"), run("B")])).resolves.toEqual([
+      { output: { root: "/A" } },
+      { output: { root: "/B" } },
+    ])
+    await expect(run()).rejects.toThrow(/no project/)
+    await expect(run("empty")).rejects.toThrow(/no folder/)
+    await expect(run("gone")).rejects.toThrow(/not on this Host/)
+  } finally {
+    guard.revoke(PLUGIN, "filesystem:read")
+  }
+  await expect(run("A")).rejects.toThrow(/filesystem:read/)
+})
+
 it("runs a published workflow from a plugin's event to the plugin's own node", async () => {
   const workflow = createWorkflowAPI(PLUGIN)
   workflow.registerTrigger(ticketTrigger())

@@ -94,6 +94,24 @@ describe("resolveFsRoot", () => {
     ).toEqual({ root: "/Users/me/proj_2", mode: "project" })
   })
 
+  it("never stands the main checkout in for a conversation that works elsewhere", async () => {
+    const { getDb } = await import("@/lib/db/schema")
+    await getDb().projects.bulkPut([
+      { id: "local", name: "", createdAt: 1, updatedAt: 1, roots: [{ id: "r", path: "/main" }] },
+      { id: "bare", name: "", createdAt: 1, updatedAt: 1, roots: [] },
+    ] as never)
+    listWorkspaceRoots.mockResolvedValue([{ path: "/srv", source: "headless-workspaces-dir" }])
+    const origin = { attended: true, sessionId: "sandboxed" }
+    const at = (projectId: string, params = {}) =>
+      resolveFsRoot({ params, projectId, origin } as unknown as StepExecutionContext)
+
+    await expect(at("local")).rejects.toMatchObject({ retryable: false })
+    await expect(at("local")).rejects.toThrow(/works somewhere else/)
+    // Named on the step, it is what the author asked for.
+    await expect(at("local", { projectId: "local" })).resolves.toMatchObject({ root: "/main" })
+    await expect(at("bare")).resolves.toEqual({ root: "/srv", mode: "host-default" })
+  })
+
   describe("a workspace that cannot be the target", () => {
     beforeEach(async () => {
       listWorkspaceRoots.mockResolvedValue([{ path: "/other/project", source: "desktop-project" }])

@@ -137,8 +137,32 @@ describe("executeRunWorkflowTyped", () => {
     if (!r.ok) throw new Error(r.error.message)
     expect(await getDb().workflowRuns.get(r.runId!)).toMatchObject({
       projectId: "chat-project",
-      origin: { sessionId: "calling" },
+      origin: { sessionId: "calling", attended: true },
     })
+  })
+
+  it("takes over what the run it is started in has, also from an agent step of it", async () => {
+    await seedPublished("Summarizer")
+    const { getDb } = await import("@/lib/db/schema")
+    const origin = { workspaceRoot: "/worktrees/a", attended: false }
+    await getDb().workflowRuns.put({
+      id: "nightly",
+      workflowId: "wf",
+      projectId: "A",
+      origin,
+    } as never)
+    await getDb().executionRuns.put({
+      id: "agent-step",
+      kind: "agent-turn",
+      status: "running",
+      parentRunId: "execution:workflow:nightly",
+    } as never)
+    const r = await executeRunWorkflowTyped(
+      { name: "Summarizer", input: { topic: "ai" } },
+      { executionRunId: "agent-step" }
+    )
+    if (!r.ok) throw new Error(r.error.message)
+    expect(await getDb().workflowRuns.get(r.runId!)).toMatchObject({ projectId: "A", origin })
   })
 
   it("reports output-schema-violation when the run output misses the contract", async () => {

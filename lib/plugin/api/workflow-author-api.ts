@@ -9,10 +9,15 @@
 
 import { invokeEgressMethod } from "@/lib/plugin/security/permission-guard"
 import {
+  openPluginRunIds,
   pluginDispatchContext,
   pluginExecutionContext,
 } from "@/lib/plugin/core/invocation-identity"
-import { invocationSessionId, resolveInvocationRoot } from "@/lib/plugin/core/invocation-root"
+import {
+  invocationExecutionRunId,
+  invocationSessionId,
+  resolveInvocationRoot,
+} from "@/lib/plugin/core/invocation-root"
 import { getWorkflowRun } from "@/lib/db/workflows"
 import { remoteWorkflowSession } from "@/lib/task-workspace/remote-workflow"
 import type { EditorStore } from "@/lib/workflow/editor/store"
@@ -47,6 +52,7 @@ import { defaultTypeVersionFor } from "@/lib/workflow/editor/node-handles"
 import { KNOWN_KINDS, paramsJsonSchemaFor } from "@/lib/workflow/nodes/params-schemas"
 import { refreshAllWorkflowTemplateWarnings } from "@/lib/plugin/registries/workflow-template-registry"
 import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
+import { originOfCaller, type CallerOrigin } from "@/lib/workflow/runtime/run-origin"
 import { executeRunWorkflowTyped } from "@/lib/workflow/publish/run-workflow-typed-tool"
 import {
   WORKFLOW_RUNNER_TOOL_DEFINITION,
@@ -77,9 +83,6 @@ export type {
   RecordPluginWorkflowCallbackInput,
   StageWorkflowProposalInput,
 } from "@cognia/plugin-contract/lib/plugin/api/workflow-author-api"
-
-/** How a workflow run is named among execution runs. */
-const WORKFLOW_RUN_PREFIX = "execution:workflow:"
 
 type RemoteSession = NonNullable<ReturnType<typeof remoteWorkflowSession>>
 const remoteEditors = new Map<
@@ -227,12 +230,29 @@ async function approvalChannel(origin: ConversationWorkflowOrigin) {
 }
 
 /**
+ * What a run that the plugin starts takes over from the run it is started in.
+ * With calls open in several runs and none named, only one thing is certain: if
+ * nobody watches one of them, somebody may be missing.
+ */
+async function callerOrigin(
+  pluginId: string | undefined,
+  executionRunId: string | undefined
+): Promise<CallerOrigin | undefined> {
+  if (executionRunId || !pluginId) return originOfCaller(executionRunId)
+  const callers = await Promise.all(openPluginRunIds(pluginId).map(originOfCaller))
+  return callers.some((caller) => caller?.origin.attended === false)
+    ? { origin: { attended: false } }
+    : undefined
+}
+
+/**
  * The run a plugin starts, as the Host starts it. Only the fields a plugin may
  * decide are taken over: a version it named would lend its draft what a person
  * allowed for that version, and an existing run's id would let its graph
  * continue under that run's identity.
  */
 async function hostRunInput(
+  pluginId: string | undefined,
   input: PluginRunWorkflowInput,
   context: { sessionId?: string; executionRunId?: string; invocationId?: string }
 ): Promise<RunWorkflowInput> {
@@ -244,22 +264,28 @@ async function hostRunInput(
     ...run
   } = rest as RunWorkflowInput
   const call = invocationId ?? context.invocationId
-  const conversation = sessionId ?? invocationSessionId(call) ?? context.sessionId
   // Asked before anything is awaited: the call may settle meanwhile.
+  const callSession = invocationSessionId(call) ?? context.sessionId
   const callRoot = resolveInvocationRoot(call)
+  const startedIn = callerOrigin(pluginId, invocationExecutionRunId(call) ?? context.executionRunId)
   if (run.runId && (await getWorkflowRun(run.runId)))
     throw new Error(`Workflow run ${run.runId} already exists; a new run needs an id of its own`)
-  // Started from a step of a run nobody watches, it has nobody to ask either.
-  const caller = context.executionRunId?.startsWith(WORKFLOW_RUN_PREFIX)
-    ? await getWorkflowRun(context.executionRunId.slice(WORKFLOW_RUN_PREFIX.length))
-    : undefined
-  const workspaceRoot = conversation ? undefined : await callRoot
+  const caller = await startedIn
+  // The plugin may start it for another conversation. That one has its own
+  // place, but still nobody to ask when nobody watches the calling run.
+  if (sessionId && sessionId !== caller?.origin.sessionId) {
+    const attended = caller?.origin.attended === false ? { attended: false } : {}
+    return { ...run, origin: { sessionId, ...attended } }
+  }
+  const conversation = caller?.origin.sessionId ?? callSession
+  const workspaceRoot = conversation || caller?.projectId ? undefined : await callRoot
   return {
     ...run,
+    ...(caller?.projectId ? { projectId: caller.projectId } : {}),
     origin: {
       ...(conversation ? { sessionId: conversation } : {}),
       ...(workspaceRoot ? { workspaceRoot } : {}),
-      ...(caller?.origin?.attended === false ? { attended: false } : {}),
+      ...caller?.origin,
     },
   }
 }
@@ -395,7 +421,7 @@ export function createWorkflowAuthorAPI(pluginId?: string): PluginWorkflowAuthor
     refreshTemplateWarnings: refreshAllWorkflowTemplateWarnings,
     runWorkflow: async (input) => {
       const context = (pluginId ? pluginExecutionContext(pluginId) : undefined) ?? {}
-      const run = await hostRunInput(input, context)
+      const run = await hostRunInput(pluginId, input, context)
       return invokeEgressMethod(
         context,
         runWorkflow as (...args: unknown[]) => unknown,
@@ -406,7 +432,8 @@ export function createWorkflowAuthorAPI(pluginId?: string): PluginWorkflowAuthor
     },
     executeRunWorkflowTyped: async (args) => {
       const context = (pluginId ? pluginExecutionContext(pluginId) : undefined) ?? {}
-      const execute = () => executeRunWorkflowTyped(args, context)
+      const caller = await callerOrigin(pluginId, context.executionRunId)
+      const execute = () => executeRunWorkflowTyped(args, context, caller)
       if (context.executionRunReserved && context.executionRunId) {
         const { getExecutionRun } = await import("@/lib/db/execution-runs")
         if (!(await getExecutionRun(context.executionRunId))) {

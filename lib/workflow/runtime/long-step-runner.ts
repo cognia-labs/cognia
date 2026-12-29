@@ -251,13 +251,15 @@ export async function resumeLongStep(
  */
 export function findApprovalCheckpoint(
   events: WorkflowRunEventRow[],
-  stepId: string,
+  /** Left out, any step's: several may wait for one answer. */
+  stepId: string | undefined,
   checkpointKey: string,
   approvalId: string
 ): { requestedAt: number } | null {
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const e = events[i]
-    if (e.stepId !== stepId || e.type !== "step.long_running.checkpoint") continue
+    if (e.type !== "step.long_running.checkpoint") continue
+    if (stepId !== undefined && e.stepId !== stepId) continue
     const payload = e.payload as
       | { checkpointKey?: string; state?: { approvalId?: unknown; requestedAt?: unknown } }
       | undefined

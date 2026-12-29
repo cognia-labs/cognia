@@ -365,9 +365,11 @@ registerNodeExecutor({
           signal: ctx.signal,
           reason: "workflow:action.plugin.invoke",
           executionRunId: `execution:workflow:${ctx.runId}`,
-          // The run's directory, not the one on screen when this step runs.
-          ...(ctx.origin?.workspaceRoot
-            ? { workspaceRoot: ctx.origin.workspaceRoot }
+          // The run's directory and conversation, not what is on screen when
+          // this step runs. No turn of that conversation needs to be running.
+          ...(ctx.origin?.sessionId ? { surfaceSessionId: ctx.origin.sessionId } : {}),
+          ...(ctx.origin
+            ? { workspaceRoot: ctx.origin.workspaceRoot ?? null }
             : ctx.projectId
               ? { workspaceRoot: (await findWorkspace(ctx.projectId))?.folder ?? null }
               : {}),

@@ -19,6 +19,9 @@ const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)
 beforeEach(async () => {
   await fixture.restore()
+  await getDb().workflowVersions.bulkPut(
+    ["v0", "v1", "v2"].map((id, i) => ({ id, workflowId: "wf", sequence: i + 1 })) as never
+  )
   usePluginStore.setState({ plugins: { phones: { manifest: { name: "Phone tools" } } } as never })
 })
 afterEach(() => jest.restoreAllMocks())
@@ -39,7 +42,7 @@ describe("VersionTargets", () => {
   it("lets a person allow a target for this version and take it back", async () => {
     await ask()
     await ask({ versionId: "v2", target: { id: "other", label: "Another phone" } })
-    show(<VersionTargets versionId="v1" />)
+    show(<VersionTargets workflowId="wf" versionId="v1" />)
 
     const allowed = await screen.findByRole("switch", { name: "Test phone" })
     expect(allowed).not.toBeChecked()
@@ -54,16 +57,49 @@ describe("VersionTargets", () => {
     expect(await isTargetGranted(key)).toBe(false)
   })
 
+  it("shows what an older version may still use, and lets a person take it back", async () => {
+    await ask()
+    await ask({ versionId: "v0", target: { id: "old", label: "Old phone" } })
+    await ask({ versionId: "v2", target: { id: "asked", label: "Only asked for" } })
+    const old = { versionId: "v0", pluginId: "phones", targetId: "old" }
+    await setTargetGranted(targetGrantId(old), true)
+    const { rerender } = show(<VersionTargets workflowId="wf" versionId="v1" />)
+
+    const others = await screen.findByRole("list", { name: "Still allowed for other versions" })
+    expect(within(others).getByText("Old phone")).toBeInTheDocument()
+    expect(within(others).getByText(/Version 1/)).toHaveTextContent("Version 1 · Phone tools")
+    expect(screen.queryByText("Only asked for")).not.toBeInTheDocument()
+
+    // Also when no version is in production any more.
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <VersionTargets workflowId="wf" />
+      </NextIntlClientProvider>
+    )
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Turn off Old phone for version 1" }))
+    await waitFor(() => expect(screen.queryByText("Old phone")).not.toBeInTheDocument())
+    expect(await isTargetGranted(old)).toBe(false)
+  })
+
   it("says when a run was stopped, and names a plugin that is gone by its id", async () => {
     await ask({ pluginId: "removed", refusedRunId: "r1", target: { id: "a", label: "Account" } })
-    show(<VersionTargets versionId="v1" />)
+    show(<VersionTargets workflowId="wf" versionId="v1" />)
     expect(await screen.findByText(/A run was stopped on/)).toBeInTheDocument()
     expect(screen.getByText("removed")).toBeInTheDocument()
   })
 
+  it("writes the date in the app's language, not the system's", async () => {
+    await ask({ refusedRunId: "r1" })
+    const format = jest.spyOn(Date.prototype, "toLocaleString")
+    show(<VersionTargets workflowId="wf" versionId="v1" />)
+    await screen.findByText(/A run was stopped on/)
+    expect(format).toHaveBeenCalledWith("en")
+  })
+
   it("shows nothing for a version that never asked", async () => {
     await ask({ versionId: "v2" })
-    const { container } = show(<VersionTargets versionId="v1" />)
+    const { container } = show(<VersionTargets workflowId="wf" versionId="v1" />)
     await waitFor(async () => expect(await getDb().workflowTargetGrants.count()).toBe(1))
     expect(container).toBeEmptyDOMElement()
   })
@@ -76,7 +112,7 @@ describe("VersionTargets", () => {
       if (index === "id") throw new Error("disk full")
       return where(index)
     }) as never)
-    show(<VersionTargets versionId="v1" />)
+    show(<VersionTargets workflowId="wf" versionId="v1" />)
     fireEvent.click(await screen.findByRole("switch", { name: "Test phone" }))
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith("The answer could not be saved", {
@@ -96,7 +132,10 @@ describe("RefusedTargets", () => {
 
     const section = await screen.findByRole("region", { name: "Runs that had nobody to ask" })
     expect(within(section).getByText("Test phone")).toBeInTheDocument()
-    expect(within(section).getByText(/Nightly check/)).toHaveTextContent("Phone tools")
+    // Allowing it does nothing for the version in production, so it says so.
+    expect(within(section).getByText(/Nightly check/)).toHaveTextContent(
+      "Nightly check · Version 2, not in production · Phone tools"
+    )
     expect(within(section).queryByText("Asked by a person's run")).not.toBeInTheDocument()
     expect(within(section).getByRole("link", { name: "Open run" })).toHaveAttribute(
       "href",

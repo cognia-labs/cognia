@@ -39,6 +39,7 @@ import {
   type RunRetryHandler,
 } from "./run-retry-registry"
 import { currentDelegationAttempts } from "./delegation"
+import { seesRunQuestions } from "./local-operator"
 import { isLiveRunStatus } from "./run-status"
 import { hasRunStop, registerRunStop, stopRegisteredRun } from "./run-stops"
 import { notifyAgentRunResumed } from "./run-resume-listeners"
@@ -757,7 +758,7 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
    *     control command that waited for that would hold the gate's per-run lock
    *     for the length of the workflow.
    */
-  const workflowRetry: RunRetryHandler = async ({ run }) => {
+  const workflowRetry: RunRetryHandler = async ({ run, command }) => {
     if (!TERMINAL_RETRY_STATUSES.has(run.status)) {
       throw new UnsupportedForKindError("retry", run.kind)
     }
@@ -779,6 +780,7 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
       mode: "current-deployment",
       operatedBy: run.initiator?.remoteUserId ?? run.initiator?.platformIdentityId ?? "run-control",
       ...(seed.triggeredBy ? { triggeredBy: seed.triggeredBy } : {}),
+      attended: seesRunQuestions(command.actor),
       onAdmitted: (runId) => {
         admitted = runId
         markAdmitted()

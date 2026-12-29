@@ -68,6 +68,12 @@
     "allow": "允许这个版本使用",
     "keepBlocked": "保持禁止",
     "openRun": "打开运行",
-    "failed": "未能保存你的选择"
+    "failed": "未能保存你的选择",
+    "version": "版本 {number}",
+    "versionNotLive": "版本 {number}（不是当前发布版本）",
+    "otherTitle": "其他版本仍被允许",
+    "otherHint": "用这些版本发布的工作流会继续运行原版本，仍可使用下列目标。",
+    "turnOff": "关闭",
+    "turnOffFor": "对版本 {number} 关闭 {target}"
   }
 }

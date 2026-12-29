@@ -249,6 +249,9 @@ export async function triggerPublishedWorkflowRun(
   const dispatch = deps.dispatchPlaced({
     event,
     triggeredBy: input.triggeredBy,
+    // Somebody pressed Run, here or on a paired device, which answers from its
+    // own list of pending approvals.
+    attended: true,
     onAdmitted: (receipt) => {
       deps.onTriggerFired(event)
       admitted(receipt)

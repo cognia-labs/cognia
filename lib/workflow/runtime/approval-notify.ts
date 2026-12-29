@@ -24,9 +24,11 @@
  */
 
 import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
+import { announceEndedWaitpoints } from "@/lib/db/workflow-waitpoints"
 import { registerNotificationCommand } from "@/lib/notifications/action-registry"
 import { emitCompanionEvent } from "./companion-run-events"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
+import type { WorkflowWaitpoint } from "@cognia/plugin-contract/types/workflow/waitpoint"
 import { respondToApproval, type ApprovalDecision, type PendingApproval } from "./approval-registry"
 
 export const APPROVAL_REQUEST_CHANNEL = "workflow://approval-request"
@@ -145,6 +147,19 @@ export async function notifyApprovalResolved(
     })
   } catch (err) {
     console.warn("approval notify: resolved fan-out failed", err)
+  }
+}
+
+/**
+ * Announce the waits that ended with their run (`cancelRunWaitpoints`): to this
+ * window and the native store, and an approval among them also to the devices
+ * that still offer its buttons.
+ */
+export async function announceRunWaitsEnded(ended: readonly WorkflowWaitpoint[]): Promise<void> {
+  await announceEndedWaitpoints(ended)
+  for (const { id: approvalId, runId, workflowId, kind } of ended) {
+    if (kind === "approval" || kind === "risk_gate")
+      await notifyApprovalResolved({ approvalId, runId, workflowId }, "cancelled")
   }
 }
 

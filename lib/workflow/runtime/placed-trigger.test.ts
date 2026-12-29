@@ -169,6 +169,15 @@ describe("dispatchPlacedWorkflowTrigger", () => {
     )
   })
 
+  it("passes on that a person started it, and never guesses so", async () => {
+    const executeLocal = jest.fn().mockResolvedValue({ runId: "run-draft" })
+    const d = deps(resolved({ mode: "colocate" }), { executeLocal })
+    await dispatchPlacedWorkflowTrigger({ event, attended: true }, d)
+    expect(executeLocal.mock.lastCall![0]).toMatchObject({ origin: { attended: true } })
+    await dispatchPlacedWorkflowTrigger({ event }, d)
+    expect(executeLocal.mock.lastCall![0]).not.toHaveProperty("origin")
+  })
+
   it("keeps the zero-configuration colocate path local", async () => {
     const d = deps(resolved({ mode: "colocate" }))
 

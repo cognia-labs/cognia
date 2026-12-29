@@ -88,6 +88,7 @@ jest.mock("@/lib/ai/agent/execution/hitl/workflow-approval-surface", () => ({
   buildApprovalSurface: jest.fn(),
 }))
 jest.mock("@/lib/db/workflow-waitpoints", () => ({
+  ...jest.requireActual("@/lib/db/workflow-waitpoints"),
   createWorkflowWaitEvent: jest.fn(),
   emitWorkflowWaitEvent: jest.fn(),
 }))
@@ -517,7 +518,7 @@ describe("createWorkflowAuthorAPI", () => {
     const api = createWorkflowAuthorAPI()
     expect(await api.runWorkflow({ workflowId: "wf-1" } as never)).toBe(runResult)
     expect(await api.executeRunWorkflowTyped({ name: "Workflow" })).toBe(typedResult)
-    expect(executeRunWorkflowTyped).toHaveBeenLastCalledWith({ name: "Workflow" }, {})
+    expect(executeRunWorkflowTyped).toHaveBeenLastCalledWith({ name: "Workflow" }, {}, undefined)
     expect(api.getRunnerToolDefinition()).toEqual({
       name: WORKFLOW_RUNNER_TOOL_NAME,
       definition: WORKFLOW_RUNNER_TOOL_DEFINITION,
@@ -701,7 +702,8 @@ it("passes the Host invocation run to the typed workflow runner", async () => {
     )
     expect(executeRunWorkflowTyped).toHaveBeenLastCalledWith(
       { name: "Workflow", executionRunId: "forged" },
-      { executionRunId: "calling-run" }
+      { executionRunId: "calling-run" },
+      undefined
     )
   } finally {
     await fixture.dispose()
@@ -731,12 +733,10 @@ describe("a run that a plugin starts", () => {
     jest.mocked(runWorkflow).mock.lastCall![0] as unknown as Record<string, unknown>
   /** Run `body` while a call into the plugin with this id is open. */
   async function duringCall(
-    call: { root?: string; sessionId?: string },
+    call: { root?: string; sessionId?: string; executionRunId?: string },
     body: (invocationId: string) => Promise<unknown>
   ) {
-    const close = openInvocationRoot("call-1", async () => call.root, {
-      sessionId: call.sessionId,
-    })
+    const close = openInvocationRoot("call-1", async () => call.root, call)
     try {
       await body("call-1")
     } finally {
@@ -797,23 +797,69 @@ describe("a run that a plugin starts", () => {
     expect(runWorkflow).not.toHaveBeenCalled()
   })
 
-  it.each([
-    [false, { attended: false }],
-    [true, {}],
-  ])("has somebody to ask only if the calling run had (%s)", async (attended, origin) => {
-    mockWorkflowRun.mockImplementation(async (id) =>
-      id === "caller" ? { id, origin: { attended } } : undefined
-    )
-    const { createDbTestFixture } = await import("@/lib/db/test-fixture")
-    const { startToolExecutionRun } = await import("@/lib/execution/acting-authority")
-    const fixture = createDbTestFixture()
-    await fixture.initialize()
-    try {
-      await startToolExecutionRun(undefined, { runId: "execution:workflow:caller" })
-      await start({}, { executionRunId: "execution:workflow:caller" })
-      expect(started().origin).toEqual(origin)
-    } finally {
-      await fixture.dispose()
-    }
+  describe("from a step of a workflow run", () => {
+    const place = { sessionId: "s1", workspaceRoot: "/projects/b" }
+    const RUN = "execution:workflow:caller"
+    let fixture: ReturnType<typeof import("@/lib/db/test-fixture").createDbTestFixture>
+    beforeEach(async () => {
+      const { createDbTestFixture } = await import("@/lib/db/test-fixture")
+      const { startToolExecutionRun } = await import("@/lib/execution/acting-authority")
+      fixture = createDbTestFixture()
+      await fixture.initialize()
+      await startToolExecutionRun(undefined, { runId: RUN })
+      await startToolExecutionRun(undefined, { runId: "execution:workflow:watched" })
+      mockWorkflowRun.mockImplementation(async (id) =>
+        id === "caller"
+          ? { id, projectId: "B", origin: { ...place, versionId: "v1", attended: false } }
+          : id === "watched"
+            ? { id, origin: { attended: true } }
+            : undefined
+      )
+    })
+    afterEach(() => fixture.dispose())
+
+    it("works where that run does, in its project, with its people", async () => {
+      // The conversation of the run works in another project than the run.
+      await duringCall(
+        { root: "/projects/b", sessionId: "s1", executionRunId: RUN },
+        async (id) => {
+          await start({}, { executionRunId: RUN, invocationId: id })
+          expect(started()).toMatchObject({ projectId: "B", origin: { ...place, attended: false } })
+          expect(started().origin).not.toHaveProperty("versionId")
+        }
+      )
+    })
+
+    it("finds that run by the call, when the plugin has calls open in several", async () => {
+      await duringCall({ root: "/projects/b", executionRunId: RUN }, async (invocationId) => {
+        await start({ invocationId }, {})
+        expect(started()).toMatchObject({ projectId: "B", origin: { attended: false } })
+      })
+    })
+
+    it("does not claim that somebody is there when it cannot tell which run it is", async () => {
+      await withPluginExecutionContext("runner", { executionRunId: RUN }, () =>
+        start({}, { executionRunId: "execution:workflow:watched" })
+      )
+      expect(started().origin).toEqual({ attended: false })
+      expect(started()).not.toHaveProperty("projectId")
+    })
+
+    it("works for the conversation the plugin names, still with nobody to ask", async () => {
+      await start({ sessionId: "other" }, { executionRunId: RUN })
+      expect(started().origin).toEqual({ sessionId: "other", attended: false })
+      expect(started()).not.toHaveProperty("projectId")
+    })
+
+    it("tells a typed run the same", async () => {
+      jest.mocked(executeRunWorkflowTyped).mockResolvedValue({ ok: true } as never)
+      await withPluginExecutionContext("runner", { executionRunId: RUN }, () =>
+        api.executeRunWorkflowTyped({ name: "Child" })
+      )
+      expect(jest.mocked(executeRunWorkflowTyped).mock.lastCall![2]).toEqual({
+        projectId: "B",
+        origin: { ...place, attended: false },
+      })
+    })
   })
 })

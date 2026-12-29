@@ -53,6 +53,15 @@ export function localConsoleActor(displayName?: string): ExecutionRunInitiator {
   }
 }
 
+/**
+ * Whether an actor is at a Cognia surface, here or on a paired device, where the
+ * questions of a run it starts appear. A person who presses a button in a chat
+ * app carries that app's identity and sees none of them.
+ */
+export function seesRunQuestions({ platformIdentityId }: ExecutionRunInitiator): boolean {
+  return platformIdentityId === undefined || platformIdentityId === LOCAL_CONSOLE_ACTOR_ID
+}
+
 /** The `operatorIds` grant that makes {@link localConsoleActor} authoritative. */
 export function localConsoleOperatorIds(): readonly string[] {
   return LOCAL_OPERATOR_IDS

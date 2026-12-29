@@ -126,14 +126,25 @@ export async function workspaceFolder(
 /**
  * The directory a run works in, for a step that names no workspace: the one it
  * was admitted with, which for a run from a conversation is that conversation's
- * own worktree, else the folder of the run's workspace.
+ * own worktree. `undefined` when neither the run nor its workspace has one.
+ *
+ * A run that was admitted without a directory although its workspace has a
+ * folder came from a conversation that works in a sandbox or on another
+ * machine. The folder here is a different checkout, so the step fails.
  */
 export async function runFolder(
   ctx: Pick<StepExecutionContext, "origin" | "projectId">,
   kind: string
 ): Promise<string | undefined> {
   if (ctx.origin?.workspaceRoot) return ctx.origin.workspaceRoot
-  return ctx.projectId ? workspaceFolder(ctx.projectId, kind) : undefined
+  const folder = ctx.projectId ? await workspaceFolder(ctx.projectId, kind) : undefined
+  if (folder && ctx.origin) {
+    throw nonRetryable(
+      `${kind}: this run has no directory on this Host, because the conversation it came from ` +
+        "works somewhere else. Name the workspace or the path on the step."
+    )
+  }
+  return folder
 }
 
 /**

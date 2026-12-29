@@ -78,6 +78,11 @@ it("answers every step that waits for the same thing", async () => {
     { outcome: "approved", respondedBy: "phone" },
     { outcome: "approved", respondedBy: "phone" },
   ])
+  // A step that comes to it later has its answer, and nobody is bothered again.
+  await expect(askDuringRun(question({ stepId: "c" }))).resolves.toMatchObject({
+    outcome: "approved",
+  })
+  expect(mockRequested).toHaveBeenCalledTimes(1)
 })
 
 it("leaves the question open when one step stops, unless it is that step's own", async () => {

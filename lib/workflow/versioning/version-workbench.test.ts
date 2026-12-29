@@ -6,7 +6,7 @@ import { defaultWorkflowAppDraft } from "@/lib/db/workflow-apps"
 import { createWorkflow, getWorkflow, updateWorkflow } from "@/lib/db/workflows"
 import { parseWorkflowImport, parseWorkflowsImport } from "@/lib/workflow/editor/workflow-json"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
-import { listVersionTargets, recordTarget } from "@/lib/workflow/runtime/target-grants"
+import { listWorkflowTargets, recordTarget } from "@/lib/workflow/runtime/target-grants"
 import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
 import type { WorkflowInvocation } from "@cognia/plugin-contract/types/workflow/deployment"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
@@ -150,8 +150,8 @@ describe("workflow version workbench", () => {
 
     await deleteWorkflowVersion(workflow.id, first.versionId)
 
-    expect(await listVersionTargets(first.versionId)).toEqual([])
-    expect(await listVersionTargets(second.versionId)).toHaveLength(1)
+    const left = await listWorkflowTargets(workflow.id)
+    expect(left.map(({ versionId }) => versionId)).toEqual([second.versionId])
   })
 
   it("reports references and refuses to delete versions used by app releases", async () => {

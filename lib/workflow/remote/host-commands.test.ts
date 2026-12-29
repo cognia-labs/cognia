@@ -365,6 +365,10 @@ describe("triggerPublishedWorkflowRun", () => {
     expect(deps.onTriggerFired).toHaveBeenCalledWith(
       expect.objectContaining({ workflowId: "wf_pub", kind: "trigger.manual" })
     )
+    // The person who pressed Run answers from the device's own list.
+    expect(deps.dispatchPlaced).toHaveBeenCalledWith(
+      expect.objectContaining({ triggeredBy, attended: true })
+    )
   })
 
   it("reports a handoff to another Host, not a run id it does not have", async () => {

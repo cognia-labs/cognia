@@ -139,6 +139,7 @@ import {
 } from "@/lib/workflow/nodes/registry"
 import { pluginParamsSchemaProblems } from "@/lib/workflow/nodes/plugin-params"
 import { runTriggerPassthrough } from "@/lib/workflow/nodes/triggers/passthrough"
+import { runFolder } from "@/lib/workflow/nodes/files/root"
 import {
   isWorkflowNodeKind,
   type StepExecutionContext,
@@ -4495,7 +4496,8 @@ async function callPluginNode<T>(
       call({
         ...ctx,
         invocationId,
-        acquireRunWorkspace: () => acquireRunWorkspace(pluginId, ctx),
+        acquireRunWorkspace: () =>
+          acquireRunWorkspace(pluginId, ctx, () => runFolder(ctx, "workflow")),
       })
     )
   } finally {

@@ -44,17 +44,34 @@ export interface RunAnswer {
   respondedBy: string
 }
 
+/** Questions this process is putting to people now, by approval id. */
+const asking = new Set<string>()
+
 export async function askDuringRun(question: RunQuestion): Promise<RunAnswer> {
+  // Of several steps that come to the same question at once, one announces it.
+  const first = !asking.has(question.approvalId)
+  asking.add(question.approvalId)
+  try {
+    return await ask(question, first)
+  } finally {
+    if (first) asking.delete(question.approvalId)
+  }
+}
+
+async function ask(question: RunQuestion, first: boolean): Promise<RunAnswer> {
   const { approvalId, runId, stepId, checkpointKey } = question
 
   let requestedAt = Date.now()
-  let fresh = true
+  let recorded = false
+  let announced = !first
   try {
     const events = await listRunEvents(runId, "step.long_running.checkpoint")
-    const prior = findApprovalCheckpoint(events, stepId, checkpointKey, approvalId)
+    const own = findApprovalCheckpoint(events, stepId, checkpointKey, approvalId)
+    const prior = own ?? findApprovalCheckpoint(events, undefined, checkpointKey, approvalId)
+    recorded = own !== null
     if (prior) {
       requestedAt = prior.requestedAt
-      fresh = false
+      announced = true
     }
   } catch {
     // No readable event log (unit-level runs) — treat as fresh.
@@ -73,7 +90,7 @@ export async function askDuringRun(question: RunQuestion): Promise<RunAnswer> {
   }
 
   await registerPendingApproval(entry)
-  if (fresh) {
+  if (!recorded) {
     try {
       await appendEvent({
         runId,
@@ -84,8 +101,8 @@ export async function askDuringRun(question: RunQuestion): Promise<RunAnswer> {
     } catch (err) {
       console.warn(`${checkpointKey}: checkpoint persistence failed`, err)
     }
-    await notifyApprovalRequested(entry)
   }
+  if (!announced) await notifyApprovalRequested(entry)
 
   // The durable row decides, even past the deadline: a decision persisted in
   // time stands after a late resume, and a still-pending row past its

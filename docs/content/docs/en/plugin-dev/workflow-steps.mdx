@@ -81,7 +81,7 @@ ctx.workflow.registerNode({
 
 A person allows a target in the workflow's publish settings, or from the list of stopped runs on the approvals page.
 The answer is for one version and one target.
-A new version starts with everything off.
+A new version starts with everything off. What older versions may still use is listed there too and can be turned off.
 
 Rules for `target`:
 
@@ -93,7 +93,7 @@ Rules for `target`:
 
 ## Starting a run
 
-`ctx.workflow.runWorkflow` starts a run in the conversation or the directory of the call it is made from.
+`ctx.workflow.runWorkflow` starts a run in the conversation, the directory and the project of the call it is made from.
 
 | Field | Meaning |
 | --- | --- |

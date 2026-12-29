@@ -3,7 +3,10 @@
   "install": "Install in terminal",
   "installAria": "Install {program} in a terminal",
   "installing": "Installing…",
+  "notFound": "The command ended, but {program} was not found. The terminal says why. You can try again.",
+  "notFoundRestart": "The command ended, but {program} was not found. If the install worked, restart Cognia so that it sees the program.",
   "onlyFor": "Only needed for: {features}.",
   "startFailed": "The terminal didn't start. Copy the command and run it yourself, then check again.",
+  "stopWaiting": "Stop waiting",
   "waiting": "Waiting for {program}. This updates on its own once the install has finished."
 }

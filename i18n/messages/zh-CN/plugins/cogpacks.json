@@ -117,6 +117,7 @@
     "optional": "可选",
     "permissions": "{name}请求的权限",
     "missingBinaries": "本机需要：{names}",
+    "missingFeatureBinaries": "其中部分功能在本机需要：{names}",
     "conflicts": "与已安装插件冲突",
     "reviewAfterInstall": "下载后、安装前审核它的权限。",
     "secrets": "{name}的机密信息",

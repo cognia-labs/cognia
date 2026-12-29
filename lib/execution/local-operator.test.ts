@@ -7,6 +7,7 @@ import {
   LOCAL_CONSOLE_ACTOR_ID,
   localConsoleActor,
   localConsoleOperatorIds,
+  seesRunQuestions,
 } from "./local-operator"
 
 describe("local console operator identity", () => {
@@ -133,4 +134,12 @@ describe("local console operator identity", () => {
     expect(result.accepted).toBe(true)
     unregister()
   })
+})
+
+it("knows who can see the questions of a run", () => {
+  expect(seesRunQuestions(localConsoleActor("Alice"))).toBe(true)
+  // A paired device is named by its device id alone.
+  expect(seesRunQuestions({ remoteUserId: "device-1", displayName: "Phone" })).toBe(true)
+  // A button in a chat app.
+  expect(seesRunQuestions({ platformIdentityId: "ou_1", remoteUserId: "ou_1" })).toBe(false)
 })

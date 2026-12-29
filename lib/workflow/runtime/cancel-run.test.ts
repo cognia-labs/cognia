@@ -6,6 +6,7 @@ import "fake-indexeddb/auto"
 const mockNotify = jest.fn(async (..._a: unknown[]) => undefined)
 const mockTrackEvent = jest.fn().mockResolvedValue(true)
 jest.mock("./companion-run-events", () => ({
+  emitCompanionEvent: jest.fn(),
   notifyCompanionsOfRunState: (...a: unknown[]) => mockNotify(...a),
 }))
 jest.mock("@/lib/telemetry/events/track-event", () => ({

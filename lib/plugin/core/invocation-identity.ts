@@ -157,6 +157,12 @@ export function pluginExecutionContext(pluginId: string): PersonalCredentialCont
       )
 }
 
+/** The runs that the plugin's open calls belong to, for when nothing says which call this is. */
+export function openPluginRunIds(pluginId: string): string[] {
+  const runs = [...(invocations.get(pluginId) ?? [])].map(({ executionRunId }) => executionRunId)
+  return [...new Set(runs.filter((id): id is string => !!id))]
+}
+
 /** Host dispatch only; never called with plugin/model arguments. */
 export function withPluginExecutionContext<T>(
   pluginId: string,

@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto"
 import {
+  openPluginRunIds,
   withPluginCommandExecution,
   withPluginJobExecutionContext,
   restrictPluginCredentialContext,
@@ -604,4 +605,16 @@ it("keeps child lineage local to active tool signals without changing shared exe
     a
   )
   expect(pluginChildRunOrigin(id, a)).toBeUndefined()
+})
+
+it("names the runs of a plugin's open calls", async () => {
+  await withPluginExecutionContext("busy", { executionRunId: "run-a" }, () =>
+    withPluginExecutionContext("busy", { executionRunId: "run-b" }, () =>
+      withPluginExecutionContext("busy", { sessionId: "chat" }, async () => {
+        expect(openPluginRunIds("busy")).toEqual(["run-a", "run-b"])
+        expect(openPluginRunIds("idle")).toEqual([])
+      })
+    )
+  )
+  expect(openPluginRunIds("busy")).toEqual([])
 })

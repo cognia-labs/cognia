@@ -68,6 +68,12 @@
     "allow": "Allow for this version",
     "keepBlocked": "Keep blocked",
     "openRun": "Open run",
-    "failed": "The answer could not be saved"
+    "failed": "The answer could not be saved",
+    "version": "Version {number}",
+    "versionNotLive": "Version {number}, not in production",
+    "otherTitle": "Still allowed for other versions",
+    "otherHint": "A workflow that was published with one of these versions keeps running it, and may still use these.",
+    "turnOff": "Turn off",
+    "turnOffFor": "Turn off {target} for version {number}"
   }
 }

@@ -37,5 +37,6 @@
   "unavailable": "No installed plugins could be checked here.",
   "restored": "Restored the previous version of {name}.",
   "restartRequired": "Restart the app to resume {name}.",
+  "programsMissing": "{name} was updated, but it needs programs that are not on this computer: {programs}. Its details page shows how to install them.",
   "recoveryRequired": "Recovery is incomplete for {name}. Retry the restore from Backups."
 }

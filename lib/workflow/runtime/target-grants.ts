@@ -8,6 +8,7 @@
  */
 
 import { getDb } from "@/lib/db/schema"
+import { getWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import type { WorkflowStepTarget } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface WorkflowTargetGrantRow {
@@ -52,12 +53,16 @@ export interface RecordedTarget {
   refusedRunId?: string
 }
 
-/** Remember that a version asked for a target. Never changes what is allowed. */
+/**
+ * Remember that a version asked for a target. Never changes what is allowed. A
+ * step that is still stopping after its version was deleted leaves nothing.
+ */
 export async function recordTarget(input: RecordedTarget): Promise<void> {
   const { workflowId, versionId, pluginId, target, refusedRunId } = input
   const id = targetGrantId({ versionId, pluginId, targetId: target.id })
   const db = getDb()
-  await db.transaction("rw", db.workflowTargetGrants, async () => {
+  await db.transaction("rw", db.workflowTargetGrants, db.workflowVersions, async () => {
+    if (!(await db.workflowVersions.get(versionId))) return
     // What the plugin calls it now replaces what it said before; the answer stays.
     const { action: _previous, ...known } = (await db.workflowTargetGrants.get(id)) ?? {}
     const askedAt = Date.now()
@@ -89,15 +94,50 @@ export async function setTargetGranted(id: string, granted: boolean): Promise<vo
     })
 }
 
-/** What a version has asked for, most recent first. */
-export async function listVersionTargets(versionId: string): Promise<WorkflowTargetGrantRow[]> {
-  const rows = await getDb().workflowTargetGrants.where("versionId").equals(versionId).toArray()
-  return rows.sort((a, b) => b.askedAt - a.askedAt || a.id.localeCompare(b.id))
+/** A target with the number of the version that asked for it. */
+export interface VersionedTarget extends WorkflowTargetGrantRow {
+  versionSequence: number
+}
+
+async function withVersions(rows: WorkflowTargetGrantRow[]): Promise<VersionedTarget[]> {
+  const versions = await getDb().workflowVersions.bulkGet(rows.map((row) => row.versionId))
+  return rows.map((row, i) => ({ ...row, versionSequence: versions[i]?.sequence ?? 0 }))
+}
+
+/**
+ * What the versions of a workflow have asked for, most recent first.
+ *
+ * An older version can still run, because a published workflow that calls this
+ * one keeps the version it was published with. Its answers stay in force until
+ * a person takes them back, so they have to be found here too.
+ */
+export async function listWorkflowTargets(workflowId: string): Promise<VersionedTarget[]> {
+  const rows = await getDb().workflowTargetGrants.where("workflowId").equals(workflowId).toArray()
+  rows.sort((a, b) => b.askedAt - a.askedAt || a.id.localeCompare(b.id))
+  return withVersions(rows)
+}
+
+/** A refused target, and whether its version is the one in production. */
+export interface RefusedTarget extends VersionedTarget {
+  workflowName: string
+  inProduction: boolean
 }
 
 /** Targets for which a run was refused and nobody has answered yet, most recent first. */
-export async function listRefusedTargets(): Promise<WorkflowTargetGrantRow[]> {
-  return getDb().workflowTargetGrants.orderBy("refusedAt").reverse().toArray()
+export async function listRefusedTargets(): Promise<RefusedTarget[]> {
+  const db = getDb()
+  const rows = await withVersions(
+    await db.workflowTargetGrants.orderBy("refusedAt").reverse().toArray()
+  )
+  const [workflows, deployments] = await Promise.all([
+    db.workflows.bulkGet(rows.map((row) => row.workflowId)),
+    Promise.all(rows.map((row) => getWorkflowDeployment(row.workflowId))),
+  ])
+  return rows.map((row, i) => ({
+    ...row,
+    workflowName: workflows[i]?.name ?? row.workflowId,
+    inProduction: deployments[i]?.status === "active" && deployments[i].versionId === row.versionId,
+  }))
 }
 
 /** Forget the targets of a deleted workflow or version. */

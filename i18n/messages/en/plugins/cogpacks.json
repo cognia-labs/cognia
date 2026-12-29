@@ -117,6 +117,7 @@
     "optional": "Optional",
     "permissions": "Permissions {name} asks for",
     "missingBinaries": "Needs on this computer: {names}",
+    "missingFeatureBinaries": "Some of its features need on this computer: {names}",
     "conflicts": "Conflicts with installed plugins",
     "reviewAfterInstall": "Its permissions are reviewed once it is downloaded, before it is installed.",
     "secrets": "Secrets for {name}",

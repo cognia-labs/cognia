@@ -14,6 +14,8 @@ import type {
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { resolveScopeProjectId } from "@/lib/db/project-scope"
+import { getDb } from "@/lib/db/schema"
+import { getWorkflowRun } from "@/lib/db/workflows"
 
 import { isInteractiveRun } from "./risk-gate"
 
@@ -49,6 +51,47 @@ export interface RunOriginInput {
 export interface ResolvedRunOrigin {
   origin: WorkflowRunOrigin
   projectId?: string
+}
+
+/** What a run takes over from the execution that starts it. */
+export interface CallerOrigin {
+  origin: Partial<WorkflowRunOrigin>
+  projectId?: string
+}
+
+/** How a workflow run is named among execution runs. */
+const WORKFLOW_RUN_PREFIX = "execution:workflow:"
+const MAX_CALLER_DEPTH = 32
+
+/**
+ * What a run takes over when something that is running starts it: a step of a
+ * workflow run, or a call that such a step made, however deep. It then works
+ * where that run does, and has nobody to ask if that run has nobody. The version
+ * is left out, because the new run has its own. `undefined` when no workflow run
+ * and no schedule stands behind the caller.
+ */
+export async function originOfCaller(
+  executionRunId: string | undefined
+): Promise<CallerOrigin | undefined> {
+  const seen = new Set<string>()
+  let id = executionRunId
+  while (id && !seen.has(id) && seen.size < MAX_CALLER_DEPTH) {
+    seen.add(id)
+    const run = id.startsWith(WORKFLOW_RUN_PREFIX)
+      ? await getWorkflowRun(id.slice(WORKFLOW_RUN_PREFIX.length))
+      : undefined
+    if (run) {
+      const { versionId: _own, ...origin } = run.origin ?? {
+        attended: isAttendedStart(run.triggeredBy, run.executionBinding?.entrypoint),
+      }
+      return { origin, ...(run.projectId ? { projectId: run.projectId } : {}) }
+    }
+    const row = await getDb().executionRuns.get(id)
+    if (row && !row.parentRunId && row.actingIdentity?.trigger === "schedule")
+      return { origin: { attended: false } }
+    id = row?.parentRunId
+  }
+  return undefined
 }
 
 function projectNamedIn(payload: unknown): string | undefined {

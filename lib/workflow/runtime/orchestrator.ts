@@ -29,7 +29,8 @@ import Dexie from "dexie"
 import { generateTraceId } from "@cognia/logging"
 import { getDb } from "@/lib/db/schema"
 import { settleRunInvocation } from "@/lib/db/workflow-invocations"
-import { announceEndedWaitpoints, cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
+import { cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
+import { announceRunWaitsEnded } from "./approval-notify"
 import { setDeadlineTimer } from "@/lib/utils/long-timer"
 import { decisionInOutput } from "@/lib/workflow/editor/node-handles"
 import type { WorkflowWaitpoint } from "@cognia/plugin-contract/types/workflow/waitpoint"
@@ -847,7 +848,7 @@ async function driveWorkflowRun(
       const { status, error } = committed.row
       if (status === "cancelled") cancelledHere = true
       logger.reportOutcome(status, error?.code)
-      await announceEndedWaitpoints(endedWaits)
+      await announceRunWaitsEnded(endedWaits)
     }
     return committed
   }

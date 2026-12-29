@@ -1436,6 +1436,7 @@ describe("retry mints a replacement instead of reopening a settled run", () => {
         runId: "wf-run-1",
         mode: "current-deployment",
         operatedBy: "operator-1",
+        attended: true,
         triggeredBy: expect.objectContaining({
           source: "im",
           conversationKey: "lark:lark-1:chat-1",

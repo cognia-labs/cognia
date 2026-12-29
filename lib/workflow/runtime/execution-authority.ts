@@ -1056,6 +1056,12 @@ export interface RetryWorkflowRunInput {
    * retry pressed there is a desktop action.
    */
   triggeredBy?: WorkflowTriggeredFrom
+  /**
+   * Whether the person who retries can answer the run's questions. Without it
+   * `triggeredBy` decides, which still names the schedule or the chat app that
+   * started the first run.
+   */
+  attended?: boolean
   /** Called after the admission ledger has durably reserved the run id. */
   onAdmitted?: (runId: string) => unknown
   /** Called after the orchestrator has persisted the WorkflowRun row. */
@@ -1094,7 +1100,10 @@ export async function retryWorkflowRun(
     triggeredBy: input.triggeredBy ?? { source: "ui" },
     // The same work again: same conversation and project. Its directory is
     // looked up anew, because the worktree of the first run may be gone.
-    ...(seed.origin?.sessionId ? { origin: { sessionId: seed.origin.sessionId } } : {}),
+    origin: {
+      ...(seed.origin?.sessionId ? { sessionId: seed.origin.sessionId } : {}),
+      ...(input.attended !== undefined ? { attended: input.attended } : {}),
+    },
     ...(seed.projectId ? { projectId: seed.projectId } : {}),
     ...(input.onAdmitted ? { onAdmitted: input.onAdmitted } : {}),
     ...(input.onPersisted ? { onPersisted: input.onPersisted } : {}),

@@ -1,9 +1,11 @@
+import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import {
   forgetTargets,
   isTargetGranted,
   listRefusedTargets,
-  listVersionTargets,
+  listWorkflowTargets,
   recordTarget,
   setTargetGranted,
   targetGrantId,
@@ -11,9 +13,18 @@ import {
 
 const dbFixture = createDbTestFixture()
 beforeAll(() => dbFixture.initialize())
-beforeEach(() => dbFixture.restore())
+beforeEach(async () => {
+  await dbFixture.restore()
+  await getDb().workflowVersions.bulkPut(
+    ["v1", "v2", "v3"].map((id, i) => ({ id, workflowId: "wf", sequence: i + 1 })) as never
+  )
+})
 afterAll(() => dbFixture.dispose())
 
+const listVersionTargets = async (versionId: string) => {
+  const rows = [...(await listWorkflowTargets("wf")), ...(await listWorkflowTargets("other"))]
+  return rows.filter((row) => row.versionId === versionId)
+}
 const target = { id: "phone", label: "Pixel 8" }
 const key = { versionId: "v1", pluginId: "p", targetId: "phone" }
 const ask = (over: Partial<Parameters<typeof recordTarget>[0]> = {}) =>
@@ -76,4 +87,42 @@ it("forgets the targets of a version, or of a whole workflow", async () => {
   await forgetTargets({ workflowId: "wf" })
   expect(await listVersionTargets("v2")).toEqual([])
   expect(await listVersionTargets("v3")).toHaveLength(1)
+})
+
+it("finds what every version may use, by its number", async () => {
+  await ask()
+  await ask({ versionId: "v2" })
+  await setTargetGranted(targetGrantId(key), true)
+  const rows = await listWorkflowTargets("wf")
+  expect(rows.map((row) => [row.versionSequence, row.allowedAt !== undefined]).sort()).toEqual([
+    [1, true],
+    [2, false],
+  ])
+})
+
+it("says which refusals are of the version in production", async () => {
+  await getDb().workflows.put({ id: "wf", name: "Nightly" } as never)
+  const deployment = { id: "d", workflowId: "wf", environment: "production", versionId: "v2" }
+  const deploy = (status: string) =>
+    getDb().workflowDeployments.put({
+      ...deployment,
+      accountId: getActiveAccountId(),
+      status,
+    } as never)
+  await deploy("active")
+  await ask({ refusedRunId: "r1" })
+  await ask({ versionId: "v2", refusedRunId: "r2" })
+  const current = async () =>
+    Object.fromEntries((await listRefusedTargets()).map((row) => [row.versionId, row]))
+  expect(await current()).toMatchObject({
+    v1: { workflowName: "Nightly", versionSequence: 1, inProduction: false },
+    v2: { versionSequence: 2, inProduction: true },
+  })
+  await deploy("disabled")
+  expect((await current()).v2).toMatchObject({ inProduction: false })
+})
+
+it("leaves nothing for a version that was deleted while its run was stopping", async () => {
+  await ask({ versionId: "deleted", refusedRunId: "r1" })
+  expect(await getDb().workflowTargetGrants.count()).toBe(0)
 })

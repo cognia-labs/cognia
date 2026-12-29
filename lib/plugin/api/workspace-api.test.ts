@@ -338,21 +338,40 @@ it("S2 gates workspace acquisition before consent or backend callbacks", async (
 })
 
 describe("the directory of a workflow run", () => {
-  beforeEach(() => getPermissionGuard().grant("p", "filesystem:read"))
+  const projectFolder = jest.fn<Promise<string | undefined>, []>()
+  beforeEach(() => {
+    getPermissionGuard().grant("p", "filesystem:read")
+    projectFolder.mockReset().mockResolvedValue("/projects/p1")
+  })
   afterEach(resetPermissionGuard)
 
   it("is the run's own, though no open project holds it", async () => {
-    const handle = await acquireRunWorkspace("p", {
-      projectId: "p1",
-      origin: { attended: true, sessionId: "s1", workspaceRoot: "/worktrees/task" },
-    })
+    const handle = await acquireRunWorkspace(
+      "p",
+      {
+        projectId: "p1",
+        origin: { attended: true, sessionId: "s1", workspaceRoot: "/worktrees/task" },
+      },
+      projectFolder
+    )
     expect(handle).toMatchObject({ root: "/worktrees/task", ephemeral: false })
+    expect(projectFolder).not.toHaveBeenCalled()
+  })
+
+  it("is the project's folder for a step outside an admitted run", async () => {
+    await expect(
+      acquireRunWorkspace("p", { projectId: "p1" }, projectFolder)
+    ).resolves.toMatchObject({ root: "/projects/p1" })
   })
 
   it("needs permission to read files", async () => {
     getPermissionGuard().revoke("p", "filesystem:read")
     await expect(
-      acquireRunWorkspace("p", { origin: { attended: true, workspaceRoot: "/repo" } })
+      acquireRunWorkspace(
+        "p",
+        { origin: { attended: true, workspaceRoot: "/repo" } },
+        projectFolder
+      )
     ).rejects.toThrow("filesystem:read")
   })
 
@@ -366,7 +385,8 @@ describe("the directory of a workflow run", () => {
       /no directory on this machine/,
     ],
   ])("is refused, without another try, when the run %s", async (_, run, message) => {
-    await expect(acquireRunWorkspace("p", run)).rejects.toMatchObject({
+    if (!("origin" in run)) projectFolder.mockResolvedValue(undefined)
+    await expect(acquireRunWorkspace("p", run, projectFolder)).rejects.toMatchObject({
       message: expect.stringMatching(message),
       retryable: false,
     })

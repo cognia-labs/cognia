@@ -15,7 +15,7 @@ jest.mock("@/lib/plugin/persistent-processes/place", () => ({
       : undefined,
 }))
 
-import { isAttendedStart, resolveRunOrigin } from "./run-origin"
+import { isAttendedStart, originOfCaller, resolveRunOrigin } from "./run-origin"
 
 const dbFixture = createDbTestFixture()
 beforeAll(() => dbFixture.initialize())
@@ -135,4 +135,49 @@ describe("resolveRunOrigin", () => {
     // A failure handler runs the same version without a deployment of its own.
     await expect(resolveRunOrigin(child)).resolves.toMatchObject({ origin: { versionId: "v1" } })
   })
+})
+
+describe("originOfCaller", () => {
+  const origin = {
+    sessionId: "worktree",
+    workspaceRoot: "/worktrees/a-1",
+    versionId: "v1",
+    attended: false,
+  }
+  const { versionId: _version, ...inherited } = origin
+
+  beforeEach(async () => {
+    await getDb().workflowRuns.bulkPut([
+      { id: "nightly", workflowId: "wf", projectId: "A", origin },
+      { id: "older", workflowId: "wf", triggeredBy: { source: "schedule" } },
+    ] as never)
+    await getDb().executionRuns.bulkPut([
+      { id: "agent-step", parentRunId: "execution:workflow:nightly" },
+      { id: "its-tool", parentRunId: "agent-step" },
+      { id: "cron-task", actingIdentity: { trigger: "schedule" } },
+      { id: "its-child", parentRunId: "cron-task", actingIdentity: { trigger: "child" } },
+      { id: "chat", actingIdentity: { trigger: "local" } },
+      { id: "loop-a", parentRunId: "loop-b" },
+      { id: "loop-b", parentRunId: "loop-a" },
+    ] as never)
+  })
+
+  it.each(["execution:workflow:nightly", "agent-step", "its-tool"])(
+    "takes over the place and the presence of the workflow run behind %s",
+    async (id) => {
+      await expect(originOfCaller(id)).resolves.toEqual({ origin: inherited, projectId: "A" })
+    }
+  )
+
+  it("knows that nobody watches a run that a schedule stands behind", async () => {
+    for (const id of ["cron-task", "its-child", "execution:workflow:older"])
+      await expect(originOfCaller(id)).resolves.toEqual({ origin: { attended: false } })
+  })
+
+  it.each([undefined, "", "chat", "loop-a", "unknown", "execution:workflow:deleted"])(
+    "has nothing to say about %s",
+    async (id) => {
+      await expect(originOfCaller(id)).resolves.toBeUndefined()
+    }
+  )
 })

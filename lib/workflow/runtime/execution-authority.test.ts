@@ -1074,6 +1074,18 @@ describe("ExecutionAuthority", () => {
       projectId: "chat-project",
       origin: { sessionId: "asked-here", attended: true },
     })
+
+    // Run control passes the first run's source on, so it says who is there.
+    const again = (attended?: boolean) =>
+      retryWorkflowRun({
+        runId: seed.runId,
+        mode: "current-deployment",
+        operatedBy: "operator:alice",
+        triggeredBy: { source: "schedule" },
+        ...(attended === undefined ? {} : { attended }),
+      }).then(async ({ runId }) => (await getDb().workflowRuns.get(runId))?.origin?.attended)
+    await expect(again()).resolves.toBe(false)
+    await expect(again(true)).resolves.toBe(true)
   })
 
   it("reserves the replacement run id before the workflow finishes", async () => {

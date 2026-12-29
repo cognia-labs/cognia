@@ -7,6 +7,7 @@
   "binariesOverride": "仍要安装",
   "binariesRecheck": "重新检测",
   "binariesStillMissing": "仍未找到。",
+  "binariesStillMissingRestart": "仍未找到。如果刚刚安装完成，请重启 Cognia 后再检测。",
   "cancel": "取消",
   "configHint": "请填写必填的配置项，之后插件才会启用。",
   "configNone": "此插件无需额外配置。",

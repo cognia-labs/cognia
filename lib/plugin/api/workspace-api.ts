@@ -78,11 +78,13 @@ const ownedByPlugin = new Map<string, Set<string>>()
  */
 export async function acquireRunWorkspace(
   pluginId: string,
-  run: { origin?: WorkflowRunOrigin; projectId?: string }
+  run: { origin?: WorkflowRunOrigin; projectId?: string },
+  /** The project's folder, for a step that runs outside an admitted run. */
+  projectFolder: () => Promise<string | undefined>
 ): Promise<PluginWorkspaceHandle> {
   if (!hasApiOrGuardPermission(pluginId, "filesystem:read"))
     throw noRunWorkspace("Workflow workspace requires filesystem:read")
-  const root = run.origin?.workspaceRoot
+  const root = run.origin ? run.origin.workspaceRoot : await projectFolder()
   if (!root)
     throw noRunWorkspace(
       run.origin?.sessionId

@@ -37,5 +37,6 @@
   "unavailable": "没有可在此处检查更新的已安装插件。",
   "restored": "已恢复 {name} 的旧版本。",
   "restartRequired": "请重启应用以重新运行 {name}。",
+  "programsMissing": "{name} 已更新，但本机缺少它需要的程序：{programs}。安装方法见插件详情页。",
   "recoveryRequired": "{name} 尚未恢复，请从备份中重试恢复。"
 }

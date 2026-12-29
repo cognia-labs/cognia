@@ -128,6 +128,8 @@ export interface DispatchPlacedWorkflowTriggerInput {
   event: TriggerEvent
   idempotencyKey?: string
   triggeredBy?: WorkflowTriggeredFrom
+  /** Set when a person started it, which its entrypoint and source do not say. */
+  attended?: true
   /** Awaited before the run starts (local) or right after the handoff is durable. */
   onAdmitted?: (receipt: WorkflowAdmissionReceipt) => unknown
 }
@@ -269,6 +271,7 @@ export async function dispatchPlacedWorkflowTrigger(
         triggerOriginAt: event.originAt,
         payload: event.payload,
         triggeredBy: input.triggeredBy,
+        ...(input.attended ? { origin: { attended: true } } : {}),
         idempotencyKey,
         ...(occurrence
           ? {

@@ -24,7 +24,8 @@ import type {
 } from "@cognia/plugin-contract/types/workflow/visual"
 import type { WorkflowWaitpoint } from "@cognia/plugin-contract/types/workflow/waitpoint"
 import { settleRunInvocation } from "@/lib/db/workflow-invocations"
-import { announceEndedWaitpoints, cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
+import { cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
+import { announceRunWaitsEnded } from "./approval-notify"
 import { appendEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
 import { countWorkflowRunCapacity } from "./run-admission"
 import { drivableRuns } from "./own-runs"
@@ -193,7 +194,7 @@ export async function failUnstartedWorkflowRun(
       return next
     })
   )
-  await announceEndedWaitpoints(endedWaits)
+  await announceRunWaitsEnded(endedWaits)
   if (failed && options.emitFailureEvent !== false) {
     if (isFormalProductionWorkflowRun(failed)) {
       const durationMs = Math.max(0, (failed.completedAt ?? Date.now()) - failed.startedAt)

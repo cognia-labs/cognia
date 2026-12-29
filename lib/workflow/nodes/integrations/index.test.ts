@@ -117,18 +117,26 @@ it("runs a plugin tool in the run's workspace, never the one on screen", async (
 
 it("runs a plugin tool in the run's own directory when it has one", async () => {
   const { invokePluginTool } = await import("@/lib/plugin/core/invoke-plugin-tool")
-  jest.mocked(invokePluginTool).mockClear()
+  const at = async (origin: object) => {
+    jest.mocked(invokePluginTool).mockClear()
+    await getExecutor("action.plugin.invoke", 1)!.execute({
+      runId: "wf",
+      projectId: "project-1",
+      origin: { attended: true, ...origin },
+      params: { pluginId: "integration", toolName: "build", args: {} },
+      signal: new AbortController().signal,
+    } as never)
+    return jest.mocked(invokePluginTool).mock.calls[0]![3]
+  }
   mockFindWorkspace.mockClear()
-  await getExecutor("action.plugin.invoke", 1)!.execute({
-    runId: "wf",
-    projectId: "project-1",
-    origin: { attended: true, workspaceRoot: "/worktrees/task" },
-    params: { pluginId: "integration", toolName: "build", args: {} },
-    signal: new AbortController().signal,
-  } as never)
-  expect(jest.mocked(invokePluginTool).mock.calls[0]![3]).toMatchObject({
+  await expect(at({ workspaceRoot: "/worktrees/task" })).resolves.toMatchObject({
     workspaceRoot: "/worktrees/task",
   })
+  // Its conversation works elsewhere: the project's folder here is another checkout.
+  const elsewhere = await at({ sessionId: "sandboxed" })
+  expect(elsewhere).toMatchObject({ workspaceRoot: null, surfaceSessionId: "sandboxed" })
+  // No turn of that conversation needs to run, which a `sessionId` would claim.
+  expect(elsewhere).not.toHaveProperty("sessionId")
   expect(mockFindWorkspace).not.toHaveBeenCalled()
 })
 

@@ -19,7 +19,8 @@ import { getDb } from "@/lib/db/schema"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { settleRunInvocation } from "@/lib/db/workflow-invocations"
-import { announceEndedWaitpoints, cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
+import { cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
+import { announceRunWaitsEnded } from "./approval-notify"
 import type { WorkflowWaitpoint } from "@cognia/plugin-contract/types/workflow/waitpoint"
 import { appendEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
 import { isRunLive, requestCancelRun } from "./run-cancel-registry"
@@ -97,7 +98,7 @@ export async function cancelWorkflowRun(runId: string, reason: string): Promise<
       { correlationSamplingKey: workflowRunSamplingKey(runId) }
     )
   }
-  await announceEndedWaitpoints(endedWaits)
+  await announceRunWaitsEnded(endedWaits)
   void drainWorkflowRunQueue(selected.row.workflowId).catch(() => undefined)
   void notifyCompanionsOfRunState({
     runId,
