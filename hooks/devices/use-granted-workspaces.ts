@@ -1,9 +1,10 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import type { GrantedWorkspace } from "@/lib/files/granted-workspace"
 import { listGrantedWorkspaces } from "@/lib/files/workspace-fs"
+import { useConnectionState } from "@/hooks/companion/use-connection-state"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 
 export interface GrantedWorkspacesState {
@@ -15,7 +16,8 @@ export interface GrantedWorkspacesState {
    */
   workspaces: GrantedWorkspace[] | null
   error: string | null
-  refresh: () => void
+  /** Ask again. Settles with the Host's answer; `error` holds a failure too. */
+  refresh: () => Promise<void>
 }
 
 export interface UseGrantedWorkspacesOptions {
@@ -25,6 +27,9 @@ export interface UseGrantedWorkspacesOptions {
   force?: boolean
 }
 
+type Answer = Omit<GrantedWorkspacesState, "refresh">
+const IDLE: Answer = { status: "idle", workspaces: null, error: null }
+
 /**
  * Whether this device browses its Host by grant, and which workspaces.
  *
@@ -33,46 +38,52 @@ export interface UseGrantedWorkspacesOptions {
  * for the Host's feature manifest: the discovery command `fs_workspace_roots`
  * answers on its own, and a restricted device may call it without a grant
  * (`RESTRICTED_DEVICE_OPEN_COMMANDS`).
+ *
+ * Asks again when the Host changes and when the link to it comes back. What one
+ * Host granted is never shown for another.
  */
 export function useGrantedWorkspaces(
   options: UseGrantedWorkspacesOptions = {}
 ): GrantedWorkspacesState {
   const { load = listGrantedWorkspaces, force = false } = options
-  const snapshot = useRuntimeSnapshot()
-  const enabled = force || snapshot.target?.kind === "companion"
-  const [state, setState] = useState<Omit<GrantedWorkspacesState, "refresh">>({
-    status: "idle",
-    workspaces: null,
-    error: null,
-  })
-  const [generation, setGeneration] = useState(0)
+  const { target } = useRuntimeSnapshot()
+  const connected = useConnectionState() === "connected"
+  const host = target?.kind === "companion" ? target.id : undefined
+  const enabled = force || host !== undefined
+  const [known, setKnown] = useState<{ host: string | undefined; answer: Answer }>()
+  const latest = useRef(0)
 
-  useEffect(() => {
+  const refresh = useCallback(async () => {
     if (!enabled) return
-    let cancelled = false
-    void Promise.resolve()
-      .then(() => {
-        if (!cancelled) setState((prev) => ({ ...prev, status: "loading", error: null }))
-        return load()
-      })
-      .then((workspaces) => {
-        if (!cancelled) setState({ status: "ready", workspaces, error: null })
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return
-        setState((prev) => ({
-          ...prev,
-          status: "error",
-          error: error instanceof Error ? error.message : String(error),
-        }))
-      })
-    return () => {
-      cancelled = true
+    const turn = ++latest.current
+    const settle = (next: (previous: Answer) => Answer) => {
+      if (turn !== latest.current) return
+      setKnown((previous) => ({
+        host,
+        answer: next(previous && previous.host === host ? previous.answer : IDLE),
+      }))
     }
-  }, [enabled, generation, load])
+    settle((previous) => ({ ...previous, status: "loading", error: null }))
+    try {
+      const workspaces = await load()
+      settle(() => ({ status: "ready", workspaces, error: null }))
+    } catch (cause) {
+      const error = cause instanceof Error ? cause.message : String(cause)
+      settle((previous) => ({ ...previous, status: "error", error }))
+      throw cause
+    }
+  }, [enabled, host, load])
 
-  const refresh = useCallback(() => setGeneration((value) => value + 1), [])
-  return enabled
-    ? { ...state, refresh }
-    : { status: "idle", workspaces: null, error: null, refresh }
+  const asked = useRef<{ refresh: typeof refresh; connected: boolean }>(undefined)
+  useEffect(() => {
+    const previous = asked.current
+    asked.current = { refresh, connected }
+    // A link that goes down leaves nothing to ask.
+    if (previous?.refresh === refresh && (previous.connected || !connected)) return
+    void Promise.resolve()
+      .then(refresh)
+      .catch(() => undefined)
+  }, [refresh, connected])
+
+  return { ...(enabled && known && known.host === host ? known.answer : IDLE), refresh }
 }

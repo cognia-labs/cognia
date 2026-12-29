@@ -1,8 +1,8 @@
 {
-  "actionName": "操作名称",
-  "actionScript": "操作脚本",
-  "actions": "可复用操作",
-  "addAction": "添加操作",
+  "actionName": "动作名称",
+  "actionScript": "动作脚本",
+  "actions": "动作",
+  "addAction": "添加动作",
   "addSecret": "添加钥匙串引用",
   "addVariable": "添加变量",
   "bypass": "仅本次跳过",
@@ -13,7 +13,7 @@
   "default": "设为项目默认环境",
   "delete": "删除环境",
   "deleted": "环境已删除。",
-  "description": "在项目根目录或其托管 Worktree 中运行可重复的本地初始化。",
+  "description": "设置会话和任务在哪里运行，以及开始前要准备什么。",
   "enabled": "已启用",
   "failure": "环境命令失败：{message}",
   "linux": "Linux 脚本",
@@ -28,12 +28,6 @@
   "outputTitle": "命令输出",
   "outputTruncated": "输出已按主机上限截断",
   "outcome": {
-    "containerOnly": {
-      "bundleUnavailable": "此主机没有可放进容器的 Agent 运行时包。主机所有者可以安装一个，或在某个项目的运行环境中开启“在常驻主机上以主机进程运行”，再在该项目里工作。",
-      "catalogUnreadable": "此主机无法读取镜像目录，因此不知道该运行哪个容器。",
-      "poolDisabled": "此主机未启用运行环境。主机所有者可以启用它，或在某个项目的运行环境中开启“在常驻主机上以主机进程运行”，再在该项目里工作。",
-      "providerUnavailable": "此主机目前没有沙箱提供方能运行该项目。"
-    },
     "fallback": {
       "bundleUnavailable": "没有可用的 Agent 运行时包，本次运行改用标准执行路径。",
       "catalogUnreadable": "无法读取镜像目录，本次运行改用标准执行路径。",
@@ -71,10 +65,10 @@
     "refused": {
       "approvalPending": "该仓库声明了运行环境，但尚无人批准。请先批准，再执行无人值守运行。",
       "bundlePinRetired": "所固定的 Agent 运行时包已不再保留，请选择当前版本。",
-      "bundleUnavailable": "没有可用的 Agent 运行时包，而该项目要求使用沙箱。",
+      "bundleUnavailable": "此主机没有可放进沙箱的 Agent 运行时包，而该项目只在沙箱里运行。",
       "catalogDefaultMissing": "该部署没有默认镜像，无处运行。",
       "catalogEntryUnavailable": "所选镜像已不在目录中，请另选一个。",
-      "catalogUnreadable": "无法读取镜像目录，而该项目要求使用沙箱。",
+      "catalogUnreadable": "无法读取镜像目录，而该项目只在沙箱里运行。",
       "declarationInvalid": "无法读取该仓库的运行环境声明。",
       "declarationRestricted": "该工作区未受信任，无法使用它的运行环境声明。",
       "declarationUnversioned": "该仓库的运行环境声明没有受支持的版本号。",
@@ -84,17 +78,18 @@
       "environmentUnavailable": "环境“{environment}”已停用或已删除。请为此对话另选一个环境。",
       "gpuNotSupported": "尚不支持 GPU 沙箱。",
       "imageDigestNotPinned": "所选镜像未固定到摘要，实际运行的内容无法确定。",
-      "localContainerUnavailable": "该设备暂时无法运行本地容器。",
+      "localContainerUnavailable": "该项目只在此主机上的容器里运行，但{reason, select, missing {此主机没有自己的沙箱} tier {此主机提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离} other {此主机的容器服务没有响应}}。",
       "runtimeSelectionInvalid": "该项目的运行环境设置无效。",
-      "sandboxPoolDisabled": "该部署未启用运行环境，而该项目要求使用沙箱。",
+      "sandboxPoolDisabled": "此主机没有启用沙箱，而该项目只在沙箱里运行。",
       "sizeClassNotOffered": "该镜像不提供所选规格。",
       "sizeClassUnknown": "该部署未定义所选规格。",
-      "providerUnknown": "该项目指定在沙箱提供方“{providerId}”上运行，但此主机没有这个提供方。请选择其他运行位置。",
-      "providerUnavailable": "此主机目前没有沙箱提供方能以 {tier} 隔离级别运行该项目，而该项目要求必须在沙箱中运行。",
-      "taskShellRemoteUnsupported": "容器 shell 层只在此主机的本地沙箱驱动上运行，但{reason, select, remote_target {该项目指定在远程沙箱提供方“{providerId}”上运行。请改选本地驱动或自动目标。} local_tier {本地驱动无法以 {tier} 隔离层运行该项目。} other {该项目的运行环境会落在远程提供方上。}}",
-      "orgHostProcessForbidden": "组织多租户主机禁止回退至未隔离宿主机进程执行（{reason}）。",
+      "providerUnknown": "该项目在沙箱提供方“{provider}”上运行，但此主机没有这个提供方。请另选运行位置。",
+      "providerUnavailable": "{reason, select, none {现在没有沙箱能运行该项目：{local, select, missing {此主机没有自己的沙箱} tier {此主机提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离} other {此主机的容器服务没有响应}}；{remote, select, missing {没有默认的远程提供方} tier {{provider} 提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离} image {镜像是在此主机上构建的，{provider} 拿不到} other {{provider} 没有响应}}。} tier {该项目在 {provider} 上运行，但它提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离。} other {该项目在 {provider} 上运行，但它没有响应。}}",
+      "taskShellRemoteUnsupported": "内置 Agent 的容器工具只能在此主机自己的沙箱里运行，而该项目在 {provider} 上运行。请把运行位置改为此主机上的容器或自动选择。",
+      "orgHostProcessForbidden": "组织共用此主机，这里的工作只能在沙箱里运行。",
       "workspaceRemoteRequired": "远程沙箱会从仓库的远端克隆代码，但当前检出没有可通过 HTTPS 克隆的远端（{reason, select, no_checkout {没有检出} no_remote {没有远端} remote_not_https {远端既不是 HTTPS 也不是 SSH} no_base_branch {远端上没有可作为起点的分支} other {{reason}}}）。",
-      "hostProcessIsolationConflict": "该项目要求隔离，同时又设置为在常驻主机上以主机进程运行。请在它的运行环境中关闭其中一项。"
+      "hostProcessIsolationConflict": "这个环境要求隔离，但运行位置选了没有隔离的主机进程。请改其中一项。",
+      "imageNotRemote": "镜像是在此主机上构建的，{provider} 拿不到。请把运行位置改为此主机上的容器，或选择目录里的镜像。"
     }
   },
   "plainWarning": "请勿将密钥写入明文变量；下方只保存系统钥匙串引用。",
@@ -217,7 +212,6 @@
   "runAction": "运行{name}",
   "runSetup": "运行初始化",
   "runtime": {
-    "availableTiers": "该主机可提供的隔离级别：{tiers}",
     "bundle": "Agent 运行时包",
     "bundleFollow": "跟随当前版本（{tag}）",
     "bundleNone": "该部署未配置 Agent 运行时包，暂时无法使用沙箱。",
@@ -256,44 +250,6 @@
       "approveBuildHint": "批准会将此构建镜像及其最终运行配置绑定到仓库的确切提交。",
       "ignoredFields": "沙箱运行时不使用以下字段：{fields}"
     },
-    "description": "选择该项目的外部 Agent 运行时所使用的容器镜像。内置 Agent 不受影响。",
-    "driver": "沙箱驱动：{driver}",
-    "driverUnreachable": "无法连接沙箱驱动：{reason}",
-    "egress": "网络预设",
-    "egressAll": "部署定义的全部预设",
-    "egressEnforced": "由沙箱驱动强制执行：离线模式与域名白名单预设均会在运行时生效。",
-    "egressNotEnforced": "当前沙箱驱动不可用，仅记录设置、尚未强制执行。",
-    "isolation": "最低隔离级别",
-    "isolationFloor": "部署下限（{tier}）",
-    "isolationMandatoryHint": "指定隔离级别即表示必须隔离：若无法启动沙箱，本次运行会被拒绝，而不是回退到普通执行路径。",
-    "lifecycle": "生命周期",
-    "lifecycleEphemeral": "临时 — 每次运行使用全新的沙箱",
-    "lifecyclePersistent": "持久 — 多次运行之间保留工作区",
-    "loading": "正在读取镜像目录…",
-    "hostProcess": "在常驻主机上以主机进程运行",
-    "hostProcessHint": "常驻主机默认在此运行环境中执行项目的 Bot、定时任务和手机端对话。开启后改为以主机进程运行。其他设备会忽略此项。",
-    "localContainer": "在本设备的本地容器中运行",
-    "localContainerLive": "使用本机可达的 Docker 守护进程运行项目容器和内置 Agent 容器工具。",
-    "localContainerDormant": "本机 Docker 守护进程当前不可达；开启此项的项目会被拒绝运行，而不会在无沙箱的情况下继续。",
-    "noEnvironment": "请先在上方创建并启用一个环境，再为它选择运行环境。",
-    "optIn": "让该项目的外部 Agent 在运行环境中运行",
-    "optInHint": "关闭时：外部 Agent 按原有的标准执行路径运行，与之前完全一致。",
-    "poolOff": "该部署未启用运行环境，运行将使用标准执行路径。",
-    "poolOffDesktop": "本机尚未配置沙箱，所有运行都走标准执行路径。可在“设置 → 远程沙箱”中添加提供方。",
-    "poolOffKept": "该项目的选择会被保留，待运维人员启用后生效。",
-    "preview": {
-      "actualNote": "实际获得的隔离级别和用户可能比请求的更严格，会在每次运行中单独显示。",
-      "declaredUser": "以声明的用户 {user} 运行",
-      "imageUser": "以镜像中的用户 {user} 运行",
-      "off": "标准执行路径 — 不使用沙箱。",
-      "placed": "下一次外部 Agent 运行将在 {image} 的沙箱中进行",
-      "requestedTier": "请求的隔离级别：至少 {tier}",
-      "size": "规格：{size}",
-      "tierDefaultUser": "以该隔离级别的默认用户运行",
-      "title": "下一次外部 Agent 运行将如何执行"
-    },
-    "save": "保存运行环境",
-    "saved": "运行环境已保存。",
     "size": "规格",
     "sizeDefault": "镜像的默认规格",
     "sizeGpuDormant": "{label} — 暂不支持 GPU 沙箱",
@@ -307,55 +263,88 @@
       "vm": "虚拟机"
     },
     "tierUnavailable": "{tier} — 该主机不支持",
-    "title": "运行环境",
-    "trace": {
-      "step": {
-        "bundle_current": "Agent 运行时包：跟随当前版本",
-        "bundle_pinned": "Agent 运行时包：由本项目固定",
-        "catalog_entry_selected": "镜像：在本项目设置中选择",
-        "declaration_approved": "镜像：仓库中已批准的声明",
-        "deployment_default_selected": "镜像：部署默认",
-        "egress_allowlist": "网络：白名单",
-        "egress_off": "网络：关闭",
-        "egress_open": "网络：开放",
-        "environment_approval_pending": "已跳过仓库声明：尚未批准",
-        "environment_declaration_invalid": "已跳过仓库声明：无法读取",
-        "environment_declaration_restricted": "已跳过仓库声明：工作区未受信任",
-        "environment_declaration_unversioned": "已跳过仓库声明：没有可固定的提交",
-        "isolation_floor": "隔离：部署下限",
-        "isolation_project_minimum": "隔离：本项目指定的最低级别",
-        "overridden_by_project_setting": "已跳过仓库声明：本项目已指定镜像",
-        "size_class_default": "规格：镜像默认",
-        "size_class_selected": "规格：在本项目设置中选择",
-        "unknown": "{code}",
-        "user_declared": "用户：由仓库声明",
-        "user_from_image": "用户：来自镜像",
-        "user_tier_default": "用户：隔离级别默认"
-      },
-      "title": "选择依据"
-    },
     "ports": {
       "title": "转发端口",
       "desktopRequired": "请在桌面应用中打开此项目，以访问需要认证的容器端口。",
       "open": "打开",
       "close": "关闭连接"
     },
-    "savedSeparately": "单独保存",
-    "target": {
-      "label": "运行位置",
-      "auto": "自动",
-      "local": "本主机自己的沙箱",
-      "provider": "{label}",
-      "providerUnreachable": "{label}（无法连接）",
-      "missing": "{id}（本主机没有）",
-      "hintAuto": "本主机自己的沙箱能提供项目所需的隔离档时使用它，否则使用默认远程提供方。",
-      "hintLocal": "始终使用本主机自己的沙箱。没有本地沙箱的主机会拒绝运行。",
-      "hintRemote": "远程沙箱从仓库的远端克隆代码，并把工作推送到远端的 cognia/ 分支。未提交和未推送的本地更改不会带过去。",
-      "providerStatus": "{label}：运行中 {instances} 个，会话 {sessions} 个",
-      "providerStatusUnreachable": "{label}：无法连接（{code}）"
+    "title": "运行位置",
+    "place": {
+      "follow": "跟随主机",
+      "auto": "自动选择沙箱",
+      "local": "主机上的容器",
+      "localHere": "这台电脑上的容器",
+      "localHost": "{host} 上的容器",
+      "provider": "远程提供方",
+      "process": "主机进程"
     },
-    "hostProcessConflict": "主机进程不带隔离，而该项目要求隔离。请先关闭此项，或把隔离级别改回部署默认并取消沙箱要求，然后再保存。",
-    "changedMeanwhile": "此环境刚被修改过。当前选择已改为基于已保存的版本，再次保存即可应用。"
+    "noProvider": "还没有添加远程提供方。可以在“设置 → 远程沙箱”中添加。",
+    "provider": {
+      "label": "提供方",
+      "option": "{name}（{kind}）",
+      "usual": "{name}（{kind}），默认",
+      "missing": "{id}（这台主机没有）",
+      "hint": "代码从仓库的远端拉取，没有提交和推送的改动不会带过去。结果推送到远端的 cognia/ 分支。",
+      "kind": {
+        "e2b": "E2B",
+        "kubernetes": "Kubernetes"
+      },
+      "external": "外部 Agent",
+      "supported": "支持",
+      "tools": "内置 Agent 的容器工具",
+      "unsupported": "不支持",
+      "toolsWhy": "需要主机自己的沙箱。",
+      "tiers": "可用隔离"
+    },
+    "isolation": "隔离要求",
+    "isolationNone": "不要求",
+    "isolationHint": "选了以后，提供不了这个级别的地方都不会运行，也不会退回没有隔离的方式。",
+    "more": "更多容器设置",
+    "network": {
+      "off": "断网",
+      "allowlist": "只允许白名单",
+      "on": "不限制"
+    },
+    "next": {
+      "title": "下次运行会怎样",
+      "disabled": "这个环境已停用。选了它的会话会停下来要求换一个，定时任务会记为失败。",
+      "stops": "会停下：{reason}不会换到别的地方运行。",
+      "useAuto": "改为自动选择",
+      "unattended": "没有人看着的运行（定时任务、Bot）：{result}",
+      "tools": "内置 Agent 的命令：{result}"
+    },
+    "because": {
+      "title": "选择依据",
+      "place": "位置",
+      "isolation": "隔离",
+      "noIsolation": "没有",
+      "network": "网络",
+      "built": "在主机上构建的镜像",
+      "chosen": "在这里选的。",
+      "follow": {
+        "desktop": "跟随主机：桌面应用直接运行外部 Agent。",
+        "always": "跟随主机：常驻主机默认用沙箱。",
+        "shared": "跟随主机：组织共用的主机只在沙箱里运行。",
+        "isolated": "跟随主机：这里要求了隔离，所以用沙箱。"
+      },
+      "auto": {
+        "attests-tier": "主机自己的沙箱满足要求。",
+        "default-provider": "主机自己的沙箱用不了，改用默认提供方。",
+        "local-full": "主机自己的沙箱已满，改用默认提供方。"
+      },
+      "image": {
+        "project-setting": "在这里选的",
+        "repo-declaration": "仓库中已批准的声明",
+        "deployment-default": "部署默认"
+      }
+    },
+    "lifecycle": "两次运行之间",
+    "lifecyclePersistent": "保留工作区",
+    "lifecycleEphemeral": "每次用新的沙箱",
+    "egress": "网络",
+    "egressAll": "部署定义的全部预设",
+    "egressNone": "不用任何预设"
   },
   "save": "保存环境",
   "saved": "环境已保存。",
@@ -627,15 +616,129 @@
   "nextDefault": {
     "title": "接下来以哪个环境为默认？",
     "body": "“{name}”是此工作区的默认环境。跟随默认的对话会从下一轮开始使用你在这里选择的环境。",
-    "label": "新的默认环境",
+    "label": "新会话改用哪一个",
     "none": "不设默认：不使用环境",
     "confirm": "继续",
-    "cancel": "取消"
+    "cancel": "取消",
+    "pick": "请选择",
+    "first": "先选新会话改用哪个环境，才能停用“{name}”。"
   },
   "sessionChoice": {
     "label": "此对话使用的环境",
     "hint": "从下一轮开始生效，进行中的这一轮仍使用开始时的环境。",
     "unavailable": "主机上已没有此环境，或它已停用。请另选一个。",
     "failed": "选择没有保存：{message}"
+  },
+  "place": {
+    "container": {
+      "here": "这台电脑上的容器",
+      "host": "{host} 上的容器"
+    },
+    "process": {
+      "here": "这台电脑的主机进程",
+      "host": "{host} 的主机进程"
+    },
+    "sandbox": "沙箱",
+    "nowhere": "不能运行",
+    "starting": "正在启动",
+    "runs": {
+      "container": {
+        "here": "在这台电脑上的容器里运行。",
+        "host": "在 {host} 上的容器里运行。"
+      },
+      "process": {
+        "here": "在这台电脑的主机进程里运行，没有容器隔离。",
+        "host": "在 {host} 的主机进程里运行，没有容器隔离。"
+      },
+      "provider": "在 {provider} 运行。",
+      "sandbox": "在沙箱里运行。"
+    },
+    "because": "{runs}{why}",
+    "failed": "主机没能算出结果：{message}",
+    "refusedOther": "主机不运行它（{code}）。"
+  },
+  "card": {
+    "host": "主机",
+    "hostKind": {
+      "desktop": "{name}，桌面应用",
+      "always": "{name}，常驻主机",
+      "shared": "{name}，组织共用主机"
+    },
+    "expected": "预计，开始运行后换成主机报告的结果。",
+    "actual": "实际结果，主机在上次运行开始时报告。",
+    "asking": "正在询问主机…",
+    "unreachable": "连不上 {host}，不知道现在的状态。",
+    "elsewhere": "这个会话在 {host} 上运行，而这个窗口现在用的是另一台主机。",
+    "last": "上次在：{place}",
+    "unknown": "不知道",
+    "noAnswer": "主机没有回答：{message}",
+    "next": "下次运行会换地方：{next}",
+    "blocked": "不能运行",
+    "tier": {
+      "sandbox": "{tier}隔离",
+      "hostProcess": "主机进程"
+    },
+    "builtin": {
+      "desktop": "内置 Agent 直接在主机上工作，它的命令怎样隔离由这个会话的沙箱设置决定。",
+      "always": "内置 Agent 的命令和文件改动在这里执行，这是常驻主机的规则。"
+    }
+  },
+  "storedOn": {
+    "here": "保存在这台电脑上。",
+    "host": "保存在 {host} 上。"
+  },
+  "readOnly": "连不上 {host}。下面是上次看到的内容，重新连上后才能修改。",
+  "saveOnHost": "保存，等主机批准",
+  "changes": "改了 {count} 处：{names}",
+  "changesSeparator": "、",
+  "cannotRun": "现在不能运行",
+  "setupFailed": "初始化失败",
+  "nothingToRun": "没有要运行的初始化，没有执行任何命令。",
+  "variablesAndSecrets": "变量和密钥",
+  "strip": {
+    "next": "下次运行",
+    "open": "查看“{chapter}”",
+    "stops": "会停下",
+    "process": "主机进程",
+    "container": "容器",
+    "sandbox": "沙箱",
+    "starting": "正在启动"
+  },
+  "readiness": {
+    "title": "就绪情况",
+    "notNeeded": "不需要",
+    "undecided": "还没确定",
+    "process": "直接在主机上运行。",
+    "review": "查看并批准",
+    "configPending": "仓库的 .cognia/workspace.json 还没批准，其中的初始化脚本和动作不会使用。",
+    "copy": {
+      "label": "工作副本",
+      "never": "未初始化",
+      "nothing": "没有要运行的初始化。",
+      "running": "正在初始化",
+      "succeeded": "就绪",
+      "failed": "失败",
+      "bypassed": "已跳过",
+      "cancelled": "已取消"
+    },
+    "image": {
+      "label": "镜像",
+      "usable": "可以使用",
+      "building": "正在构建",
+      "failed": "构建失败",
+      "undecided": "下次运行会停下，没有选定镜像。"
+    },
+    "instance": {
+      "label": "实例",
+      "running": "正在运行",
+      "waiting": "在等空位",
+      "none": "还没启动",
+      "stops": "不会启动",
+      "runningCount": "{count} 个正在运行。",
+      "waitingCount": "{count} 个在等空位。",
+      "outdated": "其中 {count} 个用的是旧设置，下次启动时更新。",
+      "first": "下次运行时启动。",
+      "last": "上一个{exit}（{time}）。下次运行时再启动。"
+    }
   }
 }

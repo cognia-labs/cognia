@@ -1,20 +1,26 @@
 import { resolveHostTaskPlacement, type HostTaskPlacementSources } from "./host-task-placement"
+import { FOLLOWS_HOST } from "@/lib/project-environment/runtime-selection"
 import { createManagedWorkspaceContext } from "@/lib/task-workspace/managed-workspace"
+
+const PROCESS = { runtime: { ...FOLLOWS_HOST, target: { kind: "process" as const } } }
 
 function sources(overrides: Partial<HostTaskPlacementSources> = {}) {
   const selection = jest.fn(async () => ({ runtime: undefined }))
   return {
-    sources: { isHost: () => true, selection, ...overrides } as HostTaskPlacementSources,
+    sources: {
+      isHost: () => true,
+      host: async () => ({ alwaysOn: true, multiTenant: false }),
+      selection,
+      ...overrides,
+    } as HostTaskPlacementSources,
     selection,
   }
 }
 
 describe("resolveHostTaskPlacement", () => {
-  it("keeps a session scratch in a container without consulting Default's opt-out", async () => {
+  it("keeps a session scratch in a container without consulting Default's setting", async () => {
     const { sources: s } = sources({
-      selection: jest.fn(async () => ({
-        runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
-      })) as never,
+      selection: jest.fn(async () => PROCESS),
     })
     await expect(
       resolveHostTaskPlacement(
@@ -51,11 +57,9 @@ describe("resolveHostTaskPlacement", () => {
     await expect(resolveHostTaskPlacement(null, s)).resolves.toEqual({ kind: "container" })
   })
 
-  it("honours a project's opt-out to host processes, read from its session environment", async () => {
+  it("follows the ordinary ladder for a project set to a Host process, read from its session environment", async () => {
     const { sources: s, selection } = sources({
-      selection: jest.fn(async () => ({
-        runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 } as const,
-      })),
+      selection: jest.fn(async () => PROCESS),
     })
     await expect(
       resolveHostTaskPlacement(
@@ -79,17 +83,20 @@ describe("resolveHostTaskPlacement", () => {
   it.each([
     ["a minimum tier", { isolationMinimum: "gvisor" as const }, undefined],
     ["the sandbox policy", {}, { requireSandbox: true, requiredRuntimeCapabilities: [] }],
-  ])("keeps an opted-out turn isolated when %s requires it", async (_name, runtime, policy) => {
-    const { sources: s } = sources({
-      selection: async () => ({
-        runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1, ...runtime },
-        policy,
-      }),
-    })
-    await expect(resolveHostTaskPlacement({ projectId: "p1" }, s)).resolves.toEqual({
-      kind: "container",
-    })
-  })
+  ])(
+    "keeps a turn set to a Host process in the container tier when %s requires isolation",
+    async (_name, runtime, policy) => {
+      const { sources: s } = sources({
+        selection: async () => ({
+          runtime: { ...PROCESS.runtime, ...runtime },
+          policy,
+        }),
+      })
+      await expect(resolveHostTaskPlacement({ projectId: "p1" }, s)).resolves.toEqual({
+        kind: "container",
+      })
+    }
+  )
 
   it("keeps a turn in a container when the selection cannot be read", async () => {
     const { sources: s } = sources({
@@ -102,23 +109,24 @@ describe("resolveHostTaskPlacement", () => {
     })
   })
 
-  it("does not treat an explicit `false` as an opt-out", async () => {
-    const { sources: s } = sources({
-      selection: jest.fn(async () => ({
-        runtime: { source: { kind: "auto" }, hostProcess: false, updatedAt: 1 } as const,
-      })),
-    })
-    await expect(resolveHostTaskPlacement({ projectId: "p1" }, s)).resolves.toEqual({
-      kind: "container",
-    })
+  it("needs the Host's own terms only for a project set to a Host process", async () => {
+    const host = jest.fn(async () => ({ alwaysOn: true, multiTenant: false }))
+    for (const kind of ["follow", "auto", "local"] as const) {
+      const { sources: s } = sources({
+        host,
+        selection: async () => ({ runtime: { ...FOLLOWS_HOST, target: { kind } } }),
+      })
+      await expect(resolveHostTaskPlacement({ projectId: "p1" }, s)).resolves.toEqual({
+        kind: "container",
+      })
+    }
+    expect(host).not.toHaveBeenCalled()
   })
 
-  it("forbids hostProcess opt-out on multi-tenant deployments (F01)", async () => {
+  it("keeps a Host process in the container tier of a Host an organization shares (F01)", async () => {
     const { sources: s } = sources({
-      isMultiTenant: () => true,
-      selection: jest.fn(async () => ({
-        runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 } as const,
-      })),
+      host: async () => ({ alwaysOn: true, multiTenant: true }),
+      selection: async () => PROCESS,
     })
     await expect(resolveHostTaskPlacement({ projectId: "p1" }, s)).resolves.toEqual({
       kind: "container",

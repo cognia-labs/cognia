@@ -313,6 +313,7 @@ mod tests {
         ("adapter_instance_mutate", OutputShape::Declared(RootType::Object)),
         ("project_mutate", OutputShape::Declared(RootType::Object)),
         ("project_environment_list", OutputShape::Declared(RootType::Object)),
+        ("project_environment_preview", OutputShape::Declared(RootType::Object)),
         ("project_environment_save", OutputShape::Declared(RootType::Object)),
         ("project_environment_delete", OutputShape::Declared(RootType::Object)),
         ("twin_profile_get", OutputShape::Opaque(RootType::Object)),

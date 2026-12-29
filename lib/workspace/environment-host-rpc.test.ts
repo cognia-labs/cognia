@@ -9,6 +9,11 @@ jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: { getState: () => mockStore },
 }))
 
+const mockForecastHere = jest.fn(async (_request: unknown) => "forecast")
+jest.mock("@/lib/workspace/environment-forecast", () => ({
+  forecastHere: (request: unknown) => mockForecastHere(request),
+}))
+
 import { handleEnvironmentCommand, type HostEnvironments } from "./environment-host-rpc"
 
 const environment = {
@@ -126,4 +131,25 @@ describe("listing", () => {
       expect(JSON.stringify(seen)).not.toMatch(/pnpm|development|credential|TOKEN/)
     }
   })
+})
+
+it("works out what a run would do from exactly what the request may hold", async () => {
+  const preview = (payload: object) =>
+    handleEnvironmentCommand("project_environment_preview", payload)
+  const request = {
+    projectId: "app",
+    sessionId: "s",
+    environment: { kind: "environment", environmentId: "env" },
+    draft: {
+      runtime: { target: { kind: "auto" }, source: { kind: "auto" }, updatedAt: 1 },
+      policy: { requiredRuntimeCapabilities: [], requireSandbox: true },
+    },
+  }
+  await expect(preview({ ...request, pairedReader: "member" })).resolves.toBe("forecast")
+  expect(mockForecastHere).toHaveBeenCalledWith(request)
+  // A device names no folder of the Host.
+  await expect(preview({ projectId: "app", executionRoot: "/etc" })).rejects.toThrow(
+    /\[REQUEST_INVALID\]/
+  )
+  await expect(preview({ environment: { kind: "other" } })).rejects.toThrow(/environment\.kind/)
 })

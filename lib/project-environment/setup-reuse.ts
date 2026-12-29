@@ -221,21 +221,22 @@ export async function setupOutputsPresent(
   return stats.every((stat) => stat.exists)
 }
 
+/** Where a setup ran. Two places never vouch for each other. */
+export type SetupPlace = Pick<ProjectEnvironmentRun, "hostKey" | "executionRoot" | "scope">
+
 /**
- * The record a reuse decision rests on: the most recent setup attempt for this
- * root, scope and execution Host. An attempt that never ended counts, so an
- * older success cannot vouch for a workspace it may have left half changed.
+ * The most recent setup attempt in one place: what a reuse decision rests on
+ * and what every status shows. An attempt that never ended counts, so an older
+ * success cannot vouch for a workspace it may have left half changed.
  */
 export function latestSetupRun(
   runs: readonly ProjectEnvironmentRun[],
-  executionRoot: string,
-  scope: ProjectEnvironmentRun["scope"],
-  hostKey: string
+  place: SetupPlace
 ): ProjectEnvironmentRun | null {
-  const root = normalizeExecutionRoot(executionRoot)
+  const root = normalizeExecutionRoot(place.executionRoot)
   let latest: ProjectEnvironmentRun | null = null
   for (const run of runs) {
-    if (run.scope !== scope || run.hostKey !== hostKey) continue
+    if (run.scope !== place.scope || run.hostKey !== place.hostKey) continue
     if (normalizeExecutionRoot(run.executionRoot) !== root) continue
     const at = run.completedAt ?? run.startedAt
     const latestAt = latest ? (latest.completedAt ?? latest.startedAt) : -Infinity

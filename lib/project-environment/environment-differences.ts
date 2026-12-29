@@ -5,6 +5,7 @@
 
 import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 
+import { FOLLOWS_HOST } from "./runtime-selection"
 import { canonicalJson } from "./setup-reuse"
 
 /** Everything a person decides about an environment, in the order the editor shows it. */
@@ -34,6 +35,13 @@ function withoutEmpty(value: unknown): unknown {
   return kept.length > 0 ? Object.fromEntries(kept) : undefined
 }
 
+/** What the field decides: when a selection was made changes nothing about it. */
+function decided(environment: EnvironmentContent, field: EnvironmentField): unknown {
+  if (field !== "runtime") return environment[field]
+  const { updatedAt: _at, ...selection } = environment.runtime ?? FOLLOWS_HOST
+  return selection
+}
+
 const comparable = (value: unknown) => canonicalJson(withoutEmpty(value) ?? null)
 
 /** The fields in which `left` and `right` differ, none when a save would change nothing. */
@@ -41,5 +49,7 @@ export function environmentDifferences(
   left: EnvironmentContent,
   right: EnvironmentContent
 ): EnvironmentField[] {
-  return ENVIRONMENT_FIELDS.filter((field) => comparable(left[field]) !== comparable(right[field]))
+  return ENVIRONMENT_FIELDS.filter(
+    (field) => comparable(decided(left, field)) !== comparable(decided(right, field))
+  )
 }

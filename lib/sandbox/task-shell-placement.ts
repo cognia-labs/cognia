@@ -3,12 +3,10 @@
  * environment its project resolves to, through the same resolution an
  * external agent's spawn goes through (`prepareRunEnvironment`).
  *
- * The difference from a spawn is the opt-in. A spawn with no runtime selection
- * is `off` and runs on the existing path. A session bound to the container tier
- * has already asked to leave the Host, so a project without a selection gets
- * the deployment's default environment (`source: auto`) rather than nothing,
- * and anything short of a placement refuses: there is no host path to fall
- * back to.
+ * The difference from a spawn is that this tier is a container whatever the
+ * project's own work does (`requiresLocalDriver`): whoever turned it on asked for
+ * that, and there is no process of the Host to go on in. Anything short of a
+ * placement refuses.
  *
  * The surface is `unattended` on purpose. The container tier runs on an
  * always-on Host, where a turn is mostly a Bot or a scheduled task, and an
@@ -20,6 +18,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { SandboxRuntimeError } from "@cognia/plugin-sdk/api/sandbox"
 import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
 import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
+import { FOLLOWS_HOST } from "@/lib/project-environment/runtime-selection"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
@@ -78,26 +77,14 @@ export async function resolveTaskShellPlacement(
         ...base,
         // A scratch has no project configuration. Its files cannot select an image,
         // setup command or approval from Default (or from a previous turn's output).
-        selection: async () => ({
-          runtime: { source: { kind: "auto" }, isolationMinimum: "container", updatedAt: 0 },
-          policy: undefined,
-        }),
+        selection: async () => ({ runtime: FOLLOWS_HOST, policy: undefined }),
         declarationFiles: async () => ({ files: [], searched: [] }),
         workspaceConfig: async () => ({ kind: "absent" }),
         restricted: async () => false,
         serverApprovals: async () => [],
         deviceApproval: async () => undefined,
       }
-    : {
-        ...base,
-        selection: async (id, environment) => {
-          const selected = await base.selection(id, environment)
-          // Choosing the tier is the opt-in a spawn gets from the selection.
-          return selected.runtime
-            ? selected
-            : { ...selected, runtime: { source: { kind: "auto" }, updatedAt: 0 } }
-        },
-      }
+    : base
   const environment = scratch ? undefined : session?.executionContext?.environment
   const outcome = await sources.prepare(
     {
@@ -145,8 +132,8 @@ export function defaultTaskShellPlacementSources(): TaskShellPlacementSources {
       return defaultRunEnvironmentSources()
     },
     describe: async (outcome) => {
-      const { containerOnlyMessage } = await import("./environment-outcome-message")
-      return containerOnlyMessage(outcome)
+      const { outcomeMessage } = await import("./environment-outcome-message")
+      return outcomeMessage(outcome)
     },
   }
 }

@@ -2,7 +2,8 @@ import type { ProjectRuntimeSelection } from "@cognia/plugin-contract/types/proj
 
 import {
   assertRuntimeSelection,
-  hostProcessConflictsWithIsolation,
+  decideRunPlace,
+  FOLLOWS_HOST,
   isValidCatalogEntryId,
   isValidEnvironmentSlug,
   isValidSandboxProviderId,
@@ -16,8 +17,7 @@ const full: ProjectRuntimeSelection = {
   isolationMinimum: "gvisor",
   bundlePin: { digest: `sha256:${"a".repeat(64)}`, releaseTag: "v1.2.0" },
   egressPresetIds: ["npm-mirror", "github"],
-  localContainer: false,
-  hostProcess: true,
+  target: { kind: "provider", providerId: "e2b-prod" },
   updatedAt: 1_700_000_000_000,
 }
 
@@ -26,9 +26,9 @@ function fields(selection: unknown) {
 }
 
 describe("runtimeSelectionProblems", () => {
-  it("accepts a full selection and the minimal auto one", () => {
+  it("accepts a full selection and the one that follows the Host", () => {
     expect(runtimeSelectionProblems(full)).toEqual([])
-    expect(runtimeSelectionProblems({ source: { kind: "auto" }, updatedAt: 1 })).toEqual([])
+    expect(runtimeSelectionProblems(FOLLOWS_HOST)).toEqual([])
   })
 
   it("mirrors the Rust id grammars", () => {
@@ -51,8 +51,7 @@ describe("runtimeSelectionProblems", () => {
         isolationMinimum: "kata",
         bundlePin: { digest: "v1", releaseTag: " " },
         egressPresetIds: ["github", "github", "Bad"],
-        localContainer: 1,
-        hostProcess: "yes",
+        target: { kind: "local", providerId: "e2b" },
         updatedAt: Number.NaN,
         image: "node:22",
       })
@@ -66,24 +65,24 @@ describe("runtimeSelectionProblems", () => {
       "bundlePin.releaseTag",
       "egressPresetIds[1]",
       "egressPresetIds[2]",
-      "localContainer",
-      "hostProcess",
+      "target",
       "updatedAt",
     ])
   })
 
-  it("refuses the deleted browserSidecar toggle like any other unknown field", () => {
-    expect(fields({ source: { kind: "auto" }, browserSidecar: false, updatedAt: 1 })).toEqual([
-      "browserSidecar",
-    ])
-  })
+  it.each(["browserSidecar", "localContainer", "hostProcess"])(
+    "refuses the deleted %s switch like any other unknown field",
+    (field) => {
+      expect(fields({ ...FOLLOWS_HOST, [field]: false })).toEqual([field])
+    }
+  )
 
   it("keeps the source union closed", () => {
-    expect(fields({ source: { kind: "auto", catalogEntryId: "x" }, updatedAt: 1 })).toEqual([
+    expect(fields({ ...FOLLOWS_HOST, source: { kind: "auto", catalogEntryId: "x" } })).toEqual([
       "source",
     ])
-    expect(fields({ source: { kind: "declaration" }, updatedAt: 1 })).toEqual(["source.kind"])
-    expect(fields({ source: "auto", updatedAt: 1 })).toEqual(["source"])
+    expect(fields({ ...FOLLOWS_HOST, source: { kind: "declaration" } })).toEqual(["source.kind"])
+    expect(fields({ ...FOLLOWS_HOST, source: "auto" })).toEqual(["source"])
     expect(
       fields({ ...full, bundlePin: { ...full.bundlePin, pinned: true }, egressPresetIds: "github" })
     ).toEqual(["bundlePin", "egressPresetIds"])
@@ -94,10 +93,12 @@ describe("runtimeSelectionProblems", () => {
     expect(fields({ ...full, egressPresetIds: ids })).toEqual(["egressPresetIds"])
   })
 
-  it("keeps the sandbox target union closed (ADR-0221)", () => {
+  it("requires one of the five run targets and keeps their union closed", () => {
     const base = { source: { kind: "auto" }, updatedAt: 1 }
-    expect(fields({ ...base, target: { kind: "auto" } })).toEqual([])
-    expect(fields({ ...base, target: { kind: "local" } })).toEqual([])
+    for (const kind of ["follow", "auto", "local", "process"]) {
+      expect(fields({ ...base, target: { kind } })).toEqual([])
+    }
+    expect(fields(base)).toEqual(["target"])
     expect(fields({ ...base, target: { kind: "provider", providerId: "e2b-prod" } })).toEqual([])
     expect(fields({ ...base, target: { kind: "provider", providerId: "local" } })).toEqual([
       "target.providerId",
@@ -126,33 +127,86 @@ describe("assertRuntimeSelection", () => {
   })
 })
 
-describe("hostProcessConflictsWithIsolation", () => {
-  const optedOut = { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 } as const
+describe("decideRunPlace", () => {
+  const desktop = { alwaysOn: false, multiTenant: false }
+  const server = { alwaysOn: true, multiTenant: false }
+  const shared = { alwaysOn: true, multiTenant: true }
+  const on = (target: ProjectRuntimeSelection["target"]) => ({
+    runtime: { ...FOLLOWS_HOST, target },
+  })
+  const process = { kind: "process" }
+  const sandbox = (required: boolean, target: object = { kind: "auto" }) => ({
+    kind: "sandbox",
+    target,
+    required,
+  })
+  const provider = { kind: "provider", providerId: "e2b" } as const
 
-  it("is true for an opt-out beside either way of requiring isolation", () => {
-    expect(
-      hostProcessConflictsWithIsolation({ runtime: { ...optedOut, isolationMinimum: "gvisor" } })
-    ).toBe(true)
-    expect(
-      hostProcessConflictsWithIsolation({
-        runtime: optedOut,
-        policy: { requireSandbox: true, requiredRuntimeCapabilities: [] },
-      })
-    ).toBe(true)
+  it.each([
+    // [what the environment says, on a desktop, on a server, on a shared Host]
+    ["nothing", {}, process, sandbox(false), sandbox(true)],
+    ["follow", on({ kind: "follow" }), process, sandbox(false), sandbox(true)],
+    ["auto", on({ kind: "auto" }), sandbox(true), sandbox(true), sandbox(true)],
+    [
+      "local",
+      on({ kind: "local" }),
+      sandbox(true, { kind: "local" }),
+      sandbox(true, { kind: "local" }),
+      sandbox(true, { kind: "local" }),
+    ],
+    [
+      "a provider",
+      on(provider),
+      sandbox(true, provider),
+      sandbox(true, provider),
+      sandbox(true, provider),
+    ],
+    [
+      "process",
+      on({ kind: "process" }),
+      process,
+      process,
+      { kind: "refused", code: "org_host_process_forbidden" },
+    ],
+  ])("places %s", (_what, input, onDesktop, onServer, onShared) => {
+    expect(decideRunPlace(input, desktop)).toEqual(onDesktop)
+    expect(decideRunPlace(input, server)).toEqual(onServer)
+    expect(decideRunPlace(input, shared)).toEqual(onShared)
   })
 
-  it("is false when only one side is set", () => {
-    expect(hostProcessConflictsWithIsolation({ runtime: optedOut })).toBe(false)
-    expect(
-      hostProcessConflictsWithIsolation({
-        runtime: { ...optedOut, hostProcess: false, isolationMinimum: "gvisor" },
-        policy: { requireSandbox: true, requiredRuntimeCapabilities: [] },
+  describe.each([
+    ["the policy", {}, { requireSandbox: true, requiredRuntimeCapabilities: [] }],
+    ["a tier", { isolationMinimum: "container" as const }, undefined],
+  ])("when %s requires isolation", (_way, over, policy) => {
+    const isolated = (target: ProjectRuntimeSelection["target"]) => ({
+      runtime: { ...FOLLOWS_HOST, target, ...over },
+      policy,
+    })
+
+    it("takes a sandbox on every Host, a desktop included", () => {
+      for (const host of [desktop, server, shared]) {
+        expect(decideRunPlace(isolated({ kind: "follow" }), host)).toEqual(sandbox(true))
+        expect(decideRunPlace(isolated(provider), host)).toEqual(sandbox(true, provider))
+      }
+    })
+
+    it("refuses a Host process instead of dropping either setting", () => {
+      for (const host of [desktop, server]) {
+        expect(decideRunPlace(isolated({ kind: "process" }), host)).toEqual({
+          kind: "refused",
+          code: "host_process_isolation_conflict",
+        })
+      }
+      expect(decideRunPlace(isolated({ kind: "process" }), shared)).toEqual({
+        kind: "refused",
+        code: "org_host_process_forbidden",
       })
-    ).toBe(false)
+    })
+  })
+
+  it("needs no selection for the policy to count", () => {
     expect(
-      hostProcessConflictsWithIsolation({
-        policy: { requireSandbox: true, requiredRuntimeCapabilities: [] },
-      })
-    ).toBe(false)
+      decideRunPlace({ policy: { requireSandbox: true, requiredRuntimeCapabilities: [] } }, desktop)
+    ).toEqual(sandbox(true))
   })
 })

@@ -21474,6 +21474,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "project_environment_preview",
+      "resource": "project.environment",
+      "verb": "preview",
+      "arm": "project_environment_preview",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "transports": ["http", "websocket", "webrtc"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "project_environment_save",
       "resource": "project.environment",
       "verb": "save",

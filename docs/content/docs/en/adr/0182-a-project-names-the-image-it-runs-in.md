@@ -5,7 +5,7 @@ description: "Projects choose the image used for cloud and container execution. 
 
 # ADR 0182 — A project names the image it runs in
 
-**Amended by:** [ADR-0281](./0281-the-host-owns-an-environment-and-a-session-picks-one) (2026-12-27): `localContainer` and `hostProcess` are replaced by one setting for where work runs, and a repository may offer several Dev Containers.
+**Amended by:** [ADR-0281](./0281-the-host-owns-an-environment-and-a-session-picks-one) (2026-12-27): `localContainer` and `hostProcess` are replaced by one setting for where work runs, the "Run in a local container" toggle below is one of its five values, a chosen sandbox never falls back, and a repository may offer several Dev Containers.
 
 **Status:** Accepted — Step ① implemented (desktop local containers dormant); Steps ②–④ planned
 **Date:** 2026-09-15

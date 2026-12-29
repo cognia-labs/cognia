@@ -10852,9 +10852,7 @@
           "ssh": "SSH workspace"
         },
         "placement": {
-          "lightweightSsh": "Lightweight SSH · {label}",
-          "local": "This machine",
-          "remoteHost": "Remote Host · {label}"
+          "lightweightSsh": "Lightweight SSH · {label}"
         },
         "restricted": "Restricted",
         "state": "State",
@@ -45268,7 +45266,7 @@
   "projectEnvironment": {
     "actionName": "Action name",
     "actionScript": "Action script",
-    "actions": "Reusable actions",
+    "actions": "Actions",
     "addAction": "Add action",
     "addSecret": "Add keyring reference",
     "addVariable": "Add variable",
@@ -45426,6 +45424,35 @@
     "bypass": "Bypass once",
     "cancelRun": "Cancel run",
     "cancelled": "Environment command cancelled.",
+    "cannotRun": "Cannot run now",
+    "card": {
+      "actual": "Actual result, reported by the Host when the last run started.",
+      "asking": "Asking the Host…",
+      "blocked": "Cannot run",
+      "builtin": {
+        "always": "The built-in agent's commands and file changes run here, by the rule of an always-on Host.",
+        "desktop": "The built-in agent works on the Host itself. This conversation's sandbox setting decides how its commands are isolated."
+      },
+      "elsewhere": "This conversation runs on {host}, and this window works with another Host now.",
+      "expected": "Expected. The Host's own report replaces this once a run has started.",
+      "host": "Host",
+      "hostKind": {
+        "always": "{name}, always-on Host",
+        "desktop": "{name}, desktop app",
+        "shared": "{name}, shared by an organization"
+      },
+      "last": "Last time: {place}",
+      "next": "The next run goes somewhere else: {next}",
+      "noAnswer": "The Host did not answer: {message}",
+      "tier": {
+        "hostProcess": "Host process",
+        "sandbox": "{tier} isolation"
+      },
+      "unknown": "Not known",
+      "unreachable": "Cannot reach {host}, so its state now is not known."
+    },
+    "changes": "{count, plural, one {# change} other {# changes}}: {names}",
+    "changesSeparator": ", ",
     "clearOutput": "Dismiss output",
     "conflict": {
       "body": "Your edits are still here. These parts differ from what is saved now. Take the saved value where you want it, then save again.",
@@ -45445,7 +45472,7 @@
     "deleteFailed": "Could not delete the environment: {message}",
     "deleteTitle": "Delete “{name}”?",
     "deleted": "Environment deleted.",
-    "description": "Run repeatable local setup in this project root or its managed Worktree.",
+    "description": "Choose where conversations and tasks run, and what has to be prepared first.",
     "disabledBadge": "Disabled",
     "discard": "Discard changes",
     "discardBody": "Your edits to “{name}” have not been saved and will be lost.",
@@ -45489,21 +45516,18 @@
       "body": "“{name}” is this workspace's default. Conversations that follow the default use the one you choose here from their next turn on.",
       "cancel": "Cancel",
       "confirm": "Continue",
-      "label": "New default",
+      "first": "Choose what new conversations use instead before you turn “{name}” off.",
+      "label": "New conversations use",
       "none": "No default: work without an environment",
+      "pick": "Choose one",
       "title": "Which environment is the default now?"
     },
     "none": "No environment",
+    "nothingToRun": "There is no setup to run. No command was executed.",
     "osOverrides": "OS-specific overrides",
     "osOverridesCount": "{count, plural, =0 {none set} one {# set} other {# set}}",
     "osOverridesHint": "On that operating system, a script here runs instead of the one above.",
     "outcome": {
-      "containerOnly": {
-        "bundleUnavailable": "This host has no agent bundle to run in a container with. Its owner can install one, or turn on “Run as host processes on an always-on host” in a project's runtime environment for work in that project.",
-        "catalogUnreadable": "This host could not read its image catalog, so it does not know which container to run.",
-        "poolDisabled": "Runtime environments are switched off on this host. Its owner can switch them on, or turn on “Run as host processes on an always-on host” in a project's runtime environment for work in that project.",
-        "providerUnavailable": "No sandbox provider on this host can run this project right now."
-      },
       "fallback": {
         "bundleUnavailable": "No agent bundle is available, so this run is using the standard execution path.",
         "catalogUnreadable": "The image catalog could not be read, so this run is using the standard execution path.",
@@ -45541,10 +45565,10 @@
       "refused": {
         "approvalPending": "This repository declares a runtime environment that nobody has approved yet. Approve it before running unattended.",
         "bundlePinRetired": "The pinned agent bundle is no longer retained. Choose the current bundle.",
-        "bundleUnavailable": "No agent bundle is available, and this project requires a sandbox.",
+        "bundleUnavailable": "This host has no agent bundle to put in a sandbox, and this project runs only in one.",
         "catalogDefaultMissing": "This deployment has no default image, so there is nothing to run in.",
         "catalogEntryUnavailable": "The selected image is no longer in the catalog. Choose another one.",
-        "catalogUnreadable": "The image catalog could not be read, and this project requires a sandbox.",
+        "catalogUnreadable": "The image catalog could not be read, and this project runs only in a sandbox.",
         "declarationInvalid": "This repository's runtime-environment declaration could not be read.",
         "declarationRestricted": "This workspace is not trusted, so its runtime-environment declaration cannot be used.",
         "declarationUnversioned": "This repository's runtime-environment declaration has no supported version.",
@@ -45553,17 +45577,18 @@
         "egressPresetUnknown": "This deployment does not define one of the selected network presets.",
         "environmentUnavailable": "The environment “{environment}” is disabled or no longer exists. Choose another one for this conversation.",
         "gpuNotSupported": "GPU sandboxes are not available yet.",
-        "hostProcessIsolationConflict": "This project requires isolation and is also set to run as host processes on an always-on host. Turn off one of the two in its runtime environment.",
+        "hostProcessIsolationConflict": "This environment requires isolation, and its run location is a host process, which has none. Change one of the two.",
         "imageDigestNotPinned": "The selected image is not pinned to a digest, so what would run is not fixed.",
-        "localContainerUnavailable": "This device cannot run a local container yet.",
-        "orgHostProcessForbidden": "Multi-tenant organization hosts forbid unsandboxed host-process execution ({reason}).",
-        "providerUnavailable": "No sandbox provider on this host can run this project at the {tier} tier right now, and this project requires a sandbox.",
-        "providerUnknown": "This project runs on the sandbox provider \"{providerId}\", which this host does not have. Choose another target.",
+        "imageNotRemote": "The image was built on this host, so {provider} cannot get it. Choose this host's container as the run location, or an image from the catalog.",
+        "localContainerUnavailable": "This project runs only in a container on this host, and {reason, select, missing {this host has no sandbox of its own} tier {this host does not offer {tier, select, gvisor {gVisor} vm {virtual machine} other {container}} isolation} other {its container service does not answer}}.",
+        "orgHostProcessForbidden": "An organization shares this host, so nothing here runs outside a sandbox.",
+        "providerUnavailable": "{reason, select, none {No sandbox can run this project now. {local, select, missing {This host has no sandbox of its own} tier {This host does not offer {tier, select, gvisor {gVisor} vm {virtual machine} other {container}} isolation} other {This host's container service does not answer}}, and {remote, select, missing {it has no default remote provider} tier {{provider} does not offer {tier, select, gvisor {gVisor} vm {virtual machine} other {container}} isolation} image {{provider} cannot get an image that was built on this host} other {{provider} does not answer}}.} tier {This project runs on {provider}, which does not offer {tier, select, gvisor {gVisor} vm {virtual machine} other {container}} isolation.} other {This project runs on {provider}, which does not answer.}}",
+        "providerUnknown": "This project runs on the sandbox provider “{provider}”, which this host does not have. Choose another run location.",
         "runtimeSelectionInvalid": "The runtime-environment settings for this project are not valid.",
-        "sandboxPoolDisabled": "Runtime environments are not enabled on this deployment, and this project requires a sandbox.",
+        "sandboxPoolDisabled": "Sandboxes are switched off on this host, and this project runs only in one.",
         "sizeClassNotOffered": "The selected size is not offered for this image.",
         "sizeClassUnknown": "This deployment does not define the selected size.",
-        "taskShellRemoteUnsupported": "The container shell tier runs only on this host's local sandbox driver, and {reason, select, remote_target {this project runs on the remote sandbox provider \"{providerId}\". Choose the local driver or the automatic target.} local_tier {the local driver cannot run this project at the {tier} tier.} other {this project's runtime environment would run on a remote provider.}}",
+        "taskShellRemoteUnsupported": "The built-in agent's container tools run only in this host's own sandbox, and this project runs on {provider}. Choose this host's container or automatic selection as the run location.",
         "workspaceRemoteRequired": "A remote sandbox clones the repository from its remote, and this checkout has none it can clone over HTTPS ({reason, select, no_checkout {no checkout} no_remote {no remote} remote_not_https {the remote is not HTTPS or SSH} no_base_branch {no branch on the remote to start from} other {{reason}}})."
       }
     },
@@ -45573,6 +45598,34 @@
     "outputTimedOut": "Timed out",
     "outputTitle": "Command output",
     "outputTruncated": "Output truncated by host limit",
+    "place": {
+      "because": "{runs} {why}",
+      "container": {
+        "here": "Container on this computer",
+        "host": "Container on {host}"
+      },
+      "failed": "The Host could not work this out: {message}",
+      "nowhere": "Cannot run",
+      "process": {
+        "here": "Host process on this computer",
+        "host": "Host process on {host}"
+      },
+      "refusedOther": "The Host does not run this ({code}).",
+      "runs": {
+        "container": {
+          "here": "Runs in a container on this computer.",
+          "host": "Runs in a container on {host}."
+        },
+        "process": {
+          "here": "Runs as a host process on this computer, without container isolation.",
+          "host": "Runs as a host process on {host}, without container isolation."
+        },
+        "provider": "Runs on {provider}.",
+        "sandbox": "Runs in a sandbox."
+      },
+      "sandbox": "Sandbox",
+      "starting": "Starting"
+    },
     "plainWarning": "Do not place secrets in plain variables. Store only an OS-keyring reference below.",
     "policy": "Requirements",
     "provisioning": {
@@ -45606,6 +45659,44 @@
       },
       "title": "Worktree provisioning",
       "unavailable": "No suggestions here: this device cannot look inside the folder."
+    },
+    "readOnly": "Cannot reach {host}. This is what was last seen. It can be changed once the Host is back.",
+    "readiness": {
+      "configPending": "The repository's .cognia/workspace.json is not approved, so its setup script and actions are not used.",
+      "copy": {
+        "bypassed": "Skipped",
+        "cancelled": "Cancelled",
+        "failed": "Failed",
+        "label": "Working copy",
+        "never": "Not set up",
+        "nothing": "There is no setup to run.",
+        "running": "Setting up",
+        "succeeded": "Ready"
+      },
+      "image": {
+        "building": "Building",
+        "failed": "Build failed",
+        "label": "Image",
+        "undecided": "The next run stops, so no image is chosen.",
+        "usable": "Usable"
+      },
+      "instance": {
+        "first": "Starts with the next run.",
+        "label": "Instance",
+        "last": "The last one: {exit} ({time}). Starts again with the next run.",
+        "none": "Not started",
+        "outdated": "{count, plural, one {# still has the old settings and gets the new ones at its next start.} other {# still have the old settings and get the new ones at their next start.}}",
+        "running": "Running",
+        "runningCount": "{count, plural, one {# is running.} other {# are running.}}",
+        "stops": "Will not start",
+        "waiting": "Waiting for room",
+        "waitingCount": "{count, plural, one {# waits for room.} other {# wait for room.}}"
+      },
+      "notNeeded": "Not needed",
+      "process": "Runs directly on the Host.",
+      "review": "Review and approve",
+      "title": "Readiness",
+      "undecided": "Not decided"
     },
     "remove": "Remove",
     "repoConfig": {
@@ -45697,12 +45788,35 @@
     "runAction": "Run {name}",
     "runSetup": "Run setup",
     "runtime": {
-      "availableTiers": "Isolation this host can provide: {tiers}",
+      "because": {
+        "auto": {
+          "attests-tier": "The Host's own sandbox meets the requirements.",
+          "default-provider": "The Host's own sandbox cannot be used, so the default provider is.",
+          "local-full": "The Host's own sandbox is full, so the default provider is used."
+        },
+        "built": "Image built on the Host",
+        "chosen": "Chosen here.",
+        "follow": {
+          "always": "Follows the Host: an always-on Host uses a sandbox by default.",
+          "desktop": "Follows the Host: the desktop app runs external agents directly.",
+          "isolated": "Follows the Host: isolation is required here, so it uses a sandbox.",
+          "shared": "Follows the Host: a Host shared by an organization runs work only in sandboxes."
+        },
+        "image": {
+          "deployment-default": "Deployment default",
+          "project-setting": "Chosen here",
+          "repo-declaration": "The repository's approved declaration"
+        },
+        "isolation": "Isolation",
+        "network": "Network",
+        "noIsolation": "None",
+        "place": "Place",
+        "title": "How this was chosen"
+      },
       "bundle": "Agent bundle",
       "bundleFollow": "Follow the release ({tag})",
       "bundleNone": "No agent bundle is configured on this deployment, so nothing can be sandboxed.",
       "bundlePinned": "Stay on {tag}",
-      "changedMeanwhile": "This environment was changed meanwhile. The selection now stands on the saved version; save again to apply it.",
       "credentials": "Sandboxes receive no host provider credentials; a managed task carries a per-task gateway lease.",
       "declaration": {
         "approve": "Approve this image",
@@ -45737,52 +45851,62 @@
         "title": "Repository declaration",
         "user": "Runs as {user}"
       },
-      "description": "Choose the container image this project's external agents run in. Built-in agents are not affected.",
-      "driver": "Sandbox driver: {driver}",
-      "driverUnreachable": "The sandbox driver is unreachable: {reason}",
-      "egress": "Network presets",
+      "egress": "Network",
       "egressAll": "Every preset the deployment defines",
-      "egressEnforced": "Enforced by the sandbox driver: network-off and domain allowlist presets are applied at runtime.",
-      "egressNotEnforced": "Recorded, not yet enforced while the sandbox driver is unavailable.",
-      "hostProcess": "Run as host processes on an always-on host",
-      "hostProcessConflict": "Host processes run without isolation, but this project requires it. Turn this off, or set the isolation back to the deployment default and drop the sandbox requirement, before saving.",
-      "hostProcessHint": "An always-on host runs a project's Bots, scheduled tasks and phone turns in this runtime environment by default. Turn this on to run them as host processes instead. Other devices ignore it.",
-      "isolation": "Minimum isolation",
-      "isolationFloor": "The deployment floor ({tier})",
-      "isolationMandatoryHint": "Naming a tier makes isolation mandatory: if no sandbox can be started, the run is refused instead of falling back.",
-      "lifecycle": "Lifecycle",
-      "lifecycleEphemeral": "Ephemeral — a fresh sandbox for every run",
-      "lifecyclePersistent": "Persistent — keeps its workspace between runs",
-      "loading": "Reading the image catalog…",
-      "localContainer": "Run in a local container on this device",
-      "localContainerDormant": "Local Docker is not reachable on this device; a project that turns this on is refused rather than run unsandboxed.",
-      "localContainerLive": "Uses this machine's reachable local Docker daemon for project containers and Built-in Agent container tools.",
-      "noEnvironment": "Create and enable an environment above to choose a runtime environment for it.",
-      "optIn": "Run this project's external agents in a runtime environment",
-      "optInHint": "Off: external agents run on the standard execution path, exactly as before.",
-      "poolOff": "Runtime environments are not enabled on this deployment, so runs use the standard execution path.",
-      "poolOffDesktop": "No sandbox is configured on this desktop, so runs use the standard execution path. Add a provider under Settings → Remote sandboxes.",
-      "poolOffKept": "This project's selection is kept and takes effect once an operator enables them.",
+      "egressNone": "No preset",
+      "isolation": "Required isolation",
+      "isolationHint": "With a level chosen, nothing runs where that level is missing, and nothing falls back to running without isolation.",
+      "isolationNone": "None required",
+      "lifecycle": "Between runs",
+      "lifecycleEphemeral": "Use a fresh sandbox every time",
+      "lifecyclePersistent": "Keep the workspace",
+      "more": "More container settings",
+      "network": {
+        "allowlist": "Allowlist only",
+        "off": "Off",
+        "on": "Unrestricted"
+      },
+      "next": {
+        "disabled": "This environment is off. A conversation that uses it stops and asks for another, and a scheduled task is recorded as failed.",
+        "stops": "It stops: {reason} It does not run anywhere else.",
+        "title": "What the next run would do",
+        "tools": "Commands of the built-in agent: {result}",
+        "unattended": "Runs that nobody watches (scheduled tasks, Bots): {result}",
+        "useAuto": "Choose automatically instead"
+      },
+      "noProvider": "No remote provider has been added. Add one under Settings → Remote sandboxes.",
+      "place": {
+        "auto": "Choose a sandbox automatically",
+        "follow": "Follow the Host",
+        "local": "Container on the Host",
+        "localHere": "Container on this computer",
+        "localHost": "Container on {host}",
+        "process": "Host process",
+        "provider": "Remote provider"
+      },
       "ports": {
         "close": "Close connection",
         "desktopRequired": "Open this project in the desktop app to access authenticated container ports.",
         "open": "Open",
         "title": "Forwarded ports"
       },
-      "preview": {
-        "actualNote": "The isolation and user a run actually gets can be stronger than requested, and are shown on the run itself.",
-        "declaredUser": "Runs as the declared user {user}",
-        "imageUser": "Runs as the image's user {user}",
-        "off": "Standard execution path — nothing is sandboxed.",
-        "placed": "The next external-agent run is sandboxed in {image}",
-        "requestedTier": "Requested isolation: at least {tier}",
-        "size": "Size: {size}",
-        "tierDefaultUser": "Runs as the tier's default user",
-        "title": "What the next external-agent run would do"
+      "provider": {
+        "external": "External agents",
+        "hint": "The code comes from the repository's remote. Changes that were not committed and pushed are not included. Work is pushed to a cognia/ branch there.",
+        "kind": {
+          "e2b": "E2B",
+          "kubernetes": "Kubernetes"
+        },
+        "label": "Provider",
+        "missing": "{id} (not on this Host)",
+        "option": "{name} ({kind})",
+        "supported": "Supported",
+        "tiers": "Isolation offered",
+        "tools": "Container tools of the built-in agent",
+        "toolsWhy": "They need the Host's own sandbox.",
+        "unsupported": "Not supported",
+        "usual": "{name} ({kind}), default"
       },
-      "save": "Save runtime environment",
-      "saved": "Runtime environment saved.",
-      "savedSeparately": "Saved separately",
       "size": "Size",
       "sizeDefault": "The image's default size",
       "sizeGpuDormant": "{label} — GPU sandboxes are not available yet",
@@ -45790,54 +45914,16 @@
       "source": "Image",
       "sourceAuto": "Automatic — the repository's approved declaration, else the deployment default",
       "sourceDefault": "{label} (deployment default)",
-      "target": {
-        "auto": "Automatic",
-        "hintAuto": "This host's own sandbox when it offers the isolation the project needs, otherwise the default remote provider.",
-        "hintLocal": "Always this host's own sandbox. Refused on a host without one.",
-        "hintRemote": "A remote sandbox clones the repository from its remote and pushes its work to a cognia/ branch there. Uncommitted and unpushed local changes are not included.",
-        "label": "Runs on",
-        "local": "This host's own sandbox",
-        "missing": "{id} (not on this host)",
-        "provider": "{label}",
-        "providerStatus": "{label}: {instances} running, {sessions, plural, =1 {# session} other {# sessions}}",
-        "providerStatusUnreachable": "{label}: unreachable ({code})",
-        "providerUnreachable": "{label} (unreachable)"
-      },
       "tier": {
         "container": "Container",
         "gvisor": "gVisor",
         "vm": "Virtual machine"
       },
       "tierUnavailable": "{tier} — not available on this host",
-      "title": "Runtime environment",
-      "trace": {
-        "step": {
-          "bundle_current": "Agent bundle: following the release",
-          "bundle_pinned": "Agent bundle: pinned by this project",
-          "catalog_entry_selected": "Image: chosen in this project's settings",
-          "declaration_approved": "Image: the repository's approved declaration",
-          "deployment_default_selected": "Image: the deployment default",
-          "egress_allowlist": "Network: allowlist",
-          "egress_off": "Network: off",
-          "egress_open": "Network: open",
-          "environment_approval_pending": "Repository declaration skipped: not approved",
-          "environment_declaration_invalid": "Repository declaration skipped: could not be read",
-          "environment_declaration_restricted": "Repository declaration skipped: workspace not trusted",
-          "environment_declaration_unversioned": "Repository declaration skipped: no commit to pin it to",
-          "isolation_floor": "Isolation: the deployment floor",
-          "isolation_project_minimum": "Isolation: this project's minimum",
-          "overridden_by_project_setting": "Repository declaration skipped: this project chose an image",
-          "size_class_default": "Size: the image's default",
-          "size_class_selected": "Size: chosen in this project's settings",
-          "unknown": "{code}",
-          "user_declared": "User: declared by the repository",
-          "user_from_image": "User: from the image",
-          "user_tier_default": "User: the tier's default"
-        },
-        "title": "How this was chosen"
-      }
+      "title": "Where it runs"
     },
     "save": "Save environment",
+    "saveOnHost": "Save after Host approval",
     "saved": "Environment saved.",
     "scheduledNoBypass": "Scheduled tasks never bypass a failed setup.",
     "secretActions": {
@@ -45885,6 +45971,7 @@
       "unavailable": "The Host no longer has this environment, or it is disabled there. Choose another one."
     },
     "setup": "Setup script",
+    "setupFailed": "setup failed",
     "setupPlaceholder": "For example: pnpm install",
     "setupReuse": "Reuse setup when nothing changed",
     "setupReuseDescription": "Skip setup when the last one in this root succeeded, the definition and input files are unchanged, and every output still exists.",
@@ -45895,6 +45982,19 @@
     "setupReuseOutputsPlaceholder": "node_modules",
     "status": "Last initialization: {status}",
     "stopUnconfirmed": "The Host has not confirmed the stop. The script may still be running there.",
+    "storedOn": {
+      "here": "Kept on this computer.",
+      "host": "Kept on {host}."
+    },
+    "strip": {
+      "container": "Container",
+      "next": "Next run",
+      "open": "Show “{chapter}”",
+      "process": "Host process",
+      "sandbox": "Sandbox",
+      "starting": "Starting",
+      "stops": "Stops"
+    },
     "success": "Environment command completed.",
     "successRepository": "The repository's approved setup completed.",
     "title": "Project environment",
@@ -45904,6 +46004,7 @@
     "variableName": "Variable name",
     "variableValue": "Plain value",
     "variables": "Non-sensitive variables",
+    "variablesAndSecrets": "Variables and secrets",
     "windows": "Windows script"
   },
   "projectOverview": {
@@ -73464,8 +73565,8 @@
       "title": "Mobile template access"
     },
     "nav": {
-      "label": "Template shelves",
-      "byType": "By type"
+      "byType": "By type",
+      "label": "Template shelves"
     },
     "operations": {
       "bind": "Bind an existing resource",

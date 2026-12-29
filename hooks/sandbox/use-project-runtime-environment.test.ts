@@ -35,6 +35,11 @@ jest.mock("@/lib/project-environment/environment-client", () => {
   }
 })
 
+const mockCoordinates = jest.fn()
+jest.mock("@/lib/sandbox/run-environment", () => ({
+  ...jest.requireActual("@/lib/sandbox/run-environment"),
+  readRepositoryCoordinates: (...args: unknown[]) => mockCoordinates(...args),
+}))
 jest.mock("@/lib/tauri", () => ({
   ...jest.requireActual("@/lib/tauri"),
   isTauri: jest.fn(() => false),
@@ -62,11 +67,12 @@ import type { Transport } from "@/lib/tauri/transport-types"
 import { act, renderHook, waitFor } from "@testing-library/react"
 
 import {
-  defaultRuntimeSelection,
   useProjectRuntimeEnvironment,
+  useWorkspaceRuntime,
   type UseProjectRuntimeEnvironmentInput,
 } from "./use-project-runtime-environment"
 import type { RunEnvironmentSources } from "@/lib/sandbox/run-environment"
+import { useProjectStore } from "@/stores/project/project-store"
 import type { EnvironmentCatalogView } from "@/types/sandbox/environment-catalog"
 import { environmentDeclarationDigest } from "@/lib/project-environment/environment-declaration"
 import { declarationRuntimeFieldsDigest } from "@/lib/project-environment/environment-spec-digest"
@@ -110,6 +116,7 @@ function catalog(over: Partial<EnvironmentCatalogView> = {}): EnvironmentCatalog
 }
 
 const sources: RunEnvironmentSources = {
+  host: async () => ({ alwaysOn: false, multiTenant: false }),
   selection: async () => ({ runtime: undefined, policy: undefined }),
   catalog: async () => catalog(),
   declarationFiles: async () => ({ files: [], searched: [] }),
@@ -126,10 +133,7 @@ function input(
     projectId: "prj1",
     executionRoot: "/repo",
     project: { roots: [{ id: "r1", path: "/repo", isPrimary: true }] },
-    saved: undefined,
-    policy: undefined,
     repository: { remote: "git@github.com:acme/app.git", commitSha: "c".repeat(40) },
-    onSave: jest.fn(),
     ...over,
   }
 }
@@ -159,22 +163,20 @@ beforeEach(() => {
 })
 
 describe("useProjectRuntimeEnvironment", () => {
-  it("clears a stale declaration and preview after a failed read, then recovers", async () => {
-    const saved = defaultRuntimeSelection()
-    const { result } = renderHook(() => useProjectRuntimeEnvironment(input({ saved }), sources))
-    await waitFor(() => expect(result.current.preview?.kind).toBe("placed"))
+  it("clears a stale declaration after a failed read, then recovers", async () => {
+    const { result } = renderHook(() => useProjectRuntimeEnvironment(input(), sources))
+    await waitFor(() => expect(result.current.files).toBeDefined())
     client.environmentDeclarationRead.mockRejectedValueOnce(new Error("checkout unavailable"))
     await act(async () => {
       await result.current.reload()
     })
-    await waitFor(() => expect(result.current.preview).toBeUndefined())
     expect(result.current.files).toBeUndefined()
     expect(result.current.error).toBe("checkout unavailable")
     expect(result.current.loading).toBe(false)
     await act(async () => {
       await result.current.reload()
     })
-    await waitFor(() => expect(result.current.preview?.kind).toBe("placed"))
+    expect(result.current.files).toBeDefined()
     expect(result.current.error).toBeUndefined()
   })
 
@@ -220,20 +222,28 @@ describe("useProjectRuntimeEnvironment", () => {
     expect(result.current.error).toBe("trust database unavailable")
   })
 
-  it.each([new Error("save failed"), { message: "save failed" }, "save failed"])(
-    "preserves the draft and releases busy state when saving fails (%p)",
-    async (cause) => {
-      const onSave = jest.fn().mockRejectedValue(cause)
-      const { result } = renderHook(() => useProjectRuntimeEnvironment(input({ onSave }), sources))
-      await waitFor(() => expect(result.current.loading).toBe(false))
-      const selection = defaultRuntimeSelection()
-      act(() => result.current.setDraft(selection))
-      await act(() => result.current.save())
-      expect(result.current.error).toBe("save failed")
-      expect(result.current.busy).toBe(false)
-      expect(result.current.draft).toEqual(selection)
-    }
-  )
+  it("asks nothing while there is no Host to ask", async () => {
+    const { result, rerender } = renderHook(
+      ({ enabled }) => useProjectRuntimeEnvironment(input({ enabled }), sources),
+      { initialProps: { enabled: false } }
+    )
+    await act(async () => undefined)
+    expect(client.fetchEnvironmentCatalog).not.toHaveBeenCalled()
+    rerender({ enabled: true })
+    await waitFor(() => expect(result.current.catalog).toBeDefined())
+  })
+
+  it("finds the project and its commit by itself", async () => {
+    useProjectStore.setState({
+      projects: [{ id: "prj1", roots: [{ id: "r1", path: "/repo", isPrimary: true }] }] as never,
+    })
+    mockCoordinates.mockResolvedValue({ remote: "https://git/app", commitSha: "d".repeat(40) })
+    const { result } = renderHook(() => useWorkspaceRuntime("prj1", "/repo", true))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(mockCoordinates).toHaveBeenCalledWith("/repo")
+    // The commit arrives after the first read, which an approval has to match.
+    await waitFor(() => expect(client.fetchEnvironmentCatalog).toHaveBeenCalledTimes(2))
+  })
 
   it("can inspect a project without a checkout or optional host status", async () => {
     client.environmentDriverStatus.mockRejectedValue(new Error("driver offline"))
@@ -289,71 +299,6 @@ describe("useProjectRuntimeEnvironment", () => {
 
   // The preview runs the real resolver with the UNSAVED selection, so what the
   // panel shows is what a run would do — not a re-implementation of it.
-  it("previews the draft through the real resolver", async () => {
-    const { result } = renderHook(() => useProjectRuntimeEnvironment(input(), sources))
-    await waitFor(() => expect(result.current.loading).toBe(false))
-    expect(result.current.preview).toEqual({ kind: "off" })
-
-    act(() => result.current.setDraft(defaultRuntimeSelection()))
-
-    await waitFor(() => expect(result.current.preview?.kind).toBe("placed"))
-    const preview = result.current.preview
-    if (preview?.kind !== "placed") throw new Error("unreachable")
-    expect(preview.placement.spec.source).toEqual({
-      kind: "deployment-default",
-      catalogEntryId: "default",
-    })
-  })
-
-  it("previews a refusal for an entry that is not in the catalog", async () => {
-    const { result } = renderHook(() => useProjectRuntimeEnvironment(input(), sources))
-    await waitFor(() => expect(result.current.loading).toBe(false))
-
-    act(() =>
-      result.current.setDraft({
-        source: { kind: "catalog", catalogEntryId: "gone" },
-        updatedAt: 1,
-      })
-    )
-
-    await waitFor(() =>
-      expect(result.current.preview).toMatchObject({
-        kind: "refused",
-        code: "catalog_entry_unavailable",
-      })
-    )
-  })
-
-  it("saves the draft through the caller", async () => {
-    const onSave = jest.fn()
-    const { result } = renderHook(() => useProjectRuntimeEnvironment(input({ onSave }), sources))
-    await waitFor(() => expect(result.current.loading).toBe(false))
-    const selection = defaultRuntimeSelection()
-
-    act(() => result.current.setDraft(selection))
-    await act(() => result.current.save())
-
-    expect(onSave).toHaveBeenCalledWith(selection)
-  })
-
-  // Typing must not be discarded by a re-render that carries the same saved
-  // value; only a new save or another project re-seeds the form.
-  it("keeps the draft across a re-render with the same saved selection", async () => {
-    const saved = { source: { kind: "auto" as const }, updatedAt: 5 }
-    const { result, rerender } = renderHook(
-      (props: UseProjectRuntimeEnvironmentInput) => useProjectRuntimeEnvironment(props, sources),
-      { initialProps: input({ saved }) }
-    )
-    await waitFor(() => expect(result.current.loading).toBe(false))
-
-    act(() => result.current.setDraft({ ...saved, lifecycle: "ephemeral" }))
-    rerender(input({ saved }))
-    expect(result.current.draft?.lifecycle).toBe("ephemeral")
-
-    rerender(input({ saved: { ...saved, updatedAt: 6 } }))
-    await waitFor(() => expect(result.current.draft?.lifecycle).toBeUndefined())
-  })
-
   describe("approving a declaration", () => {
     async function declared() {
       const parsed = parseDevcontainer(DEVCONTAINER, ".devcontainer.json")

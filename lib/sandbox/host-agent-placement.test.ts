@@ -32,9 +32,7 @@ import {
 } from "./run-environment"
 import {
   __resetSpawnPlacementsForTests,
-  recordSpawnPlacementDecision,
   registerSpawnPlacement,
-  spawnPlacementFor,
   withSpawnPlacement,
 } from "./spawn-placement-registry"
 
@@ -62,6 +60,7 @@ const PROJECTS = [
 function sources(overrides: Partial<HostAgentPlacementSources> = {}) {
   const base = {
     selection: jest.fn(async () => ({ runtime: undefined, policy: undefined })),
+    host: async () => ({ alwaysOn: true, multiTenant: false }),
   } as unknown as RunEnvironmentSources
   const place = jest.fn(
     async (
@@ -73,7 +72,6 @@ function sources(overrides: Partial<HostAgentPlacementSources> = {}) {
   const all: HostAgentPlacementSources = {
     isHost: () => true,
     projects: async () => PROJECTS,
-    selection: async () => ({ runtime: undefined, policy: undefined }),
     runEnvironment: async () => base,
     place,
     runOnHost,
@@ -92,7 +90,7 @@ describe("placeHostAgentRun", () => {
     expect(runOnHost).not.toHaveBeenCalled()
   })
 
-  it("places a run in its project's environment, the deployment default without one", async () => {
+  it("places a run in its project's environment, with the sources every entry uses", async () => {
     const { all, place } = sources()
     await expect(
       placeHostAgentRun({ agentId: "a", projectId: "repo", cwd: "/workspaces/repo" }, all)
@@ -105,9 +103,7 @@ describe("placeHostAgentRun", () => {
       executionRoot: "/workspaces/repo",
       surface: "unattended",
     })
-    await expect(runEnvironment.selection("repo")).resolves.toMatchObject({
-      runtime: { source: { kind: "auto" } },
-    })
+    expect(runEnvironment).toBe(await all.runEnvironment())
   })
 
   it("finds the project by the closest root holding the working directory", async () => {
@@ -127,67 +123,24 @@ describe("placeHostAgentRun", () => {
     })
   })
 
-  it("keeps a run with no project, or an opted-out project, on the host path", async () => {
+  it("runs a project-less run as a process of the Host, unless an organization shares it", async () => {
     const none = sources()
     await expect(
       placeHostAgentRun({ agentId: "a", cwd: "/somewhere/else" }, none.all)
-    ).resolves.toEqual({ kind: "host-process", reason: "no-project" })
+    ).resolves.toEqual({ kind: "resolved", outcome: { kind: "off" } })
     expect(none.runOnHost).toHaveBeenCalledWith("a", "/somewhere/else")
     expect(none.place).not.toHaveBeenCalled()
 
-    const optedOut = sources({
-      selection: async () => ({
-        runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
-        policy: undefined,
-      }),
+    // ADR-0272 §4.2.
+    const shared = sources({
+      runEnvironment: async () =>
+        ({ host: async () => ({ alwaysOn: true, multiTenant: true }) }) as never,
     })
-    await expect(
-      placeHostAgentRun({ agentId: "a", projectId: "repo" }, optedOut.all)
-    ).resolves.toEqual({ kind: "host-process", reason: "opted-out" })
-    expect(optedOut.runOnHost).toHaveBeenCalledWith("a", undefined)
-    expect(optedOut.place).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    ["a minimum tier", { isolationMinimum: "gvisor" as const }, undefined],
-    ["the sandbox policy", {}, { requireSandbox: true, requiredRuntimeCapabilities: [] }],
-  ])("refuses an opt-out on a project isolated by %s", async (_name, runtime, policy) => {
-    const { all, place, runOnHost } = sources({
-      selection: async () => ({
-        runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1, ...runtime },
-        policy,
-      }),
-    })
-    await expect(placeHostAgentRun({ agentId: "a", projectId: "repo" }, all)).resolves.toEqual({
+    await expect(placeHostAgentRun({ agentId: "a" }, shared.all)).resolves.toEqual({
       kind: "resolved",
-      outcome: { kind: "refused", code: "host_process_isolation_conflict", notices: [] },
+      outcome: { kind: "refused", code: "org_host_process_forbidden", notices: [] },
     })
-    expect(runOnHost).not.toHaveBeenCalled()
-    expect(place).not.toHaveBeenCalled()
-
-    // A multi-tenant Host refuses the opt-out itself, whatever else is set.
-    await expect(
-      placeHostAgentRun({ agentId: "a", projectId: "repo", multiTenant: true }, all)
-    ).resolves.toMatchObject({ outcome: { code: "org_host_process_forbidden" } })
-
-    // A desktop ignores the opt-out, so the same row still gets its sandbox.
-    const desktop = sources({ desktop: true, selection: all.selection })
-    await expect(
-      placeHostAgentRun({ agentId: "a", projectId: "repo" }, desktop.all)
-    ).resolves.toEqual({ kind: "resolved", outcome: placed })
-  })
-
-  it("does not read an unreadable selection as an opt-out", async () => {
-    const { all, place } = sources({
-      selection: async () => {
-        throw new Error("vault locked")
-      },
-    })
-    await expect(placeHostAgentRun({ agentId: "a", projectId: "repo" }, all)).resolves.toEqual({
-      kind: "resolved",
-      outcome: placed,
-    })
-    expect(place).toHaveBeenCalled()
+    expect(shared.runOnHost).not.toHaveBeenCalled()
   })
 })
 
@@ -272,16 +225,13 @@ describe("placeDispatchedAgent", () => {
     jest.mocked(isTauri).mockReturnValue(true)
     jest.mocked(defaultRunEnvironmentSources).mockReturnValue({
       selection,
-      catalog: async () => ({ multiTenant: false }),
-    } as RunEnvironmentSources)
+      host: async () => ({ alwaysOn: false, multiTenant: false }),
+    } as Partial<RunEnvironmentSources> as RunEnvironmentSources)
     return { getAgent: jest.fn(), reconnect: jest.fn() }
   }
 
   it("propagates a desktop project's refusal and failed placement lookup", async () => {
-    const manager = desktop(async () => ({
-      runtime: { source: { kind: "auto" }, updatedAt: 1 },
-      policy: undefined,
-    }))
+    const manager = desktop(async () => ({ runtime: undefined, policy: undefined }))
     jest
       .mocked(placeAgentRun)
       .mockResolvedValueOnce({ kind: "refused", code: "environment_approval_pending", notices: [] })
@@ -304,48 +254,6 @@ describe("placeDispatchedAgent", () => {
     await expect(run!.selection(request.projectId, request.environment)).resolves.toMatchObject({
       runtime: undefined,
     })
-  })
-
-  it("ignores an always-on Host opt-out when Desktop needs a runtime", async () => {
-    const manager = desktop(async () => ({
-      runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
-      policy: { requireSandbox: true, requiredRuntimeCapabilities: [] },
-    }))
-    jest.mocked(placeAgentRun).mockResolvedValueOnce({
-      kind: "refused",
-      code: "environment_approval_pending",
-      notices: [],
-    })
-    await expect(
-      placeDispatchedAgent("a", "/repo", manager, { projectId: "repo" })
-    ).rejects.toMatchObject({ code: "environment_approval_pending" })
-  })
-
-  it("uses the deployment default for mandatory isolation without a selected image", async () => {
-    const { all, place } = sources({ desktop: true })
-    const base = await all.runEnvironment()
-    base.selection = async () => ({
-      runtime: undefined,
-      policy: { requireSandbox: true, requiredRuntimeCapabilities: [] },
-    })
-    await placeHostAgentRun({ agentId: "a", projectId: "repo" }, all)
-    await expect(place.mock.calls[0][1].selection("repo")).resolves.toMatchObject({
-      runtime: { source: { kind: "auto" } },
-      policy: { requireSandbox: true },
-    })
-  })
-
-  it("clears an always-on Host opt-out's prior placement without losing sibling projects", async () => {
-    globals.__COGNIA_HEADLESS__ = true
-    const manager = desktop(async () => ({
-      runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
-      policy: undefined,
-    }))
-    recordSpawnPlacementDecision("a", "/repo", placement)
-    recordSpawnPlacementDecision("a", "/other", placement)
-    await placeDispatchedAgent("a", "/repo", manager, { projectId: "repo" })
-    expect(spawnPlacementFor("a", "/repo")).toBeUndefined()
-    expect(spawnPlacementFor("a", "/other")).toBe(placement)
   })
 
   it("returns without touching anything off an always-on host", async () => {
@@ -401,7 +309,6 @@ describe("withHostRoots (ADR-0224 A11, A11b)", () => {
       {
         isHost: () => true,
         projects: async () => withHostRoots([project], () => ["/srv/executions/handoffs/one"]),
-        selection: async () => ({}) as never,
         runEnvironment: async () => ({ selection: async () => ({}) }) as never,
         place,
         runOnHost,
@@ -413,34 +320,6 @@ describe("withHostRoots (ADR-0224 A11, A11b)", () => {
       expect.anything()
     )
     expect(runOnHost).not.toHaveBeenCalled()
-  })
-
-  it("ADR-0272 §4.2: refuses hostProcess opt-out and no-project fallback in multi-tenant org mode", async () => {
-    const place = jest.fn()
-    const runOnHost = jest.fn(async () => {})
-    const sources: HostAgentPlacementSources = {
-      isHost: () => true,
-      isMultiTenant: () => true,
-      projects: async () => PROJECTS,
-      selection: async () => ({ runtime: { hostProcess: true } }) as never,
-      runEnvironment: async () => ({ selection: async () => ({}) }) as never,
-      place,
-      runOnHost,
-    }
-
-    const noProject = await placeHostAgentRun({ agentId: "agent-1" }, sources)
-    expect(noProject).toEqual({
-      kind: "resolved",
-      outcome: expect.objectContaining({ kind: "refused", code: "org_host_process_forbidden" }),
-    })
-
-    const optedOut = await placeHostAgentRun({ agentId: "agent-1", projectId: "repo" }, sources)
-    expect(optedOut).toEqual({
-      kind: "resolved",
-      outcome: expect.objectContaining({ kind: "refused", code: "org_host_process_forbidden" }),
-    })
-    expect(runOnHost).not.toHaveBeenCalled()
-    expect(place).not.toHaveBeenCalled()
   })
 })
 

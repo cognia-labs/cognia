@@ -1,32 +1,28 @@
 /**
  * Which of the Host's sandbox drivers runs a placed spawn (ADR-0221).
  *
- * A Host's driver status lists its provider set — the local driver as
- * `local`, every remote provider by id. A project's `runtime.target` picks
- * among them:
+ * A Host's driver status lists its provider set: the local driver as `local`,
+ * every remote provider by id. The run's target picks among them:
  *
- * - `local`: the local driver, which must exist.
- * - `provider`: exactly that remote provider. An id the Host does not have
- *   is refused rather than run somewhere the project did not name.
- * - `auto` (or absent): the local driver when it attests the spec's minimum
- *   tier, else the Host's default remote provider when that one does. When
- *   both do (ADR-0269 C7), the one with room for the start now: the default
- *   remote only when the local ledger is full and the remote one has room,
- *   so a start that fits nowhere waits on the local driver, the member it
- *   would have run on before capacity was known. A member that reports no
- *   ledger is not known to have room, and is never preferred for it.
+ * - `local`: the local driver, which must be able to run it.
+ * - `provider`: exactly that remote provider. It must exist, answer, offer the
+ *   tier, and be able to pull the image.
+ * - `auto`: the local driver when it can run the spec, else the Host's default
+ *   remote provider when that one can. When both can (ADR-0269 C7), the one
+ *   with room for the start now: the default remote only when the local ledger
+ *   is full and the remote one has room, so a start that fits nowhere waits on
+ *   the local driver. A member that reports no ledger is not known to have
+ *   room, and is never preferred for it.
  *
- * A Host that lists no providers has only its local driver (every Host
- * before ADR-0221), so `auto` and `local` place there exactly as before and
- * a named provider is refused.
- *
- * Explicit targets are never moved for capacity: they wait where they were
- * sent.
+ * A named place is never swapped for another, for a fault or for capacity: a
+ * run waits where it was sent, or stops with the reason.
  *
  * Pure: the driver status is read by the caller, so the whole decision is a
  * table test.
  */
 
+import type { DriverStatus } from "@/lib/project-environment/environment-client"
+import type { EnvironmentRefusalCode } from "@/lib/project-environment/resolve-environment-spec"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { SandboxTarget } from "@cognia/plugin-contract/types/project-environment"
 import {
@@ -40,9 +36,19 @@ import type {
   SandboxProviderView,
 } from "@/types/sandbox/remote-sandboxes"
 
+/** Why a driver cannot run a spec. */
+export type DriverProblem =
+  /** The Host has no such driver. */
+  | "missing"
+  | "unreachable"
+  /** It does not offer the isolation tier. */
+  | "tier"
+  /** It cannot pull the image, which only its Host has. */
+  | "image"
+
 export type SandboxTargetChoice =
   /** The local driver: the placement names no provider. */
-  | { kind: "local"; reason: "only-driver" | "requested" | "attests-tier" }
+  | { kind: "local"; reason: "requested" | "attests-tier" }
   /**
    * A remote provider: the placement names it and carries a workspace.
    * `local-full`: `auto` would have run it locally, where it would wait.
@@ -52,24 +58,50 @@ export type SandboxTargetChoice =
       providerId: string
       reason: "requested" | "default-provider" | "local-full"
     }
-  /**
-   * Nothing on this Host can run it. `sandbox_provider_unknown` is a
-   * configuration answer (refused); `sandbox_provider_unavailable` is the
-   * infrastructure's (the fault rule decides).
-   */
+  /** Nothing the target allows can run it. */
   | {
       kind: "unavailable"
-      code:
-        | "sandbox_provider_unknown"
-        | "sandbox_provider_unavailable"
-        | "sandbox_task_shell_remote_unsupported"
+      code: SandboxTargetProblem
       detail: Record<string, string>
     }
 
-function attests(provider: SandboxProviderView, minimum: IsolationTier): boolean {
-  return (
-    provider.reachable && provider.availableTiers.some((tier) => isolationTierMeets(tier, minimum))
-  )
+export type SandboxTargetProblem = Extract<
+  EnvironmentRefusalCode,
+  | "local_container_unavailable"
+  | "sandbox_provider_unknown"
+  | "sandbox_provider_unavailable"
+  | "sandbox_image_not_remote"
+  | "sandbox_task_shell_remote_unsupported"
+>
+
+/** The Host's drivers. One that lists none has only its local driver. */
+export function sandboxDrivers(
+  status: Pick<DriverStatus, "driver" | "reachable" | "availableTiers" | "providers">
+): readonly SandboxProviderView[] {
+  if (status.providers?.length) return status.providers
+  return [
+    {
+      id: LOCAL_SANDBOX_PROVIDER_ID,
+      driver: status.driver,
+      remote: false,
+      isDefault: false,
+      reachable: status.reachable,
+      availableTiers: status.availableTiers,
+    },
+  ]
+}
+
+function driverProblem(
+  driver: SandboxProviderView | undefined,
+  minimum: IsolationTier,
+  builtImage: boolean
+): DriverProblem | undefined {
+  if (!driver) return "missing"
+  if (driver.remote && builtImage) return "image"
+  if (!driver.reachable) return "unreachable"
+  return driver.availableTiers.some((tier) => isolationTierMeets(tier, minimum))
+    ? undefined
+    : "tier"
 }
 
 /** What one start asks a ledger for, and the band it waits in (ADR-0269). */
@@ -114,9 +146,12 @@ export function startFitsNow(
 }
 
 export function chooseSandboxTarget(input: {
-  target: SandboxTarget | undefined
-  providers: readonly SandboxProviderView[]
+  target: SandboxTarget
+  /** {@link sandboxDrivers} of the Host. */
+  drivers: readonly SandboxProviderView[]
   minimum: IsolationTier
+  /** The Host built the image itself (`SpecImage.kind` is `build`). */
+  builtImage?: boolean
   /**
    * The work runs only on the local driver (the container shell tier: no
    * remote provider runs task shell commands). `auto` never picks a remote
@@ -130,78 +165,66 @@ export function chooseSandboxTarget(input: {
    */
   demand?: SandboxStartDemand
 }): SandboxTargetChoice {
-  const { providers, minimum, localOnly = false } = input
-  const target = input.target ?? { kind: "auto" }
-  const local = providers.find((provider) => provider.id === LOCAL_SANDBOX_PROVIDER_ID)
+  const { target, drivers, minimum, builtImage = false, localOnly = false } = input
+  const local = drivers.find((driver) => driver.id === LOCAL_SANDBOX_PROVIDER_ID)
+  const localProblem = driverProblem(local, minimum, builtImage)
 
-  if (providers.length === 0) {
-    if (target.kind === "provider") {
-      return {
-        kind: "unavailable",
-        code: "sandbox_provider_unknown",
-        detail: { providerId: target.providerId },
-      }
+  if (target.kind === "provider") {
+    const named = drivers.find((driver) => driver.id === target.providerId && driver.remote)
+    const detail = { providerId: target.providerId, provider: named?.label ?? target.providerId }
+    if (named && localOnly) {
+      return { kind: "unavailable", code: "sandbox_task_shell_remote_unsupported", detail }
     }
-    return { kind: "local", reason: "only-driver" }
+    const problem = driverProblem(named, minimum, builtImage)
+    if (!problem) return { kind: "remote", providerId: target.providerId, reason: "requested" }
+    if (problem === "missing") {
+      return { kind: "unavailable", code: "sandbox_provider_unknown", detail }
+    }
+    if (problem === "image") {
+      return { kind: "unavailable", code: "sandbox_image_not_remote", detail }
+    }
+    return {
+      kind: "unavailable",
+      code: "sandbox_provider_unavailable",
+      detail: { ...detail, reason: problem, tier: minimum },
+    }
   }
 
-  switch (target.kind) {
-    case "local":
-      return local
-        ? { kind: "local", reason: "requested" }
-        : {
-            kind: "unavailable",
-            code: "sandbox_provider_unknown",
-            detail: { providerId: LOCAL_SANDBOX_PROVIDER_ID },
-          }
-    case "provider": {
-      const named = providers.find(
-        (provider) => provider.id === target.providerId && provider.remote
-      )
-      if (named && localOnly) {
-        return {
+  if (target.kind === "local" || localOnly) {
+    return localProblem
+      ? {
           kind: "unavailable",
-          code: "sandbox_task_shell_remote_unsupported",
-          detail: { reason: "remote_target", providerId: named.id },
+          code: "local_container_unavailable",
+          detail: { reason: localProblem, tier: minimum },
         }
-      }
-      return named
-        ? { kind: "remote", providerId: named.id, reason: "requested" }
-        : {
-            kind: "unavailable",
-            code: "sandbox_provider_unknown",
-            detail: { providerId: target.providerId },
-          }
-    }
-    case "auto": {
-      const fallback = providers.find((provider) => provider.remote && provider.isDefault)
-      const remote = !localOnly && fallback && attests(fallback, minimum) ? fallback : undefined
-      if (local && attests(local, minimum)) {
-        if (
-          remote &&
-          input.demand &&
-          startFitsNow(local.capacity, input.demand) === false &&
-          startFitsNow(remote.capacity, input.demand) === true
-        ) {
-          return { kind: "remote", providerId: remote.id, reason: "local-full" }
-        }
-        return { kind: "local", reason: "attests-tier" }
-      }
-      if (localOnly) {
-        return {
-          kind: "unavailable",
-          code: "sandbox_task_shell_remote_unsupported",
-          detail: { reason: "local_tier", tier: minimum },
-        }
-      }
-      if (remote) {
-        return { kind: "remote", providerId: remote.id, reason: "default-provider" }
-      }
-      return {
-        kind: "unavailable",
-        code: "sandbox_provider_unavailable",
-        detail: { tier: minimum },
-      }
-    }
+      : { kind: "local", reason: target.kind === "local" ? "requested" : "attests-tier" }
+  }
+
+  const remote = drivers.find((driver) => driver.remote && driver.isDefault)
+  const remoteProblem = driverProblem(remote, minimum, builtImage)
+  if (!localProblem) {
+    const localIsFull =
+      remote &&
+      !remoteProblem &&
+      input.demand &&
+      startFitsNow(local!.capacity, input.demand) === false &&
+      startFitsNow(remote.capacity, input.demand) === true
+    return localIsFull
+      ? { kind: "remote", providerId: remote.id, reason: "local-full" }
+      : { kind: "local", reason: "attests-tier" }
+  }
+  if (remote && !remoteProblem) {
+    return { kind: "remote", providerId: remote.id, reason: "default-provider" }
+  }
+  return {
+    kind: "unavailable",
+    code: "sandbox_provider_unavailable",
+    detail: {
+      reason: "none",
+      local: localProblem,
+      remote: remoteProblem!,
+      provider: remote ? (remote.label ?? remote.id) : "",
+      tier: minimum,
+    },
   }
 }

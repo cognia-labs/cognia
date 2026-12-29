@@ -1,6 +1,14 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
 
-import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
+import type {
+  ProjectEnvironment,
+  ProjectEnvironmentRun,
+} from "@cognia/plugin-contract/types/project-environment"
+
+const mockForecast = jest.fn()
+jest.mock("@/hooks/sandbox/use-environment-forecast", () => ({
+  useEnvironmentForecast: (...args: unknown[]) => mockForecast(...args),
+}))
 
 import { ProjectEnvironmentList } from "./project-environment-list"
 
@@ -29,6 +37,8 @@ function renderList(props: Partial<React.ComponentProps<typeof ProjectEnvironmen
     <ProjectEnvironmentList
       environments={[env()]}
       lastRuns={new Map()}
+      host={{ here: false, name: "mac-mini" }}
+      reachable
       status="ready"
       selectedId={null}
       defaultEnvironmentId={null}
@@ -41,7 +51,18 @@ function renderList(props: Partial<React.ComponentProps<typeof ProjectEnvironmen
   return { onSelect, onCreate, onRetry }
 }
 
+/** What the Host answers about each environment, by id. */
+function answers(next: Record<string, object | undefined>) {
+  mockForecast.mockImplementation(
+    (_subject: string, request: { environment: { environmentId: string } } | null) => {
+      const found = request && next[request.environment.environmentId]
+      return { loading: false, refresh: jest.fn(), ...(found && { forecast: { next: found } }) }
+    }
+  )
+}
+
 describe("ProjectEnvironmentList", () => {
+  beforeEach(() => answers({ "env-1": { kind: "off" } }))
   afterEach(() => {
     jest.useRealTimers()
   })
@@ -60,34 +81,55 @@ describe("ProjectEnvironmentList", () => {
     expect(onSelect).toHaveBeenCalledWith("env-2")
   })
 
-  /** What a Select trigger used to hide until each environment was opened. */
-  it("says which is the default, which is off, and how setup last went", () => {
+  it("says where each one runs as it is saved, which is the default, and which is off", () => {
+    answers({
+      "env-1": { kind: "off" },
+      "env-2": { kind: "refused", code: "sandbox_pool_disabled", notices: [] },
+    })
     renderList({
-      environments: [env(), env({ id: "env-2", name: "Python", isEnabled: false })],
-      lastRuns: new Map([
-        [
-          "env-1",
-          {
-            id: "run-1",
-            environmentId: "env-1",
-            projectId: "project-1",
-            status: "succeeded",
-            scope: "local",
-            executionRoot: "/repo",
-            hostKey: "local",
-            startedAt: 1,
-            completedAt: 2,
-          },
-        ],
-      ]),
+      environments: [
+        env({ revision: 4 }),
+        env({ id: "env-2", name: "Python" }),
+        env({ id: "env-3", name: "Old", isEnabled: false }),
+      ],
+      sessionId: "s",
       defaultEnvironmentId: "env-1",
     })
-    const node = screen.getByTestId("project-environment-row-env-1")
-    expect(node).toHaveTextContent("Default")
-    expect(node).toHaveTextContent("Last setup: succeeded")
-    const python = screen.getByTestId("project-environment-row-env-2")
-    expect(python).toHaveTextContent("Disabled")
-    expect(python).toHaveTextContent("Setup has not run in this workspace yet.")
+    const row = (id: string) => screen.getByTestId(`project-environment-row-${id}`)
+    expect(row("env-1")).toHaveTextContent("Node" + "Default" + "Host process on mac-mini")
+    expect(row("env-2")).toHaveTextContent("Python" + "Cannot run now")
+    expect(row("env-3")).toHaveTextContent("Old" + "Disabled")
+    expect(mockForecast).toHaveBeenCalledWith(
+      "project-1\0env-1",
+      {
+        projectId: "project-1",
+        sessionId: "s",
+        environment: { kind: "environment", environmentId: "env-1" },
+      },
+      "4"
+    )
+    expect(mockForecast).toHaveBeenCalledWith("project-1\0env-3", null, "1")
+  })
+
+  it("adds that setup failed, in words", () => {
+    renderList({
+      environments: [env(), env({ id: "env-2", name: "Python" })],
+      lastRuns: new Map([
+        ["env-1", { environmentId: "env-1", status: "failed" } as ProjectEnvironmentRun],
+        ["env-2", { environmentId: "env-2", status: "succeeded" } as ProjectEnvironmentRun],
+      ]),
+    })
+    expect(screen.getByTestId("project-environment-row-env-1")).toHaveTextContent(/setup failed$/)
+    expect(screen.getByTestId("project-environment-row-env-2")).not.toHaveTextContent("setup")
+  })
+
+  it("asks no Host that cannot be reached, and then adds nothing", () => {
+    renderList({ reachable: false, readOnly: true })
+    expect(mockForecast).toHaveBeenLastCalledWith("project-1\0env-1", null, "1")
+    const row = screen.getByTestId("project-environment-row-env-1")
+    expect(row).toHaveTextContent("Not known")
+    expect(row).toBeEnabled()
+    expect(screen.getByRole("button", { name: /New environment/ })).toBeDisabled()
   })
 
   it("lists an unsaved definition first and marks it", () => {

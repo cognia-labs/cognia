@@ -97,6 +97,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "adapter_instance_mutate",
     "project_mutate",
     "project_environment_list",
+    "project_environment_preview",
     "project_environment_save",
     "project_environment_delete",
     "twin_profile_get",
@@ -935,6 +936,7 @@ pub(super) async fn dispatch(
         // interactive, and the lease checked before the arm is bound to these
         // very arguments (`admin_lease::approval_covers_one_change`).
         | "project_environment_list"
+        | "project_environment_preview"
         | "project_environment_save"
         | "project_environment_delete"
         | "twin_profile_get"

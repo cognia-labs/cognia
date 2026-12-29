@@ -1,14 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 
-// Whether the device can hover decides the whole disclosure. Stated per test
-// rather than inherited from jsdom's ambient `matchMedia`, which reports no
-// hover and so silently exercised only the touch branch.
-const hasHoverMock = jest.fn(() => true)
-jest.mock("@/hooks/ui/use-pointer", () => ({
-  useHasHover: () => hasHoverMock(),
-  useCoarsePointer: () => false,
-}))
-
 // The SSH workspace's trust as the chip reads it: no binding, no answer.
 type MockTrustView = {
   profile: { id: string; name: string } | null
@@ -30,7 +21,74 @@ jest.mock("@/hooks/terminal/use-ssh-workspace-trust", () => ({
   },
 }))
 
+const mockRun = jest.fn()
+jest.mock("@/hooks/chat/use-session-run-place", () => ({
+  useSessionRunPlace: (session: unknown) => mockRun(session),
+}))
+const mockSandbox = jest.fn()
+jest.mock("@/hooks/sandbox/use-chat-sandbox-state", () => ({
+  useChatSandboxState: () => mockSandbox(),
+}))
+jest.mock("@/lib/data-hooks/context", () => ({ useCharacter: () => undefined }))
+jest.mock("@/components/chat/session-environment-choice", () => ({
+  SessionEnvironmentChoice: (props: { projectId: string; disabled: boolean }) => (
+    <div data-testid="choice" data-disabled={props.disabled}>
+      {props.projectId}
+    </div>
+  ),
+}))
+jest.mock("@/hooks/companion/use-paired-host-name", () => ({ usePairedHostName: () => undefined }))
+jest.mock("@/components/devices/execution-host-switcher", () => ({
+  useExecutionHostTargets: () => ({ hosts: [{ id: "mini", label: "mac-mini" }] }),
+  executionHostOriginLabel: () => "mac-mini",
+}))
+
+import type { ChatSession } from "@cognia/agent-config-types"
+import type { SandboxForecast } from "@/lib/sandbox/run-forecast"
+import type { SessionRunPlace } from "@/hooks/chat/use-session-run-place"
+
 import { SessionEnvironmentChip } from "./session-environment-chip"
+
+const sessionWith = (executionContext: unknown) =>
+  ({ id: "s", title: "", createdAt: 0, updatedAt: 0, executionContext }) as unknown as ChatSession
+
+const inApp = sessionWith({ location: "local", projectId: "app", projectRoot: "/repo" })
+const onMini = { kind: "remote", hostId: "mini" } as const
+const inContainer: SandboxForecast = {
+  kind: "placed",
+  target: { kind: "local", reason: "requested" },
+  tier: "gvisor",
+  image: "Node",
+  imageFrom: "deployment-default",
+  size: "Standard",
+  network: "on",
+  specDigest: "digest",
+  notices: [],
+}
+const onProvider: SandboxForecast = {
+  ...inContainer,
+  target: { kind: "remote", providerId: "k8s", reason: "requested" },
+  provider: "Shanghai cluster",
+  tier: "vm",
+}
+
+function runIs(run: Partial<SessionRunPlace>, host = { alwaysOn: true, multiTenant: false }) {
+  mockRun.mockReturnValue({
+    origin: { kind: "local" },
+    reach: "ok",
+    external: true,
+    loading: false,
+    refresh: jest.fn(),
+    ...(run.expected && { forecast: { host, next: run.expected } }),
+    ...run,
+  })
+}
+
+function openCard(session = inApp) {
+  render(<SessionEnvironmentChip session={session} onManage={jest.fn()} />)
+  fireEvent.click(screen.getByTestId("session-environment-chip"))
+}
+const place = () => screen.getByTestId("session-environment-placement")
 
 function noTrust(): MockTrustView {
   return {
@@ -46,7 +104,8 @@ function noTrust(): MockTrustView {
 }
 
 beforeEach(() => {
-  hasHoverMock.mockReturnValue(true)
+  runIs({ external: false, expected: { kind: "off" } }, { alwaysOn: false, multiTenant: false })
+  mockSandbox.mockReturnValue({ state: "off", decidedByHost: false })
   mockTrustView = noTrust()
   trustBindings.length = 0
   mockTrustFolder.mockClear()
@@ -57,7 +116,7 @@ describe("SessionEnvironmentChip", () => {
     const onManage = jest.fn()
     render(
       <SessionEnvironmentChip
-        executionContext={{
+        session={sessionWith({
           location: "managedWorktree",
           projectId: "project-1",
           projectRoot: "/repo",
@@ -75,12 +134,12 @@ describe("SessionEnvironmentChip", () => {
           },
           taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-1" },
           lifecycle: { state: "active", createdAt: 1, updatedAt: 2, pinned: false },
-        }}
+        })}
         onManage={onManage}
       />
     )
 
-    fireEvent.focus(screen.getByLabelText("Worktree execution environment"))
+    fireEvent.click(screen.getByLabelText("Worktree execution environment"))
     expect(await screen.findByText("/tmp/cognia/workspace-1")).toBeInTheDocument()
     expect(screen.getByText("Remote default")).toBeInTheDocument()
     expect(screen.getByText("feature/workspace")).toBeInTheDocument()
@@ -92,13 +151,13 @@ describe("SessionEnvironmentChip", () => {
   it("surfaces a conflict state in the persistent chip", () => {
     render(
       <SessionEnvironmentChip
-        executionContext={{
+        session={sessionWith({
           location: "managedWorktree",
           projectId: "project-1",
           projectRoot: "/repo",
           taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-1" },
           lifecycle: { state: "conflict", createdAt: 1, updatedAt: 2, pinned: false },
-        }}
+        })}
         onManage={jest.fn()}
       />
     )
@@ -111,7 +170,7 @@ describe("SessionEnvironmentChip", () => {
     // the chip name a directory this device does not have.
     render(
       <SessionEnvironmentChip
-        executionContext={{
+        session={sessionWith({
           location: "managedWorktree",
           workspaceBinding: { kind: "managed", workspaceId: "workspace-9" },
           managedWorkspace: { availability: "missing-on-device" },
@@ -119,12 +178,12 @@ describe("SessionEnvironmentChip", () => {
           projectRoot: "/repo",
           worktreePath: "/stale/worktree",
           taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-9" },
-        }}
+        })}
         onManage={jest.fn()}
       />
     )
 
-    fireEvent.focus(screen.getByLabelText("Worktree execution environment"))
+    fireEvent.click(screen.getByLabelText("Worktree execution environment"))
     expect(screen.queryByText("/stale/worktree")).not.toBeInTheDocument()
     expect(screen.queryByText("/repo")).not.toBeInTheDocument()
   })
@@ -132,7 +191,7 @@ describe("SessionEnvironmentChip", () => {
   it("prefers the leased alias over the legacy worktreePath mirror", async () => {
     render(
       <SessionEnvironmentChip
-        executionContext={{
+        session={sessionWith({
           location: "managedWorktree",
           projectId: "project-1",
           projectRoot: "/repo",
@@ -143,64 +202,25 @@ describe("SessionEnvironmentChip", () => {
             roots: [{ logicalRootId: "root-1", role: "primary", aliasPath: "/bundles/alias" }],
           },
           taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-1" },
-        }}
+        })}
         onManage={jest.fn()}
       />
     )
 
-    fireEvent.focus(screen.getByLabelText("Worktree execution environment"))
+    fireEvent.click(screen.getByLabelText("Worktree execution environment"))
     expect(await screen.findByText("/bundles/alias")).toBeInTheDocument()
     expect(screen.queryByText("/stale/worktree")).not.toBeInTheDocument()
-  })
-
-  it("opens on a tap where there is no hover", async () => {
-    // The mobile shell renders this chip through the shared ChatHeader, and it
-    // was a HoverCard alone. On a phone the panel naming the branch, base and
-    // lifecycle state was unreachable, and so was the Manage button that is the
-    // only route from here to changing any of it.
-    hasHoverMock.mockReturnValue(false)
-    const onManage = jest.fn()
-    render(
-      <SessionEnvironmentChip
-        executionContext={{
-          location: "managedWorktree",
-          projectId: "project-1",
-          projectRoot: "/repo",
-          branch: "feature/touch",
-          execution: {
-            mode: "managed",
-            base: { kind: "remoteDefault" },
-            roots: [
-              { logicalRootId: "root-1", role: "primary", aliasPath: "/tmp/cognia/ws-touch" },
-            ],
-          },
-          taskWorkspace: { taskId: "task-1", workspaceKey: "ws-touch" },
-          lifecycle: { state: "active", createdAt: 1, updatedAt: 2, pinned: false },
-        }}
-        onManage={onManage}
-      />
-    )
-
-    // A focus alone must not be enough here: that is the hover affordance.
-    const trigger = screen.getByTestId("session-environment-chip")
-    fireEvent.click(trigger)
-
-    expect(await screen.findByText("/tmp/cognia/ws-touch")).toBeInTheDocument()
-    expect(screen.getByText("feature/touch")).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole("button", { name: "Manage environment" }))
-    expect(onManage).toHaveBeenCalledTimes(1)
   })
 
   it("is a real button, so it is reachable by keyboard on either device", () => {
     render(
       <SessionEnvironmentChip
-        executionContext={{
+        session={sessionWith({
           location: "local",
           projectId: "p",
           projectRoot: "/repo",
           taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-1" },
-        }}
+        })}
         onManage={jest.fn()}
       />
     )
@@ -209,6 +229,7 @@ describe("SessionEnvironmentChip", () => {
   })
 
   it("derives lightweight SSH placement from the conversation's binding, with its trust (D1.2, D3.4)", async () => {
+    mockSandbox.mockReturnValue({ state: "ssh", decidedByHost: false })
     mockTrustView = {
       ...noTrust(),
       profile: { id: "ssh-1", name: "prod-bastion" },
@@ -216,26 +237,27 @@ describe("SessionEnvironmentChip", () => {
     }
     render(
       <SessionEnvironmentChip
-        executionContext={{
+        session={sessionWith({
           location: "local",
           projectId: "",
           projectRoot: "",
           workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
           taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-1" },
-        }}
+        })}
         onManage={jest.fn()}
       />
     )
 
     const trigger = screen.getByTestId("session-environment-chip")
     expect(trigger).toHaveAttribute("data-placement", "lightweight-ssh")
-    expect(trigger).toHaveAttribute("data-isolation-tier", "no-sandbox-ssh")
+    expect(trigger).toHaveAttribute("data-isolation", "no-sandbox-ssh")
     expect(trigger).toHaveAttribute("data-trust-state", "restricted")
     expect(trigger).toHaveTextContent("SSH workspace · app")
     expect(screen.getByTestId("session-environment-restricted")).toHaveTextContent("Restricted")
     expect(trustBindings.at(-1)).toMatchObject({ profileId: "ssh-1", remoteRoot: "/srv/app" })
 
-    fireEvent.focus(trigger)
+    fireEvent.click(trigger)
+    expect(screen.queryByTestId("choice")).toBeNull()
     expect(await screen.findByTestId("session-environment-placement")).toHaveTextContent(
       "Lightweight SSH · prod-bastion"
     )
@@ -261,13 +283,13 @@ describe("SessionEnvironmentChip", () => {
     }
     render(
       <SessionEnvironmentChip
-        executionContext={{
+        session={sessionWith({
           location: "local",
           projectId: "",
           projectRoot: "",
           workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
           taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-1" },
-        }}
+        })}
         onManage={jest.fn()}
       />
     )
@@ -281,12 +303,12 @@ describe("SessionEnvironmentChip", () => {
   it("reads no SSH trust for a local conversation", () => {
     render(
       <SessionEnvironmentChip
-        executionContext={{
+        session={sessionWith({
           location: "local",
           projectId: "p",
           projectRoot: "/repo",
           taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-1" },
-        }}
+        })}
         onManage={jest.fn()}
       />
     )
@@ -294,5 +316,106 @@ describe("SessionEnvironmentChip", () => {
     expect(trigger).toHaveAttribute("data-placement", "local")
     expect(trigger).not.toHaveAttribute("data-trust-state")
     expect(trustBindings.every((binding) => binding === null)).toBe(true)
+  })
+})
+
+describe("where the conversation's turns run", () => {
+  it("shows the Host's forecast as one until a run has started", () => {
+    runIs({ origin: onMini, expected: inContainer })
+    openCard()
+    expect(place()).toHaveTextContent("Container on mac-mini")
+    expect(screen.getByText("mac-mini, always-on Host")).toBeInTheDocument()
+    expect(screen.getByText(/^Expected\./)).toBeInTheDocument()
+    expect(screen.getByTestId("session-environment-isolation-badge")).toHaveTextContent(
+      "gVisor isolation"
+    )
+    expect(screen.getByTestId("session-environment-chip")).toHaveAttribute(
+      "data-placement",
+      "remote-host"
+    )
+  })
+
+  it("then shows what the Host reported, by the provider's name", () => {
+    runIs({
+      expected: onProvider,
+      actual: { kind: "sandbox", provider: "k8s", tier: "vm" },
+    })
+    openCard()
+    expect(place()).toHaveTextContent("Shanghai cluster")
+    expect(screen.getByText(/^Actual result/)).toBeInTheDocument()
+    expect(screen.queryByText(/goes somewhere else/)).toBeNull()
+  })
+
+  it("says why the report differs from the forecast", () => {
+    runIs({
+      expected: inContainer,
+      actual: { kind: "process", fallback: "sandbox_fallback_daemon_unreachable" },
+    })
+    openCard()
+    expect(place()).toHaveTextContent("Host process on this computer")
+    expect(screen.getByText(/The container daemon was unreachable/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/goes somewhere else: Runs in a container on this computer/)
+    ).toBeInTheDocument()
+    expect(screen.getByTestId("session-environment-isolation-badge")).toHaveTextContent(
+      "Host process"
+    )
+  })
+
+  it("marks a conversation that cannot run, whatever its last run did", () => {
+    runIs({
+      expected: {
+        kind: "refused",
+        code: "environment_unavailable",
+        detail: { environment: "Old" },
+        notices: [],
+      },
+      actual: { kind: "process" },
+    })
+    openCard()
+    expect(screen.getByTestId("session-environment-blocked")).toBeInTheDocument()
+    expect(place()).toHaveTextContent("Cannot run")
+    expect(screen.getByText(/“Old” is disabled or no longer exists/)).toBeInTheDocument()
+    expect(screen.getByTestId("choice")).toHaveAttribute("data-disabled", "false")
+  })
+
+  it.each([
+    ["unreachable", /Cannot reach mac-mini/],
+    ["elsewhere", /This conversation runs on mac-mini/],
+  ] as const)("claims nothing about a Host that is %s", (reach, note) => {
+    runIs({ origin: onMini, reach })
+    openCard()
+    expect(place()).toHaveTextContent("Not known")
+    expect(screen.getByText(note)).toBeInTheDocument()
+    expect(screen.getByTestId("choice")).toHaveAttribute("data-disabled", "true")
+  })
+
+  it("keeps the last answer of a Host it cannot reach, as the last one", () => {
+    runIs({ origin: onMini, reach: "unreachable", expected: inContainer })
+    openCard()
+    expect(place()).toHaveTextContent("Last time: Container on mac-mini")
+  })
+
+  it("says that the Host was asked, or did not answer", () => {
+    runIs({ loading: true })
+    const { unmount } = render(<SessionEnvironmentChip session={inApp} onManage={jest.fn()} />)
+    fireEvent.click(screen.getByTestId("session-environment-chip"))
+    expect(screen.getByText("Asking the Host…")).toBeInTheDocument()
+    unmount()
+    runIs({ error: "no route" })
+    openCard()
+    expect(screen.getByText("The Host did not answer: no route")).toBeInTheDocument()
+  })
+
+  it.each([
+    ["off", "Full Host"],
+    ["container", "Container isolation"],
+    ["microvm", "Virtual machine isolation"],
+  ])("isolates the built-in agent's commands by the conversation's setting: %s", (state, label) => {
+    mockSandbox.mockReturnValue({ state, decidedByHost: false })
+    openCard()
+    expect(place()).toHaveTextContent("Host process on this computer")
+    expect(screen.getByText(/^The built-in agent works on the Host itself/)).toBeInTheDocument()
+    expect(screen.getByTestId("session-environment-isolation-badge")).toHaveTextContent(label)
   })
 })

@@ -45,34 +45,22 @@ import {
   readEnvironmentDeclaration,
   type EnvironmentDeclarationVerdict,
 } from "@/lib/project-environment/read-environment-declaration"
-import type { SandboxPlacementOutcome } from "@/lib/sandbox/environment-placement"
 import {
   defaultRunEnvironmentSources,
-  prepareRunEnvironment,
+  readRepositoryCoordinates,
   type RunEnvironmentRequest,
   type RunEnvironmentSources,
 } from "@/lib/sandbox/run-environment"
+import { useProjectStore } from "@/stores/project/project-store"
 import type { EnvironmentCatalogView } from "@/types/sandbox/environment-catalog"
-import type {
-  ProjectEnvironmentPolicy,
-  ProjectRuntimeSelection,
-} from "@cognia/plugin-contract/types/project-environment"
 
 /**
- * Everything the project's "Runtime environment" panel reads and writes
- * (ADR-0182).
+ * What the current Host offers a workspace's runs, and what the workspace's
+ * repository asks for (ADR-0182): the image catalog, the drivers, the declared
+ * environment with its approval and build, and the ports its containers open.
  *
- * # Why the preview runs the real resolver
- *
- * The panel shows what WOULD happen for the selection currently in the form,
- * and the only trustworthy answer to that is the resolver a run uses. So the
- * draft is fed to `prepareRunEnvironment` through its injected `selection`
- * source — the same code path, with the unsaved selection substituted. A panel
- * that re-implemented precedence would drift from the runs it claims to
- * describe, which is the failure mode this whole seam exists to avoid.
- *
- * Nothing here registers a placement: `prepareRunEnvironment` deliberately has
- * no side effects, and `placeAgentRun` is the only thing that parks one.
+ * What a run would do with all of it is the Host's own answer
+ * (`use-environment-forecast.ts`).
  */
 export interface ProjectRuntimeEnvironmentState {
   loading: boolean
@@ -81,12 +69,6 @@ export interface ProjectRuntimeEnvironmentState {
   catalog?: EnvironmentCatalogView
   /** Absent when the Host has no driver to ask, e.g. a browser with no companion. */
   driver?: DriverStatus
-  /** The saved selection. `undefined` until the project opts in. */
-  saved: ProjectRuntimeSelection | undefined
-  /** What the form holds, which may differ from `saved`. */
-  draft: ProjectRuntimeSelection | undefined
-  /** What a run would do with `draft`, resolved by the real resolver. */
-  preview?: SandboxPlacementOutcome
   /** The declaration files the Host found, unparsed. */
   files?: DeclarationReadResult
   /** The parsed verdict for those files. */
@@ -103,21 +85,15 @@ export interface ProjectRuntimeEnvironmentState {
 
 export interface UseProjectRuntimeEnvironmentInput {
   projectId: string
-  /** Environment definition id so unsaved runtime drafts reset cleanly on switch (F07). */
-  environmentId?: string
   executionRoot: string
   project: RunEnvironmentRequest["project"]
-  /** The enabled definition's saved selection and policy. */
-  saved: ProjectRuntimeSelection | undefined
-  policy: ProjectEnvironmentPolicy | undefined
+  /** False while there is no Host to ask. */
+  enabled?: boolean
   /** The checkout's coordinates, for the approval record. */
   repository?: { remote: string; commitSha: string }
-  onSave(selection: ProjectRuntimeSelection | undefined): Promise<void> | void
 }
 
 export interface ProjectRuntimeEnvironmentActions {
-  setDraft(next: ProjectRuntimeSelection | undefined): void
-  save(): Promise<void>
   /** Approve the declaration exactly as it reads now. */
   approve(): Promise<void>
   buildEnvironment(): Promise<void>
@@ -127,11 +103,6 @@ export interface ProjectRuntimeEnvironmentActions {
   revoke(approvalId: string): Promise<void>
   grantEgress(tier: "off" | "allowlist" | "on", domains: string[]): Promise<void>
   reload(): Promise<void>
-}
-
-/** A selection with the deployment's own defaults, for a project opting in. */
-export function defaultRuntimeSelection(): ProjectRuntimeSelection {
-  return { source: { kind: "auto" }, updatedAt: Date.now() }
 }
 
 function cancelAndReleaseBuildOwner(owner: {
@@ -167,7 +138,7 @@ export function useProjectRuntimeEnvironment(
   input: UseProjectRuntimeEnvironmentInput,
   sources?: RunEnvironmentSources
 ): ProjectRuntimeEnvironmentState & ProjectRuntimeEnvironmentActions {
-  const { projectId, executionRoot, policy, saved } = input
+  const { projectId, executionRoot, enabled = true } = input
   // Reactive Host scope key: switching desktop remote Hosts or paired
   // runtime targets invalidates Host-owned state and reloads against the new Host.
   const hostScopeKey = useSyncExternalStore(
@@ -178,19 +149,14 @@ export function useProjectRuntimeEnvironment(
   const hostScopeRef = useRef(hostScopeKey)
   hostScopeRef.current = hostScopeKey
   const loadedHostScopeRef = useRef<string | null>(null)
-  // The latest input and sources, read at call time. Every callback below
-  // would otherwise capture the project's roots, its remote and `onSave` from
-  // the render that created it, and a parent re-rendering with new ones would
-  // leave the panel acting on stale values.
+  // Read when a callback runs, so it acts on the project's roots and remote as
+  // they are then, not as they were in the render that created it.
   const inputRef = useRef(input)
   inputRef.current = input
   const sourcesRef = useRef<RunEnvironmentSources>(sources ?? defaultRunEnvironmentSources())
   if (sources) sourcesRef.current = sources
 
-  const [draft, setDraft] = useState<ProjectRuntimeSelection | undefined>(saved)
-  const [state, setState] = useState<
-    Omit<ProjectRuntimeEnvironmentState, "saved" | "draft" | "preview">
-  >({
+  const [state, setState] = useState<ProjectRuntimeEnvironmentState>({
     loading: true,
     poolEnabled: false,
     approvals: [],
@@ -198,8 +164,6 @@ export function useProjectRuntimeEnvironment(
     busy: false,
     portsAvailable: isTauri(),
   })
-  const [preview, setPreview] = useState<SandboxPlacementOutcome | undefined>(undefined)
-  const [loadError, setLoadError] = useState<string | undefined>(undefined)
 
   const portOwners = useRef(new Map<string, string>())
   const portEpoch = useRef(0)
@@ -237,17 +201,6 @@ export function useProjectRuntimeEnvironment(
     [projectId, executionRoot, hostScopeKey]
   )
 
-  // The saved value is the form's origin. Re-seeding on every change would
-  // discard what the user is typing, so it only follows a save or a switch to
-  // a different project or environment definition (F07).
-  const seeded = useRef<string>("")
-  useEffect(() => {
-    const key = `${projectId}:${input.environmentId ?? "none"}:${saved?.updatedAt ?? "none"}`
-    if (seeded.current === key) return
-    seeded.current = key
-    setDraft(saved)
-  }, [projectId, input.environmentId, saved])
-
   const reloadEpoch = useRef(0)
   const reload = useCallback(async () => {
     const epoch = ++reloadEpoch.current
@@ -257,11 +210,7 @@ export function useProjectRuntimeEnvironment(
     const from = sourcesRef.current
     const switchingHost =
       loadedHostScopeRef.current !== null && loadedHostScopeRef.current !== activeScope
-    if (switchingHost) {
-      loadedHostScopeRef.current = null
-      setLoadError(undefined)
-      setPreview(undefined)
-    }
+    if (switchingHost) loadedHostScopeRef.current = null
     setState((prev) =>
       switchingHost
         ? {
@@ -361,7 +310,6 @@ export function useProjectRuntimeEnvironment(
         return
       }
       loadedHostScopeRef.current = activeScope
-      setLoadError(error)
       setState((prev) => ({
         ...prev,
         loading: false,
@@ -391,57 +339,12 @@ export function useProjectRuntimeEnvironment(
   }, [])
 
   useEffect(() => {
+    if (!enabled) return
     void reload()
     return () => {
       reloadEpoch.current += 1
     }
-  }, [reload, projectId, executionRoot, input.repository?.commitSha, hostScopeKey])
-
-  // Resolve the draft through the real resolver, with the unsaved selection
-  // substituted for the stored one and the reads this panel already made
-  // reused rather than repeated on every keystroke.
-  const { loading, catalog, driver, files, approvals } = state
-  useEffect(() => {
-    // A failed read cannot stand in for an empty checkout or keep a previous
-    // Host's preview alive. Action errors (for example save) are independent.
-    if (loading || loadError !== undefined) {
-      setPreview(undefined)
-      return
-    }
-    let cancelled = false
-    const previewSources: RunEnvironmentSources = {
-      ...sourcesRef.current,
-      selection: async () => ({ runtime: draft, policy }),
-      catalog: async () => {
-        if (!catalog) throw { code: "sandbox_pool_disabled", message: "no catalog" }
-        return catalog
-      },
-      ...(driver ? { driverStatus: async () => driver } : {}),
-      declarationFiles: async () => files ?? { files: [], searched: [] },
-      serverApprovals: async () => approvals,
-    }
-    void prepareRunEnvironment(panelRequest(inputRef.current, "preview"), previewSources)
-      .then((outcome) => {
-        if (!cancelled) setPreview(outcome)
-      })
-      .catch(() => {
-        if (!cancelled) setPreview(undefined)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [
-    draft,
-    policy,
-    loading,
-    loadError,
-    catalog,
-    driver,
-    files,
-    approvals,
-    input.repository?.remote,
-    input.repository?.commitSha,
-  ])
+  }, [reload, enabled, projectId, executionRoot, input.repository?.commitSha, hostScopeKey])
 
   const run = useCallback(async (action: () => Promise<void>) => {
     const startScope = hostScopeRef.current
@@ -458,14 +361,6 @@ export function useProjectRuntimeEnvironment(
       }
     }
   }, [])
-
-  const save = useCallback(
-    () =>
-      run(async () => {
-        await inputRef.current.onSave(draft)
-      }),
-    [draft, run]
-  )
 
   const openPort = useCallback(
     (port: EnvironmentRuntimePort) =>
@@ -744,11 +639,6 @@ export function useProjectRuntimeEnvironment(
   return useMemo(
     () => ({
       ...state,
-      saved,
-      draft,
-      ...(preview ? { preview } : {}),
-      setDraft,
-      save,
       approve,
       buildEnvironment,
       cancelBuild,
@@ -760,10 +650,6 @@ export function useProjectRuntimeEnvironment(
     }),
     [
       state,
-      saved,
-      draft,
-      preview,
-      save,
       approve,
       buildEnvironment,
       cancelBuild,
@@ -776,18 +662,54 @@ export function useProjectRuntimeEnvironment(
   )
 }
 
-function panelRequest(
-  input: UseProjectRuntimeEnvironmentInput,
-  agentId = "panel"
-): RunEnvironmentRequest {
+/**
+ * {@link useProjectRuntimeEnvironment} for a workspace of the project store.
+ * Reads nothing while `enabled` is false, e.g. without a Host to ask.
+ */
+export function useWorkspaceRuntime(
+  projectId: string,
+  executionRoot: string,
+  enabled: boolean
+): ProjectRuntimeEnvironmentState & ProjectRuntimeEnvironmentActions {
+  const project = useProjectStore((state) =>
+    state.projects.find((candidate) => candidate.id === projectId)
+  )
+  const host = useSyncExternalStore(
+    subscribeEnvironmentHostChange,
+    currentEnvironmentHostScopeKey,
+    () => "local"
+  )
+  const checkout = `${host}\0${executionRoot}`
+  const [known, setKnown] = useState<{
+    checkout: string
+    repository: Awaited<ReturnType<typeof readRepositoryCoordinates>>
+  }>()
+  useEffect(() => {
+    if (!enabled) return
+    let stopped = false
+    void readRepositoryCoordinates(executionRoot).then((repository) => {
+      if (!stopped) setKnown({ checkout, repository })
+    })
+    return () => {
+      stopped = true
+    }
+  }, [checkout, enabled, executionRoot])
+  const repository = known?.checkout === checkout ? known.repository : undefined
+  return useProjectRuntimeEnvironment({
+    projectId,
+    executionRoot,
+    project,
+    enabled,
+    ...(repository && { repository }),
+  })
+}
+
+function panelRequest(input: UseProjectRuntimeEnvironmentInput): RunEnvironmentRequest {
   return {
-    agentId,
+    agentId: "panel",
     projectId: input.projectId,
     project: input.project,
     executionRoot: input.executionRoot,
-    // The panel is a person looking at it, so an unapproved declaration falls
-    // through with a notice rather than refusing — which is what they need to
-    // see in order to approve it.
     surface: "interactive",
     ...(input.repository ? { repository: input.repository } : {}),
   }

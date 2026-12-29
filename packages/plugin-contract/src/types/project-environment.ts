@@ -197,9 +197,8 @@ export interface ProjectEnvironment {
   /** Host-enforced execution policy. Legacy desktop definitions omit this field. */
   policy?: ProjectEnvironmentPolicy
   /**
-   * The project's runtime-environment selection (ADR-0182). Absent: the project
-   * never opted in, and runs on the existing execution path whatever the
-   * deployment offers. Non-indexed, so no schema version bump.
+   * Where its work runs, and in which sandbox (ADR-0182). Absent: it follows
+   * the Host, with the deployment's defaults.
    */
   runtime?: ProjectRuntimeSelection
   /** Absent or disabled: setup runs on every turn, as it always has. */
@@ -222,10 +221,12 @@ export interface ProjectEnvironmentPolicy {
 }
 
 /**
- * Which sandbox environment a project runs in (ADR-0182). Choosing one is the
- * project-level opt-in; every field but `source` has a deployment default.
+ * Where a project's work runs and, when that is a sandbox, which one
+ * (ADR-0182, ADR-0281). Every field but `target` and `source` has a deployment
+ * default, and they count only for a run that goes in a sandbox.
  */
 export interface ProjectRuntimeSelection {
+  target: RunTarget
   /**
    * `auto`: the repository's approved declaration, else the deployment
    * default. `catalog`: exactly this catalog entry — an explicit choice that
@@ -246,32 +247,27 @@ export interface ProjectRuntimeSelection {
   bundlePin?: { digest: string; releaseTag: string }
   /** Baseline egress preset ids. Absent: every preset the baseline defines. */
   egressPresetIds?: string[]
-  /**
-   * Desktop only: run agents in a local container. Absent: off. Local
-   * containers keep the user's own credentials (ADR-0182 desktop exception).
-   */
-  localContainer?: boolean
-  /**
-   * Always-on Host only: run this project's dispatched work (its Bots,
-   * scheduled tasks, phone turns) as Host processes instead of in this
-   * runtime environment (ADR-0224 A8). Absent: in a container, the Host's
-   * default. Every other host ignores it.
-   */
-  hostProcess?: boolean
-  /** Which of the Host's sandbox drivers runs this project (ADR-0221). Absent: `auto`. */
-  target?: SandboxTarget
   updatedAt: number
 }
 
 /**
- * Where a project's sandboxes run (ADR-0221 D9).
+ * Where a project's work runs (ADR-0281 §8).
  *
- * - `auto`: the Host's local driver when it has one that attests the tier the
+ * - `follow`: where its Host runs such work by itself, which is a process on a
+ *   desktop and a container on an always-on Host. A project that requires
+ *   isolation gets a sandbox on both.
+ * - `auto`: a sandbox the Host picks: its own when that attests the tier the
  *   spec needs, else its default remote provider.
- * - `local`: the Host's local driver only.
- * - `provider`: exactly this remote provider; refused when the Host has none
- *   of that id rather than run somewhere else.
+ * - `local`: a container of the Host's own sandbox driver.
+ * - `provider`: exactly this remote provider.
+ * - `process`: a process of the Host, without isolation.
+ *
+ * Only `follow` accepts another place when its sandbox cannot start. Whoever
+ * names a sandbox gets one, or the run stops.
  */
+export type RunTarget = { kind: "follow" } | SandboxTarget | { kind: "process" }
+
+/** The targets that put a run in a sandbox (ADR-0221 D9). */
 export type SandboxTarget =
   { kind: "auto" } | { kind: "local" } | { kind: "provider"; providerId: string }
 

@@ -525,6 +525,7 @@ export async function dispatchCommand(
     // A workspace's environments, which this Host owns (ADR-0281). For the two
     // writes the RPC layer has checked that the owner approved this change.
     case "project_environment_list":
+    case "project_environment_preview":
     case "project_environment_save":
     case "project_environment_delete": {
       const { handleEnvironmentCommand } = await import("@/lib/workspace/environment-host-rpc")

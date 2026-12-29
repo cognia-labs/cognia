@@ -7277,17 +7277,23 @@ describe("isolated launches for runs that are not the owner's (ADR-0243 3C)", ()
   })
 
   it("runs another requester's turn in an isolated instance that resumes its own session", async () => {
-    const manager = await prepare()
+    const manager = await prepare((adapter) => {
+      const connect = adapter.connect.bind(adapter)
+      adapter.connect = async (config) => {
+        withSpawnPlacement({ config: { id: config.id } })
+        await connect(config)
+      }
+    })
     mockEngineLaunchProfile.mockResolvedValue(isolated("k1"))
-    const placement = { kind: "local" } as unknown as SandboxPlacement
-    registerSpawnPlacement("agent-1", placement)
+    const box = placement()
+    registerSpawnPlacement("agent-1", box)
     const first = await manager.execute("agent-1", "hi", await turn("chat-1"))
     const child = manager.getAgent("agent-1:iso:k1")
     expect(child?.config.process).toMatchObject({
       command: "claude-agent-acp",
       env: { KEEP: "1", COGNIA_ENGINE_PROFILE: JSON.stringify(isolated("k1")) },
     })
-    expect(spawnPlacementFor("agent-1:iso:k1")).toBe(placement)
+    expect(spawnPlacementFor("agent-1:iso:k1")).toBe(box)
     expect(first.sessionId).toMatch(/^a1-/)
     expect(adapters[0]!.sessions.size).toBe(0)
     const again = await manager.execute("agent-1", "more", await turn("chat-1", first.sessionId))
@@ -7298,6 +7304,55 @@ describe("isolated launches for runs that are not the owner's (ADR-0243 3C)", ()
     await manager.cancel("agent-1", first.sessionId)
     expect(adapters[1]!.cancelImpl).toHaveBeenCalledWith(first.sessionId)
     expect(adapters[0]!.cancelImpl).not.toHaveBeenCalled()
+  })
+
+  it("moves a conversation's isolated instance with its project, and keeps its private state", async () => {
+    const launches: (SandboxPlacement | undefined)[] = []
+    const manager = await prepare((adapter) => {
+      const connect = adapter.connect.bind(adapter)
+      adapter.connect = async (config) => {
+        const spawned = withSpawnPlacement({ config: { id: config.id, cwd: config.process?.cwd } })
+        launches.push((spawned.config as { sandbox?: SandboxPlacement }).sandbox)
+        await connect(config)
+      }
+    })
+    mockEngineLaunchProfile.mockResolvedValue(isolated("k1"))
+    const send = async () => {
+      const options = await turn("chat-1")
+      return manager.execute("agent-1", "hi", { ...options, workingDirectory: "/repo" })
+    }
+    // A Host process, then a sandbox, and back, as the project's setting changes.
+    const box = placement()
+    for (const decision of [null, box, box, null]) {
+      recordSpawnPlacementDecision("agent-1", "/repo", decision)
+      await send()
+    }
+    expect(launches).toEqual([undefined, box, undefined])
+    expect(manager.getAgent("agent-1:iso:k1")).toBeDefined()
+    expect(mockRemoveIsolatedStateRoot).not.toHaveBeenCalled()
+
+    // A turn that is still running is neither moved nor joined.
+    let finish!: () => void
+    const running = adapters.at(-1)!
+    const { executeImpl } = running
+    const started = new Promise<void>((resolve) => {
+      running.executeImpl = jest.fn(
+        () =>
+          new Promise<ExternalAgentResult>((done) => {
+            finish = () => done({ success: true, finalResponse: "done" } as ExternalAgentResult)
+            resolve()
+          })
+      )
+    })
+    const slow = send()
+    await started
+    recordSpawnPlacementDecision("agent-1", "/repo", box)
+    await expect(send()).rejects.toThrow("still working where this conversation ran before")
+    finish()
+    await expect(slow).resolves.toMatchObject({ finalResponse: "done" })
+    running.executeImpl = executeImpl
+    await send()
+    expect(launches.at(-1)).toBe(box)
   })
 
   it("gives a second requester a new key and a fresh session, and drops the first's state", async () => {

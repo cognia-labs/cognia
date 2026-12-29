@@ -32,7 +32,7 @@ const tools: ProjectEnvironmentDefinition = {
   actions: [{ id: "dev", name: "Dev", script: { default: "pnpm dev" } }],
   variables: { NODE_ENV: "development" },
   keyringReferences: [{ variable: "TOKEN", keyringRef: "project:token" }],
-  runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 5 },
+  runtime: { source: { kind: "auto" }, target: { kind: "process" }, updatedAt: 5 },
 }
 const plain: ProjectEnvironmentDefinition = {
   id: "env-2",

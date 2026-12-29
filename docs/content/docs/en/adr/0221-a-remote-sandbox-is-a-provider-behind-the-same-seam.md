@@ -5,7 +5,7 @@ description: "Kubernetes and E2B sandboxes are created on demand as dispatch tar
 
 # ADR 0221 — A remote sandbox is a provider behind the same seam
 
-**Amended by:** [ADR-0281](./0281-the-host-owns-an-environment-and-a-session-picks-one) (2026-12-27): the target is the only setting for where work runs.
+**Amended by:** [ADR-0281](./0281-the-host-owns-an-environment-and-a-session-picks-one) (2026-12-27): the target is the only setting for where work runs, and a named provider that cannot start the run stops it.
 
 **Status:** Accepted
 **Date:** 2026-10-10

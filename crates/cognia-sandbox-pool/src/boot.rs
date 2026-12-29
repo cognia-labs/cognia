@@ -300,8 +300,8 @@ pub enum LocalDriver {
     /// without it runs a remote-only pool when providers are configured, and
     /// refuses boot when none are (there would be no driver at all).
     IfBuilt,
-    /// No local driver: a remote-only pool (the desktop, ADR-0221 G7, whose
-    /// local containers are a separate, still-dormant switch).
+    /// No local driver: a remote-only pool (ADR-0221 G7), as on a desktop whose
+    /// `local_docker_enabled` is off.
     None,
 }
 

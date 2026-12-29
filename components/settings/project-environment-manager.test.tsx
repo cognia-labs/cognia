@@ -8,6 +8,7 @@ import {
 } from "@/lib/tauri/transport-routing"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { ProjectEnvironmentsState } from "@/hooks/workspace/use-project-environments"
+import type { SetupPlace } from "@/lib/project-environment/setup-reuse"
 import type {
   DeleteProjectEnvironmentInput,
   EnvironmentWriteResult,
@@ -21,12 +22,15 @@ import type {
 const retryMock = jest.fn()
 let mockStored: ProjectEnvironmentsState
 let mockRuns: ProjectEnvironmentRun[] = []
+const mockPlaces = jest.fn()
 jest.mock("@/hooks/workspace/use-project-environments", () => ({
   useProjectEnvironments: () => mockStored,
-  useLastEnvironmentRuns: (_projectId: string, hostKey: string) =>
-    new Map(
-      mockRuns.filter((run) => run.hostKey === hostKey).map((run) => [run.environmentId, run])
-    ),
+  useLastEnvironmentRuns: (_projectId: string, place: SetupPlace) => {
+    mockPlaces(place)
+    return new Map(
+      mockRuns.filter((run) => run.hostKey === place.hostKey).map((run) => [run.environmentId, run])
+    )
+  },
 }))
 const saveMock = jest.fn<Promise<EnvironmentWriteResult>, [SaveProjectEnvironmentInput]>()
 const deleteMock = jest.fn<Promise<EnvironmentWriteResult>, [DeleteProjectEnvironmentInput]>()
@@ -65,38 +69,30 @@ jest.mock("./project-environment-provisioning", () => ({
   ProjectEnvironmentProvisioning: () => <div data-testid="provisioning-probe" />,
 }))
 
-// The runtime panel has its own suite. Here it is a probe: which row the
-// editor hands it, and what the editor does with the selection it saves.
-const runtimeProps: Array<{
-  environment?: { id: string; name: string; runtime?: unknown }
-  onSaved?: (environment: ProjectEnvironment) => void
-}> = []
-jest.mock("./project-environment-runtime", () => ({
-  ProjectEnvironmentRuntime: (props: (typeof runtimeProps)[number]) => {
-    runtimeProps.push(props)
-    return <div data-testid="runtime-probe" />
-  },
+// What the Host answers, and what its catalog and the checkout offer.
+const mockForecast = jest.fn()
+jest.mock("@/hooks/sandbox/use-environment-forecast", () => ({
+  useEnvironmentForecast: (...args: unknown[]) => mockForecast(...args),
 }))
-
-// The gate has its own suite; here it records what it was asked to gate on
-// and lets a test decide whether this host runs the sandbox pool.
-let poolHost = true
-const gatedOn: Array<string | undefined> = []
-jest.mock("@/components/platform/capability-gate", () => ({
-  CapabilityGate: ({
-    capability,
-    explain,
-    children,
-  }: {
-    capability?: string
-    explain?: boolean
-    children: React.ReactNode
-  }) => {
-    gatedOn.push(capability)
-    if (poolHost) return <>{children}</>
-    return explain ? <div data-testid="capability-notice">{capability}</div> : null
-  },
+const mockRuntime = jest.fn()
+jest.mock("@/hooks/sandbox/use-project-runtime-environment", () => ({
+  useWorkspaceRuntime: (...args: unknown[]) => mockRuntime(...args),
 }))
+let mockReach = "ok"
+jest.mock("@/hooks/sandbox/use-run-host-reach", () => ({
+  useRunHostReach: () => ({ origin: { kind: "local" }, reach: mockReach }),
+}))
+let mockHost = { here: true, name: "This device" }
+jest.mock("@/components/project-environment/run-place-text", () => ({
+  ...jest.requireActual("@/components/project-environment/run-place-text"),
+  useRunHostName: () => mockHost,
+}))
+let mockPoolHost = true
+jest.mock("@/hooks/use-host-profile", () => ({
+  ...jest.requireActual("@/hooks/use-host-profile"),
+  useCapability: () => mockPoolHost,
+}))
+jest.mock("./sandbox-management-panels", () => ({ SandboxManagementPanels: () => null }))
 
 import { act } from "react"
 import { HostConsentRequiredError, type HostAdminLease } from "@/lib/tauri/admin-lease"
@@ -192,15 +188,54 @@ beforeEach(() => {
     .mockResolvedValue({ ok: true, environment: null, defaultEnvironmentId: null })
   executeMock.mockReset().mockResolvedValue({ success: true, bypassed: false })
   mockVerdict = { kind: "absent" }
-  runtimeProps.length = 0
-  poolHost = true
-  gatedOn.length = 0
+  mockPoolHost = true
+  mockReach = "ok"
+  mockHost = { here: true, name: "This device" }
+  mockPlaces.mockClear()
+  answers({ next: { kind: "off" } })
+  mockRuntime.mockReset().mockReturnValue({
+    loading: false,
+    poolEnabled: true,
+    approvals: [],
+    declaration: { kind: "absent" },
+    busy: false,
+    portsAvailable: true,
+  })
 })
 
+const refreshForecast = jest.fn()
+/** What the Host says about every environment, as saved and as edited. */
+function answers(forecast?: object) {
+  mockForecast.mockReset().mockReturnValue({
+    ...(forecast && {
+      forecast: { host: { alwaysOn: false, multiTenant: false }, ...forecast },
+    }),
+    loading: false,
+    refresh: refreshForecast,
+  })
+}
+
+const show = (over: Partial<React.ComponentProps<typeof ProjectEnvironmentManager>> = {}) =>
+  render(
+    <ProjectEnvironmentManager
+      projectId="project-1"
+      executionRoot="/repo"
+      scope="local"
+      {...over}
+    />
+  )
+
+/** Start a new environment once the page takes input. */
+async function startNew() {
+  const create = screen.getByRole("button", { name: /New environment/ })
+  await waitFor(() => expect(create).toBeEnabled())
+  fireEvent.click(create)
+  return screen.findByLabelText("Environment name")
+}
+
 it("creates a project environment with plain variables and keyring references", async () => {
-  render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
-  fireEvent.click(screen.getByRole("button", { name: /New environment/ }))
-  fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Node" } })
+  show()
+  fireEvent.change(await startNew(), { target: { value: "Node" } })
   fireEvent.change(screen.getByLabelText("Setup script"), { target: { value: "pnpm install" } })
   fireEvent.click(screen.getByRole("button", { name: "Add variable" }))
   fireEvent.change(screen.getByLabelText("Variable name"), { target: { value: "NODE_ENV" } })
@@ -230,13 +265,13 @@ it("creates a project environment with plain variables and keyring references", 
   })
 })
 
-describe("the runtime environment section", () => {
-  const stored = {
+describe("one page and one save", () => {
+  const stored: ProjectEnvironment = {
     id: "env-1",
     projectId: "project-1",
-    name: "Stored name",
+    name: "Tools",
     isEnabled: true,
-    setupScript: { default: "" },
+    setupScript: { default: "pnpm install" },
     actions: [],
     variables: {},
     keyringReferences: [],
@@ -244,82 +279,237 @@ describe("the runtime environment section", () => {
     createdAt: 1,
     updatedAt: 1,
   }
+  const other = { ...stored, id: "env-2", name: "Other" }
+  const save = () => screen.getByRole("button", { name: "Save environment" })
+  const chapters = () =>
+    screen
+      .getAllByTestId(/^project-environment-section-/)
+      .map((node) => node.dataset.testid!.replace("project-environment-section-", ""))
 
-  // ADR-0182: only a host that runs the sandbox pool can act on a selection.
-  // Anywhere else the section explains itself instead of offering a choice
-  // that every run would refuse.
-  it("explains itself on a host without the sandbox pool", async () => {
-    poolHost = false
+  it("puts the chapters in one column, with what all environments share last", async () => {
     storedEnvironments([stored])
-    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
-    await screen.findByDisplayValue("Stored name")
-
-    expect(screen.getByTestId("capability-notice")).toHaveTextContent("sandbox-pool")
-    expect(screen.queryByTestId("runtime-probe")).not.toBeInTheDocument()
-    expect(gatedOn).toContain("sandbox-pool")
+    show()
+    await screen.findByDisplayValue("Tools")
+    expect(chapters()).toEqual([
+      "environments",
+      "general",
+      "runtime",
+      "readiness",
+      "setup",
+      "variables",
+      "actions",
+      "repo-config",
+    ])
+    expect(screen.getByTestId("project-environment-manager")).toHaveTextContent(
+      "Kept on this computer."
+    )
   })
 
-  // The runtime section saves on its own. Handing it the editor's working
-  // copy would let that save publish every unsaved edit above it.
-  it("is given the stored row, not the working copy", async () => {
+  it("saves where it runs together with everything else", async () => {
     storedEnvironments([stored])
-    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
-    await screen.findByDisplayValue("Stored name")
-
-    fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Unsaved" } })
-
-    await waitFor(() => expect(runtimeProps.at(-1)?.environment?.name).toBe("Stored name"))
+    show()
+    fireEvent.change(await screen.findByDisplayValue("Tools"), { target: { value: "Edited" } })
+    fireEvent.click(screen.getByRole("radio", { name: "Host process" }))
+    expect(screen.getByTestId("project-environment-unsaved")).toHaveTextContent(
+      /^2 changes: Environment name, Where it runs$/
+    )
+    fireEvent.click(save())
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1))
+    const { runtime, name } = savedEnvironment()
+    expect(name).toBe("Edited")
+    expect(runtime).toMatchObject({ target: { kind: "process" }, source: { kind: "auto" } })
+    expect(runtime!.updatedAt).toBeGreaterThan(0)
   })
 
-  it("has no row to attach a selection to for an environment never saved", async () => {
-    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
-    fireEvent.click(screen.getByRole("button", { name: /New environment/ }))
-
-    await waitFor(() => expect(runtimeProps.at(-1)).toBeDefined())
-    expect(runtimeProps.at(-1)?.environment).toBeUndefined()
-  })
-
-  // Otherwise the editor's own save writes the OLD selection back over the
-  // one the section just stored.
-  it("carries a saved selection into the editor's next save, keeping unsaved edits", async () => {
+  it("has nothing to save once the choice is taken back", async () => {
     storedEnvironments([stored])
-    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
-    await screen.findByDisplayValue("Stored name")
-    fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Edited" } })
-
-    const runtime = { source: { kind: "auto" as const }, updatedAt: 9 }
-    act(() => runtimeProps.at(-1)?.onSaved?.({ ...stored, runtime, revision: 2 }))
-    fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
-
-    await waitFor(() => expect(saveMock).toHaveBeenCalled())
-    expect(savedEnvironment()).toMatchObject({ id: "env-1", name: "Edited", runtime })
-    expect(saveMock.mock.calls[0][0].baseRevision).toBe(2)
+    show()
+    await screen.findByDisplayValue("Tools")
+    expect(save()).toBeDisabled()
+    fireEvent.click(screen.getByRole("radio", { name: "Host process" }))
+    expect(save()).toBeEnabled()
+    fireEvent.click(screen.getByRole("radio", { name: "Follow the Host" }))
+    expect(save()).toBeDisabled()
+    expect(screen.queryByTestId("project-environment-unsaved")).toBeNull()
   })
 
-  it("leaves a working copy alone that a later save has already passed", async () => {
+  it("does not save a process of the Host together with a required isolation", async () => {
+    storedEnvironments([
+      {
+        ...stored,
+        runtime: {
+          target: { kind: "process" },
+          source: { kind: "auto" },
+          isolationMinimum: "vm",
+          updatedAt: 1,
+        },
+      },
+    ])
+    show()
+    fireEvent.change(await screen.findByDisplayValue("Tools"), { target: { value: "Edited" } })
+    expect(save()).toBeDisabled()
+    expect(screen.getByTestId("project-environment-unsaved")).toHaveTextContent(/isolation/)
+  })
+
+  it("asks the Host about the edits, in the conversation's folder", async () => {
     storedEnvironments([stored])
-    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
-    await screen.findByDisplayValue("Stored name")
-    fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Edited" } })
-
-    act(() => runtimeProps.at(-1)?.onSaved?.({ ...stored, name: "Theirs", revision: 5 }))
-    fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
-
-    // Its own save still starts from what it was loaded from, so it collides.
-    await waitFor(() => expect(saveMock).toHaveBeenCalled())
-    expect(saveMock.mock.calls[0][0].baseRevision).toBe(1)
+    show({ sessionId: "s", scope: "managedWorktree", executionRoot: "/copy" })
+    await screen.findByDisplayValue("Tools")
+    fireEvent.click(screen.getByRole("radio", { name: "Host process" }))
+    const about = mockForecast.mock.calls.filter(([, request]) => request?.draft).at(-1)!
+    expect(about[0]).toBe("project-1\0env-1")
+    expect(about[1]).toMatchObject({
+      projectId: "project-1",
+      sessionId: "s",
+      environment: { kind: "environment", environmentId: "env-1" },
+      draft: { runtime: { target: { kind: "process" } } },
+    })
+    // The setups shown are those of the same folder.
+    expect(mockPlaces).toHaveBeenLastCalledWith({
+      hostKey: "local",
+      executionRoot: "/copy",
+      scope: "managedWorktree",
+    })
   })
 
-  it("drops the selection from the editor when the section turns it off", async () => {
-    storedEnvironments([{ ...stored, runtime: { source: { kind: "auto" }, updatedAt: 3 } }])
-    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
-    await screen.findByDisplayValue("Stored name")
+  it("names no stored environment for one that was never saved", async () => {
+    show()
+    await startNew()
+    const about = mockForecast.mock.calls.filter(([, request]) => request?.draft).at(-1)!
+    expect(about[1]).not.toHaveProperty("environment")
+  })
 
-    act(() => runtimeProps.at(-1)?.onSaved?.({ ...stored, revision: 2 }))
-    fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
+  it("leads with four cells that jump to what explains them", async () => {
+    const jump = jest.fn()
+    Element.prototype.scrollIntoView = function (this: Element) {
+      jump(this.id)
+    }
+    answers({
+      next: { kind: "refused", code: "sandbox_pool_disabled", notices: [] },
+      instances: { running: 0, outdated: 0, waiting: 0 },
+      setup: { status: "succeeded", startedAt: 5 },
+    })
+    storedEnvironments([stored])
+    show()
+    await screen.findByDisplayValue("Tools")
+    const cell = (id: string) => screen.getByTestId(`environment-stat-${id}`)
+    expect(cell("next")).toHaveTextContent("StopsNext run")
+    expect(cell("copy")).toHaveTextContent("ReadyWorking copy")
+    expect(cell("image")).toHaveTextContent("Not decidedImage")
+    expect(cell("instance")).toHaveTextContent("Will not startInstance")
+    fireEvent.click(cell("next"))
+    fireEvent.click(cell("instance"))
+    expect(jump.mock.calls.flat()).toEqual([
+      "project-environment-section-runtime",
+      "project-environment-section-readiness",
+    ])
+  })
 
-    await waitFor(() => expect(saveMock).toHaveBeenCalled())
-    expect(savedEnvironment()).not.toHaveProperty("runtime")
+  it("explains itself where no Host runs anything", async () => {
+    mockPoolHost = false
+    storedEnvironments([stored])
+    show()
+    await screen.findByDisplayValue("Tools")
+    expect(screen.queryByTestId("project-environment-strip")).toBeNull()
+    expect(screen.queryByTestId("project-environment-place")).toBeNull()
+    expect(chapters()).not.toContain("readiness")
+    expect(mockForecast.mock.calls.every(([, request]) => request === null)).toBe(true)
+    expect(mockRuntime).toHaveBeenLastCalledWith("project-1", "/repo", false)
+  })
+
+  it("says from a device that the Host has to approve", async () => {
+    mockHost = { here: false, name: "mac-mini" }
+    storedEnvironments([stored])
+    show()
+    await screen.findByDisplayValue("Tools")
+    expect(screen.getByRole("button", { name: "Save after Host approval" })).toBeInTheDocument()
+    expect(screen.getByText(/Kept on mac-mini\./)).toBeInTheDocument()
+  })
+
+  it("can only be read while the Host cannot be reached", async () => {
+    mockHost = { here: false, name: "mac-mini" }
+    mockReach = "unreachable"
+    storedEnvironments([stored, other])
+    show()
+    expect(await screen.findByLabelText("Environment name")).toBeDisabled()
+    expect(screen.getByTestId("project-environment-read-only")).toHaveTextContent(
+      /^Cannot reach mac-mini\./
+    )
+    for (const radio of screen.getAllByRole("radio")) expect(radio).toBeDisabled()
+    expect(screen.queryByTestId("project-environment-actions")).toBeNull()
+    expect(screen.getByRole("button", { name: /New environment/ })).toBeDisabled()
+    fireEvent.click(screen.getByTestId("project-environment-row-env-2"))
+    expect(await screen.findByDisplayValue("Other")).toBeDisabled()
+  })
+
+  it("asks what new conversations use before the default is switched off", async () => {
+    storedEnvironments([stored, other], "env-1")
+    show()
+    await screen.findByDisplayValue("Tools")
+    fireEvent.click(screen.getByRole("switch", { name: "Enabled" }))
+    expect(save()).toBeDisabled()
+    expect(screen.getByTestId("project-environment-unsaved")).toHaveTextContent(/turn “Tools” off/)
+    expect(screen.queryByRole("checkbox", { name: "Use as project default" })).toBeNull()
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "New conversations use" }), {
+      key: "ArrowDown",
+    })
+    fireEvent.click(screen.getByRole("option", { name: "Other" }))
+    fireEvent.click(save())
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1))
+    expect(saveMock.mock.calls[0][0]).toMatchObject({
+      environment: { isEnabled: false },
+      defaultEnvironmentId: "env-2",
+    })
+  })
+
+  it("shows the newest setup, whoever ran it", async () => {
+    storedEnvironments([stored])
+    mockRuns = [lastRun({ startedAt: 10, completedAt: 20 })]
+    answers({ next: { kind: "off" }, setup: { status: "succeeded", startedAt: 25 } })
+    show()
+    expect(await screen.findByTestId("readiness-copy")).toHaveTextContent("Ready")
+    expect(screen.getByRole("button", { name: "Run setup" })).toBeInTheDocument()
+  })
+
+  it("keeps saying why the tools were left out when there was nothing else to run", async () => {
+    executeMock.mockResolvedValue({
+      success: true,
+      bypassed: false,
+      nothingToRun: true,
+      notices: ["miseNotApproved"],
+    })
+    storedEnvironments([{ ...stored, setupScript: { default: "" } }])
+    show()
+    await screen.findByDisplayValue("Tools")
+    expect(screen.getByTestId("readiness-copy")).toHaveTextContent("Not needed")
+    fireEvent.click(screen.getByRole("button", { name: "Run setup" }))
+    expect(await screen.findByText(/There is no setup to run\. No command/)).toBeInTheDocument()
+    expect(screen.getByTestId("project-environment-notice-miseNotApproved")).toBeInTheDocument()
+  })
+
+  it("lists the repository's configuration while it waits, with the way to it", async () => {
+    mockVerdict = {
+      kind: "unapproved",
+      digest: "d",
+      config: {
+        version: 1,
+        roots: [],
+        defaults: { execution: "local", base: { kind: "localHead" } },
+        setup: { default: "make setup" },
+        actions: [],
+        variables: {},
+        sparsePaths: [],
+        cacheLinks: [],
+        include: [],
+        requiredSecrets: [],
+        capabilities: {},
+      },
+    }
+    storedEnvironments([stored])
+    show()
+    expect(await screen.findByTestId("readiness-config-pending")).toHaveTextContent(
+      /\.cognia\/workspace\.json is not approved/
+    )
   })
 })
 
@@ -361,12 +551,13 @@ describe("setup reuse", () => {
   it("saves an environment that never opted in without a declaration", async () => {
     storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
-    await screen.findByDisplayValue("Node")
+    fireEvent.change(await screen.findByDisplayValue("Node"), { target: { value: "Node 22" } })
 
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
 
     await waitFor(() => expect(saveMock).toHaveBeenCalled())
     expect(savedEnvironment()).not.toHaveProperty("setupReuse")
+    expect(savedEnvironment()).not.toHaveProperty("runtime")
   })
 
   it("translates bootstrap validation from a manual initialization result", async () => {
@@ -719,7 +910,9 @@ describe("the environment list and the editor's guard rails", () => {
     render2()
     await screen.findByDisplayValue("Node")
     fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Edited" } })
-    expect(screen.getByTestId("project-environment-unsaved")).toHaveTextContent("Unsaved changes")
+    expect(screen.getByTestId("project-environment-unsaved")).toHaveTextContent(
+      "changes: Environment name"
+    )
 
     fireEvent.click(screen.getByTestId("project-environment-row-env-2"))
     expect(await screen.findByRole("alertdialog")).toHaveTextContent("Discard unsaved changes?")
@@ -849,7 +1042,7 @@ describe("the environment list and the editor's guard rails", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Could not delete the environment: disk full"
     )
-    expect(screen.getByRole("button", { name: "Save environment" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Run setup" })).toBeEnabled()
   })
 
   it("keeps the edits when the Host refuses them", async () => {
@@ -895,7 +1088,7 @@ describe("the environment list and the editor's guard rails", () => {
     storedEnvironments([stored()])
     mockRuns = [lastRun({ error: "exit 1: pnpm not found" })]
     render2()
-    const shown = await screen.findByTestId("project-environment-last-run")
+    const shown = await screen.findByTestId("project-environment-readiness")
     expect(shown).toHaveTextContent("Last setup: failed")
     expect(shown).toHaveTextContent("exit 1: pnpm not found")
     expect(screen.getByRole("button", { name: "Retry setup" })).toBeInTheDocument()
@@ -906,21 +1099,11 @@ describe("the environment list and the editor's guard rails", () => {
     storedEnvironments([stored()])
     mockRuns = [lastRun({ status: "succeeded", notices: ["miseMissing", "notAKnownNotice"] })]
     render2()
-    const shown = await screen.findByTestId("project-environment-last-run")
+    const shown = await screen.findByTestId("project-environment-readiness")
     expect(shown).toHaveTextContent("mise is not on PATH where setup runs")
     expect(screen.getByTestId("project-environment-notice-miseMissing")).toBeInTheDocument()
     // A key this build has no words for is left out rather than shown raw.
     expect(screen.queryByTestId("project-environment-notice-notAKnownNotice")).toBeNull()
-  })
-
-  it("titles the runtime section with what it promises", async () => {
-    storedEnvironments([stored()])
-    render2()
-    await screen.findByDisplayValue("Node")
-    const section = screen.getByTestId("project-environment-section-runtime")
-    expect(section).toHaveTextContent("Runtime environment")
-    expect(section).toHaveTextContent("Built-in agents are not affected")
-    expect(section).toHaveTextContent("Saved separately")
   })
 })
 
@@ -1155,7 +1338,7 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
     executeMock.mockResolvedValueOnce({ success: true, bypassed: false, stdout: "host-a log" })
 
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
-    expect(await screen.findByTestId("project-environment-last-run")).toHaveTextContent(
+    expect(await screen.findByTestId("project-environment-readiness")).toHaveTextContent(
       "host-a failure"
     )
 
@@ -1175,7 +1358,7 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
     })
 
     expect(screen.queryByTestId("project-environment-run-output")).not.toBeInTheDocument()
-    expect(screen.getByTestId("project-environment-last-run")).toHaveTextContent(
+    expect(screen.getByTestId("project-environment-readiness")).toHaveTextContent(
       "Setup has not run in this workspace yet."
     )
   })
@@ -1224,6 +1407,28 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
     } finally {
       preflightProjectSecretsMock.mockResolvedValue([])
     }
+  })
+
+  it("names a new secret after its variable until the person names it", async () => {
+    const user = userEvent.setup()
+    storedEnvironments([stored()])
+    show()
+    await screen.findByDisplayValue("Node")
+    fireEvent.click(screen.getByTestId("project-secret-create-toggle"))
+    const form = within(await screen.findByTestId("project-secret-create-form"))
+    const variable = form.getByLabelText("Variable name")
+    const name = form.getByLabelText("Host secret name")
+    await user.type(variable, "API_TOKEN")
+    expect(name).toHaveValue("api_token")
+    await user.clear(variable)
+    expect(name).toHaveValue("")
+    await user.click(variable)
+    await user.paste("DATABASE_URL")
+    expect(name).toHaveValue("database_url")
+    await user.clear(name)
+    await user.type(name, "prod/db")
+    await user.type(variable, "_MAIN")
+    expect(name).toHaveValue("prod/db")
   })
 
   it("acquires an interactive adminLease on remote Hosts, handles consent codes, and clears consent on Host switch (F3, F4, F13)", async () => {
@@ -1457,15 +1662,12 @@ describe("a write that needs the person's decision", () => {
     expect(deleteMock.mock.calls[1][0].baseRevision).toBe(4)
   })
 
-  it("asks what follows the default that is switched off, and sends both at once", async () => {
-    storedEnvironments(
-      [
-        stored(),
-        stored({ id: "env-2", name: "Python" }),
-        stored({ id: "env-3", isEnabled: false }),
-      ],
-      "env-1"
-    )
+  it("asks when what is switched off turns out to have become the default", async () => {
+    storedEnvironments([
+      stored(),
+      stored({ id: "env-2", name: "Python" }),
+      stored({ id: "env-3", isEnabled: false }),
+    ])
     saveMock.mockResolvedValueOnce({ ok: false, reason: "default_required" })
     await open()
     fireEvent.click(screen.getByRole("switch", { name: "Enabled" }))
@@ -1492,12 +1694,14 @@ describe("a write that needs the person's decision", () => {
 
   it("can leave the workspace without a default after deleting it", async () => {
     storedEnvironments([stored()], "env-1")
-    deleteMock.mockResolvedValueOnce({ ok: false, reason: "default_required" })
     await open()
     await confirmDelete()
-    fireEvent.click(await screen.findByRole("button", { name: "Continue" }))
-    await waitFor(() => expect(deleteMock).toHaveBeenCalledTimes(2))
-    expect(deleteMock.mock.calls[1][0]).toEqual({
+    // Asked before anything is sent, so a Host's owner approves one change.
+    const question = await screen.findByRole("button", { name: "Continue" })
+    expect(deleteMock).not.toHaveBeenCalled()
+    fireEvent.click(question)
+    await waitFor(() => expect(deleteMock).toHaveBeenCalledTimes(1))
+    expect(deleteMock.mock.calls[0][0]).toEqual({
       projectId: "project-1",
       environmentId: "env-1",
       baseRevision: 1,

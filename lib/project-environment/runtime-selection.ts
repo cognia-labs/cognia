@@ -16,6 +16,8 @@ import {
 import type {
   ProjectEnvironmentPolicy,
   ProjectRuntimeSelection,
+  RunTarget,
+  SandboxTarget,
 } from "@cognia/plugin-contract/types/project-environment"
 
 import { isValidImageDigest } from "./image-reference"
@@ -24,6 +26,12 @@ export const SANDBOX_LIFECYCLE_KINDS = [
   "persistent",
   "ephemeral",
 ] as const satisfies readonly SandboxLifecycleKind[]
+
+/** The run targets that name nothing beside themselves. */
+const PLAIN_TARGETS = ["follow", "auto", "local", "process"] as const satisfies readonly Exclude<
+  RunTarget["kind"],
+  "provider"
+>[]
 
 /** `[a-z0-9][a-z0-9._-]{0,63}` — `spec.rs::is_valid_catalog_id`. */
 export function isValidCatalogEntryId(value: string): boolean {
@@ -66,8 +74,6 @@ export function runtimeSelectionProblems(selection: unknown): RuntimeSelectionPr
     "isolationMinimum",
     "bundlePin",
     "egressPresetIds",
-    "localContainer",
-    "hostProcess",
     "target",
     "updatedAt",
   ])
@@ -145,25 +151,18 @@ export function runtimeSelectionProblems(selection: unknown): RuntimeSelectionPr
     }
   }
 
-  if (selection.target !== undefined) {
-    const target = selection.target
-    if (!isRecord(target)) {
-      add("target", "must be an object")
-    } else if (target.kind === "auto" || target.kind === "local") {
-      if (Object.keys(target).length !== 1) add("target", `${target.kind} takes no other fields`)
-    } else if (target.kind === "provider") {
-      if (typeof target.providerId !== "string" || !isValidSandboxProviderId(target.providerId))
-        add("target.providerId", "must be a provider id")
-      if (Object.keys(target).some((key) => key !== "kind" && key !== "providerId"))
-        add("target", "provider takes only providerId")
-    } else {
-      add("target.kind", "must be auto, local or provider")
-    }
-  }
-
-  for (const flag of ["localContainer", "hostProcess"] as const) {
-    if (selection[flag] !== undefined && typeof selection[flag] !== "boolean")
-      add(flag, "must be a boolean")
+  const target = selection.target
+  if (!isRecord(target)) {
+    add("target", "must be an object")
+  } else if (target.kind === "provider") {
+    if (typeof target.providerId !== "string" || !isValidSandboxProviderId(target.providerId))
+      add("target.providerId", "must be a provider id")
+    if (Object.keys(target).some((key) => key !== "kind" && key !== "providerId"))
+      add("target", "provider takes only providerId")
+  } else if (!(PLAIN_TARGETS as readonly unknown[]).includes(target.kind)) {
+    add("target.kind", "must be follow, auto, local, provider or process")
+  } else if (Object.keys(target).length !== 1) {
+    add("target", `${String(target.kind)} takes no other fields`)
   }
 
   if (typeof selection.updatedAt !== "number" || !Number.isFinite(selection.updatedAt))
@@ -190,43 +189,68 @@ export function assertRuntimeSelection(
   }
 }
 
-/** The two places a project can say its work must be isolated. */
-export interface IsolationInput {
+/** What an environment says about where its work runs. */
+export interface RunPlaceInput {
+  /** Absent: it follows the Host ({@link FOLLOWS_HOST}). */
   runtime?: ProjectRuntimeSelection | undefined
   policy?: ProjectEnvironmentPolicy | undefined
 }
 
-/**
- * Whether an infrastructure fault must refuse this run instead of falling
- * back.
- *
- * Two independent ways to say it, and either is enough:
- *
- * - `runtime.isolationMinimum` — the project named a tier. Falling back to the
- *   unsandboxed path would run at no tier at all.
- * - `policy.requireSandbox` — the project's execution policy (ADR-0144) says
- *   its work must be sandboxed, which predates runtime environments and still
- *   means what it says.
- *
- * The Host adds its own half: a multi-tenant baseline refuses a fallback
- * whatever the client asked for, because falling back there would run
- * untrusted code in the server container beside another tenant's data.
- */
-export function isolationMandatory(input: IsolationInput): boolean {
-  return input.runtime?.isolationMinimum != null || input.policy?.requireSandbox === true
+/** What a project without a selection of its own runs with. */
+export const FOLLOWS_HOST: ProjectRuntimeSelection = {
+  target: { kind: "follow" },
+  source: { kind: "auto" },
+  updatedAt: 0,
 }
 
 /**
- * Whether a project both opts its always-on Host work out to host processes
- * and requires that work to be isolated. A host process runs at no isolation
- * tier, so no placement satisfies both: saving refuses the pair, and an
- * always-on Host never takes the host path for a row that already holds it.
- *
- * Not part of {@link runtimeSelectionProblems}: a desktop ignores
- * `hostProcess`, so there the same row still resolves to a sandbox.
+ * Whether the project requires isolation, wherever its work runs. Either of
+ * the two ways to say it is enough: a tier (`runtime.isolationMinimum`), or the
+ * execution policy (ADR-0144) with `requireSandbox`.
  */
-export function hostProcessConflictsWithIsolation(input: IsolationInput): boolean {
-  return input.runtime?.hostProcess === true && isolationMandatory(input)
+export function isolationRequired(input: RunPlaceInput): boolean {
+  return input.runtime?.isolationMinimum != null || input.policy?.requireSandbox === true
+}
+
+/** What a Host decides by itself about the work it runs. */
+export interface RunHost {
+  /** A container is its default: nobody sits at it. */
+  alwaysOn: boolean
+  /** An organization shares it, so nothing runs outside a container (ADR-0272 §4.2). */
+  multiTenant: boolean
+}
+
+export type RunPlace =
+  /** A process of the Host. */
+  | { kind: "process" }
+  /**
+   * A sandbox. `required`: a run it cannot start stops instead of going on as
+   * a process of the Host.
+   */
+  | { kind: "sandbox"; target: SandboxTarget; required: boolean }
+  | { kind: "refused"; code: "org_host_process_forbidden" | "host_process_isolation_conflict" }
+
+/**
+ * Where an environment's work runs on `host` (ADR-0281 §8). Every entry asks
+ * here: a chat, a scheduled task, a teammate, a paired device's turn, the
+ * container shell and the settings preview.
+ *
+ * Nothing is dropped silently. A project that asks for a Host process and also
+ * requires isolation, or asks for one on a shared Host, is refused.
+ */
+export function decideRunPlace(input: RunPlaceInput, host: RunHost): RunPlace {
+  const { target } = input.runtime ?? FOLLOWS_HOST
+  const isolated = isolationRequired(input)
+  if (target.kind === "process") {
+    if (host.multiTenant) return { kind: "refused", code: "org_host_process_forbidden" }
+    if (isolated) return { kind: "refused", code: "host_process_isolation_conflict" }
+    return { kind: "process" }
+  }
+  if (target.kind !== "follow") return { kind: "sandbox", target, required: true }
+  const required = isolated || host.multiTenant
+  return required || host.alwaysOn
+    ? { kind: "sandbox", target: { kind: "auto" }, required }
+    : { kind: "process" }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

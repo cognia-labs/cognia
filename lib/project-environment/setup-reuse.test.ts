@@ -272,7 +272,7 @@ describe("latestSetupRun / recordAllowsReuse", () => {
     ...overrides,
   })
   const latest = (runs: ProjectEnvironmentRun[], hostKey = "local") =>
-    latestSetupRun(runs, "/root", "managedWorktree", hostKey)
+    latestSetupRun(runs, { executionRoot: "/root", scope: "managedWorktree", hostKey })
 
   it("picks the latest finished run for the same normalized root and scope", () => {
     expect(

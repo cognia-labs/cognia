@@ -122,7 +122,7 @@ describe("with another Host driven", () => {
   })
 })
 
-it("gives the last setup of each environment on one Host", async () => {
+it("gives the last setup of each environment in one place", async () => {
   const run = (id: string, hostKey: string, startedAt: number) =>
     ({
       id,
@@ -139,7 +139,9 @@ it("gives the last setup of each environment on one Host", async () => {
     run("last", "local", 2),
     run("elsewhere", "other", 3),
   ])
-  const { result } = renderHook(() => useLastEnvironmentRuns("app", "local"))
+  const { result } = renderHook(() =>
+    useLastEnvironmentRuns("app", { hostKey: "local", executionRoot: "/repo/", scope: "local" })
+  )
   expect(result.current.size).toBe(0)
   await waitFor(() => expect(result.current.get("one")?.id).toBe("last"))
 })

@@ -1,8 +1,8 @@
 //! The desktop's remote sandboxes (ADR-0221 G7, G10).
 //!
 //! A desktop installs the same sandbox pool a server does, with remote
-//! providers only (its local containers are a separate, still-dormant
-//! switch). What a server reads from `COGNIA_SANDBOX_PROVIDERS_FILE` and its
+//! providers and, when `local_docker_enabled`, its own Docker driver. What a
+//! server reads from `COGNIA_SANDBOX_PROVIDERS_FILE` and its
 //! environment, a desktop reads from the "Remote sandboxes" settings section:
 //! one document in the app's data directory
 //! ([`cognia_sandbox_pool::desktop::SETTINGS_FILE`]) plus provider credentials

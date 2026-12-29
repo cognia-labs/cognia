@@ -5432,6 +5432,191 @@
         "$ref": "#/$defs/HostConsentRequest"
       }
     },
+    "RunTarget": {
+      "description": "packages/plugin-contract/src/types/project-environment.ts",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "enum": ["follow", "auto", "local", "process"] } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "providerId"],
+          "properties": { "kind": { "const": "provider" }, "providerId": { "type": "string" } },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "RunForecast": {
+      "description": "lib/sandbox/run-forecast.ts",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "const": "off" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "tier",
+            "image",
+            "imageFrom",
+            "size",
+            "network",
+            "specDigest",
+            "notices"
+          ],
+          "properties": {
+            "kind": { "const": "placed" },
+            "target": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["kind", "reason"],
+                  "properties": {
+                    "kind": { "const": "local" },
+                    "reason": { "enum": ["requested", "attests-tier"] }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "providerId", "reason"],
+                  "properties": {
+                    "kind": { "const": "remote" },
+                    "providerId": { "type": "string" },
+                    "reason": { "enum": ["requested", "default-provider", "local-full"] }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "provider": { "type": "string" },
+            "tier": { "enum": ["container", "gvisor", "vm"] },
+            "image": { "type": ["string", "null"] },
+            "imageFrom": {
+              "enum": ["project-setting", "repo-declaration", "deployment-default"]
+            },
+            "size": { "type": "string" },
+            "specDigest": { "type": "string" },
+            "network": { "enum": ["off", "allowlist", "on"] },
+            "notices": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["code"],
+                "properties": {
+                  "code": { "type": "string" },
+                  "detail": { "type": "object", "additionalProperties": true }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "code", "notices"],
+          "properties": {
+            "kind": { "const": "fallback" },
+            "code": { "type": "string" },
+            "notices": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["code"],
+                "properties": {
+                  "code": { "type": "string" },
+                  "detail": { "type": "object", "additionalProperties": true }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "code", "notices"],
+          "properties": {
+            "kind": { "const": "refused" },
+            "code": { "type": "string" },
+            "detail": { "type": "object", "additionalProperties": true },
+            "notices": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["code"],
+                "properties": {
+                  "code": { "type": "string" },
+                  "detail": { "type": "object", "additionalProperties": true }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "message"],
+          "properties": { "kind": { "const": "failed" }, "message": { "type": "string" } },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "RunResult": {
+      "description": "lib/sandbox/run-result.ts",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "const": "process" }, "fallback": { "type": "string" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "sandbox" },
+            "tier": { "enum": ["container", "gvisor", "vm"] },
+            "provider": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "code"],
+          "properties": {
+            "kind": { "const": "refused" },
+            "code": { "type": "string" },
+            "detail": { "type": "object", "additionalProperties": true }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "not_started" },
+            "code": { "type": "string" },
+            "message": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "const": "starting" } },
+          "additionalProperties": false
+        }
+      ]
+    },
     "ProjectEnvironment": {
       "type": "object",
       "description": "packages/plugin-contract/src/types/project-environment.ts",
@@ -23261,6 +23446,67 @@
             "$ref": "#/$defs/ProjectEnvironment"
           }
         }
+      },
+      "additionalProperties": false
+    },
+    "project_environment_preview": {
+      "type": "object",
+      "description": "What the next run in an environment would do on this host (lib/sandbox/run-forecast.ts). `places`, `instances` and `setup` only for settings being edited, `last` only for a conversation's external agent.",
+      "required": ["host", "next"],
+      "properties": {
+        "host": {
+          "type": "object",
+          "required": ["alwaysOn", "multiTenant"],
+          "properties": {
+            "alwaysOn": { "type": "boolean" },
+            "multiTenant": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        "next": { "$ref": "#/$defs/RunForecast" },
+        "unattended": { "$ref": "#/$defs/RunForecast" },
+        "tools": { "$ref": "#/$defs/RunForecast" },
+        "places": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["target", "forecast"],
+            "properties": {
+              "target": { "$ref": "#/$defs/RunTarget" },
+              "forecast": { "$ref": "#/$defs/RunForecast" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "instances": {
+          "type": "object",
+          "required": ["running", "outdated", "waiting"],
+          "properties": {
+            "running": { "type": "integer" },
+            "outdated": { "type": "integer" },
+            "waiting": { "type": "integer" },
+            "last": {
+              "type": "object",
+              "required": ["reason", "endedAtMs"],
+              "properties": { "reason": { "type": "string" }, "endedAtMs": { "type": "integer" } },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "setup": {
+          "type": "object",
+          "required": ["status", "startedAt"],
+          "properties": {
+            "status": { "enum": ["running", "succeeded", "failed", "bypassed", "cancelled"] },
+            "startedAt": { "type": "integer" },
+            "completedAt": { "type": "integer" },
+            "error": { "type": "string" },
+            "notices": { "type": "array", "items": { "type": "string" } }
+          },
+          "additionalProperties": false
+        },
+        "last": { "$ref": "#/$defs/RunResult" }
       },
       "additionalProperties": false
     },

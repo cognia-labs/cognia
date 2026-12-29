@@ -4,11 +4,18 @@ import "fake-indexeddb/auto"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
 
+const catalog = jest.fn()
+jest.mock("@/lib/project-environment/environment-client", () => ({
+  ...jest.requireActual("@/lib/project-environment/environment-client"),
+  fetchEnvironmentCatalog: () => catalog(),
+}))
+
 import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
 import {
   __resetRuntimeSnapshotForTesting,
   setRuntimeSnapshot,
 } from "@/lib/runtime/runtime-snapshot-store"
+import { FOLLOWS_HOST } from "@/lib/project-environment/runtime-selection"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 
@@ -44,9 +51,7 @@ const environment = async (hostProcess: boolean) => {
     actions: [],
     variables: {},
     keyringReferences: [],
-    ...(hostProcess
-      ? { runtime: { source: { kind: "auto" as const }, hostProcess, updatedAt: 1 } }
-      : {}),
+    ...(hostProcess ? { runtime: { ...FOLLOWS_HOST, target: { kind: "process" as const } } } : {}),
     revision: 1,
     createdAt: 1,
     updatedAt: 1,
@@ -57,6 +62,7 @@ const show = (chat: ChatSession | null = session) =>
 
 let disableDbRuntime: () => void
 beforeEach(() => {
+  catalog.mockReset().mockResolvedValue({ multiTenant: false })
   disableDbRuntime = __enableDbRuntimeForTesting()
   __resetDbForTesting()
   useProjectStore.setState({ projects: [], activeProjectId: "p1" })
@@ -76,13 +82,26 @@ it("follows the settings on this machine and on a paired desktop", () => {
   expect(show().current).toEqual({ state: "off", decidedByHost: false })
 })
 
-it("shows the container of a paired always-on Host, and its opt-out when that changes", async () => {
+it("shows the container of a paired always-on Host, and its process when that is set", async () => {
   await environment(false)
   act(() => pairWith("headless"))
   const result = show()
   expect(result.current).toEqual({ state: "container", decidedByHost: true })
   await act(() => environment(true))
   await waitFor(() => expect(result.current).toEqual({ state: "off", decidedByHost: false }))
+})
+
+it("does not call a Host process unsandboxed where the Host keeps it in a container, or cannot say", async () => {
+  await environment(true)
+  catalog.mockResolvedValue({ multiTenant: true })
+  act(() => pairWith("headless"))
+  const shared = show()
+  await waitFor(() => expect(catalog).toHaveBeenCalled())
+  expect(shared.current).toEqual({ state: "container", decidedByHost: true })
+
+  catalog.mockRejectedValue(new Error("offline"))
+  const unknown = show()
+  await waitFor(() => expect(unknown.current).toEqual({ state: "host", decidedByHost: true }))
 })
 
 it("answers for the next chat of the active project on the welcome", async () => {

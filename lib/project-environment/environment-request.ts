@@ -11,6 +11,7 @@ import type {
   ProjectEnvironmentDefinition,
   SaveProjectEnvironmentInput,
 } from "@/lib/db/project-environments"
+import type { EnvironmentForecastRequest } from "@/lib/workspace/environment-forecast"
 import type {
   ProjectEnvironmentBootstrapAgent,
   ProjectRuntimeSelection,
@@ -61,7 +62,7 @@ const policy = z.strictObject({
 
 /**
  * The runtime selection and the bootstrap Agent have validators of their own,
- * which every save runs (`assertEnvironmentDefinition`).
+ * which every save (`assertEnvironmentDefinition`) and every run performs.
  */
 const checkedOnSave = z.record(z.string(), z.unknown())
 
@@ -116,6 +117,24 @@ export const ENVIRONMENT_REQUESTS = {
   }),
   save: z.strictObject({ environment: definition, ...write }),
   delete: z.strictObject({ projectId: id, environmentId: id, ...write }),
+  /** What the next run would do (`lib/workspace/environment-forecast.ts`). */
+  preview: z.strictObject({
+    projectId: id.optional(),
+    sessionId: id.optional(),
+    agentId: id.optional(),
+    environment: z
+      .discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("none") }),
+        z.strictObject({ kind: z.literal("environment"), environmentId: id }),
+      ])
+      .optional(),
+    draft: z
+      .strictObject({
+        runtime: (checkedOnSave as unknown as z.ZodType<ProjectRuntimeSelection>).optional(),
+        policy: policy.optional(),
+      })
+      .optional(),
+  }),
   /** The set a workspace takes along to a Host that does not have it. */
   definitions: z.array(definition).max(100),
 }
@@ -146,6 +165,10 @@ export function parseEnvironmentDelete(raw: unknown): DeleteProjectEnvironmentIn
 /** Which workspace a device asks about: by id, or by the folder it works in. */
 export function parseEnvironmentList(raw: unknown): { projectId?: string; rootPath?: string } {
   return parsed(ENVIRONMENT_REQUESTS.list, requestOf(raw))
+}
+
+export function parseEnvironmentPreview(raw: unknown): EnvironmentForecastRequest {
+  return parsed(ENVIRONMENT_REQUESTS.preview, requestOf(raw))
 }
 
 export function parseEnvironmentDefinitions(raw: unknown): ProjectEnvironmentDefinition[] {

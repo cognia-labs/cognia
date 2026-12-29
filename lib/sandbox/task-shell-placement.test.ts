@@ -6,6 +6,7 @@ import {
   type TaskShellPlacementSources,
 } from "./task-shell-placement"
 import { createManagedWorkspaceContext } from "@/lib/task-workspace/managed-workspace"
+import { FOLLOWS_HOST } from "@/lib/project-environment/runtime-selection"
 import { useProjectStore } from "@/stores/project/project-store"
 
 const placement = { kind: "container", spec: { specDigest: "sha256:abc" } } as never
@@ -51,7 +52,7 @@ describe("resolveTaskShellPlacement", () => {
         session: async () => ({ projectId: "project-default", executionContext: context }),
         project,
       },
-      { runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 }, policy: undefined }
+      { runtime: { ...FOLLOWS_HOST, target: { kind: "process" } }, policy: undefined }
     )
     try {
       await expect(
@@ -68,7 +69,7 @@ describe("resolveTaskShellPlacement", () => {
       })
       expect(project).not.toHaveBeenCalled()
       await expect(scoped.selection("project-default")).resolves.toEqual({
-        runtime: { source: { kind: "auto" }, isolationMinimum: "container", updatedAt: 0 },
+        runtime: FOLLOWS_HOST,
         policy: undefined,
       })
       expect(base.selection).not.toHaveBeenCalled()
@@ -109,12 +110,9 @@ describe("resolveTaskShellPlacement", () => {
             notices: [],
           },
           {
-            runtime: {
-              source: { kind: "auto" },
-              updatedAt: 1,
-              target: { kind: "provider", providerId: "cloud" },
-            },
-            policy: undefined,
+            kind: "sandbox",
+            target: { kind: "provider", providerId: "cloud" },
+            required: true,
           },
           request,
           { remoteWorkspace }
@@ -126,7 +124,7 @@ describe("resolveTaskShellPlacement", () => {
     expect(remoteWorkspace).not.toHaveBeenCalled()
   })
 
-  it("passes an explicit choice of no environment through selection", async () => {
+  it("asks for the conversation's own choice, with the sources every entry uses", async () => {
     const environment = { kind: "none" as const }
     const { all, prepare, base } = sources({
       session: async () => ({
@@ -135,29 +133,9 @@ describe("resolveTaskShellPlacement", () => {
       }),
     })
     await resolveTaskShellPlacement({ sessionId: "s1", workspaceRoot: "/w" }, all)
-    const [request, scoped] = prepare.mock.calls[0]
-    await scoped.selection(request.projectId, request.environment)
-    expect(base.selection).toHaveBeenCalledWith("p1", environment)
-  })
-
-  it("gives a project with no runtime selection the deployment default", async () => {
-    const { all, prepare } = setup()
-    await resolveTaskShellPlacement({ sessionId: "s1", workspaceRoot: "/w" }, all)
-    const runEnvironment = prepare.mock.calls[0][1]
-    await expect(runEnvironment.selection("p1")).resolves.toEqual({
-      runtime: { source: { kind: "auto" }, updatedAt: 0 },
-      policy: undefined,
-    })
-  })
-
-  it("keeps a project's own selection", async () => {
-    const runtime = { source: { kind: "catalog", catalogEntryId: "node" }, updatedAt: 3 } as const
-    const { all, prepare } = sources({}, { runtime, policy: { requiredRuntimeCapabilities: [] } })
-    await resolveTaskShellPlacement({ sessionId: "s1", workspaceRoot: "/w" }, all)
-    await expect(prepare.mock.calls[0][1].selection("p1")).resolves.toEqual({
-      runtime,
-      policy: { requiredRuntimeCapabilities: [] },
-    })
+    const [request, used] = prepare.mock.calls[0]
+    expect(request.environment).toEqual(environment)
+    expect(used).toBe(base)
   })
 
   it("falls back to the session's legacy project id", async () => {

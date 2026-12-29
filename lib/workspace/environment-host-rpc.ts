@@ -1,7 +1,7 @@
 /**
- * `project_environment_list`, `_save` and `_delete` on the Host that owns the
- * environments (ADR-0281). The RPC layer has checked that the Host's owner
- * approved exactly this change.
+ * `project_environment_list`, `_preview`, `_save` and `_delete` on the Host that
+ * owns the environments (ADR-0281). For the two writes the RPC layer has checked
+ * that the Host's owner approved exactly this change.
  */
 
 import {
@@ -19,8 +19,10 @@ import {
   HostRequestInvalidError,
   parseEnvironmentDelete,
   parseEnvironmentList,
+  parseEnvironmentPreview,
   parseEnvironmentSave,
 } from "@/lib/project-environment/environment-request"
+import type { EnvironmentForecast } from "@/lib/sandbox/run-forecast"
 import { findProjectByRoot } from "@/lib/workspace/project-transfer"
 
 /** What the Host has for one workspace. `project` is null when it has no such workspace. */
@@ -29,13 +31,21 @@ export interface HostEnvironments extends WorkspaceEnvironments {
 }
 
 export type EnvironmentHostCommand =
-  "project_environment_list" | "project_environment_save" | "project_environment_delete"
+  | "project_environment_list"
+  | "project_environment_preview"
+  | "project_environment_save"
+  | "project_environment_delete"
 
 export async function handleEnvironmentCommand(
   command: EnvironmentHostCommand,
   payload: unknown
-): Promise<HostEnvironments | EnvironmentWriteResult> {
+): Promise<HostEnvironments | EnvironmentForecast | EnvironmentWriteResult> {
   if (command === "project_environment_list") return listForDevice(payload)
+  if (command === "project_environment_preview") {
+    const request = parseEnvironmentPreview(payload)
+    const { forecastHere } = await import("@/lib/workspace/environment-forecast")
+    return forecastHere(request)
+  }
   const job =
     command === "project_environment_save"
       ? () => saveProjectEnvironment(parseEnvironmentSave(payload))

@@ -24,7 +24,7 @@ description: Change Cognia's Dexie (IndexedDB) schema in lib/db/schema.ts safely
    `pnpm db:governance:write`. It refuses a changed table at an unchanged
    version, a lower version, and a table that was left out.
 4. **Data backfills:** ask the user before adding an `.upgrade()` step. Only the
-   v240–v242 and v298 versions carry one; the others declare stores alone, so
+   v240–v242, v298 and v304 versions carry one; the others declare stores alone, so
    rows written before the change must stay readable without the new field.
    Declare such a step with `.stores(CURRENT_SCHEMA)`: Dexie ends it by deleting
    every store the step does not declare. A

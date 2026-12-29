@@ -6,11 +6,13 @@ import type { Character, ChatSession } from "@cognia/agent-config-types"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { useProjectEnvironments } from "@/hooks/workspace/use-project-environments"
 import { runsOnAlwaysOnHost } from "@/lib/chat/session-host-binding"
+import { fetchEnvironmentCatalog } from "@/lib/project-environment/environment-client"
 import {
   hostChatWork,
   resolveChatSandboxState,
   type ChatSandboxState,
 } from "@/lib/sandbox/chat-sandbox-state"
+import { isSharedHost } from "@/lib/sandbox/run-host"
 import { sshWorkspaceBindingOf } from "@/lib/terminal/ssh-workspace-binding"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -46,7 +48,9 @@ export function useChatSandboxState(
   const work = useLiveQuery(
     () =>
       onHost
-        ? hostChatWork(session ?? { projectId }, { environments, defaultEnvironmentId })
+        ? hostChatWork(session ?? { projectId }, { environments, defaultEnvironmentId }, () =>
+            isSharedHost(fetchEnvironmentCatalog)
+          )
         : undefined,
     [onHost, session?.id, session?.executionContext, projectId, environments, defaultEnvironmentId]
   )

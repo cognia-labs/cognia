@@ -1,24 +1,18 @@
 /**
- * Where an always-on Host starts an external agent for dispatched work
- * (ADR-0224).
+ * Where a Host starts an external agent for dispatched work (ADR-0224): a phone
+ * turn on a Host agent, a scheduled external-agent task, an external teammate, a
+ * delegation, and a plugin's external subagent or agent call.
  *
  * The interactive lane resolves a project's runtime environment before it
- * connects an agent (`ensureExternalAgentReady`). Every other surface on a
- * headless Host calls this first, so the agent's process starts in the
- * project's runtime environment, or the deployment default when the project
- * selected none. Those surfaces are a phone turn on a Host agent, a scheduled
- * external-agent task, an external teammate, a delegation, and a plugin's
- * external subagent or agent call.
+ * connects an agent (`ensureExternalAgentReady`). These surfaces call this
+ * first, and both go through `placeAgentRun`, so the same project gets the same
+ * place and the same refusal whoever started the work.
  *
  * - The project comes from the run (its session) or from the working
  *   directory it runs in.
- * - A project that opted out (`ProjectRuntimeSelection.hostProcess`) keeps
- *   the host path, inside the mandatory agent launcher sandbox. So does a run
- *   with no project, which has no workspace a container could mount. Both
- *   clear any stale placement, so an agent left in a container is restarted
- *   on the host.
- * - An opt-out on a project that also requires isolation is refused: neither
- *   setting is silently dropped.
+ * - A run with no project has no workspace a container could mount, so it is a
+ *   process of the Host, inside the mandatory agent launcher sandbox. A shared
+ *   Host refuses it.
  * - A refusal stops the run before any process starts.
  * - An agent already running somewhere other than where this run belongs is
  *   restarted where it belongs.
@@ -26,17 +20,12 @@
 
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { isTauri } from "@/lib/tauri"
-import { hostProcessConflictsWithIsolation } from "@/lib/project-environment/runtime-selection"
 import type { ResolutionSurface } from "@/lib/project-environment/resolve-environment-spec"
 import { allRootPaths } from "@/lib/workspace/roots"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 
-import {
-  isolationMandatory,
-  type PlacementProjectInput,
-  type SandboxPlacementOutcome,
-} from "./environment-placement"
+import type { SandboxPlacementOutcome } from "./environment-placement"
 import { isPathUnderRoot } from "./policy-bridge"
 import type { RunEnvironmentRequest, RunEnvironmentSources } from "./run-environment"
 
@@ -54,27 +43,17 @@ export interface HostAgentRunInput {
   projectPath?: string
   /** Defaults to `unattended`: nobody is at the Host to approve a notice. */
   surface?: ResolutionSurface
-  /** ADR-0272 §4.2: multi-tenant organization mode forbids hostProcess & no-project fallback. */
-  multiTenant?: boolean
 }
 
 export type HostAgentPlacement =
-  /** Not an always-on Host: nothing was resolved or changed. */
-  | { kind: "not-a-host" }
-  /** The agent runs on the host path; any stale placement was cleared. */
-  | { kind: "host-process"; reason: "opted-out" | "no-project" }
-  | { kind: "resolved"; outcome: SandboxPlacementOutcome }
+  /** The caller's surface is not served by this Host: nothing was resolved or changed. */
+  { kind: "not-a-host" } | { kind: "resolved"; outcome: SandboxPlacementOutcome }
 
 type HostProject = Pick<Project, "id" | "roots">
 
 export interface HostAgentPlacementSources {
   isHost(): boolean
-  /** A plain Desktop project runs locally unless it selected a runtime. */
-  desktop?: boolean
-  /** True when this Host runs in multi-tenant organization mode (ADR-0272 F09/§4.2). */
-  isMultiTenant?(): boolean | Promise<boolean>
   projects(): Promise<readonly HostProject[]>
-  selection(projectId: string, environment?: EnvironmentChoice): Promise<PlacementProjectInput>
   runEnvironment(): Promise<RunEnvironmentSources>
   place(
     request: RunEnvironmentRequest,
@@ -103,66 +82,23 @@ export async function placeHostAgentRun(
 ): Promise<HostAgentPlacement> {
   if (!sources.isHost()) return { kind: "not-a-host" }
   const projects = await sources.projects()
-  const isMultiTenant =
-    input.multiTenant === true || (await Promise.resolve(sources.isMultiTenant?.())) === true
+  const path = input.projectPath ?? input.cwd
   const project = input.projectId
     ? projects.find((candidate) => candidate.id === input.projectId)
-    : (input.projectPath ?? input.cwd)
-      ? projectForCwd(projects, (input.projectPath ?? input.cwd)!)
+    : path
+      ? projectForCwd(projects, path)
       : undefined
   const projectId = project?.id ?? input.projectId
+  const runEnvironment = await sources.runEnvironment()
   if (!projectId) {
-    if (isMultiTenant) {
+    if ((await runEnvironment.host(runEnvironment.catalog)).multiTenant) {
       return {
         kind: "resolved",
-        outcome: {
-          kind: "refused",
-          code: "org_host_process_forbidden",
-          detail: { reason: "no_project_fallback_forbidden" },
-          notices: [],
-        },
+        outcome: { kind: "refused", code: "org_host_process_forbidden", notices: [] },
       }
     }
     await sources.runOnHost(input.agentId, input.cwd)
-    return { kind: "host-process", reason: "no-project" }
-  }
-  // Only an always-on Host honours hostProcess. Desktop uses the project's
-  // actual runtime selection below. An unreadable selection is never an opt-out.
-  const selected = sources.desktop
-    ? undefined
-    : await sources.selection(projectId, input.environment).catch(() => undefined)
-  if (selected?.runtime?.hostProcess === true) {
-    if (isMultiTenant) {
-      return {
-        kind: "resolved",
-        outcome: {
-          kind: "refused",
-          code: "org_host_process_forbidden",
-          detail: { reason: "host_process_opt_out_forbidden" },
-          notices: [],
-        },
-      }
-    }
-    if (hostProcessConflictsWithIsolation(selected)) {
-      return {
-        kind: "resolved",
-        outcome: { kind: "refused", code: "host_process_isolation_conflict", notices: [] },
-      }
-    }
-    await sources.runOnHost(input.agentId, input.cwd)
-    return { kind: "host-process", reason: "opted-out" }
-  }
-  const base = await sources.runEnvironment()
-  const runEnvironment: RunEnvironmentSources = {
-    ...base,
-    selection: async (id, environment) => {
-      const resolved = await base.selection(id, environment)
-      // On an always-on Host a container is the default, not an opt-in.
-      return resolved.runtime ||
-        (sources.desktop && !isMultiTenant && !isolationMandatory(resolved))
-        ? resolved
-        : { ...resolved, runtime: { source: { kind: "auto" }, updatedAt: 0 } }
-    },
+    return { kind: "resolved", outcome: { kind: "off" } }
   }
   const outcome = await sources.place(
     {
@@ -186,8 +122,7 @@ export interface HostAgentManager {
 
 /**
  * Place the run, refuse it when its environment is refused, and restart a
- * connected agent that is running somewhere else. A no-op off an always-on
- * Host.
+ * connected agent that is running somewhere else.
  */
 export async function ensureHostAgentPlacement(
   input: HostAgentRunInput,
@@ -196,8 +131,7 @@ export async function ensureHostAgentPlacement(
 ): Promise<HostAgentPlacement> {
   const placement = await placeHostAgentRun(input, sources)
   if (placement.kind === "not-a-host") return placement
-  const outcome: SandboxPlacementOutcome =
-    placement.kind === "resolved" ? placement.outcome : { kind: "off" }
+  const { outcome } = placement
   const { agentNeedsRespawn, RunEnvironmentRefusedError } = await import("./run-environment")
   if (outcome.kind === "refused") {
     const message = await import("./environment-outcome-message")
@@ -232,8 +166,7 @@ export async function placeDispatchedAgent(
   manager: HostAgentManager,
   context?: DispatchedAgentContext
 ): Promise<void> {
-  const headless = isHeadlessHost()
-  if (!headless && !isTauri()) return
+  if (!isHeadlessHost() && !isTauri()) return
   const input: HostAgentRunInput = {
     agentId,
     ...(cwd ? { cwd } : {}),
@@ -241,12 +174,11 @@ export async function placeDispatchedAgent(
     ...(context?.environment ? { environment: context.environment } : {}),
     ...(context?.projectPath ? { projectPath: context.projectPath } : {}),
   }
-  // Desktop only differs in the default selection. A refusal or failed
-  // placement must stop dispatch before the caller starts an agent.
+  // A refusal or failed placement must stop dispatch before the caller starts
+  // an agent.
   await ensureHostAgentPlacement(input, manager, {
     ...defaultHostAgentPlacementSources(),
     isHost: () => true,
-    desktop: !headless,
   })
 }
 
@@ -278,19 +210,6 @@ export function withHostRoots<T extends HostProject>(
 export function defaultHostAgentPlacementSources(): HostAgentPlacementSources {
   return {
     isHost: isHeadlessHost,
-    isMultiTenant: async () => {
-      if (
-        typeof process !== "undefined" &&
-        process.env?.COGNIA_DEPLOYMENT_MODE === "multi-tenant"
-      ) {
-        return true
-      }
-      const { defaultRunEnvironmentSources } = await import("./run-environment")
-      const catalog = await defaultRunEnvironmentSources()
-        .catalog()
-        .catch(() => undefined)
-      return catalog?.multiTenant === true
-    },
     projects: async () => {
       const [{ useProjectStore }, { knownHostRoots }, { getDb }] = await Promise.all([
         import("@/stores/project/project-store"),
@@ -322,10 +241,6 @@ export function defaultHostAgentPlacementSources(): HostAgentPlacementSources {
         ...knownHostRoots(projectId),
         ...(checkouts.get(projectId) ?? []),
       ])
-    },
-    selection: async (projectId, environment) => {
-      const { defaultRunEnvironmentSources } = await import("./run-environment")
-      return defaultRunEnvironmentSources().selection(projectId, environment)
     },
     runEnvironment: async () => {
       const { defaultRunEnvironmentSources } = await import("./run-environment")

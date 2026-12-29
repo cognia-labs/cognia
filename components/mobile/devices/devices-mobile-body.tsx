@@ -93,7 +93,19 @@ export function DevicesMobileBody() {
   const router = useRouter()
   const { rows, summary, loading, hostUnreachable, refresh } = useDeviceRows()
   const actions = useDeviceGrantActions(refresh)
-  const { refreshing, run: runRefresh } = useRefreshing(refresh)
+  // ADR-0245: a restricted paired device can only browse the workspaces it
+  // was granted; this is its way in.
+  const { workspaces: grantedWorkspaces, refresh: refreshGranted } = useGrantedWorkspaces()
+  const refreshAll = useCallback(async () => {
+    await Promise.all([refresh(), refreshGranted()])
+  }, [refresh, refreshGranted])
+  const { refreshing, run: runRefresh } = useRefreshing(refreshAll)
+  const onRefresh = () =>
+    runRefresh().catch((error: unknown) => {
+      toast.error(t("actions.refreshFailed"), {
+        description: error instanceof Error ? error.message : String(error),
+      })
+    })
 
   /**
    * The detail page is opened by a tap or a deep link, not by the store's
@@ -127,8 +139,6 @@ export function DevicesMobileBody() {
   // ADR-0215: a new device waits for a sync approval (only in builds with account sync).
   const syncApprovalWaiting =
     useAccountSyncStore((state) => state.incoming.length > 0) && accountSyncEnabled()
-  // ADR-0245: a restricted paired device's way in to its granted workspaces.
-  const grantedWorkspaces = useGrantedWorkspaces().workspaces
 
   const onSelect = useCallback(
     (ref: string) => {
@@ -196,13 +206,7 @@ export function DevicesMobileBody() {
             className="size-9"
             aria-label={refreshing ? t("actions.refreshing") : t("actions.refresh")}
             disabled={refreshing}
-            onClick={() =>
-              void runRefresh().catch((error: unknown) =>
-                toast.error(t("actions.refreshFailed"), {
-                  description: error instanceof Error ? error.message : String(error),
-                })
-              )
-            }
+            onClick={() => void onRefresh()}
             data-testid="mobile-devices-refresh"
           >
             <RefreshCwIcon className={cn("size-4", refreshing && "motion-safe:animate-spin")} />
@@ -253,7 +257,7 @@ export function DevicesMobileBody() {
           </DropdownMenu>
         </header>
 
-        <PullToRefresh onRefresh={refresh} className="min-h-0 flex-1">
+        <PullToRefresh onRefresh={onRefresh} className="min-h-0 flex-1">
           <DeviceListPane
             rows={rows}
             loading={loading}

@@ -69,6 +69,14 @@ describe("work branches", () => {
     expect(isValidBranchName(workBranchFor("x".repeat(500)))).toBe(true)
   })
 
+  it("differ for two copies of one project, however the folder is written", () => {
+    const first = workBranchFor("codex", "/worktrees/1")
+    expect(first).toMatch(/^cognia\/codex-[0-9a-f]+$/)
+    expect(workBranchFor("codex", "/worktrees/1/")).toBe(first)
+    expect(workBranchFor("codex", "/worktrees/2")).not.toBe(first)
+    expect(isValidBranchName(workBranchFor("x".repeat(500), "/worktrees/1"))).toBe(true)
+  })
+
   it("mirror the Host's branch grammar", () => {
     for (const valid of ["main", "feature/x", "release-1.2"])
       expect(isValidBranchName(valid)).toBe(true)

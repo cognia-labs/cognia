@@ -1750,8 +1750,6 @@
         "ssh": "SSH 工作区"
       },
       "placement": {
-        "local": "本机",
-        "remoteHost": "远程主机 · {label}",
         "lightweightSsh": "轻量 SSH · {label}"
       },
       "tiers": {

@@ -16,6 +16,7 @@ import {
   handoffProject,
   transferredEnvironments,
 } from "@/lib/workspace/project-transfer"
+import { FOLLOWS_HOST } from "@/lib/project-environment/runtime-selection"
 import { useProjectStore } from "@/stores/project/project-store"
 
 import { hostChatWork, resolveChatSandboxState } from "./chat-sandbox-state"
@@ -64,7 +65,7 @@ describe("resolveChatSandboxState", () => {
     const off = { ...session, sandboxEnabled: false }
     expect(resolveChatSandboxState({ session: off, hostWork: "container" })).toBe("container")
     expect(resolveChatSandboxState({ session: off, hostWork: "unknown" })).toBe("host")
-    // A project that opted out follows the settings again.
+    // A project whose work is a process of the Host follows the settings again.
     expect(resolveChatSandboxState({ session: off, hostWork: "host-process" })).toBe("off")
   })
 })
@@ -84,7 +85,8 @@ describe("hostChatWork", () => {
     updatedAt: 1,
     ...over,
   })
-  const hostProcess = { source: { kind: "auto" as const }, hostProcess: true, updatedAt: 1 }
+  const hostProcess = { ...FOLLOWS_HOST, target: { kind: "process" as const } }
+  const alone = async () => false
   const chat = { id: "s1", projectId: "p1" }
 
   let disableDbRuntime: () => void
@@ -103,14 +105,27 @@ describe("hostChatWork", () => {
     environments,
   })
 
-  it("is a container unless the project opted out", async () => {
+  it("is a container unless the project is set to a Host process", async () => {
     const nothing = { defaultEnvironmentId: null, environments: [] }
-    expect(await hostChatWork(chat, nothing)).toBe("container")
-    expect(await hostChatWork(null, nothing)).toBe("container")
-    expect(await hostChatWork(chat, kept(environment()))).toBe("container")
-    expect(await hostChatWork(chat, kept(environment({ runtime: hostProcess })))).toBe(
+    const shared = jest.fn(alone)
+    expect(await hostChatWork(chat, nothing, shared)).toBe("container")
+    expect(await hostChatWork(null, nothing, shared)).toBe("container")
+    expect(await hostChatWork(chat, kept(environment()), shared)).toBe("container")
+    expect(shared).not.toHaveBeenCalled()
+    expect(await hostChatWork(chat, kept(environment({ runtime: hostProcess })), shared)).toBe(
       "host-process"
     )
+  })
+
+  // J05: the badge said "off" for work that a shared Host keeps in a container.
+  it("is a container on a Host an organization shares, and unknown when the Host does not say", async () => {
+    const rows = kept(environment({ runtime: hostProcess }))
+    expect(await hostChatWork(chat, rows, async () => true)).toBe("container")
+    expect(
+      await hostChatWork(chat, rows, async () => {
+        throw new Error("offline")
+      })
+    ).toBe("unknown")
   })
 
   it("cannot tell from an environment that cannot be used, and takes no other for it", async () => {
@@ -123,9 +138,9 @@ describe("hostChatWork", () => {
         ...chat,
         executionContext: { projectId: "p1", environment: { kind: "environment", environmentId } },
       }) as never
-    expect(await hostChatWork(naming("off"), rows)).toBe("unknown")
-    expect(await hostChatWork(naming("gone"), rows)).toBe("unknown")
-    expect(await hostChatWork(chat, kept())).toBe("unknown")
+    expect(await hostChatWork(naming("off"), rows, alone)).toBe("unknown")
+    expect(await hostChatWork(naming("gone"), rows, alone)).toBe("unknown")
+    expect(await hostChatWork(chat, kept(), alone)).toBe("unknown")
   })
 
   describe("next to the Host", () => {
@@ -138,7 +153,7 @@ describe("hostChatWork", () => {
     const optedOut = environment({ id: "tools", runtime: hostProcess })
     const boxed = environment({
       id: "box",
-      runtime: { source: { kind: "auto" }, updatedAt: 1 },
+      runtime: { ...FOLLOWS_HOST, target: { kind: "auto" } },
       updatedAt: 2,
     })
     const plain = environment({ id: "plain", updatedAt: 3 })
@@ -173,7 +188,7 @@ describe("hostChatWork", () => {
       await getDb().projectEnvironments.bulkPut([...rows])
       const here = await storedWorkspaceEnvironments("p1")
       const labels = []
-      for (const session of chats) labels.push(await hostChatWork(session, here))
+      for (const session of chats) labels.push(await hostChatWork(session, here, alone))
       const sent = JSON.parse(
         JSON.stringify({ ...handoffProject(project), ...(await transferredEnvironments(project)) })
       )

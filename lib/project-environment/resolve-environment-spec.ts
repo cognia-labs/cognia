@@ -79,8 +79,10 @@ export interface EnvironmentApprovalView {
 
 export interface ResolveEnvironmentSpecInput {
   projectId: string
-  runtime: ProjectRuntimeSelection | undefined
+  runtime: ProjectRuntimeSelection
   policy: ProjectEnvironmentPolicy | undefined
+  /** A run that gets no sandbox stops ({@link RunPlace}). Otherwise it goes on without one. */
+  required: boolean
   catalog: EnvironmentCatalogView
   surface: ResolutionSurface
   /** `readEnvironmentDeclaration`'s verdict for the run's execution root. */
@@ -133,11 +135,10 @@ export type EnvironmentRefusalCode =
   | "egress_domain_invalid"
   | "egress_domain_limit"
   /**
-   * The project asked for a desktop local container and this host cannot run
-   * one (ADR-0182). Decided by `lib/sandbox/environment-placement.ts`, not
-   * here: which environment a project should get is this resolver's question,
-   * and whether THIS host can host it is the spawn's. The code lives in this
-   * union anyway so the UI has one refusal table to localize.
+   * The project names the Host's own sandbox, and that one cannot run it now:
+   * its container runtime does not answer, or does not offer the required
+   * tier (`detail.reason`). Decided by `lib/sandbox/sandbox-target.ts`; the code
+   * lives here so there is one refusal table to localize.
    */
   | "local_container_unavailable"
   /**
@@ -152,8 +153,17 @@ export type EnvironmentRefusalCode =
    * rather than run somewhere the project did not name (ADR-0221).
    */
   | "sandbox_provider_unknown"
-  /** The fault-rule refusal of `sandbox_fallback_provider_unavailable`. */
+  /**
+   * The named provider, or every one an automatic choice could take, cannot
+   * run it now (`detail.reason`).
+   */
   | "sandbox_provider_unavailable"
+  /**
+   * The project names a remote provider for an image its Host built itself,
+   * which is in no registry the provider could pull from. The Host refuses the
+   * same placement with the same code (`docker/remote_prep.rs`).
+   */
+  | "sandbox_image_not_remote"
   /**
    * A remote provider was chosen and this checkout has no remote a Host can
    * clone over https (ADR-0221), so there is nothing to run remotely.
@@ -167,17 +177,9 @@ export type EnvironmentRefusalCode =
    * the Host refusing the first command.
    */
   | "sandbox_task_shell_remote_unsupported"
-  /**
-   * Multi-tenant organization Hosts forbid unsandboxed host-process opt-out
-   * (`ProjectRuntimeSelection.hostProcess`) and no-project host fallback
-   * (ADR-0272 F09 / §4.2).
-   */
+  /** A shared Host runs nothing as a process of its own (`decideRunPlace`, ADR-0272 §4.2). */
   | "org_host_process_forbidden"
-  /**
-   * The project opts out to host processes on an always-on Host and also
-   * requires isolation, and nothing can honour both
-   * (`hostProcessConflictsWithIsolation`).
-   */
+  /** The project names a Host process and also requires isolation (`decideRunPlace`). */
   | "host_process_isolation_conflict"
 
 /** Something the person should see about how their environment was chosen. */
@@ -191,7 +193,6 @@ export interface ResolutionNotice {
 }
 
 export type EnvironmentSpecResolution =
-  | { kind: "off" }
   | { kind: "fallback"; code: SandboxFallbackCode; notices: ResolutionNotice[] }
   | {
       kind: "refused"
@@ -229,8 +230,6 @@ export async function resolveEnvironmentSpec(
   input: ResolveEnvironmentSpecInput
 ): Promise<EnvironmentSpecResolution> {
   const { runtime, catalog } = input
-  if (runtime === undefined) return { kind: "off" }
-
   const notices: ResolutionNotice[] = []
   const steps: EnvironmentResolutionStep[] = []
   try {
@@ -239,16 +238,13 @@ export async function resolveEnvironmentSpec(
       throw new Refusal("runtime_selection_invalid", { field: problems[0]!.field })
     }
 
-    const mandatory =
-      catalog.multiTenant ||
-      input.policy?.requireSandbox === true ||
-      runtime.isolationMinimum !== undefined
+    const required = input.required || catalog.multiTenant
     if (!catalog.poolEnabled) {
-      if (mandatory) throw new Refusal("sandbox_pool_disabled")
+      if (required) throw new Refusal("sandbox_pool_disabled")
       return { kind: "fallback", code: "sandbox_fallback_pool_disabled", notices }
     }
     if (!catalog.bundle) {
-      if (mandatory) throw new Refusal("bundle_unavailable")
+      if (required) throw new Refusal("bundle_unavailable")
       return { kind: "fallback", code: "sandbox_fallback_bundle_unavailable", notices }
     }
 
@@ -308,7 +304,7 @@ function chooseSource(
   steps: EnvironmentResolutionStep[]
 ): ChosenSource {
   const { runtime, catalog, declaration } = input
-  const selection = runtime!.source
+  const selection = runtime.source
 
   if (selection.kind === "catalog") {
     const entry = pinnedEntry(catalog, selection.catalogEntryId)
@@ -484,7 +480,7 @@ function chooseSizeClass(
   const defaultEntry = catalog.entries.find((entry) => entry.id === catalog.defaultEntryId)
   const offered = chosen.kind === "catalog" ? chosen.entry.sizeClassIds : undefined
   const id =
-    runtime!.sizeClassId ??
+    runtime.sizeClassId ??
     offered?.[0] ??
     defaultEntry?.sizeClassIds[0] ??
     catalog.sizeClasses[0]?.id
@@ -504,18 +500,18 @@ function chooseSizeClass(
   steps.push({
     layer: "size-class",
     outcome: "chosen",
-    code: runtime!.sizeClassId ? "size_class_selected" : "size_class_default",
+    code: runtime.sizeClassId ? "size_class_selected" : "size_class_default",
     detail: { sizeClassId: id },
   })
   return id
 }
 
 function chooseBundle(
-  runtime: ProjectRuntimeSelection | undefined,
+  runtime: ProjectRuntimeSelection,
   bundles: NonNullable<EnvironmentCatalogView["bundle"]>,
   steps: EnvironmentResolutionStep[]
 ): SpecBundle {
-  const pin = runtime?.bundlePin
+  const pin = runtime.bundlePin
   if (!pin) {
     steps.push({
       layer: "bundle",
@@ -539,7 +535,7 @@ function chooseBundle(
 }
 
 function chooseIsolation(
-  runtime: ProjectRuntimeSelection | undefined,
+  runtime: ProjectRuntimeSelection,
   catalog: EnvironmentCatalogView,
   chosen: ChosenSource,
   steps: EnvironmentResolutionStep[]
@@ -548,7 +544,7 @@ function chooseIsolation(
   if (chosen.kind === "catalog")
     minimum = strongerIsolationTier(minimum, chosen.entry.effectiveFloor)
   const floor = minimum
-  if (runtime?.isolationMinimum) minimum = strongerIsolationTier(minimum, runtime.isolationMinimum)
+  if (runtime.isolationMinimum) minimum = strongerIsolationTier(minimum, runtime.isolationMinimum)
   steps.push({
     layer: "isolation",
     outcome: "chosen",

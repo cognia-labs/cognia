@@ -21,6 +21,7 @@ import Dexie, { type DBCore, type Middleware, type Table } from "dexie"
 import { createOrderedStoreRequestsMiddleware } from "./ordered-store-requests"
 import { keepUndeclaredStores } from "./undeclared-stores"
 import { upgradeEnvironmentOwnership } from "./environment-ownership-upgrade"
+import { upgradeRunTargets } from "./run-target-upgrade"
 import type { AuthConnectionRow } from "./auth-connections"
 import type { PluginStorageRow } from "./plugin-storage"
 import type { ConnectionBindingRow } from "./connection-bindings"
@@ -374,7 +375,7 @@ import type { PetCharacterBinding, PetState } from "@cognia/plugin-contract/type
 import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import { encryptedRuntimeTargetDatabaseName } from "@/lib/runtime/target-registry"
 import { rootsFromLegacy } from "@/lib/workspace/roots"
-import { isTauri } from "@/lib/platform/detect"
+import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
 import { createEncryptedContentMiddleware } from "./encrypted-content-middleware"
 import {
   backfillSessionList,
@@ -450,7 +451,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 302
+export const CURRENT_SCHEMA_VERSION = 304
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -2011,6 +2012,9 @@ export class CogniaDB extends Dexie {
     // A step with an upgrade ends by deleting every store it does not declare,
     // so it declares them all, not only its own.
     this.version(298).stores(CURRENT_SCHEMA).upgrade(upgradeEnvironmentOwnership)
+    this.version(304)
+      .stores(CURRENT_SCHEMA)
+      .upgrade((tx) => upgradeRunTargets(tx, isHeadlessHost()))
     this.version(CURRENT_SCHEMA_VERSION).stores(CURRENT_SCHEMA)
     this.on("ready", ensurePromptEvidenceIndex)
   }

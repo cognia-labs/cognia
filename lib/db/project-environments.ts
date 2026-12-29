@@ -4,9 +4,14 @@ import {
 } from "@/lib/project-environment/bootstrap-agent"
 import {
   assertRuntimeSelection,
-  hostProcessConflictsWithIsolation,
+  isolationRequired,
 } from "@/lib/project-environment/runtime-selection"
-import { assertSetupReuse, canonicalJson } from "@/lib/project-environment/setup-reuse"
+import {
+  assertSetupReuse,
+  canonicalJson,
+  latestSetupRun,
+  type SetupPlace,
+} from "@/lib/project-environment/setup-reuse"
 import {
   chooseEnvironment,
   environmentWorkspaceOf,
@@ -144,10 +149,10 @@ export function assertEnvironmentDefinition(definition: ProjectEnvironmentDefini
     throw new EnvironmentInputError(cause instanceof Error ? cause.message : String(cause))
   }
   // Only the definition being saved, not the version snapshots runs take: a
-  // desktop ignores `hostProcess` and may still run a row stored before this.
-  if (hostProcessConflictsWithIsolation(definition)) {
+  // row stored before this rule is refused where it runs.
+  if (definition.runtime?.target.kind === "process" && isolationRequired(definition)) {
     throw new EnvironmentInputError(
-      "Project environment cannot require isolation and run as host processes on an always-on host"
+      "Project environment cannot require isolation and run as a process of its Host"
     )
   }
 }
@@ -368,20 +373,20 @@ export async function recordEnvironmentRun(run: ProjectEnvironmentRun): Promise<
   })
 }
 
-/** Each environment's last recorded setup on one Host. */
+/** Each environment's last recorded setup in one place, by environment id. */
 export async function lastEnvironmentRuns(
   projectId: string,
-  hostKey: string
+  place: SetupPlace
 ): Promise<Map<string, ProjectEnvironmentRun>> {
+  const runs = await getDb().projectEnvironmentRuns.where("projectId").equals(projectId).toArray()
   const last = new Map<string, ProjectEnvironmentRun>()
-  await getDb()
-    .projectEnvironmentRuns.where("projectId")
-    .equals(projectId)
-    .and((run) => run.hostKey === hostKey)
-    .each((run) => {
-      const previous = last.get(run.environmentId)
-      if (!previous || run.startedAt >= previous.startedAt) last.set(run.environmentId, run)
-    })
+  for (const id of new Set(runs.map((run) => run.environmentId))) {
+    const run = latestSetupRun(
+      runs.filter((candidate) => candidate.environmentId === id),
+      place
+    )
+    if (run) last.set(id, run)
+  }
   return last
 }
 

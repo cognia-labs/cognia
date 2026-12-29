@@ -52,6 +52,7 @@ export const REFUSAL_KEYS: Record<EnvironmentRefusalCode, string> = {
   environment_catalog_unreadable: "refused.catalogUnreadable",
   sandbox_provider_unknown: "refused.providerUnknown",
   sandbox_provider_unavailable: "refused.providerUnavailable",
+  sandbox_image_not_remote: "refused.imageNotRemote",
   sandbox_workspace_remote_required: "refused.workspaceRemoteRequired",
   sandbox_task_shell_remote_unsupported: "refused.taskShellRemoteUnsupported",
   org_host_process_forbidden: "refused.orgHostProcessForbidden",
@@ -63,17 +64,6 @@ export const FALLBACK_KEYS: Record<SandboxFallbackCode, string> = {
   sandbox_fallback_bundle_unavailable: "fallback.bundleUnavailable",
   sandbox_fallback_catalog_unreadable: "fallback.catalogUnreadable",
   sandbox_fallback_provider_unavailable: "fallback.providerUnavailable",
-}
-
-/**
- * The same codes for work that runs in a container or not at all (the
- * `container` shell tier): no standard execution path takes over there.
- */
-export const CONTAINER_ONLY_KEYS: Record<SandboxFallbackCode, string> = {
-  sandbox_fallback_pool_disabled: "containerOnly.poolDisabled",
-  sandbox_fallback_bundle_unavailable: "containerOnly.bundleUnavailable",
-  sandbox_fallback_catalog_unreadable: "containerOnly.catalogUnreadable",
-  sandbox_fallback_provider_unavailable: "containerOnly.providerUnavailable",
 }
 
 export const NOTICE_KEYS: Record<ResolutionNotice["code"], string> = {
@@ -121,7 +111,11 @@ export const HOST_NOT_STARTED_KEYS: Record<string, string> = {
 }
 
 /** The message key for one outcome, or `undefined` for `off` and `placed`. */
-export function outcomeMessageKey(outcome: SandboxPlacementOutcome): string | undefined {
+export function outcomeMessageKey(
+  outcome:
+    | Extract<SandboxPlacementOutcome, { kind: "fallback" | "refused" }>
+    | { kind: "off" | "placed" | "failed" }
+): string | undefined {
   switch (outcome.kind) {
     case "refused":
       return REFUSAL_KEYS[outcome.code]
@@ -166,15 +160,6 @@ export async function outcomeMessage(
   if (!key) return undefined
   const t = await getRuntimeTranslator(ENVIRONMENT_MESSAGE_NAMESPACE)
   return t(key, outcomeMessageValues(outcome.kind === "refused" ? outcome.detail : undefined))
-}
-
-/** {@link outcomeMessage} for work that will not run outside a container. */
-export async function containerOnlyMessage(
-  outcome: SandboxPlacementOutcome
-): Promise<string | undefined> {
-  if (outcome.kind !== "fallback") return outcomeMessage(outcome)
-  const t = await getRuntimeTranslator(ENVIRONMENT_MESSAGE_NAMESPACE)
-  return t(CONTAINER_ONLY_KEYS[outcome.code])
 }
 
 /** The localized sentences for a resolution's notices, in order. */

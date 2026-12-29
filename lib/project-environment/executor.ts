@@ -88,6 +88,8 @@ export interface ProjectEnvironmentExecutionResult {
   reused?: boolean
   /** Setup was satisfied by an identical one the Host ran for another request. */
   joined?: boolean
+  /** There is no script and nothing else to do, so nothing ran and nothing is recorded. */
+  nothingToRun?: boolean
   /** What setup chose not to do and why, e.g. a `mise install` it skipped. */
   notices?: MiseStepNotice[]
 }
@@ -209,6 +211,7 @@ export async function executeProjectEnvironment(
       return {
         success: true,
         bypassed: false,
+        nothingToRun: true,
         ...(mise.notices.length ? { notices: mise.notices } : {}),
       }
     }
@@ -351,12 +354,11 @@ async function runSetup(
   const bootstrap = input.environment.bootstrapAgent?.enabled === true
   let bootstrapInvalidated = false
   if (reuse && (fingerprint || bootstrap) && !input.force) {
-    const record = latestSetupRun(
-      await listEnvironmentRuns(input.environment.id),
-      input.executionRoot,
-      input.scope,
-      route.hostKey
-    )
+    const record = latestSetupRun(await listEnvironmentRuns(input.environment.id), {
+      hostKey: route.hostKey,
+      executionRoot: input.executionRoot,
+      scope: input.scope,
+    })
     const present = await outputsPresent(input, route, reuse)
     if (bootstrap) {
       bootstrapInvalidated =

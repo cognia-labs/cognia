@@ -6,6 +6,8 @@ import type {
   ProjectEnvironment,
   ProjectEnvironmentRun,
 } from "@cognia/plugin-contract/types/project-environment"
+import { FOLLOWS_HOST } from "@/lib/project-environment/runtime-selection"
+import type { SetupPlace } from "@/lib/project-environment/setup-reuse"
 import {
   __enableDbRuntimeForTesting,
   __resetDbForTesting,
@@ -350,7 +352,7 @@ describe("project environments persistence", () => {
   })
 
   it("shows another member that an environment exists, not what is in it", () => {
-    const runtime = { source: { kind: "auto" as const }, updatedAt: 1 }
+    const runtime = FOLLOWS_HOST
     const outline = environmentOutline(
       environment({ runtime, actions: [{ id: "a", name: "Dev", script: { default: "secret" } }] })
     )
@@ -379,16 +381,31 @@ describe("project environments persistence", () => {
       ])
     })
 
-    it("are kept per Host, the last hundred of them", async () => {
+    it("count for one folder on one Host, the last hundred of them", async () => {
       await save()
+      const at = (id: string, startedAt: number, place: Partial<ProjectEnvironmentRun> = {}) =>
+        recordEnvironmentRun(run({ id, startedAt, completedAt: startedAt + 1, ...place }))
       for (let index = 0; index < 102; index++) {
-        await recordEnvironmentRun(run({ id: `run-${index}`, startedAt: index }))
+        await at(`run-${index}`, index)
       }
-      await recordEnvironmentRun(run({ id: "remote", startedAt: 500, hostKey: "remote:a" }))
+      await at("remote", 500, { hostKey: "remote:a" })
       expect(await listEnvironmentRuns("env-1")).toHaveLength(100)
-      expect((await lastEnvironmentRuns("project-1", "local")).get("env-1")?.id).toBe("run-101")
-      expect((await lastEnvironmentRuns("project-1", "remote:a")).get("env-1")?.id).toBe("remote")
-      expect((await lastEnvironmentRuns("project-2", "local")).size).toBe(0)
+      await at("worktree", 600, { scope: "managedWorktree", executionRoot: "/copy" })
+      const { executionRoot } = run()
+      const last = async (place: Partial<SetupPlace>, projectId = "project-1") =>
+        (
+          await lastEnvironmentRuns(projectId, {
+            hostKey: "local",
+            executionRoot,
+            scope: "local",
+            ...place,
+          })
+        ).get("env-1")?.id
+      expect(await last({})).toBe("run-101")
+      expect(await last({ hostKey: "remote:a" })).toBe("remote")
+      expect(await last({ scope: "managedWorktree", executionRoot: "/copy/" })).toBe("worktree")
+      expect(await last({ executionRoot: "/copy" })).toBeUndefined()
+      expect(await last({}, "project-2")).toBeUndefined()
     })
 
     it("go with their environment, and none is kept for one that is gone", async () => {
@@ -489,6 +506,7 @@ describe("project environments persistence", () => {
 
   it("snapshots, compares and rolls back the runtime selection only when one is set", async () => {
     const runtime = {
+      ...FOLLOWS_HOST,
       source: { kind: "catalog" as const, catalogEntryId: "python-3.12" },
       sizeClassId: "small",
       updatedAt: 5,
@@ -581,8 +599,8 @@ describe("project environments persistence", () => {
     ).rejects.toThrow(/inside the execution root/)
   })
 
-  it("refuses to store a host-process opt-out beside required isolation", async () => {
-    const runtime = { source: { kind: "auto" as const }, hostProcess: true, updatedAt: 1 }
+  it("refuses to store a Host process beside required isolation", async () => {
+    const runtime = { ...FOLLOWS_HOST, target: { kind: "process" as const } }
     await expect(save({ runtime: { ...runtime, isolationMinimum: "gvisor" } })).rejects.toThrow(
       /require isolation/
     )
@@ -590,16 +608,21 @@ describe("project environments persistence", () => {
       save({ runtime, policy: { requireSandbox: true, requiredRuntimeCapabilities: [] } })
     ).rejects.toThrow(/require isolation/)
     await save({ runtime })
-    expect((await getProjectEnvironment("env-1"))?.runtime?.hostProcess).toBe(true)
+    expect((await getProjectEnvironment("env-1"))?.runtime?.target).toEqual({
+      kind: "process",
+    })
   })
 
   it("refuses to store a malformed runtime selection", async () => {
     await expect(
       save({
-        runtime: { source: { kind: "catalog", catalogEntryId: "Not Valid" }, updatedAt: 1 },
+        runtime: {
+          ...FOLLOWS_HOST,
+          source: { kind: "catalog", catalogEntryId: "Not Valid" },
+        },
       })
     ).rejects.toThrow(/runtime\.source\.catalogEntryId/)
-    await save({ runtime: { source: { kind: "auto" }, lifecycle: "ephemeral", updatedAt: 1 } })
+    await save({ runtime: { ...FOLLOWS_HOST, lifecycle: "ephemeral" } })
     expect((await getProjectEnvironment("env-1"))?.runtime?.lifecycle).toBe("ephemeral")
   })
 

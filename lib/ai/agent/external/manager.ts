@@ -699,6 +699,12 @@ export class ExternalAgentManager {
     })
     if (profile.kind === "owner") return undefined
     const childId = `${agentId}:iso:${profile.key}`
+    // The key's own state holds every session it may resume; a session id
+    // from another requester set's instance, or the owner's, starts fresh.
+    // Asked first: an instance that moves restarts and holds none in memory.
+    const requested =
+      options?.sessionId ?? (typeof custom?.sessionId === "string" ? custom.sessionId : undefined)
+    const resumable = requested !== undefined && this.holdsSession(childId, requested)
     const child = await this.ensureIsolatedInstance(
       source.config,
       childId,
@@ -707,12 +713,8 @@ export class ExternalAgentManager {
       this.buildSessionOptions(source, options).cwd
     )
     child.executions += 1
-    // The key's own state holds every session it may resume; a session id
-    // from another requester set's instance, or the owner's, starts fresh.
-    const requested =
-      options?.sessionId ?? (typeof custom?.sessionId === "string" ? custom.sessionId : undefined)
     let routed = options
-    if (options && requested !== undefined && !this.holdsSession(childId, requested)) {
+    if (options && requested !== undefined && !resumable) {
       routed = {
         ...options,
         sessionId: undefined,
@@ -766,6 +768,13 @@ export class ExternalAgentManager {
           other.retired = true
           if (other.executions === 0) await this.removeAgent(id)
         }
+    const {
+      placementIdentity,
+      recordSpawnPlacementDecision,
+      spawnedPlacementDigest,
+      spawnPlacementFor,
+    } = await import("@/lib/sandbox/spawn-placement-registry")
+    const placement = spawnPlacementFor(config.id, cwd) ?? null
     if (!this.isolatedInstances.has(childId) && !this.isolatedPreparing.has(childId)) {
       const entry = {
         parentId: config.id,
@@ -777,11 +786,7 @@ export class ExternalAgentManager {
       this.isolatedPreparing.set(
         childId,
         (async () => {
-          const { spawnPlacementFor, registerSpawnPlacement } =
-            await import("@/lib/sandbox/spawn-placement-registry")
-          if (this.disposed || this.isolatedInstances.get(childId) !== entry) return
-          const placement = spawnPlacementFor(config.id, cwd)
-          if (placement) registerSpawnPlacement(childId, placement)
+          recordSpawnPlacementDecision(childId, undefined, placement)
           try {
             await this.addAgent(
               {
@@ -807,6 +812,17 @@ export class ExternalAgentManager {
     await this.isolatedPreparing.get(childId)
     const child = this.isolatedInstances.get(childId)
     if (!child) throw new Error("External agent was removed during isolated launch preparation")
+    // The instance outlives a turn, and the conversation's project may run
+    // somewhere else by the next one. Its private state is kept under its key, so it
+    // moves instead of getting a sibling.
+    const moved =
+      this.instances.get(childId)?.connectionStatus === "connected" &&
+      (spawnedPlacementDigest(childId) ?? null) !==
+        (placement ? placementIdentity(placement) : null)
+    if (moved && child.executions > 0)
+      throw new Error("The agent is still working where this conversation ran before")
+    recordSpawnPlacementDecision(childId, undefined, placement)
+    if (moved) await this.reconnect(childId)
     child.retired = false
     return child
   }

@@ -1,6 +1,7 @@
 import { standaloneDevicesRequiresHost } from "@/lib/runtime/surface-contract"
-import { act, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { toast } from "sonner"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 
@@ -18,6 +19,7 @@ let hostUnreachable = false
 const refresh = jest.fn(async () => {})
 
 jest.mock("@/lib/account-sync/feature-flag", () => ({ accountSyncEnabled: jest.fn(() => false) }))
+const mockRefreshGranted = jest.fn(async () => {})
 // eslint-disable-next-line no-var -- read by the hoisted mock factory below.
 var mockGrantedWorkspaces: { workspaceId: string }[] | null | undefined
 jest.mock("@/hooks/devices/use-granted-workspaces", () => ({
@@ -25,7 +27,7 @@ jest.mock("@/hooks/devices/use-granted-workspaces", () => ({
     status: "ready",
     workspaces: mockGrantedWorkspaces ?? null,
     error: null,
-    refresh: () => {},
+    refresh: mockRefreshGranted,
   }),
 }))
 jest.mock("@/hooks/devices/use-device-rows", () => ({
@@ -402,6 +404,22 @@ describe("DeviceConsole", () => {
     await openHeaderMenu()
     await userEvent.click(await screen.findByRole("menuitem", { name: "Add SSH host" }))
     expect(push).toHaveBeenCalledWith("/settings?section=terminal&terminalPanel=ssh&sshHost=new")
+  })
+
+  it("reads the granted workspaces again with the devices, and reports either failure", async () => {
+    refresh.mockClear()
+    mockRefreshGranted.mockClear().mockRejectedValueOnce(new Error("Host offline"))
+    const failed = jest.spyOn(toast, "error").mockImplementation(() => "id")
+    renderConsole()
+    await userEvent.click(screen.getByTestId("devices-refresh"))
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(mockRefreshGranted).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(failed).toHaveBeenCalledWith("Could not refresh the device list", {
+        description: "Host offline",
+      })
+    )
+    failed.mockRestore()
   })
 
   it("says it is refreshing until the read settles", async () => {

@@ -9,13 +9,18 @@ import type { ProjectEnvironmentSetupReuse } from "@cognia/plugin-contract/types
 
 const EMPTY_REUSE: ProjectEnvironmentSetupReuse = { enabled: false, inputs: [], outputs: [] }
 
-/** One path per line. Blank lines are kept while editing so Enter works; `finalizeSetupReuse` drops them. */
-function toLines(paths: readonly string[]): string {
+/** One path per line. Blank lines are kept while editing so Enter works; `cleanPaths` drops them. */
+export function toLines(paths: readonly string[]): string {
   return paths.join("\n")
 }
 
-function fromLines(text: string): string[] {
+export function fromLines(text: string): string[] {
   return text.split("\n")
+}
+
+/** The paths as they should be saved. */
+export function cleanPaths(paths: readonly string[]): string[] {
+  return paths.map((path) => path.trim()).filter((path) => path.length > 0)
 }
 
 /**
@@ -28,10 +33,8 @@ export function finalizeSetupReuse(
   reuse: ProjectEnvironmentSetupReuse | undefined
 ): ProjectEnvironmentSetupReuse | undefined {
   if (!reuse) return undefined
-  const clean = (paths: readonly string[]) =>
-    paths.map((path) => path.trim()).filter((path) => path.length > 0)
-  const inputs = clean(reuse.inputs)
-  const outputs = clean(reuse.outputs)
+  const inputs = cleanPaths(reuse.inputs)
+  const outputs = cleanPaths(reuse.outputs)
   if (!reuse.enabled && inputs.length === 0 && outputs.length === 0) return undefined
   return { enabled: reuse.enabled, inputs, outputs }
 }

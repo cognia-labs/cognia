@@ -1311,6 +1311,7 @@ const schemas = {
   }),
   // ADR-0281 — the Host owns a workspace's environments.
   project_environment_list: ENVIRONMENT_REQUESTS.list,
+  project_environment_preview: ENVIRONMENT_REQUESTS.preview,
   project_environment_save: ENVIRONMENT_REQUESTS.save,
   project_environment_delete: ENVIRONMENT_REQUESTS.delete,
   // A copy of another device's workspace for the always-on work bound to it

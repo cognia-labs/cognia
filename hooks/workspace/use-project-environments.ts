@@ -10,6 +10,7 @@ import Dexie from "dexie"
 
 import { lastEnvironmentRuns, storedWorkspaceEnvironments } from "@/lib/db/project-environments"
 import type { WorkspaceEnvironments } from "@/lib/project-environment/environment-choice"
+import type { SetupPlace } from "@/lib/project-environment/setup-reuse"
 import {
   getActiveRemoteTransport,
   subscribeActiveRemoteTransport,
@@ -105,15 +106,15 @@ export function useProjectEnvironments(projectId: string | undefined): ProjectEn
   }
 }
 
-/** The last recorded setup of each environment on one Host, by environment id. */
+/** The last recorded setup of each environment in one place, by environment id. */
 export function useLastEnvironmentRuns(
   projectId: string,
-  hostKey: string
+  place: SetupPlace
 ): ReadonlyMap<string, ProjectEnvironmentRun> {
   const live = useLiveRead(
-    `${projectId}\0${hostKey}`,
+    [projectId, place.hostKey, place.executionRoot, place.scope].join("\0"),
     null,
-    fromTables(() => lastEnvironmentRuns(projectId, hostKey))
+    fromTables(() => lastEnvironmentRuns(projectId, place))
   )
   return live.status === "ready" ? live.value : NO_RUNS
 }

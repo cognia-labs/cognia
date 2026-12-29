@@ -1,8 +1,12 @@
 import { selectOption } from "@/lib/testing/select-option"
 import { useState } from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import type { ProjectEnvironmentBootstrapAgent } from "@cognia/plugin-contract/types/project-environment"
-import { ProjectEnvironmentBootstrap } from "./project-environment-bootstrap"
+import {
+  finalizeBootstrapAgent,
+  ProjectEnvironmentBootstrap,
+} from "./project-environment-bootstrap"
 
 function Harness({ initial }: { initial?: ProjectEnvironmentBootstrapAgent }) {
   const [value, setValue] = useState(initial)
@@ -234,6 +238,25 @@ it("edits tools, compaction, budgets and reuse through structured controls", asy
   expect(
     JSON.parse((screen.getByLabelText("Advanced configuration JSON") as HTMLTextAreaElement).value)
   ).toMatchObject({ tools: { editor: false }, reuse: { outputs: ["node_modules"] } })
+})
+
+it("lets reuse paths be typed line by line, and pasted", async () => {
+  const user = userEvent.setup()
+  render(<Harness />)
+  fireEvent.click(screen.getByRole("switch", { name: "Use a bootstrap Agent for initialization" }))
+  const inputs = screen.getByLabelText("Bootstrap reuse inputs (one per line)")
+  await user.type(inputs, "my file.json{Enter}uv.lock")
+  expect(inputs).toHaveValue("my file.json\nuv.lock")
+  await user.type(inputs, "{Enter}{Enter}")
+  await user.paste("  a.lock \n\nb.lock\n")
+  expect(inputs).toHaveValue("my file.json\nuv.lock\n\n  a.lock \n\nb.lock\n")
+  // The settings as they would be saved hold the paths alone.
+  const saved = finalizeBootstrapAgent(JSON.parse(screen.getByTestId("value").textContent!))
+  expect(saved?.reuse?.inputs).toEqual(["my file.json", "uv.lock", "a.lock", "b.lock"])
+  expect(
+    JSON.parse((screen.getByLabelText("Advanced configuration JSON") as HTMLTextAreaElement).value)
+      .reuse.inputs
+  ).toEqual(saved?.reuse?.inputs)
 })
 
 it("preserves valid JSON text and the caret while editing, then reflects structured edits after blur", async () => {

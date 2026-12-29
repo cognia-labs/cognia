@@ -40,6 +40,23 @@ import type {
   ProjectEnvironmentScript,
 } from "@cognia/plugin-contract/types/project-environment"
 
+import { cleanPaths, fromLines, toLines } from "./project-environment-setup-reuse"
+
+/** The agent as it should be saved: its reuse paths trimmed, blank lines dropped. */
+export function finalizeBootstrapAgent(
+  agent: ProjectEnvironmentBootstrapAgent | undefined
+): ProjectEnvironmentBootstrapAgent | undefined {
+  if (!agent?.reuse) return agent
+  const { inputs, outputs } = agent.reuse
+  return {
+    ...agent,
+    reuse: {
+      ...(inputs && { inputs: cleanPaths(inputs) }),
+      ...(outputs && { outputs: cleanPaths(outputs) }),
+    },
+  }
+}
+
 export function ProjectEnvironmentBootstrap({
   value,
   onChange,
@@ -75,14 +92,15 @@ export function ProjectEnvironmentBootstrap({
     update({ tools: { ...current.tools, ...patch } })
   const updateContext = (patch: NonNullable<ProjectEnvironmentBootstrapAgent["context"]>) =>
     update({ context: { ...current.context, ...patch } })
+  const saved = finalizeBootstrapAgent(current)!
   const advancedSource =
     advancedText ??
     current.advancedOptionsDraft ??
     JSON.stringify(
       Object.fromEntries(
-        BOOTSTRAP_ADVANCED_KEYS.filter((key) => current[key] !== undefined).map((key) => [
+        BOOTSTRAP_ADVANCED_KEYS.filter((key) => saved[key] !== undefined).map((key) => [
           key,
-          current[key],
+          saved[key],
         ])
       ),
       null,
@@ -593,16 +611,10 @@ export function ProjectEnvironmentBootstrap({
                     <Textarea
                       id={`${ids}-reuse-${field}`}
                       className="font-mono text-xs"
-                      value={(current.reuse?.[field] ?? []).join("\n")}
+                      value={toLines(current.reuse?.[field] ?? [])}
                       onChange={(event) =>
                         update({
-                          reuse: {
-                            ...current.reuse,
-                            [field]: event.target.value
-                              .split("\n")
-                              .map((line) => line.trim())
-                              .filter(Boolean),
-                          },
+                          reuse: { ...current.reuse, [field]: fromLines(event.target.value) },
                         })
                       }
                     />

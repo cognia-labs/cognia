@@ -46,8 +46,9 @@ pub struct DesktopRemoteSandboxes {
     #[serde(default)]
     pub registry_allowlist: Vec<RegistryRule>,
     /// Enable the local Docker container driver on Desktop (Wave 3 / D3.1).
-    /// When `true` and the Docker daemon is reachable, projects with
-    /// `localContainer: true` or the `container` shell tier run locally in Docker.
+    /// When `true` and the Docker daemon is reachable, it is the `local` provider:
+    /// where a project's `local` or `auto` run target and the `container` shell
+    /// tier run.
     #[serde(default)]
     pub local_docker_enabled: bool,
 }

@@ -53,6 +53,8 @@ const environment = (row: Row): Row => ({
   ...row,
 })
 const inContainer = { source: { kind: "auto" }, updatedAt: 1 }
+/** The same once every later step has run (`run-target-upgrade.ts`). */
+const autoTarget = { ...inContainer, target: { kind: "auto" } }
 
 beforeEach(async () => {
   await Dexie.delete(NAME)
@@ -99,10 +101,10 @@ it("gives every definition a revision and all its parts", async () => {
       keyringReferences: [],
       revision: 1,
     },
-    expect.objectContaining({ id: "off", isEnabled: false, runtime: inContainer }),
+    expect.objectContaining({ id: "off", isEnabled: false, runtime: autoTarget }),
   ])
   expect(versions).toEqual([
-    { id: "v", environmentId: "off", version: 1, runtime: inContainer },
+    { id: "v", environmentId: "off", version: 1, runtime: autoTarget },
     { id: "w", environmentId: "off", version: 2 },
   ])
 })

@@ -1,6 +1,11 @@
 /** @jest-environment jsdom */
 import { act, renderHook, waitFor } from "@testing-library/react"
 
+let mockConnection: string | null = null
+jest.mock("@/hooks/companion/use-connection-state", () => ({
+  useConnectionState: () => mockConnection,
+}))
+
 import {
   __resetRuntimeSnapshotForTesting,
   setRuntimeSnapshot,
@@ -14,6 +19,7 @@ const WORKSPACES: GrantedWorkspace[] = [
 ]
 
 afterEach(() => {
+  mockConnection = null
   __resetRuntimeSnapshotForTesting()
 })
 
@@ -55,9 +61,55 @@ describe("useGrantedWorkspaces (ADR-0245)", () => {
     const { result } = renderHook(() => useGrantedWorkspaces({ load, force: true }))
     await waitFor(() => expect(result.current.status).toBe("error"))
     expect(result.current.error).toBe("offline")
-    act(() => result.current.refresh())
+    await act(() => result.current.refresh())
     await waitFor(() => expect(result.current.status).toBe("ready"))
     expect(result.current.workspaces).toEqual(WORKSPACES)
     expect(load).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("a Host that changes", () => {
+  const on = (id: string) =>
+    act(() =>
+      setRuntimeSnapshot({
+        target: { id, kind: "companion", platform: "web", hostKind: "desktop" },
+        vaultState: "unlocked",
+        connectionState: "online",
+      })
+    )
+
+  it("shows none of the previous one's grants, not even from a late answer", async () => {
+    const answers: ((workspaces: GrantedWorkspace[]) => void)[] = []
+    const load = jest.fn(() => new Promise<GrantedWorkspace[]>((resolve) => answers.push(resolve)))
+    on("host-1")
+    const { result } = renderHook(() => useGrantedWorkspaces({ load }))
+    await waitFor(() => expect(answers).toHaveLength(1))
+    await act(async () => answers[0](WORKSPACES))
+    expect(result.current.workspaces).toEqual(WORKSPACES)
+    act(() => void result.current.refresh())
+    on("host-2")
+    expect(result.current.workspaces).toBeNull()
+    await waitFor(() => expect(answers).toHaveLength(3))
+    await act(async () => answers[1](WORKSPACES))
+    expect(result.current.workspaces).toBeNull()
+    await act(async () => answers[2]([]))
+    expect(result.current).toMatchObject({ status: "ready", workspaces: [] })
+  })
+
+  it("asks again once the link is back, and not when it goes down", async () => {
+    const load = jest.fn(async () => WORKSPACES)
+    on("host-1")
+    mockConnection = "connected"
+    const { result, rerender } = renderHook(() => useGrantedWorkspaces({ load }))
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    expect(load).toHaveBeenCalledTimes(1)
+    mockConnection = "offline"
+    rerender()
+    await act(async () => undefined)
+    expect(load).toHaveBeenCalledTimes(1)
+    mockConnection = "connected"
+    rerender()
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2))
+    expect(result.current.workspaces).toEqual(WORKSPACES)
   })
 })

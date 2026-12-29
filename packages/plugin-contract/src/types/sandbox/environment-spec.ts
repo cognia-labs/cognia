@@ -277,8 +277,8 @@ export interface SandboxPlacement {
   /** The sealed spec. The Host re-admits it; nothing in it is trusted. */
   spec: EnvironmentSpec
   /**
-   * The client's half of the fault rule: this project set `requireSandbox` or
-   * named a minimum isolation tier, so an infrastructure fault must refuse
+   * The client's half of the fault rule: this project requires isolation or
+   * names a sandbox as its run target, so an infrastructure fault must refuse
    * rather than fall back. A client can only make its own run stricter with
    * this — the Host adds its own half from a multi-tenant baseline.
    */

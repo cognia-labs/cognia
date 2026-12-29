@@ -1,6 +1,7 @@
 import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 
 import { ENVIRONMENT_FIELDS, environmentDifferences } from "./environment-differences"
+import { FOLLOWS_HOST } from "./runtime-selection"
 
 const environment: ProjectEnvironment = {
   id: "env",
@@ -39,6 +40,13 @@ it("names each differing part, in the editor's order", () => {
       name: "Other",
     })
   ).toEqual(["name", "isEnabled", "variables", "policy"])
+})
+
+it("reads no run location as the one it stands for, whenever that was chosen", () => {
+  const follows = { ...environment, runtime: { ...FOLLOWS_HOST, updatedAt: 5 } }
+  const process = { ...FOLLOWS_HOST, target: { kind: "process" as const } }
+  expect(environmentDifferences(environment, follows)).toEqual([])
+  expect(environmentDifferences(follows, { ...environment, runtime: process })).toEqual(["runtime"])
 })
 
 it("keeps an empty string and the order of a list", () => {

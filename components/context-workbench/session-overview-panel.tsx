@@ -119,7 +119,7 @@ export function SessionOverviewPanel({
               <AgentRuntimeSelector sessionId={session.id} disabled={busy} />
             </div>
           ) : null}
-          <SessionEnvironmentChip executionContext={session.executionContext} onManage={manage} />
+          <SessionEnvironmentChip session={session} onManage={manage} />
           {!session.executionContext && session.workingDir ? (
             <p className="break-all text-xs text-muted-foreground">{session.workingDir}</p>
           ) : null}

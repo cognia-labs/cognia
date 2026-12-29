@@ -14,30 +14,12 @@ import {
 import { onRunEnvironmentOutcome, runEnvironmentOutcome } from "@/lib/sandbox/run-environment"
 import type { SandboxPlacementOutcome } from "@/lib/sandbox/environment-placement"
 import { environmentDeliveryList } from "@/lib/project-environment/environment-client"
-import { transport, onTransportChange } from "@/lib/tauri/transport-instance"
+import { placementHost, subscribePlacementHost } from "@/lib/sandbox/run-result"
 import { collectPages } from "@/lib/tauri/companion-paging"
-import {
-  getActiveRemoteTransport,
-  subscribeActiveRemoteTransport,
-} from "@/lib/tauri/transport-routing"
 import type { TaskDeliveryRecord } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import { parseInvokeError } from "@/lib/tauri/command-error"
 import { onTauriEvent } from "@/lib/tauri/events"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
-
-// The initial local transport remains the default cache scope; replacement
-// companion transports must never reuse its agent ids or pending snapshots.
-const initialTransport = transport
-const placementHost = () =>
-  getActiveRemoteTransport() ?? (transport === initialTransport ? undefined : transport)
-function subscribePlacementHost(notify: () => void): () => void {
-  const remote = subscribeActiveRemoteTransport(notify)
-  const process = onTransportChange(notify)
-  return () => {
-    remote()
-    process()
-  }
-}
 
 /**
  * What one agent's run asked for and what it actually got (ADR-0182).

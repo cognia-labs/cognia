@@ -1750,8 +1750,6 @@
         "ssh": "SSH workspace"
       },
       "placement": {
-        "local": "This machine",
-        "remoteHost": "Remote Host · {label}",
         "lightweightSsh": "Lightweight SSH · {label}"
       },
       "tiers": {

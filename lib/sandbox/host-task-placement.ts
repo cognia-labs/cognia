@@ -11,10 +11,11 @@
  * environment, whatever the session, character or app default chose. The Host
  * decides, because nobody at a desktop is choosing.
  *
- * A project can opt out with `ProjectRuntimeSelection.hostProcess`. Its turns
- * then follow the ordinary ladder, as on any other host. A selection that
- * cannot be read is not an opt-out, and neither is one on a project that
- * requires isolation: the turn stays in a container.
+ * A project whose work is a process of the Host (`decideRunPlace`) follows the
+ * ordinary ladder instead, as on any other host. A project that cannot run
+ * where it says stays in the container tier, whose first command is refused with
+ * the same reason an external agent gets. So does one whose setting cannot be
+ * read: that is no permission to leave the container.
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
@@ -22,23 +23,24 @@ import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-en
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
 import {
-  hostProcessConflictsWithIsolation,
-  type IsolationInput,
+  decideRunPlace,
+  type RunHost,
+  type RunPlaceInput,
 } from "@/lib/project-environment/runtime-selection"
 
 export type HostTaskPlacement =
   /** Not an always-on Host: nothing is overridden. */
   | { kind: "not-a-host" }
-  /** The project opted out: the ordinary ladder decides. */
+  /** The project's work is a process of the Host: the ordinary ladder decides. */
   | { kind: "host-process"; projectId: string }
   /** Sandboxed tools on, in the `container` tier. */
   | { kind: "container" }
 
 export interface HostTaskPlacementSources {
   isHost(): boolean
-  /** True when this Host runs in multi-tenant organization mode (ADR-0272 §4.2). */
-  isMultiTenant?(): boolean | Promise<boolean>
-  selection(projectId: string, environment?: EnvironmentChoice): Promise<IsolationInput>
+  /** The same Host in the terms of `decideRunPlace`. Asked only when it matters. */
+  host(): Promise<RunHost>
+  selection(projectId: string, environment?: EnvironmentChoice): Promise<RunPlaceInput>
 }
 
 export type HostTaskSession = Pick<ChatSession, "projectId" | "executionContext"> & { id?: string }
@@ -50,17 +52,15 @@ export async function resolveHostTaskPlacement(
   if (!sources.isHost()) return { kind: "not-a-host" }
   // Default is data attribution for a private scratch, never a runtime grant.
   if (isSessionScratchWorkspace(session)) return { kind: "container" }
-  // Multi-tenant deployments forbid `hostProcess` opt-outs so built-in turns
-  // can never escape into the shared Host process.
-  const isMultiTenant = (await Promise.resolve(sources.isMultiTenant?.())) === true
-  if (isMultiTenant) return { kind: "container" }
   const projectId = session?.executionContext?.projectId || session?.projectId
   if (projectId) {
     const selected = await sources
       .selection(projectId, session?.executionContext?.environment)
       .catch(() => undefined)
-    // An opt-out never outranks required isolation; the container honours it.
-    if (selected?.runtime?.hostProcess === true && !hostProcessConflictsWithIsolation(selected)) {
+    if (
+      selected?.runtime?.target.kind === "process" &&
+      decideRunPlace(selected, await sources.host()).kind === "process"
+    ) {
       return { kind: "host-process", projectId }
     }
   }
@@ -70,18 +70,10 @@ export async function resolveHostTaskPlacement(
 export function defaultHostTaskPlacementSources(): HostTaskPlacementSources {
   return {
     isHost: isHeadlessHost,
-    isMultiTenant: async () => {
-      if (
-        typeof process !== "undefined" &&
-        process.env?.COGNIA_DEPLOYMENT_MODE === "multi-tenant"
-      ) {
-        return true
-      }
+    host: async () => {
       const { defaultRunEnvironmentSources } = await import("./run-environment")
-      const catalog = await defaultRunEnvironmentSources()
-        .catalog()
-        .catch(() => undefined)
-      return catalog?.multiTenant === true
+      const sources = defaultRunEnvironmentSources()
+      return sources.host(sources.catalog)
     },
     selection: async (projectId, environment) => {
       const { defaultRunEnvironmentSources } = await import("./run-environment")

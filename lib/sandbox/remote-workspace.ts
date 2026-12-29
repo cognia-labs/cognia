@@ -3,7 +3,7 @@
  *
  * A remote sandbox cannot mount this machine's checkout, so it clones the
  * repository's remote at the branch the checkout tracks and works on its own
- * branch, `cognia/<agent>`, which the Host publishes when the session ends.
+ * branch (`workBranchFor`), which the Host publishes when the session ends.
  * Uncommitted and unpushed local changes are therefore not in it — the run
  * starts from `<remote>@<baseRef>`, which the UI says.
  *
@@ -20,6 +20,8 @@ import type {
   GitStatus,
 } from "@cognia/plugin-contract/types/git/index"
 import type { RemoteWorkspaceSource } from "@cognia/plugin-contract/types/sandbox/environment-spec"
+
+import { placementDirectory, shortFnv1aHex } from "./spawn-placement-registry"
 
 /** `MAX_BRANCH_BYTES` in `git_proxy.rs`. */
 const MAX_BRANCH_BYTES = 200
@@ -72,8 +74,18 @@ function clean(candidate: string): string | undefined {
   return `https://${url.host}${path}`
 }
 
-/** The branch a remote sandbox works on for `agentId`. */
-export function workBranchFor(agentId: string): string {
+export interface RemoteWorkspaceRequest {
+  root: string | null | undefined
+  agentId: string
+  /** `root` is a copy beside the project's own folder, which gets a branch of its own. */
+  ownCopy?: boolean
+}
+
+/**
+ * The branch a remote sandbox works on for `agentId`. The Host gives every
+ * branch its own clone (`remote_runtime_key` in `cognia-sandbox-pool`).
+ */
+export function workBranchFor(agentId: string, copy?: string): string {
   const slug =
     agentId
       .toLowerCase()
@@ -81,7 +93,7 @@ export function workBranchFor(agentId: string): string {
       .replace(/^-+|-+$/g, "")
       .slice(0, 60)
       .replace(/-+$/, "") || "agent"
-  return `cognia/${slug}`
+  return copy ? `cognia/${slug}-${shortFnv1aHex(placementDirectory(copy))}` : `cognia/${slug}`
 }
 
 export interface RemoteWorkspaceGit {
@@ -104,7 +116,7 @@ export type RemoteWorkspaceResult =
  * that remote's default branch), and the agent's work branch.
  */
 export async function remoteWorkspaceSource(
-  request: { root: string | null | undefined; agentId: string },
+  request: RemoteWorkspaceRequest,
   git: RemoteWorkspaceGit
 ): Promise<RemoteWorkspaceResult> {
   const refuse = (reason: string): RemoteWorkspaceResult => ({
@@ -136,6 +148,6 @@ export async function remoteWorkspaceSource(
   }
   if (!baseRef) return refuse("no_base_branch")
 
-  const branch = workBranchFor(request.agentId)
+  const branch = workBranchFor(request.agentId, request.ownCopy ? root : undefined)
   return { ok: true, source: { remoteUrl, baseRef, branch } }
 }

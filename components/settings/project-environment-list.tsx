@@ -3,12 +3,9 @@
 /**
  * The environments a workspace defines, as a list to pick from.
  *
- * It replaces a `Select` whose trigger showed one name and nothing else. Which
- * environment is the workspace default, which is switched off, and whether its
- * setup last succeeded were all invisible until each was opened in turn, and
- * "New environment" sat beside the dropdown as a second, unrelated control. A
- * list answers all three at a glance and keeps creating one in the same place
- * as choosing one.
+ * Each row says where the environment's next run goes as it is saved, which
+ * one is the default, which is switched off and whose setup failed, so none of
+ * them has to be opened to find out.
  *
  * Rows rather than cards: they are entries in one list, so they share one
  * hairline-divided column instead of each drawing a frame. The same component
@@ -20,12 +17,14 @@
  * dropped it without a trace.
  */
 
-import { useFormatter, useNow, useTranslations } from "next-intl"
+import { useTranslations } from "next-intl"
 import { PlusIcon, RotateCcwIcon } from "lucide-react"
 
+import { useRunPlaceText, type RunHostName } from "@/components/project-environment/run-place-text"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useEnvironmentForecast } from "@/hooks/sandbox/use-environment-forecast"
 import { useDeferredLoading } from "@/hooks/ui/use-deferred-loading"
 import { cn } from "@/lib/utils"
 import type {
@@ -46,8 +45,13 @@ const STATUS_DOT: Record<ProjectEnvironmentInitializationStatus, string> = {
 
 export interface ProjectEnvironmentListProps {
   environments: readonly ProjectEnvironment[]
-  /** Each environment's last setup on the current Host. */
+  /** Each environment's last setup in this folder on the current Host. */
   lastRuns: ReadonlyMap<string, ProjectEnvironmentRun>
+  host: RunHostName
+  /** The conversation whose folder counts, for a list inside its settings. */
+  sessionId?: string
+  /** False when no Host can be asked where a run would go. */
+  reachable: boolean
   status: "loading" | "ready" | "error"
   /** The load failure, verbatim. */
   error?: string
@@ -60,12 +64,17 @@ export interface ProjectEnvironmentListProps {
   onRetry(): void
   /** While a save, run or delete is in flight. */
   disabled?: boolean
+  /** The Host cannot be reached, so nothing can be added. */
+  readOnly?: boolean
   className?: string
 }
 
 export function ProjectEnvironmentList({
   environments,
   lastRuns,
+  host,
+  sessionId,
+  reachable,
   status,
   error,
   selectedId,
@@ -75,21 +84,11 @@ export function ProjectEnvironmentList({
   onCreate,
   onRetry,
   disabled,
+  readOnly,
   className,
 }: ProjectEnvironmentListProps) {
   const t = useTranslations("projectEnvironment")
-  const format = useFormatter()
-  const now = useNow({ updateInterval: 60_000 })
   const showLoading = useDeferredLoading(status === "loading")
-
-  const lastRun = (environment: ProjectEnvironment) => {
-    const run = lastRuns.get(environment.id)
-    if (!run) return t("lastRunNever")
-    return t("lastRun", {
-      status: t(`initStatus.${run.status}`),
-      time: format.relativeTime(new Date(run.completedAt ?? run.startedAt), now),
-    })
-  }
 
   return (
     <div className={cn("flex min-w-0 flex-col gap-2", className)}>
@@ -146,29 +145,16 @@ export function ProjectEnvironmentList({
           ) : null}
           {environments.map((environment) => (
             <li key={environment.id}>
-              <Row
+              <EnvironmentRow
+                environment={environment}
+                setup={lastRuns.get(environment.id)?.status ?? "never"}
+                host={host}
+                sessionId={sessionId}
+                reachable={reachable}
+                isDefault={environment.id === defaultEnvironmentId}
                 selected={selectedId === environment.id}
                 disabled={disabled}
                 onSelect={() => onSelect(environment.id)}
-                name={environment.name.trim() || t("unnamed")}
-                detail={lastRun(environment)}
-                dot={STATUS_DOT[lastRuns.get(environment.id)?.status ?? "never"]}
-                muted={!environment.isEnabled}
-                badges={
-                  <>
-                    {environment.id === defaultEnvironmentId ? (
-                      <Badge variant="secondary" className="h-4 px-1 text-[10px] font-normal">
-                        {t("defaultBadge")}
-                      </Badge>
-                    ) : null}
-                    {environment.isEnabled ? null : (
-                      <Badge variant="outline" className="h-4 px-1 text-[10px] font-normal">
-                        {t("disabledBadge")}
-                      </Badge>
-                    )}
-                  </>
-                }
-                testId={`project-environment-row-${environment.id}`}
               />
             </li>
           ))}
@@ -178,7 +164,7 @@ export function ProjectEnvironmentList({
         size="sm"
         variant="ghost"
         className="-ml-2 self-start"
-        disabled={disabled || status === "loading"}
+        disabled={disabled || readOnly || status === "loading"}
         onClick={onCreate}
         data-testid="project-environment-create"
       >
@@ -189,6 +175,70 @@ export function ProjectEnvironmentList({
   )
 }
 
+function EnvironmentRow({
+  environment,
+  setup,
+  host,
+  sessionId,
+  reachable,
+  isDefault,
+  ...row
+}: {
+  environment: ProjectEnvironment
+  setup: ProjectEnvironmentInitializationStatus
+  host: RunHostName
+  sessionId?: string
+  reachable: boolean
+  isDefault: boolean
+  selected: boolean
+  disabled?: boolean
+  onSelect(): void
+}) {
+  const t = useTranslations("projectEnvironment")
+  const text = useRunPlaceText(host)
+  const { id, projectId, isEnabled, revision } = environment
+  const { forecast, loading } = useEnvironmentForecast(
+    `${projectId}\0${id}`,
+    reachable && isEnabled
+      ? {
+          projectId,
+          ...(sessionId && { sessionId }),
+          environment: { kind: "environment", environmentId: id },
+        }
+      : null,
+    String(revision)
+  )
+  const next = forecast?.next
+  const stops = next?.kind === "refused" || next?.kind === "failed"
+  const place = !isEnabled
+    ? t("disabledBadge")
+    : next
+      ? stops
+        ? t("cannotRun")
+        : text.place(next)
+      : loading
+        ? t("card.asking")
+        : t("card.unknown")
+  return (
+    <Row
+      {...row}
+      name={environment.name.trim() || t("unnamed")}
+      detail={setup === "failed" ? `${place} · ${t("setupFailed")}` : place}
+      dot={isEnabled && stops ? STATUS_DOT.failed : STATUS_DOT[setup]}
+      alarming={isEnabled && stops}
+      muted={!isEnabled}
+      badges={
+        isDefault ? (
+          <Badge variant="secondary" className="h-4 px-1 text-[10px] font-normal">
+            {t("defaultBadge")}
+          </Badge>
+        ) : null
+      }
+      testId={`project-environment-row-${id}`}
+    />
+  )
+}
+
 function Row({
   selected,
   disabled,
@@ -196,6 +246,7 @@ function Row({
   name,
   detail,
   dot,
+  alarming,
   muted,
   badges,
   testId,
@@ -206,6 +257,8 @@ function Row({
   name: string
   detail: string
   dot: string
+  /** The detail says that it cannot run. */
+  alarming?: boolean
   muted?: boolean
   badges: React.ReactNode
   testId: string
@@ -236,7 +289,14 @@ function Row({
           </span>
           {badges}
         </span>
-        <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{detail}</span>
+        <span
+          className={cn(
+            "mt-0.5 block truncate text-[11px]",
+            alarming ? "text-destructive" : "text-muted-foreground"
+          )}
+        >
+          {detail}
+        </span>
       </span>
     </button>
   )

@@ -1,27 +1,14 @@
 /**
  * Turning a resolved environment into what one spawn carries (ADR-0182).
  *
- * `resolveEnvironmentSpec` answers *which* environment a run should get. This
- * answers *what the spawn does about it* — and those are different questions,
- * because the fault rule lives here: whether an infrastructure fault refuses
- * the run or falls back to the existing path depends on the project's
- * selection, which the sealed spec deliberately does not carry.
- *
- * # Why `isolationMandatory` is not read off the spec
- *
- * Every spec has `isolation.minimum`, because every sandbox runs at some tier.
- * What makes isolation *mandatory* is that the project asked for it —
- * `isolationMinimum` on its runtime selection, or `requireSandbox` on its
- * policy. A spawn that inferred the flag from the spec would make every
- * sandboxed run mandatory and turn every daemon hiccup into a refused run.
+ * `decideRunPlace` says whether a run goes in a sandbox at all and whether it
+ * may go on without one; `resolveEnvironmentSpec` says which sandbox. This says
+ * what the spawn does about both.
  *
  * # Off is not a value
  *
- * A project that selected no runtime environment produces `off`, and the
- * caller must then send no `sandbox` field at all rather than a placement that
- * says "none". That is the Q39 rule the off-path tests pin: with nothing
- * selected, the spawn payload is byte-for-byte what it was before this
- * subsystem existed.
+ * A run that is a process of the Host produces `off`, and the caller must then
+ * send no `sandbox` field at all rather than a placement that says "none".
  */
 
 import type {
@@ -30,18 +17,13 @@ import type {
   ResolutionNotice,
   SandboxFallbackCode,
 } from "@/lib/project-environment/resolve-environment-spec"
-import { isolationMandatory } from "@/lib/project-environment/runtime-selection"
-import type {
-  ProjectEnvironmentPolicy,
-  ProjectRuntimeSelection,
-} from "@cognia/plugin-contract/types/project-environment"
 import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
-export { isolationMandatory }
+import type { SandboxTargetChoice } from "./sandbox-target"
 
 /** What the run should do about its environment. */
 export type SandboxPlacementOutcome =
-  /** No runtime environment. Spawn exactly as before, with no `sandbox`. */
+  /** A process of the Host. Spawn with no `sandbox`. */
   | { kind: "off" }
   /**
    * Spawn with this placement. `target` says which of the Host's drivers it
@@ -54,8 +36,8 @@ export type SandboxPlacementOutcome =
       target?: PlacedTarget
     }
   /**
-   * The project opted in, the deployment cannot sandbox right now, and nothing
-   * makes isolation mandatory. Spawn as before and show the reason.
+   * The Host would have used a sandbox by itself and cannot right now, and
+   * nothing requires one. Spawn as a process of the Host and show the reason.
    */
   | { kind: "fallback"; code: SandboxFallbackCode; notices: ResolutionNotice[] }
   /** Running would silently do less than was asked. Do not spawn. */
@@ -67,70 +49,20 @@ export type SandboxPlacementOutcome =
     }
 
 /** Where a placed spawn runs, for the trace and the runtime panel. */
-export type PlacedTarget =
-  | { kind: "local"; reason: "only-driver" | "requested" | "attests-tier" }
-  | {
-      kind: "remote"
-      providerId: string
-      reason: "requested" | "default-provider" | "local-full"
-    }
+export type PlacedTarget = Exclude<SandboxTargetChoice, { kind: "unavailable" }>
 
-export interface PlacementProjectInput {
-  runtime: ProjectRuntimeSelection | undefined
-  policy: ProjectEnvironmentPolicy | undefined
-  /**
-   * Whether this host can run a desktop local container (ADR-0182).
-   *
-   * **Dormant in Step ① and labeled on all three axes**: documented here,
-   * refused with `local_container_unavailable` below, and pinned by
-   * `a_project_asking_for_a_local_container_is_refused_until_the_host_offers_one`.
-   *
-   * It is not a missing feature flag. A desktop has no operator baseline and
-   * no agent-bundle digest of its own, so "run this project in a local
-   * container" has no image catalog and no bundle to inject until a desktop
-   * build ships both. Defaulting it to `true` would give a project that flips
-   * the toggle a spawn that refuses deep inside admission with a code about
-   * the catalog; refusing here says the actual reason.
-   */
-  hostRunsLocalContainers?: boolean
-}
-
-/** The spawn's verdict for one resolution. */
+/** The spawn's verdict for one resolution. `required`: {@link RunPlace}. */
 export function sandboxPlacementFrom(
   resolution: EnvironmentSpecResolution,
-  input: PlacementProjectInput
+  required: boolean
 ): SandboxPlacementOutcome {
-  // Checked before the resolution is read, and only when the project actually
-  // asked: a project that never set the toggle is unaffected on every host.
-  if (input.runtime?.localContainer === true && input.hostRunsLocalContainers !== true) {
-    return {
-      kind: "refused",
-      code: "local_container_unavailable",
-      notices: resolution.kind === "off" ? [] : resolution.notices,
-    }
-  }
-  switch (resolution.kind) {
-    case "off":
-      return { kind: "off" }
-    case "fallback":
-      return { kind: "fallback", code: resolution.code, notices: resolution.notices }
-    case "refused":
-      return {
-        kind: "refused",
-        code: resolution.code,
-        detail: resolution.detail,
-        notices: resolution.notices,
-      }
-    case "resolved":
-      return {
-        kind: "placed",
-        placement: {
-          kind: "container",
-          spec: resolution.spec,
-          isolationMandatory: isolationMandatory(input),
-        },
-        notices: resolution.notices,
-      }
+  if (resolution.kind !== "resolved") return resolution
+  return {
+    kind: "placed",
+    // The wire name of the Host's half of the same rule: whether a sandbox that
+    // fails to start stops the run (`sandbox_routing_backend.rs`).
+    placement: { kind: "container", spec: resolution.spec, isolationMandatory: required },
+    notices: resolution.notices,
   }
 }
 

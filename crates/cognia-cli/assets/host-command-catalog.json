@@ -77001,6 +77001,1300 @@
       "outputTyped": true
     },
     {
+      "name": "project_environment_preview",
+      "category": "development",
+      "resource": "project-environments",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "project_environment_preview (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "agentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "environment": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "none"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "environment"
+                  },
+                  "environmentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                },
+                "required": [
+                  "kind",
+                  "environmentId"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "draft": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {},
+                "example": {}
+              },
+              "policy": {
+                "type": "object",
+                "properties": {
+                  "requiredRuntimeCapabilities": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "filesystem",
+                        "process",
+                        "terminal",
+                        "editor",
+                        "browser",
+                        "network_policy",
+                        "sandbox"
+                      ]
+                    }
+                  },
+                  "allowedDomains": {
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 1000
+                    }
+                  },
+                  "network": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "allowlist",
+                      "on"
+                    ]
+                  },
+                  "requireSandbox": {
+                    "type": "boolean"
+                  },
+                  "cacheKey": {
+                    "type": "string",
+                    "maxLength": 1000
+                  }
+                },
+                "required": [
+                  "requiredRuntimeCapabilities"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "description": "What the next run in an environment would do on this host (lib/sandbox/run-forecast.ts). `places`, `instances` and `setup` only for settings being edited, `last` only for a conversation's external agent.",
+        "required": [
+          "host",
+          "next"
+        ],
+        "properties": {
+          "host": {
+            "type": "object",
+            "required": [
+              "alwaysOn",
+              "multiTenant"
+            ],
+            "properties": {
+              "alwaysOn": {
+                "type": "boolean"
+              },
+              "multiTenant": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "next": {
+            "description": "lib/sandbox/run-forecast.ts",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "off"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "tier",
+                  "image",
+                  "imageFrom",
+                  "size",
+                  "network",
+                  "specDigest",
+                  "notices"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "placed"
+                  },
+                  "target": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "required": [
+                          "kind",
+                          "reason"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "const": "local"
+                          },
+                          "reason": {
+                            "enum": [
+                              "requested",
+                              "attests-tier"
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "required": [
+                          "kind",
+                          "providerId",
+                          "reason"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "const": "remote"
+                          },
+                          "providerId": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "enum": [
+                              "requested",
+                              "default-provider",
+                              "local-full"
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "tier": {
+                    "enum": [
+                      "container",
+                      "gvisor",
+                      "vm"
+                    ]
+                  },
+                  "image": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "imageFrom": {
+                    "enum": [
+                      "project-setting",
+                      "repo-declaration",
+                      "deployment-default"
+                    ]
+                  },
+                  "size": {
+                    "type": "string"
+                  },
+                  "specDigest": {
+                    "type": "string"
+                  },
+                  "network": {
+                    "enum": [
+                      "off",
+                      "allowlist",
+                      "on"
+                    ]
+                  },
+                  "notices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "code"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "code",
+                  "notices"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "fallback"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "notices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "code"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "code",
+                  "notices"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "refused"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "notices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "code"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "message"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "failed"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "unattended": {
+            "description": "lib/sandbox/run-forecast.ts",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "off"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "tier",
+                  "image",
+                  "imageFrom",
+                  "size",
+                  "network",
+                  "specDigest",
+                  "notices"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "placed"
+                  },
+                  "target": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "required": [
+                          "kind",
+                          "reason"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "const": "local"
+                          },
+                          "reason": {
+                            "enum": [
+                              "requested",
+                              "attests-tier"
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "required": [
+                          "kind",
+                          "providerId",
+                          "reason"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "const": "remote"
+                          },
+                          "providerId": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "enum": [
+                              "requested",
+                              "default-provider",
+                              "local-full"
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "tier": {
+                    "enum": [
+                      "container",
+                      "gvisor",
+                      "vm"
+                    ]
+                  },
+                  "image": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "imageFrom": {
+                    "enum": [
+                      "project-setting",
+                      "repo-declaration",
+                      "deployment-default"
+                    ]
+                  },
+                  "size": {
+                    "type": "string"
+                  },
+                  "specDigest": {
+                    "type": "string"
+                  },
+                  "network": {
+                    "enum": [
+                      "off",
+                      "allowlist",
+                      "on"
+                    ]
+                  },
+                  "notices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "code"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "code",
+                  "notices"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "fallback"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "notices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "code"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "code",
+                  "notices"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "refused"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "notices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "code"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "message"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "failed"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "tools": {
+            "description": "lib/sandbox/run-forecast.ts",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "off"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "tier",
+                  "image",
+                  "imageFrom",
+                  "size",
+                  "network",
+                  "specDigest",
+                  "notices"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "placed"
+                  },
+                  "target": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "required": [
+                          "kind",
+                          "reason"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "const": "local"
+                          },
+                          "reason": {
+                            "enum": [
+                              "requested",
+                              "attests-tier"
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "required": [
+                          "kind",
+                          "providerId",
+                          "reason"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "const": "remote"
+                          },
+                          "providerId": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "enum": [
+                              "requested",
+                              "default-provider",
+                              "local-full"
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "tier": {
+                    "enum": [
+                      "container",
+                      "gvisor",
+                      "vm"
+                    ]
+                  },
+                  "image": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "imageFrom": {
+                    "enum": [
+                      "project-setting",
+                      "repo-declaration",
+                      "deployment-default"
+                    ]
+                  },
+                  "size": {
+                    "type": "string"
+                  },
+                  "specDigest": {
+                    "type": "string"
+                  },
+                  "network": {
+                    "enum": [
+                      "off",
+                      "allowlist",
+                      "on"
+                    ]
+                  },
+                  "notices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "code"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "code",
+                  "notices"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "fallback"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "notices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "code"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "code",
+                  "notices"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "refused"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "notices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "code"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "message"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "failed"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "places": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "target",
+                "forecast"
+              ],
+              "properties": {
+                "target": {
+                  "description": "packages/plugin-contract/src/types/project-environment.ts",
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "follow",
+                            "auto",
+                            "local",
+                            "process"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "providerId"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "provider"
+                        },
+                        "providerId": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "forecast": {
+                  "description": "lib/sandbox/run-forecast.ts",
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "off"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "tier",
+                        "image",
+                        "imageFrom",
+                        "size",
+                        "network",
+                        "specDigest",
+                        "notices"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "placed"
+                        },
+                        "target": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "required": [
+                                "kind",
+                                "reason"
+                              ],
+                              "properties": {
+                                "kind": {
+                                  "const": "local"
+                                },
+                                "reason": {
+                                  "enum": [
+                                    "requested",
+                                    "attests-tier"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "required": [
+                                "kind",
+                                "providerId",
+                                "reason"
+                              ],
+                              "properties": {
+                                "kind": {
+                                  "const": "remote"
+                                },
+                                "providerId": {
+                                  "type": "string"
+                                },
+                                "reason": {
+                                  "enum": [
+                                    "requested",
+                                    "default-provider",
+                                    "local-full"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "provider": {
+                          "type": "string"
+                        },
+                        "tier": {
+                          "enum": [
+                            "container",
+                            "gvisor",
+                            "vm"
+                          ]
+                        },
+                        "image": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "imageFrom": {
+                          "enum": [
+                            "project-setting",
+                            "repo-declaration",
+                            "deployment-default"
+                          ]
+                        },
+                        "size": {
+                          "type": "string"
+                        },
+                        "specDigest": {
+                          "type": "string"
+                        },
+                        "network": {
+                          "enum": [
+                            "off",
+                            "allowlist",
+                            "on"
+                          ]
+                        },
+                        "notices": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "code"
+                            ],
+                            "properties": {
+                              "code": {
+                                "type": "string"
+                              },
+                              "detail": {
+                                "type": "object",
+                                "additionalProperties": true
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "code",
+                        "notices"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "fallback"
+                        },
+                        "code": {
+                          "type": "string"
+                        },
+                        "notices": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "code"
+                            ],
+                            "properties": {
+                              "code": {
+                                "type": "string"
+                              },
+                              "detail": {
+                                "type": "object",
+                                "additionalProperties": true
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "code",
+                        "notices"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "refused"
+                        },
+                        "code": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "object",
+                          "additionalProperties": true
+                        },
+                        "notices": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "code"
+                            ],
+                            "properties": {
+                              "code": {
+                                "type": "string"
+                              },
+                              "detail": {
+                                "type": "object",
+                                "additionalProperties": true
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "message"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "failed"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "instances": {
+            "type": "object",
+            "required": [
+              "running",
+              "outdated",
+              "waiting"
+            ],
+            "properties": {
+              "running": {
+                "type": "integer"
+              },
+              "outdated": {
+                "type": "integer"
+              },
+              "waiting": {
+                "type": "integer"
+              },
+              "last": {
+                "type": "object",
+                "required": [
+                  "reason",
+                  "endedAtMs"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  },
+                  "endedAtMs": {
+                    "type": "integer"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "setup": {
+            "type": "object",
+            "required": [
+              "status",
+              "startedAt"
+            ],
+            "properties": {
+              "status": {
+                "enum": [
+                  "running",
+                  "succeeded",
+                  "failed",
+                  "bypassed",
+                  "cancelled"
+                ]
+              },
+              "startedAt": {
+                "type": "integer"
+              },
+              "completedAt": {
+                "type": "integer"
+              },
+              "error": {
+                "type": "string"
+              },
+              "notices": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "last": {
+            "description": "lib/sandbox/run-result.ts",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "process"
+                  },
+                  "fallback": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "sandbox"
+                  },
+                  "tier": {
+                    "enum": [
+                      "container",
+                      "gvisor",
+                      "vm"
+                    ]
+                  },
+                  "provider": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "code"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "refused"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "not_started"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "starting"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
       "name": "project_environment_save",
       "category": "development",
       "resource": "project-environments",
@@ -126032,5 +127326,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "e6a93b720da377687f054e80da501674f69a00bc17f623c1006fff4d3718d1c4"
+  "catalogHash": "60ef84b40f01c08dcb67053a3abef958508dc00421beec5b3705edc434af368c"
 }

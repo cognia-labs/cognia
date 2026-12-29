@@ -1,8 +1,9 @@
 /**
  * @jest-environment jsdom
  */
-import { act, render, screen } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { toast } from "sonner"
 
 import type { DeviceRow } from "@/lib/devices/types"
 import { useDeviceConsoleStore } from "@/stores/devices/device-console-store"
@@ -34,6 +35,7 @@ jest.mock("@/hooks/devices/use-device-rows", () => ({
   }),
 }))
 jest.mock("@/hooks/devices/use-device-grant-actions", () => ({ useDeviceGrantActions: () => ({}) }))
+const mockRefreshGranted = jest.fn(async () => {})
 // eslint-disable-next-line no-var -- read by the hoisted mock factory below.
 var mockGrantedWorkspaces: { workspaceId: string }[] | null | undefined
 jest.mock("@/hooks/devices/use-granted-workspaces", () => ({
@@ -41,7 +43,7 @@ jest.mock("@/hooks/devices/use-granted-workspaces", () => ({
     status: "ready",
     workspaces: mockGrantedWorkspaces ?? null,
     error: null,
-    refresh: () => {},
+    refresh: mockRefreshGranted,
   }),
 }))
 jest.mock("next/navigation", () => ({
@@ -293,4 +295,20 @@ it("turns the attention count into the filter for what it counted", async () => 
   render(<DevicesMobileBody />)
   await userEvent.click(screen.getByTestId("mobile-devices-attention-count"))
   expect(useDeviceConsoleStore.getState().attentionOnly).toBe(true)
+})
+
+it("reads the granted workspaces again with the devices, and reports either failure", async () => {
+  refresh.mockClear()
+  mockRefreshGranted.mockClear().mockRejectedValueOnce(new Error("Host offline"))
+  const failed = jest.spyOn(toast, "error").mockImplementation(() => "id")
+  render(<DevicesMobileBody />)
+  await userEvent.click(screen.getByTestId("mobile-devices-refresh"))
+  expect(refresh).toHaveBeenCalledTimes(1)
+  expect(mockRefreshGranted).toHaveBeenCalledTimes(1)
+  await waitFor(() =>
+    expect(failed).toHaveBeenCalledWith("Could not refresh the device list", {
+      description: "Host offline",
+    })
+  )
+  failed.mockRestore()
 })

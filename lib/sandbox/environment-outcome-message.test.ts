@@ -32,8 +32,6 @@ jest.mock("@/lib/i18n/runtime-translator", () => ({
 }))
 
 import {
-  CONTAINER_ONLY_KEYS,
-  containerOnlyMessage,
   ENVIRONMENT_MESSAGE_NAMESPACE,
   FALLBACK_KEYS,
   HOST_FALLBACK_KEYS,
@@ -54,7 +52,6 @@ describe("the message table", () => {
   it.each([
     ["refusals", REFUSAL_KEYS],
     ["fallbacks", FALLBACK_KEYS],
-    ["fallbacks with nothing to fall back to", CONTAINER_ONLY_KEYS],
     ["notices", NOTICE_KEYS],
     ["host fallbacks", HOST_FALLBACK_KEYS],
     ["starts that did not start", HOST_NOT_STARTED_KEYS],
@@ -83,13 +80,7 @@ describe("the message table", () => {
 describe("outcomeMessageKey", () => {
   it("has nothing to say about a run that was placed or never asked", () => {
     expect(outcomeMessageKey({ kind: "off" })).toBeUndefined()
-    expect(
-      outcomeMessageKey({
-        kind: "placed",
-        placement: { kind: "container", spec: {} as never, isolationMandatory: false },
-        notices: [],
-      })
-    ).toBeUndefined()
+    expect(outcomeMessageKey({ kind: "placed" })).toBeUndefined()
   })
 
   it("maps a refusal and a fallback to their own keys", () => {
@@ -115,21 +106,6 @@ describe("rendering", () => {
 
   it("renders nothing for an outcome with nothing to say", async () => {
     await expect(outcomeMessage({ kind: "off" })).resolves.toBeUndefined()
-  })
-
-  // The container shell tier refuses where a spawn falls back, so "this run is
-  // using the standard execution path" would be wrong there.
-  it("does not promise another path to work that runs only in a container", async () => {
-    await expect(
-      containerOnlyMessage({
-        kind: "fallback",
-        code: "sandbox_fallback_pool_disabled",
-        notices: [],
-      })
-    ).resolves.toBe(en.outcome.containerOnly.poolDisabled)
-    await expect(
-      containerOnlyMessage({ kind: "refused", code: "sandbox_pool_disabled", notices: [] })
-    ).resolves.toBe(en.outcome.refused.sandboxPoolDisabled)
   })
 
   it("renders every notice in order", async () => {

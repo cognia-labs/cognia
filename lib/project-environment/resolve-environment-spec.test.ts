@@ -103,7 +103,15 @@ function catalog(over: Partial<EnvironmentCatalogView> = {}): EnvironmentCatalog
   }
 }
 
-const AUTO: ProjectRuntimeSelection = { source: { kind: "auto" }, updatedAt: 1 }
+const AUTO: ProjectRuntimeSelection = {
+  target: { kind: "auto" },
+  source: { kind: "auto" },
+  updatedAt: 1,
+}
+const entry = (catalogEntryId: string): ProjectRuntimeSelection => ({
+  ...AUTO,
+  source: { kind: "catalog", catalogEntryId },
+})
 const REPOSITORY = {
   remote: "https://github.com/acme/app",
   commitSha: "ABCDEF0123456789abcdef0123456789abcdef01",
@@ -154,6 +162,7 @@ function input(over: Partial<ResolveEnvironmentSpecInput> = {}): ResolveEnvironm
     projectId: "project-1",
     runtime: AUTO,
     policy: undefined,
+    required: false,
     catalog: catalog(),
     surface: "interactive",
     declaration: { kind: "absent" },
@@ -167,19 +176,8 @@ function resolved(result: EnvironmentSpecResolution) {
   return result
 }
 
-describe("resolveEnvironmentSpec: opt-in and faults", () => {
-  it("is off for a project that never selected a runtime, whatever the deployment offers", async () => {
-    await expect(resolveEnvironmentSpec(input({ runtime: undefined }))).resolves.toEqual({
-      kind: "off",
-    })
-    await expect(
-      resolveEnvironmentSpec(
-        input({ runtime: undefined, catalog: catalog({ poolEnabled: false, multiTenant: true }) })
-      )
-    ).resolves.toEqual({ kind: "off" })
-  })
-
-  it("falls back when the pool is off and nothing makes isolation mandatory", async () => {
+describe("resolveEnvironmentSpec: faults", () => {
+  it("falls back without a pool or a bundle for a run that may go on without a sandbox", async () => {
     await expect(
       resolveEnvironmentSpec(input({ catalog: catalog({ poolEnabled: false }) }))
     ).resolves.toEqual({ kind: "fallback", code: "sandbox_fallback_pool_disabled", notices: [] })
@@ -192,32 +190,12 @@ describe("resolveEnvironmentSpec: opt-in and faults", () => {
     })
   })
 
-  it.each([
-    ["a multi-tenant Host", { catalog: catalog({ poolEnabled: false, multiTenant: true }) }],
-    [
-      "a policy that requires a sandbox",
-      {
-        catalog: catalog({ poolEnabled: false }),
-        policy: { requiredRuntimeCapabilities: [], requireSandbox: true },
-      },
-    ],
-    [
-      "an explicit isolation minimum",
-      {
-        catalog: catalog({ poolEnabled: false }),
-        runtime: { ...AUTO, isolationMinimum: "container" as const },
-      },
-    ],
-  ])("refuses instead of falling back for %s", async (_name, over) => {
-    await expect(resolveEnvironmentSpec(input(over))).resolves.toMatchObject({
-      kind: "refused",
-      code: "sandbox_pool_disabled",
-    })
-  })
-
-  it("refuses a missing bundle when isolation is mandatory", async () => {
+  it("refuses instead of falling back for a run that requires a sandbox", async () => {
     await expect(
-      resolveEnvironmentSpec(input({ catalog: catalog({ bundle: undefined, multiTenant: true }) }))
+      resolveEnvironmentSpec(input({ required: true, catalog: catalog({ poolEnabled: false }) }))
+    ).resolves.toMatchObject({ kind: "refused", code: "sandbox_pool_disabled" })
+    await expect(
+      resolveEnvironmentSpec(input({ required: true, catalog: catalog({ bundle: undefined }) }))
     ).resolves.toMatchObject({ kind: "refused", code: "bundle_unavailable" })
   })
 
@@ -225,7 +203,7 @@ describe("resolveEnvironmentSpec: opt-in and faults", () => {
     await expect(
       resolveEnvironmentSpec(
         input({
-          runtime: { source: { kind: "catalog", catalogEntryId: "Bad Id" }, updatedAt: 1 },
+          runtime: entry("Bad Id"),
           catalog: catalog({ poolEnabled: false }),
         })
       )
@@ -244,7 +222,7 @@ describe("resolveEnvironmentSpec: precedence", () => {
     const result = resolved(
       await resolveEnvironmentSpec(
         input({
-          runtime: { source: { kind: "catalog", catalogEntryId: "python-3.12" }, updatedAt: 1 },
+          runtime: entry("python-3.12"),
           declaration,
           approval: approvalFor(declaration),
           repository: REPOSITORY,
@@ -288,7 +266,7 @@ describe("resolveEnvironmentSpec: precedence", () => {
     await expect(
       resolveEnvironmentSpec(
         input({
-          runtime: { source: { kind: "catalog", catalogEntryId: "ruby-3" }, updatedAt: 1 },
+          runtime: entry("ruby-3"),
           declaration,
           approval: approvalFor(declaration),
           repository: REPOSITORY,
@@ -302,7 +280,7 @@ describe("resolveEnvironmentSpec: precedence", () => {
     await expect(
       resolveEnvironmentSpec(
         input({
-          runtime: { source: { kind: "catalog", catalogEntryId: "legacy-env" }, updatedAt: 1 },
+          runtime: entry("legacy-env"),
         })
       )
     ).resolves.toMatchObject({ kind: "refused", code: "image_digest_not_pinned" })
@@ -523,11 +501,7 @@ describe("resolveEnvironmentSpec: declarations nobody approved", () => {
 describe("resolveEnvironmentSpec: size class, bundle, isolation, egress", () => {
   const onPython = (over: Partial<ProjectRuntimeSelection>) =>
     input({
-      runtime: {
-        source: { kind: "catalog", catalogEntryId: "python-3.12" },
-        updatedAt: 1,
-        ...over,
-      },
+      runtime: { ...entry("python-3.12"), ...over },
     })
 
   it("checks the size class exists, is offered and is not a dormant GPU class", async () => {

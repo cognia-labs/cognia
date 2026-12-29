@@ -1057,6 +1057,7 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
 
     expect(result).toEqual(expect.objectContaining({ success: true }))
     expect(result.notices).toBeUndefined()
+    expect(result.nothingToRun).toBeUndefined()
     expect(requests()).toEqual([
       expect.objectContaining({
         script: environment.setupScript,
@@ -1064,6 +1065,23 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
         mise: { config: MISE_TOML, lockfile: "lock", timeoutSecs: SCRIPT_TIMEOUT_SECS },
       }),
     ])
+  })
+
+  it("says that nothing ran when there is no script, and why the tools were left out", async () => {
+    const empty = { ...input, environment: { ...environment, setupScript: { default: "" } } }
+    await expect(executeProjectEnvironment(empty)).resolves.toEqual({
+      success: true,
+      bypassed: false,
+      nothingToRun: true,
+    })
+    workspaceFiles = { "mise.toml": MISE_TOML }
+    projectsMock = [{ id: environment.projectId, roots: [], workspaceProvisioning: undefined }]
+    await expect(executeProjectEnvironment(empty)).resolves.toMatchObject({
+      nothingToRun: true,
+      notices: ["miseNotApproved"],
+    })
+    expect(requests()).toEqual([])
+    expect(recordRunMock).not.toHaveBeenCalled()
   })
 
   it("skips with a notice when the workspace is not trusted", async () => {

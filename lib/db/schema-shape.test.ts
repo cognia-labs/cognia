@@ -37,7 +37,7 @@ it("retains the frozen versions followed by one current declaration", () => {
     (db as unknown as { _versions: Array<{ _cfg: { version: number } }> })._versions.map(
       (version) => version._cfg.version
     )
-  ).toEqual([240, 241, 242, 298, CURRENT_SCHEMA_VERSION])
+  ).toEqual([240, 241, 242, 298, 304])
   expect(db.verno).toBe(CURRENT_SCHEMA_VERSION)
   db.close()
 })

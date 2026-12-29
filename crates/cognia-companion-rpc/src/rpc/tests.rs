@@ -5886,6 +5886,7 @@ fn a_workspace_the_host_cannot_take_is_a_bad_request() {
     for command in [
         "project_mutate",
         "project_environment_list",
+        "project_environment_preview",
         "project_environment_save",
         "project_environment_delete",
     ] {

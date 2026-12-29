@@ -72,6 +72,8 @@ let toolHostGroups = new WeakMap<SandboxPlacement, ToolHostGroup>()
  * this realm, so the off path records nothing.
  */
 const spawned = new Map<string, string | null>()
+/** The directory each of them works in, and the project its placement is for. */
+const spawnedFor = new Map<string, { directory: string; projectId?: string }>()
 /** The same, by configured agent and the directory its process works in. */
 const spawnedIn = new Map<string, Map<string, string | null>>()
 
@@ -82,7 +84,8 @@ export function placementDirectory(cwd: string | null | undefined): string {
   return trimmed.replace(/\\/g, "/").replace(/\/+$/, "") || "/"
 }
 
-function shortFnv1aHex(input: string): string {
+/** Eight hex digits that tell short strings apart, for ids and branch names. */
+export function shortFnv1aHex(input: string): string {
   let hash = 0x811c9dc5
   for (let i = 0; i < input.length; i++) {
     hash ^= input.charCodeAt(i)
@@ -155,6 +158,7 @@ export function clearAllSpawnPlacementsForHostSwitch(): void {
   current.clear()
   decided.clear()
   spawned.clear()
+  spawnedFor.clear()
   spawnedIn.clear()
   toolHostGroups = new WeakMap()
 }
@@ -251,6 +255,32 @@ export function spawnedPlacementDigest(processId: string): string | null | undef
  */
 export function spawnedPlacementDigestIn(agentId: string, cwd: string): string | null | undefined {
   return spawnedIn.get(agentId)?.get(placementDirectory(cwd))
+}
+
+/**
+ * The processes of `agentId` that were spawned with `identity`: those working
+ * in `cwd` first, and the newest of each first. An isolated instance keeps its
+ * agent's directory, so it is found by its placement alone.
+ */
+export function processesSpawnedFor(
+  agentId: string,
+  identity: string,
+  cwd: string | null
+): string[] {
+  const directory = placementDirectory(cwd)
+  const own = [...spawned]
+    .filter(
+      ([id, digest]) => digest === identity && (id === agentId || id.startsWith(`${agentId}:`))
+    )
+    .map(([id]) => id)
+    .reverse()
+  const here = own.filter((id) => spawnedFor.get(id)?.directory === directory)
+  return here.length > 0 ? here : own
+}
+
+/** The processes last spawned in a sandbox for `projectId`. */
+export function processesInSandboxesOf(projectId: string): string[] {
+  return [...spawnedFor].filter(([, run]) => run.projectId === projectId).map(([id]) => id)
 }
 
 /** Agents with a current placement, for tests and diagnostics. */
@@ -365,6 +395,7 @@ export function __resetSpawnPlacementsForTests(): void {
   current.clear()
   decided.clear()
   spawned.clear()
+  spawnedFor.clear()
   spawnedIn.clear()
   personHolds.clear()
   runHolds.clear()
@@ -406,7 +437,12 @@ export function withSpawnPlacement(args: Record<string, unknown>): Record<string
   const owner = placementOwner(id)
   const placement = owner === undefined ? undefined : spawnPlacementFor(owner, directory)
   const digest = placement ? placementIdentity(placement) : null
+  spawned.delete(id)
   spawned.set(id, digest)
+  spawnedFor.set(id, {
+    directory: placementDirectory(directory),
+    ...(placement && { projectId: placement.spec.projectId }),
+  })
   if (owner !== undefined) {
     // A session process counts for its agent, or the agent would look unspawned
     // and be reconnected on every turn.

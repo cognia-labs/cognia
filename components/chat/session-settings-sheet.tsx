@@ -1149,6 +1149,7 @@ export function SessionSettingsSheet({
                         ? "managedWorktree"
                         : "local"
                     }
+                    sessionId={session.id}
                     initialEnvironmentId={
                       session.executionContext?.environment?.kind === "environment"
                         ? session.executionContext.environment.environmentId

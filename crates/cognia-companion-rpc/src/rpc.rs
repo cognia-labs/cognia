@@ -169,6 +169,7 @@ fn map_desktop_write_bridge_error(command: &str, detail: String) -> (StatusCode,
         command,
         "project_mutate"
             | "project_environment_list"
+            | "project_environment_preview"
             | "project_environment_save"
             | "project_environment_delete"
     ) && detail.starts_with(REQUEST_INVALID_SENTINEL)
@@ -514,6 +515,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "project_mutate",
     // A workspace's environments, which this Host owns (ADR-0281).
     "project_environment_list",
+    "project_environment_preview",
     "project_environment_save",
     "project_environment_delete",
     "app_settings_update",
@@ -1758,6 +1760,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "session_reference_search",
     "session_reference_snapshot",
     "project_environment_list",
+    "project_environment_preview",
     "scheduled_task_list",
     "scheduled_task_get",
     "scheduled_task_runs",

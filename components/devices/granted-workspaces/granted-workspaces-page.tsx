@@ -50,7 +50,9 @@ export function GrantedWorkspacesPage(props: GrantedWorkspacesPageProps) {
 
 function GrantedWorkspaces({ grants, fs, readHistory }: GrantedWorkspacesPageProps) {
   const t = useTranslations("devices.grantedWorkspaces")
-  const { status, workspaces, error, refresh } = useGrantedWorkspaces(grants)
+  const { status, workspaces, error, refresh: ask } = useGrantedWorkspaces(grants)
+  // A failure is shown from `error`.
+  const refresh = useCallback(() => void ask().catch(() => undefined), [ask])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [dirty, setDirty] = useState(false)
 

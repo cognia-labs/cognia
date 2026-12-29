@@ -18,7 +18,6 @@ import {
   __resetRunEnvironmentForTests,
   applicableApproval,
   defaultRunEnvironmentSources,
-  driverSupportsLocalContainers,
   agentNeedsRespawn,
   assertRunEnvironmentPlaced,
   onRunEnvironmentOutcome,
@@ -48,7 +47,15 @@ import type { EnvironmentCatalogView } from "@/types/sandbox/environment-catalog
 import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import type { SandboxProviderView } from "@/types/sandbox/remote-sandboxes"
 import type { DriverStatus } from "@/lib/project-environment/environment-client"
-import type { SandboxTarget } from "@cognia/plugin-contract/types/project-environment"
+import type {
+  ProjectRuntimeSelection,
+  RunTarget,
+} from "@cognia/plugin-contract/types/project-environment"
+import {
+  FOLLOWS_HOST,
+  type RunHost,
+  type RunPlaceInput,
+} from "@/lib/project-environment/runtime-selection"
 import { transport } from "@/lib/tauri/transport-instance"
 import { setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import type { Transport } from "@/lib/tauri/transport-types"
@@ -104,12 +111,19 @@ function request(over: Partial<RunEnvironmentRequest> = {}): RunEnvironmentReque
   }
 }
 
+const DESKTOP: RunHost = { alwaysOn: false, multiTenant: false }
+const SERVER: RunHost = { alwaysOn: true, multiTenant: false }
+const SHARED: RunHost = { alwaysOn: true, multiTenant: true }
+
+function runtime(over: Partial<ProjectRuntimeSelection> = {}): RunPlaceInput {
+  return { runtime: { ...FOLLOWS_HOST, ...over }, policy: undefined }
+}
+
+/** An always-on Host, whose own default is a sandbox it can do without. */
 function sources(over: Partial<RunEnvironmentSources> = {}): RunEnvironmentSources {
   return {
-    selection: async () => ({
-      runtime: { source: { kind: "auto" }, updatedAt: 0 },
-      policy: undefined,
-    }),
+    selection: async () => runtime(),
+    host: async () => SERVER,
     catalog: async () => catalog(),
     declarationFiles: async () => ({ files: [], searched: [] }),
     workspaceConfig: async () => ({ kind: "absent" }),
@@ -201,38 +215,21 @@ it("runs in the chosen environment, and not at all when that one cannot be used"
 })
 
 describe("the off path", () => {
-  it("refuses an unsupported local container before contacting a remote catalog", async () => {
-    const catalog = jest.fn(async () => {
-      throw new Error("offline")
-    })
-    const declarationFiles = jest.fn()
-    await expect(
-      prepareRunEnvironment(
-        request(),
-        sources({
-          selection: async () => ({
-            runtime: { source: { kind: "auto" }, localContainer: true, updatedAt: 0 },
-            policy: undefined,
-          }),
-          catalog,
-          declarationFiles,
-        })
-      )
-    ).resolves.toEqual({ kind: "refused", code: "local_container_unavailable", notices: [] })
-    expect(catalog).not.toHaveBeenCalled()
-    expect(declarationFiles).not.toHaveBeenCalled()
-  })
-
-  // Q39, and the single most important property of this module: a project
-  // that never selected a runtime environment must cost nothing. Not one Host
-  // call, not one filesystem read, not one Dexie read.
-  it("returns off without touching any other source", async () => {
+  // The most important property of this module: a run that is a process of
+  // its Host must cost nothing. Not one Host call, not one filesystem read, not
+  // one Dexie read.
+  it.each([
+    ["follows a desktop", runtime(), DESKTOP],
+    ["selected nothing, on a desktop", { runtime: undefined, policy: undefined }, DESKTOP],
+    ["is set to a Host process", runtime({ target: { kind: "process" } }), SERVER],
+  ])("returns off without touching any other source when it %s", async (_what, project, host) => {
     const calls: string[] = []
     const watched = sources({
       selection: async () => {
         calls.push("selection")
-        return { runtime: undefined, policy: undefined }
+        return project
       },
+      host: async () => host,
       catalog: async () => {
         calls.push("catalog")
         return catalog()
@@ -281,17 +278,126 @@ describe("the off path", () => {
     await prepareRunEnvironment(request({ environment }), sources({ selection }))
     expect(selection).toHaveBeenCalledWith("prj1", environment)
   })
+})
 
-  // A project whose only environment definition is disabled has not selected
-  // anything: running its selection would apply a configuration the user
-  // switched off.
-  it("treats a project with no enabled selection as off", async () => {
-    expect(
-      await prepareRunEnvironment(
+describe("where each Host puts a run", () => {
+  const driverStatus = async () =>
+    ({
+      driver: "docker",
+      deploymentId: "d",
+      instanceId: "i",
+      multiTenant: false,
+      isolationFloor: "container",
+      availableTiers: ["container"],
+      reachable: true,
+      bundles: [],
+    }) satisfies DriverStatus
+  const policy = { requiredRuntimeCapabilities: [], requireSandbox: true }
+  const placed = (isolationMandatory: boolean) => ({
+    kind: "placed",
+    placement: { isolationMandatory },
+    target: { kind: "local" },
+  })
+
+  // A02: `requireSandbox` on its own used to be a sandbox on an always-on Host
+  // and nothing on a desktop.
+  it("applies a project's demand for isolation without a selection on every Host", async () => {
+    for (const host of [DESKTOP, SERVER, SHARED]) {
+      await expect(
+        prepareRunEnvironment(
+          request(),
+          sources({
+            host: async () => host,
+            selection: async () => ({ runtime: undefined, policy }),
+            driverStatus,
+          })
+        )
+      ).resolves.toMatchObject(placed(true))
+    }
+  })
+
+  it("lets an always-on Host without a sandbox go on by itself, and a shared one not", async () => {
+    const at = (host: RunHost) =>
+      prepareRunEnvironment(
         request(),
-        sources({ selection: async () => ({ runtime: undefined, policy: undefined }) })
+        sources({
+          host: async () => host,
+          driverStatus,
+          catalog: async () => catalog({ poolEnabled: false }),
+        })
       )
-    ).toEqual({ kind: "off" })
+    await expect(at(SERVER)).resolves.toMatchObject({
+      kind: "fallback",
+      code: "sandbox_fallback_pool_disabled",
+    })
+    await expect(at(SHARED)).resolves.toMatchObject({
+      kind: "refused",
+      code: "sandbox_pool_disabled",
+    })
+  })
+
+  it("never swaps a named sandbox for a process of the Host", async () => {
+    for (const target of [{ kind: "auto" }, { kind: "local" }] as const) {
+      const from = (reachable: boolean) =>
+        sources({
+          host: async () => DESKTOP,
+          selection: async () => runtime({ target }),
+          driverStatus: async () => ({ ...(await driverStatus()), reachable }),
+        })
+      await expect(prepareRunEnvironment(request(), from(true))).resolves.toMatchObject(
+        placed(true)
+      )
+      await expect(prepareRunEnvironment(request(), from(false))).resolves.toMatchObject({
+        kind: "refused",
+        code:
+          target.kind === "local" ? "local_container_unavailable" : "sandbox_provider_unavailable",
+      })
+    }
+  })
+
+  it("refuses a Host process that the project or the Host rules out, reading nothing more", async () => {
+    const catalogRead = jest.fn(async () => catalog())
+    const at = (host: RunHost, project: RunPlaceInput) =>
+      prepareRunEnvironment(
+        request(),
+        sources({ host: async () => host, selection: async () => project, catalog: catalogRead })
+      )
+    const process = runtime({ target: { kind: "process" } })
+    await expect(at(SHARED, process)).resolves.toEqual({
+      kind: "refused",
+      code: "org_host_process_forbidden",
+      notices: [],
+    })
+    await expect(at(SERVER, { ...process, policy })).resolves.toEqual({
+      kind: "refused",
+      code: "host_process_isolation_conflict",
+      notices: [],
+    })
+    expect(catalogRead).not.toHaveBeenCalled()
+  })
+
+  it("keeps the container shell in a sandbox where the project's other work is not", async () => {
+    for (const project of [runtime(), runtime({ target: { kind: "process" } })]) {
+      const at = (requiresLocalDriver: boolean) =>
+        prepareRunEnvironment(
+          request({ requiresLocalDriver }),
+          sources({ host: async () => DESKTOP, selection: async () => project, driverStatus })
+        )
+      await expect(at(false)).resolves.toEqual({ kind: "off" })
+      await expect(at(true)).resolves.toMatchObject(placed(true))
+    }
+  })
+
+  it("reads the catalog once, however often the answer needs it", async () => {
+    const read = jest.fn(async () => catalog())
+    await prepareRunEnvironment(
+      request(),
+      sources({
+        host: async (from) => ({ alwaysOn: true, multiTenant: (await from()).multiTenant }),
+        catalog: read,
+      })
+    )
+    expect(read).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -300,7 +406,7 @@ describe("a catalog that cannot be read", () => {
 
   // Q40. Infrastructure, not policy: the run takes the existing path with a
   // reason a person can see rather than failing.
-  it("falls back when nothing makes isolation mandatory", async () => {
+  it("falls back when the Host itself chose the sandbox", async () => {
     expect(
       await prepareRunEnvironment(
         request(),
@@ -318,10 +424,7 @@ describe("a catalog that cannot be read", () => {
       await prepareRunEnvironment(
         request(),
         sources({
-          selection: async () => ({
-            runtime: { source: { kind: "auto" }, isolationMinimum: "gvisor", updatedAt: 0 },
-            policy: undefined,
-          }),
+          selection: async () => runtime({ isolationMinimum: "gvisor" }),
           catalog: async () => {
             throw unreachable
           },
@@ -352,7 +455,7 @@ describe("a catalog that cannot be read", () => {
       request(),
       sources({
         selection: async () => ({
-          runtime: { source: { kind: "auto" }, updatedAt: 0 },
+          ...runtime(),
           policy: { requiredRuntimeCapabilities: [], requireSandbox: true },
         }),
         catalog: async () => {
@@ -365,7 +468,7 @@ describe("a catalog that cannot be read", () => {
 })
 
 describe("resolution", () => {
-  it("places a project that selected auto on the deployment default", async () => {
+  it("places a project that names no image on the deployment default", async () => {
     const outcome = await prepareRunEnvironment(request(), sources())
 
     expect(outcome.kind).toBe("placed")
@@ -421,6 +524,8 @@ describe("resolution", () => {
 })
 
 describe("sandbox targets (ADR-0221)", () => {
+  // What a Host resolves on its own, with no place named.
+  const FOLLOW = { kind: "follow" } as const
   const WORKSPACE = {
     remoteUrl: "https://github.com/acme/app.git",
     baseRef: "main",
@@ -455,42 +560,34 @@ describe("sandbox targets (ADR-0221)", () => {
   }
 
   function targeted(
-    target: SandboxTarget | undefined,
+    target: RunTarget,
     over: Partial<RunEnvironmentSources> = {},
     isolationMinimum?: "vm"
   ) {
     return sources({
-      selection: async () => ({
-        runtime: {
-          source: { kind: "auto" },
-          updatedAt: 0,
-          ...(target ? { target } : {}),
-          ...(isolationMinimum ? { isolationMinimum } : {}),
-        },
-        policy: undefined,
-      }),
+      selection: async () => runtime({ target, ...(isolationMinimum ? { isolationMinimum } : {}) }),
       remoteWorkspace: async () => ({ ok: true, source: WORKSPACE }),
       ...over,
     })
   }
 
-  it("leaves a Host with one driver exactly as before", async () => {
+  it("names no provider for a Host with only its own driver", async () => {
     const outcome = await prepareRunEnvironment(
       request(),
-      targeted(undefined, { driverStatus: status([]) })
+      targeted(FOLLOW, { driverStatus: status([]) })
     )
     expect(outcome.kind).toBe("placed")
     if (outcome.kind !== "placed") throw new Error("unreachable")
     expect(outcome.placement).not.toHaveProperty("provider")
     expect(outcome.placement).not.toHaveProperty("workspace")
-    expect(outcome).not.toHaveProperty("target")
+    expect(outcome.target).toEqual({ kind: "local", reason: "attests-tier" })
   })
 
   it("sends auto to the default remote provider on a remote-only Host, with its workspace", async () => {
     const remoteWorkspace = jest.fn(async () => ({ ok: true as const, source: WORKSPACE }))
     const outcome = await prepareRunEnvironment(
       request(),
-      targeted(undefined, {
+      targeted(FOLLOW, {
         driverStatus: status([view("cloud", { isDefault: true })]),
         remoteWorkspace,
       })
@@ -500,13 +597,56 @@ describe("sandbox targets (ADR-0221)", () => {
       placement: { provider: "cloud", workspace: WORKSPACE },
       target: { kind: "remote", providerId: "cloud", reason: "default-provider" },
     })
-    expect(remoteWorkspace).toHaveBeenCalledWith({ root: "/repo", agentId: "agent-1" })
+    expect(remoteWorkspace).toHaveBeenLastCalledWith({
+      root: "/repo",
+      agentId: "agent-1",
+      ownCopy: false,
+    })
+
+    // Two worktrees of one project must not share one remote clone.
+    await prepareRunEnvironment(
+      request({ executionRoot: "/worktrees/repo-2" }),
+      targeted(FOLLOW, {
+        driverStatus: status([view("cloud", { isDefault: true })]),
+        remoteWorkspace,
+      })
+    )
+    expect(remoteWorkspace).toHaveBeenLastCalledWith({
+      root: "/worktrees/repo-2",
+      agentId: "agent-1",
+      ownCopy: true,
+    })
+  })
+
+  it("does not send an image this Host built to a provider that cannot get it", async () => {
+    const outcome = await prepareRunEnvironment(
+      request(),
+      targeted({ kind: "provider", providerId: "cloud" }, { driverStatus: status([view("cloud")]) })
+    )
+    if (outcome.kind !== "placed") throw new Error("unreachable")
+    const spec = {
+      ...outcome.placement.spec,
+      image: { kind: "build" as const, buildKey: "b".repeat(64), imageId: DIGEST },
+    }
+    await expect(
+      placeOnTarget(
+        { ...outcome, placement: { ...outcome.placement, spec } },
+        { kind: "sandbox", target: { kind: "provider", providerId: "cloud" }, required: true },
+        request(),
+        { driverStatus: status([view("cloud", { label: "Cloud" })]) }
+      )
+    ).resolves.toEqual({
+      kind: "refused",
+      code: "sandbox_image_not_remote",
+      detail: { providerId: "cloud", provider: "Cloud" },
+      notices: [],
+    })
   })
 
   it("keeps auto local where the local driver attests the tier", async () => {
     const outcome = await prepareRunEnvironment(
       request(),
-      targeted(undefined, {
+      targeted(FOLLOW, {
         driverStatus: status([view("local"), view("cloud", { isDefault: true })]),
       })
     )
@@ -541,7 +681,7 @@ describe("sandbox targets (ADR-0221)", () => {
     ])
 
     await expect(
-      prepareRunEnvironment(request(), targeted(undefined, { driverStatus: providers }))
+      prepareRunEnvironment(request(), targeted(FOLLOW, { driverStatus: providers }))
     ).resolves.toMatchObject({
       kind: "placed",
       placement: { provider: "cloud", workspace: WORKSPACE },
@@ -551,7 +691,7 @@ describe("sandbox targets (ADR-0221)", () => {
     const release = holdPersonSpawn("agent-1")
     try {
       await expect(
-        prepareRunEnvironment(request(), targeted(undefined, { driverStatus: providers }))
+        prepareRunEnvironment(request(), targeted(FOLLOW, { driverStatus: providers }))
       ).resolves.toMatchObject({
         kind: "placed",
         target: { kind: "local", reason: "attests-tier" },
@@ -561,12 +701,12 @@ describe("sandbox targets (ADR-0221)", () => {
     }
 
     // A size class no catalog entry prices asks nothing: the choice stays as before.
-    const unpriced = await prepareRunEnvironment(request(), targeted(undefined))
+    const unpriced = await prepareRunEnvironment(request(), targeted(FOLLOW))
     expect(unpriced.kind).toBe("placed")
     await expect(
       placeOnTarget(
         unpriced,
-        { runtime: { source: { kind: "auto" }, updatedAt: 0 }, policy: undefined },
+        { kind: "sandbox", target: { kind: "auto" }, required: false },
         request(),
         { driverStatus: providers }
       )
@@ -584,7 +724,7 @@ describe("sandbox targets (ADR-0221)", () => {
     expect(outcome).toEqual({
       kind: "refused",
       code: "sandbox_provider_unknown",
-      detail: { providerId: "gone" },
+      detail: { providerId: "gone", provider: "gone" },
       notices: [],
     })
   })
@@ -592,7 +732,7 @@ describe("sandbox targets (ADR-0221)", () => {
   it("falls back, or refuses when mandatory, when no provider can run the tier", async () => {
     const down = status([view("cloud", { isDefault: true, reachable: false, availableTiers: [] })])
     await expect(
-      prepareRunEnvironment(request(), targeted(undefined, { driverStatus: down }))
+      prepareRunEnvironment(request(), targeted(FOLLOW, { driverStatus: down }))
     ).resolves.toEqual({
       kind: "fallback",
       code: "sandbox_fallback_provider_unavailable",
@@ -600,7 +740,7 @@ describe("sandbox targets (ADR-0221)", () => {
     })
     const outcome = await prepareRunEnvironment(
       request(),
-      targeted(undefined, { driverStatus: down }, "vm")
+      targeted(FOLLOW, { driverStatus: down }, "vm")
     )
     expect(outcome).toMatchObject({ kind: "refused", code: "sandbox_provider_unavailable" })
   })
@@ -634,7 +774,7 @@ describe("sandbox targets (ADR-0221)", () => {
     }
     const auto = await prepareRunEnvironment(
       request(),
-      targeted(undefined, { driverStatus: unreadable })
+      targeted(FOLLOW, { driverStatus: unreadable })
     )
     expect(auto.kind === "placed" && auto.placement.provider).toBe(undefined)
     const named = await prepareRunEnvironment(
@@ -659,7 +799,7 @@ describe("sandbox targets (ADR-0221)", () => {
       expect(outcome).toMatchObject({
         kind: "refused",
         code: "sandbox_task_shell_remote_unsupported",
-        detail: { reason: "remote_target", providerId: "cloud" },
+        detail: { providerId: "cloud" },
       })
     }
   })
@@ -667,7 +807,12 @@ describe("sandbox targets (ADR-0221)", () => {
   it("passes every unplaced outcome through untouched", async () => {
     const off = { kind: "off" } as const
     await expect(
-      placeOnTarget(off, { runtime: undefined, policy: undefined }, request(), {})
+      placeOnTarget(
+        off,
+        { kind: "sandbox", target: { kind: "auto" }, required: false },
+        request(),
+        {}
+      )
     ).resolves.toBe(off)
   })
 })
@@ -914,12 +1059,7 @@ describe("placeAgentRun", () => {
     })
     const old = placeAgentRun(request(), sources({ catalog: () => pendingCatalog }))
     const rejected = expect(old).rejects.toMatchObject({ name: "AbortError" })
-    const latest = await placeAgentRun(
-      request(),
-      sources({
-        selection: async () => ({ runtime: undefined, policy: undefined }),
-      })
-    )
+    const latest = await placeAgentRun(request(), sources({ host: async () => DESKTOP }))
     finish(catalog())
     await rejected
     expect(runEnvironmentOutcome("agent-1")).toBe(latest)
@@ -956,7 +1096,7 @@ describe("placeAgentRun", () => {
   })
 
   it("keeps what each directory's run was given, whichever resolves last", async () => {
-    const host = sources({ selection: async () => ({ runtime: undefined, policy: undefined }) })
+    const host = sources({ selection: async () => runtime({ target: { kind: "process" } }) })
     const [inA, inB] = await Promise.all([
       placeAgentRun(request({ executionRoot: "/wt/a" }), host),
       placeAgentRun(request({ executionRoot: "/wt/b" }), sources()),
@@ -1025,10 +1165,7 @@ describe("placeAgentRun", () => {
     const outcome = await placeAgentRun(
       request(),
       sources({
-        selection: async () => ({
-          runtime: { source: { kind: "catalog", catalogEntryId: "gone" }, updatedAt: 0 },
-          policy: undefined,
-        }),
+        selection: async () => runtime({ source: { kind: "catalog", catalogEntryId: "gone" } }),
       })
     )
 
@@ -1038,10 +1175,7 @@ describe("placeAgentRun", () => {
   })
 
   it("records off as an outcome too, so a surface can say nothing was asked for", async () => {
-    await placeAgentRun(
-      request(),
-      sources({ selection: async () => ({ runtime: undefined, policy: undefined }) })
-    )
+    await placeAgentRun(request(), sources({ host: async () => DESKTOP }))
     expect(runEnvironmentOutcome("agent-1")).toEqual({ kind: "off" })
     expect(pendingSpawnPlacementIds()).toEqual([])
   })
@@ -1238,86 +1372,7 @@ describe("agentNeedsRespawn", () => {
   })
 })
 
-describe("local Docker container driver eligibility (Wave 3 / D3.1)", () => {
-  const baseDriver = {
-    driver: "docker",
-    deploymentId: "dep-1",
-    instanceId: "inst-1",
-    multiTenant: false,
-    isolationFloor: "container" as const,
-    availableTiers: ["container" as const],
-    reachable: true,
-    bundles: [],
-  }
-
-  it("detects reachable local Docker from single-driver and multi-provider status", () => {
-    expect(driverSupportsLocalContainers(baseDriver)).toBe(true)
-    expect(driverSupportsLocalContainers({ ...baseDriver, reachable: false })).toBe(false)
-    expect(
-      driverSupportsLocalContainers({
-        ...baseDriver,
-        providers: [
-          {
-            id: "cloud",
-            driver: "e2b",
-            remote: true,
-            isDefault: true,
-            reachable: true,
-            availableTiers: ["vm"],
-          },
-        ],
-      })
-    ).toBe(false)
-    expect(
-      driverSupportsLocalContainers({
-        ...baseDriver,
-        providers: [
-          {
-            id: "local",
-            driver: "docker",
-            remote: false,
-            isDefault: false,
-            reachable: true,
-            availableTiers: ["container"],
-          },
-        ],
-      })
-    ).toBe(true)
-  })
-
-  it("admits localContainer when local Docker driver is reachable and fails closed when unreachable", async () => {
-    const placedOutcome = await prepareRunEnvironment(
-      request(),
-      sources({
-        selection: async () => ({
-          runtime: { source: { kind: "auto" }, localContainer: true, updatedAt: 0 },
-          policy: undefined,
-        }),
-        driverStatus: async () => baseDriver,
-      })
-    )
-    expect(placedOutcome.kind).toBe("placed")
-
-    const catalogSpy = jest.fn(async () => catalog())
-    const refusedOutcome = await prepareRunEnvironment(
-      request(),
-      sources({
-        selection: async () => ({
-          runtime: { source: { kind: "auto" }, localContainer: true, updatedAt: 0 },
-          policy: undefined,
-        }),
-        driverStatus: async () => ({ ...baseDriver, reachable: false }),
-        catalog: catalogSpy,
-      })
-    )
-    expect(refusedOutcome).toEqual({
-      kind: "refused",
-      code: "local_container_unavailable",
-      notices: [],
-    })
-    expect(catalogSpy).not.toHaveBeenCalled()
-  })
-
+describe("a repository's own declaration", () => {
   it("automatically resolves repository coordinates when a repository declaration is present (FE01)", async () => {
     const repoCoordsSpy = jest.fn(async () => ({
       remote: "github.com/acme/app",
@@ -1326,10 +1381,6 @@ describe("local Docker container driver eligibility (Wave 3 / D3.1)", () => {
     const outcome = await prepareRunEnvironment(
       request({ executionRoot: "/repo", surface: "unattended" }),
       sources({
-        selection: async () => ({
-          runtime: { source: { kind: "auto" }, updatedAt: 0 },
-          policy: undefined,
-        }),
         declarationFiles: async () => ({
           files: [
             {

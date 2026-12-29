@@ -59,7 +59,13 @@ export function DeviceConsole() {
   const { selectedRef, selected, select, missingDeepLink, dismissMissingDeepLink } =
     useDeviceSelection({ rows, loading })
   const sectionLink = useDeviceSectionLink()
-  const { refreshing, run: runRefresh } = useRefreshing(refresh)
+  // ADR-0245: a restricted paired device can only browse the workspaces it
+  // was granted; this is its way in.
+  const { workspaces: grantedWorkspaces, refresh: refreshGranted } = useGrantedWorkspaces()
+  const refreshAll = useCallback(async () => {
+    await Promise.all([refresh(), refreshGranted()])
+  }, [refresh, refreshGranted])
+  const { refreshing, run: runRefresh } = useRefreshing(refreshAll)
 
   const search = useDeviceConsoleStore((state) => state.search)
   const kindFilter = useDeviceConsoleStore((state) => state.kindFilter)
@@ -100,9 +106,6 @@ export function DeviceConsole() {
   // ADR-0215: a new device waits for a sync approval (only in builds with account sync).
   const syncApprovalWaiting =
     useAccountSyncStore((state) => state.incoming.length > 0) && accountSyncEnabled()
-  // ADR-0245: a restricted paired device can only browse the workspaces it
-  // was granted; this is its way in.
-  const grantedWorkspaces = useGrantedWorkspaces().workspaces
   const notices =
     hostUnreachable || missingDeepLink || syncApprovalWaiting || grantedWorkspaces ? (
       <>

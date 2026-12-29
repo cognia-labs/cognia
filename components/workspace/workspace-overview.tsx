@@ -698,7 +698,7 @@ export function WorkspaceOverview({ tab = "overview", onTabChange }: WorkspaceOv
                   <ProjectEnvironmentManager
                     projectId={workspaceId}
                     executionRoot={primaryRoot}
-                    scope="managedWorktree"
+                    scope="local"
                   />
                 ) : null}
 

@@ -33,17 +33,29 @@ export type HostChatWork = "container" | "host-process" | "unknown"
 
 /**
  * The Host's own rule, answered from the environments it has for the project,
- * as this device last read them. A choice that cannot be used is `unknown`: claiming a container
- * for a project that runs as host processes would promise isolation there is
- * none of.
+ * as this device last read them. A choice that cannot be used is `unknown`, and
+ * so is a Host process on a Host that does not say whether it is shared:
+ * claiming a container for a project that runs as host processes would promise
+ * isolation there is none of.
+ *
+ * `sharedHost` rejects when the Host did not answer. It is asked only when the
+ * answer depends on it.
  */
 export async function hostChatWork(
   session: HostTaskSession | null | undefined,
-  environments: WorkspaceEnvironments
+  environments: WorkspaceEnvironments,
+  sharedHost: () => Promise<boolean>
 ): Promise<HostChatWork> {
   let unknown = false
   const placement = await resolveHostTaskPlacement(session, {
     isHost: () => true,
+    host: async () => ({
+      alwaysOn: true,
+      multiTenant: await sharedHost().catch(() => {
+        unknown = true
+        return false
+      }),
+    }),
     selection: async (_projectId, choice) => {
       const chosen = chooseEnvironment(environments, choice)
       unknown = chosen.kind === "unavailable"

@@ -15,9 +15,12 @@ import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-en
 export function SessionEnvironmentChoice({
   session,
   projectId,
+  disabled = false,
 }: {
   session: Pick<ChatSession, "id" | "executionContext">
   projectId: string
+  /** The conversation's Host cannot take a choice now. */
+  disabled?: boolean
 }) {
   const t = useTranslations("projectEnvironment.sessionChoice")
   const id = useId()
@@ -48,7 +51,7 @@ export function SessionEnvironmentChoice({
         defaultEnvironmentId={defaultEnvironmentId}
         value={session.executionContext?.environment}
         onChange={(choice) => void choose(choice)}
-        disabled={busy}
+        disabled={busy || disabled}
         className="w-full"
       />
       <p className="text-[11px] text-muted-foreground">{t("hint")}</p>

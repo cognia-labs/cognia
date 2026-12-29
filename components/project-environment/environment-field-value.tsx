@@ -7,6 +7,7 @@
 
 import { useTranslations } from "next-intl"
 
+import { FOLLOWS_HOST } from "@/lib/project-environment/runtime-selection"
 import type {
   EnvironmentContent,
   EnvironmentField,
@@ -41,6 +42,37 @@ function scriptText(script: Script): string {
     .join("\n\n")
 }
 
+/** Where it runs, one decision per line. The Host's own names are not known here, so ids stand for them. */
+function useRuntimeText(): (runtime: EnvironmentContent["runtime"]) => string {
+  const t = useTranslations("projectEnvironment.runtime")
+  return (runtime = FOLLOWS_HOST) => {
+    const { target, source, isolationMinimum, sizeClassId, lifecycle, bundlePin } = runtime
+    const lines: [string, string | undefined][] = [
+      [
+        t("because.place"),
+        target.kind === "provider"
+          ? `${t("place.provider")} ${target.providerId}`
+          : t(`place.${target.kind}`),
+      ],
+      [t("isolation"), isolationMinimum && t(`tier.${isolationMinimum}`)],
+      [t("source"), source.kind === "catalog" ? source.catalogEntryId : undefined],
+      [t("size"), sizeClassId],
+      [t("lifecycle"), lifecycle && t(LIFECYCLE[lifecycle])],
+      [t("bundle"), bundlePin && t("bundlePinned", { tag: bundlePin.releaseTag })],
+      [
+        t("egress"),
+        runtime.egressPresetIds && (runtime.egressPresetIds.join(", ") || t("egressNone")),
+      ],
+    ]
+    return lines
+      .filter(([, value]) => value)
+      .map(([label, value]) => `${label}: ${value}`)
+      .join("\n")
+  }
+}
+
+const LIFECYCLE = { persistent: "lifecyclePersistent", ephemeral: "lifecycleEphemeral" } as const
+
 function fieldText(environment: EnvironmentContent, field: EnvironmentField): string {
   switch (field) {
     case "name":
@@ -74,10 +106,13 @@ export function EnvironmentFieldValue({
   field: EnvironmentField
 }) {
   const t = useTranslations("projectEnvironment")
+  const runtimeText = useRuntimeText()
   const text =
     field === "isEnabled"
       ? t(environment.isEnabled ? "enabled" : "disabledBadge")
-      : fieldText(environment, field)
+      : field === "runtime"
+        ? runtimeText(environment.runtime)
+        : fieldText(environment, field)
   return text ? (
     <pre className="max-h-40 overflow-auto rounded bg-muted/60 p-2 font-mono text-[11px] break-words whitespace-pre-wrap text-foreground">
       {text}

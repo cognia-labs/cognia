@@ -1012,6 +1012,7 @@ export function buildLocalHostFeatureManifest({
       version: 1,
       operations: [
         "project_environment_list",
+        "project_environment_preview",
         "project_environment_save",
         "project_environment_delete",
       ],
