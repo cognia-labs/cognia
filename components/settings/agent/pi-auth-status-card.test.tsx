@@ -107,7 +107,7 @@ beforeEach(() => {
     process: { command: "pi", cwd: "/work" },
   }
   resolveEnv.mockReset().mockResolvedValue({ kind: "shared" })
-  runInTerminalDock.mockReset().mockResolvedValue(undefined)
+  runInTerminalDock.mockReset().mockResolvedValue("session-1")
   terminalReachable = true
   toast.message.mockReset()
   toast.error.mockReset()

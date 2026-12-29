@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { PluginDependencyPanel } from "./plugin-dependency-panel"
@@ -12,6 +12,19 @@ const detectCliMock = jest.fn()
 jest.mock("@/lib/cli-bridge/detect-cli", () => ({
   ...jest.requireActual("@/lib/cli-bridge/detect-cli"),
   detectCli: (...args: unknown[]) => detectCliMock(...args),
+}))
+
+const runProgramInstallMock = jest.fn()
+jest.mock("@/hooks/plugins/run-program-install", () => ({
+  canRunProgramInstall: () => true,
+  runProgramInstall: (...args: unknown[]) => runProgramInstallMock(...args),
+}))
+jest.mock("@/components/terminal/terminal-instance", () => ({
+  TerminalInstance: ({ sessionId }: { sessionId: string }) => <div>terminal {sessionId}</div>,
+}))
+jest.mock("@/lib/platform/os", () => ({
+  ...jest.requireActual("@/lib/platform/os"),
+  detectDesktopOsFamily: () => "macos",
 }))
 
 const messages = {
@@ -92,6 +105,60 @@ describe("PluginDependencyPanel", () => {
     await waitFor(() => expect(row).toHaveTextContent("not found"))
     expect(row).toHaveTextContent("optional")
     expect(row.querySelector(".text-destructive")).toBeNull()
+  })
+
+  it("shows only what this system needs, and one program of a group as enough", async () => {
+    detectCliMock.mockImplementation(async (name: string) => ({
+      available: name === "podman",
+      version: name === "podman" ? "5.0.0" : null,
+    }))
+    renderPanel({
+      requires: {
+        binaries: [
+          { name: "adb", platforms: ["windows"] },
+          { name: "docker", anyOf: "runtime" },
+          { name: "podman", anyOf: "runtime" },
+        ],
+      },
+    })
+    await waitFor(() => expect(screen.getByTestId("binary-podman")).toHaveTextContent("5.0.0"))
+    expect(screen.queryByTestId("binary-adb")).not.toBeInTheDocument()
+    const docker = screen.getByTestId("binary-docker")
+    expect(docker).toHaveTextContent("not needed")
+    expect(docker).toHaveTextContent("One of these is enough: docker, podman.")
+    expect(docker.querySelector(".text-destructive")).toBeNull()
+  })
+
+  it("installs a missing program and sees it once it is there", async () => {
+    jest.useFakeTimers()
+    try {
+      let installed = false
+      detectCliMock.mockImplementation(async (name: string) => ({
+        available: name === "brew" || installed,
+        version: name === "brew" || !installed ? null : "7.1.0",
+      }))
+      runProgramInstallMock.mockResolvedValue("session-1")
+      renderPanel({
+        requires: {
+          features: [{ id: "video", label: "Video export" }],
+          binaries: [{ name: "ffmpeg", features: ["video"], packages: { homebrew: "ffmpeg" } }],
+        },
+      })
+      await act(async () => jest.advanceTimersByTimeAsync(1))
+      const row = screen.getByTestId("binary-ffmpeg")
+      expect(row).toHaveTextContent("Only needed for: Video export.")
+      expect(row).toHaveTextContent("brew install ffmpeg")
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Install ffmpeg in a terminal" }))
+      })
+      expect(runProgramInstallMock).toHaveBeenCalledWith("ffmpeg", "brew install ffmpeg")
+      installed = true
+      await act(async () => jest.advanceTimersByTimeAsync(4_000))
+      expect(row).toHaveTextContent("7.1.0")
+      expect(screen.queryByRole("button")).not.toBeInTheDocument()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it("lists python dependencies", () => {

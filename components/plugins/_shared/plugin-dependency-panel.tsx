@@ -6,20 +6,27 @@
 // the GitHub install preview so all three surfaces agree. Renders nothing when
 // the manifest declares no dependencies of any kind.
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { CheckCircle2Icon, CircleHelpIcon, XCircleIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
+import { useProgramInstall } from "@/hooks/plugins/use-program-install"
 import { listPlugins } from "@/lib/db/plugins"
-import { detectCli, satisfiesMinVersion } from "@/lib/cli-bridge/detect-cli"
+import { detectCli, forgetDetectedCli, satisfiesMinVersion } from "@/lib/cli-bridge/detect-cli"
+import { detectDesktopOsFamily } from "@/lib/platform/os"
 import { cn } from "@/lib/utils"
+import {
+  isForPlatform,
+  unmetPrograms,
+} from "@cognia/plugin-contract/lib/plugin/core/program-requirements"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import { ProgramCondition, ProgramInstallAction, ProgramInstallTerminal } from "./program-install"
 
 type ManifestDeps = Pick<
   PluginManifest,
-  "dependencies" | "optionalDependencies" | "requires" | "pythonDependencies"
+  "dependencies" | "optionalDependencies" | "requires" | "pythonDependencies" | "i18n"
 >
 
 interface Props {
@@ -38,6 +45,17 @@ interface BinaryProbe {
   version: string | null
 }
 
+async function probePrograms(names: readonly string[]): Promise<Record<string, BinaryProbe>> {
+  return Object.fromEntries(
+    await Promise.all(
+      names.map(async (name) => {
+        const { available, version } = await detectCli(name)
+        return [name, { available, version }]
+      })
+    )
+  )
+}
+
 export function PluginDependencyPanel({ manifest, className, onOpenDependency }: Props) {
   const t = useTranslations("plugins.dependencies")
 
@@ -49,7 +67,10 @@ export function PluginDependencyPanel({ manifest, className, onOpenDependency }:
     () => Object.entries(manifest.optionalDependencies ?? {}),
     [manifest.optionalDependencies]
   )
-  const binaries = useMemo(() => manifest.requires?.binaries ?? [], [manifest.requires])
+  const binaries = useMemo(() => {
+    const platform = detectDesktopOsFamily()
+    return (manifest.requires?.binaries ?? []).filter((bin) => isForPlatform(bin, platform))
+  }, [manifest.requires])
   const pythonDeps = useMemo(() => manifest.pythonDependencies ?? [], [manifest.pythonDependencies])
 
   const installedRows = useLiveQuery(() => listPlugins(), [])
@@ -61,26 +82,28 @@ export function PluginDependencyPanel({ manifest, className, onOpenDependency }:
   const binariesKey = binaries.map((b) => b.name).join(",")
   const [probes, setProbes] = useState<Record<string, BinaryProbe>>({})
   useEffect(() => {
-    if (binaries.length === 0) return
+    if (!binariesKey) return
     let cancelled = false
-    void (async () => {
-      const entries = await Promise.all(
-        binaries.map(async (b) => {
-          try {
-            const r = await detectCli(b.name)
-            return [b.name, { available: r.available, version: r.version }] as const
-          } catch {
-            return [b.name, { available: false, version: null }] as const
-          }
-        })
-      )
-      if (!cancelled) setProbes(Object.fromEntries(entries))
-    })()
+    void probePrograms(binariesKey.split(",")).then((found) => {
+      if (!cancelled) setProbes(found)
+    })
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [binariesKey])
+  const reprobe = useCallback(async () => {
+    const names = binariesKey.split(",")
+    await Promise.all(names.map(forgetDetectedCli))
+    setProbes(await probePrograms(names))
+  }, [binariesKey])
+  const unmet = unmetPrograms(binaries, ({ name, minVersion }) => {
+    const probe = probes[name]
+    return !!probe && probe.available && satisfiesMinVersion(probe.version, minVersion)
+  })
+  const setup = useProgramInstall(
+    unmet.filter(({ name }) => probes[name]),
+    reprobe
+  )
 
   const isEmpty =
     required.length === 0 &&
@@ -132,12 +155,10 @@ export function PluginDependencyPanel({ manifest, className, onOpenDependency }:
             const probe = probes[bin.name]
             const satisfied =
               !!probe && probe.available && satisfiesMinVersion(probe.version, bin.minVersion)
+            const missing = unmet.includes(bin)
             return (
-              <div
-                key={bin.name}
-                className="flex items-center justify-between gap-2 text-xs"
-                data-testid={`binary-${bin.name}`}
-              >
+              <div key={bin.name} className="space-y-0.5" data-testid={`binary-${bin.name}`}>
+              <div className="flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <code className="font-mono">{bin.name}</code>
                   {bin.minVersion && (
@@ -161,11 +182,13 @@ export function PluginDependencyPanel({ manifest, className, onOpenDependency }:
                     <CheckCircle2Icon className="size-3" />
                     {probe.version ?? t("detected")}
                   </span>
+                ) : !missing ? (
+                  <span className="text-muted-foreground">{t("notNeeded")}</span>
                 ) : (
                   <span
                     className={cn(
                       "flex items-center gap-1",
-                      bin.optional ? "text-muted-foreground" : "text-destructive"
+                      bin.optional || bin.features ? "text-muted-foreground" : "text-destructive"
                     )}
                   >
                     <XCircleIcon className="size-3" />
@@ -173,8 +196,12 @@ export function PluginDependencyPanel({ manifest, className, onOpenDependency }:
                   </span>
                 )}
               </div>
+              <ProgramCondition program={bin} manifest={manifest} />
+              {missing && <ProgramInstallAction program={bin.name} setup={setup} />}
+              </div>
             )
           })}
+          <ProgramInstallTerminal setup={setup} />
         </div>
       )}
 

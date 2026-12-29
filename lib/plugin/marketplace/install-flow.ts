@@ -14,14 +14,15 @@
  * explicitly displaced providers across the whole requested dependency tree.
  */
 
-import type {
-  PluginBinaryRequirement,
-  PluginManifest,
-  PluginPermission,
-} from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginIntentPauseLease } from "@/lib/plugin/core/lifecycle-coordinator"
 import type { PluginManager } from "@/lib/plugin/core/manager"
 import { listPlugins, getPlugin, setPluginConfig } from "@/lib/db/plugins"
+import {
+  findProgramGaps,
+  recheckProgramGaps,
+  type ProgramGaps,
+} from "@/lib/plugin/cli-tools/binary-status"
 import { externalizePluginConfigSecrets } from "@/lib/plugin/core/config-references"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { runsRendererCode } from "@/lib/plugin/core/plugins-policy-storage"
@@ -77,8 +78,12 @@ export interface PreInstallDependencyPayload {
 
 export interface PreInstallBinaryPayload {
   pluginId: string
-  /** The binaries declared in `requires.binaries` that aren't satisfied. */
-  missing: Array<PluginBinaryRequirement & { detectedVersion?: string }>
+  /** Names the features that a program belongs to. */
+  manifest: Pick<PluginManifest, "requires" | "i18n">
+  /** The declared programs that are not here, or are too old. */
+  gaps: ProgramGaps
+  /** Look again, past what the native side remembers. */
+  recheck: () => Promise<ProgramGaps>
 }
 
 export interface PreInstallConflict {
@@ -183,12 +188,12 @@ export interface RunMarketplaceInstallOpts {
   requestPermissionReview: (payload: PreInstallPermissionPayload) => Promise<"approve" | "cancel">
 
   /**
-   * Resolve the binary-requirements step. Invoked only when the manifest
-   * declares `requires.binaries` AND at least one is missing / below its
-   * minVersion. The dialog may re-probe internally ("I installed it");
-   * it resolves `"proceed"` when the user wants to continue (all satisfied
-   * or override) or `"cancel"` to abort. Optional — when absent, a missing
-   * binary aborts the install with a `cancelled/binary-requirements` result.
+   * Resolve the binary-requirements step. Invoked only when a program that
+   * the manifest needs on this system is missing or below its minVersion.
+   * `"proceed"` says that a new check found everything, or that the user
+   * installs without; `"cancel"` aborts. Optional — when absent, a missing
+   * program aborts the install with a `cancelled/binary-requirements` result,
+   * except one that only a feature needs.
    */
   requestBinaryReview?: (payload: PreInstallBinaryPayload) => Promise<"proceed" | "cancel">
 
@@ -223,6 +228,11 @@ export interface RunMarketplaceInstallOpts {
       dispose: () => Promise<void>
     }>
     supportsTransactionalConfig?: boolean
+    /**
+     * Asks for the permissions of this package itself, in place of
+     * `requestPermissionReview`. Answers whether they were granted.
+     */
+    reviewPermissions?: (manifest: PluginManifest) => Promise<boolean>
     /**
      * The install runs on the Host this client is paired to. The review here
      * then leaves out what only that Host can do: pausing or replacing the
@@ -354,47 +364,6 @@ export function hasConfigSchema(manifest: PluginManifest): boolean {
   if (obj.type !== "object" || typeof obj.properties !== "object") return false
   const props = obj.properties as Record<string, unknown>
   return Object.keys(props).length > 0
-}
-
-/**
- * Probe the manifest's `requires.binaries` and return the subset that
- * isn't satisfied (absent, or present but below `minVersion`). Returns an
- * empty array when the manifest declares no binaries or all are present.
- *
- * `detectBinary` is injected by the orchestrator (defaulting to the real
- * `detectCli`) so this stays unit-testable without spawning processes.
- */
-export async function resolveMissingBinaries(
-  manifest: PluginManifest,
-  detectBinary: (name: string) => Promise<{ available: boolean; version: string | null }>
-): Promise<PreInstallBinaryPayload["missing"]> {
-  const required = (manifest.requires?.binaries ?? []).filter((binary) => !binary.optional)
-  if (required.length === 0) return []
-  const { satisfiesMinVersion } = await import("@/lib/cli-bridge/detect-cli")
-  const missing: PreInstallBinaryPayload["missing"] = []
-  for (const req of required) {
-    const probe = await detectBinary(req.name)
-    const ok = probe.available && satisfiesMinVersion(probe.version, req.minVersion)
-    if (!ok) {
-      missing.push({ ...req, detectedVersion: probe.version ?? undefined })
-    }
-  }
-  return missing
-}
-
-/** Default binary probe — lazy-loads the real detector. */
-export async function defaultDetectBinary(
-  name: string
-): Promise<{ available: boolean; version: string | null }> {
-  try {
-    const { detectCli } = await import("@/lib/cli-bridge/detect-cli")
-    const r = await detectCli(name)
-    return { available: r.available, version: r.version }
-  } catch {
-    // If the detector can't load (web bundle without the command), treat
-    // as "not available" — the gate then surfaces the requirement.
-    return { available: false, version: null }
-  }
 }
 
 /**
@@ -854,7 +823,11 @@ async function runReviewedInstall(
   const declared = manifest.permissions ?? []
   const optional = manifest.optionalPermissions ?? []
   const trustOnHost = asksTrustOnHost(client, manifest)
-  if (declared.length > 0 || optional.length > 0 || trustOnHost) {
+  if (client.reviewPermissions) {
+    if (!(await client.reviewPermissions(manifest))) {
+      return { status: "cancelled", stage: "permission" }
+    }
+  } else if (declared.length > 0 || optional.length > 0 || trustOnHost) {
     const decision = await opts.requestPermissionReview({
       pluginId,
       declared,
@@ -867,20 +840,22 @@ async function runReviewedInstall(
     }
   }
 
-  // Step 2.5 — binary requirements (only when the manifest declares any
-  // and at least one is missing). The detector is injectable; the UI
-  // dialog may re-probe internally before resolving.
-  const missingBinaries = client.onPairedHost
-    ? []
-    : await resolveMissingBinaries(manifest, opts.detectBinary ?? defaultDetectBinary)
-  if (missingBinaries.length > 0) {
-    if (!opts.requestBinaryReview) {
+  // Step 2.5 — programs that the manifest needs on this system and that are not
+  // here. One that only a feature needs is shown, but holds nothing back.
+  if (!client.onPairedHost) {
+    const gaps = await findProgramGaps(manifest, opts.detectBinary)
+    if (gaps.required.length > 0 && !opts.requestBinaryReview) {
       // No UI to resolve the requirement → block the install.
       return { status: "cancelled", stage: "binary-requirements" }
     }
-    const decision = await opts.requestBinaryReview({ pluginId, missing: missingBinaries })
-    if (decision === "cancel") {
-      return { status: "cancelled", stage: "binary-requirements" }
+    if (gaps.required.length > 0 || gaps.features.length > 0) {
+      const decision = await opts.requestBinaryReview?.({
+        pluginId,
+        manifest,
+        gaps,
+        recheck: () => recheckProgramGaps(manifest, opts.detectBinary),
+      })
+      if (decision === "cancel") return { status: "cancelled", stage: "binary-requirements" }
     }
   }
 

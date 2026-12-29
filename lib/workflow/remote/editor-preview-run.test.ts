@@ -256,11 +256,13 @@ describe("startEditorPreviewRun", () => {
     store.getState().setName("one")
     const d = deps()
     d.persist.mockImplementationOnce(async (s) => {
+      // What was saved is the workflow as it was before the edit.
+      const workflow = s.getState().toWorkflow()
       const revision = s.getState().editRevision
       s.getState().setName("two")
-      s.getState().markSaved(s.getState().toWorkflow(), { revision })
+      s.getState().markSaved(workflow, { revision })
       return {
-        workflow: s.getState().toWorkflow(),
+        workflow,
         issueCount: 0,
         publicationInvalidated: false,
         editedDuringSave: true,
@@ -269,6 +271,7 @@ describe("startEditorPreviewRun", () => {
     })
     await startEditorPreviewRun(store, { mode: "full" }, d)
     expect(d.persist).toHaveBeenCalledTimes(2)
+    expect(store.getState().dirty).toBe(false)
   })
 
   it("runs locally on the copy just saved where this process owns its workflows", async () => {

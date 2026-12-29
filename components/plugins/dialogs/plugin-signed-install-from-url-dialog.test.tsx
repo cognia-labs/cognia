@@ -5,8 +5,17 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
-    vars ? `${key}:${JSON.stringify(vars)}` : key,
+  useLocale: () => "en",
+  useTranslations: () =>
+    Object.assign(
+      (key: string, vars?: Record<string, unknown>) =>
+        vars ? `${key}:${JSON.stringify(vars)}` : key,
+      { has: () => false }
+    ),
+}))
+jest.mock("@/lib/db/plugins", () => ({
+  listPlugins: async () => [],
+  getPlugin: async () => null,
 }))
 
 const previewMock = jest.fn()
@@ -253,6 +262,7 @@ it("installs frontend bundles from the reviewed URL without requesting WASM capa
   })
   fireEvent.click(screen.getByTestId("install-from-url-preview-button"))
   fireEvent.click(await screen.findByTestId("install-from-url-confirm-button"))
+  fireEvent.click(await screen.findByTestId("pre-install-permission-continue"))
   await waitFor(() => expect(onInstalled).toHaveBeenCalledWith(result))
   expect(installMock).toHaveBeenCalledWith(
     expect.objectContaining({

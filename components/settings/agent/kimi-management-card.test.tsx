@@ -17,7 +17,7 @@ const clipboard = jest
   .mockResolvedValue(undefined)
 const launch = jest
   .fn<ReturnType<RunInTerminalDock>, Parameters<RunInTerminalDock>>()
-  .mockResolvedValue(undefined)
+  .mockResolvedValue("session-1")
 const transport = jest.fn(() => "tauri-channel")
 let mockConnection = "disconnected"
 let mockOtherAgent: ExternalAgentConfig | null = null

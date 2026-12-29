@@ -49,7 +49,7 @@ jest.mock("./dialogs/install-wasm-plugin-button", () => ({
     trigger: wasmTriggerMock,
     busy: false,
     error: null,
-    sheet: <div data-testid="wasm-grant-sheet-mounted" />,
+    dialogs: <div data-testid="wasm-install-dialogs" />,
   }),
 }))
 
@@ -84,8 +84,16 @@ const mockRequestWasmGrant = jest.fn()
 jest.mock("@/lib/plugin/core/manager", () => ({
   getPluginManager: () => ({ installWasmPluginFromGit: mockInstallWasmGit }),
 }))
+jest.mock("@/lib/db/plugins", () => ({
+  listPlugins: async () => [],
+  getPlugin: async () => null,
+}))
 jest.mock("@/hooks/plugins/use-wasm-capability-grant", () => ({
-  useWasmCapabilityGrant: () => ({ sheet: null, requestGrant: mockRequestWasmGrant }),
+  useWasmCapabilityGrant: () => ({
+    sheet: null,
+    requestGrant: mockRequestWasmGrant,
+    cancel: () => {},
+  }),
 }))
 jest.mock("./dialogs/plugin-wasm-from-git-dialog", () => ({
   PluginWasmFromGitDialog: (props: { open: boolean; onOpenChange: (open: boolean) => void }) => {
@@ -212,7 +220,10 @@ describe("PluginPanelToolbar", () => {
 
   it("B16 reconciles the toolbar's Git install through the manager without an onInstalled callback", async () => {
     renderRealWasmGitDialog = true
-    const staged = { manifest: { id: "demo.wasm", type: "wasm" }, path: "/plugins/demo.wasm" }
+    const staged = {
+      manifest: { id: "demo.wasm", type: "wasm", version: "1.0.0" },
+      path: "/plugins/demo.wasm",
+    }
     const decision = { pluginId: "demo.wasm", grantedPermissions: [], grantedPreopens: [] }
     mockRequestWasmGrant.mockResolvedValue({ decision })
     mockInstallWasmGit.mockImplementation(async (_args, review) => {
@@ -418,10 +429,10 @@ describe("PluginPanelToolbar", () => {
       expect(await screen.findByTestId("signed-url-dialog")).toBeInTheDocument()
     })
 
-    it("mounts the grant sheet exactly once when in Tauri mode", () => {
+    it("mounts the install review exactly once when in Tauri mode", () => {
       canUseTauriInvokeMock.mockReturnValue(true)
       render(<PluginPanelToolbar />)
-      expect(screen.getAllByTestId("wasm-grant-sheet-mounted")).toHaveLength(1)
+      expect(screen.getAllByTestId("wasm-install-dialogs")).toHaveLength(1)
     })
 
     it("From .vsix menu item opens the VSIX dialog", async () => {

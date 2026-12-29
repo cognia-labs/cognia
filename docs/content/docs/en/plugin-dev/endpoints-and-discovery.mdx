@@ -70,7 +70,9 @@ the page of the device, under **Other tools**.
 | `mcp`     | `endpoint:mcp`     | Every tool, and the scopes for the sign-in          | The address, and signs in |
 
 - Mark a program `optional` when the plugin works without it. Cognia then does
-  not look for it when the plugin is installed.
+  not look for it when the plugin is installed. A program can also be for one
+  system or one feature only: see
+  [prerequisites](../dev/cli-prerequisites#external-tools-plugins-may-require).
 - Cognia offers a port from `suggestedPorts` when something listens on it. It
   sends nothing to find out. Leave out a port that something else uses on most
   machines.

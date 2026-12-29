@@ -19,7 +19,7 @@
 // description), and the configuration step uses the real config-form renderer
 // instead of a second parser that only understood string / number / boolean.
 
-import { useMemo, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import {
   AlertCircleIcon,
@@ -27,6 +27,7 @@ import {
   InfoIcon,
   TerminalIcon,
   ExternalLinkIcon,
+  Loader2Icon,
 } from "lucide-react"
 import {
   Dialog,
@@ -40,6 +41,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { usePermissionDescription } from "@/hooks/plugins/use-permission-description"
+import { useProgramInstall } from "@/hooks/plugins/use-program-install"
 import { DANGEROUS_PERMISSIONS } from "@/lib/plugin/security/permission-guard"
 import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { openUrl } from "@/lib/native/opener"
@@ -51,6 +53,12 @@ import type {
   PreInstallDependencyPayload,
 } from "@/lib/plugin/marketplace/install-flow"
 import { localizeConfigSchema } from "@/lib/plugin/i18n/config-schema-text"
+import {
+  keepEscapeInTerminal,
+  ProgramCondition,
+  ProgramInstallAction,
+  ProgramInstallTerminal,
+} from "../_shared/program-install"
 import { ConfigSchemaFields, useConfigSchemaForm } from "../detail/plugin-config-form"
 import { PermissionIdentity } from "../plugin-permission-review"
 
@@ -93,11 +101,13 @@ interface Props {
 export function PluginPreInstallDialog({ target, notice, onContinue, onCancel }: Props) {
   const t = useTranslations("plugins.preInstall")
   const open = target !== null
+  const continueWithoutValue = useCallback(() => onContinue(), [onContinue])
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onCancel()}>
       <DialogContent
         className="flex max-h-[85dvh] w-[95vw] max-w-xl min-w-0 flex-col"
+        onEscapeKeyDown={keepEscapeInTerminal}
         data-testid="plugin-pre-install-dialog"
       >
         {target && (
@@ -141,8 +151,9 @@ export function PluginPreInstallDialog({ target, notice, onContinue, onCancel }:
             )}
             {target.step === "binaries" && target.binaries && (
               <BinariesStep
+                key={target.binaries.pluginId}
                 binaries={target.binaries}
-                onContinue={() => onContinue()}
+                onContinue={continueWithoutValue}
                 onCancel={onCancel}
               />
             )}
@@ -460,58 +471,127 @@ function BinariesStep({
   onCancel: () => void
 }) {
   const t = useTranslations("plugins.preInstall")
+  const { manifest, recheck } = binaries
+  const [gaps, setGaps] = useState(binaries.gaps)
+  const [checking, setChecking] = useState(false)
+  const [stillMissing, setStillMissing] = useState(false)
+  // Set once the step is answered or gone, so a late check cannot answer the
+  // step after it.
+  const answered = useRef(false)
+  useEffect(() => {
+    answered.current = false
+    return () => {
+      answered.current = true
+    }
+  }, [])
+  const check = useCallback(async () => {
+    const next = await recheck()
+    if (answered.current) return
+    setGaps(next)
+    if (next.required.length === 0 && next.features.length === 0) {
+      answered.current = true
+      onContinue()
+    }
+  }, [recheck, onContinue])
+  const setup = useProgramInstall([...gaps.required, ...gaps.features], check)
+  const checkNow = async () => {
+    setChecking(true)
+    setStillMissing(false)
+    try {
+      await check()
+    } finally {
+      setChecking(false)
+      setStillMissing(true)
+    }
+  }
+  const blocked = gaps.required.length > 0
+
   return (
     <>
       <StepBody>
-        <p className="text-sm text-muted-foreground">{t("binariesHint")}</p>
-        <Card className="p-0">
-          <ul className="divide-y" data-testid="pre-install-binaries-list">
-            {binaries.missing.map((bin) => (
-              <li key={bin.name} className="flex items-start gap-2 px-3 py-2 text-sm">
-                <TerminalIcon
-                  className="size-4 text-muted-foreground mt-0.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <code className="break-all font-mono">{bin.name}</code>
-                    {bin.minVersion && (
-                      <Badge variant="outline" className="text-[10px]">
-                        ≥ {bin.minVersion}
-                      </Badge>
-                    )}
-                  </div>
-                  {bin.detectedVersion ? (
-                    <p className="text-xs text-muted-foreground">
-                      {t("binariesFoundOld", { version: bin.detectedVersion })}
-                    </p>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">{t("binariesNotFound")}</p>
-                  )}
-                  {bin.documentation && (
-                    <Button
-                      variant="link"
-                      size="sm"
-                      className="h-auto p-0 text-xs"
-                      onClick={() => void openUrl(bin.documentation!)}
-                    >
-                      <ExternalLinkIcon className="mr-1 size-3" aria-hidden="true" />
-                      {t("binariesDocs")}
-                    </Button>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </Card>
+        {(["required", "features"] as const).map((kind) =>
+          gaps[kind].length === 0 ? null : (
+            <div key={kind} className="space-y-3">
+              <p className="text-sm text-muted-foreground">
+                {t(kind === "required" ? "binariesHint" : "binariesFeaturesHint")}
+              </p>
+              <Card className="p-0">
+                <ul className="divide-y" data-testid={`pre-install-binaries-${kind}`}>
+                  {gaps[kind].map((bin) => (
+                    <li key={bin.name} className="flex items-start gap-2 px-3 py-2 text-sm">
+                      <TerminalIcon
+                        className="size-4 text-muted-foreground mt-0.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <code className="break-all font-mono">{bin.name}</code>
+                          {bin.minVersion && (
+                            <Badge variant="outline" className="text-[10px]">
+                              ≥ {bin.minVersion}
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {bin.detectedVersion
+                            ? t("binariesFoundOld", { version: bin.detectedVersion })
+                            : t("binariesNotFound")}
+                        </p>
+                        <ProgramCondition program={bin} manifest={manifest} />
+                        <ProgramInstallAction program={bin.name} setup={setup} />
+                        {bin.documentation && (
+                          <Button
+                            variant="link"
+                            size="sm"
+                            className="h-auto p-0 text-xs"
+                            onClick={() => void openUrl(bin.documentation!)}
+                          >
+                            <ExternalLinkIcon className="mr-1 size-3" aria-hidden="true" />
+                            {t("binariesDocs")}
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            </div>
+          )
+        )}
+        <ProgramInstallTerminal setup={setup} />
+        {stillMissing && !setup.waiting && (
+          <p className="text-sm text-destructive" role="alert">
+            {t("binariesStillMissing")}
+          </p>
+        )}
       </StepBody>
       <StepFooter>
         <Button variant="outline" onClick={onCancel} data-testid="pre-install-binaries-cancel">
           {t("cancel")}
         </Button>
-        <Button onClick={onContinue} data-testid="pre-install-binaries-continue">
-          {t("binariesRetry")}
+        {blocked && (
+          <Button
+            variant="outline"
+            onClick={onContinue}
+            data-testid="pre-install-binaries-override"
+          >
+            {t("binariesOverride")}
+          </Button>
+        )}
+        <Button
+          variant={blocked ? "default" : "outline"}
+          onClick={() => void checkNow()}
+          disabled={checking}
+          data-testid="pre-install-binaries-recheck"
+        >
+          {checking && <Loader2Icon className="mr-1.5 size-4 animate-spin" aria-hidden="true" />}
+          {t("binariesRecheck")}
         </Button>
+        {!blocked && (
+          <Button onClick={onContinue} data-testid="pre-install-binaries-continue">
+            {t("next")}
+          </Button>
+        )}
       </StepFooter>
     </>
   )

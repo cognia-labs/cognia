@@ -33,11 +33,13 @@ export default defineHostModule({
   // its facade, its trust, its trust-gated Git channel (a Squad's member
   // worktrees and integration run through it), and the parts the chat chip,
   // the composer gates, the dock's Workspace pane, the devices card and the
-  // hand-off dialog draw.
+  // hand-off dialog draw. And one mounted terminal, for a view that runs a
+  // command of its own and shows it in place.
   api: [
     "components/terminal/ssh-workspace/remote-workspace-pane.tsx",
     "components/terminal/ssh-workspace/ssh-workspace-host-guidance.tsx",
     "components/terminal/ssh-workspace/ssh-workspace-trust-control.tsx",
+    "components/terminal/terminal-instance.tsx",
     "hooks/terminal/use-ssh-connect.tsx",
     "hooks/terminal/use-ssh-workspace-trust.ts",
     "hooks/terminal/use-terminal-transport.ts",

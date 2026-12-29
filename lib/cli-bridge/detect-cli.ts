@@ -55,4 +55,17 @@ export async function detectCli(name: string, versionArg?: string): Promise<Bina
   }
 }
 
+/**
+ * Forget what the native side last found for `name`, so the next probe sees a
+ * program that was installed a moment ago. It keeps an answer for five minutes.
+ */
+export async function forgetDetectedCli(name: string): Promise<void> {
+  if (!isTauri()) return
+  try {
+    await invoke("detect_binary_invalidate", { name })
+  } catch (err) {
+    log.warn("detect_binary_invalidate failed", { name, error: String(err) })
+  }
+}
+
 export { satisfiesMinVersion } from "./minimum-version"

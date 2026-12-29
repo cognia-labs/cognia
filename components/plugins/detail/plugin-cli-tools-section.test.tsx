@@ -18,9 +18,9 @@ jest.mock("@/lib/plugin/cli-tools/binary-status", () => ({
   getPluginBinaryStatuses: (manifest: unknown) => getStatusesMock(manifest),
 }))
 
-const invokeMock = jest.fn()
-jest.mock("@tauri-apps/api/core", () => ({
-  invoke: (cmd: string, args: unknown) => invokeMock(cmd, args),
+const forgetMock = jest.fn()
+jest.mock("@/lib/cli-bridge/detect-cli", () => ({
+  forgetDetectedCli: (name: string) => forgetMock(name),
 }))
 
 import { useLocale } from "next-intl"
@@ -59,8 +59,8 @@ describe("PluginCliToolsSection", () => {
   beforeEach(() => {
     jest.mocked(useLocale).mockReturnValue("zh-CN")
     getStatusesMock.mockReset()
-    invokeMock.mockReset()
-    invokeMock.mockResolvedValue(undefined)
+    forgetMock.mockReset()
+    forgetMock.mockResolvedValue(undefined)
   })
 
   it("renders nothing when the manifest declares no cliTools", async () => {
@@ -160,6 +160,6 @@ describe("PluginCliToolsSection", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /reprobe/ }))
     await waitFor(() => expect(getStatusesMock).toHaveBeenCalledTimes(2))
-    expect(invokeMock).toHaveBeenCalledWith("detect_binary_invalidate", { name: "rg" })
+    expect(forgetMock).toHaveBeenCalledWith("rg")
   })
 })

@@ -1,0 +1,96 @@
+/**
+ * @jest-environment jsdom
+ */
+
+import { act, renderHook } from "@testing-library/react"
+
+const canRun = jest.fn()
+const runProgramInstall = jest.fn()
+jest.mock("@/hooks/plugins/run-program-install", () => ({
+  canRunProgramInstall: () => canRun(),
+  runProgramInstall: (...args: unknown[]) => runProgramInstall(...args),
+}))
+const findProgramInstall = jest.fn()
+jest.mock("@/lib/plugin/cli-tools/binary-status", () => ({
+  findProgramInstall: (...args: unknown[]) => findProgramInstall(...args),
+}))
+
+import { CHECK_INTERVAL_MS, CHECK_LIMIT_MS, useProgramInstall } from "./use-program-install"
+
+const jq = { name: "jq", packages: { homebrew: "jq" } }
+
+beforeEach(() => {
+  jest.useFakeTimers()
+  jest.clearAllMocks()
+  canRun.mockReturnValue(true)
+  runProgramInstall.mockResolvedValue("session-1")
+  findProgramInstall.mockImplementation(async ({ packages }) =>
+    packages ? { manager: "homebrew", command: "brew install jq" } : null
+  )
+})
+afterEach(() => jest.useRealTimers())
+
+async function start(check = jest.fn().mockResolvedValue(undefined)) {
+  const hook = renderHook(({ missing }) => useProgramInstall(missing, check), {
+    initialProps: { missing: [jq, { name: "adb" }] },
+  })
+  await act(async () => {})
+  return { hook, check }
+}
+
+describe("useProgramInstall", () => {
+  it("offers a command only where one can be composed and run", async () => {
+    const { hook } = await start()
+    expect(hook.result.current.commands).toEqual({
+      jq: { manager: "homebrew", command: "brew install jq" },
+    })
+    await act(() => hook.result.current.install("adb"))
+    expect(runProgramInstall).not.toHaveBeenCalled()
+
+    canRun.mockReturnValue(false)
+    const elsewhere = await start()
+    expect(elsewhere.hook.result.current.commands).toEqual({})
+  })
+
+  it("starts one install for two clicks, and checks until the program is there", async () => {
+    const { hook, check } = await start()
+    await act(async () => {
+      void hook.result.current.install("jq")
+      void hook.result.current.install("jq")
+    })
+    expect(runProgramInstall).toHaveBeenCalledTimes(1)
+    expect(hook.result.current).toMatchObject({
+      waiting: true,
+      run: { program: "jq", command: "brew install jq", sessionId: "session-1" },
+    })
+    await act(async () => jest.advanceTimersByTimeAsync(CHECK_INTERVAL_MS * 2))
+    expect(check).toHaveBeenCalledTimes(2)
+
+    hook.rerender({ missing: [{ name: "adb" }] as never })
+    expect(hook.result.current.waiting).toBe(false)
+    await act(async () => jest.advanceTimersByTimeAsync(CHECK_INTERVAL_MS * 2))
+    expect(check).toHaveBeenCalledTimes(2)
+  })
+
+  it("stops checking after a while, and allows another try", async () => {
+    const { hook, check } = await start()
+    await act(() => hook.result.current.install("jq"))
+    await act(async () => jest.advanceTimersByTimeAsync(CHECK_LIMIT_MS))
+    expect(hook.result.current.waiting).toBe(false)
+    const checks = check.mock.calls.length
+    await act(async () => jest.advanceTimersByTimeAsync(CHECK_INTERVAL_MS * 3))
+    expect(check).toHaveBeenCalledTimes(checks)
+
+    runProgramInstall.mockResolvedValue("session-2")
+    await act(() => hook.result.current.install("jq"))
+    expect(hook.result.current).toMatchObject({ waiting: true, run: { sessionId: "session-2" } })
+  })
+
+  it("stops checking when the view closes", async () => {
+    const { hook, check } = await start()
+    await act(() => hook.result.current.install("jq"))
+    hook.unmount()
+    await jest.advanceTimersByTimeAsync(CHECK_INTERVAL_MS * 2)
+    expect(check).not.toHaveBeenCalled()
+  })
+})

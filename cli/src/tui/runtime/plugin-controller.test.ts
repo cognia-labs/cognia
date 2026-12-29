@@ -671,6 +671,33 @@ describe("plugin binary requirements", () => {
       ])
     }
   )
+  it("asks only for what this system and the whole plugin need", async () => {
+    const { dispatch, actions } = recorder()
+    const elsewhere = process.platform === "win32" ? "linux" : "windows"
+    const binaries: NonNullable<PluginManifest["requires"]>["binaries"] = [
+      { name: "gh", platforms: [elsewhere] },
+      { name: "claude", anyOf: "agent" },
+      { name: "agent-browser", anyOf: "agent" },
+      { name: "terminal-browser", features: ["preview"] },
+    ]
+    await pluginShow("p", {
+      ...base,
+      dispatch,
+      getDisabled: () => new Set<string>(),
+      list: async () => [{ ...plugin("p"), requires: { binaries } }],
+      probeBinary: async (name: string) => ({
+        name,
+        available: name === "claude",
+        version: null,
+        path: null,
+        satisfiesMin: name === "claude",
+      }),
+    })
+    const { overlay } = actions[0] as unknown as { overlay: { body: string } }
+    expect(overlay.body).not.toMatch(/`gh`/)
+    expect(overlay.body).toMatch(/terminal-browser.*[Mm]issing/)
+    expect(overlay).not.toHaveProperty("requiredTools")
+  })
   it("marks inconclusive version probes separately and suppresses stale results", async () => {
     const { dispatch, actions } = recorder()
     const controller = new AbortController()

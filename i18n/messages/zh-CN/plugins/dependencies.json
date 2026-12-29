@@ -6,6 +6,7 @@
   "minVersion": "≥ {version}",
   "missing": "缺失",
   "notFound": "未找到",
+  "notNeeded": "不需要",
   "openDependencyAria": "打开 {name}",
   "optional": "可选",
   "pluginDeps": "插件",

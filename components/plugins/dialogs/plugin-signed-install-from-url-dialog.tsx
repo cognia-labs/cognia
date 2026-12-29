@@ -10,8 +10,8 @@
  *   3. show manifest summary + author fingerprint
  *      - if publisher is already trusted: skip step 4 entirely
  *      - if first time: explicit "trust this author" checkbox
- *   4. user accepts → call `installFromUrl` → render the capability grant
- *      sheet via the imperative hook → done
+ *   4. user accepts → the shared install review (`useBundleInstall`) →
+ *      install the bytes that were previewed → done
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -43,7 +43,7 @@ import {
 } from "@/lib/plugin/package/http-installer"
 import { getPluginManager } from "@/lib/plugin/core/manager"
 import { shortFingerprint } from "@/lib/plugin/security/signature"
-import { useWasmCapabilityGrant } from "@/hooks/plugins/use-wasm-capability-grant"
+import { useBundleInstall } from "@/hooks/plugins/use-bundle-install"
 
 export interface PluginSignedInstallFromUrlDialogProps {
   open: boolean
@@ -51,7 +51,7 @@ export interface PluginSignedInstallFromUrlDialogProps {
   onInstalled?: (result: HttpInstallResult) => void
 }
 
-type Stage = "input" | "preview" | "previewing" | "granting" | "installing" | "error"
+type Stage = "input" | "preview" | "previewing" | "reviewing" | "installing" | "error"
 
 export function PluginSignedInstallFromUrlDialog({
   open,
@@ -59,7 +59,7 @@ export function PluginSignedInstallFromUrlDialog({
   onInstalled,
 }: PluginSignedInstallFromUrlDialogProps) {
   const t = useTranslations("plugins.wasmInstall.fromUrlDialog")
-  const { requestGrant, cancel: cancelGrant, sheet: grantSheet } = useWasmCapabilityGrant()
+  const { install: reviewAndInstall, cancel: cancelReview, dialogs } = useBundleInstall()
   const attemptRef = useRef(0)
   const [bundleUrl, setBundleUrl] = useState("")
   const [signatureUrl, setSignatureUrl] = useState("")
@@ -86,20 +86,20 @@ export function PluginSignedInstallFromUrlDialog({
     (next: boolean) => {
       if (!next && stage === "installing") return
       if (!next) {
-        cancelGrant()
+        cancelReview()
         reset()
       }
       onOpenChange(next)
     },
-    [onOpenChange, reset, stage, cancelGrant]
+    [onOpenChange, reset, stage, cancelReview]
   )
 
   useEffect(
     () => () => {
       attemptRef.current += 1
-      cancelGrant()
+      cancelReview()
     },
-    [open, cancelGrant]
+    [open, cancelReview]
   )
 
   const handlePreview = useCallback(async () => {
@@ -140,38 +140,35 @@ export function PluginSignedInstallFromUrlDialog({
         throw new Error(trustRequiredError)
       }
       if (!preview.bundleSha256) throw new Error(t("previewIntegrityError"))
-      let grantDecision
-      if (preview.manifest.type === "wasm") {
-        setStage("granting")
-        const decision = await requestGrant({
-          manifest: preview.manifest,
-          authorFingerprint:
-            preview.signatureVerified && preview.authorFingerprint
-              ? shortFingerprint(preview.authorFingerprint)
-              : undefined,
-          persist: false,
-        })
-        if (attempt !== attemptRef.current) return
-        if (!decision) {
-          setStage("preview")
-          return
-        }
-        grantDecision = decision.decision
-      }
-      setStage("installing")
-      const result = await getPluginManager().installPluginBundleFromUrl(
-        {
-          bundleUrl: bundleUrl.trim(),
-          signatureUrl: signatureUrl.trim() || undefined,
-          expectedPublicKeyBase64: publicKey.trim() || undefined,
-          expectedBundleSha256: preview.bundleSha256,
-          requireSignature: preview.signatureVerified,
+      setStage("reviewing")
+      let installed: HttpInstallResult | undefined
+      const outcome = await reviewAndInstall({
+        manifest: preview.manifest,
+        ...(preview.signatureVerified ? { authorFingerprint: preview.authorFingerprint } : {}),
+        commit: async (grant) => {
+          setStage("installing")
+          installed = await getPluginManager().installPluginBundleFromUrl(
+            {
+              bundleUrl: bundleUrl.trim(),
+              signatureUrl: signatureUrl.trim() || undefined,
+              expectedPublicKeyBase64: publicKey.trim() || undefined,
+              expectedBundleSha256: preview.bundleSha256,
+              requireSignature: preview.signatureVerified,
+            },
+            grant
+          )
         },
-        grantDecision
-      )
+      })
       if (attempt !== attemptRef.current) return
-      onInstalled?.(result)
-      handleOpenChange(false)
+      if (outcome.status === "cancelled") {
+        setStage("preview")
+        return
+      }
+      if (outcome.status === "failed") throw new Error(outcome.message)
+      if (installed) onInstalled?.(installed)
+      // Not `handleOpenChange`, which keeps the dialog open during an install.
+      reset()
+      onOpenChange(false)
     } catch (error) {
       if (attempt !== attemptRef.current) return
       setErrorMessage(error instanceof Error ? error.message : String(error))
@@ -184,9 +181,10 @@ export function PluginSignedInstallFromUrlDialog({
     bundleUrl,
     signatureUrl,
     publicKey,
-    requestGrant,
+    reviewAndInstall,
     onInstalled,
-    handleOpenChange,
+    onOpenChange,
+    reset,
     trustRequiredError,
     t,
   ])
@@ -345,7 +343,7 @@ export function PluginSignedInstallFromUrlDialog({
               </div>
             )}
 
-            {(stage === "previewing" || stage === "granting" || stage === "installing") && (
+            {(stage === "previewing" || stage === "reviewing" || stage === "installing") && (
               <div className="flex items-center justify-center py-8">
                 <Loader2Icon className="size-5 animate-spin text-muted-foreground" aria-hidden />
                 <span className="ml-2 text-sm">
@@ -381,7 +379,7 @@ export function PluginSignedInstallFromUrlDialog({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {grantSheet}
+      {dialogs}
     </>
   )
 }

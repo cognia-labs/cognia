@@ -3,7 +3,7 @@
  */
 
 import { satisfiesMinVersion as sharedVersionCheck } from "./minimum-version"
-import { detectCli, satisfiesMinVersion } from "./detect-cli"
+import { detectCli, forgetDetectedCli, satisfiesMinVersion } from "./detect-cli"
 
 jest.mock("@tauri-apps/api/core", () => ({
   invoke: jest.fn(),
@@ -75,4 +75,21 @@ describe("detectCli", () => {
 
 it("keeps the shared version check available to bridge consumers", () => {
   expect(satisfiesMinVersion).toBe(sharedVersionCheck)
+})
+
+describe("forgetDetectedCli", () => {
+  it("drops the native answer so that the next probe looks again", async () => {
+    mockInvoke.mockResolvedValueOnce(undefined)
+    await forgetDetectedCli("git")
+    expect(mockInvoke).toHaveBeenCalledWith("detect_binary_invalidate", { name: "git" })
+  })
+
+  it("does not fail a recheck when the native side cannot be reached", async () => {
+    mockInvoke.mockRejectedValueOnce(new Error("no ipc"))
+    await expect(forgetDetectedCli("git")).resolves.toBeUndefined()
+    mockIsTauri.mockReturnValue(false)
+    mockInvoke.mockClear()
+    await forgetDetectedCli("git")
+    expect(mockInvoke).not.toHaveBeenCalled()
+  })
 })

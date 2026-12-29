@@ -12,6 +12,7 @@ import { useLocale, useTranslations } from "next-intl"
 import { ExternalLinkIcon, RefreshCwIcon, TerminalSquareIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { forgetDetectedCli } from "@/lib/cli-bridge/detect-cli"
 import { PluginDetailGroup } from "./plugin-detail-group"
 import {
   getPluginBinaryStatuses,
@@ -61,16 +62,9 @@ export function PluginCliToolsSection({ manifest }: { manifest: PluginManifest }
   }, [manifest])
 
   const handleReprobe = useCallback(async () => {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core")
-      await Promise.all(
-        (manifest.requires?.binaries ?? []).map((bin) =>
-          invoke("detect_binary_invalidate", { name: bin.name }).catch(() => undefined)
-        )
-      )
-    } catch {
-      // Web mode — nothing cached natively.
-    }
+    await Promise.all(
+      (manifest.requires?.binaries ?? []).map(({ name }) => forgetDetectedCli(name))
+    )
     await probe().catch(() => undefined)
   }, [manifest, probe])
 

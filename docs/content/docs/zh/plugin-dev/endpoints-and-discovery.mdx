@@ -66,6 +66,7 @@ description: 调用用户选定的程序、HTTP 服务或 MCP 服务，并在设
 | `mcp`     | `endpoint:mcp`     | 每一个工具，以及登录时申请的范围           | 地址，并完成登录 |
 
 - 没有这个程序插件也能工作时，写上 `optional`。安装插件时 Cognia 就不会去找它。
+  程序也可以只用于某个系统或某项功能，见[前置依赖](../dev/cli-prerequisites#插件可能需要的外部工具)。
 - `suggestedPorts` 里的端口有程序在监听时，Cognia 会把它列为候选，判断时不发送任何请求。
   多数机器上被别的程序占用的端口不要写。
 - `risk` 取 `read`、`write` 或 `destructive`。

@@ -52,10 +52,8 @@ import {
   PluginInstallCancelledError,
   throwIfInstallCancelled,
 } from "@/lib/plugin/lifecycle/install-cancellation"
-import type {
-  PreInstallBinaryPayload,
-  PreInstallConflict,
-} from "@/lib/plugin/marketplace/install-flow"
+import type { UnmetProgram } from "@/lib/plugin/cli-tools/binary-status"
+import type { PreInstallConflict } from "@/lib/plugin/marketplace/install-flow"
 import { compareVersions } from "@/lib/plugin/package/dependency-resolver"
 import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
 import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
@@ -120,7 +118,7 @@ export interface CogpackImportMemberPlan {
   permissions: PluginPermission[]
   optionalPermissions: PluginPermission[]
   networkAccess?: PluginManifest["networkAccess"]
-  missingBinaries: PreInstallBinaryPayload["missing"]
+  missingBinaries: UnmetProgram[]
   conflicts: PreInstallConflict["reasons"]
   /** Secret fields to fill in: declared by the cogpack and the plugin itself. */
   secretFields: string[]
@@ -214,7 +212,7 @@ export interface CogpackImportPlanDeps {
     pluginId: string,
     manifest: PluginManifest
   ) => Promise<PreInstallConflict | null>
-  missingBinaries: (manifest: PluginManifest) => Promise<PreInstallBinaryPayload["missing"]>
+  missingBinaries: (manifest: PluginManifest) => Promise<UnmetProgram[]>
   listPreviousInstalls: (cogpackId: string) => Promise<CogpackInstallRow[]>
   getCogset: (id: string) => Promise<CogsetRow | undefined>
   appVersion: string
@@ -262,6 +260,7 @@ async function defaultPlanDeps(): Promise<CogpackImportPlanDeps> {
     { listPlugins },
     cogsets,
     installFlow,
+    { findProgramGaps },
     { collectPluginRuntimeProfileDiagnostics },
     { currentRuntimeProfile },
     { listCogpackInstallsFor },
@@ -272,6 +271,7 @@ async function defaultPlanDeps(): Promise<CogpackImportPlanDeps> {
     import("@/lib/db/plugins"),
     import("@/lib/db/plugin-cogsets"),
     import("@/lib/plugin/marketplace/install-flow"),
+    import("@/lib/plugin/cli-tools/binary-status"),
     import("@/lib/plugin/core/runtime-compatibility"),
     import("@/lib/plugin/character-pack/platform-availability"),
     import("@/lib/db/cogpack-installs"),
@@ -289,8 +289,7 @@ async function defaultPlanDeps(): Promise<CogpackImportPlanDeps> {
         (diagnostic) => diagnostic.severity === "error"
       ),
     detectConflicts: installFlow.detectConflicts,
-    missingBinaries: (manifest) =>
-      installFlow.resolveMissingBinaries(manifest, installFlow.defaultDetectBinary),
+    missingBinaries: async (manifest) => (await findProgramGaps(manifest)).required,
     listPreviousInstalls: listCogpackInstallsFor,
     getCogset: cogsets.getCogset,
     appVersion: APP_VERSION,

@@ -41831,6 +41831,7 @@
       "minVersion": "≥ {version}",
       "missing": "Missing",
       "notFound": "not found",
+      "notNeeded": "not needed",
       "openDependencyAria": "Open {name}",
       "optional": "optional",
       "pluginDeps": "Plugins",
@@ -43573,12 +43574,14 @@
       "sectionTitle": "Pi packages"
     },
     "preInstall": {
-      "back": "Back",
       "binariesDocs": "Install guide",
+      "binariesFeaturesHint": "Some features need programs that weren't found on this computer. The rest of the plugin works without them, and you can install them later.",
       "binariesFoundOld": "Found {version}, which is below the required version.",
-      "binariesHint": "This plugin needs the following command-line tools, which weren't found on your system. Install them, then retry.",
+      "binariesHint": "This plugin needs programs that weren't found on this computer. Install them, then check again.",
       "binariesNotFound": "Not found on your PATH.",
-      "binariesRetry": "I installed it — retry",
+      "binariesOverride": "Install anyway",
+      "binariesRecheck": "Check again",
+      "binariesStillMissing": "Still not found.",
       "cancel": "Cancel",
       "configHint": "Fill in any required configuration before the plugin is enabled.",
       "configNone": "This plugin has no configurable fields.",
@@ -43621,13 +43624,18 @@
       "permissionsNone": "No permissions declared.",
       "permissionsOptional": "Optional",
       "stepBadge": "Step {current} of {total}",
-      "stepBinaries": "Requirements",
-      "stepConfig": "Configuration",
-      "stepConflict": "Conflicts",
-      "stepPermission": "Permissions",
       "title": "Review before installing {name}",
       "trustAndInstall": "Trust and install",
       "trustOnHost": "This plugin's code runs on the connected Host without a sandbox and can reach everything Cognia can there. Installing it from this device also trusts it to run. Only continue if you know its author."
+    },
+    "programs": {
+      "anyOf": "One of these is enough: {programs}.",
+      "install": "Install in terminal",
+      "installAria": "Install {program} in a terminal",
+      "installing": "Installing…",
+      "onlyFor": "Only needed for: {features}.",
+      "startFailed": "The terminal didn't start. Copy the command and run it yourself, then check again.",
+      "waiting": "Waiting for {program}. This updates on its own once the install has finished."
     },
     "pythonEnvironment": {
       "badge": {

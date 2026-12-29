@@ -114,10 +114,14 @@ export const BinariesStep: Story = {
       stepNumber: 3,
       binaries: {
         pluginId: base.pluginId,
-        missing: [
-          { name: "rg", minVersion: "13.0.0" },
-          { name: "ffmpeg", minVersion: "6.0", detectedVersion: "4.4" },
-        ],
+        manifest: { requires: { features: [{ id: "video", label: "Video export" }] } },
+        gaps: {
+          required: [{ name: "rg", minVersion: "13.0.0" }],
+          features: [
+            { name: "ffmpeg", minVersion: "6.0", detectedVersion: "4.4", features: ["video"] },
+          ],
+        },
+        recheck: () => new Promise(() => {}),
       },
     },
   },

@@ -35,7 +35,29 @@ cognia --help
 
 ## 插件可能需要的外部工具
 
-插件可以在 manifest 的 `requires.binaries` 中声明前置依赖。安装这类插件时，安装前审查会增加一个 **依赖工具** 步骤，列出缺失项并附带对应安装指南的链接。安装工具后，点击 **已安装，重新检测**。
+插件可以在 manifest 的 `requires.binaries` 中声明前置依赖。无论从哪里安装这类插件，安装前审查都会列出缺少的程序。**在终端中安装** 会运行程序旁边显示的那条命令。**重新检测** 会再找一遍，全部找到后自动继续安装。**仍要安装** 会在缺少程序的情况下继续。
+
+每一项都可以写明什么时候需要这个程序：
+
+```json
+{
+  "requires": {
+    "features": [{ "id": "recording", "label": "屏幕录制" }],
+    "binaries": [
+      { "name": "adb", "packages": { "homebrewCask": "android-platform-tools" } },
+      { "name": "xcrun", "platforms": ["macos"] },
+      { "name": "docker", "anyOf": "container-runtime" },
+      { "name": "podman", "anyOf": "container-runtime" },
+      { "name": "ffmpeg", "features": ["recording"], "packages": { "homebrew": "ffmpeg", "apt": "ffmpeg" } }
+    ]
+  }
+}
+```
+
+- `platforms`：只在这些系统上需要。
+- `anyOf`：同一组里有任意一个就够了。
+- `features`：只有插件的这些功能需要。它不会阻止安装，审查界面会写明是哪个功能。
+- `packages`：提供这个程序的软件包，可以写 `homebrew`、`homebrewCask`、`winget`、`apt`、`dnf` 或 `npm`。只写软件包名称，命令由 Cognia 生成；版本号、网址和选项都会被拒绝。
 
 ### Node.js（≥ 26）
 

@@ -272,8 +272,10 @@ async function withSessionRunLock<T>(
  * names the tab — a launch configuration's dev server is labelled by its name.
  * The tab belongs to `options.projectId`, or to the project on screen without
  * one. With `options.hostKey` the command was chosen for that Host and runs on
- * no other.
+ * no other. `options.reveal: false` leaves the dock and its active tab as they
+ * are, for a caller that shows the terminal itself.
  *
+ * @returns the id of the terminal session.
  * @throws when the spawn is denied or fails, when the Host changed, or when the
  * Host did not take the command.
  */
@@ -286,8 +288,9 @@ export async function runInTerminalDock(
     title?: string
     projectId?: string
     hostKey?: string
+    reveal?: boolean
   } = {}
-): Promise<void> {
+): Promise<string> {
   const store = useTerminalStore.getState()
   const projectState = useProjectStore.getState()
   const projectId = options.projectId ?? projectState.activeProjectId
@@ -318,6 +321,7 @@ export async function runInTerminalDock(
     throw new ExecutionRouteChangedError(options.hostKey)
   }
 
+  const activeBefore = store.getActiveSession(projectId ?? null)
   const outcome = await spawnFromDock({
     req: {
       shell,
@@ -348,10 +352,16 @@ export async function runInTerminalDock(
     )
   }
 
-  // Reveal + focus the dock, then pipe the command.
-  store.setPanelOpen(true)
-  store.setActiveSession(projectId ?? null, outcome.sessionId)
+  // Reveal + focus the dock, then pipe the command. A new tab is the active one
+  // from the start, so without revealing the previous one is put back.
+  if (options.reveal === false) {
+    if (activeBefore) store.setActiveSession(projectId ?? null, activeBefore)
+  } else {
+    store.setPanelOpen(true)
+    store.setActiveSession(projectId ?? null, outcome.sessionId)
+  }
   const session = getLiveSession(outcome.sessionId)
   if (!session) throw new Error(`session ${outcome.sessionId} is not live`)
   await submitLine(session, command)
+  return outcome.sessionId
 }

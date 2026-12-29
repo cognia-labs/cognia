@@ -52,6 +52,10 @@ import { compareVersions } from "@/lib/plugin/package/dependency-resolver"
 import { formatGithubPluginRef, parseGithubPluginRef } from "@/lib/plugin/package/github-source"
 import type { CompanionRequirement, Overlay, TuiAction } from "../state/types"
 import { isCompanionTool, probeCompanionBinary } from "./companion-tools"
+import {
+  programsFor,
+  unmetPrograms,
+} from "@cognia/plugin-contract/lib/plugin/core/program-requirements"
 import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
 type RuntimePluginInfo = PluginInfo &
@@ -336,22 +340,31 @@ async function inspectPluginRequirements(
   if (!Array.isArray(declared) || !declared.length) return { text: "" }
   const t = createCliTranslator(deps.locale, "cliUiTools")
   const probe = deps.probeBinary ?? probeCompanionBinary
-  const unique = new Map<string, CompanionRequirement>()
-  for (const requirement of declared) {
-    const { name, minVersion, optional } = requirement ?? {}
-    // What the plugin also works without is not something to install first.
-    if (optional === true) continue
+  const unique = new Map<string, CompanionRequirement & { anyOf?: string; forFeature: boolean }>()
+  const platform = { darwin: "macos", win32: "windows" }[process.platform as string]
+  const applicable = programsFor(
+    // An installed manifest is not checked again when it is read.
+    { requires: { binaries: declared.filter((entry) => !!entry && typeof entry === "object") } },
+    platform ?? process.platform
+  )
+  for (const { name, minVersion, anyOf, features } of applicable) {
     if (typeof name !== "string" || !/^[a-z0-9][a-z0-9._+-]{0,127}$/i.test(name)) continue
     const minimum =
       typeof minVersion === "string" && /^[a-z0-9._+<>=~^ -]{1,64}$/i.test(minVersion)
         ? minVersion
         : undefined
-    unique.set(name, { name, ...(minimum ? { minVersion: minimum } : {}) })
+    unique.set(name, {
+      name,
+      ...(minimum ? { minVersion: minimum } : {}),
+      ...(anyOf ? { anyOf } : {}),
+      // What the plugin also works without is not something to install first.
+      forFeature: Array.isArray(features) && features.length > 0,
+    })
   }
   if (!unique.size) return { text: "" }
   const requiredTools: CompanionRequirement[] = []
   const report = await Promise.all(
-    [...unique.values()].map(async (requirement) => {
+    [...unique.values()].map(async ({ anyOf, forFeature, ...requirement }) => {
       const { name, minVersion } = requirement
       const status = isCompanionTool(name)
         ? await probe(name, minVersion).catch(() => undefined)
@@ -367,7 +380,11 @@ async function inspectPluginRequirements(
               : "available"
       return {
         requirement,
-        actionable: !!status && state !== "available",
+        anyOf,
+        // A program that cannot be checked here may well be there: it settles
+        // its group, and is never what the user is asked to install.
+        settled: state === "available" || state === "unknown",
+        actionable: !forFeature && !!status && state !== "available",
         text:
           "- " +
           [
@@ -381,7 +398,8 @@ async function inspectPluginRequirements(
       }
     })
   )
-  for (const row of report) if (row.actionable) requiredTools.push(row.requirement)
+  for (const row of unmetPrograms(report, ({ settled }) => settled))
+    if (row.actionable) requiredTools.push(row.requirement)
   const text = [
     "",
     "",

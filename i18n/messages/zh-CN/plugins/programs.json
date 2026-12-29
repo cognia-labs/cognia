@@ -1,0 +1,9 @@
+{
+  "anyOf": "以下任意一个即可：{programs}。",
+  "install": "在终端中安装",
+  "installAria": "在终端中安装 {program}",
+  "installing": "正在安装…",
+  "onlyFor": "仅用于：{features}。",
+  "startFailed": "终端没有启动。请复制命令自行运行，然后重新检测。",
+  "waiting": "正在等待 {program}，安装完成后会自动更新。"
+}

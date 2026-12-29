@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useLocale: () => "en",
@@ -24,6 +24,24 @@ jest.mock("@/lib/native/opener", () => ({
   openUrl: (...args: unknown[]) => mockOpenUrl(...args),
 }))
 
+const mockRunProgramInstall = jest.fn()
+jest.mock("@/hooks/plugins/run-program-install", () => ({
+  canRunProgramInstall: () => true,
+  runProgramInstall: (...args: unknown[]) => mockRunProgramInstall(...args),
+}))
+jest.mock("@/lib/plugin/cli-tools/binary-status", () => ({
+  findProgramInstall: async ({ packages }: { packages?: { homebrew?: string } }) =>
+    packages?.homebrew
+      ? { manager: "homebrew", command: `brew install ${packages.homebrew}` }
+      : null,
+}))
+jest.mock("@/components/terminal/terminal-instance", () => ({
+  TerminalInstance: ({ sessionId }: { sessionId: string }) => (
+    <textarea aria-label={`terminal ${sessionId}`} />
+  ),
+}))
+
+import { CHECK_INTERVAL_MS } from "@/hooks/plugins/use-program-install"
 import { PluginPreInstallDialog, type PreInstallTarget } from "./plugin-pre-install-dialog"
 
 const conflictTarget: PreInstallTarget = {
@@ -81,10 +99,15 @@ const binariesTarget: PreInstallTarget = {
   totalSteps: 4,
   binaries: {
     pluginId: "p",
-    missing: [
-      { name: "git", minVersion: "2.0.0", documentation: "https://git-scm.com" },
-      { name: "cargo-component", detectedVersion: "cargo-component 0.0.1" },
-    ],
+    manifest: {},
+    gaps: {
+      required: [
+        { name: "git", minVersion: "2.0.0", documentation: "https://git-scm.com" },
+        { name: "cargo-component", detectedVersion: "cargo-component 0.0.1" },
+      ],
+      features: [],
+    },
+    recheck: jest.fn(),
   },
 }
 
@@ -283,18 +306,113 @@ describe("PluginPreInstallDialog", () => {
     render(
       <PluginPreInstallDialog target={binariesTarget} onContinue={() => {}} onCancel={() => {}} />
     )
-    expect(screen.getByTestId("pre-install-binaries-list")).toBeInTheDocument()
+    expect(screen.getByTestId("pre-install-binaries-required")).toBeInTheDocument()
     expect(screen.getByText("git")).toBeInTheDocument()
     expect(screen.getByText("cargo-component")).toBeInTheDocument()
   })
 
-  it("binaries retry button calls onContinue without args", () => {
-    const onContinue = jest.fn()
-    render(
-      <PluginPreInstallDialog target={binariesTarget} onContinue={onContinue} onCancel={() => {}} />
-    )
-    fireEvent.click(screen.getByTestId("pre-install-binaries-continue"))
-    expect(onContinue).toHaveBeenCalledWith()
+  describe("checking the programs again", () => {
+    const ffmpeg = { name: "ffmpeg", packages: { homebrew: "ffmpeg" } }
+    const setup = (
+      gaps: { required: object[]; features: object[] },
+      recheck: jest.Mock,
+      requires: object = {}
+    ) => {
+      const onContinue = jest.fn()
+      const onCancel = jest.fn()
+      const target = {
+        ...binariesTarget,
+        binaries: { pluginId: "p", manifest: { requires }, gaps, recheck },
+      } as PreInstallTarget
+      render(<PluginPreInstallDialog target={target} onContinue={onContinue} onCancel={onCancel} />)
+      return { onContinue, onCancel }
+    }
+    const none = { required: [], features: [] }
+
+    it("goes on only when the programs are really there now", async () => {
+      const recheck = jest
+        .fn()
+        .mockResolvedValueOnce({ required: [{ name: "git" }], features: [] })
+        .mockResolvedValueOnce(none)
+      const { onContinue } = setup(
+        { required: [{ name: "git" }, { name: "jq" }], features: [] },
+        recheck
+      )
+      fireEvent.click(screen.getByTestId("pre-install-binaries-recheck"))
+      expect(await screen.findByText("binariesStillMissing")).toBeVisible()
+      expect(screen.queryByText("jq")).not.toBeInTheDocument()
+      expect(onContinue).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByTestId("pre-install-binaries-recheck"))
+      await waitFor(() => expect(onContinue).toHaveBeenCalledWith())
+      expect(onContinue).toHaveBeenCalledTimes(1)
+    })
+
+    it("installs without the programs only on an explicit choice", () => {
+      const recheck = jest.fn()
+      const { onContinue } = setup({ required: [{ name: "git" }], features: [] }, recheck)
+      expect(screen.queryByTestId("pre-install-binaries-continue")).not.toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("pre-install-binaries-override"))
+      expect(onContinue).toHaveBeenCalledWith()
+      expect(recheck).not.toHaveBeenCalled()
+    })
+
+    it("names the feature and the alternatives, and does not hold back for a feature", () => {
+      const binaries = [
+        { name: "ffmpeg", features: ["video"], anyOf: "encoder" },
+        { name: "gst-launch-1.0", features: ["video"], anyOf: "encoder" },
+      ]
+      const { onContinue } = setup({ required: [], features: binaries }, jest.fn(), {
+        features: [{ id: "video", label: "Video export" }],
+        binaries,
+      })
+      const list = screen.getByTestId("pre-install-binaries-features")
+      expect(list).toHaveTextContent('onlyFor:{"features":"Video export"}')
+      expect(list).toHaveTextContent('anyOf:{"programs":"ffmpeg, gst-launch-1.0"}')
+      expect(screen.queryByTestId("pre-install-binaries-override")).not.toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("pre-install-binaries-continue"))
+      expect(onContinue).toHaveBeenCalledWith()
+    })
+
+    it("shows the command, runs it in a terminal and goes on once the program is there", async () => {
+      jest.useFakeTimers()
+      try {
+        mockRunProgramInstall.mockResolvedValue("session-1")
+        const recheck = jest
+          .fn()
+          .mockResolvedValueOnce({ required: [ffmpeg], features: [] })
+          .mockResolvedValueOnce(none)
+        const { onContinue, onCancel } = setup({ required: [ffmpeg], features: [] }, recheck)
+        await act(async () => {})
+        expect(screen.getByText("brew install ffmpeg")).toBeVisible()
+        expect(mockRunProgramInstall).not.toHaveBeenCalled()
+
+        await act(async () => {
+          fireEvent.click(screen.getByTestId("program-install-ffmpeg"))
+        })
+        await act(async () => {})
+        expect(mockRunProgramInstall).toHaveBeenCalledWith("ffmpeg", "brew install ffmpeg")
+        expect(screen.getByTestId("program-install-ffmpeg")).toBeDisabled()
+        fireEvent.keyDown(screen.getByLabelText("terminal session-1"), { key: "Escape" })
+        expect(onCancel).not.toHaveBeenCalled()
+
+        await act(async () => jest.advanceTimersByTimeAsync(CHECK_INTERVAL_MS))
+        expect(onContinue).not.toHaveBeenCalled()
+        await act(async () => jest.advanceTimersByTimeAsync(CHECK_INTERVAL_MS))
+        expect(onContinue).toHaveBeenCalledTimes(1)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it("says so when the terminal does not start", async () => {
+      jest.spyOn(console, "warn").mockImplementation(() => {})
+      mockRunProgramInstall.mockRejectedValue(new Error("denied"))
+      setup({ required: [ffmpeg], features: [] }, jest.fn())
+      fireEvent.click(await screen.findByTestId("program-install-ffmpeg"))
+      expect(await screen.findByText("startFailed")).toBeVisible()
+      expect(screen.getByTestId("program-install-ffmpeg")).toBeEnabled()
+    })
   })
 
   it("binaries cancel button calls onCancel", () => {

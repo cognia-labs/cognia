@@ -488,6 +488,42 @@ export interface PluginBinaryRequirement {
    * dependency list, and only an endpoint that the user adds looks for it.
    */
   optional?: boolean
+  /** Operating systems that need the program. Default: all of them. */
+  platforms?: PluginEndpointPlatform[]
+  /**
+   * Name of a group of alternatives. One program of the group is enough, for
+   * example `docker` or `podman` in the group `container-runtime`. All entries
+   * of a group have the same `features` and `optional`.
+   */
+  anyOf?: string
+  /**
+   * Ids of `requires.features`. Only these features need the program, so it
+   * never holds back the install: the review names what will not work without it.
+   */
+  features?: string[]
+  /**
+   * The package that provides the program. The Host composes the install
+   * command from it, shows it, and runs it in a terminal when the user agrees.
+   */
+  packages?: PluginProgramPackages
+}
+
+/** Package managers whose install command the Host can compose. */
+export type PluginPackageManager = "homebrew" | "homebrewCask" | "winget" | "apt" | "dnf" | "npm"
+
+/**
+ * A package name per package manager, from its default source. A version, a
+ * URL, a tap or an option is refused.
+ */
+export type PluginProgramPackages = Partial<Record<PluginPackageManager, string>>
+
+/** A part of the plugin that needs programs of its own (`requires.features`). */
+export interface PluginRequirementFeature {
+  /** Referred to by `PluginBinaryRequirement.features`. */
+  id: string
+  label: string
+  /** Key of the label in the manifest's own `i18n.locales`. */
+  labelKey?: string
 }
 
 /**
@@ -750,14 +786,16 @@ export interface PluginManifest {
    * run — e.g. the `cognia` CLI for an author bundle, `git` for a repo
    * plugin, `cargo-component` for a WASM build. The marketplace
    * pre-install chain probes each entry (via the `detect_binary` Tauri
-   * command) and, when any is missing, surfaces a dialog deep-linking to
-   * `documentation` before letting the install proceed.
+   * command) and, when any is missing, shows a dialog that can install it,
+   * open its `documentation` and check again.
    *
    * Optional and additive — a plugin that declares nothing here installs
    * exactly as before.
    */
   requires?: {
     binaries?: PluginBinaryRequirement[]
+    /** Parts of the plugin that only some programs belong to. */
+    features?: PluginRequirementFeature[]
   }
 
   /** Minimum host application version required to activate this plugin */

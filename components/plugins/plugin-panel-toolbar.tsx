@@ -443,7 +443,7 @@ export function PluginPanelToolbar({
         <PluginWasmFromGitDialog open={wasmGitDialogOpen} onOpenChange={setWasmGitDialogOpen} />
       )}
       {cogpackImport.element}
-      {wasmLocal.sheet}
+      {wasmLocal.dialogs}
       {loadUnpacked.dialog}
     </>
   )

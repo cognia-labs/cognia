@@ -44,6 +44,7 @@ import {
   validateProcessPanel,
 } from "./persistent-process-validation"
 import { validateDiscoverySources, validateEndpoints } from "./endpoint-validation"
+import { validateProgramConditions } from "./program-requirements"
 import {
   CANONICAL_PLUGIN_CAPABILITIES,
   PLUGIN_CAPABILITY_CONTRACTS,
@@ -2825,6 +2826,7 @@ export function validatePluginManifest(
       pushError("requires", "manifest.requires.invalid", '"requires" must be an object')
     } else {
       const requires = m.requires as Record<string, unknown>
+      validateProgramConditions(requires, pushError)
       if (requires.binaries !== undefined) {
         if (!Array.isArray(requires.binaries)) {
           pushError(

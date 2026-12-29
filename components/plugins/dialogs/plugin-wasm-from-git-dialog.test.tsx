@@ -5,8 +5,17 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
-    vars ? `${key}:${JSON.stringify(vars)}` : key,
+  useLocale: () => "en",
+  useTranslations: () =>
+    Object.assign(
+      (key: string, vars?: Record<string, unknown>) =>
+        vars ? `${key}:${JSON.stringify(vars)}` : key,
+      { has: () => false }
+    ),
+}))
+jest.mock("@/lib/db/plugins", () => ({
+  listPlugins: async () => [],
+  getPlugin: async () => null,
 }))
 
 const installFromGitMock = jest.fn()

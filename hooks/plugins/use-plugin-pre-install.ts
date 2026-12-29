@@ -171,9 +171,10 @@ export function usePluginPreInstall(client: MarketplaceClient | null): UsePlugin
         if (entry) {
           const m = entry.manifest
           const hasPerms =
-            (m.permissions ?? []).length > 0 ||
-            (m.optionalPermissions ?? []).length > 0 ||
-            asksTrustOnHost(activeClient, m)
+            !activeClient.reviewPermissions &&
+            ((m.permissions ?? []).length > 0 ||
+              (m.optionalPermissions ?? []).length > 0 ||
+              asksTrustOnHost(activeClient, m))
           const cfg = (m as { configSchema?: { type?: string; properties?: object } }).configSchema
           const hasConfig =
             !!cfg && cfg.type === "object" && Object.keys(cfg.properties ?? {}).length > 0

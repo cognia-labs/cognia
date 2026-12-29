@@ -6,6 +6,7 @@
   "minVersion": "≥ {version}",
   "missing": "Missing",
   "notFound": "not found",
+  "notNeeded": "not needed",
   "openDependencyAria": "Open {name}",
   "optional": "optional",
   "pluginDeps": "Plugins",

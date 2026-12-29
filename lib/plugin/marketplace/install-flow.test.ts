@@ -1615,10 +1615,15 @@ describe("runMarketplaceInstall", () => {
 
       const result = await runMarketplaceInstall(opts)
       expect(requestBinaryReview).toHaveBeenCalledTimes(1)
-      expect(requestBinaryReview.mock.calls[0][0]).toMatchObject({
+      const review = requestBinaryReview.mock.calls[0][0]
+      expect(review).toMatchObject({
         pluginId: "demo-plugin",
-        missing: [expect.objectContaining({ name: "git", minVersion: "2.0.0" })],
+        gaps: { required: [{ name: "git", minVersion: "2.0.0" }], features: [] },
       })
+
+      // The review can look again, and sees what was installed in between.
+      detectBinary.mockResolvedValue({ available: true, version: "git version 2.43.0" })
+      await expect(review.recheck()).resolves.toEqual({ required: [], features: [] })
       expect(result).toEqual({ status: "installed", pluginId: "demo-plugin" })
     })
 
@@ -1635,10 +1640,37 @@ describe("runMarketplaceInstall", () => {
 
       await runMarketplaceInstall(opts)
       expect(requestBinaryReview).toHaveBeenCalledTimes(1)
-      expect(requestBinaryReview.mock.calls[0][0].missing[0]).toMatchObject({
+      expect(requestBinaryReview.mock.calls[0][0].gaps.required[0]).toMatchObject({
         name: "git",
         detectedVersion: "git version 1.9.0",
       })
+    })
+
+    it("shows a program that only a feature needs, but installs without a review UI", async () => {
+      const manifest = makeManifest({
+        requires: {
+          features: [{ id: "video", label: "Video" }],
+          binaries: [{ name: "ffmpeg", features: ["video"] }],
+        },
+      } as never)
+      const client = {
+        getPlugin: jest.fn().mockResolvedValue({ manifest, name: "Demo" }),
+        installPlugin: jest.fn().mockResolvedValue({ success: true }),
+      }
+      const detectBinary = jest.fn().mockResolvedValue({ available: false, version: null })
+      const requestBinaryReview = jest.fn().mockResolvedValue("proceed")
+      const installed = { status: "installed", pluginId: "demo-plugin" }
+
+      await expect(
+        runMarketplaceInstall(makeOpts({ client, detectBinary, requestBinaryReview }))
+      ).resolves.toEqual(installed)
+      expect(requestBinaryReview.mock.calls[0][0].gaps).toMatchObject({
+        required: [],
+        features: [{ name: "ffmpeg" }],
+      })
+      await expect(runMarketplaceInstall(makeOpts({ client, detectBinary }))).resolves.toEqual(
+        installed
+      )
     })
 
     it("cancels at binary-requirements when the user backs out", async () => {

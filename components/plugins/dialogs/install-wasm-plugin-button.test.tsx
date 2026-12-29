@@ -5,8 +5,17 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
-    vars ? `${key}:${JSON.stringify(vars)}` : key,
+  useLocale: () => "en",
+  useTranslations: () =>
+    Object.assign(
+      (key: string, vars?: Record<string, unknown>) =>
+        vars ? `${key}:${JSON.stringify(vars)}` : key,
+      { has: () => false }
+    ),
+}))
+jest.mock("@/lib/db/plugins", () => ({
+  listPlugins: async () => [],
+  getPlugin: async () => null,
 }))
 
 const installFromLocalMock = jest.fn()
@@ -183,6 +192,9 @@ it("installs a compiled frontend ZIP without fabricating WASM grants", async () 
   installFromLocalMock.mockResolvedValue({ manifest })
   render(<InstallWasmPluginButton onInstalled={onInstalled} />)
   fireEvent.click(screen.getByTestId("install-wasm-plugin-button"))
+  expect(await screen.findByText("notification")).toBeInTheDocument()
+  expect(installFromLocalMock).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByTestId("pre-install-permission-continue"))
   await waitFor(() => expect(onInstalled).toHaveBeenCalledWith("demo.frontend"))
   expect(installFromLocalMock).toHaveBeenCalledWith("/tmp/frontend.zip", undefined, {
     expectedBundleSha256: "b".repeat(64),

@@ -41831,6 +41831,7 @@
       "minVersion": "≥ {version}",
       "missing": "缺失",
       "notFound": "未找到",
+      "notNeeded": "不需要",
       "openDependencyAria": "打开 {name}",
       "optional": "可选",
       "pluginDeps": "插件",
@@ -43573,12 +43574,14 @@
       "sectionTitle": "Pi 包"
     },
     "preInstall": {
-      "back": "上一步",
       "binariesDocs": "安装指南",
+      "binariesFeaturesHint": "部分功能需要的程序在这台电脑上没有找到。插件的其他功能不受影响，也可以以后再安装。",
       "binariesFoundOld": "找到 {version}，低于所需版本。",
-      "binariesHint": "此插件需要以下命令行工具，但系统中未找到。安装后再重试。",
+      "binariesHint": "此插件需要的程序在这台电脑上没有找到。安装后请重新检测。",
       "binariesNotFound": "未在 PATH 上找到。",
-      "binariesRetry": "已安装，重新检测",
+      "binariesOverride": "仍要安装",
+      "binariesRecheck": "重新检测",
+      "binariesStillMissing": "仍未找到。",
       "cancel": "取消",
       "configHint": "请填写必填的配置项，之后插件才会启用。",
       "configNone": "此插件无需额外配置。",
@@ -43621,13 +43624,18 @@
       "permissionsNone": "未声明权限。",
       "permissionsOptional": "可选",
       "stepBadge": "第 {current} 步 / 共 {total} 步",
-      "stepBinaries": "依赖工具",
-      "stepConfig": "配置",
-      "stepConflict": "冲突",
-      "stepPermission": "权限",
       "title": "安装 {name} 前确认",
       "trustAndInstall": "信任并安装",
       "trustOnHost": "此插件的代码会在所连接的主机上直接运行，不受沙箱限制，能访问 Cognia 在那里能访问的一切。从本设备安装，也就表示信任它在主机上运行。请只在了解作者时继续。"
+    },
+    "programs": {
+      "anyOf": "以下任意一个即可：{programs}。",
+      "install": "在终端中安装",
+      "installAria": "在终端中安装 {program}",
+      "installing": "正在安装…",
+      "onlyFor": "仅用于：{features}。",
+      "startFailed": "终端没有启动。请复制命令自行运行，然后重新检测。",
+      "waiting": "正在等待 {program}，安装完成后会自动更新。"
     },
     "pythonEnvironment": {
       "badge": {

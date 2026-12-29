@@ -1,0 +1,9 @@
+{
+  "anyOf": "One of these is enough: {programs}.",
+  "install": "Install in terminal",
+  "installAria": "Install {program} in a terminal",
+  "installing": "Installing…",
+  "onlyFor": "Only needed for: {features}.",
+  "startFailed": "The terminal didn't start. Copy the command and run it yourself, then check again.",
+  "waiting": "Waiting for {program}. This updates on its own once the install has finished."
+}

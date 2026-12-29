@@ -437,6 +437,20 @@ describe("runInTerminalDock", () => {
     expect(fake.write).toHaveBeenCalledWith("ssh example.com\r")
   })
 
+  it("leaves the dock alone for a caller that shows the terminal itself", async () => {
+    const fake = makeFakeSession("spawned-1")
+    registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
+    useTerminalStore.getState().setPanelOpen(false)
+    useTerminalStore.getState().setActiveSession(null, "before")
+    await expect(
+      runInTerminalDock("brew install jq", "/work", "", { reveal: false })
+    ).resolves.toBe("spawned-1")
+    const store = useTerminalStore.getState()
+    expect(store.panelOpen).toBe(false)
+    expect(store.getActiveSession(null)).toBe("before")
+    expect(fake.write).toHaveBeenCalledWith("brew install jq\r")
+  })
+
   it("spawns the Host's default shell when nothing more specific is set", async () => {
     mockEnsureHostCapabilities.mockResolvedValueOnce({
       platform: "windows",

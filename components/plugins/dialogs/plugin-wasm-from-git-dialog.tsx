@@ -3,8 +3,8 @@
 /**
  * "Install WASM plugin from Git" dialog.
  *
- * Fetches a prebuilt component into staging, reviews its capabilities, then
- * commits through PluginManager's shared install and runtime transaction.
+ * Fetches a prebuilt component into staging, runs the shared install review on
+ * it, then commits through PluginManager's install and runtime transaction.
  *
  * A missing toolchain (git / cargo-component) surfaces as a
  * `GitToolchainMissingError`, which we render with install-help text rather
@@ -27,8 +27,9 @@ import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
 import { GitToolchainMissingError, type GitInstallResult } from "@/lib/plugin/package/git-installer"
 import { getPluginManager } from "@/lib/plugin/core/manager"
-import { shortFingerprint } from "@/lib/plugin/security/signature"
-import { useWasmCapabilityGrant } from "@/hooks/plugins/use-wasm-capability-grant"
+import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
+import type { RunMarketplaceInstallResult } from "@/lib/plugin/marketplace/install-flow"
+import { useBundleInstall } from "@/hooks/plugins/use-bundle-install"
 
 export interface PluginWasmFromGitDialogProps {
   open: boolean
@@ -44,7 +45,7 @@ export function PluginWasmFromGitDialog({
   onInstalled,
 }: PluginWasmFromGitDialogProps) {
   const t = useTranslations("plugins.wasmGitInstall")
-  const grant = useWasmCapabilityGrant()
+  const { install: reviewAndInstall, dialogs } = useBundleInstall()
   const [repoUrl, setRepoUrl] = useState("")
   const [branch, setBranch] = useState("")
   const [stage, setStage] = useState<Stage>("input")
@@ -76,19 +77,26 @@ export function PluginWasmFromGitDialog({
     setErrorMessage(null)
     setStage("installing")
     try {
-      const result = await getPluginManager().installWasmPluginFromGit(
+      // The manager holds the fetched package and waits for the review; the
+      // last step of the review in turn waits for the manager to commit.
+      let review: Promise<RunMarketplaceInstallResult> | undefined
+      const commit: Promise<GitInstallResult | null> = getPluginManager().installWasmPluginFromGit(
         { repoUrl: trimmedUrl, branch: branch.trim() || undefined },
-        async (staged) => {
-          const reviewed = await grant.requestGrant({
-            manifest: staged.manifest,
-            authorFingerprint: staged.authorFingerprint
-              ? shortFingerprint(staged.authorFingerprint)
-              : undefined,
-            persist: false,
+        (staged) =>
+          new Promise<WasmCapabilityGrantDecision | null>((decide) => {
+            review = reviewAndInstall({
+              manifest: staged.manifest,
+              authorFingerprint: staged.authorFingerprint,
+              commit: (grant) => {
+                decide(grant ?? null)
+                return commit
+              },
+            }).finally(() => decide(null))
           })
-          return reviewed?.decision ?? null
-        }
       )
+      const result = await commit
+      const outcome = await review
+      if (outcome?.status === "failed") throw new Error(outcome.message)
       if (!result) {
         setStage("input")
         return
@@ -105,7 +113,7 @@ export function PluginWasmFromGitDialog({
       setErrorMessage(error instanceof Error ? error.message : String(error))
       setStage("error")
     }
-  }, [repoUrl, branch, grant, onInstalled, onOpenChange, reset, t])
+  }, [repoUrl, branch, reviewAndInstall, onInstalled, onOpenChange, reset, t])
 
   return (
     <>
@@ -204,7 +212,7 @@ export function PluginWasmFromGitDialog({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {grant.sheet}
+      {dialogs}
     </>
   )
 }

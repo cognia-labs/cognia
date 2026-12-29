@@ -48,9 +48,36 @@ and place `cognia` somewhere on your `PATH`.
 ## External tools plugins may require
 
 A plugin can declare prerequisites in its manifest under
-`requires.binaries`. When you install such a plugin, the pre-install review
-adds a **Requirements** step listing anything missing, with a link to the
-relevant install guide. Install the tool, then click **I installed it — retry**.
+`requires.binaries`. When you install such a plugin, from any source, the
+pre-install review lists what is missing. **Install in terminal** runs the
+command that is shown next to a program. **Check again** looks for the programs
+once more, and the install goes on by itself when all of them are there.
+**Install anyway** goes on without them.
+
+An entry can say when its program is needed:
+
+```json
+{
+  "requires": {
+    "features": [{ "id": "recording", "label": "Screen recording" }],
+    "binaries": [
+      { "name": "adb", "packages": { "homebrewCask": "android-platform-tools" } },
+      { "name": "xcrun", "platforms": ["macos"] },
+      { "name": "docker", "anyOf": "container-runtime" },
+      { "name": "podman", "anyOf": "container-runtime" },
+      { "name": "ffmpeg", "features": ["recording"], "packages": { "homebrew": "ffmpeg", "apt": "ffmpeg" } }
+    ]
+  }
+}
+```
+
+- `platforms`: only on these systems.
+- `anyOf`: one program of the group is enough.
+- `features`: only these parts of the plugin need it. It never holds back the
+  install; the review names the feature.
+- `packages`: the package that provides it, for `homebrew`, `homebrewCask`,
+  `winget`, `apt`, `dnf` or `npm`. Give a plain package name. Cognia composes
+  the command, so a version, a URL or an option is refused.
 
 ### Node.js (≥ 26)
 

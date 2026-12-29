@@ -16,6 +16,9 @@ import type {
   AuthPrincipalKind,
   PluginBalanceAdapterDef,
   PluginBinaryRequirement,
+  PluginPackageManager,
+  PluginProgramPackages,
+  PluginRequirementFeature,
   PluginCharacterPackDef,
   PluginChatMiddlewareDef,
   PluginCliToolDef,
@@ -166,6 +169,9 @@ describe("plugin-sdk: manifest", () => {
         | PluginAuthProviderDef
         | PluginBalanceAdapterDef
         | PluginBinaryRequirement
+        | PluginPackageManager
+        | PluginProgramPackages
+        | PluginRequirementFeature
         | PluginCharacterPackDef
         | PluginChatMiddlewareDef
         | PluginCliToolDef

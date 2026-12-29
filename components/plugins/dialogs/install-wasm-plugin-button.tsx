@@ -6,7 +6,7 @@
  * Flow:
  *   1. preview the manifest without installing so we can show the user
  *      what they're about to grant
- *   2. open the capability grant sheet (via `useWasmCapabilityGrant`)
+ *   2. run the shared install review (via `useBundleInstall`)
  *   3. on confirm, finalize the install through the manager so manifest
  *      validation, descriptor projection, and Dexie wiring all happen
  *   4. on cancel, neither the installed bundle nor its grants change
@@ -24,8 +24,7 @@ import { FilePlus2Icon, Loader2Icon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import { getPluginManager } from "@/lib/plugin/core/manager"
-import { useWasmCapabilityGrant } from "@/hooks/plugins/use-wasm-capability-grant"
-import { shortFingerprint } from "@/lib/plugin/security/signature"
+import { useBundleInstall } from "@/hooks/plugins/use-bundle-install"
 import { previewPluginBundleFromLocalFile } from "@/lib/plugin/package/local-installer"
 
 export interface InstallWasmPluginButtonProps {
@@ -67,8 +66,8 @@ export interface UseInstallWasmFromLocal {
   trigger: () => Promise<void>
   busy: boolean
   error: string | null
-  /** The grant sheet element — must be rendered exactly once in the tree. */
-  sheet: ReactNode
+  /** The review dialogs — must be rendered exactly once in the tree. */
+  dialogs: ReactNode
 }
 
 export function useInstallWasmFromLocal(
@@ -76,7 +75,7 @@ export function useInstallWasmFromLocal(
 ): UseInstallWasmFromLocal {
   const { onInstalled } = opts
   const t = useTranslations("plugins.wasmInstall.fromLocalButton")
-  const grant = useWasmCapabilityGrant()
+  const { install, dialogs } = useBundleInstall()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -100,40 +99,29 @@ export function useInstallWasmFromLocal(
       }
       const preview = await previewPluginBundleFromLocalFile({ bundlePath: picked.path })
       if (!preview.bundleSha256) throw new Error(t("previewIntegrityError"))
-      const authorFingerprint =
-        preview.signatureVerified && preview.authorFingerprint
-          ? shortFingerprint(preview.authorFingerprint)
-          : undefined
-
-      let grantDecision
-      if (preview.manifest.type === "wasm") {
-        const decision = await grant.requestGrant({
-          manifest: preview.manifest,
-          authorFingerprint,
-          persist: false,
-        })
-        if (!decision) return // Cancelled grant — abort before any disk write.
-        grantDecision = decision.decision
-      }
-
-      const manager = getPluginManager()
-      const plugin = await manager.installPluginBundleFromLocalFile(picked.path, grantDecision, {
-        expectedBundleSha256: preview.bundleSha256,
+      const result = await install({
+        manifest: preview.manifest,
+        ...(preview.signatureVerified ? { authorFingerprint: preview.authorFingerprint } : {}),
+        commit: (grant) =>
+          getPluginManager().installPluginBundleFromLocalFile(picked.path, grant, {
+            expectedBundleSha256: preview.bundleSha256,
+          }),
       })
-      onInstalled?.(plugin.manifest.id)
+      if (result.status === "failed") setError(result.message)
+      else if (result.status === "installed") onInstalled?.(result.pluginId)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
-  }, [grant, onInstalled, t])
+  }, [install, onInstalled, t])
 
-  return { trigger, busy, error, sheet: grant.sheet }
+  return { trigger, busy, error, dialogs }
 }
 
 export function InstallWasmPluginButton({ className, onInstalled }: InstallWasmPluginButtonProps) {
   const t = useTranslations("plugins.wasmInstall.fromLocalButton")
-  const { trigger, busy, error, sheet } = useInstallWasmFromLocal({ onInstalled })
+  const { trigger, busy, error, dialogs } = useInstallWasmFromLocal({ onInstalled })
 
   return (
     <>
@@ -155,7 +143,7 @@ export function InstallWasmPluginButton({ className, onInstalled }: InstallWasmP
           {error}
         </p>
       )}
-      {sheet}
+      {dialogs}
     </>
   )
 }
