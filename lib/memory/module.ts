@@ -46,6 +46,7 @@ export default defineHostModule({
     "lib/memory/run-turn-memory.ts",
     "lib/memory/runtime/build-deps.ts",
     "lib/memory/runtime/engine.ts",
+    "lib/memory/runtime/note-memories-used.ts",
     "lib/memory/write/remember-fact.ts",
   ],
   prompts: () => import("./prompts"),
