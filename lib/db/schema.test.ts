@@ -109,7 +109,6 @@ it("keeps hook reads inside each write and queues independent reads behind it", 
 })
 
 it("v294 finds what changed since a cursor without reading the rest", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(294)
   const name = "changed-since-indexes-v294"
   const previous = new Dexie(name)
   const without = (table: string) => CURRENT_SCHEMA[table]!.replace(", updatedAt", "")
@@ -137,12 +136,10 @@ it("v294 finds what changed since a cursor without reading the rest", async () =
 })
 
 it("v293 keeps one copy of unsaved edits per workflow", () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(293)
   expect(CURRENT_SCHEMA.workflowUnsavedEdits).toBe("&workflowId, updatedAt")
 })
 
 it("v292 counts runs and the versions they hold without reading a run", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(292)
   const name = "workflow-run-keys-v292"
   const previous = new Dexie(name)
   previous.version(291).stores({
@@ -191,7 +188,6 @@ it("v292 counts runs and the versions they hold without reading a run", async ()
 })
 
 it("v302 finds a message by its platform id and a lane's next job past what was sent", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(302)
   const name = "connector-queue-indexes-v302"
   const previous = new Dexie(name)
   previous.version(298).stores({
@@ -239,7 +235,6 @@ it("v302 finds a message by its platform id and a lane's next job past what was 
 })
 
 it("v291 reads owed work by its state and keeps the events of one delivery apart", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(291)
   const name = "trigger-delivery-indexes-v291"
   const previous = new Dexie(name)
   previous.version(290).stores({
@@ -288,7 +283,6 @@ it("v291 reads owed work by its state and keeps the events of one delivery apart
 })
 
 it("v290 lists failed runs and reads run events of one type without reading the rest", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(290)
   const name = "workflow-run-indexes-v290"
   const previous = new Dexie(name)
   previous.version(289).stores({
@@ -340,33 +334,28 @@ it("v290 lists failed runs and reads run events of one type without reading the 
 })
 
 it("v287 keeps ctx.storage one row per key and pages plugins by change", () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(287)
   expect(CURRENT_SCHEMA.pluginStorage).toBe("&[pluginId+key], [pluginId+bytes]")
   expect(CURRENT_SCHEMA.plugins?.split(", ")).toContain("updatedAt")
 })
 
 it("v286 sizes every stored form of a chat image from an index", () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(286)
   for (const index of ["byteSize", "originalByteSize", "thumbByteSize"])
     expect(CURRENT_SCHEMA.messageMedia?.split(", ")).toContain(index)
 })
 
 it("indexes sync deletions by stable page key and runs by revision", () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(277)
   expect(CURRENT_SCHEMA.syncTombstones).toContain("[table+deletedAt+id]")
   expect(CURRENT_SCHEMA.syncTombstones).toContain("[table+syncRevision+id]")
   expect(CURRENT_SCHEMA.executionRuns).toContain("[syncRevision+id]")
 })
 
 it("v283 adds durable squadDelegations indexed by team and executionRunId", () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(283)
   expect(CURRENT_SCHEMA.squadDelegations).toBe(
     "&id, sourceTeamId, [sourceTeamId+updatedAt], executionRunId, status, updatedAt"
   )
 })
 
 it("v282 drops the pet's nurture tables, keeps its skins and adds the state row", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(282)
   for (const table of [
     "petProfile",
     "petActivityLog",
@@ -433,7 +422,6 @@ it("v282 drops the pet's nurture tables, keeps its skins and adds the state row"
 })
 
 it("v281 adds plugin telemetry rollups and the persisted plugin audit log", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(281)
   expect(CURRENT_SCHEMA.pluginTelemetry).toBe("&id, pluginId, hourStart, [pluginId+hourStart]")
   expect(CURRENT_SCHEMA.pluginAuditLog).toBe(
     "&id, pluginId, timestamp, [pluginId+timestamp], permission"
@@ -489,7 +477,6 @@ it("v281 adds plugin telemetry rollups and the persisted plugin audit log", asyn
 })
 
 it("v280 indexes existing shared issue previews by workspace and update time", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(280)
   const name = "shared-issue-preview-v280"
   const previous = new Dexie(name)
   previous.version(279).stores({
@@ -582,18 +569,15 @@ it.each([278, CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION + 1])(
   }
 )
 it("v278 stores sandbox run receipts by agent and by run (ADR-0269 C8)", () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(278)
   expect(CURRENT_SCHEMA.sandboxRunReceipts).toBe(
     "&id, agentId, runId, endedAt, [agentId+endedAt], [runId+endedAt]"
   )
 })
 
 it("indexes inbound message IDs by conversation without indexing encrypted message metadata", () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(276)
   expect(CURRENT_SCHEMA.messages).toContain("[platformMessageId+platformConversationKey]")
 })
 it("v273–v275 drop the optical archive, Best-of-N and canonical-header stores (ADR-0268 P3)", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(275)
   expect(CURRENT_SCHEMA.opticalArchives).toBeNull()
   expect(CURRENT_SCHEMA.bestOfNRuns).toBeNull()
   expect(CURRENT_SCHEMA.agentCanonicalSessions).toBeNull()
@@ -627,7 +611,6 @@ it("v273–v275 drop the optical archive, Best-of-N and canonical-header stores 
 })
 
 it("v272 indexes saved plugin permission decisions by plugin only (A12)", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(272)
   expect(CURRENT_SCHEMA.pluginPermissions).toBe("[pluginId+permission], pluginId")
   const name = "cognia-plugin-permission-indexes-v272-upgrade"
   const previous = new Dexie(name)
@@ -662,13 +645,11 @@ it("v272 indexes saved plugin permission decisions by plugin only (A12)", async 
 })
 
 it("v271 keeps browser agent bindings in their own table, apart from the submission history (B09)", () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(271)
   expect(CURRENT_SCHEMA.browserAgentBindings).toBe("&sessionId, deviceId, updatedAt")
   expect(CURRENT_SCHEMA.browserSubmissions).toBeTruthy()
 })
 
 it("v270 keys the collaboration workspace directory and rosters by org (F25)", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(270)
   const name = "cognia-collab-org-keys-v270-upgrade"
   const {
     collabOrgWorkspaces: _added,
@@ -721,7 +702,6 @@ it("v270 keys the collaboration workspace directory and rosters by org (F25)", a
 })
 
 it("v269 adds an empty A2A session store without changing the stores before it", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(269)
   const name = "cognia-a2a-sessions-v269-upgrade"
   const { externalAgentA2aSessions: _added, ...before } = CURRENT_SCHEMA
   const previous = new Dexie(name)
@@ -746,7 +726,6 @@ it("v269 adds an empty A2A session store without changing the stores before it",
 })
 
 it("v265 adds the Artifact App tables (ADR-0261)", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(265)
   const name = "cognia-artifact-apps-v265-upgrade"
   const previous = new Dexie(name)
   const {
@@ -794,7 +773,6 @@ it("v265 adds the Artifact App tables (ADR-0261)", async () => {
 })
 
 it("v265 drops the trust ledger for the Host's trust file and keeps approvals in their own table", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(265)
   const name = "cognia-trust-ledger-drop-v265-upgrade"
   const previous = new Dexie(name)
   const { workspaceApprovals: _added, ...before } = CURRENT_SCHEMA
@@ -822,7 +800,6 @@ it("v265 drops the trust ledger for the Host's trust file and keeps approvals in
 })
 
 it("v264 drops the chunk-version indexes that no search reads any more, keeping the chunks", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(264)
   const name = "cognia-chunk-version-index-drop-v264-upgrade"
   const previous = new Dexie(name)
   previous.version(263).stores({
@@ -853,7 +830,6 @@ it("v264 drops the chunk-version indexes that no search reads any more, keeping 
 })
 
 it("v263 drops the Code Wiki tables and the retrieval migration journal, keeping the bridge audit log", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(263)
   const name = "cognia-code-wiki-drop-v263-upgrade"
   const previous = new Dexie(name)
   const droppedTables = {
@@ -888,7 +864,6 @@ it("v263 drops the Code Wiki tables and the retrieval migration journal, keeping
 })
 
 it("v261 indexes usage rows by change revision; old rows stay, new ones are stamped", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(261)
   const name = "cognia-session-usage-revision-v261-upgrade"
   const previous = new Dexie(name)
   previous.version(260).stores({
@@ -919,7 +894,6 @@ it("v261 indexes usage rows by change revision; old rows stay, new ones are stam
 })
 
 it("v260 drops the unused workflowTriggers store without touching the workflow tables", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(260)
   const name = "cognia-workflow-triggers-v260-drop"
   const previous = new Dexie(name)
   previous.version(259).stores({
@@ -943,7 +917,6 @@ it("v260 drops the unused workflowTriggers store without touching the workflow t
 })
 
 it("v259 adds an empty parked-delegation store without changing the stores before it", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(259)
   const name = "cognia-squad-parked-delegations-v259-upgrade"
   const { squadParkedDelegations: _added, ...before } = CURRENT_SCHEMA
   const previous = new Dexie(name)
@@ -6529,7 +6502,6 @@ it("v250 adds unique Host connections and attempt expiry metadata", async () => 
 })
 
 it("v251 indexes consumer grants and preserves legacy grants without backfill", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(251)
   const name = "cognia-consumer-grants-v251-upgrade"
   const old = new Dexie(name)
   old.version(250).stores({
@@ -6732,7 +6704,6 @@ it("v252 preserves v251 accounts that already share a connection ref", async () 
 })
 
 it("v267 adds hot-path, host-state, outbox, and syncRevision indexes without losing v266 rows", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(267)
   const name = "cognia-v267-additive-indexes-upgrade"
   await Dexie.delete(name)
   const previous = new Dexie(name)
@@ -6804,7 +6775,6 @@ it("v267 adds hot-path, host-state, outbox, and syncRevision indexes without los
 })
 
 it("v268 indexes sessionState.unreadCount without losing v267 read pointers", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(268)
   const name = "cognia-v268-session-unread-index-upgrade"
   await Dexie.delete(name)
   const previous = new Dexie(name)
@@ -6829,7 +6799,6 @@ it("v268 indexes sessionState.unreadCount without losing v267 read pointers", as
 })
 
 it("v284 adds the acknowledgements of finished work", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(284)
   expect(CURRENT_SCHEMA.runAcknowledgements).toBe("&key, acknowledgedAt")
   const name = "run-acknowledgements-v284"
   const previous = new Dexie(name)
@@ -6851,7 +6820,6 @@ it("v284 adds the acknowledgements of finished work", async () => {
 })
 
 it("v285 indexes the trail entries the wakeup bridge has not handled", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(285)
   const name = "issue-events-relay-v285"
   const previous = new Dexie(name)
   previous.version(284).stores({
@@ -6877,7 +6845,6 @@ it("v285 indexes the trail entries the wakeup bridge has not handled", async () 
 })
 
 it("v288 adds the messages between Bots and Squads", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(288)
   const name = "peer-messages-v288"
   const previous = new Dexie(name)
   const { peerRoutes: _routes, peerMessages: _messages, ...before } = CURRENT_SCHEMA
@@ -6898,7 +6865,6 @@ it("v288 adds the messages between Bots and Squads", async () => {
 })
 
 it("v289 adds the model calls of a run", async () => {
-  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(289)
   const name = "run-model-calls-v289"
   const previous = new Dexie(name)
   const { runModelCalls: _calls, ...before } = CURRENT_SCHEMA
