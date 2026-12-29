@@ -29,7 +29,7 @@ description: "同组织成员可共用常驻 Host 调度与策略，但每名成
 
 1. **私人默认、按需显式共享。** 每名组织成员拥有独立私人分区、私人运行与专属云桌面 Guest。跨人协作必须通过显式固定版本发布或绑定资源代际、收件人确认的短期可撤销授权进行。
 2. **治理权与内容权彻底分离。** 组织 `owner`/`admin` 仅拥有类型化治理动作（`quota.read`、`quota.write`、`compute.pause`、`compute.reclaim`）和随机资源引用最小投影；查看成员私人内容须由所有者显式授权，移除管理员破窗读私路径。
-3. **部署与执行边界可实证。** 组织部署强制显式声明 `COGNIA_DEPLOYMENT_MODE=multi-tenant` 且默认 `COGNIA_EXECUTION=disabled`，必须通过 F14 五路径实效证明（`processReady`、`personalExecution`、`workspaceExecution`、`memberDesktop`、`assistance`）方可放行。Docker 代理收口到控制面 Unix socket；Kubernetes 拆分控制与执行双命名空间；组织档默认停用 `host-updates` 并校验最低隔离版本地板（`v0.20.0+`）。
+3. **部署与执行边界可实证。** 组织部署强制显式声明 `COGNIA_DEPLOYMENT_MODE=multi-tenant` 且默认 `COGNIA_EXECUTION=disabled`，必须通过 F14 五路径实效证明（`processReady`、`personalExecution`、`workspaceExecution`、`memberDesktop`、`assistance`）方可放行。Docker 代理收口到控制面 Unix socket；Kubernetes 拆分控制与执行双命名空间；组织档默认停用 `host-updates` 并校验最低隔离版本。2026-12-30 修订（[ADR-0284](./0284-a-version-check-names-the-failure-it-prevents)）：下限是第一个具备租户隔离的正式版，它的版本号确定之前取 `0.1.0`，不再是没有任何发布达到过的 `v0.20.0`。只有部署 Agent 定义它，`COGNIA_HOST_UPDATES_MIN_ISOLATION_VERSION` 只能调高、不能调低。版本按 SemVer 排序，所以 `0.1.0-beta.1` 低于 `0.1.0`；无法识别的版本一律拒绝。
 4. **已拍板运行默认参数（Q1–Q3）：**
    - **Q1（撤权与离线期限）：** 运行授权上限 `30s`、每 `10s` 续期、协助会话总长上限 `15m`（并取上游剩余寿命最小值）；敏感操作在 `collab` 事务内串行校验版本与消费一次性许可。
    - **Q2（离组数据保留）：** 离组立即标记 `quarantined` 封存，保留期 `30 天`（到期并经确认前禁止自动永久删除）；重新入组强制签发新 `membershipEpoch + dataGeneration`。

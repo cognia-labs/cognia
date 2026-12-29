@@ -60,7 +60,7 @@ wire 名是 `<resource>[.<sub>...].<verb>`。每段是小写 snake_case。动词
 
 `BRIDGE_PROTOCOL_VERSION` 仍是独立的数字。它给大脑 bridge 的帧语法（`hello`、`event`、`respond`、`worker_attach`）定版，帧语法可以在命令零变化时改变，反之亦然。`hello` 同时携带两者。
 
-同仓的大脑 bridge 继续在 `catalogHash` 不精确匹配时拒绝。配对设备只按 `contractVersion` 拒绝。商店里的手机包无法与桌面自动更新同步发布，若按哈希拒绝，"宿主加了一个可选字段"就会变成"手机无法配对"。同一契约版本内的偏差由每条命令的 404、410 和下面的 catalog 端点回答。
+同仓的大脑 bridge 在 `executionHash` 不精确匹配时拒绝。2026-12-30 修订（[ADR-0284](./0284-a-version-check-names-the-failure-it-prevents)）：它原来比较 `catalogHash`，所以只改一句说明也会拒绝执行同样命令的大脑。`executionHash` 覆盖整份目录，但去掉写给读者的文字：分类与资源的标题、分类与命令的说明、命令摘要，以及 schema 里的 `title`、`description`、`example`、`examples` 注解。其余内容全部计入，以后新增的字段也一样。`hello`、`hello_ack` 和 `hello_refused` 携带 `executionHash`；发布归档、`/healthz` 和 `ETag` 仍用 `catalogHash`。配对设备只按 `contractVersion` 拒绝。商店里的手机包无法与桌面自动更新同步发布，若按哈希拒绝，"宿主加了一个可选字段"就会变成"手机无法配对"。同一契约版本内的偏差由每条命令的 404、410 和下面的 catalog 端点回答。
 
 ### 3. 一种错误
 
@@ -165,7 +165,7 @@ Dify 的 `/v1/*` 兼容面和 gateway 的 `/v1/*` 面是外部协议，形状不
 ## 曾考虑的替代方案
 
 - **保留 snake_case，只强制动词位置。** 否决。改名无论如何都要发生，而扁平名字藏起了 `team.task.cancel` 让人一眼看见的资源边界。
-- **设备按精确 catalog 哈希拒绝。** 基于上文商店包的论证否决。大脑 bridge 保留它，因为它同步部署。
+- **设备按精确 catalog 哈希拒绝。** 基于上文商店包的论证否决。大脑 bridge 按所执行内容的精确哈希拒绝，因为它同步部署。
 - **保留手写输出 schema，加一个夹具测试。** 否决。`integration_ingress_poll` 事故里的夹具恰恰与 schema 一致、与 arm 不一致。
 - **单一 `/rpc` 路径上的 JSON-RPC 2.0 批量。** 否决。每命令一条路径保留了按命令绑定的 DPoP `htu`、每请求一个幂等键、每命令一个 OpenAPI 操作，生成的规范、CLI 索引和 parity 门禁都建在这上面。
 - **保留一个发布周期的别名。** 用户否决。所有客户端都在本仓库，带替代名的 `410` 是手机日志可以据以行动的拒绝。

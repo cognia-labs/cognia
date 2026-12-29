@@ -333,4 +333,6 @@ When a command is added to the dispatcher, the generator and Rust parity test re
 spec to expose it. Public exposure still requires the stricter target and transport classification.
 The same generator owns the embedded catalog hash, the compact Brain bridge identity module, the
 OpenAPI document, and the AsyncAPI document. Bridge protocol v3 refuses `hello`/`hello_ack` when the
-catalog hash or contract version differs, so a stale Brain never becomes ready.
+execution hash or contract version differs, so a stale Brain never becomes ready. The execution hash
+covers the catalog without its titles, summaries, descriptions and examples: rewording a command
+does not refuse a Brain, and changing its permission, approval or schema does.

@@ -63,7 +63,7 @@ Worked examples of what the grammar does to the worst cases:
 
 `BRIDGE_PROTOCOL_VERSION` stays a separate number. It versions the frame grammar of the brain bridge (`hello`, `event`, `respond`, `worker_attach`), which can change with zero command changes and vice versa. The `hello` carries both.
 
-The same-repo brain bridge keeps refusing on an exact `catalogHash` mismatch. Paired devices refuse on `contractVersion` only. A phone in an app store cannot ship in lockstep with a desktop auto-update, and refusing on the hash would turn "the host added an optional field" into "the phone cannot pair". Skew inside one contract version is answered per command by 404 and 410 and by the catalog endpoint below.
+The same-repo brain bridge refuses on an exact `executionHash` mismatch. Amended 2026-12-30 ([ADR-0284](./0284-a-version-check-names-the-failure-it-prevents)): it used to compare `catalogHash`, so a reworded description refused a brain that runs the same commands. `executionHash` covers the catalog without its text for readers: category and resource titles, category and command descriptions, command summaries, and the `title`, `description`, `example` and `examples` annotations in schemas. Everything else counts, including a field added later. `hello`, `hello_ack` and `hello_refused` carry `executionHash`; release archives, `/healthz` and `ETag` keep `catalogHash`. Paired devices refuse on `contractVersion` only. A phone in an app store cannot ship in lockstep with a desktop auto-update, and refusing on the hash would turn "the host added an optional field" into "the phone cannot pair". Skew inside one contract version is answered per command by 404 and 410 and by the catalog endpoint below.
 
 ### 3. One error
 
@@ -177,7 +177,7 @@ The Dify `/v1/*` compatibility profile and the gateway `/v1/*` profile are forei
 ## Alternatives considered
 
 - **Keep snake_case and only enforce verb position.** Rejected. The rename happens either way, and a flat name hides the resource boundary that `team.task.cancel` makes visible.
-- **Refuse devices on an exact catalog hash.** Rejected on the app-store argument above. The brain bridge keeps it because it deploys in lockstep.
+- **Refuse devices on an exact catalog hash.** Rejected on the app-store argument above. The brain bridge refuses on an exact hash of what is executed, because it deploys in lockstep.
 - **Keep hand-written output schemas and add a fixture test.** Rejected. The `integration_ingress_poll` incident was a fixture that agreed with the schema and disagreed with the arm.
 - **JSON-RPC 2.0 batch over one `/rpc` path.** Rejected. One path per command keeps DPoP `htu` binding per command, one idempotency key per request, and one OpenAPI operation per command, which is what the generated specs, the CLI index, and the parity gates are built on.
 - **Aliases for a release.** Rejected by the user. Every client is in this repository, and `410` with a replacement is refusal that a phone log can act on.

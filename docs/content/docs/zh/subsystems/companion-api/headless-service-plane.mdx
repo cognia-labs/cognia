@@ -233,4 +233,4 @@ pnpm companion-api:check
 pnpm companion-api:lint
 ```
 
-dispatcher 新增命令后，生成器和 Rust parity test 会要求 Headless spec 同步公开；公开设备暴露仍需通过更严格的 target 与 transport 分类。同一生成器还负责内嵌 catalog hash、Brain bridge 的精简 identity 模块、OpenAPI 和 AsyncAPI。Bridge protocol v3 会在 `hello` / `hello_ack` 的 catalog hash 或 contract version 不一致时拒绝连接，因此旧 Brain 不会进入 ready 状态。
+dispatcher 新增命令后，生成器和 Rust parity test 会要求 Headless spec 同步公开；公开设备暴露仍需通过更严格的 target 与 transport 分类。同一生成器还负责内嵌 catalog hash、Brain bridge 的精简 identity 模块、OpenAPI 和 AsyncAPI。Bridge protocol v3 会在 `hello` / `hello_ack` 的 execution hash 或 contract version 不一致时拒绝连接，因此旧 Brain 不会进入 ready 状态。Execution hash 覆盖整份目录，但不含标题、摘要、说明和示例：只改命令的文字不会拒绝 Brain，改权限、审批或 schema 会。
