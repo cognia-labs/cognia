@@ -1445,6 +1445,7 @@ function ChannelListBodyImpl({
     sections: displaySections,
     onPointerEnter: holdOrder,
     onPointerLeave: releaseOrder,
+    onPointerOver: watchPointer,
   } = useConversationOrderFreeze({
     sections: projectedReorder.sections,
     // Search results are ranked by relevance and a drag already owns the order
@@ -2998,6 +2999,7 @@ function ChannelListBodyImpl({
           onScrollCapture={handleListScroll}
           onMouseEnter={holdOrder}
           onMouseLeave={releaseOrder}
+          onMouseOver={watchPointer}
         >
           {onRetryLoad ? (
             <div role="alert" className="flex flex-col items-center gap-2 px-4 py-6 text-center">

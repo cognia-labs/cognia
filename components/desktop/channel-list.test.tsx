@@ -3281,6 +3281,35 @@ describe("order freeze", () => {
     expect(container.textContent).not.toContain("orderPending")
   })
 
+  test("shows a folder made, filled and deleted under the pointer", () => {
+    conversationSidebar = { groupBy: "none" }
+    const made = { id: "f1", projectId: "p", name: "Plans", order: 0, createdAt: 0, updatedAt: 0 }
+    const alpha = baseSession("s-a", { title: "Alpha" })
+    const list = (sessions: ChatSession[], folders: (typeof made)[]) => (
+      <ChannelList
+        sessions={sessions}
+        folders={folders}
+        activeSessionId={null}
+        onSelect={jest.fn()}
+        onNewDirect={jest.fn()}
+        onNewTeamConversation={jest.fn()}
+        onDelete={jest.fn()}
+        onRename={jest.fn()}
+      />
+    )
+    callQueue.push(characters, [], undefined)
+    const { container, rerender } = render(list([alpha], []))
+    fireEvent.mouseEnter(container.querySelector("[data-slot=scroll-area]")!)
+    // The folder and the row filed in it arrive as two live reads.
+    rerender(list([alpha], [made]))
+    expect(screen.getByTestId("folder-header-f1")).toBeInTheDocument()
+    rerender(list([{ ...alpha, folderId: "f1" }], [made]))
+    expect(screen.getByTestId("folder-header-f1")).toHaveTextContent("Plans1")
+    rerender(list([alpha], []))
+    expect(screen.queryByTestId("folder-header-f1")).toBeNull()
+    expect(screen.getByText("Alpha")).toBeInTheDocument()
+  })
+
   test("selects the rows as drawn while the order is held (audit item 02)", async () => {
     conversationSidebar = { groupBy: "none" }
     const { container, rerender } = renderWith([

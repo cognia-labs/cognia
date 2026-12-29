@@ -29,6 +29,9 @@ import {
  *   user just created.
  * - **Removals are not.** A deleted or archived row disappears at once. Holding
  *   it would leave a row that opens nothing — worse than a row that moved.
+ * - **Folders are not.** Activity never changes them; a person does, and looks
+ *   for the result. Held, a deleted folder stayed on screen and a new one
+ *   vanished the moment a conversation was filed in it.
  *
  * Pure and total: given the same frozen and live orders it always produces the
  * same output, and every live id appears exactly once.
@@ -139,10 +142,11 @@ export function freezeConversationLayout(
  * over the list stays put, and the band takes it once the pointer leaves.
  *
  * A frozen section that has emptied out is dropped, except folders, which the
- * model always emits so their headers and empty states can render — and,
- * with `preserveEmptyGroups`, `group` sections too: in the scope tree an
- * empty squad group is a navigation entity (its header still folds, serves
- * its menu and takes drops), so it must not flicker out under the pointer.
+ * model emits for as long as they exist so their headers and empty states can
+ * render — and, with `preserveEmptyGroups`, `group` sections too: in the scope
+ * tree an empty squad group is a navigation entity (its header still folds,
+ * serves its menu and takes drops), so it must not flicker out under the
+ * pointer.
  *
  * Split groups are projected run by run and folded back together, their runs
  * in `bucketOrder` — the order the list's date headers run in (newest first
@@ -163,20 +167,59 @@ export function projectFrozenSections(
   })
 }
 
-function projectFlatSections(
+/** The sections a row is lifted into, out of whatever folder it is in, without being refiled. */
+function isAboveFolders(section: ConversationSection): boolean {
+  return section.kind === "needs-you" || section.kind === "working" || section.kind === "pinned"
+}
+
+/**
+ * The frozen layout with everything about folders brought up to date: deleted
+ * folders and rows filed elsewhere are let go, to be placed like new ones, and
+ * the folders run in their live order.
+ */
+function releaseFolders(
   frozen: FrozenConversationLayout,
+  live: readonly ConversationSection[]
+): FrozenConversationLayout {
+  const liveSectionOf = new Map<string, ConversationSection>()
+  const liveKeys = new Set<string>()
+  for (const section of live) {
+    liveKeys.add(conversationSectionKey(section))
+    for (const session of section.sessions) liveSectionOf.set(session.id, section)
+  }
+  const kept = frozen.sections.flatMap((entry) => {
+    const { section } = entry
+    const key = conversationSectionKey(section)
+    if (section.kind === "folder" && !liveKeys.has(key)) return []
+    if (isAboveFolders(section)) return [entry]
+    const ids = entry.ids.filter((id) => {
+      const now = liveSectionOf.get(id)
+      if (!now || isAboveFolders(now)) return true
+      if (section.kind !== "folder" && now.kind !== "folder") return true
+      return conversationSectionKey(now) === key
+    })
+    return [{ section, ids }]
+  })
+  const folders = live.flatMap((section) => {
+    if (section.kind !== "folder") return []
+    const key = conversationSectionKey(section)
+    return kept.filter((entry) => conversationSectionKey(entry.section) === key)
+  })
+  return {
+    sections: kept.map((entry) => (entry.section.kind === "folder" ? folders.shift()! : entry)),
+  }
+}
+
+function projectFlatSections(
+  shown: FrozenConversationLayout,
   live: readonly ConversationSection[],
   opts: { preserveEmptyGroups?: boolean }
 ): readonly ConversationSection[] {
-  // Fresh row data by id, and where the live model would put each row.
+  const frozen = releaseFolders(shown, live)
+  // Fresh row data by id.
   const rowById = new Map<string, ChatSession>()
-  const liveSectionOf = new Map<string, string>()
   for (const section of live) {
-    const key = conversationSectionKey(section)
-    for (const session of section.sessions) {
-      rowById.set(session.id, session)
-      liveSectionOf.set(session.id, key)
-    }
+    for (const session of section.sessions) rowById.set(session.id, session)
   }
   const liveByKey = new Map(live.map((section) => [conversationSectionKey(section), section]))
 
@@ -245,7 +288,8 @@ function projectFlatSections(
     }
     const sessions = section.sessions.filter((session) => !placed.has(session.id))
     // Every row it holds is already shown elsewhere: nothing new to show yet.
-    if (sessions.length === 0 && section.sessions.length > 0) continue
+    // A folder is worth showing by itself.
+    if (sessions.length === 0 && section.sessions.length > 0 && section.kind !== "folder") continue
     newcomers.unshift({
       section:
         sessions.length === section.sessions.length

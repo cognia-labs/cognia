@@ -1,6 +1,13 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react"
 
 import {
   freezeConversationLayout,
@@ -37,7 +44,7 @@ import {
  * are reading, not aiming, and a row moving then is the list doing its job.
  *
  * Only order is held; see `lib/chat/conversation-order-freeze.ts` for why
- * additions and removals are not.
+ * additions, removals and folders are not.
  */
 
 export interface UseConversationOrderFreezeParams {
@@ -77,6 +84,8 @@ export interface ConversationOrderFreeze {
   onPointerEnter: () => void
   /** Wire to the list's `onMouseLeave` — lets the live order through again. */
   onPointerLeave: () => void
+  /** Wire to the list's `onMouseOver` — notices a leave nobody announced. */
+  onPointerOver: (event: ReactMouseEvent) => void
 }
 
 /**
@@ -124,6 +133,24 @@ export function useConversationOrderFreeze({
     setHeld(null)
   }, [])
 
+  // React passes a mouse event up to the list from a menu or dialog one of its
+  // rows opened, so the pointer counts as inside while it is over one: the row it
+  // belongs to stays put. When one closes under the pointer its element is gone,
+  // and `onMouseLeave` never fires. So while the hold is on, an event that
+  // reaches the window without having passed through the list ends it.
+  const lastInsideRef = useRef<Event | null>(null)
+  const onPointerOver = useCallback((event: ReactMouseEvent) => {
+    lastInsideRef.current = event.nativeEvent
+  }, [])
+  useEffect(() => {
+    if (!hovering) return
+    const onWindowMouseOver = (event: MouseEvent) => {
+      if (event !== lastInsideRef.current) onPointerLeave()
+    }
+    window.addEventListener("mouseover", onWindowMouseOver)
+    return () => window.removeEventListener("mouseover", onWindowMouseOver)
+  }, [hovering, onPointerLeave])
+
   // The rare transitions still adjust during render (React's documented
   // "adjust state from props" pattern): a search or a drag starting under the
   // pointer drops the hold — they own the order now — and one ending while the
@@ -151,8 +178,8 @@ export function useConversationOrderFreeze({
     return sameLayout(projected, sections) ? sections : projected
   }, [layout, sections, preserveEmptyGroups, dateBucketOrder])
   return useMemo(
-    () => ({ sections: displayed, onPointerEnter, onPointerLeave }),
-    [displayed, onPointerEnter, onPointerLeave]
+    () => ({ sections: displayed, onPointerEnter, onPointerLeave, onPointerOver }),
+    [displayed, onPointerEnter, onPointerLeave, onPointerOver]
   )
 }
 

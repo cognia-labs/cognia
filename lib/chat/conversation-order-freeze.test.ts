@@ -243,6 +243,101 @@ describe("projectFrozenSections", () => {
   })
 })
 
+// Activity never touches a folder: a person made it, filled it or deleted it, and
+// waits to see that happen.
+describe("folders are never held", () => {
+  const shape = (sections: readonly ConversationSection[]) =>
+    sections.map((s) => [
+      s.kind === "folder" ? s.folder.id : s.kind,
+      s.sessions.map((r) => r.id).join(),
+    ])
+  const project = (shown: ConversationSection[], live: ConversationSection[]) =>
+    shape(projectFrozenSections(freezeConversationLayout(shown), live))
+  const recent = (...ids: string[]): ConversationSection => ({
+    kind: "recent",
+    sessions: ids.map((id) => row(id)),
+  })
+  const band = (...ids: string[]): ConversationSection => ({
+    kind: "needs-you",
+    sessions: ids.map((id) => row(id)),
+  })
+
+  it("drops a deleted folder at once, empty or not, and lets its rows go home", () => {
+    expect(project([folderSection("f1", []), recent("a")], [recent("a")])).toEqual([
+      ["recent", "a"],
+    ])
+    expect(project([folderSection("f1", ["b"]), recent("a")], [recent("a", "b")])).toEqual([
+      ["recent", "a,b"],
+    ])
+  })
+
+  it("shows a new folder with the row that was just filed in it", () => {
+    expect(project([recent("a", "b")], [folderSection("f1", ["b"]), recent("a")])).toEqual([
+      ["f1", "b"],
+      ["recent", "a"],
+    ])
+  })
+
+  it("moves a row between folders, and out of one, as it is refiled", () => {
+    const shown = [folderSection("f1", ["a"]), folderSection("f2", []), recent("b")]
+    expect(
+      project(shown, [folderSection("f1", []), folderSection("f2", ["a"]), recent("b")])
+    ).toEqual([
+      ["f1", ""],
+      ["f2", "a"],
+      ["recent", "b"],
+    ])
+    expect(
+      project(shown, [folderSection("f1", []), folderSection("f2", []), recent("a", "b")])
+    ).toEqual([
+      ["f1", ""],
+      ["f2", ""],
+      ["recent", "a,b"],
+    ])
+  })
+
+  it("follows a new folder order", () => {
+    expect(
+      project(
+        [folderSection("f1", ["a"]), folderSection("f2", ["b"]), recent("c")],
+        [folderSection("f2", ["b"]), folderSection("f1", ["a"]), recent("c")]
+      )
+    ).toEqual([
+      ["f2", "b"],
+      ["f1", "a"],
+      ["recent", "c"],
+    ])
+  })
+
+  it("still holds a filed row that starts or stops needing you", () => {
+    expect(project([folderSection("f1", ["a"])], [band("a"), folderSection("f1", [])])).toEqual([
+      ["f1", "a"],
+    ])
+    expect(project([band("a"), folderSection("f1", [])], [folderSection("f1", ["a"])])).toEqual([
+      ["needs-you", "a"],
+      ["f1", ""],
+    ])
+  })
+
+  it("holds a filed row that is pinned, like any other", () => {
+    const pinned: ConversationSection = { kind: "pinned", sessions: [row("a")] }
+    expect(project([folderSection("f1", ["a"])], [pinned, folderSection("f1", [])])).toEqual([
+      ["f1", "a"],
+    ])
+    expect(project([pinned, folderSection("f1", [])], [folderSection("f1", ["a"])])).toEqual([
+      ["pinned", "a"],
+      ["f1", ""],
+    ])
+  })
+
+  it("shows a new folder even while the row filed in it is held elsewhere", () => {
+    expect(project([band("a")], [folderSection("f1", ["a"])])).toEqual([
+      ["needs-you", "a"],
+      ["f1", ""],
+    ])
+  })
+})
+
 describe("projectFrozenSections over date-split groups", () => {
   function splitGroup(id: string, runs: Array<["today" | "yesterday" | "older", string[]]>) {
     const scope = `team:${id}`

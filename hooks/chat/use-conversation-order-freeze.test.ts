@@ -1,4 +1,6 @@
-import { act, renderHook } from "@testing-library/react"
+import { createElement } from "react"
+import { createPortal } from "react-dom"
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react"
 
 import type { ChatSession } from "@cognia/agent-config-types"
 
@@ -245,9 +247,47 @@ describe("useConversationOrderFreeze", () => {
     ])
   })
 
+  // React carries a mouse event up to the list from a menu or dialog a row opened,
+  // wherever that is drawn. One that closes under the pointer takes its element
+  // with it, and nothing ever says the pointer left.
+  it("ends the hold when the pointer turns up outside after a menu closed under it", () => {
+    function List({ sections, menu }: { sections: ConversationSection[]; menu: boolean }) {
+      const hold = useConversationOrderFreeze({ sections })
+      return createElement(
+        "div",
+        null,
+        createElement(
+          "ul",
+          {
+            onMouseEnter: hold.onPointerEnter,
+            onMouseLeave: hold.onPointerLeave,
+            onMouseOver: hold.onPointerOver,
+          },
+          createElement("li", { "data-testid": "order" }, idsOf(hold.sections).join()),
+          menu ? createPortal(createElement("div", { "data-testid": "menu" }), document.body) : null
+        ),
+        createElement("main", { "data-testid": "outside" })
+      )
+    }
+    const before = [bucket("today", ["a", "b"])]
+    const after = [bucket("today", ["b", "a"])]
+    const { rerender } = render(createElement(List, { sections: before, menu: true }))
+    const order = () => screen.getByTestId("order").textContent
+    fireEvent.mouseEnter(screen.getByRole("list"))
+    fireEvent.mouseOver(screen.getByTestId("menu"))
+    rerender(createElement(List, { sections: after, menu: true }))
+    // The menu belongs to the list: the row it was opened for must not move.
+    expect(order()).toBe("a,b")
+    rerender(createElement(List, { sections: after, menu: false }))
+    fireEvent.mouseOver(screen.getByTestId("order"), { relatedTarget: screen.getByRole("list") })
+    expect(order()).toBe("a,b")
+    fireEvent.mouseOver(screen.getByTestId("outside"))
+    expect(order()).toBe("b,a")
+  })
+
   it("costs one render per pointer crossing, and keeps its handlers stable", () => {
     const { result, enter, leave, renders } = setup({ sections: [bucket("today", ["a"])] })
-    const { onPointerEnter, onPointerLeave } = result.current
+    const { onPointerEnter, onPointerLeave, onPointerOver } = result.current
     const before = renders()
     enter()
     expect(renders() - before).toBe(1)
@@ -255,5 +295,6 @@ describe("useConversationOrderFreeze", () => {
     expect(renders() - before).toBe(2)
     expect(result.current.onPointerEnter).toBe(onPointerEnter)
     expect(result.current.onPointerLeave).toBe(onPointerLeave)
+    expect(result.current.onPointerOver).toBe(onPointerOver)
   })
 })
