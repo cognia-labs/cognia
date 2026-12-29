@@ -279,6 +279,7 @@
     "0280-the-terminal-ui-becomes-a-client-before-it-leaves-the-repository",
     "0281-the-host-owns-an-environment-and-a-session-picks-one",
     "0282-the-code-index-becomes-a-library-others-can-embed",
-    "0283-an-agent-learns-from-its-work-through-one-reviewed-path"
+    "0283-an-agent-learns-from-its-work-through-one-reviewed-path",
+    "0284-a-version-check-names-the-failure-it-prevents"
   ]
 }
