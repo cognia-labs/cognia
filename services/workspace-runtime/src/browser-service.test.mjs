@@ -675,6 +675,13 @@ test("uses native Playwright element actions for opaque snapshot refs", async (t
     ["focus"],
     ["fill", "Ada"],
   ])
+  // Without a text there is nothing to enter, and the field is not cleared.
+  for (const action of ["fill", "type"])
+    await assert.rejects(
+      service.act("session-1", ref, action, {}),
+      (error) => error.code === "browser_option_invalid"
+    )
+  assert.equal(page.elements.get("e1").calls.length, 4)
 })
 
 test("keeps cross-frame refs bound to the frame that produced them", async (t) => {

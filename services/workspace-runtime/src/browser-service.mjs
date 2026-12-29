@@ -2478,13 +2478,18 @@ export class RemoteChromiumService {
             "Credential fields require human takeover"
           )
         }
+        if ((action === "fill" || action === "type") && (args?.text ?? null) === null)
+          throw new RemoteBrowserError(
+            "browser_option_invalid",
+            "No text was given. An empty text clears the field."
+          )
         signal.throwIfAborted()
         if (action === "click") await element.click(clickOptions)
         else if (action === "double_click") await element.dblclick(clickOptions)
         else if (action === "hover") await element.hover({ signal })
         else if (action === "focus") await element.focus()
-        else if (action === "fill") await element.fill(String(args?.text ?? ""), { signal })
-        else if (action === "type") await element.type(String(args?.text ?? ""), { signal })
+        else if (action === "fill") await element.fill(String(args.text), { signal })
+        else if (action === "type") await element.type(String(args.text), { signal })
         else if (action === "select") {
           // Without a value Playwright clears the control.
           if (args?.value === undefined || args.value === null)

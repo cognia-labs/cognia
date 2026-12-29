@@ -990,6 +990,20 @@ describe("EmbeddedEngine.waitForLoad", () => {
       mockClient.embedEvaluate.mockResolvedValue(at("http://localhost/next", 2))
       await expect(engine.waitForLoad(wait)).resolves.toMatchObject({ ok: true })
     })
+
+    it("does not take a page that did not answer for the one that is coming", async () => {
+      const engine = new EmbeddedEngine()
+      mockClient.embedEvaluate.mockReset().mockRejectedValueOnce(new Error("webview busy"))
+      await engine.navigate("http://localhost/next")
+      mockClient.embedEvaluate.mockResolvedValue(at("http://localhost/before", Date.now() - 60_000))
+      await expect(engine.waitForLoad({ timeoutMs: 0 })).resolves.toEqual({
+        ok: false,
+        timedOut: true,
+      })
+      // Wherever the navigation ends, it is a page that began after it.
+      mockClient.embedEvaluate.mockResolvedValue(at("http://localhost/login", Date.now() + 1))
+      await expect(engine.waitForLoad(wait)).resolves.toMatchObject({ ok: true })
+    })
   })
 
   it("without target/from it waits for readyState complete", async () => {

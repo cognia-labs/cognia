@@ -317,8 +317,8 @@ async function readEmbeddedDocument(): Promise<EmbeddedDocument | null> {
 export class EmbeddedEngine implements BrowserEngine {
   readonly backend = "embedded" as const
   private credentialFilledInSession = false
-  /** The last navigation, and the document it is leaving. */
-  private navigation: { to: string; from: EmbeddedDocument } | null = null
+  /** The last navigation, and the document it is leaving, if that one said which it is. */
+  private navigation: { to: string; from: EmbeddedDocument | null; sentAt: number } | null = null
   constructor() {
     installSnapshotInvalidation()
     installEmbeddedDownloadFeed()
@@ -332,14 +332,17 @@ export class EmbeddedEngine implements BrowserEngine {
       LEAVING_READ_MS,
       "embedded document"
     ).catch(() => null)
+    const sentAt = Date.now()
     await browserClient.embedNavigate(url)
-    this.navigation = from && { to: url, from }
+    this.navigation = { to: url, from, sentAt }
   }
   /** Whether the page is still the one the last navigation leaves; undefined when unknown. */
   private stillLeaving(current: EmbeddedDocument, target?: string): boolean | undefined {
     const { navigation } = this
     if (!navigation || (target !== undefined && target !== navigation.to)) return undefined
-    const { from, to } = navigation
+    const { from, to, sentAt } = navigation
+    // The page never answered. What is older than the navigation is that page.
+    if (!from) return current.startedAt < sentAt && !sameUrl(current.url, to)
     if (current.startedAt !== from.startedAt) return false
     // Only the fragment differs: the document stays, and its address changes.
     const withinDocument = to.includes("#") && sameUrl(to, from.url, false)

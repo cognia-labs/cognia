@@ -2007,6 +2007,30 @@ describe("Enter and Space do what they do for a person", () => {
     expect(submits).not.toHaveBeenCalled()
   })
 
+  it.each(["fill", "type"])("does not take a %s without a text for an empty one", (action) => {
+    document.body.innerHTML = `<input id="f" value="kept" />`
+    install()
+    expect(act(refTo("#f"), action, {})).toMatchObject({ ok: false })
+    expect(document.querySelector("input")!.value).toBe("kept")
+    act(refTo("#f"), "fill", { text: "" })
+    expect(document.querySelector("input")!.value).toBe("")
+  })
+
+  it("does not press a button that was hidden after the snapshot", () => {
+    document.body.innerHTML = `<div id="panel"><button id="b" type="button">Go</button></div>`
+    install()
+    const clicked = jest.fn()
+    const button = document.querySelector<HTMLButtonElement>("#b")!
+    button.addEventListener("click", clicked)
+    const ref = refTo("#b")
+    document.querySelector<HTMLElement>("#panel")!.style.display = "none"
+    expect(act(ref, "key", { key: "Enter" })).toMatchObject({
+      ok: false,
+      error: "The element is not visible.",
+    })
+    expect(clicked).not.toHaveBeenCalled()
+  })
+
   it("presses a button once and breaks a line in a text area", () => {
     document.body.innerHTML = `<button id="b" type="button">Go</button><textarea id="t">ab</textarea>`
     install()
