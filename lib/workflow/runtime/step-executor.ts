@@ -636,6 +636,20 @@ function computeBackoffMs(policy: WorkflowRetryPolicy, attempt: number): number 
   return raw
 }
 
+/**
+ * The stop is why the attempt failed. What the executor reported when it ended,
+ * say an input that may have been delivered, goes with it: into the step's log
+ * entry, and into the decision whether the step may run again.
+ */
+function stoppedWith(stop: Error, reported: unknown): Error {
+  if (reported === stop || !(reported instanceof Error)) return stop
+  const { retryable } = reported as { retryable?: unknown }
+  return Object.assign(stop, {
+    cause: reported,
+    ...(retryable === false ? { retryable: false } : {}),
+  })
+}
+
 type AttemptOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown }
 
 /**
@@ -700,7 +714,9 @@ async function runAttempt<T>(
     if (late?.ok) return late
     return {
       ok: false,
-      error: late ? ended : new StepOutcomeUnknownError(node, ended, graceMs),
+      error: late
+        ? stoppedWith(ended, late.error)
+        : new StepOutcomeUnknownError(node, ended, graceMs),
     }
   } finally {
     if (graceTimer) clearTimeout(graceTimer)

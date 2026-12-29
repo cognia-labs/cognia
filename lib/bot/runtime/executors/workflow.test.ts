@@ -80,11 +80,21 @@ describe("botTriggeredFrom", () => {
 })
 
 describe("createWorkflowBotExecutor", () => {
+  const readiness = async () => "ready" as const
+
+  it("does not run a workflow here that is pinned to another Host", async () => {
+    const execute = jest.fn()
+    const run = createWorkflowBotExecutor({ execute, readiness: async () => "pinned-elsewhere" })
+    await expect(run(ctx())).rejects.toThrow(BotExecutorUnavailableError)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   it.each(["pending", "running", "waiting", "paused"])(
     "keeps a detached %s child cancellable by parking its parent",
     async (status) => {
       await expect(
         createWorkflowBotExecutor({
+          readiness,
           execute: jest.fn().mockResolvedValue({ runId: "child", result: { status } }),
         })(ctx())
       ).rejects.toMatchObject({ stepName: "workflow-settle", waitingFor: "workflow:child" })
@@ -93,6 +103,7 @@ describe("createWorkflowBotExecutor", () => {
   it.each(["failed", "cancelled"])("does not report a %s child as success", async (status) => {
     await expect(
       createWorkflowBotExecutor({
+        readiness,
         execute: jest.fn().mockResolvedValue({ runId: "child", result: { status } }),
       })(ctx())
     ).rejects.toThrow()
@@ -100,7 +111,7 @@ describe("createWorkflowBotExecutor", () => {
 
   it("carries the Bot authority cap into workflow agent execution", async () => {
     const execute = jest.fn().mockResolvedValue({ runId: "wfr_1", result: { status: "succeeded" } })
-    await createWorkflowBotExecutor({ execute })(
+    await createWorkflowBotExecutor({ execute, readiness })(
       ctx({
         policy: { maxAuthority: "plan" },
         composition: {
@@ -122,7 +133,7 @@ describe("createWorkflowBotExecutor", () => {
 
   it("runs the published deployment with the run id as the idempotency key", async () => {
     const execute = jest.fn().mockResolvedValue({ runId: "wfr_1", result: { status: "succeeded" } })
-    const result = await createWorkflowBotExecutor({ execute })(ctx())
+    const result = await createWorkflowBotExecutor({ execute, readiness })(ctx())
 
     expect(execute).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -140,7 +151,7 @@ describe("createWorkflowBotExecutor", () => {
 
   it("hands the workflow the event and the config as its payload", async () => {
     const execute = jest.fn().mockResolvedValue({ runId: "wfr_1", result: { status: "succeeded" } })
-    await createWorkflowBotExecutor({ execute })(ctx())
+    await createWorkflowBotExecutor({ execute, readiness })(ctx())
 
     expect(execute.mock.calls[0][0].payload).toEqual({
       event: envelope(),
@@ -151,8 +162,8 @@ describe("createWorkflowBotExecutor", () => {
   it("reports unavailable when the definition names no workflow", async () => {
     const context = ctx()
     delete context.definition.workflow
-    await expect(createWorkflowBotExecutor({ execute: jest.fn() })(context)).rejects.toThrow(
-      BotExecutorUnavailableError
-    )
+    await expect(
+      createWorkflowBotExecutor({ execute: jest.fn(), readiness })(context)
+    ).rejects.toThrow(BotExecutorUnavailableError)
   })
 })

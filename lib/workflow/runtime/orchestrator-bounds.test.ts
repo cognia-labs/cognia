@@ -42,9 +42,11 @@ registerNodeExecutor({
   typeVersion: 1,
   execute: async (ctx) => {
     slowRuns.push(ctx.stepId)
-    await new Promise<void>((resolve) => {
+    // Told to stop, it stops halfway. One that resolves would have finished its work.
+    await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(resolve, Number(ctx.params.ms ?? 200))
-      ctx.signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true })
+      const stop = () => (clearTimeout(timer), reject(ctx.signal.reason))
+      ctx.signal.addEventListener("abort", stop, { once: true })
     })
     return { output: { slow: true } }
   },

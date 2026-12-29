@@ -203,6 +203,67 @@ describe("team dispatch automatic retry", () => {
   })
 })
 
+describe("runStep and what a stopped executor reported", () => {
+  const uncertain = Object.assign(new Error("The input may have been delivered"), {
+    code: "desktop_action_uncertain",
+    retryable: false,
+  })
+  const slowNode: WorkflowNode = {
+    ...node,
+    id: "n_slow",
+    type: "data.template",
+    data: { label: "slow", params: { template: "t" } },
+  }
+  const stepInput = async (execute: jest.Mock) => {
+    registerNodeExecutor({
+      kind: "data.template",
+      typeVersion: 1,
+      timeoutMs: 5,
+      execute: execute as never,
+    })
+    const input = await buildInput({})
+    return {
+      ...input,
+      node: slowNode,
+      workflow: { ...input.workflow, nodes: [slowNode] },
+      retryPolicy: { attempts: 2, backoff: "fixed" as const, baseMs: 0 },
+    }
+  }
+
+  it("keeps the report beside the timeout and does not repeat what it forbids", async () => {
+    const execute = jest.fn(
+      (ctx: { signal: AbortSignal }) =>
+        new Promise((_, reject) =>
+          ctx.signal.addEventListener("abort", () => reject(uncertain), { once: true })
+        )
+    )
+    await expect(runStep(await stepInput(execute))).rejects.toMatchObject({
+      name: "TimeoutError",
+      retryable: false,
+      cause: uncertain,
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+    const failed = (await listRunEvents("run_1")).filter((event) => event.type === "step_failed")
+    expect(failed.at(-1)?.payload).toMatchObject({
+      name: "TimeoutError",
+      cause: { message: uncertain.message },
+    })
+  })
+
+  it("repeats a step that only did as it was told", async () => {
+    const execute = jest
+      .fn()
+      .mockImplementationOnce(
+        (ctx: { signal: AbortSignal }) =>
+          new Promise((_, reject) =>
+            ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason), { once: true })
+          )
+      )
+      .mockResolvedValueOnce({ output: "second" })
+    expect((await runStep(await stepInput(execute))).output).toBe("second")
+  })
+})
+
 describe("runStep pin short-circuit", () => {
   it("stamps one identity per actual execution rather than trusting executor-supplied identities", async () => {
     execSpy.mockImplementationOnce(async (ctx) => {

@@ -22,6 +22,7 @@ import {
   disposeFanOut,
   fanOutTrigger,
   MAX_TRIGGER_CHAIN_DEPTH,
+  REFUSED_TRIGGER_PAUSE_MS,
 } from "./trigger-fan-out"
 
 function match(workflowId: string, params: Record<string, unknown> = {}) {
@@ -76,6 +77,39 @@ describe("fanOutTrigger", () => {
     expect(await fire()).toBe(1)
     clock += 5001
     expect(await fire()).toBe(2)
+  })
+
+  it("does not spend the cooldown on an event that started nothing", async () => {
+    findMatchingWorkflows.mockReturnValue([match("wf1", { cooldownMs: 5000 })])
+    const s = state()
+    const fire = () => fanOutTrigger({ state: s, kind, match: {}, payload: {} })
+    const full = Object.assign(new Error("full"), { code: "workflow-concurrency-limit" })
+    dispatchTrigger.mockRejectedValueOnce(full)
+    expect(await fire()).toBe(0)
+
+    // A burst does not ask the admission again for each of its events.
+    for (let i = 0; i < 20; i += 1) expect(await fire()).toBe(0)
+    expect(dispatchTrigger).toHaveBeenCalledTimes(1)
+    expect(refusals()).toEqual([expect.objectContaining({ reason: "workflow-concurrency-limit" })])
+
+    clock += REFUSED_TRIGGER_PAUSE_MS
+    expect(await fire()).toBe(1)
+    // The one that started a run does count.
+    clock += REFUSED_TRIGGER_PAUSE_MS
+    expect(await fire()).toBe(0)
+    expect(dispatchTrigger).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps the earlier cooldown when a later event is refused", async () => {
+    findMatchingWorkflows.mockReturnValue([match("wf1", { cooldownMs: 1000 })])
+    const s = state()
+    const fire = () => fanOutTrigger({ state: s, kind, eventId: "e", match: {}, payload: {} })
+    expect(await fire()).toBe(1)
+    const started = clock
+    clock += 1000
+    dispatchTrigger.mockResolvedValueOnce({ kind: "ignored", reason: "paused" } as never)
+    expect(await fire()).toBe(0)
+    expect([...s.lastFired.values()]).toEqual([started])
   })
 
   it("leaves an event that arrives during a run to the run admission", async () => {

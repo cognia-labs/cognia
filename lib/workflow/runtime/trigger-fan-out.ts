@@ -8,7 +8,8 @@
  *  - **Did the workflow cause this event itself?** Then it is refused, or a
  *    workflow that writes what it listens for would run for ever.
  *  - **Is the node still cooling down?** `cooldownMs` spaces out the events one
- *    node hands to its workflow; 0 switches it off.
+ *    node hands to its workflow; 0 switches it off. An event that starts
+ *    nothing does not use it up: the next one only waits a moment.
  *
  * How many runs a workflow may have at once is not one of them. An independent
  * event that arrives during a run goes to the run admission like any other,
@@ -27,12 +28,20 @@ const log = loggers.scheduler
 /** What a node whose `cooldownMs` is unset gets; the inspector shows the same number. */
 export const DEFAULT_TRIGGER_COOLDOWN_MS = 2_000
 
+/**
+ * How long a node whose event was refused stands back, so that a burst of
+ * events does not ask the run admission about every one of them.
+ */
+export const REFUSED_TRIGGER_PAUSE_MS = 250
+
 /** Chain-depth ceiling, shared with `workflow-completion-fanout`. */
 export const MAX_TRIGGER_CHAIN_DEPTH = 10
 
 export interface TriggerFanOutState {
   /** When each trigger node last handed an event on, by `triggerKey`. */
   lastFired: Map<string, number>
+  /** When each trigger node was last refused a run, and why. */
+  lastRefused: Map<string, { at: number; reason: string }>
   /** Events without an id a node refused in a row for one reason, by `triggerKey`. */
   refusedInARow: Map<string, { reason: string; count: number }>
   now: () => number
@@ -41,7 +50,13 @@ export interface TriggerFanOutState {
 }
 
 export function createFanOutState(now: () => number = Date.now): TriggerFanOutState {
-  return { lastFired: new Map(), refusedInARow: new Map(), now, active: true }
+  return {
+    lastFired: new Map(),
+    lastRefused: new Map(),
+    refusedInARow: new Map(),
+    now,
+    active: true,
+  }
 }
 
 /** Identity of one trigger node. A copied workflow keeps its node ids, so the node id alone is not one. */
@@ -116,7 +131,20 @@ export async function fanOutTrigger(input: FanOutInput): Promise<number> {
       if (lastFired !== undefined && now - lastFired < cooldownMs) {
         return skip("cooldown", { cooldownMs })
       }
+      const refused = state.lastRefused.get(key)
+      if (refused && now - refused.at < Math.min(cooldownMs, REFUSED_TRIGGER_PAUSE_MS)) {
+        return skip(refused.reason)
+      }
+      // Counts from here, so that nothing overtakes the dispatch.
       state.lastFired.set(key, now)
+      const refuse = (reason: string, data?: Record<string, unknown>) => {
+        if (state.lastFired.get(key) === now) {
+          if (lastFired === undefined) state.lastFired.delete(key)
+          else state.lastFired.set(key, lastFired)
+        }
+        state.lastRefused.set(key, { at: state.now(), reason })
+        return skip(reason, data)
+      }
 
       let admitted = false
       try {
@@ -134,15 +162,16 @@ export async function fanOutTrigger(input: FanOutInput): Promise<number> {
           {
             onAdmitted: () => {
               admitted = true
+              state.lastRefused.delete(key)
               endRow(state, kind, target)
             },
           }
         )
-        return outcome.kind === "admitted" || skip(outcome.reason)
+        return outcome.kind === "admitted" || refuse(outcome.reason)
       } catch (error) {
         // Per-target isolation. Once admitted, the run row carries the failure.
         if (admitted) return true
-        return skip(refusalCode(error), {
+        return refuse(refusalCode(error), {
           error: error instanceof Error ? error.message : String(error),
         })
       }

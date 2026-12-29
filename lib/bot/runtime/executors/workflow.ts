@@ -17,10 +17,12 @@ import type {
 import { botPermissionCeiling } from "@/lib/bot/policy/ceilings"
 import { BotRunParkedError, BotRunCancelledError, BOT_PARK_INTERVAL_MS } from "../step"
 import { provenanceForBotOutput } from "@/lib/bot/events/provenance"
+import type { WorkflowTaskReadiness } from "@/lib/workflow/runtime/local-host-ref"
 
 import { BotExecutorUnavailableError, type BotExecutorContext, type BotExecutorFn } from "./types"
 
 export interface WorkflowExecutorDeps {
+  readiness?: (workflowId: string) => Promise<WorkflowTaskReadiness>
   execute?: (input: {
     workflowId: string
     entrypoint: "bot"
@@ -71,6 +73,22 @@ export function createWorkflowBotExecutor(deps: WorkflowExecutorDeps = {}): BotE
       throw new BotExecutorUnavailableError(
         "workflow",
         `Bot "${ctx.definition.id}" declares executor "workflow" without a workflow id`
+      )
+    }
+
+    // The Bot run waits for this result, so the workflow runs on this Host. One
+    // that is pinned to another must not quietly run here instead.
+    const readiness = await (
+      deps.readiness ??
+      (async (id) => {
+        const { workflowTaskReadiness } = await import("@/lib/workflow/runtime/local-host-ref")
+        return workflowTaskReadiness(id)
+      })
+    )(workflowId)
+    if (readiness === "pinned-elsewhere") {
+      throw new BotExecutorUnavailableError(
+        "workflow",
+        `Workflow "${workflowId}" is pinned to another Host, and a Bot runs its workflow on the Host that received the event`
       )
     }
 
