@@ -10,9 +10,14 @@ const mockUsage = jest.fn()
 jest.mock("@/lib/plugin/security/permission-guard", () => ({
   getPermissionGuard: () => ({ recordUsage: mockUsage }),
 }))
-const mockOpen = jest.fn<boolean, [string]>(() => true)
-jest.mock("@/lib/browser/open-url-request", () => ({
-  requestBrowserUrl: (url: string) => mockOpen(url),
+const mockTabs = {
+  open: jest.fn(),
+  find: jest.fn(),
+  show: jest.fn(async () => true),
+  close: jest.fn(async () => true),
+}
+jest.mock("@/lib/modules/ports", () => ({
+  loadPort: async (id: string) => (id === "plugin-page-tabs" ? mockTabs : null),
 }))
 const mockStart = jest.fn()
 jest.mock("./start", () => ({
@@ -174,12 +179,45 @@ describe("ctx.persistentProcesses", () => {
     expect(heard).toEqual(["mine"])
   })
 
-  it("opens the declared page, and says when there is none", async () => {
-    await expect(api.openPreview("i1")).resolves.toBe(true)
-    expect(mockOpen).toHaveBeenCalledWith("http://127.0.0.1:41001/ui")
-    mockList.mockResolvedValue([processRecord({ state: "starting" })])
-    await expect(api.openPreview("i1")).resolves.toBe(false)
-    await expect(api.openPreview("unknown")).resolves.toBe(false)
-    expect(mockOpen).toHaveBeenCalledTimes(1)
+  describe("the preview page", () => {
+    const url = "http://127.0.0.1:41001/ui"
+    const tab = { id: "pt-1", chatSessionId: "s1", url, active: false }
+    beforeEach(() => {
+      mockTabs.open.mockResolvedValue({ ...tab, active: true })
+      mockTabs.find.mockResolvedValue(null)
+    })
+
+    it("opens the declared page in a tab, and says when there is none", async () => {
+      await expect(api.openPreview("i1", { chatSessionId: "s1" })).resolves.toMatchObject({
+        id: "pt-1",
+      })
+      expect(mockTabs.open).toHaveBeenCalledWith("demo", url, {
+        subject: "i1",
+        chatSessionId: "s1",
+      })
+      mockList.mockResolvedValue([processRecord({ state: "starting" })])
+      await expect(api.openPreview("i1")).resolves.toBeNull()
+      await expect(api.openPreview("unknown")).resolves.toBeNull()
+      expect(mockTabs.open).toHaveBeenCalledTimes(1)
+    })
+
+    it("brings the tab of the process back instead of opening another", async () => {
+      mockTabs.find.mockResolvedValue(tab)
+      await expect(api.openPreview("i1")).resolves.toEqual({ ...tab, active: true })
+      expect(mockTabs.show).toHaveBeenCalledWith("demo", "pt-1")
+      expect(mockTabs.open).not.toHaveBeenCalled()
+
+      await api.openPreview("i1", { chatSessionId: "s2" })
+      expect(mockTabs.open).toHaveBeenCalledTimes(1)
+    })
+
+    it("closes the tab of the process, also after the process ended", async () => {
+      mockList.mockResolvedValue([])
+      await expect(api.closePreview("i1")).resolves.toBe(false)
+      mockTabs.find.mockResolvedValue(tab)
+      await expect(api.getPreview("i1")).resolves.toEqual(tab)
+      await expect(api.closePreview("i1")).resolves.toBe(true)
+      expect(mockTabs.close).toHaveBeenCalledWith("demo", "pt-1")
+    })
   })
 })

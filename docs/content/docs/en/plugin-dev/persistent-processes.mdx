@@ -128,6 +128,22 @@ A text value that begins with `-` is refused, so a value never becomes a flag.
 
 ## Show it beside the conversation
 
+`openPreview` shows the declared page in a tab of its own, and answers with the
+tab. The instance id is the handle: a second call brings the same tab back,
+`getPreview` finds it and `closePreview` closes it.
+
+```ts
+const tab = await ctx.persistentProcesses.openPreview(instanceId, { chatSessionId })
+// later
+await ctx.persistentProcesses.closePreview(instanceId)
+```
+
+The tab is yours while it shows the page's site. When the user goes to another
+site in it, `getPreview` answers `null` and `closePreview` leaves it alone. The
+tab stays when the process stops, so close it if it is of no use then.
+`ctx.browser.openTab`, `listTabs`, `showTab`, `closeTab` and `onTabClosed` do the
+same for any other http or https address.
+
 Add a context panel of the kind `process`. It needs no code and works for every
 plugin type. The panel shows the state, the ports, the page, the output, and
 buttons to start, restart and stop.

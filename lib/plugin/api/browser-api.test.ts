@@ -1,3 +1,5 @@
+const mockOpenTab = jest.fn(async () => null)
+jest.mock("@/lib/modules/ports", () => ({ loadPort: async () => ({ open: mockOpenTab }) }))
 jest.mock("@/lib/execution/personal-sink", () => ({
   ...jest.requireActual("@/lib/execution/personal-sink"),
   assertPersonalSink: jest.fn(async () => {}),
@@ -349,3 +351,23 @@ it.each([false, true])(
     }
   }
 )
+
+describe("tabs of its own", () => {
+  it("does not open an address for an invocation whose personal data is fenced", async () => {
+    const host = await import("@/lib/execution/personal-sink")
+    jest
+      .mocked(host.readRunPersonalTaint)
+      .mockImplementation(
+        async (context) =>
+          ({ verified: true, marks: context.executionRunId === "marked-tab" ? [{}] : [] }) as never
+      )
+    const call = (executionRunId: string) =>
+      withPluginExecutionContext("tab-plugin", { executionRunId }, () =>
+        createBrowserAPI({ pluginId: "tab-plugin" }).openTab("https://example.com/private")
+      )
+    await expect(call("marked-tab")).resolves.toBeNull()
+    expect(mockOpenTab).not.toHaveBeenCalled()
+    await call("clear-tab")
+    expect(mockOpenTab).toHaveBeenCalledWith("tab-plugin", "https://example.com/private", undefined)
+  })
+})

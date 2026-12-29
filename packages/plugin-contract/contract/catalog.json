@@ -3396,6 +3396,67 @@
           }
         },
         {
+          "id": "browser.openTab",
+          "name": "openTab",
+          "requiredPermissions": ["agent:control"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "browser.listTabs",
+          "name": "listTabs",
+          "requiredPermissions": ["agent:control"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "browser.showTab",
+          "name": "showTab",
+          "requiredPermissions": ["agent:control"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "browser.closeTab",
+          "name": "closeTab",
+          "requiredPermissions": ["agent:control"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "browser.onTabClosed",
+          "name": "onTabClosed",
+          "requiredPermissions": ["agent:control"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": false,
+          "cancellable": false,
+          "takesCallback": true,
+          "resourceEffect": {
+            "kind": "returned-disposer"
+          }
+        },
+        {
           "id": "browser.attachDownload",
           "name": "attachDownload",
           "requiredPermissions": ["agent:control"],
@@ -12330,6 +12391,30 @@
           "consentTier": "policy",
           "risk": "medium",
           "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "persistentProcesses.getPreview",
+          "name": "getPreview",
+          "requiredPermissions": ["process:persistent"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "persistentProcesses.closePreview",
+          "name": "closePreview",
+          "requiredPermissions": ["process:persistent"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": true,
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"

@@ -333,6 +333,14 @@ describe("startDockPageSync", () => {
     const other = await ensureOwnerFocusPage("chat:s2")
     expect(sharedLocalBrowserStore.getState().owned[other].tag).not.toBe(light)
   })
+
+  it("does not put an agent's page into a tab that a plugin opened", async () => {
+    const plugins = openDockPage("s1", "https://plugin.test/", {
+      openedBy: { pluginId: "demo", url: "https://plugin.test/" },
+    })!
+    const pageId = await ensureOwnerFocusPage("chat:s1")
+    expect(sharedLocalBrowserStore.getState().owned[pageId].tag).not.toBe(plugins)
+  })
 })
 
 describe("subscribeDockPageLifecycle", () => {

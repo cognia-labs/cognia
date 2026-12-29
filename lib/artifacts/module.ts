@@ -37,6 +37,10 @@ export default defineHostModule({
   // The dock editor copies a conversation file's link through filespace's
   // port; filespace depends on this module, so it cannot be imported.
   requires: ["conversation-file-links?", "artifact-installs?"],
+  provides: [
+    // The tabs a plugin opened in the dock's browser.
+    { port: "plugin-page-tabs", load: () => import("./plugin-page-tabs") },
+  ],
   // ADR-0261: user-confirmed snapshots of a source, run by Artifact Apps.
   tables: ["artifactPublications"],
   api: [

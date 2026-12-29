@@ -1945,6 +1945,11 @@ const BROWSER_GUARD_MAP: Record<keyof PluginBrowserAPI, PluginPermission | Plugi
   primeLocalRouting: "agent:control",
   ensureLocalEngine: "agent:control",
   openPane: "agent:control",
+  openTab: "agent:control",
+  listTabs: "agent:control",
+  showTab: "agent:control",
+  closeTab: "agent:control",
+  onTabClosed: "agent:control",
   attachDownload: "agent:control",
   isSurfaceVisible: "agent:control",
 }
@@ -1953,6 +1958,7 @@ const BROWSER_SYNC_METHODS: ReadonlyArray<keyof PluginBrowserAPI> = [
   "routeEngine",
   "isDomainAuthorized",
   "openPane",
+  "onTabClosed",
   "attachDownload",
   "isSurfaceVisible",
 ]
@@ -2100,6 +2106,8 @@ const PERSISTENT_PROCESSES_GUARD_MAP: Record<keyof PluginPersistentProcessesAPI,
     write: "process:persistent",
     onChange: "process:persistent",
     openPreview: "process:persistent",
+    getPreview: "process:persistent",
+    closePreview: "process:persistent",
   }
 
 const ENDPOINTS_GUARD_MAP: Partial<Record<keyof PluginEndpointsAPI, PluginPermission>> = {

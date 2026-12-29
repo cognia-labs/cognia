@@ -6185,6 +6185,77 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
+                "id": "browser.openTab",
+                "name": "openTab",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "browser.listTabs",
+                "name": "listTabs",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "browser.showTab",
+                "name": "showTab",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "browser.closeTab",
+                "name": "closeTab",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "browser.onTabClosed",
+                "name": "onTabClosed",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": False,
+                "cancellable": False,
+                "takesCallback": True,
+                "resourceEffect": {
+                    "kind": "returned-disposer",
+                },
+            },
+            {
                 "id": "browser.attachDownload",
                 "name": "attachDownload",
                 "requiredPermissions": [
@@ -16751,6 +16822,34 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "medium",
                 "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "persistentProcesses.getPreview",
+                "name": "getPreview",
+                "requiredPermissions": [
+                    "process:persistent",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "persistentProcesses.closePreview",
+                "name": "closePreview",
+                "requiredPermissions": [
+                    "process:persistent",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
                 "cancellable": False,
                 "resourceEffect": {
                     "kind": "none",

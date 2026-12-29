@@ -21,6 +21,7 @@ import {
   pluginExecutionContext,
   pluginEgressContextResolver,
 } from "@/lib/plugin/core/invocation-identity"
+import { loadPort } from "@/lib/modules/ports"
 import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 import type {
   PluginBrowserAPI,
@@ -33,6 +34,7 @@ export type {
   PluginBrowserEngine,
   PluginBrowserRoute,
   PluginBrowserRoutingContext,
+  PluginBrowserTab,
 } from "@cognia/plugin-contract/lib/plugin/api/browser-api"
 
 /**
@@ -165,6 +167,7 @@ export function createBrowserAPI(options: CreateBrowserAPIOptions = {}): PluginB
   const pluginId =
     options.pluginId ?? (options.firstParty ? FIRST_PARTY_BROWSER_PLUGIN_ID : "unknown-plugin")
   const egressContext = pluginEgressContextResolver(pluginId)
+  const tabs = () => loadPort("plugin-page-tabs")
   const expose = (
     engine: BrowserEngine,
     chatSessionId: string | undefined,
@@ -227,6 +230,26 @@ export function createBrowserAPI(options: CreateBrowserAPIOptions = {}): PluginB
         if (personalEgressCachedFenced(invocation)) return false
       }
       return open()
+    },
+    openTab: async (url, tabOptions) => {
+      // Read before the first wait: it is the invocation of this very call.
+      const invocation = egressContext()
+      if (await personalEgressFenced(invocation)) return null
+      return (await tabs())?.open(pluginId, url, tabOptions) ?? null
+    },
+    listTabs: async () => (await tabs())?.list(pluginId) ?? [],
+    showTab: async (tabId) => (await tabs())?.show(pluginId, tabId) ?? false,
+    closeTab: async (tabId) => (await tabs())?.close(pluginId, tabId) ?? false,
+    onTabClosed: (listener) => {
+      let stop: (() => void) | undefined
+      let stopped = false
+      void tabs().then((port) => {
+        if (!stopped) stop = port?.onClosed(pluginId, listener)
+      })
+      return () => {
+        stopped = true
+        stop?.()
+      }
     },
     attachDownload: requestBrowserDownloadAttach,
     isSurfaceVisible: isBrowserSurfaceVisible,

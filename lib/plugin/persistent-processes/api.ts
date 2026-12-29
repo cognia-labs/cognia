@@ -4,7 +4,7 @@ import type {
   PersistentProcessSnapshot,
   PluginPersistentProcessesAPI,
 } from "@cognia/plugin-contract/types/plugin/index"
-import { openHostPage } from "@/lib/plugin/api/browser-api"
+import { loadPort } from "@/lib/modules/ports"
 import { pluginEgressContextResolver } from "@/lib/plugin/core/invocation-identity"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 
@@ -121,10 +121,31 @@ export function createPersistentProcessesAPI(plugin: ProcessPlugin): PluginPersi
         if (record.ownerId === plugin.id) listener(toPersistentProcessSnapshot(record))
       })
     },
-    async openPreview(instanceId) {
+    async openPreview(instanceId, options = {}) {
       const record = await find(instanceId)
       const url = record && previewUrlOf(plugin.manifest, record)
-      return url ? openHostPage(url) : false
+      if (!url) return null
+      const { chatSessionId } = options
+      const tabs = await loadPort("plugin-page-tabs")
+      const open = await tabs?.find(plugin.id, instanceId)
+      if (open?.url === url && (!chatSessionId || chatSessionId === open.chatSessionId)) {
+        await tabs?.show(plugin.id, open.id)
+        return { ...open, active: true }
+      }
+      return (
+        (await tabs?.open(plugin.id, url, {
+          subject: instanceId,
+          ...(chatSessionId ? { chatSessionId } : {}),
+        })) ?? null
+      )
+    },
+    async getPreview(instanceId) {
+      return (await (await loadPort("plugin-page-tabs"))?.find(plugin.id, instanceId)) ?? null
+    },
+    async closePreview(instanceId) {
+      const tabs = await loadPort("plugin-page-tabs")
+      const open = await tabs?.find(plugin.id, instanceId)
+      return (open && (await tabs?.close(plugin.id, open.id))) ?? false
     },
   }
 }

@@ -120,6 +120,20 @@ description: 声明一个长期运行的本地进程，例如开发服务器、�
 
 ## 在会话旁边显示
 
+`openPreview` 在单独的标签页里显示声明的页面，并返回这个标签页。实例 id 就是句柄：
+再次调用会把同一个标签页带到前面，`getPreview` 查找它，`closePreview` 关闭它。
+
+```ts
+const tab = await ctx.persistentProcesses.openPreview(instanceId, { chatSessionId })
+// later
+await ctx.persistentProcesses.closePreview(instanceId)
+```
+
+标签页显示的还是这个页面所在的站点时，它属于你的插件。用户在里面打开了别的站点后，
+`getPreview` 返回 `null`，`closePreview` 也不会关闭它。进程停止后标签页仍然保留，
+不再需要时请自行关闭。其他 http 或 https 地址可以用 `ctx.browser.openTab`、`listTabs`、
+`showTab`、`closeTab` 和 `onTabClosed` 做同样的事。
+
 添加一个 `process` 类型的上下文面板。它不需要代码，各种类型的插件都能用。
 面板显示状态、端口、页面和输出，并提供启动、重启和停止按钮。
 

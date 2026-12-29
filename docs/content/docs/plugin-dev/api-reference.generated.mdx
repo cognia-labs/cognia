@@ -21,7 +21,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.automation` | 15 | `automation:read`, `automation:screenshot`, `automation:click`, `automation:type`, `automation:pointer`, `automation:window` | frontend, hybrid | internal |
 | `ctx.backup` | 7 | `backup:destination`, `backup:read`, `backup:write` | frontend, hybrid | internal |
 | `ctx.bots` | 22 | `agent:control` | frontend, hybrid, python | sensitive |
-| `ctx.browser` | 9 | `agent:control`, `session:read` | frontend, hybrid | sensitive |
+| `ctx.browser` | 14 | `agent:control`, `session:read` | frontend, hybrid | sensitive |
 | `ctx.canvas` | 32 | `canvas:write`, `canvas:collaborate`, `canvas:run`, `canvas:read` | frontend, hybrid | internal |
 | `ctx.capabilities` | 0 | None | frontend, hybrid | internal |
 | `ctx.characterPacks` | 3 | `extension:ui` | frontend, hybrid | internal |
@@ -83,7 +83,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.settings` | 3 | `settings:read`, `settings:write` | frontend, hybrid | internal |
 | `ctx.share` | 6 | `share:create`, `share:read` | frontend, hybrid | internal |
 | `ctx.endpoints` | 5 | `endpoint:mcp`, `endpoint:http`, `endpoint:program` | frontend, hybrid | sensitive |
-| `ctx.persistentProcesses` | 9 | `process:persistent` | frontend, python, hybrid | sensitive |
+| `ctx.persistentProcesses` | 11 | `process:persistent` | frontend, python, hybrid | sensitive |
 | `ctx.shell` | 4 | `shell:execute`, `process:spawn` | frontend, hybrid | internal |
 | `ctx.shortcuts` | 4 | None | frontend, hybrid | internal |
 | `ctx.sites` | 5 | `database:read` | frontend, hybrid | internal |
@@ -307,6 +307,11 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `browser.primeLocalRouting` | `agent:control` | low | Yes | frontend, hybrid |
 | `browser.ensureLocalEngine` | `agent:control` | high | Yes | frontend, hybrid |
 | `browser.openPane` | `agent:control` | medium | No | frontend, hybrid |
+| `browser.openTab` | `agent:control` | medium | No | frontend, hybrid |
+| `browser.listTabs` | `agent:control` | low | Yes | frontend, hybrid |
+| `browser.showTab` | `agent:control` | low | Yes | frontend, hybrid |
+| `browser.closeTab` | `agent:control` | low | Yes | frontend, hybrid |
+| `browser.onTabClosed` | `agent:control` | low | No | frontend, hybrid |
 | `browser.attachDownload` | `agent:control` | medium | No | frontend, hybrid |
 | `browser.isSurfaceVisible` | `agent:control` | low | Yes | frontend, hybrid |
 
@@ -1249,6 +1254,8 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `persistentProcesses.list` | `process:persistent` | medium | Yes | frontend, python, hybrid |
 | `persistentProcesses.onChange` | `process:persistent` | medium | No | frontend, hybrid |
 | `persistentProcesses.openPreview` | `process:persistent` | medium | No | frontend, python, hybrid |
+| `persistentProcesses.getPreview` | `process:persistent` | low | Yes | frontend, python, hybrid |
+| `persistentProcesses.closePreview` | `process:persistent` | low | Yes | frontend, python, hybrid |
 | `persistentProcesses.readOutput` | `process:persistent` | medium | Yes | frontend, python, hybrid |
 | `persistentProcesses.start` | `process:persistent` | high | Yes | frontend, python, hybrid |
 | `persistentProcesses.stop` | `process:persistent` | medium | Yes | frontend, python, hybrid |

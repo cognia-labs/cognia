@@ -12,6 +12,7 @@
  * `ctx.capabilities.persistentProcesses` before offering it.
  */
 
+import type { PluginBrowserTab } from "../../lib/plugin/api/browser-api"
 import type { PluginWorkspaceHandle } from "../../lib/plugin/workspace/acquire"
 import type { PluginCliArgvToken, PluginCliBinaryRef } from "./plugin-cli-tool"
 
@@ -277,10 +278,22 @@ export interface PluginPersistentProcessesAPI {
   /** Every change of one of this plugin's processes. Returns the unsubscribe. */
   onChange(listener: (snapshot: PersistentProcessSnapshot) => void): () => void
   /**
-   * Show the declared `preview` page in the browser beside the conversation.
-   * False when the process is not up or declares no page.
+   * Show the declared `preview` page in the browser beside the conversation, in
+   * a tab of its own. A second call for the same process brings that tab to the
+   * front. Null when the process is not up, declares no page, or when there is
+   * no conversation to show it in.
    */
-  openPreview(instanceId: string): Promise<boolean>
+  openPreview(
+    instanceId: string,
+    options?: { chatSessionId?: string }
+  ): Promise<PluginBrowserTab | null>
+  /**
+   * The tab that `openPreview` opened for the process. Null once it is closed,
+   * or once the user went to another site in it. It outlives the process.
+   */
+  getPreview(instanceId: string): Promise<PluginBrowserTab | null>
+  /** Close that tab. False when there is none. */
+  closePreview(instanceId: string): Promise<boolean>
 }
 
 /** The error of `ctx.persistentProcesses`. */

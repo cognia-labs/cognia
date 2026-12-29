@@ -331,6 +331,7 @@ export type {
 export type {
   PluginBrowserAPI,
   PluginBrowserRoute,
+  PluginBrowserTab,
 } from "@cognia/plugin-contract/lib/plugin/api/browser-api"
 export type {
   PluginCharacterPackRegistration,

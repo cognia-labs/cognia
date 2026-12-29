@@ -541,6 +541,21 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.browser.openPane": {
     kind: "none",
   },
+  "ctx.browser.openTab": {
+    kind: "none",
+  },
+  "ctx.browser.listTabs": {
+    kind: "none",
+  },
+  "ctx.browser.showTab": {
+    kind: "none",
+  },
+  "ctx.browser.closeTab": {
+    kind: "none",
+  },
+  "ctx.browser.onTabClosed": {
+    kind: "returned-disposer",
+  },
   "ctx.browser.attachDownload": {
     kind: "none",
   },
@@ -2458,6 +2473,12 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "returned-disposer",
   },
   "ctx.persistentProcesses.openPreview": {
+    kind: "none",
+  },
+  "ctx.persistentProcesses.getPreview": {
+    kind: "none",
+  },
+  "ctx.persistentProcesses.closePreview": {
     kind: "none",
   },
   "ctx.persistentProcesses.readOutput": {

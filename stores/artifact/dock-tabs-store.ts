@@ -109,6 +109,12 @@ export interface DockPageTab {
   url: string
   title: string
   engine: DockPageEngine
+  /**
+   * The plugin that opened it, with the address it opened. It is the plugin's
+   * while it shows that site (`lib/artifacts/plugin-page-tabs.ts`). A tab that the
+   * user closes and brings back is the user's.
+   */
+  openedBy?: { pluginId: string; url: string; subject?: string }
 }
 
 /**

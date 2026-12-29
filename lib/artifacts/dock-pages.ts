@@ -118,6 +118,8 @@ export interface DockPageRequest {
   backend?: BrowserBackend
   /** Always a new tab, even when one could be reused. */
   newTab?: boolean
+  /** The plugin that a new tab belongs to. */
+  openedBy?: DockPageTab["openedBy"]
   /** The tab the new page takes the place of on the strip (the New Tab page it came from). */
   replacing?: DockTabKey
   /** The strip as drawn, for `replacing`. */
@@ -145,6 +147,7 @@ function addTab(sessionId: string, url: string, request: DockPageRequest): strin
     url,
     title: "",
     engine: dockPageEngineFor(request.backend),
+    ...(request.openedBy ? { openedBy: request.openedBy } : {}),
   }
   useDockTabsStore.getState().addPageTab(sessionId, tab, {
     activate: true,
@@ -161,7 +164,8 @@ function addTab(sessionId: string, url: string, request: DockPageRequest): strin
  * - A user's link reuses a tab already on that address, else opens a new tab.
  * - An agent reuses its own tab: the lightweight one for a lightweight request,
  *   else the tab whose page it is driving. An agent with no page yet gets a new
- *   tab, which its first page then fills (`setFocusPageTagResolver`).
+ *   tab, which its first page then fills (`setFocusPageTagResolver`). A tab that
+ *   a plugin opened is never one of them: the plugin still counts on it.
  * - An empty address shows what the conversation has open.
  */
 export function openDockPage(
@@ -183,8 +187,8 @@ export function openDockPage(
     tabId = addTab(sessionId, url, request)
   } else if (request.source === "agent") {
     if (request.backend === "embedded") {
-      const lightweight =
-        active?.engine === "embedded" ? active : tabs.findLast((tab) => tab.engine === "embedded")
+      const reusable = (tab: DockPageTab | null) => tab?.engine === "embedded" && !tab.openedBy
+      const lightweight = reusable(active) ? active : tabs.findLast(reusable)
       if (lightweight) {
         store.updatePageTab(sessionId, lightweight.id, { url })
         tabId = lightweight.id
@@ -285,7 +289,9 @@ export function startDockPageSync(): () => void {
     const sessionId = chatSessionOfOwner(owner)
     if (!sessionId) return null
     const tab = selectActivePageTab(useDockTabsStore.getState(), sessionId)
-    if (!tab || (tab.engine !== "auto" && tab.engine !== "local-chromium")) return null
+    if (!tab || tab.openedBy || (tab.engine !== "auto" && tab.engine !== "local-chromium")) {
+      return null
+    }
     return taggedPage(owner, tab.id) ? null : tab.id
   })
   const sync = (state: SharedLocalBrowserState, previous: SharedLocalBrowserState) => {

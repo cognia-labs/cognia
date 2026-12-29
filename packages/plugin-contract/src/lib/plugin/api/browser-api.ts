@@ -49,6 +49,17 @@ export interface PluginBrowserRoutingContext {
   botRunId?: string
 }
 
+/** A tab of the side browser that the plugin opened. Plain data: the id is the handle. */
+export interface PluginBrowserTab {
+  id: string
+  /** The conversation it belongs to. */
+  chatSessionId: string
+  /** The address it was opened with. */
+  url: string
+  /** It is the tab that the browser of its conversation shows. */
+  active: boolean
+}
+
 export interface PluginBrowserAPI {
   routeEngine(url: string, context?: PluginBrowserRoutingContext): PluginBrowserRoute
   isDomainAuthorized(url: string): boolean
@@ -73,6 +84,27 @@ export interface PluginBrowserAPI {
    * revealing one took the request.
    */
   openPane(url: string, options?: { backend?: BrowserBackend; chatSessionId?: string }): boolean
+  /**
+   * Open an http or https address in a tab of its own, which stays the
+   * plugin's: unlike `openPane`, which may reuse a tab of the conversation. In a
+   * conversation that is not on screen the tab waits there. Null when there is
+   * no such conversation, or when the plugin may not open the address now.
+   *
+   * The tab is the plugin's while it shows the site it was opened with. When the
+   * user goes to another site in it, the methods below no longer find it.
+   */
+  openTab(
+    url: string,
+    options?: { backend?: BrowserBackend; chatSessionId?: string }
+  ): Promise<PluginBrowserTab | null>
+  /** The plugin's tabs in all conversations, also those from before a restart. */
+  listTabs(): Promise<PluginBrowserTab[]>
+  /** Bring a tab to the front of its conversation. False when it is not the plugin's. */
+  showTab(tabId: string): Promise<boolean>
+  /** Close a tab and its page. False when it is not the plugin's. */
+  closeTab(tabId: string): Promise<boolean>
+  /** Called for each tab of the plugin that is gone, whoever closed it. Returns the unsubscribe. */
+  onTabClosed(listener: (tab: PluginBrowserTab) => void): () => void
   /** Hand a finished download to the composer of `chatSessionId`. */
   attachDownload(download: BrowserDownloadSummary, chatSessionId: string): boolean
   /** Whether a person can currently see the app window. */
