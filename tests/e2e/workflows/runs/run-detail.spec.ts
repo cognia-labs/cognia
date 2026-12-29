@@ -12,13 +12,14 @@ test.describe("workflow run-detail", () => {
     await resetCogniaDb(page)
   })
 
-  test("clicking a run row opens the detail view + timeline", async ({ page }) => {
+  test("opening a run from its row shows the detail view + timeline", async ({ page }) => {
     const wfId = await seedAndOpenWorkflow(page, "multi-step")
-    const runId = await seedRun(page, wfId, "succeeded")
+    const runId = await seedRun(page, wfId, "succeeded", ["n_prompt"])
     await page.goto(`/workflows/runs?id=${wfId}`)
-    const row = page.getByTestId("openRun").first()
-    await row.click()
-    await page.waitForURL(new RegExp(`/workflows/run\?id=${wfId}&runId=${runId}`))
+    await page.getByTestId(`runs-actions-${runId}`).click()
+    await page.getByRole("menuitem", { name: "Open", exact: true }).click()
+    await expect(page).toHaveURL(new RegExp(`/workflows/run\\?id=${wfId}&runId=${runId}$`))
     await expect(page.locator("[aria-label='Run timeline']")).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId("timeline-row-n_prompt")).toBeVisible()
   })
 })

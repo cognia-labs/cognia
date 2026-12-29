@@ -16,7 +16,10 @@ export type { SeededWorkflowKind }
 
 declare global {
   interface Window {
-    __cogniaSeedWorkflow?: (kind: SeededWorkflowKind) => Promise<string>
+    __cogniaSeedWorkflow?: (
+      kind: SeededWorkflowKind,
+      params?: Record<string, unknown>
+    ) => Promise<string>
     __cogniaSeedCharacter?: (draft: {
       name: string
       role?: string
@@ -35,7 +38,8 @@ declare global {
     }) => Promise<string>
     __cogniaSeedRun?: (
       workflowId: string,
-      status?: "succeeded" | "failed" | "running"
+      status?: "succeeded" | "failed" | "running",
+      completedStepIds?: string[]
     ) => Promise<string>
     __cogniaSetMockBaseUrls?: (urls: {
       anthropic?: string
@@ -46,27 +50,45 @@ declare global {
   }
 }
 
-export async function seedWorkflow(page: Page, kind: SeededWorkflowKind): Promise<string> {
+/** `params` replaces params of the fixture's only action, e.g. a mock's address. */
+export async function seedWorkflow(
+  page: Page,
+  kind: SeededWorkflowKind,
+  params?: Record<string, unknown>
+): Promise<string> {
   await waitForTestGlobals(page)
-  const id = await page.evaluate(async (k) => {
-    const w = window as Window & {
-      __cogniaSeedWorkflow?: (kind: string) => Promise<string>
-    }
-    if (typeof w.__cogniaSeedWorkflow !== "function") {
-      throw new Error("window.__cogniaSeedWorkflow is not wired")
-    }
-    return w.__cogniaSeedWorkflow(k)
-  }, kind)
+  const id = await page.evaluate(
+    (fixture) => {
+      if (typeof window.__cogniaSeedWorkflow !== "function") {
+        throw new Error("window.__cogniaSeedWorkflow is not wired")
+      }
+      return window.__cogniaSeedWorkflow(fixture.kind, fixture.params)
+    },
+    { kind, params }
+  )
   expect(id, `seedWorkflow(${kind}) returned a workflow id`).toBeTruthy()
   return id
+}
+
+/** Seed a bespoke graph for which no fixture kind exists. */
+export async function seedRawWorkflow(
+  page: Page,
+  draft: { name: string; nodes: unknown[]; edges: unknown[] }
+): Promise<string> {
+  await waitForTestGlobals(page)
+  return page.evaluate((graph) => window.__cogniaSeedRawWorkflow!(graph), draft)
 }
 
 /**
  * Convenience: navigate directly to the seeded workflow's editor route.
  * Returns the seeded id so assertions can match against it.
  */
-export async function seedAndOpenWorkflow(page: Page, kind: SeededWorkflowKind): Promise<string> {
-  const id = await seedWorkflow(page, kind)
+export async function seedAndOpenWorkflow(
+  page: Page,
+  kind: SeededWorkflowKind,
+  params?: Record<string, unknown>
+): Promise<string> {
+  const id = await seedWorkflow(page, kind, params)
   await page.goto(`/workflows/editor?id=${id}`, { waitUntil: "domcontentloaded" })
   return id
 }
@@ -123,20 +145,20 @@ export async function seedConnectorDraft(
 export async function seedRun(
   page: Page,
   workflowId: string,
-  status: "succeeded" | "failed" | "running" = "succeeded"
+  status: "succeeded" | "failed" | "running" = "succeeded",
+  completedStepIds: string[] = []
 ): Promise<string> {
   await waitForTestGlobals(page)
-  return page.evaluate(async ({ id, st }) => (window as Window).__cogniaSeedRun!(id, st), {
-    id: workflowId,
-    st: status,
-  })
+  return page.evaluate(
+    async ({ id, st, steps }) => (window as Window).__cogniaSeedRun!(id, st, steps),
+    { id: workflowId, st: status, steps: completedStepIds }
+  )
 }
 
 /**
- * Configure the runtime-side mock base URLs used by AI / GitHub / Lark /
- * vector-DB executors. Specs that don't care about runtime execution can
- * skip this; specs that exercise the executors call it once in beforeEach
- * after `resetCogniaDb`.
+ * Configure the runtime-side mock base URLs read by the GitHub client and the
+ * Anthropic sign-in. An `ai.*` node does not read them: give the node itself the
+ * mock's address through `seedAndOpenWorkflow(page, kind, { baseURL })`.
  */
 export async function configureMockBaseUrls(
   page: Page,

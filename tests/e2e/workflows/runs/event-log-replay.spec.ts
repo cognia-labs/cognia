@@ -14,15 +14,17 @@ test.describe("workflow run-detail — event log replay", () => {
 
   test("timeline rows survive a hard reload", async ({ page }) => {
     const wfId = await seedAndOpenWorkflow(page, "multi-step")
-    const runId = await seedRun(page, wfId, "succeeded")
+    const steps = ["n_prompt", "n_transform", "n_branch"]
+    const runId = await seedRun(page, wfId, "succeeded", steps)
     await page.goto(`/workflows/run?id=${wfId}&runId=${runId}`)
     const timeline = page.locator("[aria-label='Run timeline']")
-    await expect(timeline).toBeVisible({ timeout: 15_000 })
-    const beforeCount = await timeline.locator("[data-testid^=timeline-row-]").count()
+    const rows = timeline.getByTestId(/^timeline-row-/)
+    await expect(rows).toHaveCount(steps.length, { timeout: 15_000 })
 
     await page.reload({ waitUntil: "domcontentloaded" })
-    await expect(timeline).toBeVisible({ timeout: 15_000 })
-    const afterCount = await timeline.locator("[data-testid^=timeline-row-]").count()
-    expect(afterCount).toBe(beforeCount)
+    await expect(rows).toHaveCount(steps.length, { timeout: 15_000 })
+    for (const step of steps) {
+      await expect(timeline.getByTestId(`timeline-row-${step}`)).toBeVisible()
+    }
   })
 })

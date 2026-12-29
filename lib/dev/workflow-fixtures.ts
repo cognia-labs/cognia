@@ -223,7 +223,9 @@ const FIXTURES = {
         model: "claude-3-haiku",
         apiKey: "test",
         input: "Order #1234 for John",
+        // The form keeps its text and the schema the executor reads.
         schemaJson: '{"orderId":"string","customer":"string"}',
+        schema: { orderId: "string", customer: "string" },
       },
     }),
   "ai-embed": () =>
@@ -231,7 +233,12 @@ const FIXTURES = {
       id: "n_embed",
       type: "ai.embed",
       label: "Embed",
-      params: { provider: "anthropic", model: "voyage-3", apiKey: "test", input: "vector me" },
+      params: {
+        provider: "openai",
+        model: "text-embedding-3-small",
+        apiKey: "test",
+        input: "vector me",
+      },
     }),
   "ai-browser-model": () =>
     single("E2E Browser Model", {
@@ -259,7 +266,8 @@ const FIXTURES = {
       id: "n_c",
       type: "data.code",
       label: "Code",
-      params: { code: "return { doubled: input.value * 2 }" },
+      // The sandbox binds `upstream`, `trigger` and `params`; it has no `input`.
+      params: { code: "return { doubled: (upstream.n_trigger?.value ?? 21) * 2 }" },
     }),
   "data-template": () =>
     single("E2E Data Template", {
@@ -354,21 +362,31 @@ const FIXTURES = {
       { id: "e5", source: "n_b", target: "n_join" },
     ],
   }),
-  "flow-loop": () =>
-    chain("E2E Flow Loop", [
+  "flow-loop": () => {
+    const draft = chain("E2E Flow Loop", [
+      {
+        id: "n_items",
+        type: "data.code",
+        label: "Items",
+        params: { code: 'return { items: ["a", "b", "c"] }' },
+      },
       {
         id: "n_loop",
         type: "flow.loop",
         label: "Loop",
-        params: { mode: "forEach", source: "{{ input.items }}", maxIterations: 3 },
+        params: { mode: "forEach", source: "{{ $node['n_items'].items }}", maxIterations: 3 },
       },
-      {
-        id: "n_body",
-        type: "flow.set",
-        label: "Iter",
-        params: { variable: "iter", value: "{{ item }}" },
-      },
-    ]),
+    ])
+    // A loop runs the nodes inside its container, found by `parentId`, not by edge.
+    const body = workflowNode(
+      "n_body",
+      "flow.set",
+      "Iter",
+      { variable: "iter", value: "{{ $item }}" },
+      { x: 40, y: 80 }
+    )
+    return { ...draft, nodes: [...draft.nodes!, { ...body, parentId: "n_loop" }] }
+  },
   "flow-wait": () =>
     single("E2E Flow Wait", {
       id: "n_wait",
@@ -1057,7 +1075,11 @@ const FIXTURES = {
       id: "n_cs",
       type: "action.connector.send",
       label: "Send",
-      params: { adapterId: "lark", conversationKey: "chat-1", content: "hello" },
+      params: {
+        adapterId: "adapter_fixture",
+        conversationKey: "lark:adapter_fixture:chat_fixture",
+        content: "hello",
+      },
     }),
   "action-connector-draft": () =>
     single("E2E Connector Draft", {
@@ -1065,7 +1087,7 @@ const FIXTURES = {
       type: "action.connector.draft",
       label: "Draft",
       params: {
-        conversationKey: "chat-1",
+        conversationKey: "lark:adapter_fixture:chat_fixture",
         sessionId: SESSION_ID,
         content: "draft",
       },
@@ -1695,7 +1717,22 @@ export const SEEDED_WORKFLOW_KINDS = [
 ] as SeededWorkflowKind[]
 
 /** Build the canonical fixture draft for the given seed kind. */
-export function buildWorkflowFixture(kind: SeededWorkflowKind): WorkflowDraft {
+export function buildWorkflowFixture(
+  kind: SeededWorkflowKind,
+  /** Replaces params of the fixture's only action, e.g. a mock server's address. */
+  overrides?: Params
+): WorkflowDraft {
+  const draft = workflowFixture(kind)
+  if (!overrides) return draft
+  const actions = (draft.nodes ?? []).filter((node) => !node.type.startsWith("trigger."))
+  if (actions.length !== 1) {
+    throw new Error(`${kind} has ${actions.length} actions; param overrides need exactly one`)
+  }
+  Object.assign(actions[0].data.params, overrides)
+  return draft
+}
+
+function workflowFixture(kind: SeededWorkflowKind): WorkflowDraft {
   if (Object.hasOwn(NODE_FIXTURE_PARAMS, kind)) {
     const type = kind as keyof typeof NODE_FIXTURE_PARAMS
     const params = structuredClone(NODE_FIXTURE_PARAMS[type])

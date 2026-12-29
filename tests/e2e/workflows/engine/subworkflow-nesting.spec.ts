@@ -3,7 +3,7 @@
  *
  * The existing `nodes/flow/subworkflow.spec.ts` seeds a node pointing at a
  * placeholder id and only checks the node renders — it never runs a real child.
- * Here we seed a real child workflow, seed a parent that invokes it by id, run
+ * Here we publish a real child workflow, seed a parent that invokes it by id, run
  * the parent, and assert BOTH run rows land: the parent succeeds AND a separate
  * child run row exists and succeeded, with the parent's subworkflow step output
  * referencing the child's runId. That proves the nesting plumbing
@@ -11,21 +11,10 @@
  * child rather than no-op'ing. Runs in the chromium PR CI job (no AI creds).
  */
 
-import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
+import { expect, test } from "@/tests/e2e/fixtures/test"
 import { resetCogniaDb } from "../../helpers/db-reset"
-import { readLatestRun, readRuns } from "../../helpers/workflow-spec-helpers"
-
-async function seedGraph(page: Page, graph: unknown): Promise<string> {
-  return page.evaluate(async (g) => {
-    const w = window as Window & {
-      __cogniaSeedRawWorkflow?: (draft: unknown) => Promise<string>
-    }
-    if (typeof w.__cogniaSeedRawWorkflow !== "function") {
-      throw new Error("window.__cogniaSeedRawWorkflow is not wired")
-    }
-    return w.__cogniaSeedRawWorkflow(g)
-  }, graph)
-}
+import { seedRawWorkflow } from "../../helpers/seed-workflow"
+import { publishWorkflow, readLatestRun, readRuns } from "../../helpers/workflow-spec-helpers"
 
 function childGraph() {
   return {
@@ -80,8 +69,10 @@ test.describe("workflow engine — subworkflow nesting", () => {
   })
 
   test("running a parent executes the nested child and lands both run rows", async ({ page }) => {
-    const childId = await seedGraph(page, childGraph())
-    const parentId = await seedGraph(page, parentGraph(childId))
+    const childId = await seedRawWorkflow(page, childGraph())
+    // A parent only runs a child's published version.
+    await publishWorkflow(page, childId)
+    const parentId = await seedRawWorkflow(page, parentGraph(childId))
 
     await page.goto(`/workflows/editor?id=${parentId}`)
     await expect(page.getByTestId("workflow-canvas")).toBeVisible()

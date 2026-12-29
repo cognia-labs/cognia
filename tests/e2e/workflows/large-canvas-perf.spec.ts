@@ -1,17 +1,47 @@
 /**
- * Browser + CPU 4x throttling performance regression benchmark for 500-node
- * dense Visual Workflows (Gap 5).
+ * 500-node dense Visual Workflow under a 4x CPU slowdown (Gap 5).
  *
- * Covers real Chromium rendering & interaction latency across:
- *   - First open of a 500-node dense DAG
- *   - Node selection + Inspector panel render
- *   - Node dragging + viewport zoom
- *   - ELK auto-layout under 4× CPU slowdown
- *   - Live run-event status updates + PerformanceObserver long-task accounting
+ * Walks the editor's hot paths in a real Chromium and requires each one to
+ * arrive on screen: first open, selection with its inspector, a node drag, a
+ * zoom, the ELK auto-layout and a burst of run events. How long each took is
+ * attached to the report; the numbers depend on the machine, so none of them
+ * passes or fails the test.
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
 import { resetCogniaDb } from "../helpers/db-reset"
+import { seedRawWorkflow, seedRun } from "../helpers/seed-workflow"
+
+const WIDTH = 20
+
+/** Layers of 20 nodes, each wired to three nodes of the next layer. */
+function denseGraph(count: number) {
+  const nodes = Array.from({ length: count }, (_, i) => {
+    const isHead = i === 0
+    return {
+      id: `n_${i}`,
+      type: isHead ? "trigger.manual" : i % 4 === 0 ? "ai.prompt" : "flow.set",
+      typeVersion: 1,
+      position: { x: Math.floor(i / WIDTH) * 300, y: (i % WIDTH) * 120 },
+      data: {
+        label: `Node ${i}`,
+        params: isHead
+          ? {}
+          : i % 4 === 0
+            ? { userPrompt: `Analyze ${i}` }
+            : { variable: `k_${i}`, value: `v_${i}` },
+      },
+    }
+  })
+  const edges = nodes.slice(0, count - WIDTH).flatMap((node, i) => {
+    const nextLayer = (Math.floor(i / WIDTH) + 1) * WIDTH
+    return [0, 1, 3].map((step) => {
+      const target = `n_${nextLayer + (((i % WIDTH) + step) % WIDTH)}`
+      return { id: `e_${i}_${step}`, source: node.id, target }
+    })
+  })
+  return { name: `Dense graph (${count})`, nodes, edges }
+}
 
 test.describe("workflow editor — 500-node dense graph performance (CPU 4x)", () => {
   test.beforeEach(async ({ page }) => {
@@ -19,123 +49,107 @@ test.describe("workflow editor — 500-node dense graph performance (CPU 4x)", (
     await resetCogniaDb(page)
   })
 
-  test("measures first open, inspector, selection, drag, zoom, layout, and run events", async ({
+  test("opens, selects, drags, zooms, lays out and shows run events", async ({
     page,
     context,
-  }) => {
-    const cdp = await context.newCDPSession(page)
-    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 })
+  }, testInfo) => {
+    test.setTimeout(180_000)
+    const dense = denseGraph(500)
+    const workflowId = await seedRawWorkflow(page, dense)
 
-    // Install long-task observer before navigating to the editor.
     await page.addInitScript(() => {
       const longTasks: number[] = []
       ;(window as { __wfLongTasks?: number[] }).__wfLongTasks = longTasks
-      if (typeof PerformanceObserver !== "undefined") {
-        try {
-          const observer = new PerformanceObserver((list) => {
-            for (const entry of list.getEntries()) {
-              longTasks.push(entry.duration)
-            }
-          })
-          observer.observe({ entryTypes: ["longtask"] })
-        } catch {
-          // longtask observation unavailable on some engines
-        }
-      }
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) longTasks.push(entry.duration)
+      }).observe({ entryTypes: ["longtask"] })
+    })
+    const cdp = await context.newCDPSession(page)
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 })
+
+    const timings: Record<string, number> = {}
+    const measure = async (step: string, act: () => Promise<void>) => {
+      const start = Date.now()
+      await act()
+      timings[step] = Date.now() - start
+    }
+    const node = page.locator('.react-flow__node[data-id="n_0"]')
+    const viewport = page.locator(".react-flow__viewport")
+    const transformOf = (target: typeof node) =>
+      target.evaluate((el) => (el as HTMLElement).style.transform)
+
+    await measure("firstOpenMs", async () => {
+      await page.goto(`/workflows/editor?id=${encodeURIComponent(workflowId)}`)
+      await expect(node).toBeVisible({ timeout: 60_000 })
     })
 
-    const workflowId = await page.evaluate(async () => {
-      const { createWorkflow } = await import("@/lib/db/workflows")
-      const { generateBenchmarkWorkflow } = await import("@/lib/workflow/editor/perf-benchmark")
-      const dense = generateBenchmarkWorkflow({ nodeCount: 500, topology: "dense" })
-      const created = await createWorkflow({
-        name: dense.name,
-        nodes: dense.nodes,
-        edges: dense.edges,
-      })
-      return created.id
-    })
-
-    const openStart = Date.now()
-    await page.goto(`/workflows/editor?id=${encodeURIComponent(workflowId)}`)
-    await expect(page.getByTestId("workflow-canvas")).toBeVisible({ timeout: 30_000 })
-    const firstOpenMs = Date.now() - openStart
-
-    // Selection + Inspector
-    const firstNode = page.locator('[data-testid^="wf-node-"]').first()
-    const selectStart = Date.now()
-    await firstNode.click()
-    await expect(page.getByTestId("workflow-inspector")).toBeVisible()
-    const selectInspectorMs = Date.now() - selectStart
-
-    // Drag gesture
-    const box = await firstNode.boundingBox()
-    const dragStart = Date.now()
-    if (box) {
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-      await page.mouse.down()
-      await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2 + 60, { steps: 10 })
-      await page.mouse.up()
-    }
-    const dragMs = Date.now() - dragStart
-
-    // Zoom gesture
-    const zoomStart = Date.now()
-    await page.mouse.wheel(0, -240)
-    await page.mouse.wheel(0, 240)
-    const zoomMs = Date.now() - zoomStart
-
-    // Auto-layout
-    const layoutStart = Date.now()
-    const layoutButton = page.getByTestId("workflow-auto-layout")
-    if (await layoutButton.isVisible()) {
-      await layoutButton.click()
-    }
-    const layoutMs = Date.now() - layoutStart
-
-    // Live run event burst
-    const runEventStart = Date.now()
-    await page.evaluate(async (wfId) => {
-      const { getDb } = await import("@/lib/db/schema")
-      const db = getDb()
-      const wf = await db.workflows.get(wfId)
-      if (!wf) return
-      const runId = "run_perf_e2e"
-      const now = Date.now()
-      await db.workflowRuns.put({
-        id: runId,
-        workflowId: wfId,
-        status: "running",
-        triggerKind: "trigger.manual",
-        triggerPayload: {},
-        startedAt: now,
-        workflowSnapshot: wf,
-      })
-      await db.workflowRunEvents.bulkPut(
-        wf.nodes.slice(0, 100).map((node, index) => ({
-          id: `ev_perf_${index}`,
-          runId,
-          sequence: index + 1,
-          ts: now + index,
-          type: "step_completed" as const,
-          stepId: node.id,
-          payload: { output: { ok: true } },
-        }))
+    await measure("selectInspectorMs", async () => {
+      await node.click()
+      await expect(page.getByTestId("workflow-inspector").locator("#ins-label")).toHaveValue(
+        dense.nodes[0].data.label
       )
-    }, workflowId)
-    const runEventMs = Date.now() - runEventStart
+    })
+
+    const beforeDrag = await transformOf(node)
+    await measure("dragMs", async () => {
+      const box = (await node.boundingBox())!
+      const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      await page.mouse.move(from.x, from.y)
+      await page.mouse.down()
+      await page.mouse.move(from.x + 48, from.y + 64, { steps: 10 })
+      await page.mouse.up()
+      await expect.poll(() => transformOf(node)).not.toBe(beforeDrag)
+    })
+
+    const beforeZoom = await transformOf(viewport)
+    await measure("zoomMs", async () => {
+      await page.getByRole("button", { name: "Zoom out" }).click()
+      await expect.poll(() => transformOf(viewport)).not.toBe(beforeZoom)
+    })
+
+    // The canvas renders only the nodes in view, and the layout decides which
+    // those are, so both remaining steps look at whatever is on screen.
+    const rendered = page.locator(".react-flow__node")
+    const seededAt = Object.fromEntries(
+      dense.nodes.map(({ id, position }) => [id, `translate(${position.x}px, ${position.y}px)`])
+    )
+    const countRendered = () =>
+      rendered.evaluateAll((elements, seeded) => {
+        const inPlace = elements.filter(
+          (el) => (el as HTMLElement).style.transform === seeded[(el as HTMLElement).dataset.id!]
+        )
+        return { total: elements.length, inPlace: inPlace.length }
+      }, seededAt)
+    expect((await countRendered()).inPlace).toBeGreaterThan(0)
+    await measure("layoutMs", async () => {
+      await page.getByTestId("workflow-auto-layout").click()
+      await expect
+        .poll(
+          async () => {
+            const { total, inPlace } = await countRendered()
+            return total > 0 && inPlace === 0
+          },
+          { timeout: 60_000 }
+        )
+        .toBe(true)
+    })
+
+    await measure("runEventsMs", async () => {
+      // Every node reports a finished step: the view may still be settling, so
+      // which nodes end up on screen is not known here.
+      const steps = dense.nodes.map((entry) => entry.id)
+      await seedRun(page, workflowId, "running", steps)
+      await expect(rendered.getByTestId("wf-node-status-succeeded").first()).toBeVisible({
+        timeout: 30_000,
+      })
+    })
 
     const longTasks = await page.evaluate(
       () => (window as { __wfLongTasks?: number[] }).__wfLongTasks ?? []
     )
-    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 })
-
-    expect(firstOpenMs).toBeGreaterThan(0)
-    expect(selectInspectorMs).toBeGreaterThan(0)
-    expect(dragMs).toBeGreaterThanOrEqual(0)
-    expect(zoomMs).toBeGreaterThanOrEqual(0)
-    expect(layoutMs).toBeGreaterThanOrEqual(0)
-    expect(runEventMs).toBeGreaterThanOrEqual(0)
-    expect(Array.isArray(longTasks)).toBe(true)
+    await testInfo.attach("timings", {
+      body: JSON.stringify({ ...timings, longTasks }, null, 2),
+      contentType: "application/json",
+    })
   })
 })

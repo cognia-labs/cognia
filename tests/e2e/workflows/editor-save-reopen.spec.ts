@@ -8,6 +8,7 @@
 import { expect, test } from "@/tests/e2e/fixtures/test"
 import { resetCogniaDb } from "../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
+import { saveWorkflow } from "../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — save and reopen", () => {
   test.beforeEach(async ({ page }) => {
@@ -20,18 +21,17 @@ test.describe("workflow editor — save and reopen", () => {
     await expect(page.getByTestId("workflow-toolbar")).toBeVisible()
 
     // Rename the workflow via the name input in the toolbar.
-    const nameInput = page.locator('[data-testid="workflow-toolbar"] input[type="text"]').first()
+    const nameInput = page.getByTestId("workflow-toolbar").getByRole("textbox")
     await nameInput.fill("Renamed by E2E")
 
     // Add a flow.set node by clicking the sidebar entry.
     await page.getByTestId("wf-sidebar-flow.set").first().click()
     await expect(page.getByTestId("wf-node-flow.set").first()).toBeVisible()
 
-    // Save — button only enabled when dirty; should become disabled after.
-    const saveBtn = page.getByTestId("workflow-save")
-    await expect(saveBtn).toBeEnabled()
-    await saveBtn.click()
-    await expect(saveBtn).toBeDisabled({ timeout: 10_000 })
+    // The button is also disabled while the save is still running, so leaving
+    // has to wait for the "Saved" mark. Nothing is left to save after it.
+    await saveWorkflow(page)
+    await expect(page.getByTestId("workflow-save")).toBeDisabled()
 
     // Round-trip: navigate to the library, then back to the editor.
     await page.goto("/workflows", { waitUntil: "domcontentloaded" })
@@ -39,18 +39,13 @@ test.describe("workflow editor — save and reopen", () => {
     await expect(page.getByTestId("workflow-canvas")).toBeVisible()
 
     // Name persisted + extra node persisted.
-    await expect(
-      page.locator('[data-testid="workflow-toolbar"] input[type="text"]').first()
-    ).toHaveValue("Renamed by E2E")
+    await expect(nameInput).toHaveValue("Renamed by E2E")
     await expect(page.getByTestId("wf-node-trigger.manual").first()).toBeVisible()
     await expect(page.getByTestId("wf-node-ai.prompt").first()).toBeVisible()
     await expect(page.getByTestId("wf-node-flow.set").first()).toBeVisible()
 
-    // Verify the Dexie row's nodes count matches.
-    const stored = await page.evaluate(async (wfId: string) => {
-      const { getWorkflow } = await import("@/lib/db/workflows")
-      return (await getWorkflow(wfId))?.nodes.length ?? 0
-    }, id)
-    expect(stored).toBe(3)
+    // Nothing was stored twice or left behind. The row itself is encrypted, so
+    // the reopened canvas is what shows it.
+    await expect(page.locator(".react-flow__node")).toHaveCount(3)
   })
 })

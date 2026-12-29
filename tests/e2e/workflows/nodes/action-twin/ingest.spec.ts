@@ -9,9 +9,8 @@ import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — action.twin.ingest — editor persistence", () => {
@@ -28,7 +27,6 @@ test.describe("workflow node — action.twin.ingest — editor persistence", () 
     await openNodeInspector(page, "action.twin.ingest")
     await expect(page.locator("#ins-twinId, [data-field=twinId]").first()).toBeVisible()
     await expect(page.locator("#ins-url, [data-field=url]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "action.twin.ingest" })
+    await expectNodeEditSurvivesReload(page, wfId, "action.twin.ingest")
   })
 })

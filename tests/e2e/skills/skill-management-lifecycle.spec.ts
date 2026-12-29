@@ -23,6 +23,11 @@ function skillHeading(page: import("@playwright/test").Page) {
   return page.getByRole("heading", { name: SKILL_NAME, level: 2 })
 }
 
+/** The switch in the header of the opened skill. */
+function availability(page: import("@playwright/test").Page) {
+  return page.getByRole("switch", { name: "Enabled", exact: true })
+}
+
 test.describe("skills — management lifecycle", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/")
@@ -54,16 +59,16 @@ test.describe("skills — management lifecycle", () => {
     await expect(skillHeading(page)).toBeVisible()
     await expect(skillHeading(page).locator("..")).toContainText(INITIAL_DESCRIPTION)
 
-    await page.getByRole("button", { name: "Disable", exact: true }).click()
-    await expect(page.getByRole("button", { name: "Enable", exact: true })).toBeVisible()
+    await expect(availability(page)).toBeChecked()
+    await availability(page).click()
+    await expect(availability(page)).not.toBeChecked()
 
     await page.reload({ waitUntil: "domcontentloaded" })
     await expect(page.getByRole("heading", { name: "Skills" })).toBeVisible()
     await skillRow(page).click()
-    const enableButton = page.getByRole("button", { name: "Enable", exact: true })
-    await expect(enableButton).toBeVisible()
-    await enableButton.click()
-    await expect(page.getByRole("button", { name: "Disable", exact: true })).toBeVisible()
+    await expect(availability(page)).not.toBeChecked()
+    await availability(page).click()
+    await expect(availability(page)).toBeChecked()
 
     await page.getByTestId("skill-open-in-editor").click()
     await page.getByRole("button", { name: "Skill settings", exact: true }).click()
@@ -82,6 +87,6 @@ test.describe("skills — management lifecycle", () => {
     await page.reload({ waitUntil: "domcontentloaded" })
     await skillRow(page).click()
     await expect(skillHeading(page).locator("..")).toContainText(UPDATED_DESCRIPTION)
-    await expect(page.getByRole("button", { name: "Disable", exact: true })).toBeVisible()
+    await expect(availability(page)).toBeChecked()
   })
 })

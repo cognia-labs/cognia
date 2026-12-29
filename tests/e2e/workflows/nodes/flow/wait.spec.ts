@@ -8,9 +8,8 @@ import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
 
@@ -25,8 +24,7 @@ test.describe("workflow node — flow.wait", () => {
     await assertNodeOnCanvas(page, { kind: "flow.wait", label: "Wait" })
     await openNodeInspector(page, "flow.wait")
     await expect(page.locator("#ins-durationMs, [data-field=durationMs]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "flow.wait" })
+    await expectNodeEditSurvivesReload(page, wfId, "flow.wait")
   })
 
   test("manual run completes once the wait elapses", async ({ page }) => {

@@ -17,7 +17,7 @@ import {
   DEFAULT_BACKGROUND_SETTINGS,
   type Wallpaper,
 } from "@cognia/plugin-contract/types/appearance/index"
-import { ensureCogniaAccount } from "./db-reset"
+import { acknowledgeFixtureRecoveryKey, ensureCogniaAccount } from "./db-reset"
 
 export function stripes(id: string, a: string, b: string): Wallpaper {
   return {
@@ -385,47 +385,68 @@ export async function findOpaqueIslands(page: Page, minArea = 6000): Promise<Opa
 }
 
 /**
- * Wait until the app can take settings. The shared `ensureAppMounted` ends by
- * waiting on the test globals' and plugin runtime's ready flags, which only
- * flip after unrelated provider cleanup and plugin discovery settle; these
- * specs need neither — only an unlocked account and the settings bridge. So it
- * provisions the account itself when the first-run form shows, re-boots the
- * way the shared helper does (via about:blank, so the old document's database
- * connections close first), and waits for the bridge.
+ * How long a first-run account form may stay up before this helper takes over.
+ * A development server provisions its own disposable account, so its form can
+ * flash first; nothing provisions one on a static export.
  */
-export async function mountApp(page: Page): Promise<void> {
-  // "settled" once settings are loaded: the onboarding gate renders either the
-  // first-run screen or a route's own wallpaper target only after the row is
-  // read (a save made before that is overwritten by the load). "form" when the
-  // first-run account form stays up — a development server provisions a
-  // disposable account for a fresh profile and the form can flash first, and
-  // creating a second account would route it through onboarding.
-  const settle = () =>
-    page.waitForFunction(
-      () => {
-        const w = window as Window & { __cogniaSetSettings?: unknown; __e2eFormSeenAt?: number }
-        if (document.querySelector('form[aria-label="Create local account"]')) {
-          w.__e2eFormSeenAt ??= Date.now()
-          return Date.now() - w.__e2eFormSeenAt > 30_000 ? "form" : null
-        }
-        w.__e2eFormSeenAt = undefined
-        if (typeof w.__cogniaSetSettings !== "function") return null
-        const routeTarget = document.querySelector("[data-bg-target]:not(#app)") !== null
-        const onboarding = [...document.querySelectorAll("button")].some((b) =>
-          /Set up for me/.test(b.textContent ?? "")
-        )
-        return routeTarget || onboarding ? "settled" : null
-      },
-      undefined,
-      { timeout: 90_000, polling: 250 }
-    )
-  if ((await (await settle()).jsonValue()) === "form") {
+const FORM_GRACE_MS = process.env.PLAYWRIGHT_STATIC ? 0 : 30_000
+
+/**
+ * "settled" once settings are loaded: the onboarding gate renders either the
+ * first-run screen or a route's own wallpaper target only after the row is read
+ * (a save made before that is overwritten by the load). "form" when the
+ * first-run account form stays up.
+ */
+async function waitForFirstScreen(page: Page): Promise<"settled" | "form"> {
+  const state = await page.waitForFunction(
+    (formGraceMs) => {
+      const w = window as Window & { __cogniaSetSettings?: unknown; __e2eFormSeenAt?: number }
+      if (document.querySelector('form[aria-label="Create local account"]')) {
+        w.__e2eFormSeenAt ??= Date.now()
+        return Date.now() - w.__e2eFormSeenAt >= formGraceMs ? "form" : null
+      }
+      w.__e2eFormSeenAt = undefined
+      if (typeof w.__cogniaSetSettings !== "function") return null
+      const routeTarget = document.querySelector("[data-bg-target]:not(#app)") !== null
+      const onboarding = [...document.querySelectorAll("button")].some((b) =>
+        /Set up for me/.test(b.textContent ?? "")
+      )
+      return routeTarget || onboarding ? "settled" : null
+    },
+    FORM_GRACE_MS,
+    { timeout: 90_000, polling: 250 }
+  )
+  return (await state.jsonValue()) as "settled" | "form"
+}
+
+/**
+ * Open `route` on a fresh profile, past the account form, the recovery key and
+ * onboarding, with the app ready to take settings. The shared
+ * `ensureAppMounted` ends by waiting on the test globals' and plugin runtime's
+ * ready flags, which only flip after unrelated provider cleanup and plugin
+ * discovery settle; these specs need neither.
+ */
+export async function openRoute(page: Page, route: string): Promise<void> {
+  await page.goto(route, { waitUntil: "domcontentloaded" })
+  if ((await waitForFirstScreen(page)) === "form") {
     await ensureCogniaAccount(page)
-    const url = page.url()
+    // Through about:blank, as the shared helper does, so the old document's
+    // database connections close first.
     await page.goto("about:blank")
-    await page.goto(url, { waitUntil: "domcontentloaded" })
-    await settle()
+    await page.goto(route, { waitUntil: "domcontentloaded" })
+    // A new account's vault hands over its recovery key before the app opens.
+    await acknowledgeFixtureRecoveryKey(page)
+    await waitForFirstScreen(page)
   }
+  await completeOnboarding(page)
+  // The gate moves a new account to the first-run screen, and settling it from
+  // outside does not move it back.
+  if (new URL(page.url()).pathname.startsWith("/onboarding")) {
+    await page.goto(route, { waitUntil: "domcontentloaded" })
+    await waitForFirstScreen(page)
+  }
+  // Without this, a missed redirect would measure the first-run screen instead.
+  await expect(page.getByRole("button", { name: "Set up for me" })).toHaveCount(0)
 }
 
 /**
@@ -449,7 +470,7 @@ export async function saveSettings(page: Page, patch: Record<string, unknown>): 
   }, patch)
 }
 
-export async function completeOnboarding(page: Page): Promise<void> {
+async function completeOnboarding(page: Page): Promise<void> {
   await saveSettings(page, {
     onboardingProgress: {
       version: 2,

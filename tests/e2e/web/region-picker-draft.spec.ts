@@ -101,9 +101,13 @@ test.describe("web — region picker boundary (A1) and draft staging (A6)", () =
     })
 
     await page.evaluate((id) => window.__cogniaE2ERegionPicker!.setActiveSession(id), sessionA)
-    await page.goto("/settings?section=desktop", { waitUntil: "domcontentloaded" })
-    await page.waitForFunction(() => Boolean(window.__cogniaE2ERegionPicker))
-    await page.evaluate((id) => window.__cogniaE2ERegionPicker!.setActiveSession(id), sessionA)
+    await expect(
+      page.getByRole("main").getByText("Web Region Target A", { exact: true })
+    ).toBeVisible()
+    // Inside the app: a page load would drop the queued capture and start over
+    // on the welcome page.
+    await page.getByRole("button", { name: "Open settings", exact: true }).click()
+    await expect(page.getByTestId("settings-back")).toBeVisible({ timeout: 15_000 })
 
     const queued = await page.evaluate(
       (element) => window.__cogniaE2ERegionPicker!.deliver({ element }),
@@ -163,6 +167,6 @@ test.describe("web — region picker boundary (A1) and draft staging (A6)", () =
       window.__cogniaE2ERegionPicker!.deliver({ resultId: "web-cap-overflow" })
     )
     await expect(page.getByTestId("composer-attachment-chip")).toHaveCount(6)
-    await expect(page.getByText(/up to 6|最多.*6/i).first()).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByText("Only 6 attachments allowed.")).toBeVisible({ timeout: 10_000 })
   })
 })

@@ -7,9 +7,8 @@ import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — action.character.update", () => {
@@ -25,7 +24,6 @@ test.describe("workflow node — action.character.update", () => {
     await assertNodeOnCanvas(page, { kind: "action.character.update", label: "Update" })
     await openNodeInspector(page, "action.character.update")
     await expect(page.locator("#ins-characterId, [data-field=characterId]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "action.character.update" })
+    await expectNodeEditSurvivesReload(page, wfId, "action.character.update")
   })
 })

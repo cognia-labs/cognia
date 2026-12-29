@@ -5,9 +5,9 @@
  * scripted conversation into the real renderers, one stage at a time
  * (`cognia-labs/cognia-website:scripts/record-product.mjs`). This spec is the seam's contract with the
  * running app: every stage kind lands on the surface the recorder frames —
- * the message, a failing and a passing terminal run, the plan card, the edit
- * card, the awaiting-approval plan dock, the artifact dock and the permission
- * dialog — and the conversation is in Dexie afterwards, not only on screen.
+ * the message, a failing and a passing terminal run, the plan card, the file
+ * edit, the awaiting-approval plan dock, the artifact dock and the permission
+ * request above the composer — and the conversation is in Dexie afterwards, not only on screen.
  *
  * The staged conversation's controller lives in page memory, so after seeding
  * the spec moves to the session with a client-side route change, exactly as
@@ -179,6 +179,23 @@ async function openStagedSession(page: Page): Promise<{ sessionId: string; stage
   return seeded
 }
 
+/** A staged turn has no run behind it, so its work folds away under the answer. */
+async function showWork(page: Page) {
+  const fold = page.getByRole("button", { name: /^Show the work behind this answer/ })
+  if (await fold.isVisible()) await fold.click()
+  await expect(
+    page.getByRole("button", { name: /^Hide the work behind this answer/ })
+  ).toBeVisible()
+}
+
+/** A finished step is one row until it is opened; a failed one opens itself. */
+async function openStep(page: Page, name: RegExp) {
+  const row = page.getByRole("log").getByRole("button", { name }).last()
+  await expect(row).toBeVisible()
+  if ((await row.getAttribute("aria-expanded")) !== "true") await row.click()
+  await expect(row).toHaveAttribute("aria-expanded", "true")
+}
+
 async function advance(page: Page, sessionId: string) {
   return page.evaluate((id) => window.__cogniaAdvanceStage!(id), sessionId)
 }
@@ -205,19 +222,23 @@ test.describe("web — staged conversation seam", () => {
     )
 
     await advanceTo(page, sessionId, 4)
+    await showWork(page)
     const failing = page.getByTestId("terminal-tool-part").last()
     await expect(failing).toBeVisible()
     await expect(failing).toContainText("1 failed")
 
     await advanceTo(page, sessionId, 7)
+    await openStep(page, /^Plan — /)
     await expect(page.getByTestId("mcp-plan-card").last()).toBeVisible()
 
     await advanceTo(page, sessionId, 10)
-    const edit = page.getByTestId("mcp-edit-card").last()
-    await expect(edit).toBeVisible()
+    await openStep(page, /total\.ts/)
+    const edit = page.getByTestId("file-tool-part").last()
     await expect(edit).toContainText("src/widget/total.ts")
+    await expect(edit).toContainText("roundToMinorUnits(total, currency)")
 
     await advanceTo(page, sessionId, 13)
+    await openStep(page, /^Bash command/)
     await expect(page.getByTestId("terminal-tool-part").last()).toContainText("3 passed")
 
     await advanceTo(page, sessionId, 14)
@@ -230,9 +251,10 @@ test.describe("web — staged conversation seam", () => {
 
     const last = await advanceTo(page, sessionId, SCRIPT.stages.length - 1)
     expect(last.done).toBe(true)
-    const dialog = page.getByRole("dialog").last()
-    await expect(dialog).toBeVisible({ timeout: 10_000 })
-    await expect(dialog).toContainText("git push origin release/1.2.0")
+    const decision = page.getByTestId("session-decision-dock")
+    await expect(decision).toBeVisible({ timeout: 10_000 })
+    await expect(decision).toContainText("Push release/1.2.0 to origin")
+    await expect(decision).toContainText("git push origin release/1.2.0")
 
     // Persisted, not only rendered: the recorder's screenshots reload into this.
     const stored = await page.evaluate(async (id) => {
@@ -267,6 +289,6 @@ test.describe("web — staged conversation seam", () => {
     const before = await count()
     expect(await advance(page, sessionId)).toEqual({ index: last, done: true })
     expect(await count()).toBe(before)
-    await expect(page.getByRole("dialog")).toHaveCount(1)
+    await expect(page.getByTestId("session-decision-dock")).toHaveCount(1)
   })
 })

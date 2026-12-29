@@ -244,16 +244,16 @@ export function createTelegramMockServer(): TelegramMockServer {
 
   // GET /file/bot<token>/<filePath>
   app.get(
-    "/file/bot:token/*",
+    "/file/bot:token/*filePath",
     (
-      req: { params: Record<string, string> },
+      req: { params: { filePath?: string[] } },
       res: {
         status: (code: number) => { end: () => void }
         setHeader: (k: string, v: string) => void
         send: (b: Buffer) => void
       }
     ) => {
-      const filePath = req.params[0] ?? ""
+      const filePath = (req.params.filePath ?? []).join("/")
       const bytes = registeredFilesByPath.get(filePath)
       if (!bytes) {
         res.status(404).end()

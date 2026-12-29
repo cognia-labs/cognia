@@ -7,9 +7,8 @@ import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — flow.split", () => {
@@ -23,7 +22,6 @@ test.describe("workflow node — flow.split", () => {
     await assertNodeOnCanvas(page, { kind: "flow.split", label: "Split" })
     await openNodeInspector(page, "flow.split")
     await expect(page.locator("#ins-branchLabels, [data-field=branchLabels]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "flow.split" })
+    await expectNodeEditSurvivesReload(page, wfId, "flow.split")
   })
 })

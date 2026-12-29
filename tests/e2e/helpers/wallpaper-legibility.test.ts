@@ -4,7 +4,10 @@
 // inside Playwright and is exercised by the specs themselves.
 
 jest.mock("@/tests/e2e/fixtures/test", () => ({ expect: jest.fn() }))
-jest.mock("./db-reset", () => ({ ensureCogniaAccount: jest.fn() }))
+jest.mock("./db-reset", () => ({
+  acknowledgeFixtureRecoveryKey: jest.fn(),
+  ensureCogniaAccount: jest.fn(),
+}))
 
 import {
   THEMES,

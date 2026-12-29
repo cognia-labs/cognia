@@ -1,7 +1,7 @@
 /**
  * Standalone browser → AI SDK thread → Standard remains effective and the
  * unavailable Minimal choice explains why. A staged approval must still reach
- * the real dialog. This fixture neither sends a model request nor runs a command.
+ * the composer. This fixture neither sends a model request nor runs a command.
  */
 import { expect, test } from "@/tests/e2e/fixtures/test"
 import { ensureAppMounted, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
@@ -81,5 +81,7 @@ test("standalone AI SDK keeps shell-backed modes unavailable and surfaces approv
     await window.__cogniaAdvanceStage!(id)
     await window.__cogniaAdvanceStage!(id)
   }, sessionId)
-  await expect(page.getByRole("dialog").last()).toContainText("echo approval-preview")
+  const decision = page.getByRole("region", { name: "Pending session decision", exact: true })
+  await expect(decision).toContainText("echo approval-preview")
+  await expect(decision.getByTestId("decision-allow")).toBeEnabled()
 })

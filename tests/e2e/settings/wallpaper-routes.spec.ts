@@ -15,12 +15,11 @@ import {
   THEMES,
   WALLPAPERS,
   collectThemeText,
-  completeOnboarding,
   describeSample,
   findOpaqueIslands,
   legibilityFailures,
   measureTextBackdrops,
-  mountApp,
+  openRoute,
   showWallpaper,
   waitForCap,
   waitForWallpaperRoute,
@@ -54,9 +53,7 @@ test.describe("wallpaper — legibility and surfaces across routes", () => {
     for (const theme of THEMES) {
       test(`${route} × ${theme.name}`, async ({ page }) => {
         // One page load per test: see wallpaper-legibility.spec.ts.
-        await page.goto(route, { waitUntil: "domcontentloaded" })
-        await mountApp(page)
-        await completeOnboarding(page)
+        await openRoute(page, route)
         await page.emulateMedia({ colorScheme: theme.colorScheme })
         await showWallpaper(page, WALLPAPERS.busy, theme)
         await waitForCap(page)
@@ -116,9 +113,7 @@ test.describe("wallpaper — legibility inside overlays", () => {
   for (const overlay of OVERLAYS) {
     for (const theme of THEMES) {
       test(`${overlay.name} × ${theme.name}`, async ({ page }) => {
-        await page.goto(overlay.route, { waitUntil: "domcontentloaded" })
-        await mountApp(page)
-        await completeOnboarding(page)
+        await openRoute(page, overlay.route)
         await page.emulateMedia({ colorScheme: theme.colorScheme })
         await showWallpaper(page, WALLPAPERS.busy, theme)
         await waitForCap(page)

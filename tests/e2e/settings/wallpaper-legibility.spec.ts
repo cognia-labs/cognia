@@ -19,11 +19,10 @@ import {
   THEMES,
   WALLPAPERS,
   collectThemeText,
-  completeOnboarding,
   describeSample,
   legibilityFailures,
   measureTextBackdrops,
-  mountApp,
+  openRoute,
   saveSettings,
   showWallpaper,
   waitForCap,
@@ -38,9 +37,7 @@ test.describe("settings — wallpaper legibility guard", () => {
   // is applied live through the settings store, which the wallpaper applier,
   // the guard and the theme all react to without a reload.
   test.beforeEach(async ({ page }) => {
-    await page.goto(WALLPAPER_PANEL, { waitUntil: "domcontentloaded" })
-    await mountApp(page)
-    await completeOnboarding(page)
+    await openRoute(page, WALLPAPER_PANEL)
   })
 
   for (const theme of THEMES) {

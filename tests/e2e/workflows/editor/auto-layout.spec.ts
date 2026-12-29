@@ -12,11 +12,15 @@ test.describe("workflow editor — auto-layout", () => {
     await resetCogniaDb(page)
   })
 
-  test("clicking auto-layout updates each node's transform style", async ({ page }) => {
+  test("clicking auto-layout moves the nodes", async ({ page }) => {
     await seedAndOpenWorkflow(page, "multi-step")
-    const promptNode = page.getByTestId("wf-node-ai.prompt").first()
+    // React Flow positions the wrapper around the node, not the node itself.
+    const promptNode = page
+      .locator(".react-flow__node")
+      .filter({ has: page.getByTestId("wf-node-ai.prompt") })
     await expect(promptNode).toBeVisible()
     const before = await promptNode.evaluate((el) => (el as HTMLElement).style.transform)
+    expect(before).toContain("translate")
 
     await page.getByTestId("workflow-auto-layout").click()
     await expect

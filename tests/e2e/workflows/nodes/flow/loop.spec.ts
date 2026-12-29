@@ -8,9 +8,9 @@ import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
+  readLatestRun,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
 
@@ -20,24 +20,23 @@ test.describe("workflow node — flow.loop", () => {
     await resetCogniaDb(page)
   })
 
-  test("seeded flow.loop renders + mode / inputExpression are editable", async ({ page }) => {
+  test("seeded flow.loop renders + mode / source are editable", async ({ page }) => {
     const wfId = await seedAndOpenWorkflow(page, "flow-loop")
     await assertNodeOnCanvas(page, { kind: "flow.loop", label: "Loop" })
     await openNodeInspector(page, "flow.loop")
-    // The fixture seeds a typeVersion-1 loop, so `LoopConfigV1` renders: `mode`
-    // is always shown, and forEach mode (the fixture's mode) shows
-    // `inputExpression`. (`source`/`maxIterations` are typeVersion-2 fields.)
-    await expect(page.locator("#ins-mode, [data-field=mode]").first()).toBeVisible()
-    await expect(
-      page.locator("#ins-inputExpression, [data-field=inputExpression]").first()
-    ).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "flow.loop" })
+    // `source` shows in forEach mode, the fixture's mode.
+    await expect(page.locator("[data-field=mode]")).toBeVisible()
+    await expect(page.locator("[data-field=source]")).toBeVisible()
+    await expectNodeEditSurvivesReload(page, wfId, "flow.loop")
   })
 
   test("manual run iterates the 3-element items array to completion", async ({ page }) => {
     const wfId = await seedAndOpenWorkflow(page, "flow-loop")
     await triggerRun(page, { waitForStatus: false })
     await assertLatestRunStatus(page, wfId, "succeeded")
+    const run = await readLatestRun(page, wfId)
+    expect(
+      run?.events.filter((e) => e.type === "step_completed" && e.stepId === "n_body")
+    ).toHaveLength(3)
   })
 })

@@ -8,9 +8,8 @@ import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
 
@@ -25,8 +24,7 @@ test.describe("workflow node — data.template", () => {
     await assertNodeOnCanvas(page, { kind: "data.template", label: "Template" })
     await openNodeInspector(page, "data.template")
     await expect(page.locator("#ins-template, [data-field=template]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "data.template" })
+    await expectNodeEditSurvivesReload(page, wfId, "data.template")
   })
 
   test("manual run renders the template successfully", async ({ page }) => {

@@ -8,9 +8,8 @@ import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
 
@@ -25,8 +24,7 @@ test.describe("workflow node — flow.join", () => {
     await assertNodeOnCanvas(page, { kind: "flow.join", label: "Join" })
     await openNodeInspector(page, "flow.join")
     await expect(page.locator("#ins-joinPolicy, [data-field=joinPolicy]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "flow.join" })
+    await expectNodeEditSurvivesReload(page, wfId, "flow.join")
   })
 
   test("the split-join fixture completes with both incoming branches gathered", async ({

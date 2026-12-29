@@ -7,9 +7,8 @@ import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — trigger.cron", () => {
@@ -26,7 +25,6 @@ test.describe("workflow node — trigger.cron", () => {
     await openNodeInspector(page, "trigger.cron")
     await expect(page.locator("#ins-cron, [data-field=cron]").first()).toBeVisible()
     await expect(page.locator("#ins-timezone, [data-field=timezone]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "trigger.cron" })
+    await expectNodeEditSurvivesReload(page, wfId, "trigger.cron")
   })
 })

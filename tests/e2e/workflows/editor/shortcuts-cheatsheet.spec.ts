@@ -12,13 +12,14 @@ test.describe("workflow editor — shortcuts cheatsheet", () => {
     await resetCogniaDb(page)
   })
 
-  test("pressing ? opens the shortcuts dialog with keymap rows", async ({ page }) => {
+  test("Ctrl+/ opens the shortcuts dialog with keymap rows", async ({ page }) => {
     await seedAndOpenWorkflow(page, "manual-ai")
-    await page.keyboard.press("Shift+/") // ? on most keyboard layouts
+    await expect(page.getByTestId("workflow-canvas")).toBeVisible()
+    await page.keyboard.press("Control+/")
     const dialog = page.getByRole("dialog", { name: /shortcuts/i }).first()
     await expect(dialog).toBeVisible({ timeout: 5_000 })
-    await expect(dialog.getByText(/save/i)).toBeVisible()
-    await expect(dialog.getByText(/undo/i)).toBeVisible()
+    await expect(dialog.getByText("Save", { exact: true })).toBeVisible()
+    await expect(dialog.getByText("Undo", { exact: true })).toBeVisible()
     await page.keyboard.press("Escape")
     await expect(dialog).toBeHidden()
   })

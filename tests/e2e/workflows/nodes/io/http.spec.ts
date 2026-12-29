@@ -8,11 +8,14 @@ import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
+  readStepOutput,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
+
+// A page the service worker controls fetches through it, past `page.route`.
+test.use({ serviceWorkers: "block" })
 
 test.describe("workflow node — io.http", () => {
   test.beforeEach(async ({ page }) => {
@@ -35,13 +38,16 @@ test.describe("workflow node — io.http", () => {
     await openNodeInspector(page, "io.http")
     await expect(page.locator("#ins-method, [data-field=method]").first()).toBeVisible()
     await expect(page.locator("#ins-url, [data-field=url]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "io.http" })
+    await expectNodeEditSurvivesReload(page, wfId, "io.http")
   })
 
   test("manual run resolves through the intercepted route", async ({ page }) => {
     const wfId = await seedAndOpenWorkflow(page, "io-http")
     await triggerRun(page, { waitForStatus: false })
     await assertLatestRunStatus(page, wfId, "succeeded")
+    expect(await readStepOutput(page, wfId, "n_http")).toMatchObject({
+      status: 200,
+      body: { hello: "world" },
+    })
   })
 })

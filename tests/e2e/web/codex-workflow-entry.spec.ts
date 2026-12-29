@@ -36,10 +36,7 @@ test.describe("web — Codex-inspired workflow entry", () => {
   test("@smoke @critical browser chat persists selected project execution and exposes workflow controls", async ({
     page,
   }) => {
-    await page
-      .getByRole("complementary", { name: "Conversations" })
-      .getByRole("button", { name: /^Active workspace:/ })
-      .click()
+    await page.getByRole("button", { name: /^Active workspace:/ }).click()
     await page.getByTestId("workspace-switcher-manage").click()
 
     const workspaces = page.getByRole("dialog", { name: "Workspaces" })
@@ -96,9 +93,7 @@ test.describe("web — Codex-inspired workflow entry", () => {
         },
       })
 
-    const summary = page
-      .getByTestId("title-bar-outlet-actions")
-      .getByRole("button", { name: /^Task summary/ })
+    const summary = page.getByRole("button", { name: /^Task summary/ })
     if ((await summary.getAttribute("aria-expanded")) !== "true") await summary.click()
     await page
       .getByTestId("session-summary-card")

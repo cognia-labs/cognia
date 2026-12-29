@@ -1,24 +1,34 @@
 /**
- * E2E: ai.embed — editor + runtime through mock Anthropic /v1/embeddings.
+ * E2E: ai.embed — editor + runtime through the mock's OpenAI-style
+ * `/v1/embeddings`.
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
 import { resetCogniaDb } from "../../../helpers/db-reset"
-import { configureMockBaseUrls, seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
+import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
+  readStepOutput,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
+import { createMockAnthropicServer } from "../../../mocks/anthropic/server"
+
+// A page the service worker controls fetches through it, past `page.route`.
+test.use({ serviceWorkers: "block" })
 
 test.describe("workflow node — ai.embed", () => {
+  // Own instance: the shared one answers every spec that runs beside this one.
+  const model = createMockAnthropicServer()
+  test.beforeAll(() => model.start())
+  test.afterAll(() => model.stop())
+
   test.beforeEach(async ({ page }) => {
+    model.reset()
     await page.goto("/")
     await resetCogniaDb(page)
-    await configureMockBaseUrls(page, { anthropic: process.env.E2E_ANTHROPIC_BASE_URL! })
   })
 
   test("seeded ai.embed node renders + text field is editable", async ({ page }) => {
@@ -26,13 +36,23 @@ test.describe("workflow node — ai.embed", () => {
     await assertNodeOnCanvas(page, { kind: "ai.embed", label: "Embed" })
     await openNodeInspector(page, "ai.embed")
     await expect(page.locator("#ins-input, [data-field=input]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "ai.embed" })
+    await expectNodeEditSurvivesReload(page, wfId, "ai.embed")
   })
 
   test("manual run produces a vector via the mock /v1/embeddings endpoint", async ({ page }) => {
-    const wfId = await seedAndOpenWorkflow(page, "ai-embed")
+    // The node takes a provider, not an address, so its cloud endpoint is what
+    // gets answered here.
+    await page.route("https://api.openai.com/v1/embeddings", async (route) =>
+      route.fulfill({
+        response: await route.fetch({ url: `${model.baseUrl}/v1/embeddings` }),
+      })
+    )
+    const vector = Array.from({ length: 32 }, (_, i) => (i + 1) / 32)
+    model.setEmbeddingVector(vector)
+    const wfId = await seedAndOpenWorkflow(page, "ai-embed", { dimension: vector.length })
     await triggerRun(page, { waitForStatus: false })
     await assertLatestRunStatus(page, wfId, "succeeded")
+    expect(await readStepOutput(page, wfId, "n_embed")).toMatchObject({ vector, kind: "semantic" })
+    expect(model.embeddingsCalls).toHaveLength(1)
   })
 })

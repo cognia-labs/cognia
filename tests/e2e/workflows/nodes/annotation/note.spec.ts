@@ -7,9 +7,8 @@ import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — annotation.note", () => {
@@ -27,8 +26,7 @@ test.describe("workflow node — annotation.note", () => {
     await expect(page.locator("#ins-text, [data-field=text]").first()).toBeVisible()
     // The color picker uses radio buttons with `data-testid=note-color-<value>`.
     await expect(page.getByTestId(/note-color-/).first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "annotation.note" })
+    await expectNodeEditSurvivesReload(page, wfId, "annotation.note")
   })
 
   test("changing the color value flips the selected radio", async ({ page }) => {

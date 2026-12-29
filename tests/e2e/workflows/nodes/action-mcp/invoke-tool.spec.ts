@@ -9,9 +9,8 @@ import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — action.mcp.invokeTool — editor persistence", () => {
@@ -29,7 +28,6 @@ test.describe("workflow node — action.mcp.invokeTool — editor persistence", 
     await expect(page.locator("#ins-serverId, [data-field=serverId]").first()).toBeVisible()
     await expect(page.locator("#ins-toolName, [data-field=toolName]").first()).toBeVisible()
     await expect(page.locator("#ins-argsJson, [data-field=argsJson]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "action.mcp.invokeTool" })
+    await expectNodeEditSurvivesReload(page, wfId, "action.mcp.invokeTool")
   })
 })

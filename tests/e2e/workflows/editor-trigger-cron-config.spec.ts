@@ -10,6 +10,11 @@
 import { expect, test } from "@/tests/e2e/fixtures/test"
 import { resetCogniaDb } from "../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
+import {
+  openNodeInspector,
+  reopenAndAssertNode,
+  saveWorkflow,
+} from "../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — trigger.cron config", () => {
   test.beforeEach(async ({ page }) => {
@@ -32,16 +37,11 @@ test.describe("workflow editor — trigger.cron config", () => {
     await cronInput.fill("*/5 * * * *")
 
     // Save and wait for the dirty flag to clear.
-    await page.getByTestId("workflow-save").click()
-    await expect(page.getByTestId("workflow-save")).toBeDisabled({ timeout: 10_000 })
+    await saveWorkflow(page)
 
-    const crons = await page.evaluate(async (workflowId: string) => {
-      const { getDb } = await import("@/lib/db/schema")
-      const row = await getDb().workflows.get(workflowId)
-      return (row?.nodes ?? [])
-        .filter((node) => node.type === "trigger.cron")
-        .map((node) => (node.data.params as { cron?: string }).cron)
-    }, id)
-    expect(crons).toEqual(["*/5 * * * *"])
+    await reopenAndAssertNode(page, id, { kind: "trigger.cron" })
+    await expect(page.getByTestId("wf-node-trigger.cron")).toHaveCount(1)
+    await openNodeInspector(page, "trigger.cron")
+    await expect(cronInput).toHaveValue("*/5 * * * *")
   })
 })

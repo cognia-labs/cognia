@@ -306,7 +306,7 @@ async function installMobileBootstrapMode(
 
 // Only use on a freshly seeded disposable profile. Unlock alone can precede
 // this step, and AccountGate holds back the app until the key is acknowledged.
-async function acknowledgeFixtureRecoveryKey(page: Page): Promise<void> {
+export async function acknowledgeFixtureRecoveryKey(page: Page): Promise<void> {
   const recovery = page.getByRole("region", { name: "Save recovery key" })
   await recovery.getByRole("checkbox").check()
   await recovery.getByRole("button", { name: "Continue" }).click()

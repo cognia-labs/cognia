@@ -8,9 +8,8 @@ import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
 
@@ -28,8 +27,7 @@ test.describe("workflow node — action.connector.draft", () => {
     await openNodeInspector(page, "action.connector.draft")
     await expect(page.locator("#ins-sessionId, [data-field=sessionId]").first()).toBeVisible()
     await expect(page.locator("#ins-content, [data-field=content]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "action.connector.draft" })
+    await expectNodeEditSurvivesReload(page, wfId, "action.connector.draft")
   })
 
   test("manual run creates a Dexie draft row", async ({ page }) => {

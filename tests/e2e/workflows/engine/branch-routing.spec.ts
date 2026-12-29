@@ -10,28 +10,22 @@
  * chosen arm's node has a `step_completed` event and the other arm's node does
  * NOT — for both a truthy and a falsy condition.
  *
- * Routing fact under test (`lib/workflow/runtime/orchestrator.ts:533`): a node
+ * Routing fact under test (`lib/workflow/runtime/orchestrator.ts`): a node
  * returning `decision` skips outgoing edges whose `sourceHandle` ∉ the decision
- * set. `flow.branch` v1 returns `"true"` when the resolved `condition` is
- * truthy, `"false"` when falsy.
- *
- * Picking deterministic conditions is subtle: the expression resolver
- * (`lib/workflow/runtime/expression.ts`) is NOT a JS interpreter — it only does
- * scope lookups, so `{{ true }}` / `{{ 1 }}` resolve to `undefined` (falsy), and
- * a bare `"false"` string is a non-empty string (truthy), and an empty condition
- * is rejected before a run is even persisted. We therefore drive truthy off the
- * always-present trigger object (`{{ $trigger }}`) and falsy off a missing field
- * on it (`{{ $trigger.__absent }}`). Runs in the chromium PR CI job (no AI creds).
+ * set. `flow.branch` v2 returns `"true"` when its structured conditions hold
+ * and `"false"` otherwise. Runs in the chromium PR CI job (no AI creds).
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
 import { resetCogniaDb } from "../../helpers/db-reset"
+import { seedRawWorkflow } from "../../helpers/seed-workflow"
 import { readLatestRun } from "../../helpers/workflow-spec-helpers"
 
-/** Build a trigger → branch → {n_true, n_false} graph for the given condition. */
-function branchGraph(condition: string) {
+/** Build a trigger → branch → {n_true, n_false} graph that asks whether the
+ *  value set just before the branch equals `expected`. */
+function branchGraph(expected: string) {
   return {
-    name: `E2E branch routing (${condition || "empty"})`,
+    name: `E2E branch routing (${expected})`,
     nodes: [
       {
         id: "n_trigger",
@@ -41,11 +35,28 @@ function branchGraph(condition: string) {
         data: { label: "Manual", params: {} },
       },
       {
+        id: "n_value",
+        type: "flow.set",
+        typeVersion: 1,
+        position: { x: 180, y: 120 },
+        data: { label: "Value", params: { variable: "color", value: "green" } },
+      },
+      {
         id: "n_branch",
         type: "flow.branch",
-        typeVersion: 1,
+        typeVersion: 2,
         position: { x: 300, y: 120 },
-        data: { label: "Branch", params: { condition } },
+        data: {
+          label: "Branch",
+          params: {
+            conditions: {
+              combinator: "all",
+              conditions: [
+                { left: "{{ $node['n_value'].value }}", operator: "eq", right: expected },
+              ],
+            },
+          },
+        },
       },
       {
         id: "n_true",
@@ -63,23 +74,12 @@ function branchGraph(condition: string) {
       },
     ],
     edges: [
-      { id: "e0", source: "n_trigger", target: "n_branch" },
+      { id: "e0", source: "n_trigger", target: "n_value" },
+      { id: "e1", source: "n_value", target: "n_branch" },
       { id: "e_true", source: "n_branch", sourceHandle: "true", target: "n_true" },
       { id: "e_false", source: "n_branch", sourceHandle: "false", target: "n_false" },
     ],
   }
-}
-
-async function seed(page: import("@playwright/test").Page, condition: string): Promise<string> {
-  return page.evaluate(async (graph) => {
-    const w = window as Window & {
-      __cogniaSeedRawWorkflow?: (draft: unknown) => Promise<string>
-    }
-    if (typeof w.__cogniaSeedRawWorkflow !== "function") {
-      throw new Error("window.__cogniaSeedRawWorkflow is not wired")
-    }
-    return w.__cogniaSeedRawWorkflow(graph)
-  }, branchGraph(condition))
 }
 
 /** Step ids that emitted a `step_completed` event in the latest run. */
@@ -100,8 +100,8 @@ test.describe("workflow engine — branch routing", () => {
     await resetCogniaDb(page)
   })
 
-  test("a truthy condition runs only the true arm", async ({ page }) => {
-    const id = await seed(page, "{{ $trigger }}")
+  test("a condition that holds runs only the true arm", async ({ page }) => {
+    const id = await seedRawWorkflow(page, branchGraph("green"))
     await page.goto(`/workflows/editor?id=${id}`)
     await expect(page.getByTestId("workflow-canvas")).toBeVisible()
     await page.getByTestId("workflow-run").click()
@@ -115,9 +115,8 @@ test.describe("workflow engine — branch routing", () => {
     expect(done.has("n_false")).toBe(false)
   })
 
-  test("a falsy condition runs only the false arm", async ({ page }) => {
-    // A missing field on the trigger resolves to undefined → decision "false".
-    const id = await seed(page, "{{ $trigger.__absent }}")
+  test("a condition that does not hold runs only the false arm", async ({ page }) => {
+    const id = await seedRawWorkflow(page, branchGraph("red"))
     await page.goto(`/workflows/editor?id=${id}`)
     await expect(page.getByTestId("workflow-canvas")).toBeVisible()
     await page.getByTestId("workflow-run").click()

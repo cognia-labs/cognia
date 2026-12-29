@@ -15,6 +15,11 @@ test.describe("workflow editor — alignment overlay", () => {
   test("dragging a node toward another triggers vertical / horizontal guides", async ({ page }) => {
     await seedAndOpenWorkflow(page, "multi-step")
     await expect(page.getByTestId("workflow-canvas")).toBeVisible()
+    // The third node starts underneath the sidebar, where the mouse cannot
+    // reach it.
+    const sidebar = page.getByRole("button", { name: "Toggle sidebar" })
+    await sidebar.click()
+    await expect(sidebar).toHaveAttribute("aria-pressed", "false")
 
     const target = page.getByTestId("wf-node-ai.prompt").first()
     const targetBox = await target.boundingBox()
@@ -28,8 +33,10 @@ test.describe("workflow editor — alignment overlay", () => {
     await page.mouse.move(hBox.x + hBox.width / 2, hBox.y + hBox.height / 2)
     await page.mouse.down()
     await page.mouse.move(targetBox.x + targetBox.width / 2 + 2, hBox.y + 1, { steps: 12 })
-    // Mid-drag, at least one alignment guide should be visible.
-    await expect(page.getByTestId(/alignment-guide-/).first()).toBeVisible({ timeout: 5_000 })
+    // A guide is a straight SVG line, a box without a width or a height, so
+    // the overlay is what counts as visible.
+    await expect(page.getByTestId("alignment-overlay")).toBeVisible({ timeout: 5_000 })
+    await expect(page.getByTestId(/^alignment-guide-/)).not.toHaveCount(0)
     await page.mouse.up()
   })
 })

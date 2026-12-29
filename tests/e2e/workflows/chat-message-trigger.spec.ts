@@ -1,52 +1,37 @@
 /**
- * E2E: chat.message → workflow trigger.
+ * E2E: chat.message → workflow trigger, the half a browser can show.
  *
- * Verifies M2 wiring: `persistMessages` in `lib/db/messages.ts` fires the
- * `trigger.chat.message` trigger when a new user message lands. The headless
- * path (without Tauri) lets us assert that the chat UI mounts, the workflow
- * trigger registry initialises (provider mounts), and the audit tab is
- * accessible.
- *
- * Full coverage (chat send → workflow run → retrieval.search) requires:
- *   - The Tauri sidecar (the AI provider that consumes chat).
- *   - A seeded workflow with `trigger.chat.message`.
- *   - A seeded twin so `retrieval.search` over the twin domain has data to retrieve.
- *
- * Prereqs:
- *   pnpm dev   # :3000 must be running
- *   pnpx playwright install chromium
+ * `persistMessages` (`lib/db/messages.ts`) fires `trigger.chat.message` when a
+ * new user message lands. Here the runtime provider that listens for it has to
+ * mount with the app, and the templates a user starts such a workflow from have
+ * to be reachable. The send → run half needs the sidecar and lives in
+ * `tests/e2e/tauri/chat-message-trigger.spec.ts`.
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-
-const APP_BASE_URL = process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000"
+import { resetCogniaDb } from "../helpers/db-reset"
+import { openRoute } from "../helpers/wallpaper-legibility"
 
 test.describe("chat.message → workflow trigger", () => {
   test("home page mounts (WorkflowRuntimeProvider is wired without crashing)", async ({ page }) => {
     const errors: string[] = []
     page.on("pageerror", (err) => errors.push(err.message))
-    await page.goto(APP_BASE_URL, { waitUntil: "domcontentloaded" })
-    // If the provider crashed at mount, the body would be empty. Assert
-    // some chrome / shell is present.
-    await expect(page.locator("body")).toBeVisible()
-    // A provider mount failure typically surfaces as a pageerror; assert
-    // none escaped to the top level.
+    await page.goto("/")
+    await resetCogniaDb(page)
+    await page.goto("/")
+    // The provider wraps the app: a crash while it mounts leaves no home page.
+    await expect(page.getByTestId("welcome-composer")).toBeVisible({ timeout: 30_000 })
     expect(errors.filter((e) => /WorkflowRuntimeProvider|trigger-bridge/.test(e))).toEqual([])
   })
 
-  test("Settings → Workflows shows the Library + Templates tabs (M5 templates)", async ({
-    page,
-  }) => {
-    await page.goto(`${APP_BASE_URL}/?section=workflows&wfTab=templates`, {
-      waitUntil: "domcontentloaded",
-    })
-    // The templates tab renders the built-in gallery. We don't assert
-    // individual ids (those are flaky if seeds haven't run); we assert the
-    // section is mounted.
-    const sectionHeading = page.locator("h1, h2").first()
-    await expect(sectionHeading).toBeVisible({ timeout: 10_000 })
+  test("Settings → Workflows lists the built-in templates", async ({ page }) => {
+    // No reset: it would clear the templates, which are only seeded once.
+    await openRoute(page, "/settings?section=workflows&wfTab=templates")
+    await expect(page.getByRole("tab", { name: "Templates" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+      { timeout: 15_000 }
+    )
+    await expect(page.getByText("Hello world", { exact: true })).toBeVisible()
   })
-
-  // Full end-to-end flow with sidecar + workflow runtime now lives in
-  // tests/e2e/tauri/chat-message-trigger.spec.ts (PLAYWRIGHT_TAURI_DRIVER=1).
 })

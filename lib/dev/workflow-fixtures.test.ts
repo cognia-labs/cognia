@@ -4,6 +4,8 @@ import {
   type SeededWorkflowKind,
 } from "./workflow-fixtures"
 import { paramsSchemaFor } from "@/lib/workflow/nodes/params-schemas"
+import { evaluateWorkflowScript } from "@/lib/workflow/nodes/shared/script-runtime"
+import { resolveExpression } from "@/lib/workflow/runtime/expression"
 import {
   WORKFLOW_NODE_KINDS,
   type WorkflowNodeKind,
@@ -80,6 +82,47 @@ describe("workflow-fixtures", () => {
       }
     }
     expect(failures).toEqual([])
+  })
+
+  it("seeds a Code node whose script runs on the bindings the sandbox defines", async () => {
+    const code = buildWorkflowFixture("data-code").nodes?.find((node) => node.type === "data.code")
+    const params = code?.data.params as { code: string }
+    // The same bindings the data.code executor passes.
+    const run = (upstream: Record<string, unknown>) =>
+      evaluateWorkflowScript(params.code, { upstream, trigger: {}, params, staticData: {} })
+    await expect(run({})).resolves.toEqual({ doubled: 42 })
+    await expect(run({ n_trigger: { value: 4 } })).resolves.toEqual({ doubled: 8 })
+  })
+
+  it("seeds a loop whose source is a list and whose body sits inside it", async () => {
+    const nodes = buildWorkflowFixture("flow-loop").nodes!
+    const code = nodes.find((node) => node.type === "data.code")!
+    const items = await evaluateWorkflowScript(code.data.params.code as string, {
+      upstream: {},
+      trigger: {},
+      params: {},
+      staticData: {},
+    })
+    const loop = nodes.find((node) => node.type === "flow.loop")!
+    const source = resolveExpression(loop.data.params.source as string, {
+      upstream: { [code.id]: items },
+      trigger: { workflowId: "wf", kind: "trigger.manual", payload: {}, originAt: 0 },
+      staticData: {},
+      params: {},
+    })
+    expect(source).toEqual(["a", "b", "c"])
+    expect(nodes.find((node) => node.id === "n_body")?.parentId).toBe(loop.id)
+  })
+
+  it("replaces params of a fixture's only action", () => {
+    const baseURL = "http://127.0.0.1:4242/v1"
+    const params = buildWorkflowFixture("ai-prompt", { baseURL }).nodes?.[1]?.data.params
+    expect(params).toMatchObject({ provider: "anthropic", baseURL })
+    expect(buildWorkflowFixture("ai-prompt").nodes?.[1]?.data.params).not.toHaveProperty("baseURL")
+  })
+
+  it("refuses param overrides when it is unclear which action they are for", () => {
+    expect(() => buildWorkflowFixture("multi-step", { baseURL: "x" })).toThrow(/exactly one/)
   })
 
   it("covers every action.* / ai.* / flow.* / data.* / io.* / annotation.* / trigger.* kind via at least one fixture", () => {

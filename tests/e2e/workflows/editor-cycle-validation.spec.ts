@@ -3,13 +3,13 @@
  *
  * Seeds a workflow with a cycle (A → B → A) and asserts:
  *   1. The inspector shows the error badge for the cycle participants.
- *   2. The toolbar Run button is disabled because the orchestrator refuses
- *      to run a graph with validation issues.
- *   3. Save still succeeds (drafts are allowed dirty per canvas handleSave).
+ *   2. Running it is refused, with the reason, and leaves no run behind.
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
 import { resetCogniaDb } from "../helpers/db-reset"
+import { seedRawWorkflow } from "../helpers/seed-workflow"
+import { readRuns } from "../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — cycle validation", () => {
   test.beforeEach(async ({ page }) => {
@@ -18,37 +18,31 @@ test.describe("workflow editor — cycle validation", () => {
   })
 
   test("workflow with a cycle surfaces inspector + node error badges", async ({ page }) => {
-    await page.evaluate(async () => {
-      const { createWorkflow } = await import("@/lib/db/workflows")
-      const wf = await createWorkflow({
-        name: "Cycle",
-        nodes: [
-          {
-            id: "n_a",
-            type: "trigger.manual",
-            typeVersion: 1,
-            position: { x: 60, y: 80 },
-            data: { label: "A", params: {} },
-          },
-          {
-            id: "n_b",
-            type: "flow.set",
-            typeVersion: 1,
-            position: { x: 360, y: 80 },
-            data: { label: "B", params: { key: "k", value: "v" } },
-          },
-        ],
-        // Note: the cycle edge n_b → n_a will be added by validateConnection
-        // in real UX; here we directly persist the cycle to assert the
-        // validator + UI both flag it.
-        edges: [
-          { id: "e_ab", source: "n_a", target: "n_b" },
-          { id: "e_ba", source: "n_b", target: "n_a" },
-        ],
-      })
-      ;(window as { __seededId?: string }).__seededId = wf.id
+    const id = await seedRawWorkflow(page, {
+      name: "Cycle",
+      nodes: [
+        {
+          id: "n_a",
+          type: "trigger.manual",
+          typeVersion: 1,
+          position: { x: 60, y: 80 },
+          data: { label: "A", params: {} },
+        },
+        {
+          id: "n_b",
+          type: "flow.set",
+          typeVersion: 1,
+          position: { x: 360, y: 80 },
+          data: { label: "B", params: { variable: "k", value: "v" } },
+        },
+      ],
+      // The editor refuses to draw n_b → n_a, so the cycle is stored directly:
+      // an import or an agent can still hand the editor such a graph.
+      edges: [
+        { id: "e_ab", source: "n_a", target: "n_b" },
+        { id: "e_ba", source: "n_b", target: "n_a" },
+      ],
     })
-    const id = await page.evaluate(() => (window as { __seededId?: string }).__seededId)
     await page.goto(`/workflows/editor?id=${id}`)
     await expect(page.getByTestId("workflow-canvas")).toBeVisible()
 
@@ -67,17 +61,8 @@ test.describe("workflow editor — cycle validation", () => {
       })
       .toBeGreaterThan(0)
 
-    // The Run button is disabled until the cycle is broken (validation
-    // gate in canvas.handleRun). Save remains enabled when dirty.
-    const runButton = page.getByTestId("workflow-run")
-    await expect(runButton).toBeVisible()
-    // Clicking Run shows a destructive toast referencing validation; we
-    // assert no run row gets created.
-    await runButton.click()
-    const runs = await page.evaluate(async () => {
-      const { getDb } = await import("@/lib/db/schema")
-      return getDb().workflowRuns.count()
-    })
-    expect(runs).toBe(0)
+    await page.getByTestId("workflow-run").click()
+    await expect(page.getByText("Can't run — fix errors first")).toBeVisible()
+    expect(await readRuns(page, id)).toEqual([])
   })
 })

@@ -177,6 +177,37 @@ describe("ExposeTestGlobals", () => {
     expect(await window.__cogniaReadRuns!(other)).toEqual(otherRuns)
   })
 
+  it("seeds a run with the steps it finished, in order", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    render(<ExposeTestGlobals />)
+    await waitFor(() => expect(window.__cogniaTestGlobalsReady).toBe(true))
+    const workflowId = await window.__cogniaSeedRawWorkflow!({ name: "Finished steps" })
+    await window.__cogniaSeedRun!(workflowId)
+    await window.__cogniaSeedRun!(workflowId, "running", ["n_a", "n_b"])
+    const runs = await window.__cogniaReadRuns!(workflowId)
+    const stepsOf = (status: string) =>
+      runs.find((run) => run.status === status)?.events.map((event) => [event.type, event.stepId])
+    expect(stepsOf("succeeded")).toEqual([])
+    expect(stepsOf("running")).toEqual([
+      ["step_completed", "n_a"],
+      ["step_completed", "n_b"],
+    ])
+  })
+
+  it("seeds a run the run pages can open: it carries the workflow it ran", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    render(<ExposeTestGlobals />)
+    await waitFor(() => expect(window.__cogniaTestGlobalsReady).toBe(true))
+    const workflowId = await window.__cogniaSeedWorkflow!("ai-prompt", { baseURL: "http://mock" })
+    const run = await getDb().workflowRuns.get(await window.__cogniaSeedRun!(workflowId))
+    expect(run).toMatchObject({
+      triggerKind: "trigger.manual",
+      workflowSnapshot: { id: workflowId, name: "E2E AI Prompt" },
+    })
+    expect(run?.workflowSnapshot.nodes[1].data.params).toMatchObject({ baseURL: "http://mock" })
+    await expect(window.__cogniaSeedRun!("wf_missing")).rejects.toThrow(/wf_missing/)
+  })
+
   it("restarts only a local desktop transport and preserves an active remote", async () => {
     process.env.NEXT_PUBLIC_E2E = "1"
     render(<ExposeTestGlobals />)

@@ -1,11 +1,17 @@
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { ensureCogniaAccount, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
+import {
+  acknowledgeFixtureRecoveryKey,
+  ensureCogniaAccount,
+  setCogniaSettings,
+  waitForTestGlobals,
+} from "../helpers/db-reset"
 
 /**
  * The chat row's width budget (ADR-0214, D5): whatever the window, the open
  * dock never squeezes the conversation under `CHAT_MIN_PX`, and the summary
- * card stays on screen. The dock floats when its floor and the chat no longer
- * fit beside the expanded sidebar; navigation must preserve that sidebar.
+ * card stays on screen without covering a message. The dock floats when its
+ * floor and the chat no longer fit beside the expanded sidebar; navigation must
+ * preserve that sidebar.
  */
 
 const CHAT_MIN_PX = 420
@@ -28,6 +34,7 @@ async function openConversation(page: Page) {
   await ensureCogniaAccount(page)
   await page.goto("about:blank")
   await page.goto("/")
+  await acknowledgeFixtureRecoveryKey(page)
   await waitForTestGlobals(page, 30_000)
   await setCogniaSettings(page, {
     onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-12T00:00:00.000Z" },
@@ -42,6 +49,15 @@ async function openConversation(page: Page) {
   await waitForTestGlobals(page, 30_000)
   const disableHud = page.getByRole("button", { name: "Disable HUD", exact: true })
   if (await disableHud.isVisible()) await disableHud.click()
+}
+
+/** With the title bar on, its toggle owns the conversation list. */
+async function expectSidebarExpanded(page: Page) {
+  await expect(page.getByRole("button", { name: "Toggle Sidebar", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  )
+  await expect(page.getByRole("complementary", { name: "Conversations" })).toBeVisible()
 }
 
 function stage(page: Page) {
@@ -62,9 +78,7 @@ test("@smoke the open dock keeps the chat readable from 1600px down to a tablet"
     const dock = page.getByTestId("artifact-workspace-dock")
     if (width === 1024) await expect(dock).toHaveAttribute("data-dock-overlay", "true")
     else await expect(dock).not.toHaveAttribute("data-dock-overlay", /.*/)
-    await expect(
-      page.getByRole("button", { name: "Collapse conversation list", exact: true })
-    ).toBeVisible()
+    await expectSidebarExpanded(page)
     await expect
       .poll(async () => (await page.getByTestId("artifact-dock-wrapper").boundingBox())?.width)
       .toBeGreaterThan(0)
@@ -97,7 +111,7 @@ test("@smoke entering a conversation from home preserves the expanded sidebar", 
   await page.getByRole("button", { name: "New conversation", exact: true }).first().click()
   await expect(page.getByTestId("welcome-composer")).toBeVisible()
   await page.setViewportSize({ width: 1024, height: 900 })
-  const conversation = page.getByRole("button", { name: "Narrow window task", exact: true })
+  const conversation = page.getByRole("button", { name: /^Narrow window task/ })
   await conversation.click()
 
   await expect(page.getByTestId("welcome-composer")).toBeHidden()
@@ -107,13 +121,11 @@ test("@smoke entering a conversation from home preserves the expanded sidebar", 
     "true"
   )
   await expect(conversation).toBeVisible()
-  await expect(
-    page.getByRole("button", { name: "Collapse conversation list", exact: true })
-  ).toBeVisible()
+  await expectSidebarExpanded(page)
   await page.screenshot({ path: test.info().outputPath("conversation-sidebar-preserved.png") })
 })
 
-test("@smoke the summary card stays on screen, and inside the stage when it floats", async ({
+test("@smoke the summary card stays on screen, and beside the messages when it docks", async ({
   page,
 }) => {
   for (const width of [1600, 1280, 1024]) {
@@ -124,15 +136,17 @@ test("@smoke the summary card stays on screen, and inside the stage when it floa
       .getByRole("button", { name: /^Task summary/ })
     const card = page.getByTestId("session-summary-card")
     if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click()
-    await expect(card).toBeVisible()
+    // Docked beside a chat of at least 960px, under its button otherwise.
+    await expect(card).toHaveAttribute("data-mode", width === 1024 ? "popover" : "dock")
     const box = (await card.boundingBox())!
     expect(box.x).toBeGreaterThanOrEqual(0)
     expect(box.y).toBeGreaterThanOrEqual(0)
     expect(box.x + box.width).toBeLessThanOrEqual(width)
     expect(box.y + box.height).toBeLessThanOrEqual(900)
-    if ((await card.getAttribute("data-mode")) === "float") {
+    if (width !== 1024) {
       const area = (await stage(page).boundingBox())!
-      expect(box.x).toBeGreaterThanOrEqual(area.x)
+      const messages = (await page.getByRole("log").boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(messages.x + messages.width)
       expect(box.x + box.width).toBeLessThanOrEqual(area.x + area.width)
       expect(box.y + box.height).toBeLessThanOrEqual(area.y + area.height)
     } else {

@@ -61,7 +61,13 @@ async function openNewChat(page: Page) {
 }
 
 test.describe("web — main chat lifecycle", () => {
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page }, testInfo) => {
+    // The @critical turns read their outcome from the perf HUD, which a
+    // production build shows only on request. It covers the corner the
+    // dictation toast uses, so that test goes without it.
+    if (testInfo.title.includes("@critical")) {
+      await page.addInitScript(() => window.localStorage.setItem("cogniaPerfHud", "1"))
+    }
     anthropic = createMockAnthropicServer()
     await anthropic.start()
     await configureStandaloneChat(page)
@@ -111,11 +117,16 @@ test.describe("web — main chat lifecycle", () => {
     await page.getByRole("button", { name: "Start voice input", exact: true }).click()
     await expect(page.getByText("先确认日", { exact: true })).toBeVisible()
     await expect(composer).toHaveValue("备注：")
-    expect(anthropic.messagesCalls).toHaveLength(0)
+    // The welcome page asks for its opening prompts on its own; only calls
+    // about the spoken words belong to dictation.
+    const dictationCalls = () =>
+      anthropic.messagesCalls.filter((call) => JSON.stringify(call.messages).includes("先确认日"))
+    expect(dictationCalls()).toHaveLength(0)
     await page.getByRole("button", { name: "Stop recording", exact: true }).click()
     await expect(composer).toHaveValue("备注：" + formatted, { timeout: 20_000 })
-    expect(anthropic.messagesCalls).toHaveLength(1)
-    expect(JSON.stringify(anthropic.messagesCalls[0].messages)).not.toContain("备注")
+    expect(dictationCalls()).toHaveLength(1)
+    // The draft around the dictation never leaves the page, in any call.
+    expect(JSON.stringify(anthropic.messagesCalls)).not.toContain("备注")
     // Closing More unmounts its controls. The toast must still restore this
     // welcome draft while the original textarea is mounted and unchanged.
     await page.getByRole("button", { name: "More controls", exact: true }).first().click()
@@ -202,6 +213,34 @@ test.describe("web — main chat lifecycle", () => {
     await expect(
       page.getByText(/mock-anthropic-echo:recovered.*recover after browser failure/i).first()
     ).toBeVisible({ timeout: 30_000 })
+  })
+
+  test("@critical a stop pressed before the reply starts ends the turn", async ({ page }) => {
+    anthropic.setMessagesScenario({
+      kind: "stream-text",
+      chunks: Array.from({ length: 5 }, (_, index) => `late-${index} `),
+      delayMs: 1_500,
+    })
+    const composer = await openNewChat(page)
+    // See the interruption below: the HUD would take the click.
+    await page.addStyleTag({ content: '[data-testid="perf-hud"] { pointer-events: none; }' })
+
+    await composer.fill("stop this turn at once")
+    await composer.press("Enter")
+    // The button is there from the first moment, while the turn is still being
+    // prepared and no request has left.
+    await page.getByTestId("composer-stop").first().click()
+    await expect(page.getByTestId("perf-hud-row-chat:turn:cancelled")).toBeVisible({
+      timeout: 10_000,
+    })
+
+    anthropic.setMessagesScenario({ kind: "echo", suffix: "after-stop" })
+    await composer.fill("send after an early stop")
+    await composer.press("Enter")
+    await expect(
+      page.getByText(/mock-anthropic-echo:after-stop.*send after an early stop/i).first()
+    ).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByText(/late-\d/)).toHaveCount(0)
   })
 
   test("@critical interrupts a live stream and completes a subsequent turn", async ({ page }) => {

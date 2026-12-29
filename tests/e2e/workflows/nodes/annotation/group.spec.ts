@@ -7,9 +7,8 @@ import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — annotation.group", () => {
@@ -22,12 +21,11 @@ test.describe("workflow node — annotation.group", () => {
     page,
   }) => {
     const wfId = await seedAndOpenWorkflow(page, "annotation-group")
-    await assertNodeOnCanvas(page, { kind: "annotation.group", label: "Group" })
+    await assertNodeOnCanvas(page, { kind: "annotation.group", label: "Stage A" })
     await openNodeInspector(page, "annotation.group")
     await expect(page.locator("#ins-title, [data-field=title]").first()).toBeVisible()
     await expect(page.locator("#ins-width, [data-field=width]").first()).toBeVisible()
     await expect(page.locator("#ins-height, [data-field=height]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "annotation.group" })
+    await expectNodeEditSurvivesReload(page, wfId, "annotation.group")
   })
 })

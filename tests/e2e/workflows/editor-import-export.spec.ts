@@ -1,7 +1,7 @@
 /**
  * E2E: JSON export → import round-trip.
  *
- * Build a workflow, click `workflow-export-json` to download the file,
+ * Build a workflow, export it from the toolbar's "More" menu,
  * read the download via Playwright's `download.path()`, then import the
  * same JSON through the hidden file input and assert the editor restored
  * the node + edge structure.
@@ -11,6 +11,7 @@ import { expect, test } from "@/tests/e2e/fixtures/test"
 import fs from "node:fs/promises"
 import { resetCogniaDb } from "../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
+import { pickToolbarMenuItem } from "../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — JSON import / export", () => {
   test.beforeEach(async ({ page }) => {
@@ -30,7 +31,7 @@ test.describe("workflow editor — JSON import / export", () => {
 
     // Trigger export and capture the download path.
     const downloadPromise = page.waitForEvent("download")
-    await page.getByTestId("workflow-export-json").click()
+    await pickToolbarMenuItem(page, "workflow-export-json")
     const download = await downloadPromise
     const downloadPath = await download.path()
     expect(downloadPath).toBeTruthy()

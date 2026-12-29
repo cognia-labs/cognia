@@ -7,6 +7,7 @@
 import { expect, test } from "@/tests/e2e/fixtures/test"
 import { resetCogniaDb } from "../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
+import { reopenAndAssertNode, saveWorkflow } from "../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — trigger.chat.message config", () => {
   test.beforeEach(async ({ page }) => {
@@ -23,14 +24,9 @@ test.describe("workflow editor — trigger.chat.message config", () => {
     await expect(page.getByTestId("workflow-inspector")).toBeVisible()
 
     // Save without filling characterId (defaults to "any chat").
-    await page.getByTestId("workflow-save").click()
-    await expect(page.getByTestId("workflow-save")).toBeDisabled({ timeout: 10_000 })
+    await saveWorkflow(page)
 
-    const chatTriggers = await page.evaluate(async (workflowId: string) => {
-      const { getDb } = await import("@/lib/db/schema")
-      const row = await getDb().workflows.get(workflowId)
-      return (row?.nodes ?? []).filter((node) => node.type === "trigger.chat.message").length
-    }, id)
-    expect(chatTriggers).toBe(1)
+    await reopenAndAssertNode(page, id, { kind: "trigger.chat.message" })
+    await expect(page.getByTestId("wf-node-trigger.chat.message")).toHaveCount(1)
   })
 })

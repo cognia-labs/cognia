@@ -71,7 +71,11 @@ declare global {
     __consentListenerGate?: { held: boolean; release: () => void }
     __cogniaResetDb?: () => Promise<void>
     __cogniaAccountUnlocked?: boolean
-    __cogniaSeedWorkflow?: (kind: SeededWorkflowKind) => Promise<string>
+    __cogniaSeedWorkflow?: (
+      kind: SeededWorkflowKind,
+      /** Replaces params of the fixture's only action. */
+      params?: Record<string, unknown>
+    ) => Promise<string>
     __cogniaSeedRawWorkflow?: (draft: unknown) => Promise<string>
     __cogniaDeleteWorkflow?: (workflowId: string) => Promise<void>
     __cogniaReadRuns?: (workflowId: string) => Promise<
@@ -202,7 +206,9 @@ declare global {
     __cogniaReadMobileOutbound?: () => Promise<MobileOutboundJobRow[]>
     __cogniaSeedRun?: (
       workflowId: string,
-      status?: "succeeded" | "failed" | "running"
+      status?: "succeeded" | "failed" | "running",
+      /** Steps the run reports as finished, in this order. */
+      completedStepIds?: string[]
     ) => Promise<string>
     __cogniaSetMockBaseUrls?: (urls: MockBaseUrls) => Promise<void>
     __cogniaMockBaseUrls?: MockBaseUrls
@@ -654,9 +660,9 @@ export function ExposeTestGlobals(): null {
           // once via __cogniaSetMockBaseUrls and expect them to stick.
         }
 
-        window.__cogniaSeedWorkflow = async (kind) => {
+        window.__cogniaSeedWorkflow = async (kind, params) => {
           const { createWorkflow } = await import("@/lib/db/workflows")
-          const draft = buildWorkflowFixture(kind)
+          const draft = buildWorkflowFixture(kind, params)
           const wf = await createWorkflow(draft)
           return wf.id
         }
@@ -1154,18 +1160,38 @@ export function ExposeTestGlobals(): null {
 
         window.__cogniaReadMobileOutbound = () => getDb().mobileOutboundQueue.toArray()
 
-        window.__cogniaSeedRun = async (workflowId, status = "succeeded") => {
+        window.__cogniaSeedRun = async (
+          workflowId,
+          status = "succeeded",
+          completedStepIds = []
+        ) => {
           const db = getDb()
+          const { getWorkflow } = await import("@/lib/db/workflows")
+          const workflow = await getWorkflow(workflowId)
+          if (!workflow) throw new Error(`No workflow ${workflowId} to seed a run for`)
           const id = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+          const now = Date.now()
           await db.workflowRuns.put({
             id,
             workflowId,
             status,
-            startedAt: Date.now(),
-            completedAt: status === "running" ? undefined : Date.now() + 1000,
-            // Older schema versions don't carry every field; the cast lets us
-            // seed a row that the run-list page can render without flake.
-          } as Parameters<typeof db.workflowRuns.put>[0])
+            triggerKind: "trigger.manual",
+            triggerPayload: {},
+            startedAt: now,
+            ...(status === "running" ? {} : { completedAt: now + 1000 }),
+            workflowSnapshot: workflow,
+          })
+          await db.workflowRunEvents.bulkPut(
+            completedStepIds.map((stepId, index) => ({
+              id: `${id}_step_${index}`,
+              runId: id,
+              stepId,
+              sequence: index + 1,
+              ts: now + index,
+              type: "step_completed" as const,
+              payload: { output: { ok: true } },
+            }))
+          )
           return id
         }
 

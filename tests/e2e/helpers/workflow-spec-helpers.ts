@@ -7,7 +7,8 @@
  * editor interactions (canvas, inspector, toolbar, run-history navigation).
  */
 
-import { expect, type Page } from "@playwright/test"
+import { expect, type Locator, type Page } from "@playwright/test"
+import { waitForTestGlobals } from "./db-reset"
 
 export interface NodeAssertion {
   /** The full kind string, e.g. "ai.prompt". */
@@ -16,17 +17,30 @@ export interface NodeAssertion {
   label?: string
 }
 
+/** Containers draw their own frame, named after the node's id. */
+const CONTAINER_TEST_IDS: Record<string, RegExp> = {
+  "flow.loop": /^wf-loop-container-/,
+  "annotation.group": /^wf-group-container-/,
+}
+
+function canvasNode(page: Page, kind: string): Locator {
+  return page.getByTestId(CONTAINER_TEST_IDS[kind] ?? `wf-node-${kind}`).first()
+}
+
 /** Assert the named workflow node renders on the canvas. */
 export async function assertNodeOnCanvas(page: Page, node: NodeAssertion): Promise<void> {
-  await expect(page.getByTestId(`wf-node-${node.kind}`).first()).toBeVisible({ timeout: 15_000 })
+  await expect(canvasNode(page, node.kind)).toBeVisible({ timeout: 15_000 })
   if (node.label) {
-    await expect(page.getByTestId(`wf-node-${node.kind}`).first()).toContainText(node.label)
+    await expect(canvasNode(page, node.kind)).toContainText(node.label)
   }
 }
 
 /** Click the first node of the given kind so the inspector opens. */
 export async function openNodeInspector(page: Page, kind: string): Promise<void> {
-  await page.getByTestId(`wf-node-${kind}`).first().click()
+  // A container's middle belongs to the nodes inside it; its header is its own.
+  await canvasNode(page, kind).click(
+    kind in CONTAINER_TEST_IDS ? { position: { x: 60, y: 16 } } : {}
+  )
   await expect(page.getByTestId("workflow-inspector")).toBeVisible()
 }
 
@@ -85,11 +99,34 @@ export async function expectInspectorFieldValue(
   await expect(scopedEditable).toContainText(value)
 }
 
-/** Click the toolbar Save button and wait for the saved badge to flash. */
+/** Save the unsaved change through the toolbar. Save is only offered while
+ *  there is one, so a spec has to edit something before it calls this. */
 export async function saveWorkflow(page: Page): Promise<void> {
-  const saveBtn = page.getByTestId("workflow-save")
-  await expect(saveBtn).toBeVisible()
-  await saveBtn.click()
+  await page.getByTestId("workflow-save").click()
+  await expect(
+    page.getByTestId("workflow-toolbar").getByText("Saved", { exact: true })
+  ).toBeVisible()
+}
+
+/** Pick an item of the toolbar's "More" menu by its test id. */
+export async function pickToolbarMenuItem(page: Page, itemTestId: string): Promise<void> {
+  await page.getByTestId("workflow-overflow").click()
+  await page.getByTestId(itemTestId).click()
+}
+
+/** Edit the node whose inspector is open, save, and expect the edit back after
+ *  a reload. The name is the one field every node kind has. */
+export async function expectNodeEditSurvivesReload(
+  page: Page,
+  workflowId: string,
+  kind: string
+): Promise<void> {
+  const name = page.getByTestId("workflow-inspector").locator("#ins-label")
+  await name.fill(`${kind} edited`)
+  await saveWorkflow(page)
+  await reopenAndAssertNode(page, workflowId, { kind })
+  await openNodeInspector(page, kind)
+  await expect(name).toHaveValue(`${kind} edited`)
 }
 
 /** Click the toolbar Run button. Optionally wait for a run-status indicator. */
@@ -128,12 +165,11 @@ export interface RunRecord {
 /** Read every run for a workflow (oldest → newest) directly from Dexie,
  *  including the embedded events. Use this to assert REAL run outcomes —
  *  status, output, which branch arm ran, iteration counts — instead of the
- *  weak "some status pill is visible somewhere" check. Reuses the proven
- *  `import("@/lib/db/schema")` page-context pattern. */
+ *  weak "some status pill is visible somewhere" check. */
 export async function readRuns(page: Page, workflowId: string): Promise<RunRecord[]> {
-  // Routes through the `__cogniaReadRuns` bridge (runs in the app bundle).
-  // A raw `page.evaluate(import("@/lib/db/schema"))` does NOT resolve the `@/`
-  // alias under Turbopack dev, so the bridge is the only reliable reader.
+  // Routes through the `__cogniaReadRuns` bridge (runs in the app bundle),
+  // which a new document wires some time after the editor is usable.
+  await waitForTestGlobals(page, 30_000)
   return page.evaluate(async (wfId) => {
     const w = window as Window & {
       __cogniaReadRuns?: (id: string) => Promise<RunRecord[]>
@@ -149,6 +185,27 @@ export async function readRuns(page: Page, workflowId: string): Promise<RunRecor
 export async function readLatestRun(page: Page, workflowId: string): Promise<RunRecord | null> {
   const runs = await readRuns(page, workflowId)
   return runs.length ? runs[runs.length - 1] : null
+}
+
+/** What a step of the latest run put out when it completed; undefined if it never did. */
+export async function readStepOutput(
+  page: Page,
+  workflowId: string,
+  stepId: string
+): Promise<unknown> {
+  const run = await readLatestRun(page, workflowId)
+  const completed = run?.events.find((e) => e.type === "step_completed" && e.stepId === stepId)
+  return (completed?.payload as { output?: unknown } | undefined)?.output
+}
+
+/** Publish through the editor, so the workflow has a version a formal run can use. */
+export async function publishWorkflow(page: Page, workflowId: string): Promise<void> {
+  await page.goto(`/workflows/editor?id=${workflowId}`)
+  await expect(page.getByTestId("workflow-canvas")).toBeVisible()
+  await page.getByTestId("context-workbench").getByRole("button", { name: "Open panel" }).click()
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click()
+  await page.getByTestId("workflow-publish-button").click()
+  await expect(page.getByTestId("deployment-summary")).toBeVisible()
 }
 
 /** Navigate to the workflow's runs page and assert the most recent run row

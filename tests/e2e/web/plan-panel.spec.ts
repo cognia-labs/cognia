@@ -1,11 +1,11 @@
 /**
- * E2E: the dock's Plan panel (document-first plan surface).
+ * E2E: a conversation's plans in the dock's Tasks panel.
  *
  * Seeds a real session + AgentPlan rows through the dev bridge, opens the
- * plan panel from the workbench rail, and verifies the shipped contract:
- * markdown body rendered with the step list embedded, inline autosave that
- * persists through `updatePlanDraft`, a history selector that flips terminal
- * plans to read-only with their event trail.
+ * Tasks panel from the dock, and verifies the shipped contract: the open plan
+ * as a markdown document with its step list embedded, inline autosave that
+ * persists through `updatePlanDraft`, and earlier plans that open read-only
+ * with their event trail.
  */
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
@@ -64,7 +64,7 @@ async function prepareSessionWithPlans(page: Page) {
   return seeded
 }
 
-async function openPlanPanel(page: Page) {
+async function openTasksPanel(page: Page) {
   // On web the title-bar layout controls are off by default; the dock opens
   // from the chat header's artifacts affordance. The dev server's Next.js
   // dev-tools portal overlays that header corner and swallows pointer events —
@@ -74,8 +74,8 @@ async function openPlanPanel(page: Page) {
   // Panels open from the dock's New Tab page (ADR-0214): `+`, then the tool.
   await page.getByTestId("dock-tab-new").click()
   await page.getByTestId("dock-new-tab-more-tools").click()
-  await page.getByRole("menuitem", { name: "Plan", exact: true }).click()
-  await expect(page.getByTestId("plan-panel")).toBeVisible({ timeout: 10_000 })
+  await page.getByRole("menuitem", { name: "Tasks", exact: true }).click()
+  await expect(page.getByTestId("session-tasks-panel")).toBeVisible({ timeout: 10_000 })
 }
 
 test.describe("web — plan panel", () => {
@@ -86,12 +86,12 @@ test.describe("web — plan panel", () => {
     page,
   }) => {
     const seeded = await prepareSessionWithPlans(page)
-    await openPlanPanel(page)
+    await openTasksPanel(page)
 
     // Scope everything inside the panel: the same document surface also
     // renders in the transcript's approval card for the awaiting_approval
     // plan, so bare testids would resolve twice.
-    const panel = page.getByTestId("plan-panel")
+    const panel = page.getByTestId("session-tasks-panel")
 
     // The document surface: markdown prose + embedded editable step rows,
     // plus the TOC strip for multi-section bodies.
@@ -117,17 +117,19 @@ test.describe("web — plan panel", () => {
       )
       .toBe("Audit every call site")
 
-    // History: the selector lists both plans; the terminal one is read-only
-    // and shows its event trail.
-    const history = panel.getByTestId("plan-panel-history")
-    await expect(history.locator("option")).toHaveCount(2)
-    await history.selectOption(seeded.done)
-    await expect(panel.getByTestId("plan-doc-step-0")).toHaveCount(0)
-    await expect(panel.getByText("Old step")).toBeVisible()
-    await expect(panel.getByTestId("plan-doc-events")).toContainText(/created/i)
+    // The finished plan sits below the open one: closed at first, then
+    // read-only with its event trail.
+    const earlier = panel.getByTestId("session-tasks-earlier-plan")
+    await expect(earlier).toHaveCount(1)
+    await expect(earlier.getByText("Old step")).toHaveCount(0)
+    await earlier.getByRole("button", { name: /^Retired plan/ }).click()
+    await expect(earlier.getByText("Old step")).toBeVisible()
+    await expect(earlier.getByTestId("plan-doc-step-0")).toHaveCount(0)
+    await expect(earlier.getByTestId("plan-doc-events")).toContainText(/created/i)
 
-    // Back to the open plan: editing is available again.
-    await history.selectOption(seeded.open)
-    await expect(panel.getByTestId("plan-doc-step-0")).toHaveValue("Audit every call site")
+    // The open plan stays editable beside it, with the edit it was given.
+    await expect(
+      panel.getByTestId("session-tasks-plan").getByTestId("plan-doc-step-0")
+    ).toHaveValue("Audit every call site")
   })
 })

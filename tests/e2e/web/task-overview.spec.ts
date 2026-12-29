@@ -15,6 +15,14 @@ async function openOverview(page: Page) {
   await expect(page.getByTestId("session-overview-panel")).toBeVisible()
 }
 
+/** Start the app again and open the conversation: a bare reload lands on the
+ *  welcome page (ADR-0270). */
+async function reopen(page: Page, sessionId: string) {
+  await page.goto("about:blank")
+  await page.goto(`/?session=${sessionId}`)
+  await waitForTestGlobals(page, 30_000)
+}
+
 async function prepareConversations(page: Page) {
   // This spec exercises the title bar itself — opt the web shell back into it
   // (`webTitleBarEnabled` is off by default). An init script runs before the
@@ -69,26 +77,29 @@ test("@smoke task summary opens from the title bar and hands off to the task ove
   await expect(page.getByTestId("title-bar-search-pill")).toHaveAttribute("data-compact", "true")
   await expect(page.getByTestId("title-bar-title")).toHaveCount(0)
   const rightControls = page.getByTestId("title-bar-right-chrome")
+  const sessionMenu = rightControls.getByRole("button", {
+    name: "Conversation actions",
+    exact: true,
+  })
   for (const control of [
-    rightControls.getByRole("button", { name: "Split view", exact: true }),
+    sessionMenu,
     rightControls.getByTestId("title-bar-search-pill"),
-    rightControls.getByTestId("title-bar-navigation-menu"),
+    rightControls.getByRole("button", { name: "Customize layout", exact: true }),
   ]) {
     await expect(control).toBeVisible()
     const box = await control.boundingBox()
     expect(box).not.toBeNull()
-    expect(box!.x).toBeGreaterThan(page.viewportSize()!.width * 0.8)
+    expect(box!.x).toBeGreaterThan(page.viewportSize()!.width * 0.75)
   }
-  await expect(page.getByTestId("title-bar-nav-arrows")).toHaveCount(0)
-  await page.getByTestId("title-bar-navigation-menu").click()
+  await expect(page.getByTestId("title-bar-nav-arrows")).toHaveCount(1)
   await expect(page.getByTestId("title-bar-nav-arrows")).toBeVisible()
-  // The sidebar projects the workspace switcher into the bar's start zone;
-  // opening compact navigation must not create a duplicate workspace chip.
-  const workspace = page.getByRole("banner").getByRole("button", { name: /^Active workspace:/ })
+  // The icon rail owns the workspace switcher; the bar must not repeat it.
+  const workspace = page.getByRole("button", { name: /^Active workspace:/ })
   await expect(workspace).toHaveCount(1)
   await expect(workspace).toBeVisible()
-  await page.keyboard.press("Escape")
-  await expect(page.getByTestId("title-bar-nav-arrows")).toHaveCount(0)
+
+  // Too narrow to dock the card beside the chat.
+  await page.setViewportSize({ width: 1180, height: 800 })
   const toggle = page.getByRole("button", { name: "Toggle Right Sidebar", exact: true })
   if ((await toggle.getAttribute("aria-pressed")) === "true") await toggle.click()
   await expect(toggle).toHaveAttribute("aria-pressed", "false")
@@ -96,8 +107,7 @@ test("@smoke task summary opens from the title bar and hands off to the task ove
   await expect(conversation).toBeVisible()
   const bounds = await conversation.boundingBox()
 
-  // At this width there is no room beside the chat column, so the card opens
-  // as a popover under its title-bar button rather than floating.
+  // The card opens as a popover under its title-bar button.
   const trigger = summaryTrigger(page)
   await expect(trigger).toBeVisible()
   await expect(trigger).toHaveAttribute("aria-expanded", "false")
@@ -112,8 +122,8 @@ test("@smoke task summary opens from the title bar and hands off to the task ove
   expect(cardBounds.y).toBeGreaterThanOrEqual(triggerBounds.y + triggerBounds.height)
   expect(cardBounds.x + cardBounds.width).toBeLessThanOrEqual(page.viewportSize()!.width)
   expect(cardBounds.y + cardBounds.height).toBeLessThanOrEqual(page.viewportSize()!.height)
-  // The project, the standing rows, and no column reserved for the card.
-  await expect(card.getByText("No workspace", { exact: true })).toBeVisible()
+  // The workspace, the standing rows, and no column reserved for the card.
+  await expect(card.getByText("Default", { exact: true })).toBeVisible()
   await expect(card.getByTestId("summary-row-changes")).toBeVisible()
   await expect(card.getByTestId("summary-sources")).toContainText("No sources used yet")
   await expect(page.locator("#session-summary-dock")).toHaveCount(0)
@@ -131,6 +141,10 @@ test("@smoke task summary opens from the title bar and hands off to the task ove
   await expect(
     page.getByRole("banner").getByText("Overview second task", { exact: true })
   ).toBeVisible()
+  // With a second conversation open there is something to split with.
+  await sessionMenu.click()
+  await expect(page.getByRole("menuitem", { name: "Split view", exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
   await openOverview(page)
   await expect(card).toBeHidden()
   await expect(toggle).toHaveAttribute("aria-pressed", "true")
@@ -141,37 +155,36 @@ test("@smoke task summary opens from the title bar and hands off to the task ove
   ).toBeVisible()
 })
 
-test("@smoke task summary floats beside a wide chat and stays out of the column", async ({
+test("@smoke task summary docks beside a wide chat and stays off its messages", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1920, height: 1080 })
-  await prepareConversations(page)
+  const sessions = await prepareConversations(page)
   const toggle = page.getByRole("button", { name: "Toggle Right Sidebar", exact: true })
   if ((await toggle.getAttribute("aria-pressed")) === "true") await toggle.click()
   const trigger = summaryTrigger(page)
   const card = page.getByTestId("session-summary-card")
-  // Shown without being asked: there is room in the gutter.
+  // Shown without being asked: there is room beside the chat.
   await expect(card).toBeVisible()
-  await expect(card).toHaveAttribute("data-mode", "float")
+  await expect(card).toHaveAttribute("data-mode", "dock")
   await expect(trigger).toHaveAttribute("aria-expanded", "true")
   const stage = page.locator('[data-slot="chat-surface-stage"]').first()
   await expect
     .poll(async () => {
       const box = await card.boundingBox()
       const area = await stage.boundingBox()
-      if (!box || !area) return false
-      // The chat column is centred on the stage and capped at 52rem (832px).
-      const columnRight = area.x + (area.width + Math.min(area.width, 832)) / 2
+      const messages = await page.getByRole("log").boundingBox()
+      if (!box || !area || !messages) return false
       return (
         box.x + box.width <= area.x + area.width &&
         box.y >= area.y &&
         box.y + box.height <= area.y + area.height &&
-        // Beside the centred column, never over it.
-        box.x >= columnRight
+        // Beside the messages, never over them.
+        box.x >= messages.x + messages.width
       )
     })
     .toBe(true)
-  await page.screenshot({ path: test.info().outputPath("task-summary-float.png"), fullPage: true })
+  await page.screenshot({ path: test.info().outputPath("task-summary-dock.png"), fullPage: true })
 
   await trigger.click()
   await expect(card).toBeHidden()
@@ -182,20 +195,19 @@ test("@smoke task summary floats beside a wide chat and stays out of the column"
   await page.getByRole("menuitem", { name: "Hide card", exact: true }).click()
   await expect(card).toBeHidden()
 
-  // Narrowing the window turns the floating card back into the popover.
-  await page.setViewportSize({ width: 1280, height: 800 })
+  // Narrowing the window turns the docked card back into the popover.
+  await page.setViewportSize({ width: 1180, height: 800 })
   await expect(card).toBeHidden()
   await trigger.click()
   await expect(card).toHaveAttribute("data-mode", "popover")
 
-  // A row hidden from the card's menu stays hidden after a reload.
+  // A row hidden from the card's menu stays hidden after a restart.
   await expect(card.getByTestId("summary-row-changes")).toBeVisible()
   await card.getByRole("button", { name: "Summary card options", exact: true }).click()
   await page.getByRole("menuitem", { name: /^Changes/ }).hover()
   await page.getByRole("menuitemradio", { name: "Hidden", exact: true }).click()
   await expect(card.getByTestId("summary-row-changes")).toHaveCount(0)
-  await page.reload()
-  await waitForTestGlobals(page, 30_000)
+  await reopen(page, sessions.first.sessionId)
   await summaryTrigger(page).click()
   await expect(card).toBeVisible()
   await expect(card.getByTestId("summary-sources")).toBeVisible()
@@ -205,7 +217,7 @@ test("@smoke task summary floats beside a wide chat and stays out of the column"
 test("@smoke the dock's one tab strip switches, closes and remembers its tabs", async ({
   page,
 }) => {
-  await prepareConversations(page)
+  const sessions = await prepareConversations(page)
   await openOverview(page)
   const strip = page.getByRole("tablist", { name: "Open in this task", exact: true })
   await expect(strip.getByRole("tab", { name: "Task overview", exact: true })).toHaveAttribute(
@@ -234,9 +246,8 @@ test("@smoke the dock's one tab strip switches, closes and remembers its tabs", 
   )
   await page.screenshot({ path: test.info().outputPath("dock-tab-strip.png"), fullPage: true })
 
-  // The tabs are this conversation's: a reload brings them back.
-  await page.reload()
-  await waitForTestGlobals(page, 30_000)
+  // The tabs are this conversation's: they are back after a restart.
+  await reopen(page, sessions.first.sessionId)
   await openOverview(page)
   await expect(strip.getByRole("tab", { name: "Run Context", exact: true })).toBeVisible()
   await expect(strip.getByRole("tab", { name: "Task overview", exact: true })).toHaveAttribute(

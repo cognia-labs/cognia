@@ -178,7 +178,7 @@ async function configureLiveVoice(
 
   // Save through the real web keyring UI. Use the in-app route so the unlocked
   // account and the lazily loaded provider-key mirror stay in memory.
-  const openSettings = page.getByRole("button", { name: "Settings", exact: true })
+  const openSettings = page.getByRole("button", { name: "Open settings", exact: true })
   await expect(openSettings).toBeVisible({ timeout: 30_000 })
   await openSettings.click()
   await expect(page).toHaveURL(/\/settings/)
@@ -200,6 +200,8 @@ async function configureLiveVoice(
 
 async function openNewChat(page: Page): Promise<void> {
   await page.getByRole("button", { name: "New conversation" }).first().click()
+  // The welcome composer keeps its voice controls under More (ADR-0270).
+  await page.getByRole("button", { name: "More controls", exact: true }).click()
   await expect(page.getByRole("button", { name: "Start live voice" })).toBeVisible({
     timeout: 30_000,
   })
@@ -299,13 +301,13 @@ test.describe("web — live voice closed loop", () => {
     await page.getByRole("button", { name: "Start live voice" }).click()
     await expect(page.getByText("Listening…", { exact: true })).toBeVisible()
     const first = provider.sockets[0]
-    first.send(
-      JSON.stringify({
-        type: "conversation.item.input_audio_transcription.completed",
-        item_id: "user-1",
-        transcript: "first realtime turn",
-      })
-    )
+    const userTurn = JSON.stringify({
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "user-1",
+      transcript: "first realtime turn",
+    })
+    first.send(userTurn)
+    first.send(userTurn)
     first.send(
       JSON.stringify({
         type: "response.output_audio_transcript.done",
@@ -326,7 +328,19 @@ test.describe("web — live voice closed loop", () => {
         .getByText("first realtime turn", { exact: true })
     ).toBeVisible()
     await expect(page.getByText("first realtime answer", { exact: true })).toBeVisible()
-    const composer = page.getByRole("textbox", { name: /message/i, includeHidden: true }).first()
+    // The call keeps its own transcript; a turn reaches the message box when
+    // the person puts it there.
+    const composer = page.getByRole("textbox", {
+      name: "Message",
+      exact: true,
+      includeHidden: true,
+    })
+    await expect(composer).toHaveValue("")
+    await page
+      .getByRole("dialog", { name: "Live voice" })
+      .getByRole("button", { name: "Insert into conversation input" })
+      .first()
+      .click()
     await expect(composer).toHaveValue("first realtime turn")
 
     first.send(
@@ -357,24 +371,19 @@ test.describe("web — live voice closed loop", () => {
     await expect(page.getByText("Reconnecting…", { exact: true })).toBeVisible()
     await expect.poll(() => provider.sockets.length).toBe(2)
     await expect(page.getByText("Listening…", { exact: true })).toBeVisible()
+    // Item ids are only unique within one connection: a repeat on the old one
+    // was the same turn, the same id on the new one is something else said.
     provider.sockets[1].send(
       JSON.stringify({
         type: "conversation.item.input_audio_transcription.completed",
         item_id: "user-1",
-        transcript: "first realtime turn",
+        transcript: "said after the reconnect",
       })
     )
-    await expect(
-      page
-        .getByRole("dialog", { name: "Live voice" })
-        .getByText("first realtime turn", { exact: true })
-    ).toBeVisible()
+    const call = page.getByRole("dialog", { name: "Live voice" })
+    await expect(call.getByText("said after the reconnect", { exact: true })).toHaveCount(1)
+    await expect(call.getByText("first realtime turn", { exact: true })).toHaveCount(1)
     await expect(composer).toHaveValue("first realtime turn")
-    await expect(
-      page
-        .getByRole("dialog", { name: "Live voice" })
-        .getByText("first realtime turn", { exact: true })
-    ).toHaveCount(1)
     expect(provider.sockets).toHaveLength(2)
   })
 

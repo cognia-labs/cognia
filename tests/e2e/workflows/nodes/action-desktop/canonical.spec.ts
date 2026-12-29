@@ -9,9 +9,8 @@ import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
 } from "../../../helpers/workflow-spec-helpers"
 
 const CASES = [
@@ -53,8 +52,7 @@ test.describe("workflow nodes — canonical desktop automation", () => {
       const workflowId = await seedAndOpenWorkflow(page, fixture)
       await assertNodeOnCanvas(page, { kind, label })
       await openNodeInspector(page, kind)
-      await saveWorkflow(page)
-      await reopenAndAssertNode(page, workflowId, { kind })
+      await expectNodeEditSurvivesReload(page, workflowId, kind)
     })
   }
 })

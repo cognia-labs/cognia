@@ -8,9 +8,8 @@ import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
 
@@ -28,8 +27,7 @@ test.describe("workflow node — action.skill.upsert", () => {
     await openNodeInspector(page, "action.skill.upsert")
     await expect(page.locator("#ins-name, [data-field=name]").first()).toBeVisible()
     await expect(page.locator("#ins-content, [data-field=content]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "action.skill.upsert" })
+    await expectNodeEditSurvivesReload(page, wfId, "action.skill.upsert")
   })
 
   test("manual run upserts a Dexie skills row", async ({ page }) => {

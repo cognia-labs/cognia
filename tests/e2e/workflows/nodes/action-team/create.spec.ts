@@ -8,9 +8,8 @@ import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
 
@@ -28,8 +27,7 @@ test.describe("workflow node — action.team.create", () => {
     await openNodeInspector(page, "action.team.create")
     await expect(page.locator("#ins-name, [data-field=name]").first()).toBeVisible()
     await expect(page.locator("#ins-description, [data-field=description]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "action.team.create" })
+    await expectNodeEditSurvivesReload(page, wfId, "action.team.create")
   })
 
   test("manual run creates a Dexie teams row", async ({ page }) => {

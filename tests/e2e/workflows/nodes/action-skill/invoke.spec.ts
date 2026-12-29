@@ -8,9 +8,8 @@ import { seedAndOpenWorkflow, seedSkill } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
 
@@ -27,8 +26,7 @@ test.describe("workflow node — action.skill.invoke", () => {
     await assertNodeOnCanvas(page, { kind: "action.skill.invoke", label: "Invoke" })
     await openNodeInspector(page, "action.skill.invoke")
     await expect(page.locator("#ins-skillIds, [data-field=skillIds]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "action.skill.invoke" })
+    await expectNodeEditSurvivesReload(page, wfId, "action.skill.invoke")
   })
 
   test("manual run resolves through the seeded skill", async ({ page }) => {
