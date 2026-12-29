@@ -22,9 +22,14 @@
  */
 
 import type { ContextContribution, ContextTurnContext } from "@/lib/modules/manifest-types"
-import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
+import {
+  resolveMemoryConfig,
+  type Memory,
+  type MemoryReaderContext,
+} from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryRecallSources, ProjectContinuitySources } from "@/types/memory/context-sources"
 import { readProjectMemoryPolicy, resolveAgentMemoryPolicy } from "./agent-policy"
+import { noteMemoriesUsed } from "./runtime/note-memories-used"
 import { resolveMemoryAgentNamespace } from "./twin-namespace"
 import type { ApplyMemoryContextDeps } from "@cognia/memory/retrieve"
 import type { PersonalMemoryContextDeps } from "./runtime/build-deps"
@@ -105,10 +110,32 @@ async function memoryInputs(ctx: ContextTurnContext) {
     agentPolicy: ctx.agent?.memoryPolicy,
     projectPolicy: readProjectMemoryPolicy(project),
   })
+  const readableScopes = new Set(policy.readableScopes)
+  const readable = (memories: Memory[]) =>
+    memories.filter((memory) => readableScopes.has(memory.scope))
+  // One reader for both sections: whichever row wins a key wins it for the
+  // whole prompt, so the personal section and the project section can never
+  // give the model two current answers to one question.
+  const reader: MemoryReaderContext = {
+    characterId: ctx.agent?.id,
+    projectId,
+    agentId: resolveMemoryAgentNamespace({
+      targetAgentId: scope.targetAgentId,
+      twinId: ctx.agent?.twinId,
+      characterId: ctx.agent?.id,
+    }),
+    branch: scope.branch,
+    path: scope.path,
+  }
+  const scopedDeps: PersonalMemoryContextDeps = {
+    ...deps,
+    loadCandidates: async (candidateReader) => readable(await deps.loadCandidates(candidateReader)),
+    loadProcedural: async (candidateReader) => readable(await deps.loadProcedural(candidateReader)),
+  }
   // Every retrieval domain embeds with the one retrieval model, so the query
   // vector the turn already computed is memory's too.
   const shareQueryEmbedding = Boolean(ctx.query.embedding)
-  return { deps, query, config, policy, scope, projectId, shareQueryEmbedding }
+  return { deps: scopedDeps, query, config, policy, reader, projectId, shareQueryEmbedding }
 }
 
 export const contributions: readonly ContextContribution[] = [
@@ -120,7 +147,7 @@ export const contributions: readonly ContextContribution[] = [
     produce: async (ctx) => {
       const inputs = await memoryInputs(ctx)
       if (!inputs) return null
-      const { deps, query, config, policy, scope, projectId, shareQueryEmbedding } = inputs
+      const { deps, query, config, policy, reader, shareQueryEmbedding } = inputs
       await import("@/lib/db/memory-governance")
         .then(({ appendMemoryAuditEvent }) =>
           appendMemoryAuditEvent({
@@ -132,27 +159,9 @@ export const contributions: readonly ContextContribution[] = [
         .catch(() => undefined)
       if (!policy.canRecall) return null
       const { memoryEngine } = await import("./runtime/engine")
-      const readableScopes = new Set(policy.readableScopes)
-      const scopedDeps: ApplyMemoryContextDeps = {
-        ...deps,
-        loadCandidates: async (reader) =>
-          (await deps.loadCandidates(reader)).filter((memory) => readableScopes.has(memory.scope)),
-        loadProcedural: async (reader) =>
-          (await deps.loadProcedural(reader)).filter((memory) => readableScopes.has(memory.scope)),
-      }
       const result = await memoryEngine.applyContext({
         userMessage: query,
-        reader: {
-          characterId: ctx.agent?.id,
-          projectId,
-          agentId: resolveMemoryAgentNamespace({
-            targetAgentId: scope.targetAgentId,
-            twinId: ctx.agent?.twinId,
-            characterId: ctx.agent?.id,
-          }),
-          branch: scope.branch,
-          path: scope.path,
-        },
+        reader,
         topK: config.retrievalTopK,
         relevanceFloor: config.relevanceFloor,
         maxTokens: config.recallTokenBudget,
@@ -162,10 +171,13 @@ export const contributions: readonly ContextContribution[] = [
         // Reuse the turn's query embedding only when memory shares Twin's
         // embedding model; dedicated custom memory embedders compute their own.
         ...(shareQueryEmbedding ? { precomputedQueryEmbedding: [...ctx.query.embedding!] } : {}),
-        deps: scopedDeps,
+        deps,
       })
-      if (result.systemPromptSection?.trim())
-        await deps.markInjectedMemories?.(result.snapshot.memoryRefs.map((ref) => ref.id))
+      if (result.systemPromptSection?.trim()) {
+        const ids = result.snapshot.memoryRefs.map((ref) => ref.id)
+        await deps.markInjectedMemories?.(ids)
+        noteMemoriesUsed(ids)
+      }
       const handoff: RecallHandoff = { limit: result.budget.limit, used: result.budget.used }
       const reported =
         result.retrievedMemories.length > 0 || result.proceduralCount > 0 || result.degraded
@@ -202,7 +214,7 @@ export const contributions: readonly ContextContribution[] = [
     produce: async (ctx) => {
       const inputs = await memoryInputs(ctx)
       if (!inputs) return null
-      const { deps, query, config, policy, scope, projectId, shareQueryEmbedding } = inputs
+      const { deps, query, config, policy, reader, projectId, shareQueryEmbedding } = inputs
       const [{ evaluateProjectRecallGate, resolveProjectRecallBudget }, { memoryEngine }] =
         await Promise.all([import("@cognia/memory/retrieve"), import("./runtime/engine")])
       const gate = evaluateProjectRecallGate({
@@ -223,7 +235,7 @@ export const contributions: readonly ContextContribution[] = [
       })
       const result = await memoryEngine.applyProjectContinuity({
         userMessage: query,
-        reader: { projectId, branch: scope.branch, path: scope.path },
+        reader,
         topK: config.projectRecallTopK,
         relevanceFloor: config.relevanceFloor,
         maxTokens: limit,
@@ -232,8 +244,11 @@ export const contributions: readonly ContextContribution[] = [
         ...(shareQueryEmbedding ? { precomputedQueryEmbedding: [...ctx.query.embedding!] } : {}),
         deps,
       })
-      if (result.systemPromptSection?.trim())
-        await deps.markInjectedMemories?.(result.claims.map((claim) => claim.id))
+      if (result.systemPromptSection?.trim()) {
+        const ids = result.claims.map((claim) => claim.id)
+        await deps.markInjectedMemories?.(ids)
+        noteMemoriesUsed(ids)
+      }
       const reported = result.claims.length > 0 || result.degraded
       const sources: ProjectContinuitySources = {
         claims: result.claims,

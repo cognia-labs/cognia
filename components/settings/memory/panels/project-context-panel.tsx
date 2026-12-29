@@ -109,13 +109,18 @@ export function ProjectContextPanel({
           </Select>
         </div>
 
-        <MemoryToggleRow
-          id="mem-mine-project"
-          label={t("mine.label")}
-          description={t("mine.description")}
-          checked={config.mineProjectContext}
-          onCheckedChange={(mineProjectContext) => update({ mineProjectContext })}
-        />
+        <GatedGroup
+          gated={!config.learnFromChats}
+          reason={!config.learnFromChats ? t("gate.learningOff") : undefined}
+        >
+          <MemoryToggleRow
+            id="mem-mine-project"
+            label={t("mine.label")}
+            description={t("mine.description")}
+            checked={config.mineProjectContext}
+            onCheckedChange={(mineProjectContext) => update({ mineProjectContext })}
+          />
+        </GatedGroup>
 
         <MemoryToggleRow
           id="mem-project-continuity"
@@ -182,7 +187,10 @@ export function ProjectContextPanel({
         with mining turned off would queue thousands of jobs that all decline at
         the config gate.
       */}
-      <GatedGroup gated={gated || !config.mineProjectContext} className="space-y-4">
+      <GatedGroup
+        gated={gated || !config.learnFromChats || !config.mineProjectContext}
+        className="space-y-4"
+      >
         <ProjectBackfillCard projectId={projectId} />
       </GatedGroup>
 

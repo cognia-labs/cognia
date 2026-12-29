@@ -199,12 +199,8 @@ export async function readDexieDelta(
   if (table === "memories" && contentProtocolVersion !== 1) {
     throw new Error("upgrade_required: retrieval content protocol v1 is required")
   }
-  if (cursor !== undefined) {
-    const syncTable = table as SyncableTable
-    if (!PAGED_SYNC_TABLES.includes(syncTable)) {
-      throw new Error("unsupported sync cursor table")
-    }
-    return readCursorDelta(syncTable, since, cursor, pairedReader)
+  if (cursor !== undefined && PAGED_SYNC_TABLES.includes(table as SyncableTable)) {
+    return readCursorDelta(table as SyncableTable, since, cursor, pairedReader)
   }
   // A table a module owns the sync of may read its rows through the module's
   // own projection (ADR-0250 §14 `syncHandlers`).
@@ -212,9 +208,11 @@ export async function readDexieDelta(
     contentProtocolVersion,
     pairedReader,
     callerDeviceId,
+    cursor,
     deps: serveDeps,
   })
   if (contributed) return contributed
+  if (cursor !== undefined) throw new Error("unsupported sync cursor table")
   switch (table) {
     case "characters":
       return readCharactersDelta(since)

@@ -1,5 +1,7 @@
 import { loggers } from "@cognia/logging"
-import { getDb } from "@/lib/db/schema"
+import { sha256Hex } from "@cognia/rag/retrieval-profile"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import { reapplyQueuedMemoryCommands } from "@/lib/memory/api/mirror-memory"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import {
@@ -93,6 +95,66 @@ export async function ensurePairedMemoryDek(
   return imported.key
 }
 
+type LoadDek = (profileId: string, keyId: string) => Promise<CryptoKey | null>
+
+function cachedDekLoader(loadDek: LoadDek): LoadDek {
+  const keys = new Map<string, CryptoKey | null>()
+  return async (profileId, keyId) => {
+    const cacheKey = `${profileId}\u0000${keyId}`
+    if (!keys.has(cacheKey)) keys.set(cacheKey, await loadDek(profileId, keyId))
+    return keys.get(cacheKey)!
+  }
+}
+
+async function openMemoryRows(
+  rows: readonly EncryptedMemorySyncRowV1[],
+  loadDek: LoadDek,
+  assertCurrent: () => void
+): Promise<{ memories: Memory[]; missingDek: string[] }> {
+  const memories: Memory[] = []
+  const missingDek: string[] = []
+  for (const row of rows) {
+    const key = await loadDek(row.profileId, row.envelope.keyId)
+    assertCurrent()
+    if (key) memories.push(await openMemorySyncRowV1(row, key))
+    else missingDek.push(row.id)
+  }
+  return { memories, missingDek }
+}
+
+/**
+ * Put the host's own version of the memories a refused command named into the
+ * mirror. Edits to them that are still queued are applied again on top: the
+ * host has not answered those yet.
+ *
+ * Returns false when nothing could be read from `current` (an older host sends
+ * none), so the caller falls back to pulling the table again.
+ */
+export async function applyCurrentMemories(
+  current: unknown,
+  loadDek: LoadDek = async (profileId, keyId) =>
+    (await createProfileDekStore().load(profileId, keyId))?.key ?? null
+): Promise<boolean> {
+  const { rows, gone } = (current ?? {}) as Partial<CurrentMemories>
+  if (!Array.isArray(rows) || !Array.isArray(gone) || rows.length + gone.length === 0) return false
+  const scope = captureDatabaseScope()
+  const { memories, missingDek } = await openMemoryRows(rows, cachedDekLoader(loadDek), () =>
+    scope.assertActive()
+  )
+  if (missingDek.length > 0) return false
+  scope.assertActive()
+  const db = getDb()
+  await db.transaction("rw", db.memories, async () => {
+    await db.memories.bulkPut(memories)
+    await db.memories.bulkDelete(gone)
+  })
+  await reapplyQueuedMemoryCommands(
+    memories.map((memory) => memory.id),
+    scope
+  )
+  return true
+}
+
 /**
  * Pull long-term `memories` from the desktop so the mobile companion can show
  * recalled memories offline. Read-mostly mirror — memories are written by the
@@ -102,7 +164,7 @@ export function syncMemories(
   transport: Transport,
   cursor: SyncCursor,
   deps: {
-    loadDek: (profileId: string, keyId: string) => Promise<CryptoKey | null>
+    loadDek: LoadDek
   } = {
     loadDek: (profileId, keyId) =>
       ensurePairedMemoryDek(transport, profileId, keyId, undefined, cursor.assertCurrent),
@@ -110,30 +172,17 @@ export function syncMemories(
 ): Promise<SyncOutcome> {
   // Per-session DEK cache keyed by `(profileId, keyId)` avoids re-fetching /
   // re-importing the same AES-GCM key on every row of a multi-row slice.
-  const dekCache = new Map<string, CryptoKey | null>()
-  const loadCachedDek = async (profileId: string, keyId: string): Promise<CryptoKey | null> => {
-    const cacheKey = `${profileId}\u0000${keyId}`
-    if (dekCache.has(cacheKey)) return dekCache.get(cacheKey)!
-    const loaded = await deps.loadDek(profileId, keyId)
-    dekCache.set(cacheKey, loaded)
-    return loaded
-  }
+  const loadCachedDek = cachedDekLoader(deps.loadDek)
   return runSyncHandler<EncryptedMemorySyncRowV1>(
     {
       table: "memories",
       getTable: () => getDb().memories as never,
       applyRows: async (rows, assertCurrent) => {
-        const memories: Memory[] = []
-        const quarantinedMissingDek: string[] = []
-        for (const row of rows) {
-          const key = await loadCachedDek(row.profileId, row.envelope.keyId)
-          assertCurrent()
-          if (!key) {
-            quarantinedMissingDek.push(row.id)
-            continue
-          }
-          memories.push(await openMemorySyncRowV1(row, key))
-        }
+        const { memories, missingDek: quarantinedMissingDek } = await openMemoryRows(
+          rows,
+          loadCachedDek,
+          assertCurrent
+        )
         // Fail closed if the entire slice lacked any readable DEK (unpaired/locked);
         // isolate individual rows carrying an unknown rotated keyId when sibling rows succeed.
         if (memories.length === 0 && quarantinedMissingDek.length > 0) {
@@ -148,6 +197,7 @@ export function syncMemories(
         assertCurrent()
         if (memories.length > 0) {
           await getDb().memories.bulkPut(memories)
+          await reapplyQueuedMemoryCommands(memories.map((memory) => memory.id))
         }
         assertCurrent()
         await pruneMobileMemoryCache()
@@ -172,28 +222,8 @@ export interface MemorySyncServeDeps {
   memoryColdStartLimit?: number
 }
 
-/**
- * The memories a paired client pulls, encrypted under the shared memory DEK
- * (retrieval content protocol v1, which the host checks before it gets here).
- *
- * Enforces both the device's `principalGrants` (`companion:<deviceId>`) and the
- * Host-stamped `pairedReader` audience (`ADR-0243` phase 2B-2). When `pairedReader`
- * is omitted on direct test calls, defaults to `"owner"` only if omitted at the
- * TS helper boundary; `desktop-sync-source` and Rust `PairedReaderTransport`
- * always stamp `"owner"` or `"member"` explicitly (unknown roles fail closed as
- * `"member"`). Rows withheld or revoked after an earlier pull are emitted in
- * `deleted_ids` so incremental sync purges stale local mirrors.
- */
-export async function readMemoriesDelta(
-  since: number,
-  context: SyncServeContext
-): Promise<SyncDelta<unknown>> {
-  const deps = context.deps as MemorySyncServeDeps
-  const coldStartLimit = deps.memoryColdStartLimit ?? MEMORY_COLD_START_LIMIT
-  if (!Number.isInteger(coldStartLimit) || coldStartLimit < 1) {
-    throw new Error("Memory cold-start limit must be positive")
-  }
-
+/** Who is asking, and what of this host's memory they may read right now. */
+async function authorizePairedRead(context: SyncServeContext) {
   const pairedReader: "owner" | "member" =
     context.pairedReader === undefined
       ? "owner"
@@ -206,144 +236,196 @@ export async function readMemoriesDelta(
       import("@/lib/memory/api/read-memory"),
       import("@/lib/memory/runtime/build-deps"),
     ])
-  const caller = companionCaller(context.callerDeviceId, pairedReader)
-  const authorized = await authorizeMemoryRead(caller)
+  const authorized = await authorizeMemoryRead(
+    companionCaller(context.callerDeviceId, pairedReader)
+  )
+  const filterReadable = async (rows: Memory[]): Promise<Memory[]> => {
+    if (!authorized.ok) return []
+    const allowed = rows.filter((row) => authorized.read.isAuthorized(row))
+    return allowed.length > 0 ? filterPairedMemories(allowed, pairedReader) : []
+  }
+  return { pairedReader, authorized, filterReadable }
+}
 
-  if (!authorized.ok) {
+type PairedRead = Awaited<ReturnType<typeof authorizePairedRead>>
+
+/**
+ * What this device may see, as one opaque value.
+ *
+ * Row timestamps say which memories changed, not which became visible: turning
+ * a temporary mode off, or widening a device's namespaces, changes no row. The
+ * client hands this value back with its next pull, and a different one means
+ * its mirror was built for another view.
+ */
+async function visibilityToken({ authorized, pairedReader }: PairedRead): Promise<string> {
+  if (!authorized.ok) return "none"
+  const { namespaces } = authorized.caller
+  const { readableScopes, isolatedProjectId } = authorized.read.policy
+  return sha256Hex(
+    JSON.stringify([
+      pairedReader,
+      [...readableScopes].sort(),
+      isolatedProjectId ?? null,
+      namespaces
+        ? Object.entries(namespaces)
+            .map(([kind, ids]) => [kind, ids ? [...ids].sort() : null])
+            .sort(([left], [right]) => String(left).localeCompare(String(right)))
+        : null,
+    ])
+  )
+}
+
+/**
+ * The newest memories this device may see. A bounded walk from newest to
+ * oldest: it neither loads the whole table nor re-traverses it per page.
+ */
+async function readNewestReadable(limit: number, read: PairedRead): Promise<Memory[]> {
+  const visible: Memory[] = []
+  const pageSize = Math.max(limit, MEMORY_COLD_START_LIMIT)
+  const seenIds = new Set<string>()
+  const take = async (page: Memory[]) => {
+    const fresh = page.filter((row) => !seenIds.has(row.id))
+    for (const row of fresh) seenIds.add(row.id)
+    visible.push(...(await read.filterReadable(fresh)).slice(0, limit - visible.length))
+  }
+  let cursorUpdatedAt: number | undefined
+  while (visible.length < limit) {
+    const page = await (
+      cursorUpdatedAt === undefined
+        ? getDb().memories.orderBy("updatedAt")
+        : getDb().memories.where("updatedAt").belowOrEqual(cursorUpdatedAt)
+    )
+      .reverse()
+      .limit(pageSize)
+      .toArray()
+    if (page.length === 0) break
+    await take(page)
+    if (visible.length >= limit || page.length < pageSize) break
+    const oldestUpdatedAt = page[page.length - 1]!.updatedAt
+    if (cursorUpdatedAt === undefined || oldestUpdatedAt < cursorUpdatedAt) {
+      cursorUpdatedAt = oldestUpdatedAt
+      continue
+    }
+    // The whole page shared one timestamp: take the remaining tied rows and
+    // step strictly below it.
+    await take(await getDb().memories.where("updatedAt").equals(oldestUpdatedAt).toArray())
+    if (visible.length >= limit) break
+    const older = await getDb()
+      .memories.where("updatedAt")
+      .below(oldestUpdatedAt)
+      .reverse()
+      .limit(1)
+      .toArray()
+    if (older.length === 0) break
+    cursorUpdatedAt = older[0]!.updatedAt
+  }
+  return visible
+}
+
+/**
+ * The memories a paired client pulls, encrypted under the shared memory DEK
+ * (retrieval content protocol v1, which the host checks before it gets here).
+ *
+ * Enforces both the device's `principalGrants` (`companion:<deviceId>`) and the
+ * Host-stamped `pairedReader` audience (`ADR-0243` phase 2B-2). When `pairedReader`
+ * is omitted on direct test calls, defaults to `"owner"` only if omitted at the
+ * TS helper boundary; `desktop-sync-source` and Rust `PairedReaderTransport`
+ * always stamp `"owner"` or `"member"` explicitly (unknown roles fail closed as
+ * `"member"`). Rows withheld or revoked after an earlier pull are emitted in
+ * `deleted_ids` so incremental sync purges stale local mirrors.
+ *
+ * `next_cursor` names the view the answer was made for ({@link visibilityToken}).
+ * A client whose mirror was built for another view, or cannot say for which,
+ * gets the newest readable rows again beside its delta, and the ids of every
+ * row it may no longer hold.
+ */
+export async function readMemoriesDelta(
+  since: number,
+  context: SyncServeContext
+): Promise<SyncDelta<unknown>> {
+  const deps = context.deps as MemorySyncServeDeps
+  const coldStartLimit = deps.memoryColdStartLimit ?? MEMORY_COLD_START_LIMIT
+  if (!Number.isInteger(coldStartLimit) || coldStartLimit < 1) {
+    throw new Error("Memory cold-start limit must be positive")
+  }
+  const read = await authorizePairedRead(context)
+  const view = await visibilityToken(read)
+  const firstPull = since === 0
+  const viewChanged = !firstPull && context.cursor !== view
+
+  if (!read.authorized.ok) {
     const { deletedIds, nextSince } = await readTableSnapshot("memories", since, {
       read: async () => [],
     })
-    const existingIds =
-      since === 0 ? [] : ((await getDb().memories.toCollection().primaryKeys()) as string[])
+    const heldIds = viewChanged
+      ? ((await getDb().memories.toCollection().primaryKeys()) as string[])
+      : []
     return {
       rows: [],
-      deleted_ids: [...new Set([...deletedIds, ...existingIds])],
+      deleted_ids: [...new Set([...deletedIds, ...heldIds])],
       next_since: nextSince,
+      next_cursor: view,
       has_more: false,
     }
   }
 
-  if (since === 0) {
-    // The walk below awaits more than this table, so no transaction can hold
-    // it. The cut it answers up to is read first: whatever is written or
-    // deleted during the walk is stamped after the cut and comes next pull.
-    const cut = await readTableSnapshot<Memory>("memories", 0, {
-      read: async (db) => {
-        const newest = await db.memories.orderBy("updatedAt").last()
-        return newest ? [newest] : []
-      },
-    })
-    // Bounded cursor walk from newest to oldest: avoids both loading the entire
-    // `memories` table and O(N²) `.offset()` re-traversal across pages.
-    const visible: Memory[] = []
-    const pageSize = Math.max(coldStartLimit, MEMORY_COLD_START_LIMIT)
-    const seenIds = new Set<string>()
-    let cursorUpdatedAt: number | undefined
-    while (visible.length < coldStartLimit) {
-      const page = await (
-        cursorUpdatedAt === undefined
-          ? getDb().memories.orderBy("updatedAt")
-          : getDb().memories.where("updatedAt").belowOrEqual(cursorUpdatedAt)
-      )
-        .reverse()
-        .limit(pageSize)
-        .toArray()
-      if (page.length === 0) break
-      const fresh = page.filter((row) => {
-        if (seenIds.has(row.id)) return false
-        seenIds.add(row.id)
-        return true
-      })
-      const namespaceAllowed = fresh.filter((row) => authorized.read.isAuthorized(row))
-      if (namespaceAllowed.length > 0) {
-        const pageVisible = await filterPairedMemories(namespaceAllowed, pairedReader)
-        for (const row of pageVisible) {
-          visible.push(row)
-          if (visible.length >= coldStartLimit) break
-        }
-      }
-      if (visible.length >= coldStartLimit || page.length < pageSize) break
-      const oldestUpdatedAt = page[page.length - 1]!.updatedAt
-      if (cursorUpdatedAt !== undefined && oldestUpdatedAt >= cursorUpdatedAt) {
-        // Entire page shared one timestamp; process any remaining tied rows and
-        // advance strictly below `oldestUpdatedAt`.
-        const tied = (
-          await getDb().memories.where("updatedAt").equals(oldestUpdatedAt).toArray()
-        ).filter((row) => {
-          if (seenIds.has(row.id)) return false
-          seenIds.add(row.id)
-          return true
-        })
-        const tiedAllowed = tied.filter((row) => authorized.read.isAuthorized(row))
-        if (tiedAllowed.length > 0) {
-          const tiedVisible = await filterPairedMemories(tiedAllowed, pairedReader)
-          for (const row of tiedVisible) {
-            visible.push(row)
-            if (visible.length >= coldStartLimit) break
-          }
-        }
-        if (visible.length >= coldStartLimit) break
-        const nextOlder = await getDb()
-          .memories.where("updatedAt")
-          .below(oldestUpdatedAt)
-          .reverse()
-          .limit(1)
-          .toArray()
-        if (nextOlder.length === 0) break
-        cursorUpdatedAt = nextOlder[0]!.updatedAt
-      } else {
-        cursorUpdatedAt = oldestUpdatedAt
-      }
-    }
-    const sent = new Set(visible.map((row) => row.id))
-    return {
-      rows: await encryptMemories(visible, deps),
-      deleted_ids: cut.deletedIds.filter((id) => !sent.has(id)),
-      next_since: cut.nextSince,
-      has_more: false,
-    }
-  }
-
-  const {
-    rows: changed,
-    deletedIds,
-    nextSince,
-  } = await readTableSnapshot<Memory>("memories", since, {
-    read: (db) => db.memories.where("updatedAt").above(since).toArray(),
+  // The walk and the visibility checks below await more than this table, so no
+  // transaction can hold them. The cut the answer reaches up to is read first:
+  // whatever is written or deleted meanwhile is stamped after it and comes with
+  // the next pull.
+  const cut = await readTableSnapshot<Memory>("memories", since, {
+    read: async (db) => {
+      if (!firstPull) return db.memories.where("updatedAt").above(since).toArray()
+      const newest = await db.memories.orderBy("updatedAt").last()
+      return newest ? [newest] : []
+    },
   })
-  const namespaceAllowed = changed.filter((row) => authorized.read.isAuthorized(row))
-  const visible =
-    namespaceAllowed.length > 0 ? await filterPairedMemories(namespaceAllowed, pairedReader) : []
-  const visibleIds = new Set(visible.map((row) => row.id))
+  const sent = new Map<string, Memory>()
   const withheldIds = new Set<string>()
-  for (const row of changed) {
-    if (!visibleIds.has(row.id)) withheldIds.add(row.id)
-  }
-  // If `principalGrants` narrows this device's namespaces OR this caller is a
-  // paired member, also purge older rows that became unauthorized or privately
-  // marked without bumping `row.updatedAt` (e.g. owner -> member demotion or
-  // late personal marking of a source message).
-  if (authorized.caller.namespaces !== undefined || pairedReader === "member") {
-    const allRows = await getDb().memories.toArray()
-    const namespaceAllowedAll = allRows.filter((row) => authorized.read.isAuthorized(row))
-    const visibleAllIds =
-      namespaceAllowedAll.length > 0
-        ? new Set(
-            (await filterPairedMemories(namespaceAllowedAll, pairedReader)).map((row) => row.id)
-          )
-        : new Set<string>()
-    for (const row of allRows) {
-      if (!visibleAllIds.has(row.id) && !visibleIds.has(row.id)) {
-        withheldIds.add(row.id)
-      }
+  if (!firstPull) {
+    for (const row of await read.filterReadable(cut.rows)) sent.set(row.id, row)
+    for (const row of cut.rows) if (!sent.has(row.id)) withheldIds.add(row.id)
+    // A source message marked personal after the fact hides a memory from a
+    // member without stamping it, so a member's older rows are checked each time.
+    if (viewChanged || read.pairedReader === "member") {
+      const all = await getDb().memories.toArray()
+      const readable = new Set((await read.filterReadable(all)).map((row) => row.id))
+      for (const row of all) if (!readable.has(row.id)) withheldIds.add(row.id)
     }
+  }
+  if (firstPull || viewChanged) {
+    for (const row of await readNewestReadable(coldStartLimit, read)) sent.set(row.id, row)
   }
 
   return {
-    rows: await encryptMemories(visible, deps),
-    deleted_ids: [...new Set([...deletedIds, ...withheldIds])].filter((id) => !visibleIds.has(id)),
-    next_since: nextSince,
+    rows: await encryptMemories([...sent.values()], deps),
+    deleted_ids: [...new Set([...cut.deletedIds, ...withheldIds])].filter((id) => !sent.has(id)),
+    next_since: cut.nextSince,
+    next_cursor: view,
     has_more: false,
+  }
+}
+
+/** What the host holds for the memories a refused command named. */
+export interface CurrentMemories {
+  rows: EncryptedMemorySyncRowV1[]
+  /** Deleted, or not this device's to see. Which of the two is not said. */
+  gone: string[]
+}
+
+/** The current state of `ids` for one paired device, read as its next pull would. */
+export async function readCurrentMemories(
+  ids: readonly string[],
+  context: SyncServeContext
+): Promise<CurrentMemories> {
+  const wanted = [...new Set(ids)].slice(0, MEMORY_COLD_START_LIMIT)
+  const read = await authorizePairedRead(context)
+  const stored = (await getDb().memories.bulkGet(wanted)).filter((row) => row !== undefined)
+  const readable = await read.filterReadable(stored)
+  const readableIds = new Set(readable.map((row) => row.id))
+  return {
+    rows: await encryptMemories(readable, context.deps as MemorySyncServeDeps),
+    gone: wanted.filter((id) => !readableIds.has(id)),
   }
 }
 

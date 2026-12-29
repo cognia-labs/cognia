@@ -35,7 +35,6 @@ jest.mock("@/lib/db/memories", () => ({
   listActiveForReader: jest.fn(async () => [{ id: "c1" }]),
   listActiveProcedural: jest.fn(async () => [{ id: "p1" }]),
   listHistoricalForReader: jest.fn(async () => [{ id: "h1" }]),
-  touchMemories: jest.fn(async () => undefined),
 }))
 
 import { listHistoricalForReader } from "@/lib/db/memories"
@@ -306,6 +305,48 @@ describe("personal memory provenance", () => {
     expect(await filterPersonalMemories([mixed], "reader", run.id)).toEqual([])
   })
 
+  it("reads each source conversation once, however many memories came from it", async () => {
+    const run = await startToolExecutionRun("reader", { localAuthorization: LOCAL_PERSON_RUN })
+    const conversation = (sessionId: string, count: number, metadata: object) =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `${sessionId}-${i}`,
+        sessionId,
+        role: "user",
+        createdAt: i,
+        parts: [],
+        metadata,
+      }))
+    await getDb().messages.bulkPut([
+      ...conversation("open", 20, { personalMarkVersion: 1 }),
+      ...conversation("hidden", 20, { personalMarks: [mark(other)] }),
+    ] as never)
+    const fromOpen = Array.from({ length: 50 }, (_, i) =>
+      memory(`open-${i}`, { sourceSessionId: "open" })
+    )
+    const fromHidden = Array.from({ length: 50 }, (_, i) =>
+      memory(`hidden-${i}`, { sourceSessionId: "hidden" })
+    )
+    const orphan = memory("orphan", { sourceSessionId: "deleted" })
+    let rowsRead = 0
+    const count = (row: unknown) => {
+      rowsRead += 1
+      return row
+    }
+    getDb().messages.hook("reading", count)
+    let readable: Memory[]
+    try {
+      readable = await filterPersonalMemories(
+        [...fromHidden, ...fromOpen, orphan],
+        "reader",
+        run.id
+      )
+    } finally {
+      getDb().messages.hook("reading").unsubscribe(count)
+    }
+    expect(readable).toEqual(fromOpen)
+    expect(rowsRead).toBe(40)
+  })
+
   it("filters every candidate leg before downstream reranking and checks session-only provenance", async () => {
     const run = await startToolExecutionRun("reader", { localAuthorization: LOCAL_PERSON_RUN })
     await getDb().messages.bulkPut([
@@ -335,7 +376,6 @@ describe("personal memory provenance", () => {
         loadCandidates: async () => values,
         loadProcedural: async () => values,
         loadHistoricalCandidates: async () => values,
-        touch: async () => undefined,
         rerank,
       },
       "reader",

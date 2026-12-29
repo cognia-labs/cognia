@@ -180,7 +180,9 @@ describe("applyProjectContinuityContext", () => {
         maxTokens,
         precomputedQueryEmbedding: [1, 0],
         deps: {
-          ...deps([claim("c1", "rust build pin", { vectorDocId: "v1" })]),
+          ...deps([
+            claim("c1", "rust build pin", { vectorDocId: "v1", vectorTextHash: "current" }),
+          ]),
           vectorSearch,
         },
       })

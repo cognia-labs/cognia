@@ -16,6 +16,10 @@ jest.mock("@/lib/memory/runtime/build-deps", () => ({
 jest.mock("@/lib/memory/runtime/engine", () => ({
   memoryEngine: { applyContext: (...args: unknown[]) => mockApplyMemoryContext(...args) },
 }))
+const mockNoteUsed = jest.fn()
+jest.mock("@/lib/memory/runtime/note-memories-used", () => ({
+  noteMemoriesUsed: (...args: unknown[]) => mockNoteUsed(...args),
+}))
 jest.mock("@/components/chat/motion/motion-reveal", () => ({
   useFlowMotion: () => ({ reduce: true, durationScale: 1 }),
 }))
@@ -24,7 +28,7 @@ describe("RecallPreview", () => {
   beforeEach(() => {
     mockTryBuildMemoryDeps.mockReset()
     mockApplyMemoryContext.mockReset()
-    mockTryBuildMemoryDeps.mockResolvedValue({ touch: jest.fn(), retrieve: jest.fn() })
+    mockTryBuildMemoryDeps.mockResolvedValue({ loadCandidates: jest.fn() })
     mockApplyMemoryContext.mockResolvedValue({
       retrievedMemories: [{ id: "memory-1", text: "Prefers dark mode", relevance: 0.91 }],
       budget: { used: 12, limit: 900 },
@@ -42,7 +46,7 @@ describe("RecallPreview", () => {
     expect(mockApplyMemoryContext).not.toHaveBeenCalled()
   })
 
-  it("runs the production recall path without a touch callback", async () => {
+  it("runs the production recall path without counting it as a use", async () => {
     render(<RecallPreview config={DEFAULT_MEMORY_CONFIG} averageTokens={30} activeCount={20} />)
     fireEvent.click(screen.getByTestId("memory-dryrun-toggle"))
     fireEvent.change(screen.getByRole("textbox", { name: "Recall preview query" }), {
@@ -55,10 +59,10 @@ describe("RecallPreview", () => {
       expect(mockApplyMemoryContext).toHaveBeenCalledWith(
         expect.objectContaining({
           userMessage: "What theme do I prefer?",
-          deps: expect.objectContaining({ touch: undefined }),
         })
       )
     )
+    expect(mockNoteUsed).not.toHaveBeenCalled()
   })
 
   it("reports an unavailable backend instead of running recall", async () => {

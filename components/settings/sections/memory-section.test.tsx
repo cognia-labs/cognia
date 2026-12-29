@@ -30,7 +30,7 @@ const mockInsights: MemoryInsights = {
       byType: { semantic: 1, episodic: 1, procedural: 1 },
     },
     byScope: { global: 1, workspace: 1, character: 1, agent: 0 },
-    vector: { embedded: 2, active: 3, coverage: 2 / 3 },
+    vector: { embedded: 2, outdated: 0, missing: 1, active: 3, coverage: 2 / 3 },
     averageTokens: 30,
   },
   jobs: [],

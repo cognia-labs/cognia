@@ -38,6 +38,10 @@ export function OverviewPanel({
   const { corpus } = insights
 
   const coveragePct = Math.round(corpus.vector.coverage * 100)
+  // The record says a vector was made. Only a running vector store can still
+  // have it, so without one the figure is a claim nobody can check.
+  const coverageKnown = insights.retrievalMode?.kind === "hybrid"
+  const pendingVectors = corpus.vector.outdated + corpus.vector.missing
 
   // One metric strip, not five cards: these are five readings of the same
   // corpus, so they belong in one divided container the eye scans across —
@@ -132,25 +136,28 @@ export function OverviewPanel({
         <div className="flex items-baseline justify-between gap-2">
           <p className="text-xs font-medium">{t("coverage.title")}</p>
           <p className="text-xs tabular-nums text-muted-foreground">
-            {t("coverage.readout", {
-              percent: coveragePct,
-              embedded: corpus.vector.embedded,
-              active: corpus.vector.active,
-            })}
+            {coverageKnown
+              ? t("coverage.readout", {
+                  percent: coveragePct,
+                  embedded: corpus.vector.embedded,
+                  active: corpus.vector.active,
+                })
+              : t("coverage.unknown")}
           </p>
         </div>
         <div
           className="h-2 w-full overflow-hidden rounded-full bg-muted"
           role="meter"
           aria-label={t("coverage.title")}
-          aria-valuenow={coveragePct}
+          aria-valuenow={coverageKnown ? coveragePct : 0}
+          aria-valuetext={coverageKnown ? undefined : t("coverage.unknown")}
           aria-valuemin={0}
           aria-valuemax={100}
         >
           <motion.div
             className="h-full rounded-full bg-sky-500"
             initial={reduce ? false : { width: 0 }}
-            animate={{ width: `${coveragePct}%` }}
+            animate={{ width: `${coverageKnown ? coveragePct : 0}%` }}
             transition={
               reduce
                 ? { duration: 0 }
@@ -159,7 +166,22 @@ export function OverviewPanel({
             data-testid="memory-coverage-bar"
           />
         </div>
-        <p className="text-[11px] text-muted-foreground">{t("coverage.hint")}</p>
+        {coverageKnown && pendingVectors > 0 ? (
+          <p className="text-[11px] text-muted-foreground">
+            {t("coverage.pending", {
+              edited: corpus.vector.outdated,
+              missing: corpus.vector.missing,
+            })}
+          </p>
+        ) : null}
+        <p className="text-[11px] text-muted-foreground">
+          {coverageKnown
+            ? t("coverage.hint")
+            : t("coverage.unknownHint", {
+                embedded: corpus.vector.embedded,
+                active: corpus.vector.active,
+              })}
+        </p>
       </div>
 
       <div className="space-y-1.5 border-t border-border/60 pt-4">

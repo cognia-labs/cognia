@@ -529,29 +529,6 @@ describe("retrieveMemories", () => {
     )
     expect(out.length).toBe(3)
   })
-
-  it("touches the hit memory ids", async () => {
-    const touched: string[][] = []
-    const deps: MemoryRetrieverDeps = {
-      loadCandidates: async () => [mem("pnpm fact", { id: "hit" })],
-      touch: async (ids) => {
-        touched.push(ids)
-      },
-    }
-    await retrieveMemories({ queryText: "pnpm", ...base }, deps)
-    expect(touched[0]).toEqual(["hit"])
-  })
-
-  it("swallows touch failures", async () => {
-    const deps: MemoryRetrieverDeps = {
-      loadCandidates: async () => [mem("pnpm fact", { id: "hit" })],
-      touch: async () => {
-        throw new Error("touch failed")
-      },
-    }
-    const out = await retrieveMemories({ queryText: "pnpm", ...base }, deps)
-    expect(out.map((r) => r.memory.id)).toContain("hit")
-  })
 })
 
 describe("claimFilter — corpus partition", () => {
@@ -769,7 +746,7 @@ describe("recall cache and vector validation regressions", () => {
       const vectorSearch = jest.fn(async () => [])
       const outcome = await retrieveMemoriesWithOutcome(
         { ...base, queryText: "pnpm", precomputedQueryEmbedding: embedding },
-        { loadCandidates: async () => [mem("pnpm")], vectorSearch }
+        { loadCandidates: async () => [mem("pnpm", { vectorDocId: "v" })], vectorSearch }
       )
       expect(vectorSearch).not.toHaveBeenCalled()
       expect(outcome.hits).toHaveLength(1)
@@ -782,21 +759,17 @@ describe("recall cache and vector validation regressions", () => {
   )
 })
 
-it("does not block recall on an outstanding access metadata write", async () => {
-  let finish!: () => void
-  const pending = new Promise<void>((resolve) => {
-    finish = resolve
-  })
-  const result = await retrieveMemories(
+it("asks for no embedding and no vector search when nothing visible has a vector", async () => {
+  const embed = jest.fn(async () => [0.1])
+  const vectorSearch = jest.fn(async () => [{ id: "v", score: 1 }])
+  const outcome = await retrieveMemoriesWithOutcome(
     { ...base, queryText: "pnpm" },
-    {
-      loadCandidates: async () => [mem("pnpm")],
-      touch: () => pending,
-    }
+    { loadCandidates: async () => [mem("pnpm fact", { id: "plain" })], embed, vectorSearch }
   )
-  expect(result).toHaveLength(1)
-  finish()
-  await pending
+  expect(outcome.hits.map((hit) => hit.memory.id)).toEqual(["plain"])
+  expect(outcome.reasons).toEqual([])
+  expect(embed).not.toHaveBeenCalled()
+  expect(vectorSearch).not.toHaveBeenCalled()
 })
 
 it("never matches an edited memory by the vector of its old wording", async () => {
@@ -837,7 +810,7 @@ describe("bounded vector recall", () => {
     )
     const vectorSearch = jest.fn(async () => [])
     const deps: MemoryRetrieverDeps = {
-      loadCandidates: async () => [mem("pnpm")],
+      loadCandidates: async () => [mem("pnpm", { vectorDocId: "v" })],
       embed,
       vectorSearch,
     }
@@ -991,7 +964,7 @@ describe("bounded vector recall", () => {
       retrieveMemoriesWithOutcome(
         { ...base, queryText: `pnpm ${i}`, vectorTimeoutMs: 10 },
         {
-          loadCandidates: async () => [mem("pnpm")],
+          loadCandidates: async () => [mem("pnpm", { vectorDocId: "v" })],
           embed,
           vectorSearch: async () => [],
         }
@@ -1011,7 +984,7 @@ describe("bounded vector recall", () => {
     await retrieveMemoriesWithOutcome(
       { ...base, queryText: "pnpm", precomputedQueryEmbedding: [0.1] },
       {
-        loadCandidates: async () => [mem("pnpm")],
+        loadCandidates: async () => [mem("pnpm", { vectorDocId: "v" })],
         vectorSearch,
       }
     )
@@ -1023,7 +996,7 @@ describe("bounded vector recall", () => {
     const controller = new AbortController()
     controller.abort()
     const deps: MemoryRetrieverDeps = {
-      loadCandidates: async () => [mem("pnpm")],
+      loadCandidates: async () => [mem("pnpm", { vectorDocId: "v" })],
       embed,
       vectorSearch: async () => [],
     }
@@ -1129,17 +1102,15 @@ describe("historical (asOf) recall", () => {
     expect(out.map((r) => r.memory.id).sort()).toEqual(["forgotten-later", "kept"])
   })
 
-  it("never runs the vector leg and never touches access counters", async () => {
+  it("never runs the vector leg", async () => {
     const embed = jest.fn(async () => [0.1, 0.2])
     const vectorSearch = jest.fn(async () => [{ id: "vL", score: 1 }])
-    const touch = jest.fn(async () => undefined)
     const rerank = jest.fn(async () => null)
     const deps: MemoryRetrieverDeps = {
       loadCandidates: async () => [live()],
       loadHistoricalCandidates: async () => [live(), snapshot()],
       embed,
       vectorSearch,
-      touch,
       rerank,
     }
     const out = await retrieveMemories(
@@ -1149,7 +1120,6 @@ describe("historical (asOf) recall", () => {
     expect(out).toHaveLength(1)
     expect(embed).not.toHaveBeenCalled()
     expect(vectorSearch).not.toHaveBeenCalled()
-    expect(touch).not.toHaveBeenCalled()
     expect(rerank).not.toHaveBeenCalled()
   })
 

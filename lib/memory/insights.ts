@@ -46,6 +46,10 @@ export interface MemoryCorpusInsights {
   vector: {
     /** Active rows whose current text has a vector. */
     embedded: number
+    /** Active rows whose vector was made from an earlier text. */
+    outdated: number
+    /** Active rows that never got a vector. */
+    missing: number
     active: number
     /** `embedded / active`, or 0 when there is nothing active. */
     coverage: number
@@ -65,12 +69,14 @@ export function computeMemoryCorpusInsights(memories: Memory[]): MemoryCorpusIns
   // `estimateTokens` is chars/`charsPerToken` — `maxTokens` never enters into it.
   const counter = createContextManager()
   let embedded = 0
+  let outdated = 0
   let tokenTotal = 0
 
   for (const memory of memories) {
     if (memory.status !== "active") continue
     byScope[memory.scope] = (byScope[memory.scope] ?? 0) + 1
     if (hasCurrentVector(memory)) embedded++
+    else if (memory.vectorDocId) outdated++
     tokenTotal += counter.estimateTokens(`- ${memory.text}`)
   }
 
@@ -79,6 +85,8 @@ export function computeMemoryCorpusInsights(memories: Memory[]): MemoryCorpusIns
     byScope,
     vector: {
       embedded,
+      outdated,
+      missing: stats.active - embedded - outdated,
       active: stats.active,
       coverage: stats.active > 0 ? embedded / stats.active : 0,
     },

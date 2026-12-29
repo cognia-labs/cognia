@@ -20,6 +20,7 @@
 
 import type { MemoryType } from "@cognia/plugin-contract/types/memory/memory"
 import type { TrustedMemoryCaller } from "@cognia/memory/types"
+import { noteMemoriesUsed } from "../runtime/note-memories-used"
 import type { ExternalMemoryHit } from "@cognia/plugin-contract/lib/memory/api/search-memory"
 export type { ExternalMemoryHit } from "@cognia/plugin-contract/lib/memory/api/search-memory"
 
@@ -96,7 +97,7 @@ export async function searchMemoriesExternal(
   deps = {
     ...baseDeps,
     // Procedural lines are not part of recall — the retriever only reads
-    // `loadCandidates` (plus `vectorSearch`/`touch`/`embed`).
+    // `loadCandidates` (plus `vectorSearch`/`embed`).
     loadCandidates: async (candidateReader) =>
       filterVisible(await baseDeps.loadCandidates(candidateReader)),
     ...(baseDeps.loadProcedural
@@ -112,7 +113,6 @@ export async function searchMemoriesExternal(
         }
       : {}),
   }
-  if (input.touch === false) deps = { ...deps, touch: undefined }
 
   const { memoryEngine } = await import("@/lib/memory/runtime/engine")
   const hits = await memoryEngine.retrieve(
@@ -131,7 +131,7 @@ export async function searchMemoriesExternal(
   // Defense in depth: the retriever's own visibility pass can surface a row
   // whose namespace set the caller is not bound to (a scope the Agent may read
   // but the principal may not). Re-check before anything leaves the process.
-  const authorizedHits = hits.filter((hit) => read.isAuthorized(hit.memory))
+  let authorizedHits = hits.filter((hit) => read.isAuthorized(hit.memory))
   if (caller.pairedReader !== undefined && authorizedHits.length > 0) {
     const allowedIds = new Set(
       (
@@ -141,13 +141,11 @@ export async function searchMemoriesExternal(
         )
       ).map((memory) => memory.id)
     )
-    return {
-      ok: true,
-      hits: authorizedHits.filter((hit) => allowedIds.has(hit.memory.id)),
-    }
+    authorizedHits = authorizedHits.filter((hit) => allowedIds.has(hit.memory.id))
   }
-  return {
-    ok: true,
-    hits: authorizedHits,
-  }
+  // Only what the caller is handed counts as used, and a question about the
+  // past says nothing about whether a memory is still in use today.
+  if (input.touch !== false && input.asOf === undefined)
+    noteMemoriesUsed(authorizedHits.map((hit) => hit.memory.id))
+  return { ok: true, hits: authorizedHits }
 }

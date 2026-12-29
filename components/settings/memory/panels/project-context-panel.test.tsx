@@ -28,7 +28,7 @@ const insights: MemoryInsights = {
       byType: { semantic: 0, episodic: 0, procedural: 0 },
     },
     byScope: { global: 0, workspace: 0, character: 0, agent: 0 },
-    vector: { embedded: 0, active: 0, coverage: 0 },
+    vector: { embedded: 0, outdated: 0, missing: 0, active: 0, coverage: 0 },
     averageTokens: 0,
   },
   jobs: [],
@@ -139,11 +139,18 @@ describe("the history backfill control", () => {
     expect([...gated].some((node) => node.contains(card))).toBe(true)
   })
 
-  it("is live when mining is on", () => {
-    setup({ projectId: "p1" })
+  it("is live when mining and learning from conversations are both on", () => {
+    setup({ config: { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true }, projectId: "p1" })
     const gated = document.querySelectorAll('[data-gated="true"]')
     const card = screen.getByTestId("backfill-card-stub")
     expect([...gated].some((node) => node.contains(card))).toBe(false)
+  })
+
+  it("says that nothing is learned while learning from conversations is off", () => {
+    setup({ projectId: "p1" })
+    expect(screen.getByText(/no model is called for it/)).toBeInTheDocument()
+    const gated = [...document.querySelectorAll('[data-gated="true"]')]
+    expect(gated.some((node) => node.contains(screen.getByTestId("backfill-card-stub")))).toBe(true)
   })
 
   it("renders workspace memory isolation and explains when no workspace is open (G1)", () => {

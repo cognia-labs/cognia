@@ -2,7 +2,14 @@ import type { Memory } from "@cognia/memory/types"
 import { memoryEngine } from "./engine"
 
 it("limits concurrent vector lookups across every caller of the process", async () => {
-  const memory = { id: "a", text: "pnpm", status: "active", type: "semantic" } as Memory
+  const memory = {
+    id: "a",
+    text: "pnpm",
+    status: "active",
+    type: "semantic",
+    vectorDocId: "v",
+    vectorTextHash: "current",
+  } as Memory
   const finishers: Array<() => void> = []
   const vectorSearch = jest.fn(
     () =>

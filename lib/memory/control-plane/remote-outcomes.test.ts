@@ -11,6 +11,7 @@ function deps(): SettleDeps & { scheduled: Array<{ run: () => void; ms: number }
   const scheduled: Array<{ run: () => void; ms: number }> = []
   return {
     scheduled,
+    applyCurrent: jest.fn(async () => false),
     rewind: jest.fn(),
     pull: jest.fn(async () => undefined),
     schedule: jest.fn((run: () => void, ms: number) => {
@@ -62,6 +63,28 @@ describe("settleRemoteMemoryMutation", () => {
     stop()
     await settleRemoteMemoryMutation({ ok: false, reason: "not_found" }, d)
     expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it("corrects the named memories from the refusal, without pulling the table again", async () => {
+    const d = deps()
+    const listener = jest.fn()
+    const stop = subscribeRemoteMemoryRefusals(listener)
+    ;(d.applyCurrent as jest.Mock).mockResolvedValueOnce(true)
+    const current = { rows: [], gone: ["m1"] }
+    await settleRemoteMemoryMutation({ ok: false, reason: "version_conflict", current }, d)
+    expect(d.applyCurrent).toHaveBeenCalledWith(current)
+    expect(listener).toHaveBeenCalledWith({ reason: "version_conflict" })
+    expect(d.rewind).not.toHaveBeenCalled()
+    expect(d.scheduled).toHaveLength(1)
+    stop()
+  })
+
+  it("pulls the table again when the correction fails", async () => {
+    const d = deps()
+    ;(d.applyCurrent as jest.Mock).mockRejectedValueOnce(new Error("locked"))
+    await settleRemoteMemoryMutation({ ok: false, reason: "not_found" }, d)
+    expect(d.rewind).toHaveBeenCalledTimes(1)
+    expect(d.pull).toHaveBeenCalledTimes(1)
   })
 
   it("cancels a scheduled pull when a refusal re-pulls immediately", async () => {

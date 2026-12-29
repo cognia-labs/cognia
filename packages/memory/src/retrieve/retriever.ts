@@ -244,8 +244,6 @@ export interface MemoryRetrieverDeps {
     topK: number,
     plan?: { vectorDocIds: readonly string[]; signal?: AbortSignal }
   ) => Promise<{ id: string; score: number }[]>
-  /** Mark hits accessed (recency). Optional; failures are swallowed by the caller. */
-  touch?: (memoryIds: string[]) => Promise<void>
   /**
    * Every row visible to the reader WHATEVER its status, revision snapshots
    * included — the corpus `asOf` recall filters down to what was live at a
@@ -819,14 +817,6 @@ async function retrieveWithOutcome(
     if (!selected.has(row.id)) exclusions.push({ id: row.id, reason: "over_topk" })
   }
 
-  if (deps.touch && result.length > 0 && asOf === undefined) {
-    try {
-      void Promise.resolve(deps.touch(result.map((r) => r.memory.id))).catch(() => undefined)
-    } catch {
-      // Touch is best-effort; a failure must not break retrieval.
-    }
-  }
-
   return finish(result, candidateIds, scoreTrace(), query)
 }
 
@@ -907,6 +897,9 @@ async function retrieveVectorLeg(
     ? Math.max(0, requestedTimeout)
     : VECTOR_TIMEOUT_MS
   if (input.signal?.aborted || timeoutMs === 0) return timedOutVectorLeg()
+  // Nothing here has a current vector, so there is nothing to compare a query
+  // vector with: do not pay for one.
+  if (vectorDocIds.length === 0) return { hits: [], reasons: [] }
   let active = state.vectorLegs.get(deps)
   if (!active) {
     active = new Map()

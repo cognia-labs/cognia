@@ -14,6 +14,11 @@ jest.mock("@/lib/memory/runtime/build-deps", () => ({
   filterPairedMemories: (...args: unknown[]) => mockFilterPairedMemories(...args),
 }))
 
+const mockNoteUsed = jest.fn()
+jest.mock("@/lib/memory/runtime/note-memories-used", () => ({
+  noteMemoriesUsed: (ids: string[]) => mockNoteUsed(ids),
+}))
+
 const mockRetrieveMemories = jest.fn()
 jest.mock("@/lib/memory/runtime/engine", () => ({
   memoryEngine: { retrieve: (...args: unknown[]) => mockRetrieveMemories(...(args as [])) },
@@ -29,7 +34,7 @@ const HIT = { memory: { id: "m1", text: "fact", scope: "global" }, relevance: 0.
 beforeEach(() => {
   jest.clearAllMocks()
   mockGetSettings.mockResolvedValue({ memory: { enabled: true } })
-  mockTryBuildMemoryDeps.mockResolvedValue({ loadCandidates: jest.fn(), touch: jest.fn() })
+  mockTryBuildMemoryDeps.mockResolvedValue({ loadCandidates: jest.fn() })
   mockFilterPairedMemories.mockImplementation(async (rows: unknown[]) => rows)
   mockRetrieveMemories.mockResolvedValue([HIT])
   mockResolvePolicy.mockResolvedValue({
@@ -188,14 +193,19 @@ describe("searchMemoriesExternal", () => {
     )
   })
 
-  it("strips the touch dep when touch is false", async () => {
+  it("counts what the caller is handed, and nothing for a diagnostic or a dated question", async () => {
+    const hit = (id: string) => ({ memory: { id, text: id, scope: "global" }, score: 1 })
+    mockRetrieveMemories.mockResolvedValue([hit("a"), hit("b")])
     await searchMemoriesExternal({ query: "q", touch: false }, localUserCaller())
-    const deps = mockRetrieveMemories.mock.calls[0][1]
-    expect(deps.touch).toBeUndefined()
+    await searchMemoriesExternal({ query: "q", asOf: 1_000 }, localUserCaller())
+    expect(mockNoteUsed).not.toHaveBeenCalled()
 
-    await searchMemoriesExternal({ query: "q" }, localUserCaller())
-    const depsDefault = mockRetrieveMemories.mock.calls[1][1]
-    expect(depsDefault.touch).toBeDefined()
+    const result = await searchMemoriesExternal({ query: "q" }, localUserCaller())
+    expect(result).toMatchObject({
+      ok: true,
+      hits: [{ memory: { id: "a" } }, { memory: { id: "b" } }],
+    })
+    expect(mockNoteUsed.mock.calls).toEqual([[["a", "b"]]])
   })
   it("passes asOf to the retriever only when provided", async () => {
     await searchMemoriesExternal({ query: "q", asOf: 1_700_000_000_000 }, localUserCaller())

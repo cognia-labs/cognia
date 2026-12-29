@@ -6255,6 +6255,27 @@
               "items": {
                 "type": "string"
               }
+            },
+            "current": {
+              "type": "object",
+              "x-cognia-wire-source": "lib/memory/sync/memory-sync.ts CurrentMemories",
+              "description": "The host's own version of the memories the command named, so the device can undo the change it already showed. Rows are encrypted exactly as sync_pull sends them; gone lists the ids this device may no longer hold.",
+              "required": ["rows", "gone"],
+              "properties": {
+                "rows": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "gone": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false

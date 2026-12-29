@@ -173,8 +173,11 @@
     },
     "coverage": {
       "hint": "Hybrid recall can only search memories that have embeddings.",
-      "readout": "{percent}% · {embedded} of {active} embedded",
-      "title": "Vector coverage"
+      "pending": "Waiting: {edited} changed since they were embedded, {missing} not embedded yet. Keyword recall still finds them.",
+      "readout": "{percent}% · {embedded} of {active} up to date",
+      "title": "Vector coverage",
+      "unknown": "Unknown",
+      "unknownHint": "{embedded} of {active} have a recorded embedding, but semantic recall is not running here, so it is not known whether those still exist."
     },
     "manage": "Open memory manager",
     "stats": {
@@ -233,6 +236,7 @@
     },
     "gate": {
       "injectionOff": "These only take effect once project context is injected.",
+      "learningOff": "Learning from conversations is off, so nothing is learned here and no model is called for it.",
       "memoryOff": "Long-term memory is off, so neither half runs.",
       "temporary": "Temporary mode leaves no trace, so neither half runs."
     },
@@ -257,7 +261,7 @@
       "title": "Background work"
     },
     "mine": {
-      "description": "On by default. Mined facts land in /memory where you can review, correct, or delete them. Nothing is sent to the model until the switch below is on.",
+      "description": "Finding these facts takes a model call: redacted excerpts of earlier conversations go to the model Cognia uses for background work, which may be a cloud provider. The facts land in /memory, where you can review, correct, or delete them, and no reply uses them until the switch below is on.",
       "label": "Learn from this workspace's conversations"
     },
     "topK": {

@@ -47,7 +47,7 @@ const EMPTY_CORPUS: MemoryCorpusInsights = {
     byType: { semantic: 0, episodic: 0, procedural: 0 },
   },
   byScope: { global: 0, workspace: 0, character: 0, agent: 0 },
-  vector: { embedded: 0, active: 0, coverage: 0 },
+  vector: { embedded: 0, outdated: 0, missing: 0, active: 0, coverage: 0 },
   averageTokens: 0,
 }
 

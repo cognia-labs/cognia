@@ -15,6 +15,7 @@ import {
 } from "@/lib/execution/acting-authority"
 import { resolveMemoryTurnPolicy } from "@cognia/memory"
 import { memoryEngine } from "@/lib/memory/runtime/engine"
+import { noteMemoriesUsed } from "@/lib/memory/runtime/note-memories-used"
 import type { MemoryRetrieverDeps } from "@cognia/memory/retrieve"
 import {
   buildCopilotTranscript,
@@ -76,6 +77,7 @@ export async function recallCopilotMemory(
       )
     )
     failed = false
+    noteMemoriesUsed(recalled.map((hit) => hit.memory.id))
     return recalled.map((hit) => hit.memory.text)
   } finally {
     await finishToolExecutionRun(execution.id, failed)

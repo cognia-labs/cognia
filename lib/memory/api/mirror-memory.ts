@@ -16,8 +16,10 @@
  * follows the host's answer. What it DOES own is the part a mirror may: field
  * validation, the version bump, and one audit row saying the mirror moved.
  *
- * If the host refuses the command, the caller rewinds the `memories` cursor and
- * re-pulls, which overwrites whatever this module did.
+ * If the host refuses the command, its answer carries the host's own version of
+ * the memories the command named, which overwrites whatever this module did
+ * (`applyCurrentMemories`). Rows arriving from the host never overwrite an edit
+ * that is still queued: {@link reapplyQueuedMemoryCommands} puts it back.
  */
 
 import {
@@ -32,6 +34,8 @@ import { appendMemoryAuditEvent } from "@/lib/db/memory-governance"
 import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import type { MemoryAuditAction } from "@cognia/memory/types"
 import { listClearTargets } from "@/lib/memory/control-plane/clear-targets"
+import { parseManageMemoryCommand } from "@/lib/memory/control-plane/command-wire"
+import { memoryCommandTargets } from "@/lib/memory/control-plane/command-targets"
 import type { ManageMemoryCommand } from "@/lib/memory/control-plane/manage"
 
 export interface MirroredMemoryResult {
@@ -49,14 +53,19 @@ export interface MirroredMemoryResult {
  */
 export async function applyMirroredMemoryCommand(
   command: ManageMemoryCommand,
-  scope: DatabaseScopeSnapshot = captureDatabaseScope()
+  scope: DatabaseScopeSnapshot = captureDatabaseScope(),
+  options: { /** False when the same command moves the mirror again. */ audit?: boolean } = {}
 ): Promise<MirroredMemoryResult> {
+  const auditMirror = async (memoryId: string, action: MemoryAuditAction): Promise<void> => {
+    if (options.audit === false || !scope.isActive()) return
+    await appendMemoryAuditEvent({ action, memoryId, reason: "mirror" }).catch(() => undefined)
+  }
   try {
     scope.assertActive()
     switch (command.kind) {
       case "pin":
         await setMemoryPinned(command.id, command.pinned)
-        if (scope.isActive()) await auditMirror(command.id, command.pinned ? "pinned" : "unpinned")
+        await auditMirror(command.id, command.pinned ? "pinned" : "unpinned")
         return { ok: true }
       case "update": {
         const text = command.patch.text?.trim()
@@ -72,34 +81,33 @@ export async function applyMirroredMemoryCommand(
           contaminationState:
             command.patch.trustState === "quarantined" ? "external-context" : "clean",
         })
-        if (scope.isActive()) await auditMirror(command.id, "revised")
+        await auditMirror(command.id, "revised")
         return { ok: true }
       }
       case "review":
         await updateMemory(command.id, { reviewStatus: command.status })
-        if (scope.isActive())
-          await auditMirror(command.id, command.status === "verified" ? "promoted" : "conflict")
+        await auditMirror(command.id, command.status === "verified" ? "promoted" : "conflict")
         return { ok: true }
       case "invalidate":
         await invalidateMemory(command.id, command.supersededById)
-        if (scope.isActive()) await auditMirror(command.id, "invalidated")
+        await auditMirror(command.id, "invalidated")
         return { ok: true }
       case "restore": {
         // No local revision: the host keeps the archive-interval snapshot.
         const restored = await restoreArchivedMemory(command.id, { skipRevision: true })
-        if (restored.ok && scope.isActive()) await auditMirror(command.id, "restored")
+        if (restored.ok) await auditMirror(command.id, "restored")
         return { ok: true }
       }
       case "relocate": {
         const moved = await moveMemoryToNamespace(command.id, command.target)
-        if (moved && scope.isActive()) await auditMirror(command.id, "relocated")
+        if (moved) await auditMirror(command.id, "relocated")
         return { ok: true }
       }
       case "delete":
         await dropFromMirror([command.id], scope)
         return { ok: true }
       case "resolve-conflict":
-        await mirrorConflictResolution(command, scope)
+        await mirrorConflictResolution(command, scope, auditMirror)
         return { ok: true }
       case "clear":
       case "clear-history": {
@@ -124,7 +132,8 @@ export async function applyMirroredMemoryCommand(
 
 async function mirrorConflictResolution(
   command: Extract<ManageMemoryCommand, { kind: "resolve-conflict" }>,
-  scope: DatabaseScopeSnapshot
+  scope: DatabaseScopeSnapshot,
+  auditMirror: (memoryId: string, action: MemoryAuditAction) => Promise<void>
 ): Promise<void> {
   const [keep, drop] = await Promise.all([getMemory(command.keepId), getMemory(command.dropId)])
   scope.assertActive()
@@ -136,18 +145,17 @@ async function mirrorConflictResolution(
       ? { text: command.mergedText.trim(), bumpVersion: true, skipRevision: true }
       : {}),
   })
-  if (scope.isActive())
-    await auditMirror(command.keepId, command.mode === "merge" ? "revised" : "promoted")
+  await auditMirror(command.keepId, command.mode === "merge" ? "revised" : "promoted")
   scope.assertActive()
   if (command.mode === "keep-both") {
     await updateMemory(command.dropId, {
       reviewStatus: "verified",
       conflictWithIds: (drop.conflictWithIds ?? []).filter((id) => id !== command.keepId),
     })
-    if (scope.isActive()) await auditMirror(command.dropId, "promoted")
+    await auditMirror(command.dropId, "promoted")
   } else {
     await invalidateMemory(command.dropId, command.keepId)
-    if (scope.isActive()) await auditMirror(command.dropId, "invalidated")
+    await auditMirror(command.dropId, "invalidated")
   }
 }
 
@@ -171,6 +179,31 @@ async function dropFromMirror(ids: readonly string[], scope: DatabaseScopeSnapsh
   })
 }
 
-async function auditMirror(memoryId: string, action: MemoryAuditAction): Promise<void> {
-  await appendMemoryAuditEvent({ action, memoryId, reason: "mirror" }).catch(() => undefined)
+/**
+ * Apply again the commands still waiting for the host that touch `ids`, whose
+ * rows were just replaced by the host's version.
+ *
+ * Only `pending` rows: the one being sent is either about to be confirmed or is
+ * the refused one these rows correct. An edit made from another version is left
+ * out, because the host has either applied it already or will refuse it.
+ */
+export async function reapplyQueuedMemoryCommands(
+  ids: readonly string[],
+  scope: DatabaseScopeSnapshot = captureDatabaseScope()
+): Promise<void> {
+  if (ids.length === 0) return
+  const { listByStatus } = await import("@/lib/db/mobile-outbound-queue")
+  const replaced = new Set(ids)
+  for (const row of await listByStatus("pending")) {
+    if (row.command !== "memory_mutate") continue
+    const command = parseManageMemoryCommand(row.payload.command)
+    if (!command) continue
+    const targets = memoryCommandTargets(command)
+    if (targets && !targets.some((id) => replaced.has(id))) continue
+    if (command.kind === "update" && command.expectedVersion !== undefined) {
+      if ((await getMemory(command.id))?.version !== command.expectedVersion) continue
+    }
+    scope.assertActive()
+    await applyMirroredMemoryCommand(command, scope, { audit: false })
+  }
 }

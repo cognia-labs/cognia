@@ -406,6 +406,10 @@ const mockManageForCaller = jest.fn()
 jest.mock("@/lib/memory/api/manage-for-caller", () => ({
   manageMemoryForCaller: (...args: unknown[]) => mockManageForCaller(...(args as [])),
 }))
+const mockReadCurrentMemories = jest.fn()
+jest.mock("@/lib/memory/sync/memory-sync", () => ({
+  readCurrentMemories: (...args: unknown[]) => mockReadCurrentMemories(...(args as [])),
+}))
 
 import {
   listWorkflowRunEventsPage,
@@ -3195,11 +3199,43 @@ describe("dispatchCommand: memory_* (ADR-0069)", () => {
     )
   })
 
-  it("memory_mutate passes structured refusals back unchanged", async () => {
+  it("memory_mutate answers a refusal with the memories it named, as this device may see them", async () => {
     mockManageForCaller.mockResolvedValue({ ok: false, reason: "unauthorized_namespace" })
+    const current = { rows: [], gone: ["m1"] }
+    mockReadCurrentMemories.mockResolvedValue(current)
+    expect(
+      await dispatchCommand("memory_mutate", {
+        command: { kind: "delete", id: "m1" },
+        callerDeviceId: "phone-1",
+      })
+    ).toEqual({ ok: false, reason: "unauthorized_namespace", current })
+    expect(mockReadCurrentMemories).toHaveBeenCalledWith(
+      ["m1"],
+      expect.objectContaining({ callerDeviceId: "phone-1" })
+    )
+
+    // The refusal does not depend on being able to read them.
+    mockReadCurrentMemories.mockRejectedValueOnce(new Error("locked"))
     expect(
       await dispatchCommand("memory_mutate", { command: { kind: "delete", id: "m1" } })
     ).toEqual({ ok: false, reason: "unauthorized_namespace" })
+  })
+
+  it("memory_mutate names only what failed when a clear was refused in part", async () => {
+    mockReadCurrentMemories.mockClear()
+    mockReadCurrentMemories.mockResolvedValue({ rows: [], gone: ["m2"] })
+    mockManageForCaller.mockResolvedValue({
+      ok: false,
+      reason: "partial_failure",
+      failedIds: ["m2"],
+    })
+    await dispatchCommand("memory_mutate", { command: { kind: "clear", query: {} } })
+    expect(mockReadCurrentMemories.mock.calls[0]![0]).toEqual(["m2"])
+    mockManageForCaller.mockResolvedValue({ ok: false, reason: "policy_denied" })
+    expect(
+      await dispatchCommand("memory_mutate", { command: { kind: "clear", query: {} } })
+    ).toEqual({ ok: false, reason: "policy_denied" })
+    expect(mockReadCurrentMemories).toHaveBeenCalledTimes(1)
   })
 
   it("issue_apply_action validates, allowlists kinds and runs the board gate with the run state", async () => {

@@ -22,7 +22,7 @@ const insights: MemoryInsights = {
       byType: { semantic: 1, episodic: 1, procedural: 0 },
     },
     byScope: { global: 1, workspace: 1, character: 0, agent: 0 },
-    vector: { embedded: 0, active: 2, coverage: 0 },
+    vector: { embedded: 0, outdated: 0, missing: 2, active: 2, coverage: 0 },
     averageTokens: 24,
   },
   jobs: [],

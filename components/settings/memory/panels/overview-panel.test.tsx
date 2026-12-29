@@ -26,7 +26,7 @@ const insights: MemoryInsights = {
       byType: { semantic: 4, episodic: 3, procedural: 3 },
     },
     byScope: { global: 5, workspace: 3, character: 1, agent: 1 },
-    vector: { embedded: 8, active: 10, coverage: 0.8 },
+    vector: { embedded: 7, outdated: 1, missing: 2, active: 10, coverage: 0.7 },
     averageTokens: 32,
   },
   jobs: [],
@@ -41,7 +41,7 @@ describe("OverviewPanel", () => {
   it("renders corpus health and vector coverage", () => {
     render(
       <OverviewPanel
-        insights={insights}
+        insights={{ ...insights, retrievalMode: { kind: "hybrid", provider: "openai" } }}
         onEnableHybrid={jest.fn()}
         onAllowCloudEmbedding={jest.fn()}
       />
@@ -51,12 +51,32 @@ describe("OverviewPanel", () => {
     expect(screen.getByTestId("memory-stat-conflicts")).toHaveTextContent("3")
     expect(screen.getByRole("meter", { name: "Vector coverage" })).toHaveAttribute(
       "aria-valuenow",
-      "80"
+      "70"
     )
+    expect(screen.getByText("70% · 7 of 10 up to date")).toBeInTheDocument()
+    expect(
+      screen.getByText(/1 changed since they were embedded, 2 not embedded yet/)
+    ).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Open memory manager" })).toHaveAttribute(
       "href",
       "/memory"
     )
+  })
+
+  it("does not claim coverage while no vector store is running", () => {
+    render(
+      <OverviewPanel
+        insights={insights}
+        onEnableHybrid={jest.fn()}
+        onAllowCloudEmbedding={jest.fn()}
+      />
+    )
+    expect(screen.getByRole("meter", { name: "Vector coverage" })).toHaveAttribute(
+      "aria-valuetext",
+      "Unknown"
+    )
+    expect(screen.getByText(/7 of 10 have a recorded embedding/)).toBeInTheDocument()
+    expect(screen.queryByText(/not embedded yet/)).toBeNull()
   })
 
   it("reads the corpus stats out as one divided strip, not five cards", () => {

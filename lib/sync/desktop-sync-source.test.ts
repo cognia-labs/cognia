@@ -512,8 +512,26 @@ describe("readDexieDelta", () => {
     const deps = {
       getMemoryDek: async () => ({ profileId: "memory-shared", keyId: "dek-1", key }),
     }
-    // No principalGrants narrowing; since=10 is AFTER both rows' updatedAt (5, 6).
-    const incremental = await readDexieDelta("memories", 10, 1, deps, undefined, "member", "dev-1")
+    // No principalGrants narrowing; since=10 is AFTER both rows' updatedAt (5, 6),
+    // and the device already pulled as the member it still is.
+    const { next_cursor } = await readDexieDelta(
+      "memories",
+      0,
+      1,
+      deps,
+      undefined,
+      "member",
+      "dev-1"
+    )
+    const incremental = await readDexieDelta(
+      "memories",
+      10,
+      1,
+      deps,
+      next_cursor,
+      "member",
+      "dev-1"
+    )
     expect(incremental.rows).toEqual([])
     expect(incremental.deleted_ids).toContain("mem-personal-old")
     expect(incremental.deleted_ids).not.toContain("mem-shared-old")

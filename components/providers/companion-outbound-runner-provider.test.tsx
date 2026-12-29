@@ -797,6 +797,7 @@ it("says so when the host refused a memory command, wherever the user now is", a
   await settleRemoteMemoryMutation(
     { ok: false, reason: "unauthorized_namespace" },
     {
+      applyCurrent: jest.fn(async () => false),
       rewind: jest.fn(),
       pull: jest.fn(async () => undefined),
       schedule: jest.fn(),

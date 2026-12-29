@@ -5,6 +5,7 @@ import { getDb } from "@/lib/db/schema"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
 import { bindPersonalMessageRun } from "@/lib/execution/personal-marks"
 import { commitMessageDelta, listMessages } from "@/lib/db/messages"
+import { saveSettings } from "@/lib/db/settings"
 
 jest.mock("@/lib/chat/search/engine", () => ({ searchChatHistory: jest.fn() }))
 jest.mock("@/lib/chat/search/indexer", () => ({
@@ -58,6 +59,7 @@ const call: ToolCallContext = {
 
 function makeDeps(overrides: Partial<ProjectHistoryToolDeps> = {}): ProjectHistoryToolDeps {
   return {
+    isAllowed: async () => true,
     resolveProjectId: async () => "ws1",
     drainIndex: async () => {},
     searchMessages: async () => ({ results: [], moreOlderHistory: false, indexIncomplete: false }),
@@ -111,6 +113,32 @@ describe("surface", () => {
   })
 })
 
+describe("surface policy", () => {
+  // The tool reads every conversation in the workspace, so it takes the same
+  // permission as the memory that would be put in the prompt.
+  const surfaceWith = (fields: Partial<ToolSurfaceContext>) =>
+    Promise.resolve(toolFamily.surface(surfaceCtx(fields)))
+  const settings = (memory: Record<string, unknown>) =>
+    ({
+      memory: { enableProjectContinuity: true, ...memory },
+    }) as unknown as ToolSurfaceContext["settings"]
+
+  it.each([
+    ["memory is off", { settings: settings({ enabled: false }) }],
+    ["memory may not be used in chats", { settings: settings({ useMemory: false }) }],
+    [
+      "this chat may not use memory",
+      { session: { id: "s1", projectId: "ws1", memoryUse: false } as never },
+    ],
+    [
+      "the agent may not read workspace memory",
+      { agent: { id: "a1", memoryPolicy: { readableScopes: ["global"] } } as never },
+    ],
+  ])("offers nothing when %s", async (_name, fields) => {
+    expect(await surfaceWith(fields as Partial<ToolSurfaceContext>)).toBeNull()
+  })
+})
+
 describe("run", () => {
   it("searches the calling conversation's workspace and records evidence under it", async () => {
     const resolveProjectId = jest.fn(async () => "ws1")
@@ -125,6 +153,16 @@ describe("run", () => {
     __setProjectHistoryToolDepsForTesting(() => makeDeps({ resolveProjectId: async () => null }))
     const result = await toolFamily.run("project_history_search", { queries: ["pnpm"] }, call)
     expect(result).toMatchObject({ ok: false, code: "no_workspace" })
+  })
+
+  it("refuses a call made after the permission was withdrawn, before reading anything", async () => {
+    const searchMessages = jest.fn()
+    const isAllowed = jest.fn(async () => false)
+    __setProjectHistoryToolDepsForTesting(() => makeDeps({ isAllowed, searchMessages }))
+    const result = await toolFamily.run("project_history_search", { queries: ["pnpm"] }, call)
+    expect(result).toMatchObject({ ok: false, code: "memory_off" })
+    expect(isAllowed).toHaveBeenCalledWith("s1")
+    expect(searchMessages).not.toHaveBeenCalled()
   })
 })
 
@@ -141,6 +179,7 @@ describe("personal recall consumption", () => {
       { id: "s1", projectId: "ws1", title: "Reader" },
       { id: "source", projectId: "ws1", title: "Source" },
     ] as never)
+    await saveSettings({ memory: { enableProjectContinuity: true } } as never)
   })
   afterAll(fixture.dispose)
   const mark = {
@@ -224,6 +263,19 @@ describe("personal recall consumption", () => {
       })
     }
   )
+
+  it("reads the switches again at the call instead of trusting the offer", async () => {
+    await saveSettings({ memory: { enableProjectContinuity: false } } as never)
+    await expect(
+      toolFamily.run("project_history_search", { queries: ["pnpm"] }, call)
+    ).resolves.toMatchObject({ ok: false, code: "memory_off" })
+    await saveSettings({ memory: { enableProjectContinuity: true } } as never)
+    await getDb().sessions.update("s1", { memoryUse: false } as never)
+    await expect(
+      toolFamily.run("project_history_search", { queries: ["pnpm"] }, call)
+    ).resolves.toMatchObject({ ok: false, code: "memory_off" })
+    expect(searchChatHistory).not.toHaveBeenCalled()
+  })
 
   it("does not mark a run for a personal hit withheld by the output PII gate", async () => {
     const run = await startToolExecutionRun("s1", { localAuthorization: LOCAL_PERSON_RUN })

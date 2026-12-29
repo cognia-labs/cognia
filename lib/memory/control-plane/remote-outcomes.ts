@@ -10,9 +10,12 @@
  *     the host (a new row's id, a restored revision, tombstones, recall
  *     counters). One coalesced `memories` pull a moment later brings them.
  *   - **Refused:** nothing changed upstream, so the optimistic mirror write is
- *     now wrong and a delta pull would never correct it. The `memories` cursor
- *     is rewound and re-pulled, and listeners (the toast in the outbound runner
- *     provider) are told why.
+ *     now wrong and a delta pull would never correct it. The refusal carries
+ *     the host's own version of the memories the command named, which replaces
+ *     the mirror's. When there is none (a clear that was refused whole, a host
+ *     that does not send it), the `memories` cursor is rewound and re-pulled,
+ *     which reaches only the newest rows. Listeners (the toast in the outbound
+ *     runner provider) are told why.
  */
 
 import type { ManageMemoryResult } from "./manage"
@@ -51,6 +54,8 @@ const KNOWN_REASONS: ReadonlySet<string> = new Set<RemoteMemoryRefusalReason>([
 export const MEMORY_FOLLOW_UP_SYNC_MS = 1_500
 
 export interface SettleDeps {
+  /** Put the host's version of the named memories in the mirror; false = it sent none. */
+  applyCurrent: (current: unknown) => Promise<boolean>
   rewind: () => void
   pull: () => Promise<unknown>
   schedule: (run: () => void, ms: number) => unknown
@@ -60,8 +65,12 @@ export interface SettleDeps {
 let pending: unknown = null
 
 async function defaultDeps(): Promise<SettleDeps> {
-  const { rewindSyncTable, runSyncDown } = await import("@/lib/sync/companion-sync")
+  const [{ rewindSyncTable, runSyncDown }, { applyCurrentMemories }] = await Promise.all([
+    import("@/lib/sync/companion-sync"),
+    import("@/lib/memory/sync/memory-sync"),
+  ])
   return {
+    applyCurrent: (current) => applyCurrentMemories(current),
     rewind: () => rewindSyncTable("memories"),
     pull: () => runSyncDown({ only: ["memories"] }),
     schedule: (run, ms) => setTimeout(run, ms),
@@ -92,10 +101,15 @@ export async function settleRemoteMemoryMutation(
     pending = null
   }
   if (refusal) {
-    resolved.rewind()
     for (const listener of listeners) listener(refusal)
-    await resolved.pull().catch(() => undefined)
-    return
+    const corrected = await resolved
+      .applyCurrent((result as { current?: unknown }).current)
+      .catch(() => false)
+    if (!corrected) {
+      resolved.rewind()
+      await resolved.pull().catch(() => undefined)
+      return
+    }
   }
   pending = resolved.schedule(() => {
     pending = null

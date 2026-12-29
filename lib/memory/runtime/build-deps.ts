@@ -4,7 +4,7 @@
  * Reuse: the embedding + vector-store backend comes from the shared retrieval
  * settings (`tryBuildRetrievalVectorDeps`), giving every retrieval domain—memory
  * included—one embedding model and one vector backend (ADR-0115). The Dexie
- * candidate/procedural/touch functions come from `lib/db/memories`.
+ * candidate/procedural functions come from `lib/db/memories`.
  *
  * Privacy gate (applied once in `resolveMemoryBackend`): embeddings are only
  * used when the configured provider is local (`transformersjs`) OR the user has
@@ -28,7 +28,6 @@ import {
   listActiveForReader,
   listActiveProcedural,
   listHistoricalForReader,
-  touchMemories,
 } from "@/lib/db/memories"
 import { createBedrockSidecarEmbeddingModel } from "@/lib/ai/providers/sidecar-models"
 import type { EmbeddingConfig } from "@cognia/provider-embedding/embedding"
@@ -71,62 +70,104 @@ export async function filterPairedMemories(
 ): Promise<Memory[]> {
   if (!memories.length) return []
   const db = getDb()
-  const sources = await collectMemorySourceMessages(db, memories)
+  const sources = await collectMemorySources(db, memories)
   if (getDb() !== db) throw new Error("Personal memory database changed")
-  const history = await preparePairedHistory(sources.flat(), pairedReader)
+  const history = await preparePairedHistory(sources.messages, pairedReader)
   if (getDb() !== db) throw new Error("Personal memory database changed")
-  const withheld = new Set(history.withheldMessageIds)
-  return memories.filter((memory) => !withheld.has(memory.id))
+  return readableMemories(memories, sources, history.withheldMessageIds)
 }
 
-async function collectMemorySourceMessages(
+/** What has to be readable before a memory may be shown, and which memory rests on what. */
+interface MemorySources {
+  /** Each source once, however many memories rest on it; `id` is its key. */
+  messages: PersonalHistoryMessage[]
+  keysByMemory: Map<string, string[]>
+}
+
+/**
+ * The marks behind a set of memories. Many memories come from one conversation,
+ * so every message and every session is read once per call, never per memory.
+ */
+async function collectMemorySources(
   db: ReturnType<typeof getDb>,
   memories: readonly Memory[]
-): Promise<PersonalHistoryMessage[][]> {
-  return Promise.all(
-    memories.map(async (memory): Promise<PersonalHistoryMessage[]> => {
-      const stored = memory as Memory & {
-        personalMarks?: PersonalMarkV1[]
-        metadata?: { personalMarks?: PersonalMarkV1[] }
-      }
-      const explicit = mergePersonalMarks(stored.personalMarks, stored.metadata?.personalMarks)
-      const marks: PersonalHistoryMessage[] = explicit.length
-        ? [{ id: memory.id, metadata: { personalMarks: explicit } }]
-        : []
-      const message = memory.sourceMessageId
-        ? await db.messages.get(memory.sourceMessageId)
-        : undefined
-      if (message && (!memory.sourceSessionId || message.sessionId === memory.sourceSessionId))
-        return [...marks, { ...message, id: memory.id }]
-      if (memory.sourceSessionId && !memory.sourceMessageId) {
-        const history = await db.messages
-          .where("sessionId")
-          .equals(memory.sourceSessionId)
-          .toArray()
-        if (history.length) return [...marks, ...history.map((row) => ({ ...row, id: memory.id }))]
-      }
-      if (!memory.sourceSessionId && !memory.sourceMessageId && marks.length) return marks
-      // Old derived rows without provenance belong to this Host's owner. A lost
-      // explicit reference cannot prove even that ownership and stays closed.
-      return [
-        ...marks,
-        {
-          id: memory.id,
-          metadata: {
-            personalMarks: [
-              {
-                person:
-                  memory.sourceSessionId || memory.sourceMessageId
-                    ? { kind: "service", ref: "unavailable-memory-provenance" }
-                    : { kind: "local-person" },
-                source: "memory-provenance",
-                markedAt: 0,
-              },
-            ],
-          },
-        },
-      ]
-    })
+): Promise<MemorySources> {
+  const sources: MemorySources = { messages: [], keysByMemory: new Map() }
+  const added = new Set<string>()
+  const rest = (memory: Memory, key: string, messages: () => PersonalHistoryMessage[]) => {
+    const keys = sources.keysByMemory.get(memory.id) ?? []
+    keys.push(key)
+    sources.keysByMemory.set(memory.id, keys)
+    if (added.has(key)) return
+    added.add(key)
+    sources.messages.push(...messages().map((message) => ({ ...message, id: key })))
+  }
+  const assumed = (person: PersonalMarkV1["person"]): PersonalHistoryMessage[] => [
+    {
+      id: "",
+      metadata: { personalMarks: [{ person, source: "memory-provenance", markedAt: 0 }] },
+    },
+  ]
+
+  const byMessage = memories.filter((memory) => memory.sourceMessageId)
+  const messageIds = [...new Set(byMessage.map((memory) => memory.sourceMessageId!))]
+  const sessionIds = [
+    ...new Set(
+      memories.flatMap((memory) =>
+        memory.sourceSessionId && !memory.sourceMessageId ? [memory.sourceSessionId] : []
+      )
+    ),
+  ]
+  const [messageRows, sessionRows] = await Promise.all([
+    messageIds.length ? db.messages.bulkGet(messageIds) : [],
+    sessionIds.length ? db.messages.where("sessionId").anyOf(sessionIds).toArray() : [],
+  ])
+  const messageById = new Map(messageIds.map((id, index) => [id, messageRows[index]]))
+  const messagesBySession = new Map<string, typeof sessionRows>()
+  for (const row of sessionRows) {
+    const rows = messagesBySession.get(row.sessionId) ?? []
+    rows.push(row)
+    messagesBySession.set(row.sessionId, rows)
+  }
+
+  for (const memory of memories) {
+    const stored = memory as Memory & {
+      personalMarks?: PersonalMarkV1[]
+      metadata?: { personalMarks?: PersonalMarkV1[] }
+    }
+    const explicit = mergePersonalMarks(stored.personalMarks, stored.metadata?.personalMarks)
+    if (explicit.length)
+      rest(memory, `memory:${memory.id}`, () => [{ id: "", metadata: { personalMarks: explicit } }])
+
+    const { sourceMessageId, sourceSessionId } = memory
+    const message = sourceMessageId ? messageById.get(sourceMessageId) : undefined
+    const history =
+      sourceSessionId && !sourceMessageId ? messagesBySession.get(sourceSessionId) : undefined
+    if (message && (!sourceSessionId || message.sessionId === sourceSessionId)) {
+      rest(memory, `message:${message.id}`, () => [message])
+    } else if (history) {
+      rest(memory, `session:${sourceSessionId}`, () => history)
+    } else if (sourceSessionId || sourceMessageId) {
+      // A lost explicit reference cannot prove whose the memory is: closed.
+      rest(memory, "unavailable", () =>
+        assumed({ kind: "service", ref: "unavailable-memory-provenance" })
+      )
+    } else if (!explicit.length) {
+      // Old derived rows without provenance belong to this Host's owner.
+      rest(memory, "owner", () => assumed({ kind: "local-person" }))
+    }
+  }
+  return sources
+}
+
+function readableMemories(
+  memories: readonly Memory[],
+  sources: MemorySources,
+  withheldKeys: readonly string[]
+): Memory[] {
+  const withheld = new Set(withheldKeys)
+  return memories.filter(
+    (memory) => !sources.keysByMemory.get(memory.id)?.some((key) => withheld.has(key))
   )
 }
 
@@ -137,21 +178,33 @@ async function readPersonalMemories(
 ): Promise<{ memories: Memory[]; marks: Map<string, PersonalMarkV1[]> }> {
   if (!memories.length) return { memories: [], marks: new Map() }
   const db = getDb()
-  const sources = await collectMemorySourceMessages(db, memories)
+  const sources = await collectMemorySources(db, memories)
   if (getDb() !== db) throw new Error("Personal memory database changed")
-  const history = await preparePersonalHistory(sessionId, sources.flat(), {
+  const history = await preparePersonalHistory(sessionId, sources.messages, {
     executionRunId,
     commitMarks: false,
   })
   if (getDb() !== db) throw new Error("Personal memory database changed")
-  const withheld = new Set(history.withheldMessageIds)
-  const marks = new Map<string, PersonalMarkV1[]>()
+  const marksByKey = new Map<string, PersonalMarkV1[]>()
   for (const message of history.messages) {
-    if (withheld.has(message.id)) continue
     const metadata = message.metadata as { personalMarks?: PersonalMarkV1[] } | undefined
-    marks.set(message.id, mergePersonalMarks(marks.get(message.id), metadata?.personalMarks))
+    marksByKey.set(
+      message.id,
+      mergePersonalMarks(marksByKey.get(message.id), metadata?.personalMarks)
+    )
   }
-  return { memories: memories.filter((memory) => !withheld.has(memory.id)), marks }
+  const readable = readableMemories(memories, sources, history.withheldMessageIds)
+  return {
+    memories: readable,
+    marks: new Map(
+      readable.map((memory) => [
+        memory.id,
+        mergePersonalMarks(
+          ...(sources.keysByMemory.get(memory.id) ?? []).map((key) => marksByKey.get(key))
+        ),
+      ])
+    ),
+  }
 }
 
 /** App-side receipt hook; pure memory assembly keeps its existing contract. */
@@ -347,7 +400,6 @@ export async function tryBuildMemoryDeps(
     loadCandidates: (reader) => listActiveForReader(reader),
     loadProcedural: (reader) => listActiveProcedural(reader),
     loadHistoricalCandidates: (reader) => listHistoricalForReader(reader),
-    touch: (ids) => touchMemories(ids),
     defaults: {
       sessionRecallRouting: config.sessionRecallRouting === true,
       beliefRankingWeight: Math.max(0, config.beliefRankingWeight ?? 0),

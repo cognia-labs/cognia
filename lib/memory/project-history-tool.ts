@@ -249,7 +249,8 @@ export interface ProjectHistorySuccess {
   _notice: string
 }
 
-export type ProjectHistoryRefusalCode = "invalid_arguments" | "no_workspace" | "search_failed"
+export type ProjectHistoryRefusalCode =
+  "invalid_arguments" | "memory_off" | "no_workspace" | "search_failed"
 
 export interface ProjectHistoryRefusal {
   ok: false
@@ -260,6 +261,8 @@ export interface ProjectHistoryRefusal {
 export type ProjectHistoryToolResult = ProjectHistorySuccess | ProjectHistoryRefusal
 
 export interface ProjectHistoryToolDeps {
+  /** Whether this conversation may read workspace memory right now. */
+  isAllowed: (sessionId: string) => Promise<boolean>
   /** The workspace this session belongs to, or null when it belongs to none. */
   resolveProjectId: (sessionId: string) => Promise<string | null>
   /**
@@ -479,6 +482,12 @@ export async function runProjectHistorySearch(
 
   let projectId: string | null
   try {
+    if (!(await deps.isAllowed(context.sessionId))) {
+      return refuse(
+        "memory_off",
+        "Searching this workspace's earlier conversations is turned off for this conversation."
+      )
+    }
     projectId = await deps.resolveProjectId(context.sessionId)
   } catch (error) {
     return refuse("search_failed", error instanceof Error ? error.message : String(error))

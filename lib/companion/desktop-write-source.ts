@@ -2087,13 +2087,28 @@ async function memoryMutateRpc(
   }
   const { manageMemoryForCaller } = await import("@/lib/memory/api/manage-for-caller")
   const { companionCaller } = await import("@/lib/memory/api/caller")
-  return manageMemoryForCaller(command, {
-    caller: companionCaller(
-      payload.callerDeviceId as string | undefined,
-      resolvePairedMemoryReader(payload, partition)
-    ),
+  const callerDeviceId = payload.callerDeviceId as string | undefined
+  const pairedReader = resolvePairedMemoryReader(payload, partition)
+  const result = await manageMemoryForCaller(command, {
+    caller: companionCaller(callerDeviceId, pairedReader),
     ...(operationId ? { operationId } : {}),
   })
+  if (result.ok) return result
+  // The device already shows the command as done. Send back what these memories
+  // say here, or its copy stays wrong: nothing changed, so no pull would.
+  const { memoryCommandTargets } = await import("@/lib/memory/control-plane/command-targets")
+  const ids = memoryCommandTargets(command) ?? result.failedIds ?? []
+  if (ids.length === 0) return result
+  try {
+    const { readCurrentMemories } = await import("@/lib/memory/sync/memory-sync")
+    return {
+      ...result,
+      current: await readCurrentMemories(ids, { pairedReader, callerDeviceId, deps: {} }),
+    }
+  } catch {
+    // The refusal still stands on its own; the device pulls the table again.
+    return result
+  }
 }
 
 async function characterUpsert(payload: Record<string, unknown>): Promise<{ character: unknown }> {

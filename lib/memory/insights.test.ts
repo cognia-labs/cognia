@@ -74,7 +74,7 @@ describe("computeMemoryCorpusInsights", () => {
     expect(result.stats.total).toBe(6)
   })
 
-  it("counts only current vectors towards coverage", () => {
+  it("counts only current vectors towards coverage, and names the rest", () => {
     const result = computeMemoryCorpusInsights([
       memory({ vectorDocId: "v1", vectorTextHash: "h1" }),
       memory({ vectorDocId: "v2", vectorTextHash: "h2" }),
@@ -85,7 +85,13 @@ describe("computeMemoryCorpusInsights", () => {
       memory({ status: "invalidated", vectorDocId: "v3", vectorTextHash: "h3" }),
     ])
 
-    expect(result.vector).toEqual({ embedded: 2, active: 4, coverage: 0.5 })
+    expect(result.vector).toEqual({
+      embedded: 2,
+      outdated: 1,
+      missing: 1,
+      active: 4,
+      coverage: 0.5,
+    })
   })
 
   it("returns zeroes rather than NaN for an empty corpus", () => {

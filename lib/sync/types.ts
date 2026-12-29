@@ -151,6 +151,8 @@ export type SyncPull = (transport: Transport, cursor: SyncCursor) => Promise<Syn
 
 /** What the host passes a contributed reader when a paired client pulls a table. */
 export interface SyncServeContext {
+  /** The `next_cursor` the reader last gave this client, when it gives one. */
+  cursor?: string
   /** The content protocol the client speaks, for tables whose rows are encrypted. */
   contentProtocolVersion?: number
   /** Host-stamped paired audience (`"owner" | "member"`). */

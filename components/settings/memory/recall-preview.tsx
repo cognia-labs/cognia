@@ -93,8 +93,7 @@ export function RecallPreview({ config, averageTokens, activeCount }: RecallPrev
         maxTokens: config.recallTokenBudget,
         enableQueryExpansion: config.enableQueryExpansion,
         recencyHalfLifeDays: config.decayHalfLifeDays,
-        // A preview must not count as a recall.
-        deps: { ...deps, touch: undefined },
+        deps,
       })
       setResult({
         hits: applied.retrievedMemories.map((m) => ({

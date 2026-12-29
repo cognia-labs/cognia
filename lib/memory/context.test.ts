@@ -22,6 +22,10 @@ const mockWithVisibility = jest.fn(
     markInjectedMemories: mockMarkInjected,
   })
 )
+const mockNoteUsed = jest.fn()
+jest.mock("./runtime/note-memories-used", () => ({
+  noteMemoriesUsed: (ids: readonly string[]) => mockNoteUsed(ids),
+}))
 jest.mock("./runtime/build-deps", () => ({
   withPersonalMemoryVisibility: (
     deps: ApplyMemoryContextDeps,
@@ -100,6 +104,7 @@ beforeEach(() => {
   mockApplyContinuity.mockReset()
   mockAudit.mockClear()
   mockMarkInjected.mockClear()
+  mockNoteUsed.mockClear()
   mockWithVisibility.mockClear()
 })
 
@@ -122,10 +127,13 @@ describe("recall", () => {
     })
     await recall.produce(turn({ hostDeps: { memory: memoryDeps(), memoryQuery: "releases" } }))
     expect(mockMarkInjected).toHaveBeenCalledWith(["fact", "procedure"])
+    expect(mockNoteUsed.mock.calls).toEqual([[["fact", "procedure"]]])
     mockApplyMemory.mockResolvedValue({ ...recallResult, systemPromptSection: null })
     mockMarkInjected.mockClear()
+    mockNoteUsed.mockClear()
     await recall.produce(turn({ hostDeps: { memory: memoryDeps(), memoryQuery: "releases" } }))
     expect(mockMarkInjected).not.toHaveBeenCalled()
+    expect(mockNoteUsed).not.toHaveBeenCalled()
   })
 
   it("withholds context when its personal marks cannot commit", async () => {
@@ -256,6 +264,7 @@ describe("continuity", () => {
       turn({ settings: on, hostDeps: { memory: memoryDeps(), memoryQuery: "releases" } })
     )
     expect(mockMarkInjected).toHaveBeenCalledWith(["c1"])
+    expect(mockNoteUsed.mock.calls).toEqual([[["c1"]]])
   })
 
   it("borrows what recall left unspent and reports the claims", async () => {
@@ -274,7 +283,14 @@ describe("continuity", () => {
     const borrowed = mockApplyContinuity.mock.calls[0][0]
     expect(borrowed).toMatchObject({
       userMessage: "what did we decide about releases?",
-      reader: { projectId: "ws1", branch: "main", path: "docs/release.md" },
+      // The same reader recall uses, so both sections settle a key the same way.
+      reader: {
+        characterId: "agent-1",
+        projectId: "ws1",
+        agentId: "twin:twin-1",
+        branch: "main",
+        path: "docs/release.md",
+      },
       precomputedQueryEmbedding: [0.5],
     })
     await continuity.produce(withPrior(undefined))
@@ -305,6 +321,86 @@ describe("continuity", () => {
   })
 })
 
+describe("recall and continuity together, with the real engine", () => {
+  const { memoryEngine } = jest.requireActual<typeof import("./runtime/engine")>("./runtime/engine")
+  const on = (memory: Record<string, unknown> = {}) =>
+    ({
+      memory: { enableProjectContinuity: true, relevanceFloor: 0, ...memory },
+    }) as unknown as ContextTurnContext["settings"]
+  const row = (id: string, fields: Record<string, unknown>) => ({
+    id,
+    type: "semantic",
+    scope: "workspace",
+    projectId: "ws1",
+    importance: 0.5,
+    confidence: 0.9,
+    status: "active",
+    reviewStatus: "approved",
+    createdAt: 1,
+    updatedAt: 1,
+    lastAccessedAt: 1,
+    accessCount: 0,
+    version: 1,
+    ...fields,
+  })
+  const turnWith = (rows: unknown[], settings = on()) =>
+    turn({
+      settings,
+      kernelRetrieval: { identityTexts: [] },
+      query: { text: "which compiler language do we use?", embedding: null },
+      hostDeps: {
+        memory: { loadCandidates: async () => rows as never, loadProcedural: async () => [] },
+        memoryQuery: "which compiler language do we use?",
+      },
+    })
+  const produceBoth = async (ctx: ContextTurnContext) => {
+    const personal = await recall.produce(ctx)
+    const project = await continuity.produce({ ...ctx, prior: personal?.handoff } as never)
+    return { personal: personal?.text ?? "", project: project?.text ?? "" }
+  }
+
+  beforeEach(() => {
+    mockApplyMemory.mockImplementation((input) => memoryEngine.applyContext(input))
+    mockApplyContinuity.mockImplementation((input) => memoryEngine.applyProjectContinuity(input))
+  })
+
+  it("gives one current answer to one key across both sections", async () => {
+    const claim = row("claim", {
+      key: "compiler",
+      text: "the compiler language is Rust",
+      projectMemoryKind: "decision",
+    })
+    const own = row("own", {
+      key: "Compiler",
+      text: "the compiler language is C#",
+      scope: "agent",
+      projectId: undefined,
+      agentId: "twin:twin-1",
+    })
+    const both = await produceBoth(turnWith([claim, own]))
+    expect(both.personal).toContain("C#")
+    expect(both.project).not.toContain("Rust")
+    // Without the more specific row the workspace answer is the current one.
+    const alone = await produceBoth(turnWith([claim]))
+    expect(alone.project).toContain("Rust")
+  })
+
+  it("counts nothing when the budget holds nothing, and only what a section carried", async () => {
+    const facts = ["a", "b", "c"].map((id) =>
+      row(id, {
+        text: `compiler language note ${id}`,
+        projectMemoryKind: "decision",
+      })
+    )
+    await produceBoth(turnWith(facts, on({ recallTokenBudget: 1, projectRecallTokenBudget: 1 })))
+    expect(mockNoteUsed).not.toHaveBeenCalled()
+
+    await produceBoth(turnWith(facts, on({ projectRecallTopK: 1 })))
+    expect(mockNoteUsed).toHaveBeenCalledTimes(1)
+    expect(mockNoteUsed.mock.calls[0][0]).toHaveLength(1)
+  })
+})
+
 describe("personal visibility", () => {
   const on = {
     memory: { enableProjectContinuity: true },
@@ -327,7 +423,8 @@ describe("personal visibility", () => {
     expect(mockWithVisibility).toHaveBeenCalledTimes(1)
     expect(mockWithVisibility).toHaveBeenCalledWith(raw, "s1", "run-1")
     const wrapped = mockWithVisibility.mock.results[0].value
-    expect(mockApplyContinuity.mock.calls[0][0].deps).toBe(wrapped)
+    for (const apply of [mockApplyMemory, mockApplyContinuity])
+      expect(apply.mock.calls[0][0].deps.markInjectedMemories).toBe(wrapped.markInjectedMemories)
   })
 
   it("reads every recall candidate through the visibility-wrapped deps", async () => {

@@ -76,6 +76,19 @@ function deps(overrides: Partial<RunProjectMiningDeps> = {}): RunProjectMiningDe
 }
 
 describe("runProjectMining gates", () => {
+  // Learning calls a model; using what was learned does not. The settings page
+  // says so, and these are the calls behind it.
+  it.each([
+    ["learning only", { mineProjectContext: true, enableProjectContinuity: false }, 1],
+    ["using only", { mineProjectContext: false, enableProjectContinuity: true }, 0],
+    ["neither", { mineProjectContext: false, enableProjectContinuity: false }, 0],
+    ["learning, with learning from conversations off", { learnFromChats: false }, 0],
+  ] as const)("asks the model %s: %j → %i call(s)", async (_name, switches, calls) => {
+    const d = deps()
+    await runProjectMining(input({ config: { ...LEARNING_CONFIG, ...switches } }), d)
+    expect(d.extract).toHaveBeenCalledTimes(calls)
+  })
+
   it("respects the external-content learning switch before reading attachment facts", async () => {
     const d = deps()
     const file = {

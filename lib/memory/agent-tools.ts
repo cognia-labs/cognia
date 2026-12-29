@@ -4,12 +4,13 @@
  * conversations (`./project-history-tool.ts`).
  *
  * It rides the same switch as the continuity section (`enableProjectContinuity`,
- * off by default) rather than a second flag: both are the one feature "let this
- * chat see what earlier chats in this workspace established", and a person who
- * has not turned that on should not find a tool that can read every
- * conversation in the workspace. It needs a workspace for the same reason the
- * section does (the scope filter IS the isolation) and is withheld from
- * temporary chats, which exist to leave no trace.
+ * off by default) and the same recall policy (memory on, not temporary, this
+ * chat and agent allowed to read workspace memory) rather than a second flag:
+ * both are the one feature "let this chat see what earlier chats in this
+ * workspace established", and a person who has not turned that on should not
+ * find a tool that can read every conversation in the workspace. It needs a
+ * workspace for the same reason the section does (the scope filter IS the
+ * isolation).
  *
  * Calls run host-side: the resident search corpus, the chat result index and
  * Dexie all live here. The runner pre-filters PII per hit, so the relay's
@@ -22,7 +23,13 @@ import {
   mergePersonalMarks,
   type PersonalMarkV1,
 } from "@cognia/plugin-contract/types/execution/acting-identity"
-import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
+import { resolveMemoryConfig, type MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
+import {
+  readProjectMemoryPolicy,
+  resolveAgentMemoryPolicy,
+  resolvePersistedAgentMemoryPolicy,
+  type ResolvedAgentMemoryPolicy,
+} from "./agent-policy"
 import {
   projectHistoryToolEntries,
   runProjectHistorySearch,
@@ -72,6 +79,16 @@ async function resolveProjectHistoryToolDeps(): Promise<PersonalProjectHistoryDe
   const titleMarks = new Map<string, PersonalMarkV1[]>()
   const windowMarks = new Map<string, PersonalMarkV1[]>()
   return {
+    // Asked again at the call: the switch may have been turned off since the
+    // run was offered the tool.
+    isAllowed: async (sessionId) => {
+      const { getSettings } = await import("@/lib/db/settings")
+      const config = resolveMemoryConfig((await getSettings()).memory)
+      return mayReadProjectHistory(
+        config,
+        await resolvePersistedAgentMemoryPolicy({ config, sessionId })
+      )
+    },
     markEvidence: async (evidence, context) => {
       if (getDb() !== db) throw new Error("Personal history database changed")
       const marks = mergePersonalMarks(
@@ -177,12 +194,27 @@ async function resolveProjectHistoryToolDeps(): Promise<PersonalProjectHistoryDe
   }
 }
 
+/** The same answer the continuity section gets: is this chat reading this workspace's memory? */
+function mayReadProjectHistory(config: MemoryConfig, policy: ResolvedAgentMemoryPolicy): boolean {
+  return (
+    config.enableProjectContinuity &&
+    policy.canRecall &&
+    policy.readableScopes.includes("workspace")
+  )
+}
+
 export const toolFamily: ModuleToolFamily = {
   surface: (ctx) => {
     if (!ctx.session?.id) return null
     const projectId = ctx.session.projectId ?? ctx.activeProject?.id
     const config = resolveMemoryConfig(ctx.settings?.memory)
-    if (!projectId || !config.enableProjectContinuity || config.temporary) return null
+    const policy = resolveAgentMemoryPolicy({
+      config,
+      session: ctx.session,
+      agentPolicy: ctx.agent?.memoryPolicy,
+      projectPolicy: readProjectMemoryPolicy(ctx.activeProject),
+    })
+    if (!projectId || !mayReadProjectHistory(config, policy)) return null
     return { tools: projectHistoryToolEntries() }
   },
   run: async (_name, args, call) => {

@@ -118,6 +118,7 @@ function resultIndex(rows: ChatResultIndexRow[]): ProjectHistoryToolDeps["search
 
 function makeDeps(overrides: Partial<ProjectHistoryToolDeps> = {}): ProjectHistoryToolDeps {
   return {
+    isAllowed: async () => true,
     resolveProjectId: async () => PROJECT,
     drainIndex: async () => {},
     searchMessages: async () => searchOutcome([]),
