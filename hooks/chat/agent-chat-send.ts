@@ -206,6 +206,7 @@ import {
   noteChatTurnOnHost,
 } from "@/lib/execution/chat-lease"
 import {
+  activeDirectChatExecutionRunId,
   ensureDirectChatExecutionRun,
   finishDirectChatExecutionRun,
   releasePreparedDirectChatExecutionRun,
@@ -298,6 +299,7 @@ import {
   settleChatTurnForSession,
 } from "@/lib/work-submission/chat-adapter"
 import { startWorkSubmissionLeaseHeartbeat } from "@/lib/work-submission/lease-heartbeat"
+import { TURN_STOPPED } from "@/lib/work-submission/paired-turn-admissions"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { useExternalAgentStore } from "@/stores/agent"
 import { externalSessionLinkForSession } from "@/stores/agent/agent-runtime-store"
@@ -675,6 +677,13 @@ export function squadStartRefusal(
   )
 }
 
+/** How Stop reaches a send that no runtime has yet (`checkoutAbortRef`). */
+interface PreparationHold {
+  readonly preparing: AbortController
+  /** Gives the slot up. A no-op until the send has taken it. */
+  release: () => void
+}
+
 /**
  * The send pipeline of a chat turn (`useAgentChat`'s `sendUnexcluded`): resolves
  * the session and its lane, builds and appends the user turn, admits its run,
@@ -682,7 +691,8 @@ export function squadStartRefusal(
  * (`runExternalAgentTurn`) or the built-in sidecar. Resolves true once the
  * input reached the transcript, as `send` documents.
  */
-export async function runChatSend(
+async function sendChatTurn(
+  hold: PreparationHold,
   ctx: Pick<
     AgentChatSendContext,
     | "store"
@@ -1874,7 +1884,7 @@ export async function runChatSend(
       ...(session?.projectId ? { projectId: session.projectId } : {}),
     })
   }
-  const preparing = new AbortController()
+  const { preparing } = hold
   const earlySquad = resolveTurnSquad({
     turnOverride:
       isSessionAside || turnRoute
@@ -3243,6 +3253,33 @@ export async function runChatSend(
     return true
   }
 
+  // Stop shows from the status write above, but no runtime has this turn yet:
+  // until one does, Stop reaches it through this slot.
+  checkoutAbortRef.current.set(sessionId, preparing)
+  hold.release = () => {
+    if (checkoutAbortRef.current.get(sessionId) === preparing) {
+      checkoutAbortRef.current.delete(sessionId)
+    }
+  }
+  /**
+   * Hand the turn to its runtime, which answers Stop from here on. A Stop
+   * pressed earlier had no runtime to reach, so the turn ends here instead of
+   * starting after the person stopped it. Call it with no `await` before the
+   * dispatch.
+   */
+  const handOverPreparedTurn = () => {
+    hold.release()
+    if (preparing.signal.aborted) {
+      throw Object.assign(new Error(TURN_STOPPED), { code: TURN_STOPPED })
+    }
+  }
+  /** Stop seals the session's run, but one still being started was not there yet. */
+  const sealStoppedRun = async () => {
+    if (activeDirectChatExecutionRunId(sessionId) === executionRunId) {
+      await finishDirectChatExecutionRun(sessionId, "cancelled")
+    }
+  }
+
   // A persisted execution context owns the chat's Task Workspace identity.
   // Repeated turns create versioned TaskRuns inside that same managed
   // worktree. The developer flag remains a compatibility path for sessions
@@ -3829,19 +3866,11 @@ export async function runChatSend(
     }
   }
   await prepareLocalRun()
-  // The checkout is the one step before the turn lease that can run for
-  // minutes on a large repository. Stop has already settled the turn as
-  // cancelled by the time an aborted checkout returns, so that return ends
-  // the send quietly instead of refusing the turn a second time.
-  const checkoutAbort = new AbortController()
-  checkoutAbortRef.current.set(sessionId, checkoutAbort)
-  const forgetCheckoutAbort = () => {
-    if (checkoutAbortRef.current.get(sessionId) === checkoutAbort) {
-      checkoutAbortRef.current.delete(sessionId)
-    }
-  }
-  const endStoppedCheckout = () => {
-    forgetCheckoutAbort()
+  // Stop has already settled the turn as cancelled by the time a stopped step
+  // returns, so that return ends the send quietly instead of refusing the turn a
+  // second time.
+  const endStoppedPreparation = async () => {
+    await sealStoppedRun()
     releaseSkillLoadContext(sessionId)
     stopAssemblyHeartbeat()
     chatTurnPerformance.finish(sessionId, "cancelled")
@@ -3872,7 +3901,7 @@ export async function runChatSend(
           : { sessionId, executionRunId: turnIdentity.runId },
         context: executionContext,
         project,
-        signal: checkoutAbort.signal,
+        signal: preparing.signal,
       })
       executionContext = binding.context
       bundlePrimaryRootId = binding.primaryLogicalRootId
@@ -3888,8 +3917,8 @@ export async function runChatSend(
       sendOptions = redirectSendToBundleAliases(sendOptions, binding, binding.aliasesBySource)
       await updateSession(sessionId, { executionContext })
     } catch (error) {
-      if (checkoutAbort.signal.aborted) {
-        endStoppedCheckout()
+      if (preparing.signal.aborted) {
+        await endStoppedPreparation()
         return true
       }
       chatLog.error("managed workspace bundle acquisition failed", error)
@@ -3940,6 +3969,10 @@ export async function runChatSend(
       errorCode: "shared_run_coordination_failed",
       diagnostic: toDiagnostic(error, { source: "chat", meta: { sessionId } }),
     })
+  }
+  if (preparing.signal.aborted) {
+    await endStoppedPreparation()
+    return true
   }
   try {
     await startDirectChatExecutionRun({
@@ -4183,7 +4216,7 @@ export async function runChatSend(
                 ],
                 ...(provisioning ? { provisioning } : {}),
               },
-              { signal: checkoutAbort.signal }
+              { signal: preparing.signal }
             )
           )
         })().catch(() => null)
@@ -4191,11 +4224,10 @@ export async function runChatSend(
     // A failed legacy checkout falls back to the folder itself, which is
     // right for a failure and wrong for a Stop: the stopped turn must not
     // go on to run, isolated or not.
-    if (checkoutAbort.signal.aborted) {
-      endStoppedCheckout()
+    if (preparing.signal.aborted) {
+      await endStoppedPreparation()
       return true
     }
-    forgetCheckoutAbort()
     // Caught, unlike every other await in this block, because a throw here
     // escaped the send entirely: the composer's own catch logged it, the
     // session stayed `streaming` forever, and the status edge that settles
@@ -4389,8 +4421,6 @@ export async function runChatSend(
     // inline, so the trust gate cannot end up applied on only one of the
     // two run paths (the other is the scheduler executor).
     const environmentRoot = sendOptions.cwd ?? executionContext.projectRoot
-    // A setup can run for many minutes, so Stop ends it as it ends the checkout.
-    checkoutAbortRef.current.set(sessionId, checkoutAbort)
     const resolvedEnvironment = await resolveEnvironmentForRun({
       environment: chosen.environment,
       executionRoot: environmentRoot,
@@ -4407,13 +4437,13 @@ export async function runChatSend(
       scope: executionContext.location,
       surface: "interactive",
       bypassOnFailure: callOptions?.bypassEnvironmentSetup,
-      signal: checkoutAbort.signal,
+      // A setup can run for many minutes, so Stop ends it as it ends the checkout.
+      signal: preparing.signal,
     })
-    if (checkoutAbort.signal.aborted) {
-      endStoppedCheckout()
+    if (preparing.signal.aborted) {
+      await endStoppedPreparation()
       return true
     }
-    forgetCheckoutAbort()
     if (!setup.success) {
       return await refuseTurn({
         errorCode: "environment_setup_failed",
@@ -4544,6 +4574,10 @@ export async function runChatSend(
   // composer reflects the send immediately; the assistant reply is
   // appended from the manager result when it lands.
   if (manualExternal || delegation) {
+    if (preparing.signal.aborted) {
+      await endStoppedPreparation()
+      return true
+    }
     if (durableReceipt) {
       const targetId = routedExternalAgentId ?? delegation?.targetAgentId ?? ""
       if (targetId) {
@@ -4568,6 +4602,7 @@ export async function runChatSend(
         )
       }
     }
+    hold.release()
     return runExternalAgentTurn({
       recordStartedMode,
       ...(durableReceipt
@@ -4917,6 +4952,7 @@ export async function runChatSend(
         // Standalone (BYOK): run the turn in-renderer against the user's own
         // provider. Fire-and-forget like `sendPrompt` — streaming reaches the
         // store via the same event queue; the engine emits `session_ended`.
+        handOverPreparedTurn()
         const controller = new AbortController()
         abortStaleLocalRuntime = () => controller.abort()
         standaloneAbortRef.current.set(sessionId, controller)
@@ -4984,6 +5020,7 @@ export async function runChatSend(
         // Clear any settled collaboration status strip from an earlier turn so
         // subsequent ordinary turns never display stale collaboration metadata.
         useFusionCollabStore.getState().clear(sessionId)
+        handOverPreparedTurn()
         // In flight from here: the turn can end while the dispatch is awaited,
         // and its `session_ended` (any flavor) is what settles it.
         if (sendOptions.provider) {
@@ -5054,10 +5091,10 @@ export async function runChatSend(
     if (routerFusionAwaitingDispatch) {
       await abortRouterFusionSend(sessionId, sendOptions, error.message)
     }
-    if ((err as { code?: unknown } | null)?.code === "turn_stopped") {
-      // Stopped while the Host was still preparing it: an end, not a failure.
-      // A Stop pressed here has settled the turn, and the next one may already
-      // run; a Stop pressed on another device has not.
+    if ((err as { code?: unknown } | null)?.code === TURN_STOPPED) {
+      // Stopped while it was still being prepared, here or on the Host: an end,
+      // not a failure. A Stop pressed here has settled the turn, and the next
+      // one may already run; a Stop pressed on another device has not.
       stopAssemblyHeartbeat()
       if (sendOptions.spanId) endSpan(sendOptions.spanId)
       const current = store.getState().sessions[sessionId]
@@ -5066,6 +5103,8 @@ export async function runChatSend(
         store.getState().setSessionStatus(sessionId, "idle")
         await finishDirectChatExecutionRun(sessionId, "cancelled")
         await settleChatTurnForSession(sessionId, { outcome: "cancelled" })
+      } else {
+        await sealStoppedRun()
       }
       return true
     }
@@ -5114,4 +5153,21 @@ export async function runChatSend(
     return rejectSend(error)
   }
   return true
+}
+
+type SendChatTurnArgs =
+  Parameters<typeof sendChatTurn> extends [PreparationHold, ...infer Rest] ? Rest : never
+
+/**
+ * One chat send (`useAgentChat().send`). However it ends, it gives up its hold
+ * on Stop, so a later Stop never mistakes a finished send for one still being
+ * prepared.
+ */
+export async function runChatSend(...args: SendChatTurnArgs): Promise<boolean> {
+  const hold: PreparationHold = { preparing: new AbortController(), release: () => {} }
+  try {
+    return await sendChatTurn(hold, ...args)
+  } finally {
+    hold.release()
+  }
 }

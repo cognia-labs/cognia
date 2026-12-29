@@ -30,6 +30,7 @@ import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
 import { clearSessionGrants } from "@/lib/plugin/security/computer-use-session-grants"
 import { cancelRouterFusionTurn } from "@/lib/router-fusion/gate/chat-events"
 import { releaseSkillLoadContext } from "@/lib/skills/runtime-loader"
+import { NO_HOST_TRANSPORT_CODE } from "@/lib/tauri/transport-web"
 import { settleChatTurnForSession } from "@/lib/work-submission/chat-adapter"
 import { externalSessionLinkForSession } from "@/stores/agent/agent-runtime-store"
 import { useChatStore } from "@/stores/chat"
@@ -321,7 +322,8 @@ export async function stopChatTurn(
     }
     // Only once Stop is committed: an earlier failure returns with the
     // turn still running, and a cancelled checkout would strand it.
-    checkoutAbortRef.current.get(sessionId)?.abort()
+    const preparing = checkoutAbortRef.current.get(sessionId)
+    preparing?.abort()
     checkoutAbortRef.current.delete(sessionId)
     // Dispatch the interrupt BEFORE transitioning chat status to `idle`,
     // so `subscribeToSettleEdges` never starts workspace settlement before the
@@ -330,6 +332,12 @@ export async function stopChatTurn(
     abortDispatched = true
     const abort = Promise.resolve()
       .then(() => abortRunningTurn(sessionId, hostStateAbortQueued))
+      .catch((error: unknown) => {
+        // The turn had not left this window yet and no host runs here, so the
+        // abort above was the whole Stop: there is no runtime that failed.
+        if (preparing && (error as { code?: unknown })?.code === NO_HOST_TRANSPORT_CODE) return
+        throw error
+      })
       .finally(interruptSettled)
     // An external agent's abort only asks; its turn settles once it has ended.
     holdChatLeaseUntilStopped(

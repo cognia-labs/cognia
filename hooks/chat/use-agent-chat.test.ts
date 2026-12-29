@@ -3870,6 +3870,120 @@ describe("useAgentChat — actions", () => {
     expect(interruptSessionMock).not.toHaveBeenCalled()
   })
 
+  describe("Stop pressed before any runtime has the turn", () => {
+    /** Send, and hold the turn after it shows as streaming but before its dispatch. */
+    async function sendHeldInPreparation() {
+      const startRun = jest.requireMock("@/lib/execution/direct-chat-run")
+        .startDirectChatExecutionRun as jest.Mock
+      let prepared!: () => void
+      startRun.mockClear()
+      startRun.mockImplementationOnce(() => new Promise<void>((resolve) => (prepared = resolve)))
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      let sending: Promise<boolean | void> | undefined
+      act(() => {
+        sending = result.current.send("hello")
+      })
+      await waitFor(() => expect(startRun).toHaveBeenCalled())
+      expect(chatState.status).toBe("streaming")
+      return { result, finish: () => (prepared(), sending) }
+    }
+
+    const shownErrors = () =>
+      chatState.setSessionDiagnostic.mock.calls.filter((call) => call[1] != null)
+
+    it.each([
+      ["standalone", true],
+      ["sidecar", false],
+    ])("never dispatches the %s turn, and the next one runs", async (_lane, standalone) => {
+      standaloneFlag.value = standalone
+      if (standalone) {
+        // What the web transport answers: there is no host to interrupt.
+        interruptSessionMock.mockRejectedValueOnce(
+          Object.assign(new Error("tauri-only command from web mode: agent_interrupt"), {
+            code: "no_host_transport",
+          })
+        )
+      }
+      const dispatchMock = standalone ? runStandaloneTurnMock : sendPromptMock
+      const { result, finish } = await sendHeldInPreparation()
+      await act(async () => {
+        await result.current.stop("sess-1")
+        await finish()
+      })
+
+      expect(dispatchMock).not.toHaveBeenCalled()
+      expect(chatState.status).toBe("idle")
+      expect(shownErrors()).toEqual([])
+      expect(settleChatTurnForSessionMock).toHaveBeenCalledWith(
+        "sess-1",
+        expect.objectContaining({ outcome: "cancelled" })
+      )
+      expect(settleChatTurnForSessionMock).not.toHaveBeenCalledWith(
+        "sess-1",
+        expect.objectContaining({ outcome: "failed" })
+      )
+
+      await act(async () => {
+        await result.current.send("again")
+      })
+      expect(dispatchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("still reports an interrupt that a real host refused", async () => {
+      interruptSessionMock.mockRejectedValueOnce(new Error("sidecar is gone"))
+      const { result, finish } = await sendHeldInPreparation()
+      await act(async () => {
+        await result.current.stop("sess-1")
+        await finish()
+      })
+      expect(sendPromptMock).not.toHaveBeenCalled()
+      expect(shownErrors()).toEqual([
+        ["sess-1", expect.objectContaining({ detail: expect.stringContaining("sidecar is gone") })],
+      ])
+    })
+
+    it("seals a run that was still being started when Stop looked for it", async () => {
+      const run = jest.requireMock("@/lib/execution/direct-chat-run") as {
+        activeDirectChatExecutionRunId: jest.Mock
+        startDirectChatExecutionRun: jest.Mock
+        finishDirectChatExecutionRun: jest.Mock
+      }
+      const { result, finish } = await sendHeldInPreparation()
+      await act(async () => {
+        await result.current.stop("sess-1")
+      })
+      run.finishDirectChatExecutionRun.mockClear()
+      const { runId } = run.startDirectChatExecutionRun.mock.calls[0]![0] as { runId: string }
+      run.activeDirectChatExecutionRunId.mockReturnValue(runId)
+      try {
+        await act(async () => {
+          await finish()
+        })
+      } finally {
+        run.activeDirectChatExecutionRunId.mockReturnValue(undefined)
+      }
+      expect(run.finishDirectChatExecutionRun).toHaveBeenCalledWith("sess-1", "cancelled")
+    })
+  })
+
+  it("reports a missing host when the turn had already left the window", async () => {
+    // No send is being prepared here, so a refused interrupt is a real failure.
+    chatState.status = "streaming"
+    interruptSessionMock.mockRejectedValueOnce(
+      Object.assign(new Error("no host"), { code: "no_host_transport" })
+    )
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.stop("sess-1")
+    })
+    expect(chatState.setSessionDiagnostic).toHaveBeenCalledWith(
+      "sess-1",
+      expect.objectContaining({ message: "no host" })
+    )
+  })
+
   it("R11 controller external entry binds its admitted Host run", async () => {
     const { personalEgressOptionsSource } = await import("@/lib/execution/personal-egress")
     useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
