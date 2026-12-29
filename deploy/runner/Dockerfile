@@ -19,7 +19,7 @@
 # RUNTIME_IMAGE customizes the project/toolchain base. Supported custom bases
 # are Debian-derived glibc images with apt-get; selected brings pinned Node.
 ARG NODE_VERSION=26.12.1
-ARG RUNTIME_IMAGE=node:26.12.1-bookworm-slim
+ARG RUNTIME_IMAGE=node:${NODE_VERSION}-bookworm-slim
 
 # The pinned Agent tree under /cognia: npm ci from the master lock pruned to a
 # selection, checksum-verified vendor binaries, and frozen shims. Selected and

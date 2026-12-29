@@ -12,6 +12,12 @@ import { getDb } from "@/lib/db/schema"
 import { saveSettings } from "@/lib/db/settings"
 import { PORTABLE_BACKUP_BINDINGS } from "@/lib/data-governance/table-catalog"
 
+// Not the version in package.json, so a writer with a number of its own fails.
+jest.mock("@/lib/app-version", () => ({
+  ...jest.requireActual<typeof import("@/lib/app-version")>("@/lib/app-version"),
+  APP_VERSION: "9.8.7",
+}))
+
 const dbFixture = createRecreatedDbTestFixture()
 beforeAll(dbFixture.initialize)
 afterAll(dbFixture.dispose)
@@ -384,7 +390,7 @@ describe("buildBackupPackage", () => {
     expect(pkg.version).toBe("3.0")
     expect(pkg.manifest.version).toBe("3.0")
     expect(pkg.manifest.schemaVersion).toBe(3)
-    expect(pkg.manifest.appVersion).toMatch(/\d+\.\d+\.\d+/)
+    expect(pkg.manifest.appVersion).toBe("9.8.7")
     // Device provenance is stamped in browser-like runtimes (jsdom has
     // window + localStorage) with a generic label, never the raw user agent.
     expect(pkg.manifest.device?.id).toEqual(expect.any(String))

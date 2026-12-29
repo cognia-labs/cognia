@@ -88,6 +88,17 @@ test("selected Runner binds native npm from its final custom base before publish
   assert.ok(builder.indexOf("COPY deploy/runner/install-selected.mjs") > builder.indexOf("npm ci"))
 })
 
+test("the Runner's default base is the Node.js the Agent tree is built with", () => {
+  const dockerfile = readFileSync(
+    new URL("../../deploy/runner/Dockerfile", import.meta.url),
+    "utf8"
+  )
+  const globalArgs = dockerfile.slice(0, dockerfile.indexOf("\nFROM "))
+  assert.match(globalArgs, /^ARG NODE_VERSION=\d+\.\d+\.\d+$/m)
+  assert.match(globalArgs, /^ARG RUNTIME_IMAGE=node:\$\{NODE_VERSION\}-bookworm-slim$/m)
+  assert.ok(globalArgs.indexOf("ARG NODE_VERSION") < globalArgs.indexOf("ARG RUNTIME_IMAGE"))
+})
+
 test("Both Runner targets end as uid 10001 with a home of their own", () => {
   const dockerfile = readFileSync(
     new URL("../../deploy/runner/Dockerfile", import.meta.url),

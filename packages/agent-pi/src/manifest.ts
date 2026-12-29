@@ -35,6 +35,13 @@ export const PI_RPC_PROTOCOL = "pi-rpc"
 /** The session-history source id Pi sessions are imported under. */
 export const PI_SESSION_SOURCE_ID = "pi"
 
+/** The release this integration is certified against (ADR-0119, matches agent-versions.json). */
+export const PI_CERTIFIED_VERSION = "1.10.0"
+/** Retain compatibility with the original RPC contract, including responses without disposition. */
+export const PI_MINIMUM_VERSION = "0.85.1"
+/** How `pi --version` output is read, by the catalog's probe and by the RPC client alike. */
+export const PI_VERSION_PARSER = "semver-anywhere"
+
 /**
  * Pi's runtime catalog rows. `pnpm gen:external-agent-runtimes` writes them
  * into `protocol/external-agent-runtimes.json`; edit them here, never there.
@@ -52,11 +59,11 @@ export const PI_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
     launchArgs: ["--mode", "rpc"],
     versionProbe: {
       args: ["--version"],
-      parser: "semver-anywhere",
+      parser: PI_VERSION_PARSER,
       timeoutMs: 10000,
     },
-    supportedRange: ">=0.85.1",
-    certifiedVersions: ["1.10.0"],
+    supportedRange: `>=${PI_MINIMUM_VERSION}`,
+    certifiedVersions: [PI_CERTIFIED_VERSION],
     distributions: [],
     sandbox: {
       required: true,

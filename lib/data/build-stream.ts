@@ -51,10 +51,10 @@ import {
   type HeldSection,
 } from "./export-snapshot"
 import { exportWallpaperAssets } from "./wallpaper-assets-backup"
+import { APP_VERSION } from "@/lib/app-version"
 import { loadPort } from "@/lib/modules/ports"
 
 type RowFilter<T> = (row: T) => boolean | Promise<boolean>
-const APP_VERSION = "0.1.0"
 
 function newTraceId(): string {
   if (typeof globalThis.crypto?.randomUUID === "function") {

@@ -20,6 +20,12 @@ import type { BackupPayloadV3 } from "@/lib/data/types"
 import { getDb } from "@/lib/db/schema"
 import type { AppSettings } from "@cognia/agent-config-types"
 
+// Not the version in package.json, so a writer with a number of its own fails.
+jest.mock("@/lib/app-version", () => ({
+  ...jest.requireActual<typeof import("@/lib/app-version")>("@/lib/app-version"),
+  APP_VERSION: "9.8.7",
+}))
+
 const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   await restoreDb()
@@ -206,6 +212,7 @@ describe("DOMAIN_TRANSFERS — snapshot-backed domains", () => {
 
   it("snapshot domain returns empty payload when storage is empty", async () => {
     const file = await buildDomainExport("customThemes")
+    expect(file.appVersion).toBe("9.8.7")
     expect(file.payload.localStorageSnapshots).toBeUndefined()
   })
 })

@@ -12,6 +12,7 @@ import type {
   SystemPromptPreset,
   Team,
 } from "@cognia/agent-config-types"
+import { APP_VERSION } from "@/lib/app-version"
 import type { ChatTemplateRow } from "@/lib/db/chat-templates"
 import type { DocumentTemplateRow } from "@/lib/db/document-templates"
 import type { PluginAnalyticsRow, PluginPermissionRow, PluginRow } from "@/lib/db/plugin-types"
@@ -108,8 +109,6 @@ export interface DomainSpec {
   /** Default merge strategy applied when the user hasn't picked one. */
   defaultStrategy: ImportMergeStrategy
 }
-
-const APP_VERSION = "0.1.0"
 
 function makeSpec(
   key: DomainKey,

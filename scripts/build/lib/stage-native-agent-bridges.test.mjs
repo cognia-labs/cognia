@@ -24,6 +24,8 @@ function fixture(t) {
       ? `if(process.argv[2]==="${spec.args[0]}"){globalThis.__bridgeReady=true; import("@codebuff/sdk").then(s=>console.log(s.ready))}`
       : `if(process.argv[2]==="${spec.args[0]}")console.log("${id}")`)
   }
+  const declaration = path.join(root, "packages/agent-codebuff/package.json")
+  fs.writeFileSync(declaration, JSON.stringify({ dependencies: { "@codebuff/sdk": "0.10.7" } }))
   const sdk = path.join(root, "packages/agent-codebuff/node_modules/@codebuff/sdk")
   fs.mkdirSync(path.join(sdk, "dist/wasm"), { recursive: true })
   fs.writeFileSync(path.join(sdk, "package.json"), JSON.stringify({
@@ -44,7 +46,7 @@ function fixture(t) {
     fs.writeFileSync(path.join(dir, "rg"), platform)
   }
   const sidecarOutDir = path.join(root, "output/sidecar")
-  return { root, sidecarOutDir, sdk }
+  return { root, sidecarOutDir, sdk, declaration }
 }
 
 test("the CLI syntax target preserves the pinned native bridge class-field semantics", (t) => {
@@ -145,6 +147,16 @@ test("ordinary staging refuses changed SDK files and a non-pinned installed vers
   assert.throws(() => stageNativeAgentBridges(args), /dependency inventory/)
   fs.writeFileSync(path.join(args.sdk, "package.json"), JSON.stringify({ name: "@codebuff/sdk", version: "0.10.8" }))
   assert.throws(() => stageNativeAgentBridges({ ...args, pin: true }), /expected installed @codebuff\/sdk@0.10.7/)
+})
+test("the installed SDK must be the one the integration package declares", (t) => {
+  const { declaration, ...args } = fixture(t)
+  fs.writeFileSync(declaration, JSON.stringify({ dependencies: { "@codebuff/sdk": "0.11.0" } }))
+  assert.throws(() => stageNativeAgentBridges({ ...args, pin: true }), /expected installed @codebuff\/sdk@0.11.0, found 0.10.7/)
+  const installed = JSON.parse(fs.readFileSync(path.join(args.sdk, "package.json"), "utf8"))
+  fs.writeFileSync(path.join(args.sdk, "package.json"), JSON.stringify({ ...installed, version: "0.11.0" }))
+  assert.equal(stageNativeAgentBridges({ ...args, pin: true }).manifest.sdk.version, "0.11.0")
+  fs.rmSync(args.sdk, { recursive: true })
+  assert.throws(() => stageNativeAgentBridges(args), /missing installed @codebuff\/sdk@0.11.0/)
 })
 test("refuses redirected entry sources and destination folders", (t) => {
   const args = fixture(t)

@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { assessRuntimeVersion } from "@cognia/agent-runtime-kit/lifecycle/runtime-version"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import {
   PiRpcClientAdapter,
@@ -16,7 +17,6 @@ import {
   PiTurnDeliveryUncertainError,
   PiVersionError,
   isCogniaHandshake,
-  PI_CERTIFIED_VERSION,
   PiExtensionUnavailableError,
   classifyPiVersion,
   type PiExtensionVerdict,
@@ -38,7 +38,7 @@ import {
   type PiPackageResolver,
 } from "./rpc-client"
 import { decodePiToolPolicy, PI_TOOL_POLICY_ENV } from "./permission"
-import { PI_RPC_EXECUTION_SEMANTICS } from "./manifest"
+import { PI_CERTIFIED_VERSION, PI_RPC_EXECUTION_SEMANTICS, PI_RUNTIMES } from "./manifest"
 import { PI_AUTH_FORBIDDEN_FLAGS, PI_AUTH_FORBIDDEN_SUBCOMMANDS } from "./auth"
 import { encodePiPermissionTitle } from "./permission"
 import type {
@@ -179,9 +179,37 @@ describe("classifyPiVersion", () => {
     expect(classifyPiVersion("not-a-version")).toMatchObject({ reason: "unparseable_version" })
   })
 
-  it("treats a shorter version as zero-padded, not as newer", () => {
-    expect(classifyPiVersion("0.84").status).toBe("unsupported")
-    expect(classifyPiVersion("0.86").status).toBe("unverified")
+  it("puts a prerelease before the release of the same number", () => {
+    expect(classifyPiVersion("0.85.1-beta.1")).toEqual({
+      status: "unsupported",
+      version: "0.85.1-beta.1",
+      reason: "below_certified_version",
+    })
+    expect(classifyPiVersion("0.85.2-beta.1").status).toBe("unverified")
+  })
+
+  it.each([
+    PI_CERTIFIED_VERSION,
+    `v${PI_CERTIFIED_VERSION}`,
+    `pi ${PI_CERTIFIED_VERSION}`,
+    `${PI_CERTIFIED_VERSION}\n`,
+    `${PI_CERTIFIED_VERSION}-beta.1`,
+    "0.85.1",
+    "0.85.1-beta.1",
+    "0.84.9",
+    "0.86",
+    "not-a-version",
+    "",
+  ])("judges %j as the runtime catalog does", (output) => {
+    const [{ runtimeId, supportedRange, certifiedVersions, versionProbe }] = PI_RUNTIMES
+    const { verdict } = assessRuntimeVersion(
+      { runtimeId, supportedRange, certifiedVersions },
+      { output, parser: versionProbe!.parser, checkedAt: "2026-12-29T00:00:00.000Z" }
+    )
+    expect(classifyPiVersion(output).status).toBe(
+      { certified: "certified", "supported-uncertified": "unverified" }[verdict as string] ??
+        "unsupported"
+    )
   })
 })
 

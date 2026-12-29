@@ -50,6 +50,7 @@ import {
   listOwnedMediaHashes,
   readSessionAssets,
 } from "./session-assets-backup"
+import { APP_VERSION } from "@/lib/app-version"
 import type { SessionAsset } from "@/lib/db/session-assets"
 import {
   exportScope,
@@ -60,8 +61,6 @@ import {
 } from "./export-snapshot"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { exportWallpaperAssets } from "./wallpaper-assets-backup"
-
-const APP_VERSION = "0.1.0"
 
 function newTraceId(): string {
   if (typeof globalThis.crypto?.randomUUID === "function") {
@@ -658,8 +657,6 @@ export function defaultExportFileName(
   const ext = mode === "encrypted" ? "enc.cbk" : "cbk"
   return `cognia-backup-${y}-${m}-${d}-owner-${backupOwner(deviceId)}.${ext}`
 }
-
-export const __TESTING__ = { APP_VERSION }
 
 /** Legacy share/remote envelopes require a contiguous JSON string and AES buffer. */
 export class BackupRequiresStreamError extends Error {

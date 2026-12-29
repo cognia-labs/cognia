@@ -107,18 +107,26 @@ import type {
   AgentProcessSpawnSpec,
 } from "@cognia/agent-contracts/host"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
-import { PI_RPC_EXECUTION_SEMANTICS, PI_RPC_PROTOCOL } from "./manifest"
+import {
+  compareSemver,
+  parseProbeVersion,
+  parseSemver,
+  type ParsedSemver,
+} from "@cognia/agent-runtime-kit/lifecycle/runtime-version"
+import {
+  PI_CERTIFIED_VERSION,
+  PI_MINIMUM_VERSION,
+  PI_RPC_EXECUTION_SEMANTICS,
+  PI_RPC_PROTOCOL,
+  PI_VERSION_PARSER,
+} from "./manifest"
 
 // ============================================================================
 // Version policy
 // ============================================================================
 
-/** The release this integration is certified against (ADR-0119, matches agent-versions.json). */
-export const PI_CERTIFIED_VERSION = "1.10.0"
 /** Earliest Pi release supporting the extended RPC session-operations and user_bash contract. */
 export const PI_SESSION_OPS_MIN_VERSION = "1.0.2"
-/** Retain compatibility with the original RPC contract, including responses without disposition. */
-export const PI_MINIMUM_VERSION = "0.85.1"
 
 export type PiVersionVerdict =
   /** Exactly the certified version. */
@@ -132,41 +140,37 @@ export type PiVersionVerdict =
   /** Older than the compatibility floor, or unparseable. Refused. */
   | { status: "unsupported"; version: string | null; reason: string }
 
-/** Compare numeric release components; certification separately requires an exact version. */
-function compareVersions(a: string, b: string): number {
-  const parse = (v: string) => v.split(".").map((part) => Number.parseInt(part, 10))
-  const left = parse(a)
-  const right = parse(b)
-  for (let i = 0; i < Math.max(left.length, right.length); i++) {
-    const l = left[i] ?? 0
-    const r = right[i] ?? 0
-    if (Number.isNaN(l) || Number.isNaN(r)) return Number.NaN
-    if (l !== r) return l < r ? -1 : 1
-  }
-  return 0
+/** Whether `version` is at least `minimum`; a prerelease comes before its release. */
+function isAtLeast(version: ParsedSemver, minimum: string): boolean {
+  return compareSemver(version, parseSemver(minimum)!) >= 0
+}
+
+/** Whether the Pi of this verdict has the session operations and user_bash contract. */
+function hasSessionOperations(verdict: PiVersionVerdict | undefined): boolean {
+  const version = verdict?.version ? parseSemver(verdict.version) : undefined
+  return version !== undefined && isAtLeast(version, PI_SESSION_OPS_MIN_VERSION)
 }
 
 /**
- * Classify a `pi --version` string.
+ * Classify the output of `pi --version`, read the way the runtime catalog's
+ * probe reads it, so the two never disagree about one installed Pi.
  *
  * A version below the floor is refused rather than warned about, because the
  * failure it produces otherwise is a silent protocol mismatch — Pi renamed
  * fields between minor releases, and a missing field reads as an empty turn.
  */
 export function classifyPiVersion(raw: string | null | undefined): PiVersionVerdict {
-  const version = raw?.trim().replace(/^v/, "")
-  if (!version) {
+  const output = raw?.trim()
+  if (!output) {
     return { status: "unsupported", version: null, reason: "no_version_reported" }
   }
-  if (!/^\d+(\.\d+)*/.test(version)) {
-    return { status: "unsupported", version, reason: "unparseable_version" }
-  }
-  const delta = compareVersions(version, PI_CERTIFIED_VERSION)
-  if (Number.isNaN(delta)) {
-    return { status: "unsupported", version, reason: "unparseable_version" }
+  const version = parseProbeVersion(PI_VERSION_PARSER, output)
+  const parsed = version ? parseSemver(version) : undefined
+  if (!version || !parsed) {
+    return { status: "unsupported", version: null, reason: "unparseable_version" }
   }
   if (version === PI_CERTIFIED_VERSION) return { status: "certified", version }
-  if (compareVersions(version, PI_MINIMUM_VERSION) >= 0) return { status: "unverified", version }
+  if (isAtLeast(parsed, PI_MINIMUM_VERSION)) return { status: "unverified", version }
   return { status: "unsupported", version, reason: "below_certified_version" }
 }
 
@@ -820,7 +824,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     if (exitCode !== 0) {
       return { status: "unsupported", version: null, reason: "version_probe_failed" }
     }
-    return classifyPiVersion(stdout.trim().split("\n").filter(Boolean).pop() ?? null)
+    return classifyPiVersion(stdout)
   }
 
   /**
@@ -1687,13 +1691,15 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       )
     }
     const running = this.versionVerdict?.version
+    const installed = running ? parseSemver(running) : undefined
     for (const pkg of resolved) {
-      if (pkg.minPiVersion && running && compareVersions(running, pkg.minPiVersion) < 0) {
+      const minimum = pkg.minPiVersion ? parseSemver(pkg.minPiVersion) : undefined
+      if (installed && minimum && compareSemver(installed, minimum) < 0) {
         throw new PiPackageUnavailableError(
           pkg.ref,
           "pi-version",
-          `Pi package ${pkg.ref} requires Pi ${pkg.minPiVersion} or newer; this host runs ${running}.`,
-          { version: pkg.minPiVersion, installed: running }
+          `Pi package ${pkg.ref} requires Pi ${minimum.raw} or newer; this host runs ${installed.raw}.`,
+          { version: minimum.raw, installed: installed.raw }
         )
       }
     }
@@ -2710,10 +2716,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   ): Promise<ExternalAgentSessionShellResult> {
     if (!this.outboundGate(command)) throw new PiOutboundBlockedError()
     const record = this.requireProcess(sessionId)
-    if (
-      !record.shellInterception ||
-      compareVersions(this.versionVerdict?.version ?? "0", PI_SESSION_OPS_MIN_VERSION) < 0
-    )
+    if (!record.shellInterception || !hasSessionOperations(this.versionVerdict))
       throw new Error("Pi shell requires the Cognia user-bash interception extension")
     if (record.busy || record.nativeRunning) throw new Error("Pi shell requires an idle session")
     if (record.shellRunning) throw new Error("Pi shell command is already running")
@@ -2812,8 +2815,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     sessionId: string
   ): Promise<Partial<ExternalAgentSessionOperationCapabilities>> {
     const record = this.requireProcess(sessionId)
-    const currentContract =
-      compareVersions(this.versionVerdict?.version ?? "0", PI_SESSION_OPS_MIN_VERSION) >= 0
+    const currentContract = hasSessionOperations(this.versionVerdict)
     // Older accepted Pi releases keep their original integration, but do not
     // acquire an unverified claim for APIs only exercised against 1.0.2.
     const extensions: Partial<ExternalAgentSessionOperationCapabilities> = currentContract

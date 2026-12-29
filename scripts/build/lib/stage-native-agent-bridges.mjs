@@ -127,9 +127,10 @@ export function stageNativeAgentBridges({
     }
     const sdkFrom = path.join(root, "packages/agent-codebuff")
     const sdkRoot = findInstalledPackage("@codebuff/sdk", sdkFrom)
-    if (!sdkRoot) throw new Error("missing installed @codebuff/sdk@0.10.7; install the pinned workspace lockfile")
+    const pinned = JSON.parse(fs.readFileSync(path.join(sdkFrom, "package.json"), "utf8")).dependencies["@codebuff/sdk"]
+    if (!sdkRoot) throw new Error(`missing installed @codebuff/sdk@${pinned}; install the pinned workspace lockfile`)
     const sdk = JSON.parse(fs.readFileSync(path.join(sdkRoot, "package.json"), "utf8"))
-    if (sdk.version !== "0.10.7") throw new Error(`expected installed @codebuff/sdk@0.10.7, found ${sdk.version}`)
+    if (sdk.version !== pinned) throw new Error(`expected installed @codebuff/sdk@${pinned}, found ${sdk.version}`)
     const platformFiles = stageCodebuff(sdkRoot, scratch, platform, arch)
     // Pin actual bridge inputs and every runtime dependency byte below. The
     // workspace lockfile also covers unrelated applications: changing one of

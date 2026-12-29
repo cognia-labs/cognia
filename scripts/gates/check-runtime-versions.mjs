@@ -4,47 +4,51 @@
 // pins. Drift here silently breaks certification staleness, so it fails CI.
 
 import { readFileSync } from "node:fs"
+import { parse } from "smol-toml"
 
-export function checkRuntimeVersions({ read = (p) => readFileSync(p, "utf8") } = {}) {
+import { PINNED_RUNTIME_VERSIONS } from "../../packages/agent-config-types/src/runtime-versions.ts"
+import { SUITE_VERSION } from "../../tests/conformance/suite-manifest.mjs"
+
+export function checkRuntimeVersions({
+  read = (p) => readFileSync(p, "utf8"),
+  pinned = PINNED_RUNTIME_VERSIONS,
+  suiteVersion = SUITE_VERSION,
+} = {}) {
   const errors = []
-
-  const constants = read("packages/agent-config-types/src/runtime-versions.ts")
-  const sdkPinned = constants.match(/agentSdkVersion:\s*"([^"]+)"/)?.[1]
-  const claudeCodePinned = constants.match(/claudeCodeVersion:\s*"([^"]+)"/)?.[1]
-  const gatewayPinned = constants.match(/gatewayCrateVersion:\s*"([^"]+)"/)?.[1]
-  const suitePinned = constants.match(/certificationSuiteVersion:\s*"([^"]+)"/)?.[1]
 
   const sidecarPkg = JSON.parse(read("sidecar/package.json"))
   const sdkActual = sidecarPkg.dependencies?.["@anthropic-ai/claude-agent-sdk"]
   if (!sdkActual) {
     errors.push("sidecar/package.json: @anthropic-ai/claude-agent-sdk dependency not found")
-  } else if (sdkActual.replace(/^[\^~=]/, "") !== sdkPinned) {
+  } else if (sdkActual !== pinned.agentSdkVersion) {
     errors.push(
-      `agentSdkVersion drift: runtime-versions.ts says ${sdkPinned}, sidecar/package.json pins ${sdkActual}`
+      `agentSdkVersion drift: runtime-versions.ts says ${pinned.agentSdkVersion}, sidecar/package.json pins ${sdkActual}`
     )
   }
   const sdkPackage = JSON.parse(
     read("sidecar/node_modules/@anthropic-ai/claude-agent-sdk/package.json")
   )
-  if (sdkPackage.claudeCodeVersion !== claudeCodePinned) {
+  if (sdkPackage.version !== pinned.agentSdkVersion) {
     errors.push(
-      `claudeCodeVersion drift: runtime-versions.ts says ${claudeCodePinned}, installed Agent SDK declares ${sdkPackage.claudeCodeVersion}`
+      `agentSdkVersion drift: runtime-versions.ts says ${pinned.agentSdkVersion}, sidecar/node_modules has ${sdkPackage.version}`
+    )
+  }
+  if (sdkPackage.claudeCodeVersion !== pinned.claudeCodeVersion) {
+    errors.push(
+      `claudeCodeVersion drift: runtime-versions.ts says ${pinned.claudeCodeVersion}, installed Agent SDK declares ${sdkPackage.claudeCodeVersion}`
     )
   }
 
-  const cargo = read("crates/cognia-gateway/Cargo.toml")
-  const gatewayActual = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1]
-  if (gatewayActual !== gatewayPinned) {
+  const gatewayActual = parse(read("crates/cognia-gateway/Cargo.toml")).package?.version
+  if (gatewayActual !== pinned.gatewayCrateVersion) {
     errors.push(
-      `gatewayCrateVersion drift: runtime-versions.ts says ${gatewayPinned}, Cargo.toml says ${gatewayActual}`
+      `gatewayCrateVersion drift: runtime-versions.ts says ${pinned.gatewayCrateVersion}, Cargo.toml says ${gatewayActual}`
     )
   }
 
-  const suiteManifest = read("tests/conformance/suite-manifest.mjs")
-  const suiteActual = suiteManifest.match(/export const SUITE_VERSION\s*=\s*"([^"]+)"/)?.[1]
-  if (suiteActual !== suitePinned) {
+  if (suiteVersion !== pinned.certificationSuiteVersion) {
     errors.push(
-      `certificationSuiteVersion drift: runtime-versions.ts says ${suitePinned}, suite-manifest.mjs says ${suiteActual}`
+      `certificationSuiteVersion drift: runtime-versions.ts says ${pinned.certificationSuiteVersion}, suite-manifest.mjs says ${suiteVersion}`
     )
   }
 

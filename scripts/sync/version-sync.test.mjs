@@ -355,6 +355,7 @@ test("TARGETS covers the app-version group and excludes independent packages", (
   assert.ok(!paths.some((p) => p.startsWith("services/")))
   assert.ok(!paths.some((p) => p.includes("plugin-template")))
   assert.ok(!paths.includes("packages/plugin-sdk/package.json"))
+  assert.ok(!paths.includes("docs/package.json"))
   // Every target declares a known kind.
   for (const t of TARGETS) {
     assert.ok(

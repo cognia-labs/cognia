@@ -7,6 +7,12 @@ import { saveSettings } from "@/lib/db/settings"
 import { buildBackupSections, buildBackupStream } from "./build-stream"
 import { readBackupStream, type BackupStreamReadEvent } from "./stream-format"
 
+// Not the version in package.json, so a writer with a number of its own fails.
+jest.mock("@/lib/app-version", () => ({
+  ...jest.requireActual<typeof import("@/lib/app-version")>("@/lib/app-version"),
+  APP_VERSION: "9.8.7",
+}))
+
 it("excludes late skill and plugin children when their parents were never emitted", async () => {
   const db = getDb()
   const childIds: string[] = []
@@ -305,6 +311,7 @@ describe("buildBackupStream", () => {
     const tombstoneRows = events.flatMap((event) =>
       event.kind === "chunk" && event.section === "retrievalTombstones" ? event.rows : []
     )
+    expect(events[0]).toMatchObject({ kind: "header", manifest: { appVersion: "9.8.7" } })
     // includeMemories:false + includeSessions:false leaves no tombstone slice.
     expect(tombstoneRows).toEqual([])
 

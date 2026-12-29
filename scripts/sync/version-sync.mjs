@@ -19,10 +19,10 @@
  *   - mobile/package.json            (Capacitor shell)
  *   - mobile/android/version.properties (Android display and upgrade versions)
  *   - mobile/ios/App/App.xcodeproj/project.pbxproj (App and share extension versions)
- *   - docs/package.json
  *
  * Deliberately EXCLUDED (they version independently of the app): everything
- * under `services/`, the `crates/cognia-plugin-template*` scaffolds,
+ * under `services/`, the private docs site (`docs/package.json`, whose version
+ * nothing reads), the `crates/cognia-plugin-template*` scaffolds,
  * `plugins/wasm-example-formatter`, and `packages/plugin-sdk` (published SDK).
  *
  * Mirrors the source-of-truth pattern of `release-sync-keys.mjs`: one canonical
@@ -84,7 +84,6 @@ export const TARGETS = [
   { path: "mobile/package.json", kind: "json" },
   { path: "mobile/android/version.properties", kind: "android-properties" },
   { path: "mobile/ios/App/App.xcodeproj/project.pbxproj", kind: "ios-project" },
-  { path: "docs/package.json", kind: "json" },
 ]
 
 const JSON_VERSION_RE = /"version":\s*"([^"]+)"/
