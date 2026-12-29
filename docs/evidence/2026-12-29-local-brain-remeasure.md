@@ -115,6 +115,39 @@ As above, with one difference: the host without the change, the host with it and
 - A first version waited at most 100 ms before each runtime. That was too short for the first list of H, whose answer went behind the modules of every runtime: H took 2,033–3,214 ms with that limit and 918–1,254 ms without it, in the same three rounds. The limit is gone.
 - The time until every runtime is up is not a measure of S1. This bench cannot compare it with the second measurement, because the bundle had no built-in plugin files beside it and the start spent its time failing to load them.
 
+## A window on the store of another process
+
+> 立项，先出方案
+
+The proposal needs to know whether a window could keep its own database code while the data lives in the brain. If not, about 200 component and hook files that call the database directly would have to change first.
+
+### Method
+
+- A Dexie middleware at the lowest level sends every core request of the window to a Node process over a WebSocket on the loopback interface. That process answers from the on-disk store. The app's own database code runs on top of it in both cases, and encrypted rows are decrypted in the window.
+- Playwright WebKit 2388, two runs for each cell of the small data set. The small one is R without its blobs, which has 28 sessions. The large one has 2,000 sessions and 60,000 messages, less than H.
+- The load average was 11–18. The code is in `spike/db-port/` on the branch of the bench, about 260 lines for both ends of the socket.
+
+### Results (p50 / p95)
+
+| Data                                        | Operation        | Shared store | Window's own IndexedDB |
+| ------------------------------------------- | ---------------- | ------------ | ---------------------- |
+| R without blobs                             | Session list     | 2 / 2 ms     | 2 / 4 ms               |
+|                                             | Open a session   | 1 / 1 ms     | 1 / 1 ms               |
+|                                             | Append a message | 6 / 8 ms     | 4 / 8 ms               |
+| 2,000 sessions, 60,000 messages             | Session list     | 65 / 90 ms   | 67 / 78 ms             |
+|                                             | Open a session   | 7 / 11 ms    | 8 / 13 ms              |
+|                                             | Append a message | 8 / 16 ms    | 8 / 18 ms              |
+| The same, the store process writing nonstop | Session list     | 63 / 100 ms  | not run                |
+|                                             | Open a session   | 8 / 16 ms    | not run                |
+|                                             | Append a message | 16 / 38 ms   | not run                |
+
+- Appends on the small data set ran at 150–155 a second through the socket and 195–201 in the window.
+- A cold window had its list after 492–681 ms with the store process already running, and after 423–897 ms on its own IndexedDB.
+- One read of a cached list took 1.4 s while the other process was writing. The cause is not known.
+- One first open of the window's empty shell database hung. The cause is not known. The proposal does without a shell database.
+
+Not covered: the Tauri window, a release build, blobs over the socket, Windows and Linux, change notifications between the processes, a crash of the store process, and a store process that also runs the background runtimes.
+
 ## Knowledge
 
 | ID  | Statement                                                                                                                                    | State    | Basis                                                  | Depends on |
@@ -125,6 +158,10 @@ As above, with one difference: the host without the change, the host with it and
 | O4  | Values that are not JSON survive a restart of the host.                                                                                      | Verified | 2026-12-29, 17 of 17 kinds                             | -          |
 | H1  | Loading fewer files before the first answer brings the median inside the range.                                                              | Verified | 2026-12-29, third measurement, 8 paired rounds         | O3         |
 | O5  | Every startup and memory range of S1 is met on both datasets.                                                                                | Verified | 2026-12-29, third measurement                          | H1         |
+| O6  | A window can use the brain's store through its own database code, at about the speed of its own IndexedDB.                                   | Verified | 2026-12-29, shared store against IndexedDB in WebKit   | -          |
+| O7  | The shell sets no `backgroundThrottling` policy, and its watchdog allows a hidden window 60 s between timers.                                | Verified | 2026-12-29, `tauri.conf.json`, `webview_watchdog.rs`   | -          |
+| H2  | On macOS 14 and later the hidden main window can be suspended after about five minutes, and its schedules with it.                           | Open     | Tauri's description of the default, not run in the app | O7         |
+| H3  | A window can wait for its data while the brain's thread is busy with a runtime.                                                              | Open     | One read of 1.4 s; module loading blocks the thread    | O6         |
 | G1  | Know whether the desktop could move to a local brain on this store.                                                                          | Agreed   | User request, 2026-12-29                               | -          |
 
 ## Problem frame
@@ -148,16 +185,18 @@ ADR-0250 §2 reopens the local brain when an on-disk store meets the S1 startup 
 | --- | ------------------------------------------------------------ | -------- | ------ | -------------------------------------------- | ------------------------------------------------- |
 | R1  | Background load decides a verdict that is close to its limit | medium   | O2     | The missed median is a property of the brain | A quiet run inside +800 ms with the same bundle   |
 | R2  | The bench measures something other than the product          | medium   | G1     | Both sides run the app's own database code   | A figure of the same step that differs in the app |
+| R3  | Background work in the brain stalls the window's reads       | high     | H3     | The window's reads stay inside their ranges  | A read p95 above 100 ms under a full brain        |
 
 ## Verification obligations
 
-| ID  | Risk | Method                                             | Independence | Evidence                                                   | Coverage                                        | Status  |
-| --- | ---- | -------------------------------------------------- | ------------ | ---------------------------------------------------------- | ----------------------------------------------- | ------- |
-| V1  | R2   | Real `cognia-server` and brain bundle, real RPC    | real-env     | Tables above                                               | Debug server build, no sidecar, loopback client | passed  |
-| V2  | R1   | Split the start into steps and profile the longest | tool         | 536 of 1,130 ms in one step, module loading in the profile | R only                                          | passed  |
-| V3  | R2   | Repeat in the Tauri window with the release build  | real-env     | Not run                                                    | WebKit of the OS, whole app start               | planned |
-| V4  | R1   | Old host, new host and desktop in turn, same round | real-env     | Third measurement                                          | Debug server build, load 15–23                  | passed  |
-| V5  | R1   | Bundle check with the first answer's own list      | tool         | 0 leaks; 46 on the code before the change                  | Static imports only                             | passed  |
+| ID  | Risk | Method                                                  | Independence | Evidence                                                   | Coverage                                        | Status  |
+| --- | ---- | ------------------------------------------------------- | ------------ | ---------------------------------------------------------- | ----------------------------------------------- | ------- |
+| V1  | R2   | Real `cognia-server` and brain bundle, real RPC         | real-env     | Tables above                                               | Debug server build, no sidecar, loopback client | passed  |
+| V2  | R1   | Split the start into steps and profile the longest      | tool         | 536 of 1,130 ms in one step, module loading in the profile | R only                                          | passed  |
+| V3  | R2   | Repeat in the Tauri window with the release build       | real-env     | Not run                                                    | WebKit of the OS, whole app start               | planned |
+| V4  | R1   | Old host, new host and desktop in turn, same round      | real-env     | Third measurement                                          | Debug server build, load 15–23                  | passed  |
+| V5  | R1   | Bundle check with the first answer's own list           | tool         | 0 leaks; 46 on the code before the change                  | Static imports only                             | passed  |
+| V6  | R3   | Shared store with every runtime of a full brain at work | real-env     | Not run                                                    | Work package 0 of the proposal                  | planned |
 
 ## Decisions
 
@@ -165,14 +204,16 @@ ADR-0250 §2 reopens the local brain when an on-disk store meets the S1 startup 
 | --- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------- | -------------------------------------------------------- |
 | D1  | 2026-12-29 | Keep the desktop's kernel in the window for now. The condition in ADR-0250 §2 is not fully met: the median added start on R is over its range.    | diagnose | O2, O3, O4 | A re-measurement that has R inside +800 ms at the median |
 | D2  | 2026-12-29 | Both conditions in ADR-0250 §2 hold, so D1 lapses. Whether to start the move is for the project owner. The kernel stays in the window until then. | ask      | O4, O5     | A later measurement outside a range                      |
+| D3  | 2026-12-29 | The project owner asked for a proposal before any code. It is `docs/plans/2026-12-29-desktop-local-brain.md` and waits for review.                | ask      | D2, O6     | The review picks another direction                       |
 
 ## Residual risks
 
-| ID  | Residual                                                                                                   | From   | Why still open                                                     | Next action                                                | Status |
-| --- | ---------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------ | ---------------------------------------------------------- | ------ |
-| X1  | The median added start on R                                                                                | O2, H1 | Closed by the third measurement: +216 ms                           | None                                                       | closed |
-| X2  | The rest of what a local brain needs: moving the data, two windows on one turn, a crash during an approval | G1     | S1 measured them on the old store. This round did not repeat them. | Repeat S1's questions 3 to 5 if the move becomes a project | open   |
-| X3  | The Tauri window and a release build                                                                       | V3     | Opening the app would have taken over the desktop                  | Measure in the real shell before any decision to move      | open   |
+| ID  | Residual                                                                                                   | From   | Why still open                                                     | Next action                           | Status |
+| --- | ---------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------ | ------------------------------------- | ------ |
+| X1  | The median added start on R                                                                                | O2, H1 | Closed by the third measurement: +216 ms                           | None                                  | closed |
+| X2  | The rest of what a local brain needs: moving the data, two windows on one turn, a crash during an approval | G1     | S1 measured them on the old store. This round did not repeat them. | Work packages 0 and 3 of the proposal | open   |
+| X3  | The Tauri window and a release build                                                                       | V3     | Opening the app would have taken over the desktop                  | Work package 0 of the proposal        | open   |
+| X4  | The 1.4 s read and the hung first open of the shared store                                                 | O6     | Seen once each, not reproduced                                     | Work package 0 of the proposal        | open   |
 
 ## Outcome
 
