@@ -78,7 +78,11 @@ jest.mock("next/navigation", () => ({
 }))
 
 import type { FilesEntry } from "@/lib/files-library/types"
-import { DEFAULT_FILES_VIEW_FILTERS, useFilesLibraryStore } from "@/stores/files-library"
+import {
+  DEFAULT_FILES_VIEW_FILTERS,
+  useFilesLibraryStore,
+  useFilesTransferStore,
+} from "@/stores/files-library"
 import { useProjectStore } from "@/stores/project/project-store"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { FILES_PAGE_SIZE, FilesLibrary } from "./files-library"
@@ -125,6 +129,7 @@ beforeEach(() => {
   entriesState.entries = undefined
   entriesState.imagesTruncated = false
   useProjectStore.setState({ activeProjectId: "p1" } as never)
+  useFilesTransferStore.getState().reset()
   useFilesLibraryStore.setState({
     section: { kind: "all" },
     lens: "suggested",
@@ -185,6 +190,25 @@ it("opens Suggested with the template strip, and nowhere else", () => {
   })
   rerender(<FilesLibrary />)
   expect(screen.queryByTestId("files-template-strip")).toBeNull()
+})
+
+// Placed in the window, it lay over the preview beside the list and took the
+// clicks meant for that file's own buttons.
+it("keeps the transfer tray in the list's pane, clear of the preview", () => {
+  entriesState.entries = [entry("a")]
+  useFilesLibraryStore.setState({ selectedKey: "a" })
+  act(() => {
+    useFilesTransferStore
+      .getState()
+      .enqueueTask({ kind: "upload", name: "a.pdf", totalBytes: 1, status: "running" })
+  })
+  render(<FilesLibrary />)
+  const tray = screen.getByTestId("files-transfer-tray")
+  expect(screen.getByTestId("files-drop-zone")).toContainElement(tray)
+  expect(tray).toHaveClass("absolute")
+  // Beside the list, not in it: it would scroll away with the files.
+  expect(screen.getByTestId("files-body")).not.toContainElement(tray)
+  expect(screen.getByTestId("preview-a")).not.toContainElement(tray)
 })
 
 it("narrows by lens", () => {

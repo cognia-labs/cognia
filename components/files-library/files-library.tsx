@@ -530,6 +530,7 @@ function FilesLibraryBody() {
               </div>
             ) : null}
           </div>
+          <FilesTransferTray />
         </FilesDropZone>
       </FeaturePageShell>
       <FilesDialogs
@@ -539,7 +540,6 @@ function FilesLibraryBody() {
         onDeleted={selection.clear}
       />
       {zipConfirm.dialog}
-      <FilesTransferTray />
     </FilesDndProvider>
   )
 }
