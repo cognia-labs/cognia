@@ -8,7 +8,10 @@
 //! because a released task removes it, and an orphan sweep removes one a
 //! previous process left behind.
 
-use super::persistent::{exec_spec, sha256_hex, RuntimePurpose, RuntimeWait, SessionApi, SOCKET};
+use super::persistent::{
+    exec_spec, sha256_hex, AcquiredRuntime, GivenUp, RuntimePurpose, RuntimeWait, SessionApi,
+    SOCKET,
+};
 use super::*;
 use crate::runtime::{TaskShellRequest, TaskShellResult, TASK_SHELL_OUTPUT_LIMIT};
 use cognia_external_agent::container_backend::{
@@ -155,11 +158,67 @@ fn idle(health: &Value) -> bool {
     health["activeConnections"].as_u64() == Some(0)
 }
 
+fn cancelled() -> SandboxSpawnError {
+    refused("sandbox_task_shell_cancelled", "task shell was cancelled")
+}
+
+/// A runtime created for a command that has not reported it yet. No release
+/// can name one its caller never learned of, so it is released here unless the
+/// command keeps it.
+struct UnreportedRuntime {
+    backend: Arc<DockerSandboxBackend>,
+    container_id: Option<String>,
+}
+
+impl UnreportedRuntime {
+    fn new(backend: Arc<DockerSandboxBackend>, acquired: &AcquiredRuntime) -> Self {
+        let created = matches!(acquired.start, StartKind::New | StartKind::RestoredSnapshot);
+        Self {
+            backend,
+            container_id: created.then(|| acquired.container_id.clone()),
+        }
+    }
+
+    fn keep(mut self) {
+        self.container_id = None;
+    }
+}
+
+impl Drop for UnreportedRuntime {
+    fn drop(&mut self) {
+        let Some(id) = self.container_id.take() else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Err(error) = backend.release_task_shell(&[id]).await {
+                    log::warn!("unused task shell runtime not released: {}", error.message);
+                }
+            });
+        }
+    }
+}
+
+/// What a command runs in, and the limits it was admitted with.
+struct CommandRuntime {
+    acquired: AcquiredRuntime,
+    unreported: UnreportedRuntime,
+    environment: EnvironmentSpec,
+    workspace_env: BTreeMap<String, String>,
+    tier: String,
+    size_class: cognia_environment::catalog::SizeClass,
+    timeout_ms: u64,
+}
+
 /// Cleans up an operation's cancel entry and kills the remote supervisor
 /// session if the `exec_task_shell_inner` future is dropped mid-flight (X8).
 struct TaskShellCancelGuard {
     backend: Arc<DockerSandboxBackend>,
     operation_id: Option<(String, u64)>,
+    /// Kept for the length of the command, so the channel closes only when the
+    /// caller is gone.
+    _cancel: tokio::sync::watch::Sender<bool>,
     active_session: Option<(Arc<SessionApi>, String)>,
 }
 
@@ -235,61 +294,14 @@ impl DockerSandboxBackend {
         })
     }
 
-    async fn exec_task_shell_inner(
+    /// Prepare `request`'s environment and acquire the runtime it runs in.
+    /// Dropping this ends a preparation or a queued acquisition; a create that
+    /// is already submitted finishes and its runtime is released.
+    async fn command_runtime(
         &self,
-        request: TaskShellRequest,
-    ) -> Result<TaskShellResult, SandboxSpawnError> {
-        // Keep failed and cancelled preparation visible even on early returns.
-        let mut preparation = cognia_instrument::guard("sandbox.task.prepare");
-        preparation.fail();
-        validate(&request)?;
-        if self.remote.is_some() {
-            return Err(refused(
-                "sandbox_task_shell_remote_unsupported",
-                "task shells run on this Host's local sandbox driver",
-            ));
-        }
-        let TaskShellRequest {
-            placement,
-            owner,
-            workspace_root,
-            workspace_path,
-            cwd,
-            argv,
-            env,
-            stdin,
-            network,
-            timeout_ms,
-            operation_id,
-            max_memory_mib,
-            max_cpu_ms,
-        } = request;
-
-        let normalized_op_id = operation_id
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty());
-        let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
-        let backend_self = self
-            .own
-            .upgrade()
-            .expect("backend retained during task shell");
-        let cancel_entry = normalized_op_id.map(|op_id| {
-            let token = self
-                .next_task_shell_cancel_token
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.task_shell_cancels
-                .lock()
-                .entry(op_id.clone())
-                .or_default()
-                .push((token, cancel_tx));
-            (op_id, token)
-        });
-        let mut cancel_guard = TaskShellCancelGuard {
-            backend: Arc::clone(&backend_self),
-            operation_id: cancel_entry,
-            active_session: None,
-        };
-
+        request: &TaskShellRequest,
+        given_up: GivenUp,
+    ) -> Result<CommandRuntime, SandboxSpawnError> {
         let slot = cognia_instrument::timed(
             "sandbox.task.slot_wait",
             self.prepare_slots.clone().acquire_owned(),
@@ -298,21 +310,22 @@ impl DockerSandboxBackend {
         .expect("preparation semaphore stays open");
         let prepared = self
             .prepare_local(
-                &placement,
-                &workspace_root,
+                &request.placement,
+                &request.workspace_root,
                 OperationLeases {
                     _prepare: Some(Arc::new(slot)),
                     ..OperationLeases::default()
                 },
-                &network,
+                &request.network,
                 None,
             )
             .await?;
+        let size_class = prepared.admitted.admission.size_class.clone();
         // The runtime's memory ceiling is its admitted size class's, as this
         // Host's catalog defines it now; a command allowed less is refused
         // before any runtime is acquired.
-        let memory_mib = prepared.admitted.admission.size_class.memory_mib;
-        if let Some(max) = max_memory_mib.filter(|max| *max > 0) {
+        let memory_mib = size_class.memory_mib;
+        if let Some(max) = request.max_memory_mib.filter(|max| *max > 0) {
             if memory_mib > max {
                 return Err(refused(
                     "sandbox_task_shell_memory_unattested",
@@ -324,29 +337,31 @@ impl DockerSandboxBackend {
         }
         // Its CPU quota is the same size class's: a CPU-time budget becomes
         // the wall-clock deadline in which that quota cannot exceed it.
-        let cpu_millis = prepared.admitted.admission.size_class.cpu_millis;
-        let timeout_ms = cpu_bounded_timeout(timeout_ms, max_cpu_ms, cpu_millis)?;
+        let timeout_ms =
+            cpu_bounded_timeout(request.timeout_ms, request.max_cpu_ms, size_class.cpu_millis)?;
         let libc_volume = self.stage_libc(&prepared).await?;
         let boot = runtime_config_with_env(&prepared.admitted.spec, BTreeMap::new())?;
         let boot_env = encode_runtime_config_env(&boot)
             .map_err(|error| refused("sandbox_runtime_config_invalid", error.to_string()))?;
-        let name = format!("task-shell-{}", &sha256_hex(owner.as_bytes())[..16]);
+        let name = format!(
+            "task-shell-{}",
+            &sha256_hex(request.owner.as_bytes())[..16]
+        );
         let mut spec =
             self.local_runner_spec(&name, &prepared, libc_volume, boot_env, Vec::new())?;
         let environment = prepared.admitted.spec.clone();
-        self.configure_workspace_ports(&mut spec, &workspace_root)
+        self.configure_workspace_ports(&mut spec, &request.workspace_root)
             .await?;
         let workspace_env = spec.workspace_env.clone();
         let tier = prepared.admitted.admission.actual_tier.as_str().to_string();
-        let size_class = prepared.admitted.admission.size_class.clone();
         let backend = self
             .own
             .upgrade()
             .expect("backend retained during task shell");
         let boot_environment = environment.clone();
         let (acquired_tx, acquired_rx) = tokio::sync::oneshot::channel();
-        let owner_partition = super::leases::charge_owner(&placement);
-        let origin = placement.origin().into();
+        let owner_partition = super::leases::charge_owner(&request.placement);
+        let origin = request.placement.origin().into();
         let admission = cognia_external_agent::spawn_authority::execution_admission();
         tokio::spawn(cognia_external_agent::spawn_authority::with_execution_admission(admission, async move {
             // Cancellation cannot abandon a submitted create or its bridge
@@ -365,15 +380,95 @@ impl DockerSandboxBackend {
                         agent: None,
                         prepare: &mut prepared.leases._prepare,
                         waits: Default::default(),
+                        given_up,
                     },
                 )
                 .await;
             drop(prepared);
-            let _ = acquired_tx.send(result);
+            let _ = acquired_tx.send(result.map(|acquired| {
+                let unreported = UnreportedRuntime::new(backend, &acquired);
+                (acquired, unreported)
+            }));
         }));
-        let acquired = acquired_rx
+        let (acquired, unreported) = acquired_rx
             .await
             .map_err(|_| fault("task shell acquisition worker stopped"))??;
+        Ok(CommandRuntime {
+            acquired,
+            unreported,
+            environment,
+            workspace_env,
+            tier,
+            size_class,
+            timeout_ms,
+        })
+    }
+
+    async fn exec_task_shell_inner(
+        &self,
+        request: TaskShellRequest,
+    ) -> Result<TaskShellResult, SandboxSpawnError> {
+        // Keep failed and cancelled preparation visible even on early returns.
+        let mut preparation = cognia_instrument::guard("sandbox.task.prepare");
+        preparation.fail();
+        validate(&request)?;
+        if self.remote.is_some() {
+            return Err(refused(
+                "sandbox_task_shell_remote_unsupported",
+                "task shells run on this Host's local sandbox driver",
+            ));
+        }
+        let operation_id = request
+            .operation_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let mut given_up = GivenUp(Some(cancel_rx));
+        let cancel_entry = operation_id.map(|op_id| {
+            let token = self
+                .next_task_shell_cancel_token
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.task_shell_cancels
+                .lock()
+                .entry(op_id.to_string())
+                .or_default()
+                .push((token, cancel_tx.clone()));
+            (op_id.to_string(), token)
+        });
+        let mut cancel_guard = TaskShellCancelGuard {
+            backend: self
+                .own
+                .upgrade()
+                .expect("backend retained during task shell"),
+            operation_id: cancel_entry,
+            _cancel: cancel_tx,
+            active_session: None,
+        };
+        let acquisition = given_up.clone();
+        let CommandRuntime {
+            acquired,
+            unreported,
+            environment,
+            workspace_env,
+            tier,
+            size_class,
+            timeout_ms,
+        } = tokio::select! {
+            biased;
+            () = given_up.wait() => return Err(cancelled()),
+            runtime = self.command_runtime(&request, acquisition) => runtime?,
+        };
+        let TaskShellRequest {
+            placement,
+            owner,
+            workspace_path,
+            cwd,
+            argv,
+            env,
+            stdin,
+            ..
+        } = request;
         let container_id = acquired.container_id.clone();
         let disk_mib = self.enforced_disk_mib(&container_id, &size_class).await;
 
@@ -414,9 +509,6 @@ impl DockerSandboxBackend {
                 "sandbox_egress_unenforceable",
                 "runtime egress lease ended before task start",
             ));
-        }
-        if *cancel_rx.borrow() {
-            return Err(refused("sandbox_task_shell_cancelled", "task shell was cancelled"));
         }
         let running = match persistent::runtime_operation(
             acquired.egress.is_some(),
@@ -480,16 +572,12 @@ impl DockerSandboxBackend {
                     }
                     None => break,
                 },
-                // Requests without an operation ID drop the sender up front.
-                // A closed watch is always ready and can starve the deadline.
-                changed = cancel_rx.changed(), if grace_until.is_none() && cancel_guard.operation_id.is_some() => {
-                    if changed.is_ok() && *cancel_rx.borrow() {
-                        cancelled = true;
-                        if let Err(error) = session_api.kill(&container_id).await {
-                            log::warn!("task shell cancel signal failed: {error}");
-                        }
-                        grace_until = Some(tokio::time::Instant::now() + KILL_GRACE);
+                () = given_up.wait(), if grace_until.is_none() => {
+                    cancelled = true;
+                    if let Err(error) = session_api.kill(&container_id).await {
+                        log::warn!("task shell cancel signal failed: {error}");
                     }
+                    grace_until = Some(tokio::time::Instant::now() + KILL_GRACE);
                 }
                 _ = tokio::time::sleep_until(deadline), if grace_until.is_none() => {
                     if let Err(error) = session_api.kill(&container_id).await {
@@ -507,6 +595,7 @@ impl DockerSandboxBackend {
             let _ = session_api.kill(&container_id).await;
         }
         cancel_guard.disarm_session();
+        unreported.keep();
         drop(session_api);
         let (stdout, stdout_truncated) = stdout.text();
         let (stderr, stderr_truncated) = stderr.text();
@@ -524,8 +613,8 @@ impl DockerSandboxBackend {
             provider: placement.provider().to_string(),
             container_id,
             tier,
-            memory_mib,
-            cpu_millis,
+            memory_mib: size_class.memory_mib,
+            cpu_millis: size_class.cpu_millis,
             timeout_ms,
             disk_mib,
         })
@@ -1133,6 +1222,171 @@ mod tests {
             exec.command.get(1).map(String::as_str) == Some("signal-agent")
                 && exec.command.iter().any(|arg| arg == &session)
         }));
+    }
+
+    #[tokio::test]
+    async fn a_command_shares_the_folder_its_runtime_was_booted_with() {
+        let (harness, mut environment) = harness();
+        environment.workspace_folder = Some("/workspace/app".into());
+        *harness.admission.outcome.lock() =
+            Ok(admitted(environment.clone(), IsolationTier::Container));
+        let backend = harness.backend.clone();
+        let req = request(&environment);
+        let running = tokio::spawn(async move { backend.exec_task_shell(req).await });
+        let exec = next_connect(&harness, 0).await;
+        let boot = boots(&harness).remove(0);
+        for env in [&boot.env, &exec.env] {
+            assert_eq!(
+                decode_agent_environment(env).workspace_folder,
+                "/workspace/app"
+            );
+        }
+        harness
+            .api
+            .handle_events(&format!("session:{}", flag(&exec, "--session")))
+            .send(RunnerEvent::Exited { code: Some(0) })
+            .unwrap();
+        running.await.unwrap().unwrap();
+    }
+
+    fn boots(harness: &Harness) -> Vec<RunnerSpec> {
+        let mut specs = harness.specs();
+        specs.retain(|spec| spec.cmd.first().map(String::as_str) == Some("serve"));
+        specs
+    }
+
+    /// The container of the last runtime this Host booted.
+    fn created_runtime(harness: &Harness) -> String {
+        let last = harness
+            .api
+            .runtime_execs
+            .lock()
+            .last()
+            .map(|exec| exec.container_id.clone());
+        last.expect("a runtime is asked for its health")
+    }
+
+    async fn until(what: &str, condition: impl Fn() -> bool) {
+        for _ in 0..5_000 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    /// End a command that nobody waits for any more: a cancel that names it,
+    /// or its caller gone with the connection it came by.
+    async fn give_up(
+        harness: &Harness,
+        running: tokio::task::JoinHandle<Result<TaskShellResult, SandboxSpawnError>>,
+        by_name: bool,
+    ) {
+        if by_name {
+            assert!(harness.backend.cancel_task_shell("op-1"));
+            let error = running.await.unwrap().unwrap_err();
+            assert_eq!(error.code, "sandbox_task_shell_cancelled");
+        } else {
+            running.abort();
+            assert!(running.await.unwrap_err().is_cancelled());
+        }
+        assert!(harness.backend.task_shell_cancels.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_command_given_up_while_it_waits_for_capacity_creates_nothing() {
+        use crate::capacity::Resources;
+        for by_name in [true, false] {
+            let (harness, environment) = harness();
+            let ledger = harness.backend.local_ledger().await.unwrap().clone();
+            let busy = ledger.charge_existing(
+                "busy",
+                Resources {
+                    memory_mib: u64::from(u32::MAX),
+                    ..Resources::default()
+                },
+                "host",
+            );
+            let backend = harness.backend.clone();
+            let mut req = request(&environment);
+            req.operation_id = by_name.then(|| "op-1".into());
+            let running = tokio::spawn(async move { backend.exec_task_shell(req).await });
+            until("the command to queue", || ledger.view().waiting_derived == 1).await;
+
+            give_up(&harness, running, by_name).await;
+            until("the queue to empty", || ledger.view().waiting_derived == 0).await;
+            drop(busy);
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            assert!(boots(&harness).is_empty(), "by name: {by_name}");
+            assert_eq!(ledger.view().held, Resources::default());
+            assert_eq!(
+                harness.backend.prepare_slots.available_permits(),
+                MAX_CONCURRENT_PREPARES
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_given_up_during_its_create_leaves_no_runtime_behind() {
+        for by_name in [true, false] {
+            let (harness, environment) = harness();
+            // The bundle and the image are proven, so the next container this
+            // Host creates is the command's runtime.
+            let backend = harness.backend.clone();
+            let req = request(&environment);
+            let running = tokio::spawn(async move { backend.exec_task_shell(req).await });
+            let exec = next_connect(&harness, 0).await;
+            harness
+                .api
+                .handle_events(&format!("session:{}", flag(&exec, "--session")))
+                .send(RunnerEvent::Exited { code: Some(0) })
+                .unwrap();
+            let first = running.await.unwrap().unwrap().container_id;
+            harness
+                .backend
+                .release_task_shell(&[first.clone()])
+                .await
+                .unwrap();
+            let gate = Arc::new(tokio::sync::Semaphore::new(0));
+            *harness.api.run_gate.lock() = Some(gate.clone());
+            let created = harness.api.run_started.notified();
+            tokio::pin!(created);
+            created.as_mut().enable();
+
+            let backend = harness.backend.clone();
+            let mut req = request(&environment);
+            req.operation_id = by_name.then(|| "op-1".into());
+            let running = tokio::spawn(async move { backend.exec_task_shell(req).await });
+            created.await;
+            give_up(&harness, running, by_name).await;
+            gate.add_permits(1);
+            until("the create to finish", || boots(&harness).len() == 2).await;
+
+            until("the unused runtime to be removed", || {
+                let runtime = created_runtime(&harness);
+                runtime != first && harness.api.removes.lock().contains(&runtime)
+            })
+            .await;
+            // The charge follows the container: the watcher sees it gone.
+            tokio::time::sleep(crate::docker::leases::RUNTIME_POLL * 2).await;
+            let ledger = harness.backend.local_ledger().await.unwrap();
+            assert_eq!(ledger.view().held.instances, 0);
+            assert_eq!(boots(&harness).len(), 2);
+            assert_eq!(
+                harness
+                    .api
+                    .runtime_execs
+                    .lock()
+                    .iter()
+                    .filter(|exec| exec.command[1] == "connect-agent")
+                    .count(),
+                1,
+                "the command itself never started"
+            );
+        }
     }
 
     #[tokio::test]

@@ -46,7 +46,9 @@ use crate::remote::{
     instance_name, EgressPlan, ProvisionRequest, RemoteLimits, RemoteProvider, RemoteProvisioner,
     CAPACITY_WAIT, GIT_PROXY_SANDBOX_PORT, IDLE_PAUSE_TIMEOUT,
 };
-use cognia_external_agent::container_backend::{RunnerExecSpec, PERSISTENT_RUNTIME_LABEL};
+use cognia_external_agent::container_backend::{
+    OwnedContainer, RunnerExecSpec, PERSISTENT_RUNTIME_LABEL,
+};
 use cognia_external_agent::sandbox_routing_backend::RemoteWorkspaceSource;
 use cognia_sandboxd::layout::COMMON_DIR;
 
@@ -234,6 +236,18 @@ impl HeldPublish {
 }
 
 impl Instance {
+    /// Since when nothing has needed it: no session, no spawn attaching and no
+    /// work left to deliver.
+    fn reclaimable_since(&self) -> Option<tokio::time::Instant> {
+        let unused = self.persistent
+            && !self.reclaiming
+            && self.destroy_retry.is_none()
+            && self.held.is_none()
+            && self.sessions.is_empty()
+            && self.claims.is_empty();
+        self.idle_since.filter(|_| unused)
+    }
+
     fn idle_candidate(&self) -> Option<(tokio::time::Instant, &str)> {
         if !self.persistent
             || self.reclaiming
@@ -1151,7 +1165,20 @@ impl DockerSandboxBackend {
             // The sweep destroyed it: provision a fresh one in its place.
             return Ok(None);
         }
-        let removing = remote
+        // An instance this process does not track yet (the sweep after a
+        // restart has not reached it) takes a capacity lease before anything
+        // restarts it: at capacity it stays as it is, instead of running
+        // untracked.
+        let mut removing = false;
+        if !remote.instances.lock().contains_key(&existing.id) {
+            let history = self
+                .delivery_history()
+                .map_err(|error| fault("sandbox_delivery_store_failed", error))?;
+            let queue = tokio::time::Instant::now() + ask.origin.queue_deadline();
+            let slot = self.remote_lease(ask, queue, prepare).await?;
+            removing = adopt_instance(remote, &existing, &history, slot) == Some(true);
+        }
+        removing |= remote
             .instances
             .lock()
             .get(&existing.id)
@@ -1162,19 +1189,6 @@ impl DockerSandboxBackend {
             } else {
                 Err(still_removing())
             };
-        }
-        // An instance this process does not track yet (adopted after a
-        // restart) takes a capacity lease before anything restarts it: at
-        // capacity it stays as it is, instead of running untracked.
-        if !remote.instances.lock().contains_key(&existing.id) {
-            let queue = tokio::time::Instant::now() + ask.origin.queue_deadline();
-            let slot = self.remote_lease(ask, queue, prepare).await?;
-            let deadline = deadline_from_labels(&existing.labels, remote.limits.max_lifetime);
-            remote
-                .instances
-                .lock()
-                .entry(existing.id.clone())
-                .or_insert_with(|| Instance::new(slot, true, deadline, None));
         }
         let memory_resume = remote.provisioner.snapshot_capabilities().memory_resume;
         let claim = {
@@ -1222,7 +1236,14 @@ impl DockerSandboxBackend {
                 }
             })?;
         let Some(state) = state else {
-            return Ok(None);
+            // It ended after the provider listed it. Tell whose work went
+            // with it and give its capacity back: its replacement needs it.
+            self.last_delivery(&existing.id).await;
+            return if self.destroy_instance(&existing.id).await {
+                Ok(None)
+            } else {
+                Err(still_removing())
+            };
         };
         if state.labels != existing.labels
             || !cognia_external_agent::container_backend::is_owned(&state.labels)
@@ -1262,20 +1283,22 @@ impl DockerSandboxBackend {
 
     /// When the sweep is reclaiming `instance`, wait (up to
     /// [`CAPACITY_WAIT`]) for that removal to finish. `true` once it is gone;
-    /// `false` when it was not being reclaimed, or its removal failed and is
-    /// now a retried one (`destroy_retry`), which the caller handles.
+    /// `false` when it was not being reclaimed (or is not tracked here at
+    /// all), or its removal failed and is now a retried one
+    /// (`destroy_retry`), which the caller handles.
     async fn wait_out_reclaim(&self, instance: &str) -> bool {
         let Some(remote) = self.remote.as_ref() else {
             return false;
         };
         let deadline = tokio::time::Instant::now() + CAPACITY_WAIT;
+        let mut reclaiming = false;
         loop {
             match remote.instances.lock().get(instance) {
-                None => return true,
+                None => return reclaiming,
                 Some(entry) if !entry.reclaiming || entry.destroy_retry.is_some() => {
                     return false
                 }
-                Some(_) => {}
+                Some(_) => reclaiming = true,
             }
             if tokio::time::Instant::now() >= deadline {
                 return false;
@@ -2514,8 +2537,17 @@ impl DockerSandboxBackend {
         let mut retry_publish = Vec::new();
         let mut held_at_deadline = Vec::new();
         let mut overrun = Vec::new();
+        // A person's queue ends no later than an idle limit does, so the
+        // workspaces idle the longest make room for the people waiting.
+        let waiting = remote.ledger.view().waiting_person;
         {
             let mut instances = remote.instances.lock();
+            let mut idle: Vec<_> = instances
+                .iter()
+                .filter_map(|(id, entry)| Some((entry.reclaimable_since()?, id.clone())))
+                .collect();
+            idle.sort_unstable();
+            idle.truncate(waiting);
             for (id, entry) in instances.iter_mut() {
                 if let Some(retry) = entry.destroy_retry.as_ref() {
                     if now >= retry.next_at {
@@ -2562,13 +2594,10 @@ impl DockerSandboxBackend {
                         held.in_flight = true;
                         retry_publish.push(id.clone());
                     }
-                } else if entry.persistent
-                    && entry.sessions.is_empty()
-                    && entry.claims.is_empty()
-                    && entry
-                        .idle_since
-                        .is_some_and(|since| now >= since + remote.limits.idle_timeout)
-                {
+                } else if entry.reclaimable_since().is_some_and(|since| {
+                    now >= since + remote.limits.idle_timeout
+                        || idle.iter().any(|(_, yielding)| yielding == id)
+                }) {
                     entry.reclaiming = true;
                     destroy.push(id.clone());
                 }
@@ -2796,6 +2825,14 @@ impl DockerSandboxBackend {
         self.notify_held(instance, &held, &publish);
     }
 
+    /// Every delivery this Host recorded, or none without a journal.
+    fn delivery_history(&self) -> Result<Vec<TaskDeliveryRecord>, String> {
+        self.remote
+            .as_ref()
+            .and_then(|remote| remote.deliveries.get())
+            .map_or_else(|| Ok(Vec::new()), |store| store.list(None, None))
+    }
+
     /// After a restart: track this deployment's persistent instances so their
     /// deadline and idle limits apply, destroying any the limits no longer
     /// leave room for.
@@ -2806,13 +2843,8 @@ impl DockerSandboxBackend {
         self.ensure_remote_reaper();
         // Desktop admits starts while this provider answers. Take the journal
         // snapshot first so an older listing cannot retire a newer delivery.
-        let history = match remote
-            .deliveries
-            .get()
-            .map(|store| store.list(None, None))
-            .transpose()
-        {
-            Ok(records) => records.unwrap_or_default(),
+        let history = match self.delivery_history() {
+            Ok(records) => records,
             Err(error) => {
                 log::error!("reading sandbox history during reconciliation failed: {error}");
                 return Vec::new();
@@ -2847,22 +2879,7 @@ impl DockerSandboxBackend {
             {
                 continue;
             }
-            let persistent = item
-                .labels
-                .get(PERSISTENT_RUNTIME_LABEL)
-                .map(String::as_str)
-                == Some("1");
-            let removing = history.iter().any(|r| {
-                r.provider_id == remote.provider_id
-                    && r.instance_id == item.id
-                    && matches!(
-                        r.cleanup_state,
-                        CleanupState::Pending | CleanupState::DestroyRetrying
-                    )
-            });
-            // Adopt even an orphan being removed so failed removal remains
-            // tracked and retries, including when boot found more instances
-            // than the newly configured capacity.
+            let persistent = is_persistent(&item);
             // It runs and may be billed, so it is charged even past the
             // budget; new starts wait until enough of it is released.
             let slot = remote.ledger.charge_existing(
@@ -2870,38 +2887,9 @@ impl DockerSandboxBackend {
                 adopted_size(&item.labels),
                 "host",
             );
-            let mut adopted = Instance::new(
-                slot,
-                persistent,
-                deadline_from_labels(&item.labels, remote.limits.max_lifetime),
-                Some(tokio::time::Instant::now()),
-            );
-            let unresolved: Vec<_> = history
-                .iter()
-                .filter(|r| {
-                    r.provider_id == remote.provider_id
-                        && r.instance_id == item.id
-                        && matches!(
-                            r.publish_state,
-                            crate::delivery::PublishState::Held
-                                | crate::delivery::PublishState::Running
-                        )
-                })
-                .collect();
-            if persistent && !removing && !unresolved.is_empty() {
-                adopted.held = Some(HeldPublish {
-                    agents: unresolved
-                        .iter()
-                        .map(|r| (r.id.clone(), r.agent_id.clone(), None))
-                        .collect(),
-                    next_at: tokio::time::Instant::now() + PUBLISH_RETRY_INTERVAL,
-                    in_flight: false,
-                    export_too_large: unresolved.iter().any(|r| {
-                        r.publish["recovery"]["code"] == "sandbox_workspace_recovery_too_large"
-                    }),
-                });
-            }
-            remote.instances.lock().insert(item.id.clone(), adopted);
+            let Some(removing) = adopt_instance(remote, &item, &history, slot) else {
+                continue;
+            };
             if !persistent
                 || removing
                 || remote.instances.lock().len() > remote.limits.max_concurrent as usize
@@ -2913,6 +2901,68 @@ impl DockerSandboxBackend {
         }
         destroyed
     }
+}
+
+fn is_persistent(item: &OwnedContainer) -> bool {
+    item.labels.get(PERSISTENT_RUNTIME_LABEL).map(String::as_str) == Some("1")
+}
+
+/// Track an instance an earlier process left, charged with `lease`, together
+/// with the work its sessions never delivered. `Some(true)` when its removal
+/// had already begun: the caller finishes it. Such an instance is tracked too,
+/// so a removal that fails is retried. `None`, and no charge, when it is
+/// tracked by now.
+fn adopt_instance(
+    remote: &RemoteParts,
+    item: &OwnedContainer,
+    history: &[TaskDeliveryRecord],
+    lease: Lease,
+) -> Option<bool> {
+    let recorded = || {
+        history.iter().filter(|record| {
+            record.provider_id == remote.provider_id && record.instance_id == item.id
+        })
+    };
+    let removing = recorded().any(|record| {
+        matches!(
+            record.cleanup_state,
+            CleanupState::Pending | CleanupState::DestroyRetrying
+        )
+    });
+    let persistent = is_persistent(item);
+    let mut instances = remote.instances.lock();
+    let std::collections::hash_map::Entry::Vacant(vacant) = instances.entry(item.id.clone()) else {
+        return None;
+    };
+    let now = tokio::time::Instant::now();
+    let adopted = vacant.insert(Instance::new(
+        lease,
+        persistent,
+        deadline_from_labels(&item.labels, remote.limits.max_lifetime),
+        Some(now),
+    ));
+    let unresolved: Vec<_> = recorded()
+        .filter(|record| {
+            matches!(
+                record.publish_state,
+                crate::delivery::PublishState::Held | crate::delivery::PublishState::Running
+            )
+        })
+        .collect();
+    if persistent && !removing && !unresolved.is_empty() {
+        adopted.held = Some(HeldPublish {
+            agents: unresolved
+                .iter()
+                .map(|record| (record.id.clone(), record.agent_id.clone(), None))
+                .collect(),
+            next_at: now + PUBLISH_RETRY_INTERVAL,
+            in_flight: false,
+            export_too_large: unresolved.iter().any(|record| {
+                record.publish["recovery"]["code"] == "sandbox_workspace_recovery_too_large"
+            }),
+        });
+    }
+    Some(removing)
 }
 
 /// The deadline an adopted instance carries in its labels, capped at the
@@ -3050,7 +3100,7 @@ impl ContainerApi for RemoteSession {
     async fn labels(&self, id: &str) -> Result<Option<BTreeMap<String, String>>, String> {
         self.session.labels(id).await
     }
-    async fn list_owned(&self) -> Result<Vec<cognia_external_agent::container_backend::OwnedContainer>, String> {
+    async fn list_owned(&self) -> Result<Vec<OwnedContainer>, String> {
         Ok(Vec::new())
     }
 }
@@ -5710,6 +5760,44 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn work_an_earlier_process_left_is_delivered_by_a_session_that_precedes_the_sweep() {
+        let mut environment = spec(EgressTier::Off, None);
+        environment.lifecycle = SandboxLifecycleKind::Persistent;
+        let fake = FakeRemote::new("fake");
+        let remote = Remote::new(fake.clone(), environment.clone(), 1);
+        let data = tempfile::tempdir().unwrap();
+        remote.backend.configure_publish_recovery(data.path());
+        std::fs::write(data.path().join(RECOVERY_DIR), "cannot export").unwrap();
+        changed_workspace(&fake);
+        fake.answer_git("push", vec![answer("refused", 128)]);
+        remote.spawn(remote_config("old-agent", &environment)).await.unwrap();
+        remote.exit_session();
+        let records = || DeliveryStore::new(data.path()).list(None, None).unwrap();
+        remote
+            .until("a durable hold", |_| {
+                records()[0].publish_state == crate::delivery::PublishState::Held
+            })
+            .await;
+        drop(remote);
+
+        let restarted = Remote::new(fake.clone(), environment.clone(), 1);
+        restarted.backend.configure_publish_recovery(data.path());
+        fake.answer_git("push", vec![answer("", 0)]);
+        fake.answer_git("rev-parse", vec![answer(&"b".repeat(40), 0)]);
+        restarted.spawn(remote_config("new-agent", &environment)).await.unwrap();
+        assert_eq!(fake.provisions.lock().len(), 1);
+        restarted.exit_session();
+        restarted
+            .until("the work of both sessions to be delivered", |_| {
+                records().len() == 2
+                    && records()
+                        .iter()
+                        .all(|record| record.publish_state == crate::delivery::PublishState::Pushed)
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn journal_write_failure_is_reported_instead_of_claiming_durability() {
         let environment = spec(EgressTier::Off, None);
         let remote = Remote::new(FakeRemote::new("fake"), environment.clone(), 1);
@@ -6520,6 +6608,104 @@ mod tests {
         assert!(reused.is_none(), "it waits the removal out and provisions afresh");
         assert!(removal.await.unwrap());
         assert_eq!(remote.fake.removed.lock().clone(), vec!["instance-1".to_string()]);
+    }
+
+    /// `instance-1` as a restarted Host finds it: known to the provider only.
+    fn forget_instance(remote: &Remote) {
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert!(parts.instances.lock().remove("instance-1").is_some());
+        remote
+            .fake
+            .instances
+            .lock()
+            .get_mut("instance-1")
+            .unwrap()
+            .0
+            .insert(
+                cognia_external_agent::container_backend::INSTANCE_LABEL.into(),
+                "an-earlier-process".into(),
+            );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_instance_an_earlier_process_left_is_claimed_once_before_the_first_sweep_ends() {
+        let (remote, environment) = persistent_idle_instance(2).await;
+        forget_instance(&remote);
+        let listing = Arc::new(tokio::sync::Notify::new());
+        *remote.fake.list_gate.lock() = Some(listing.clone());
+        let sweep = remote.backend.reap_orphans();
+        tokio::pin!(sweep);
+        tokio::select! {
+            biased;
+            _ = &mut sweep => panic!("expected the sweep to wait for its provider"),
+            _ = std::future::ready(()) => {}
+        }
+
+        remote.spawn(remote_config("agent-2", &environment)).await.unwrap();
+        listing.notify_one();
+        assert!(sweep.await.unwrap().is_empty());
+
+        assert_eq!(remote.fake.provisions.lock().len(), 1, "no second instance");
+        assert!(remote.fake.removed.lock().is_empty());
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert_eq!(parts.ledger.view().held.instances, 1);
+        assert!(parts.instances.lock()["instance-1"].sessions.contains("agent-2"));
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_instance_that_ended_since_it_was_listed_gives_its_capacity_to_its_replacement() {
+        for tracked in [true, false] {
+            let (remote, environment) = persistent_idle_instance(1).await;
+            if !tracked {
+                forget_instance(&remote);
+            }
+            let listing = Arc::new(tokio::sync::Notify::new());
+            *remote.fake.list_gate.lock() = Some(listing.clone());
+            let spawn = remote.spawn(remote_config("agent-2", &environment));
+            tokio::pin!(spawn);
+            while remote.fake.list_gate.lock().is_some() {
+                tokio::select! {
+                    biased;
+                    _ = &mut spawn => panic!("expected the start to wait for its provider"),
+                    _ = tokio::task::yield_now() => {}
+                }
+            }
+            remote.fake.instances.lock().remove("instance-1");
+            listing.notify_one();
+            spawn.await.unwrap();
+
+            let parts = remote.backend.remote.as_ref().unwrap();
+            assert_eq!(remote.fake.provisions.lock().len(), 2, "tracked: {tracked}");
+            assert_eq!(parts.ledger.view().held.instances, 1);
+            assert!(!parts.instances.lock().contains_key("instance-1"));
+            remote.backend.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_workspace_makes_room_for_a_waiting_person_only() {
+        use cognia_external_agent::spawn_authority::ExecutionOrigin;
+        for origin in [ExecutionOrigin::Person, ExecutionOrigin::Derived] {
+            let (remote, environment) = persistent_idle_instance(1).await;
+            // Another branch is another workspace, so nothing can be reused.
+            let mut config = remote_config("agent-2", &environment);
+            let placement = config.sandbox.as_mut().unwrap();
+            placement.stamp_origin(origin).unwrap();
+            let SandboxPlacement::Container { workspace, .. } = placement;
+            workspace.as_mut().unwrap().branch = "cognia/another".into();
+            let started = tokio::time::Instant::now();
+            remote.spawn(config).await.unwrap();
+
+            let waited = started.elapsed();
+            assert_eq!(
+                waited < Duration::from_secs(60),
+                origin == ExecutionOrigin::Person,
+                "{origin:?} waited {waited:?}"
+            );
+            assert_eq!(remote.fake.removed.lock().clone(), ["instance-1"]);
+            remote.backend.kill_all().await.unwrap();
+        }
     }
 
     #[tokio::test(start_paused = true)]

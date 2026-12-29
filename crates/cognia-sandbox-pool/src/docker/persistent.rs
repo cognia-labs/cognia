@@ -104,6 +104,40 @@ pub(super) struct RuntimeWait<'a> {
     pub prepare: &'a mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     /// Where its waits are recorded, for the run's receipt (ADR-0269 C8).
     pub waits: WaitLog,
+    /// Ends the acquisition while nothing has been submitted for it yet.
+    pub given_up: GivenUp,
+}
+
+/// Whether the caller of a start still wants it: gone once the sender says
+/// `true` or is dropped. `None` is a caller that never gives up.
+#[derive(Clone)]
+pub(super) struct GivenUp(pub Option<tokio::sync::watch::Receiver<bool>>);
+
+impl GivenUp {
+    pub(super) async fn wait(&mut self) {
+        match self.0.as_mut() {
+            Some(signal) => {
+                let _ = signal.wait_for(|gone| *gone).await;
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    /// `step`, unless the caller gives up first. The step is dropped then, so
+    /// it must not have submitted anything to the daemon.
+    async fn or<T>(
+        &mut self,
+        step: impl std::future::Future<Output = T>,
+    ) -> Result<T, SandboxSpawnError> {
+        tokio::select! {
+            biased;
+            () = self.wait() => Err(SandboxSpawnError::refused(
+                "sandbox_start_cancelled",
+                "the start was cancelled before its runtime was created",
+            )),
+            done = step => Ok(done),
+        }
+    }
 }
 
 impl<'a> RuntimeWait<'a> {
@@ -118,6 +152,7 @@ impl<'a> RuntimeWait<'a> {
             agent: None,
             prepare,
             waits: WaitLog::default(),
+            given_up: GivenUp(None),
         }
     }
 
@@ -136,17 +171,36 @@ impl<'a> RuntimeWait<'a> {
     }
 }
 
+/// Where commands start: the folder in the admitted configuration `spec`
+/// carries. `RunnerSpec::working_dir` is where the container itself starts,
+/// the mount, unless a personal workspace starts deeper in it.
+fn command_folder(spec: &RunnerSpec) -> Result<String, SandboxSpawnError> {
+    let entries = spec
+        .env
+        .iter()
+        .filter_map(|entry| entry.split_once('='))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    let runtime = cognia_sandboxd::env::decode_runtime_config_env(&entries).map_err(|error| {
+        SandboxSpawnError::refused("sandbox_runtime_config_invalid", error.to_string())
+    })?;
+    Ok(runtime.map_or_else(|| spec.working_dir.clone(), |runtime| runtime.workspace_folder))
+}
+
 pub(super) fn runtime_key(
     spec: &RunnerSpec,
     environment: &EnvironmentSpec,
     purpose: RuntimePurpose,
-) -> String {
+) -> Result<String, SandboxSpawnError> {
     // Mount identity is part of compatibility: project ids alone do not
     // distinguish two checkouts, volume subpaths, or another deployment.
     // Keep every container-level setting, including injected bundle mounts,
     // in compatibility. Only per-session inputs and ownership bookkeeping are
     // excluded; adding a RunnerSpec bound must not accidentally allow reuse.
     let mut stable = spec.clone();
+    // The container is booted with this folder and refuses a session that
+    // names another one.
+    stable.working_dir = command_folder(spec)?;
     stable.name.clear();
     stable.cmd.clear();
     stable.env.clear();
@@ -162,7 +216,7 @@ pub(super) fn runtime_key(
             format!("{}\0{stable:?}\0task-shell", environment.spec_digest)
         }
     };
-    sha256_hex(identity.as_bytes())
+    Ok(sha256_hex(identity.as_bytes()))
 }
 
 /// Lowercase hex SHA-256. Persistent runtimes are matched by the keys this
@@ -342,6 +396,8 @@ impl DockerSandboxBackend {
         let environment = environment.clone();
         let config = config.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
+        // Dropped with this future, which ends a start that is still waiting.
+        let (_wanted, given_up) = tokio::sync::watch::channel(false);
         let admission = cognia_external_agent::spawn_authority::execution_admission();
         tokio::spawn(cognia_external_agent::spawn_authority::with_execution_admission(admission, async move {
             // The owned task retains preparation and identity leases until a
@@ -355,6 +411,7 @@ impl DockerSandboxBackend {
                     &config,
                     sink,
                     &mut leases._prepare,
+                    GivenUp(Some(given_up)),
                 )
                 .await
             {
@@ -389,6 +446,7 @@ impl DockerSandboxBackend {
         config: &ExternalAgentSpawnConfig,
         sink: Arc<dyn ExternalAgentEventSink>,
         prepare: &mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+        given_up: GivenUp,
     ) -> Result<PersistentSession, SandboxSpawnError> {
         let command_start = spec
             .cmd
@@ -402,17 +460,18 @@ impl DockerSandboxBackend {
             .as_ref()
             .ok_or_else(|| fault("a persistent runtime needs its placement"))?;
         let waits = WaitLog::default();
-        let wait = RuntimeWait {
+        let mut wait = RuntimeWait {
             owner: super::leases::charge_owner(placement),
             origin: placement.origin().into(),
             agent: Some((config.id.clone(), sink)),
             prepare,
             waits: waits.clone(),
+            given_up,
         };
         // A runtime serves a bounded number of sessions; one beyond it waits
         // for a session to end rather than starting a second instance. The
         // slot is keyed by runtime, so it is taken before the runtime's lock.
-        let key = runtime_key(&spec, environment, RuntimePurpose::Agent);
+        let key = runtime_key(&spec, environment, RuntimePurpose::Agent)?;
         let session_ask = LeaseAsk {
             request: Resources {
                 instances: 1,
@@ -421,21 +480,19 @@ impl DockerSandboxBackend {
             ..wait.ask(Resources::default(), &key)
         };
         let deadline = tokio::time::Instant::now() + session_ask.origin.queue_deadline();
-        let session_slot = self
-            .take_lease(
+        let session_slot = wait
+            .given_up
+            .or(self.take_lease(
                 &self.runtime_sessions(&key),
                 LOCAL_PROVIDER,
                 &session_ask,
                 WaitReason::Sessions,
                 deadline,
                 &mut *wait.prepare,
-            )
-            .await?;
-        let working_dir = if spec.working_dir.trim().is_empty() {
-            WORKSPACE_TARGET.to_string()
-        } else {
-            spec.working_dir.clone()
-        };
+            ))
+            .await??;
+        let working_dir = spec.working_dir.clone();
+        let workspace_folder = command_folder(&spec)?;
         let acquired = self
             .acquire_runtime(spec, auth, environment, RuntimePurpose::Agent, wait)
             .await?;
@@ -455,11 +512,11 @@ impl DockerSandboxBackend {
                 "--",
             ],
         );
-        request.working_dir = working_dir.clone();
+        request.working_dir = working_dir;
         request.command.extend(invocation);
         let mut runtime =
             runtime_config_with_env(environment, config.env.clone().into_iter().collect())?;
-        runtime.workspace_folder = working_dir;
+        runtime.workspace_folder = workspace_folder;
         runtime.egress = acquired.egress.clone();
         runtime.workspace_env = workspace_env.clone();
         request.workspace_env = workspace_env;
@@ -513,6 +570,10 @@ impl DockerSandboxBackend {
     /// that has to be created or started again takes its lease first, waiting
     /// as `wait` says; one already running that this process does not charge
     /// (left by a previous process) is charged as it is.
+    ///
+    /// A caller that gives up ends the acquisition in any of its waits. Once a
+    /// create or start is submitted it runs to its end: the caller answers for
+    /// a runtime nobody wants any more.
     pub(super) async fn acquire_runtime(
         &self,
         mut spec: RunnerSpec,
@@ -525,14 +586,17 @@ impl DockerSandboxBackend {
             return Err(SandboxSpawnError::refused("execution_runtime_reuse_forbidden",
                 "organization compute must end with the run lease"));
         }
-        let key = runtime_key(&spec, environment, purpose);
+        let key = runtime_key(&spec, environment, purpose)?;
         let request = spec_request(&spec);
         let ask = wait.ask(request, &key);
         let prepare = wait.prepare;
+        let mut given_up = wait.given_up;
         let snapshot_mount = spec.mount.clone();
         let workspace_guard = match &snapshot_mount {
             Some(mount) => Some(Arc::new(
-                self.snapshot_workspace_lock(mount).read_owned().await,
+                given_up
+                    .or(self.snapshot_workspace_lock(mount).read_owned())
+                    .await?,
             )),
             None => None,
         };
@@ -549,16 +613,14 @@ impl DockerSandboxBackend {
             None => fault(message),
         };
         let lock = self.stage_lock(&format!("runtime:{key}"));
-        let guard = Arc::new(self.lock_for_preparation(lock, prepare).await);
+        let guard = Arc::new(given_up.or(self.lock_for_preparation(lock, prepare)).await?);
         let command_start = spec
             .cmd
             .iter()
             .position(|arg| arg == "--")
             .ok_or_else(|| fault("missing agent invocation"))?;
         let mut boot = runtime_config_with_env(environment, BTreeMap::new())?;
-        if !spec.working_dir.trim().is_empty() {
-            boot.workspace_folder = spec.working_dir.clone();
-        }
+        boot.workspace_folder = command_folder(&spec)?;
         // Created from a snapshot's image, a new runtime is a restored one.
         let restored = spec.labels.get("cognia.snapshot-fork").map(String::as_str) == Some("1");
         if restored {
@@ -633,15 +695,16 @@ impl DockerSandboxBackend {
                 let ledger = self.local_ledger().await?;
                 let deadline = tokio::time::Instant::now() + ask.origin.queue_deadline();
                 Some(
-                    self.take_lease(
-                        ledger,
-                        LOCAL_PROVIDER,
-                        &ask,
-                        WaitReason::Ledger,
-                        deadline,
-                        prepare,
-                    )
-                    .await?,
+                    given_up
+                        .or(self.take_lease(
+                            ledger,
+                            LOCAL_PROVIDER,
+                            &ask,
+                            WaitReason::Ledger,
+                            deadline,
+                            prepare,
+                        ))
+                        .await??,
                 )
             } else {
                 None
@@ -681,16 +744,16 @@ impl DockerSandboxBackend {
         } else {
             let ledger = self.local_ledger().await?;
             let deadline = tokio::time::Instant::now() + ask.origin.queue_deadline();
-            let lease = self
-                .take_lease(
+            let lease = given_up
+                .or(self.take_lease(
                     ledger,
                     LOCAL_PROVIDER,
                     &ask,
                     WaitReason::Ledger,
                     deadline,
                     prepare,
-                )
-                .await?;
+                ))
+                .await??;
             let mut running = self
                 .start_inner(
                     spec,
@@ -1013,35 +1076,35 @@ mod tests {
             .find(|spec| spec.cmd.first().is_some_and(|arg| arg == "init-agent"))
             .unwrap()
             .clone();
-        let expected = runtime_key(&original, &environment, RuntimePurpose::Agent);
+        let expected = runtime_key(&original, &environment, RuntimePurpose::Agent).unwrap();
         let mut tenant = original.clone();
         tenant.labels.insert("cognia.execution-binding".into(), "actor-a/task".into());
-        let actor_a = runtime_key(&tenant, &environment, RuntimePurpose::Agent);
+        let actor_a = runtime_key(&tenant, &environment, RuntimePurpose::Agent).unwrap();
         tenant.labels.insert("cognia.execution-binding".into(), "actor-b/task".into());
-        assert_ne!(runtime_key(&tenant, &environment, RuntimePurpose::Agent), actor_a);
+        assert_ne!(runtime_key(&tenant, &environment, RuntimePurpose::Agent).unwrap(), actor_a);
         assert_ne!(expected, actor_a);
         let mut changed = original.clone();
         changed.extra_mounts[0].volume.push_str("-new-bundle");
         assert_ne!(
-            runtime_key(&changed, &environment, RuntimePurpose::Agent),
+            runtime_key(&changed, &environment, RuntimePurpose::Agent).unwrap(),
             expected
         );
         changed = original.clone();
         changed.read_only_rootfs = !changed.read_only_rootfs;
         assert_ne!(
-            runtime_key(&changed, &environment, RuntimePurpose::Agent),
+            runtime_key(&changed, &environment, RuntimePurpose::Agent).unwrap(),
             expected
         );
         changed = original.clone();
         changed.tmpfs.push("/new:rw".into());
         assert_ne!(
-            runtime_key(&changed, &environment, RuntimePurpose::Agent),
+            runtime_key(&changed, &environment, RuntimePurpose::Agent).unwrap(),
             expected
         );
         changed = original.clone();
         changed.user = Some("1234".into());
         assert_ne!(
-            runtime_key(&changed, &environment, RuntimePurpose::Agent),
+            runtime_key(&changed, &environment, RuntimePurpose::Agent).unwrap(),
             expected
         );
         changed = original;
@@ -1050,19 +1113,19 @@ mod tests {
         changed.cmd.push("another-agent-option".into());
         changed.labels.clear();
         assert_eq!(
-            runtime_key(&changed, &environment, RuntimePurpose::Agent),
+            runtime_key(&changed, &environment, RuntimePurpose::Agent).unwrap(),
             expected
         );
         changed
             .labels
             .insert(egress::POLICY_DIGEST_LABEL.into(), "policy-one".into());
-        let policy_one = runtime_key(&changed, &environment, RuntimePurpose::Agent);
+        let policy_one = runtime_key(&changed, &environment, RuntimePurpose::Agent).unwrap();
         assert_ne!(policy_one, expected);
         changed
             .labels
             .insert(egress::POLICY_DIGEST_LABEL.into(), "policy-two".into());
         assert_ne!(
-            runtime_key(&changed, &environment, RuntimePurpose::Agent),
+            runtime_key(&changed, &environment, RuntimePurpose::Agent).unwrap(),
             policy_one
         );
         changed
@@ -1073,20 +1136,20 @@ mod tests {
             .insert("cognia.egress-generation".into(), "another-boot".into());
         changed.env.push("HTTP_PROXY=http://127.0.0.1:45678".into());
         assert_eq!(
-            runtime_key(&changed, &environment, RuntimePurpose::Agent),
+            runtime_key(&changed, &environment, RuntimePurpose::Agent).unwrap(),
             policy_one
         );
         changed.labels.clear();
         let without_lease = changed.clone();
         changed.workspace_env.insert("PORT".into(), "41000".into());
         assert_ne!(
-            runtime_key(&changed, &environment, RuntimePurpose::Agent),
+            runtime_key(&changed, &environment, RuntimePurpose::Agent).unwrap(),
             expected
         );
-        let lease_key = runtime_key(&changed, &environment, RuntimePurpose::Agent);
+        let lease_key = runtime_key(&changed, &environment, RuntimePurpose::Agent).unwrap();
         changed.workspace_env.insert("PORT".into(), "42000".into());
         assert_ne!(
-            runtime_key(&changed, &environment, RuntimePurpose::Agent),
+            runtime_key(&changed, &environment, RuntimePurpose::Agent).unwrap(),
             lease_key
         );
         let first = tokio::time::timeout(
@@ -1141,7 +1204,7 @@ mod tests {
         changed = without_lease;
         // A task shell never resolves to an agent's runtime for the same spec.
         assert_ne!(
-            runtime_key(&changed, &environment, RuntimePurpose::TaskShell),
+            runtime_key(&changed, &environment, RuntimePurpose::TaskShell).unwrap(),
             expected
         );
         harness.backend.kill_all().await.unwrap();
@@ -1154,6 +1217,56 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[tokio::test]
+    async fn a_persistent_environment_starts_every_command_in_its_declared_folder() {
+        use crate::docker::tests::{
+            admitted, command, decode_agent_environment, report, spawn_config, spec, Harness,
+        };
+        let mut keys = Vec::new();
+        for folder in [None, Some("/workspace/app")] {
+            let mut environment = spec(EgressTier::Off, None);
+            environment.lifecycle = SandboxLifecycleKind::Persistent;
+            environment.workspace_folder = folder.map(str::to_string);
+            let harness = Harness::new(
+                admitted(environment.clone(), IsolationTier::Container),
+                report(vec![command("kiro-cli", None)], Vec::new()),
+                0,
+            );
+            for agent in ["first", "second"] {
+                harness
+                    .spawn(spawn_config(agent, "kiro-cli", &[], &environment))
+                    .await
+                    .unwrap();
+            }
+            let boots: Vec<_> = harness
+                .specs()
+                .into_iter()
+                .filter(|spec| spec.cmd.first().is_some_and(|arg| arg == "serve"))
+                .collect();
+            assert_eq!(boots.len(), 1, "the second agent reuses the runtime");
+            // The supervisor refuses a session whose folder is not the one it
+            // was booted with, and starts in the mount, which always exists.
+            assert_eq!(boots[0].working_dir, WORKSPACE_TARGET);
+            let expected = folder.unwrap_or(WORKSPACE_TARGET);
+            assert_eq!(
+                decode_agent_environment(&boots[0].env).workspace_folder,
+                expected
+            );
+            let attached: Vec<_> = harness
+                .api
+                .runtime_execs
+                .lock()
+                .iter()
+                .filter(|exec| exec.command.get(1).is_some_and(|arg| arg == "connect-agent"))
+                .map(|exec| decode_agent_environment(&exec.env).workspace_folder)
+                .collect();
+            assert_eq!(attached, [expected, expected]);
+            keys.push(boots[0].labels[RUNTIME_KEY_LABEL].clone());
+            harness.backend.kill_all().await.unwrap();
+        }
+        assert_ne!(keys[0], keys[1], "one folder never reuses the other's runtime");
     }
 
     #[test]

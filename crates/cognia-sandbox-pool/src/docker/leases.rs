@@ -297,7 +297,7 @@ pub fn local_budget(
 }
 
 /// How soon a runtime that idled out gives its CPU and memory back.
-const RUNTIME_POLL: Duration = Duration::from_secs(15);
+pub(super) const RUNTIME_POLL: Duration = Duration::from_secs(15);
 /// How often a stopped runtime is checked for removal.
 const STOPPED_POLL: Duration = Duration::from_secs(60);
 
@@ -803,7 +803,7 @@ mod tests {
             0,
         )
         .backend;
-        let key = runtime_key(&runner(), &environment, RuntimePurpose::TaskShell);
+        let key = runtime_key(&runner(), &environment, RuntimePurpose::TaskShell).unwrap();
         let lock = backend.stage_lock(&format!("runtime:{key}"));
         (backend, environment, lock)
     }

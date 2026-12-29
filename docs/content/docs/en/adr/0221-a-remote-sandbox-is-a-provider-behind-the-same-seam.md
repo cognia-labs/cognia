@@ -89,6 +89,7 @@ Each provider has `maxConcurrent`, `maxLifetimeSecs` (default 7200) and `idleTim
 - The lifetime is also written into the provider's own TTL: E2B `timeout` and Pod `activeDeadlineSeconds`. A Host that dies cannot leak a billed sandbox.
 - If the provider refuses a delete, the instance stays tracked and keeps its slot, because it may still be running and billed. The sweep retries the delete with backoff from 15 s up to 10 min. A spawn will not reuse an instance that is still being removed. The provider TTL is the last bound.
 - A spawn that cannot get a slot is a fault, so the ADR-0182 fault rule decides fallback, unchanged.
+- The idle timeout is no longer than a person's queue deadline (ADR-0269), so waiting for it could refuse the person. When a person's start waits, the workspace that has been idle longest yields at the next sweep, one for each waiting person. Derived starts wait for the timeout.
 - Boot reaps this deployment's orphaned ephemeral instances and adopts persistent ones by runtime key.
 
 ### Placement chooses deterministically
