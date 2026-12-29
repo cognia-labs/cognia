@@ -7,7 +7,7 @@ description: "Every long-running behaviour lives in one kernel, designed for an 
 
 **Status:** Accepted — partially implemented (2026-12-13): spike S1 decided §2, and the module track of §14 (manifests, generated registries, ports, settings, prompt, tool and context contributions) is in force through `pnpm audit:modules`; the kernel phases of §13 and the M4 plugin extraction are still in progress.
 **Date:** 2026-11-01
-**Revised:** 2026-11-01, after an adversarial review and an independent audit (see the audit's §10). §2 was decided on 2026-11-01 from spike S1. §14 was added and §9 and §13 amended on 2026-11-04, from the feature-module analysis. §2 records a second measurement from 2026-12-29.
+**Revised:** 2026-11-01, after an adversarial review and an independent audit (see the audit's §10). §2 was decided on 2026-11-01 from spike S1. §14 was added and §9 and §13 amended on 2026-11-04, from the feature-module analysis. §2 records two more measurements from 2026-12-29.
 
 **Related:**
 - [ADR-0059](./0059-cloud-deployment-headless-brain): headless brain, registry rule
@@ -100,7 +100,11 @@ The **kernel** is every long-running behaviour: schedulers, delivery runners, re
 - **Memory passed on both datasets.** The idle brain takes about 0.3 GB, whatever the account holds, and 0.4–0.6 GB after a burst of requests.
 - **Startup passed except for one median.** Added cold start on the heavy account is about +1.1 s at the most. On the real-sized account the p95 passed and the median is +0.97 s against a range of +0.8 s. About half of the time to the first answer is module loading in the `desktop-message-source` runtime.
 - **Non-JSON values passed.** All 17 kinds came back equal after a restart.
-- **The decision stands.** 2a is revisited when that median is inside its range. Migration, two windows and a crash during an approval were not measured again.
+
+**Measured a third time on 2026-12-29: every figure is inside its range.** The brain now answers a client's first requests before it loads the rest of its code. `pnpm audit:brain-bundle` keeps that code out of the first answer.
+- **The median that was missed is met.** Added cold start is about +0.2 s on both datasets, at the median. The same host without the change needed +1.3 s and +1.7 s in the same rounds.
+- **Both conditions of the reversal trigger now hold.** 2a may be revisited, and that is a decision of its own. Until it is made, the desktop keeps its kernel in the window.
+- **Still not measured on this store:** moving the data, two windows on one turn, a crash during an approval, the Tauri window and a release build.
 
 ### 3. Clients and the standalone path
 

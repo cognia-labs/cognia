@@ -78,31 +78,69 @@ Inside the brain process, p95:
 
 One row with 17 kinds of value was written, the process ended, and a new process read it back: dates, typed arrays, buffers, a view with an offset, a map, a set, a regular expression, a bigint, blobs, a file with its name and date, nested blobs, `undefined`, `NaN` and `Infinity`. **All 17 came back equal.** S1 lost 12 of 14.
 
+## Third measurement: after the first answer stopped waiting for the rest
+
+> 优化并重测
+
+### What changed
+
+Counted in the bundle's metafile, 2,342 chunk files had to load before the first list was answered. Now about 650 do.
+
+- `desktop-message-source`, which answers the first requests, starts before `desktop-write-source` is imported. The write source loads its heavy handlers on use.
+- Backup, storage retention, workflow triggers and pull request code left the static graph of the first answer. `scripts/gates/check-brain-bundle.mjs` now fails when they come back.
+- A request that arrives during the start is answered before the next runtime loads, for at most one second in all. Module loading blocks the event loop, so a request taken just before it used to wait for all of it.
+
+### Method
+
+As above, with one difference: the host without the change, the host with it and a WebKit cold start took turns in every round, 8 rounds for each dataset. All three figures therefore come from the same minutes and the same load (17–23 on R, 15–17 on H). Each host start ended at its first answered list.
+
+### Results
+
+| Measure                         | S1 range    | Without the change              | With the change                 | Verdict |
+| ------------------------------- | ----------- | ------------------------------- | ------------------------------- | ------- |
+| R, added start p50              | ≤ +800 ms   | +1,258 ms (1,558 − 300)         | **+216 ms** (516 − 300)         | met     |
+| R, added start p95              | ≤ +1,500 ms | at most +1,685 ms (1,952 − 267) | at most +425 ms (692 − 267)     | met     |
+| H, added start p95              | ≤ +2,500 ms | at most +3,807 ms (4,604 − 797) | at most +1,191 ms (1,988 − 797) | met     |
+| R, brain memory after 60 s idle | ≤ 400 MB    | 277 and 309 MB (second round)   | 347 MB                          | met     |
+| H, brain memory after 60 s idle | ≤ 800 MB    | 261 and 355 MB (second round)   | 307 MB                          | met     |
+| R, peak memory during boot      | ≤ 600 MB    | max 468 MB                      | max 451 MB                      | met     |
+| H, peak memory during boot      | ≤ 1,200 MB  | max 479 MB                      | max 480 MB                      | met     |
+
+- H, added start p50: +1,677 ms without the change (2,506 − 829), +173 ms with it (1,002 − 829).
+- The desktop's list came at p50 300 ms on R (267–400) and 829 ms on H (797–2,116).
+- The background load was higher than in the second measurement, which is why the unchanged host is slower here (1,558 against 1,248 ms on R).
+- A run of three rounds just before, at a load of 25–27, was stopped by a time limit of the bench and is not in the table. R answered at 686–904 ms there, the desktop at 324–551 ms.
+- With 8 rounds the p95 is the slowest one. The slowest H round was slow for all three (4,604, 1,988 and 2,116 ms).
+- Requests to a running host did not get slower. In turns on the same host and data, the p50 of a list was 12.4 and 12.8 ms on R (12.8 without the change) and 16.0–29.4 ms on H (16.9 and 18.0). An append took 3.2 and 3.8 ms on R (4.1) and 2.9–6.4 ms on H (2.3 and 3.1). The upper figures on H are one run of three.
+- A first version waited at most 100 ms before each runtime. That was too short for the first list of H, whose answer went behind the modules of every runtime: H took 2,033–3,214 ms with that limit and 918–1,254 ms without it, in the same three rounds. The limit is gone.
+- The time until every runtime is up is not a measure of S1. This bench cannot compare it with the second measurement, because the bundle had no built-in plugin files beside it and the start spent its time failing to load them.
+
 ## Knowledge
 
-| ID  | Statement                                                                                                                                    | State        | Basis                                                  | Depends on |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ------------------------------------------------------ | ---------- |
-| O1  | The on-disk store removed the restore on boot. Opening it takes about 0.1 s on both datasets, and idle memory no longer grows with the data. | Verified     | 2026-12-29, step times and idle memory above           | -          |
-| O2  | Every startup and memory range is met except the median added start on R, which is 165 ms over.                                              | Verified     | 2026-12-29, 10 host starts and 8 desktop starts        | O1         |
-| O3  | About half of the time to the first answer is module loading in one runtime, `desktop-message-source`.                                       | Verified     | 2026-12-29, step times of 6 starts and one CPU profile | -          |
-| O4  | Values that are not JSON survive a restart of the host.                                                                                      | Verified     | 2026-12-29, 17 of 17 kinds                             | -          |
-| H1  | Loading fewer or larger files in that step brings the median inside the range.                                                               | Hypothesized | Needs a cut of 165 ms out of 536 ms                    | O3         |
-| G1  | Know whether the desktop could move to a local brain on this store.                                                                          | Agreed       | User request, 2026-12-29                               | -          |
+| ID  | Statement                                                                                                                                    | State    | Basis                                                  | Depends on |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------ | ---------- |
+| O1  | The on-disk store removed the restore on boot. Opening it takes about 0.1 s on both datasets, and idle memory no longer grows with the data. | Verified | 2026-12-29, step times and idle memory above           | -          |
+| O2  | Every startup and memory range is met except the median added start on R, which is 165 ms over.                                              | Verified | 2026-12-29, 10 host starts and 8 desktop starts        | O1         |
+| O3  | About half of the time to the first answer is module loading in one runtime, `desktop-message-source`.                                       | Verified | 2026-12-29, step times of 6 starts and one CPU profile | -          |
+| O4  | Values that are not JSON survive a restart of the host.                                                                                      | Verified | 2026-12-29, 17 of 17 kinds                             | -          |
+| H1  | Loading fewer files before the first answer brings the median inside the range.                                                              | Verified | 2026-12-29, third measurement, 8 paired rounds         | O3         |
+| O5  | Every startup and memory range of S1 is met on both datasets.                                                                                | Verified | 2026-12-29, third measurement                          | H1         |
+| G1  | Know whether the desktop could move to a local brain on this store.                                                                          | Agreed   | User request, 2026-12-29                               | -          |
 
 ## Problem frame
 
-ADR-0250 §2 reopens the local brain when an on-disk store meets the S1 startup and memory ranges on both datasets and values that are not JSON survive (G1). The second condition holds (O4). The first misses one figure (O2), and the cause is known (O3).
+ADR-0250 §2 reopens the local brain when an on-disk store meets the S1 startup and memory ranges on both datasets and values that are not JSON survive (G1). The second condition holds (O4). The first missed one figure in the second measurement (O2), for a known cause (O3), and holds since that cause was removed (O5).
 
 ## Complexity profile
 
-| Dimension    | Rating | Why / what would resolve it                     |
-| ------------ | ------ | ----------------------------------------------- |
-| scale        | low    | Two datasets, one machine                       |
-| technical    | medium | Real host and WebKit, compared across processes |
-| coupling     | low    | No product code changed for the measurement     |
-| requirement  | low    | S1 fixed the ranges                             |
-| verification | medium | Background load on the machine                  |
-| risk         | low    | Synthetic data in directories of its own        |
+| Dimension    | Rating | Why / what would resolve it                      |
+| ------------ | ------ | ------------------------------------------------ |
+| scale        | low    | Two datasets, one machine                        |
+| technical    | medium | Real host and WebKit, compared across processes  |
+| coupling     | medium | The fix changes the order in which a host starts |
+| requirement  | low    | S1 fixed the ranges                              |
+| verification | medium | Background load on the machine                   |
+| risk         | low    | Synthetic data in directories of its own         |
 
 ## Risks
 
@@ -118,23 +156,27 @@ ADR-0250 §2 reopens the local brain when an on-disk store meets the S1 startup 
 | V1  | R2   | Real `cognia-server` and brain bundle, real RPC    | real-env     | Tables above                                               | Debug server build, no sidecar, loopback client | passed  |
 | V2  | R1   | Split the start into steps and profile the longest | tool         | 536 of 1,130 ms in one step, module loading in the profile | R only                                          | passed  |
 | V3  | R2   | Repeat in the Tauri window with the release build  | real-env     | Not run                                                    | WebKit of the OS, whole app start               | planned |
+| V4  | R1   | Old host, new host and desktop in turn, same round | real-env     | Third measurement                                          | Debug server build, load 15–23                  | passed  |
+| V5  | R1   | Bundle check with the first answer's own list      | tool         | 0 leaks; 46 on the code before the change                  | Static imports only                             | passed  |
 
 ## Decisions
 
-| ID  | Date       | Decision                                                                                                                                       | Action   | Based on   | Reversal trigger                                         |
-| --- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------- | -------------------------------------------------------- |
-| D1  | 2026-12-29 | Keep the desktop's kernel in the window for now. The condition in ADR-0250 §2 is not fully met: the median added start on R is over its range. | diagnose | O2, O3, O4 | A re-measurement that has R inside +800 ms at the median |
+| ID  | Date       | Decision                                                                                                                                          | Action   | Based on   | Reversal trigger                                         |
+| --- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------- | -------------------------------------------------------- |
+| D1  | 2026-12-29 | Keep the desktop's kernel in the window for now. The condition in ADR-0250 §2 is not fully met: the median added start on R is over its range.    | diagnose | O2, O3, O4 | A re-measurement that has R inside +800 ms at the median |
+| D2  | 2026-12-29 | Both conditions in ADR-0250 §2 hold, so D1 lapses. Whether to start the move is for the project owner. The kernel stays in the window until then. | ask      | O4, O5     | A later measurement outside a range                      |
 
 ## Residual risks
 
-| ID  | Residual                                                                                                   | From   | Why still open                                                     | Next action                                                           | Status |
-| --- | ---------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------ | --------------------------------------------------------------------- | ------ |
-| X1  | The median added start on R                                                                                | O2, H1 | No fix was tried                                                   | Shorten the module loading of `desktop-message-source`, measure again | open   |
-| X2  | The rest of what a local brain needs: moving the data, two windows on one turn, a crash during an approval | G1     | S1 measured them on the old store. This round did not repeat them. | Repeat S1's questions 3 to 5 if the move becomes a project            | open   |
-| X3  | The Tauri window and a release build                                                                       | V3     | Opening the app would have taken over the desktop                  | Measure in the real shell before any decision to move                 | open   |
+| ID  | Residual                                                                                                   | From   | Why still open                                                     | Next action                                                | Status |
+| --- | ---------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------ | ---------------------------------------------------------- | ------ |
+| X1  | The median added start on R                                                                                | O2, H1 | Closed by the third measurement: +216 ms                           | None                                                       | closed |
+| X2  | The rest of what a local brain needs: moving the data, two windows on one turn, a crash during an approval | G1     | S1 measured them on the old store. This round did not repeat them. | Repeat S1's questions 3 to 5 if the move becomes a project | open   |
+| X3  | The Tauri window and a release build                                                                       | V3     | Opening the app would have taken over the desktop                  | Measure in the real shell before any decision to move      | open   |
 
 ## Outcome
 
-| ID  | Signal                                              | How / when measured      | Result                                                    | Status |
-| --- | --------------------------------------------------- | ------------------------ | --------------------------------------------------------- | ------ |
-| M1  | A clear answer against the ranges that S1 had fixed | Tables above, 2026-12-29 | One of seven start and memory figures missed, cause found | met    |
+| ID  | Signal                                              | How / when measured           | Result                                                    | Status |
+| --- | --------------------------------------------------- | ----------------------------- | --------------------------------------------------------- | ------ |
+| M1  | A clear answer against the ranges that S1 had fixed | Tables above, 2026-12-29      | One of seven start and memory figures missed, cause found | met    |
+| M2  | The missed figure is inside its range               | Third measurement, 2026-12-29 | +216 ms against ≤ +800 ms, every other figure still met   | met    |
