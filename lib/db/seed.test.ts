@@ -3,8 +3,7 @@
 // populated, re-invoking is idempotent, steady-state restarts skip the full
 // seed + publication-reconciliation scan via `storageLayout`, invalidation or
 // `force: true` re-runs seeding, the module contributions (ADR-0250 §14
-// `builtinSeeds`) run phase by phase, and the fingerprint stays byte-identical
-// to the one the seeder computed before the catalogs moved into their modules.
+// `builtinSeeds`) run phase by phase, and the fingerprint follows what they ship.
 
 import "fake-indexeddb/auto"
 import type { BuiltInSeed, ModuleBuiltinSeedsEntry } from "@/lib/modules/manifest-types"
@@ -12,7 +11,6 @@ import { BUILTIN_GOAL_TEMPLATES } from "@/lib/goal/seed-templates"
 import { BUILT_IN_PRESET_IDS } from "@/lib/presets/built-ins"
 import { BUILT_IN_SKILL_CATALOG } from "@/lib/skills/built-in-catalog"
 import { buildBuiltInWorkflowTemplates } from "@/lib/workflow/definition/seed"
-import { getBuiltinCharacterPack } from "./builtin-character-pack"
 import { __setModuleBuiltInSeedsForTesting } from "./module-seeds"
 import {
   SEED_STATE_MARKER_ID,
@@ -20,7 +18,7 @@ import {
   invalidateBuiltInSeedState,
   seedBuiltIns,
 } from "./seed"
-import { CURRENT_SCHEMA_VERSION, __resetDbForTesting, getDb, whenSeeded } from "./schema"
+import { __resetDbForTesting, getDb, whenSeeded } from "./schema"
 
 beforeEach(async () => {
   __setModuleBuiltInSeedsForTesting(null)
@@ -63,7 +61,6 @@ describe("seedBuiltIns", () => {
     expect(await marker()).toMatchObject({
       id: SEED_STATE_MARKER_ID,
       fingerprint: await computeBuiltInSeedFingerprint(),
-      schemaVersion: CURRENT_SCHEMA_VERSION,
     })
   })
 
@@ -200,6 +197,21 @@ describe("module seed contributions", () => {
     expect(await marker()).toBeUndefined()
   })
 
+  it("reruns once when a catalog's content changes", async () => {
+    const run = jest.fn(async () => {})
+    const catalog = (text: string) => [
+      entry("texts", [{ id: "catalog", phase: "catalog", revision: () => text, run }]),
+    ]
+    __setModuleBuiltInSeedsForTesting(catalog("old text"))
+    await seedBuiltIns()
+    await seedBuiltIns()
+    expect(run).toHaveBeenCalledTimes(1)
+    __setModuleBuiltInSeedsForTesting(catalog("new text"))
+    await seedBuiltIns()
+    await seedBuiltIns()
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
   it("fails the pass before the marker when a seed throws, and retries on the next call", async () => {
     await invalidateBuiltInSeedState()
     const run = jest
@@ -220,36 +232,20 @@ describe("module seed contributions", () => {
 })
 
 describe("computeBuiltInSeedFingerprint", () => {
-  // The seeder's hash, as it was before the catalogs moved into their modules.
-  function fnv1a32(input: string): string {
-    let hash = 0x811c9dc5
-    for (let i = 0; i < input.length; i++) {
-      hash ^= input.charCodeAt(i)
-      hash = Math.imul(hash, 0x01000193)
-    }
-    return (hash >>> 0).toString(16).padStart(8, "0")
-  }
+  it("is the same on every call, so a restart skips the seeds", async () => {
+    __setModuleBuiltInSeedsForTesting(null)
+    const first = await computeBuiltInSeedFingerprint()
+    __setModuleBuiltInSeedsForTesting(null)
+    expect(await computeBuiltInSeedFingerprint()).toBe(first)
+  })
 
-  it("is byte-identical to the fingerprint the seeder computed before contributions", async () => {
-    const pack = getBuiltinCharacterPack()
-    const parts = [
-      `schema:${CURRENT_SCHEMA_VERSION}`,
-      pack
-        ? `chars:${pack.version}:${pack.characters.map((c) => `${c.localId}:${c.name}`).join(",")}`
-        : "chars:none",
-      `skills:${BUILT_IN_SKILL_CATALOG.map(
-        (s) => `${s.id}:${s.canonicalId}:${s.delivery}:${s.resourceManifest?.length ?? 0}`
-      ).join(",")}`,
-      `presets:${[...BUILT_IN_PRESET_IDS].join(",")}`,
-      `workflows:${buildBuiltInWorkflowTemplates()
-        .map((w) => `${w.id}:${w.updatedAt}:${w.nodes.length}`)
-        .join(",")}`,
-      `goals:${BUILTIN_GOAL_TEMPLATES.map((g) => g.id).join(",")}`,
-      "teams-v1:brainstorm,research_squad,doc_polishers,code_review_pair",
-    ]
-    expect(await computeBuiltInSeedFingerprint()).toBe(
-      `v1:${fnv1a32(parts.join("|"))}:${parts.length}`
-    )
+  it("does not reseed when only the schema version changed", async () => {
+    // The version is no part of the marker, so a new one has nothing to differ from.
+    expect(await marker()).toEqual({
+      id: SEED_STATE_MARKER_ID,
+      fingerprint: await computeBuiltInSeedFingerprint(),
+      seededAt: expect.any(Number),
+    })
   })
 
   it("changes when a contributed revision changes or a seed joins, and ignores reconciliations", async () => {

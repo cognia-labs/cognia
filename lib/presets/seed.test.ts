@@ -2,11 +2,18 @@
 // what the boot seeder runs, its fingerprint revision, and the section's
 // reset. Uses fake-indexeddb through the shared database fixture.
 
-import { createPreset, getPreset, listPresets } from "@/lib/db/prompt-presets"
+import {
+  createPreset,
+  getPreset,
+  listPresets,
+  recordPresetUsage,
+  setDefaultPreset,
+  togglePresetFavorite,
+} from "@/lib/db/prompt-presets"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import presetsModule from "./module"
-import { BUILT_IN_PRESET_IDS, isBuiltInPreset } from "./built-ins"
+import { BUILT_IN_PRESET_IDS, buildBuiltInPresets, isBuiltInPreset } from "./built-ins"
 import { builtInSeeds, resetPresetsToBuiltIns, seedBuiltInPresets } from "./seed"
 
 const dbFixture = createDbTestFixture()
@@ -24,14 +31,18 @@ describe("presets builtInSeeds", () => {
     expect(loaded.builtInSeeds).toBe(builtInSeeds)
   })
 
-  it("contributes one catalog seed whose revision names the shipped ids", () => {
+  it("contributes one catalog seed whose revision holds the shipped text", () => {
     expect(builtInSeeds).toHaveLength(1)
     const [seed] = builtInSeeds
     expect(seed.id).toBe("catalog")
     expect(seed.phase).toBe("catalog")
-    // Byte-identical to the part the data layer's seeder used to compute
-    // itself, so moving the seed does not reseed existing databases.
-    expect(seed.revision?.()).toBe(`presets:${[...BUILT_IN_PRESET_IDS].join(",")}`)
+    const revision = seed.revision!()
+    for (const { id, content } of buildBuiltInPresets(1)) {
+      expect(revision).toContain(id)
+      expect(revision).toContain(JSON.stringify(content))
+    }
+    // No clock: the next boot has to find the same revision.
+    expect(seed.revision!()).toBe(revision)
     expect(seed.run).toBe(seedBuiltInPresets)
   })
 
@@ -55,6 +66,26 @@ describe("seedBuiltInPresets / resetPresetsToBuiltIns", () => {
     // bulkPut overwrites — built-in seed payload is canonical.
     expect(after?.description).not.toBe("stale")
     expect((await listPresets()).filter((p) => p.isBuiltIn)).toHaveLength(12)
+  })
+
+  it("keeps the favorite, the default and the usage a person gave a built-in", async () => {
+    await seedBuiltInPresets(getDb())
+    const { id } = (await listPresets())[0]
+    await togglePresetFavorite(id)
+    await setDefaultPreset(id)
+    await recordPresetUsage(id)
+    const chosen = await getPreset(id)
+    await getDb().promptPresets.update(id, { description: "stale" })
+    await seedBuiltInPresets(getDb())
+    const after = await getPreset(id)
+    expect(after).toMatchObject({
+      isFavorite: true,
+      isDefault: true,
+      usageCount: 1,
+      lastUsedAt: chosen!.lastUsedAt,
+      createdAt: chosen!.createdAt,
+    })
+    expect(after!.description).toBe(chosen!.description)
   })
 
   it("never touches a person's own rows", async () => {

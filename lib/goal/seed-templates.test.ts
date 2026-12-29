@@ -26,12 +26,33 @@ describe("seedGoalTemplates", () => {
     expect(builtins).toHaveLength(BUILTIN_GOAL_TEMPLATES.length)
   })
 
-  it("does not clobber an edit to an existing built-in id", async () => {
-    const id = BUILTIN_GOAL_TEMPLATES[0]!.id
+  it("refreshes the text an older build shipped and keeps the favourite", async () => {
+    const { id, title } = BUILTIN_GOAL_TEMPLATES[0]!
     const existing = (await getDb().goalTemplates.get(id))!
-    await getDb().goalTemplates.put({ ...existing, title: "EDITED BY USER" })
+    await getDb().goalTemplates.put({
+      ...existing,
+      title: "Older wording",
+      isFavorite: true,
+      createdAt: 1,
+    })
     await seedGoalTemplates()
-    expect((await getDb().goalTemplates.get(id))?.title).toBe("EDITED BY USER")
+    expect(await getDb().goalTemplates.get(id)).toMatchObject({
+      title,
+      isFavorite: true,
+      createdAt: 1,
+    })
+  })
+
+  it("leaves the person's own templates alone", async () => {
+    const own = {
+      ...(await getDb().goalTemplates.get(BUILTIN_GOAL_TEMPLATES[0]!.id))!,
+      id: "gtpl_mine",
+      title: "Mine",
+      builtin: false,
+    }
+    await getDb().goalTemplates.put(own)
+    await seedGoalTemplates()
+    expect(await getDb().goalTemplates.get("gtpl_mine")).toEqual(own)
   })
 })
 
@@ -40,12 +61,14 @@ describe("goal builtInSeeds", () => {
     expect((await goalModule.builtinSeeds!.load()).builtInSeeds).toBe(builtInSeeds)
   })
 
-  it("contributes the templates as a catalog seed with the historical revision", () => {
+  it("contributes the templates as a catalog seed whose revision holds their text", () => {
     expect(builtInSeeds).toHaveLength(1)
     const [seed] = builtInSeeds
     expect(seed).toMatchObject({ id: "templates", phase: "catalog" })
-    // Byte-identical to the part the data layer's seeder used to compute itself.
-    expect(seed.revision?.()).toBe(`goals:${BUILTIN_GOAL_TEMPLATES.map((g) => g.id).join(",")}`)
+    for (const { id, objectiveText } of BUILTIN_GOAL_TEMPLATES) {
+      expect(seed.revision?.()).toContain(id)
+      expect(seed.revision?.()).toContain(JSON.stringify(objectiveText))
+    }
   })
 
   it("seeds every built-in template when run", async () => {

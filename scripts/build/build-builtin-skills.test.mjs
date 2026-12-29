@@ -13,6 +13,7 @@ import {
   buildCatalog,
   renderBodyLoaderModule,
   renderBodyModule,
+  catalogDigest,
   renderCatalogModule,
   renderResourceLoaderModule,
   renderResourceModule,
@@ -153,6 +154,16 @@ test("buildCatalog discovers folder skills, sorted by id", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("the catalog digest follows the skill bodies, which the catalog leaves out", () => {
+  const entries = buildCatalog()
+  const digest = catalogDigest(entries)
+  assert.equal(catalogDigest(buildCatalog()), digest)
+  assert.ok(renderCatalogModule(entries).includes(digest))
+  const [first, ...rest] = entries
+  assert.notEqual(catalogDigest([{ ...first, content: `${first.content} ` }, ...rest]), digest)
+  assert.notEqual(catalogDigest([{ ...first, description: "Reworded" }, ...rest]), digest)
 })
 
 test("renderCatalogModule is deterministic and idempotent", () => {

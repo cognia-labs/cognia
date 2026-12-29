@@ -137,13 +137,14 @@ describe("seedBuiltInWorkflowTemplates", () => {
 describe("workflow builtInSeeds", () => {
   const seed = (id: string) => builtInSeeds.find((entry) => entry.id === id)!
 
-  it("seeds the templates as a catalog with the historical revision", async () => {
-    // Byte-identical to the part the data layer's seeder used to compute itself.
-    expect(seed("templates").revision?.()).toBe(
-      `workflows:${buildBuiltInWorkflowTemplates()
-        .map((w) => `${w.id}:${w.updatedAt}:${w.nodes.length}`)
-        .join(",")}`
-    )
+  it("states a revision that holds every node's parameters and does not vary", () => {
+    const revision = seed("templates").revision!()
+    for (const { nodes } of buildBuiltInWorkflowTemplates())
+      expect(revision).toContain(JSON.stringify(nodes))
+    expect(seed("templates").revision!()).toBe(revision)
+  })
+
+  it("seeds the templates as a catalog", async () => {
     await getDb().workflows.clear()
     await seed("templates").run(getDb())
     const stored = await listTemplateWorkflows()

@@ -280,10 +280,9 @@ export async function updateMemberOverride(
   await updateTeam(teamId, { members: next })
 }
 
-export async function seedBuiltInTeams(): Promise<void> {
-  const db = getDb()
-  const now = Date.now()
-  const builtIns: Team[] = [
+/** The built-in teams' rows, stamped with `now`. */
+export function buildBuiltInTeams(now: number): Team[] {
+  return [
     {
       id: "team_builtin_brainstorm",
       name: "Brainstorm Group",
@@ -352,5 +351,17 @@ export async function seedBuiltInTeams(): Promise<void> {
       updatedAt: now,
     },
   ]
-  await db.teams.bulkPut(builtIns)
+}
+
+/**
+ * Write the built-in teams. One the person changed stays as they left it: only
+ * an edit moves `updatedAt` away from `createdAt`.
+ */
+export async function seedBuiltInTeams(): Promise<void> {
+  const db = getDb()
+  const builtIns = buildBuiltInTeams(Date.now())
+  const existing = await db.teams.bulkGet(builtIns.map((team) => team.id))
+  await db.teams.bulkPut(
+    builtIns.filter((_, index) => existing[index]?.updatedAt === existing[index]?.createdAt)
+  )
 }

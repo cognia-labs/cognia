@@ -137,17 +137,32 @@ export function getImporterLabel(format: ChatImportFormat): string | undefined {
   return getImporters().find((i) => i.format === format)?.label
 }
 
+/**
+ * Which Cognia backup `data` is, by its structure. A version number alone says
+ * nothing: other apps write `schemaVersion: 1` and `version: "3.0"` too.
+ */
+function backupFormat(data: unknown): "cognia-v3" | "cognia-v1" | undefined {
+  if (!data || typeof data !== "object") return undefined
+  const obj = data as Record<string, unknown>
+  const isObject = (value: unknown) => typeof value === "object" && value !== null
+  if (obj.version === "3.0" && isObject(obj.manifest) && isObject(obj.payload)) return "cognia-v3"
+  if (
+    obj.schemaVersion === 1 &&
+    typeof obj.exportedAt === "number" &&
+    Array.isArray(obj.characters) &&
+    Array.isArray(obj.promptPresets)
+  )
+    return "cognia-v1"
+  return undefined
+}
+
+/** The importer that claims `data` decides; only what none claims can be a backup. */
 export function detectFormat(data: unknown): ChatImportFormat {
   if (isEncryptedEnvelope(data)) return "unknown"
-  if (data && typeof data === "object") {
-    const obj = data as { version?: unknown; schemaVersion?: unknown }
-    if (obj.version === "3.0") return "cognia-v3"
-    if (obj.schemaVersion === 1) return "cognia-v1"
-  }
   for (const importer of getImporters()) {
     if (importer.detect(data)) return importer.format
   }
-  return "unknown"
+  return backupFormat(data) ?? "unknown"
 }
 
 /**

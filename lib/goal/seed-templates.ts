@@ -1,9 +1,8 @@
 /**
  * Built-in goal templates (ADR-0019). Seeded on access so a fresh
- * install has useful presets without the user authoring any. Idempotent: the
- * seed only inserts a built-in id that doesn't already exist, so user edits
- * to a cloned copy (a different id) are never clobbered, and re-running is a
- * no-op. The goal manifest contributes the seed (`builtInSeeds`, ADR-0250 §14
+ * install has useful presets without the user authoring any. Idempotent: an
+ * edit clones a built-in under another id, so the seed refreshes the shipped
+ * text of its own rows and re-running is a no-op. The goal manifest contributes the seed (`builtInSeeds`, ADR-0250 §14
  * `builtinSeeds`), and the data layer's boot seeder (`lib/db/seed.ts`) runs it.
  */
 
@@ -55,9 +54,10 @@ export const BUILTIN_GOAL_TEMPLATES: readonly BuiltinSeed[] = [
 ]
 
 /**
- * Insert any missing built-in templates. Idempotent — existing ids (built-in
- * or user) are left untouched. New built-ins get an ascending `sortOrder`
- * matching their declaration order so the picker is stable.
+ * Insert the missing built-in templates and refresh the text of the others,
+ * which keep their favourite. The person's own templates are left untouched.
+ * Built-ins get an ascending `sortOrder` matching their declaration order so
+ * the picker is stable.
  */
 export async function seedGoalTemplates(): Promise<void> {
   const table = getDb().goalTemplates
@@ -65,16 +65,15 @@ export async function seedGoalTemplates(): Promise<void> {
   await Promise.all(
     BUILTIN_GOAL_TEMPLATES.map(async (seed, index) => {
       const existing = await table.get(seed.id)
-      if (existing) return
       const row: GoalTemplate = {
         id: seed.id,
         title: seed.title,
         objectiveText: seed.objectiveText,
         configOverrides: seed.configOverrides,
         builtin: true,
-        isFavorite: false,
+        isFavorite: existing?.isFavorite ?? false,
         sortOrder: index,
-        createdAt: now,
+        createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       }
       await table.put(row)
@@ -84,14 +83,13 @@ export async function seedGoalTemplates(): Promise<void> {
 
 /**
  * What the boot seeder runs: the built-in goal templates, a catalog of their
- * own. The revision names the shipped ids, so adding or dropping a built-in
- * reseeds once.
+ * own.
  */
 export const builtInSeeds: readonly BuiltInSeed[] = [
   {
     id: "templates",
     phase: "catalog",
-    revision: () => `goals:${BUILTIN_GOAL_TEMPLATES.map((g) => g.id).join(",")}`,
+    revision: () => JSON.stringify(BUILTIN_GOAL_TEMPLATES),
     run: () => seedGoalTemplates(),
   },
 ]

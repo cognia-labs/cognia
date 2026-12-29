@@ -609,10 +609,12 @@ export interface BuiltInSeed {
   id: string
   phase: BuiltInSeedPhase
   /**
-   * What this build seeds, as a short deterministic string (ids, versions,
-   * counts). It joins the boot seed fingerprint, so changing it reruns every
-   * seed once. Absent for a seed that ships no catalog of its own (a
-   * reconciliation): it runs whenever the others do and never triggers them.
+   * What this build seeds, derived from the content itself (`JSON.stringify`
+   * of the rows, or a digest made at build time when loading them is slow), so
+   * an edit to one text is never missed. No clock and no random ids: it joins
+   * the boot seed fingerprint, and a change reruns every seed once. Absent for
+   * a seed that ships no catalog of its own (a reconciliation): it runs
+   * whenever the others do and never triggers them.
    */
   revision?(): string
   run(db: CogniaDB): Promise<void>

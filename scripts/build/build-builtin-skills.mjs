@@ -19,6 +19,7 @@
 //   node scripts/build/build-builtin-skills.mjs          # write the catalog
 //   node scripts/build/build-builtin-skills.mjs --check   # verify it's up to date
 
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -232,6 +233,12 @@ export function buildCatalog(dir = SKILLS_DIR) {
   return entries.sort((a, b) => a.id.localeCompare(b.id))
 }
 
+/** SHA-256 over every fact and SKILL.md body. Bundled resources are not seeded. */
+export function catalogDigest(entries) {
+  const seeded = entries.map(({ resources: _resources, ...entry }) => entry)
+  return createHash("sha256").update(JSON.stringify(seeded)).digest("hex")
+}
+
 /** Render the catalog as the generated TS module source. Deterministic. */
 export function renderCatalogModule(entries) {
   const capabilityIds = [
@@ -312,6 +319,10 @@ export function renderCatalogModule(entries) {
   lines.push("  defaultEnabled?: boolean")
   lines.push("  resourceManifest?: BuiltInSkillResourceDescriptor[]")
   lines.push("}")
+  lines.push("")
+  lines.push("/** Changes with any fact or body, so the seed can tell without loading the bodies. */")
+  lines.push("export const BUILT_IN_SKILL_CATALOG_DIGEST =")
+  lines.push(`  ${JSON.stringify(catalogDigest(entries))}`)
   lines.push("")
   lines.push("export const BUILT_IN_SKILL_CATALOG: BuiltInSkillCatalogEntry[] = [")
   for (const entry of entries) {

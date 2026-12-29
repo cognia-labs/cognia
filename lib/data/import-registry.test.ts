@@ -63,6 +63,19 @@ const CLAUDE_FIXTURE = [
 const restoreDb = setupDbTestFixture()
 beforeEach(restoreDb)
 
+/** What the first backup format wrote: the tables flat, next to a schema version. */
+const V1_BACKUP = {
+  schemaVersion: 1,
+  exportedAt: 1_745_000_000_000,
+  appVersion: "0.1.0",
+  settings: { id: "singleton" },
+  characters: [],
+  skills: [],
+  teams: [],
+  promptPresets: [],
+  mcpServers: [],
+}
+
 describe("detectFormat", () => {
   it("recognizes ChatGPT, Claude, Gemini, and Cognia v3", () => {
     expect(detectFormat(CHATGPT_FIXTURE)).toBe("chatgpt")
@@ -71,8 +84,32 @@ describe("detectFormat", () => {
       detectFormat([{ header: "Bard", title: "Asked: hi", time: "2024-01-01T00:00:00Z" }])
     ).toBe("gemini")
     expect(detectFormat({ version: "3.0", manifest: {}, payload: {} })).toBe("cognia-v3")
-    expect(detectFormat({ schemaVersion: 1 })).toBe("cognia-v1")
+    expect(detectFormat(V1_BACKUP)).toBe("cognia-v1")
     expect(detectFormat("nope")).toBe("unknown")
+  })
+
+  it("does not take a version number alone for a Cognia backup", () => {
+    expect(detectFormat({ schemaVersion: 1 })).toBe("unknown")
+    expect(detectFormat({ schemaVersion: 1, exportedAt: 1, messages: [] })).toBe("unknown")
+    expect(detectFormat({ version: "3.0", title: "Another app" })).toBe("unknown")
+  })
+
+  it("lets the importer that knows a file decide before its version number does", async () => {
+    const chat = { schemaVersion: 1, version: "3.0", app: "other", turns: ["hi"] }
+    const importer: ChatImporter<typeof chat> = {
+      format: "plugin:other-app",
+      detect: (data): data is typeof chat => (data as typeof chat | null)?.app === "other",
+      parse: async () => [],
+    }
+    registerChatImporter(importer)
+    try {
+      expect(detectFormat(chat)).toBe("plugin:other-app")
+      // Both kinds of trait: the importer knows more about the file.
+      expect(detectFormat({ ...V1_BACKUP, ...chat })).toBe("plugin:other-app")
+      expect(detectFormat(V1_BACKUP)).toBe("cognia-v1")
+    } finally {
+      unregisterChatImporter(importer)
+    }
   })
 })
 
@@ -185,11 +222,11 @@ describe("import-registry gaps closed", () => {
     // These branches lived in `detectFormat` from the start but were dead:
     // `importChatExport` ran its own detection loop and never consulted it, so
     // a Cognia backup produced a generic "could not recognize" error.
-    const v3 = importChatExport({ version: "3.0" })
+    const v3 = importChatExport({ version: "3.0", manifest: {}, payload: {} })
     await expect(v3).rejects.toBeInstanceOf(ChatImportUnsupportedError)
     await expect(v3).rejects.toMatchObject({ reason: "cognia-backup", format: "cognia-v3" })
 
-    await expect(importChatExport({ schemaVersion: 1 })).rejects.toMatchObject({
+    await expect(importChatExport(V1_BACKUP)).rejects.toMatchObject({
       reason: "cognia-backup",
       format: "cognia-v1",
     })

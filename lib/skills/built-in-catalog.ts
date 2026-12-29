@@ -8,6 +8,7 @@
 import {
   BUILT_IN_SKILL_CAPABILITY_IDS,
   BUILT_IN_SKILL_CATALOG,
+  BUILT_IN_SKILL_CATALOG_DIGEST,
   type BuiltInSkillCapabilityId,
   type BuiltInSkillCapabilityRequirement,
   type BuiltInSkillCatalogEntry,
@@ -18,7 +19,7 @@ import {
 } from "@/generated/built-in-skills/built-in-catalog.generated"
 import { loadBuiltInSkillBody } from "@/generated/built-in-skills/built-in-body-loader.generated"
 
-export { BUILT_IN_SKILL_CAPABILITY_IDS, BUILT_IN_SKILL_CATALOG }
+export { BUILT_IN_SKILL_CAPABILITY_IDS, BUILT_IN_SKILL_CATALOG, BUILT_IN_SKILL_CATALOG_DIGEST }
 export type {
   BuiltInSkillCapabilityId,
   BuiltInSkillCapabilityRequirement,

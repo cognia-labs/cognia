@@ -6,18 +6,28 @@
 
 import type { CogniaDB } from "@/lib/db/schema"
 import type { BuiltInSeed } from "@/lib/modules/manifest-types"
-import { BUILT_IN_PRESET_IDS, buildBuiltInPresets } from "./built-ins"
+import { buildBuiltInPresets } from "./built-ins"
 
 /**
  * Idempotent built-in seed. Identified by stable ids so repeat calls never
  * duplicate built-ins or stomp on user-created rows. Re-puts the canonical
  * built-in payload every time, so seed-data improvements (typos, prompt
- * tuning) propagate to existing installs on the next launch.
+ * tuning) propagate to existing installs on the next launch. What a person
+ * sets on a built-in (favorite, default, order) and its usage stay.
  */
 export async function seedBuiltInPresets(db: CogniaDB): Promise<void> {
-  const now = Date.now()
-  const builtIns = buildBuiltInPresets(now)
-  await db.promptPresets.bulkPut(builtIns)
+  const builtIns = buildBuiltInPresets(Date.now())
+  await db.transaction("rw", db.promptPresets, async () => {
+    const existing = await db.promptPresets.bulkGet(builtIns.map((preset) => preset.id))
+    await db.promptPresets.bulkPut(
+      builtIns.map((preset, index) => {
+        const kept = existing[index]
+        if (!kept) return preset
+        const { isFavorite, isDefault, sortOrder, usageCount, lastUsedAt, createdAt } = kept
+        return { ...preset, isFavorite, isDefault, sortOrder, usageCount, lastUsedAt, createdAt }
+      })
+    )
+  })
 }
 
 /**
@@ -35,14 +45,12 @@ export async function resetPresetsToBuiltIns(db: CogniaDB): Promise<void> {
 
 /**
  * What the boot seeder runs: the built-in presets, a catalog of their own.
- * The revision names the shipped ids, so adding or dropping a built-in
- * reseeds once.
  */
 export const builtInSeeds: readonly BuiltInSeed[] = [
   {
     id: "catalog",
     phase: "catalog",
-    revision: () => `presets:${[...BUILT_IN_PRESET_IDS].join(",")}`,
+    revision: () => JSON.stringify(buildBuiltInPresets(0)),
     run: seedBuiltInPresets,
   },
 ]

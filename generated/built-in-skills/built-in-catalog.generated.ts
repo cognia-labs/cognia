@@ -50,6 +50,10 @@ export interface BuiltInSkillCatalogEntry {
   resourceManifest?: BuiltInSkillResourceDescriptor[]
 }
 
+/** Changes with any fact or body, so the seed can tell without loading the bodies. */
+export const BUILT_IN_SKILL_CATALOG_DIGEST =
+  "35fcfb485a9d1d986653e6d79d2bff56b295c6912194d08d97b9989413d978e7"
+
 export const BUILT_IN_SKILL_CATALOG: BuiltInSkillCatalogEntry[] = [
   {
     id: "agent-team-delegation",

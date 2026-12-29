@@ -24,9 +24,8 @@ import { teamDelegationHubTemplate } from "./templates/team-delegation-hub"
 import { teamLifecycleReviewTemplate } from "./templates/team-lifecycle-review"
 
 /**
- * Stable timestamps, so re-seeds don't change row hashes. Bump `UPDATED_AT`
- * when a template's content changes: the seed revision is built from it, and
- * existing installs only reseed when the revision changes.
+ * Stable timestamps, so re-seeds don't change row hashes. `UPDATED_AT` is the
+ * date the library shows; it does not decide whether an install reseeds.
  */
 const NOW = 1_730_000_000_000
 const UPDATED_AT = Date.UTC(2026, 11, 23)
@@ -816,9 +815,7 @@ export async function seedBuiltInWorkflowTemplates(): Promise<number> {
  * What the data layer's boot seeder runs for the workflow module (ADR-0250
  * §14 `builtinSeeds`):
  *
- * - `templates`: the built-in template gallery, a catalog of its own. The
- *   revision names each template's id, timestamp and node count, so editing a
- *   template's graph reseeds once.
+ * - `templates`: the built-in template gallery, a catalog of its own.
  * - `publications`: reconciling every published workflow with its skill,
  *   versions and deployments, once every built-in row is in place. It ships
  *   no catalog, so it runs whenever the seeds do and never triggers them. Its
@@ -828,10 +825,7 @@ export const builtInSeeds: readonly BuiltInSeed[] = [
   {
     id: "templates",
     phase: "catalog",
-    revision: () =>
-      `workflows:${buildBuiltInWorkflowTemplates()
-        .map((w) => `${w.id}:${w.updatedAt}:${w.nodes.length}`)
-        .join(",")}`,
+    revision: () => JSON.stringify(buildBuiltInWorkflowTemplates()),
     async run() {
       await seedBuiltInWorkflowTemplates()
     },

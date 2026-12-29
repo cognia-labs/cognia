@@ -12,7 +12,7 @@ import {
 import { listResourcesForSkill } from "@/lib/db/skill-resources"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { BUILT_IN_SKILL_CATALOG } from "./built-in-catalog"
+import { BUILT_IN_SKILL_CATALOG, BUILT_IN_SKILL_CATALOG_DIGEST } from "./built-in-catalog"
 import { builtInSeeds, seedBuiltInSkills } from "./builtin-seed"
 import { inferBuiltInSkillIntents } from "./intent-resolver"
 import { resolveSkillDelivery } from "./delivery"
@@ -47,16 +47,13 @@ describe("skills builtInSeeds", () => {
     expect(builtIns).toHaveLength(5 + BUILT_IN_SKILL_CATALOG.length)
   })
 
-  it("names every built-in by id, canonical id, delivery and resource count", () => {
+  it("states a revision that holds the text of every generic skill and the catalog's digest", async () => {
     const revision = builtInSeeds[0].revision!()
-    // Byte-identical to the part the data layer's seeder used to compute itself.
-    expect(revision).toBe(
-      `skills:${BUILT_IN_SKILL_CATALOG.map(
-        (s) => `${s.id}:${s.canonicalId}:${s.delivery}:${s.resourceManifest?.length ?? 0}`
-      ).join(",")}`
-    )
-    const entries = revision.slice("skills:".length).split(",")
-    expect(entries).toHaveLength(BUILT_IN_SKILL_CATALOG.length)
+    expect(revision).toContain(BUILT_IN_SKILL_CATALOG_DIGEST)
+    await seedBuiltInSkills()
+    const generic = (await listSkills()).filter((s) => s.isBuiltIn && !s.canonicalId)
+    expect(generic).toHaveLength(5)
+    for (const skill of generic) expect(revision).toContain(JSON.stringify(skill.content))
   })
 })
 

@@ -6,7 +6,12 @@
 import type { Skill, SkillCategory, SkillSource, SkillStatus } from "@cognia/agent-config-types"
 import { getDb } from "@/lib/db/schema"
 import type { BuiltInSeed } from "@/lib/modules/manifest-types"
-import { BUILT_IN_SKILL_CATALOG, builtinSkillId, loadBuiltInSkillContent } from "./built-in-catalog"
+import {
+  BUILT_IN_SKILL_CATALOG,
+  BUILT_IN_SKILL_CATALOG_DIGEST,
+  builtinSkillId,
+  loadBuiltInSkillContent,
+} from "./built-in-catalog"
 import { allocateUniqueSkillSlug, deriveSkillSlug } from "./slug"
 
 /**
@@ -31,6 +36,58 @@ function sameStoredRow(a: unknown, b: unknown): boolean {
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b))
 }
 
+/** The five generic style skills. The functional ones are the generated catalog. */
+const GENERIC_STYLE_SKILLS: readonly (Pick<Skill, "id" | "name" | "description" | "content"> & {
+  tags: string[]
+  category: SkillCategory
+})[] = [
+  {
+    id: "skill_builtin_concise",
+    name: "Concise answers",
+    description: "Replies are short, no preamble, no recap.",
+    content:
+      "Keep responses short. Skip greetings, recaps of the question, and apologies. Lead with the answer; only add explanation if the user asks for it.",
+    tags: ["style"],
+    category: "communication",
+  },
+  {
+    id: "skill_builtin_step_by_step",
+    name: "Step-by-step reasoning",
+    description: "Show numbered reasoning before the answer.",
+    content:
+      "Before giving the final answer, walk through your reasoning as a numbered list. Keep each step to one short sentence. Then state the answer clearly under a `### Answer` heading.",
+    tags: ["reasoning"],
+    category: "meta",
+  },
+  {
+    id: "skill_builtin_cite",
+    name: "Cite sources",
+    description: "Every factual claim cites where it came from.",
+    content:
+      "When you state a fact about the world, code, or the user's project, name the source: a file path with line number, a function name, a documentation URL the user shared, or 'I'm inferring this' when you have no source. Never present an inference as established fact.",
+    tags: ["accuracy"],
+    category: "meta",
+  },
+  {
+    id: "skill_builtin_code_review",
+    name: "Code review checklist",
+    description: "Reviews against correctness, clarity, security, perf.",
+    content:
+      "When reviewing code, work through this checklist explicitly:\n\n1. **Correctness** — does it do what it claims? Edge cases?\n2. **Clarity** — would a new contributor understand this in a year?\n3. **Security** — input validation, auth boundaries, injection surfaces.\n4. **Performance** — N+1 queries, sync work in hot paths.\n5. **Tests** — what's covered, what isn't.\n\nFor each item, either confirm \"OK\" with a short why, or describe the issue with the file path and line.",
+    tags: ["engineering"],
+    category: "development",
+  },
+  {
+    id: "skill_builtin_plain_english",
+    name: "Plain-English explainer",
+    description: "Explains technical topics without jargon.",
+    content:
+      "Explain technical concepts as if to a curious non-specialist. Define every acronym the first time you use it. Prefer concrete analogies to abstract definitions. If you must use a technical term, follow it with a parenthesized one-line definition.",
+    tags: ["style"],
+    category: "communication",
+  },
+]
+
 /**
  * Idempotent built-in seed. New built-ins are inserted; an existing one has
  * its content and category refreshed while the person's status and usage
@@ -49,56 +106,7 @@ export async function seedBuiltInSkills(): Promise<void> {
     updatedAt: now,
   }
   const builtIns: Skill[] = [
-    {
-      ...baseDefaults,
-      id: "skill_builtin_concise",
-      name: "Concise answers",
-      description: "Replies are short, no preamble, no recap.",
-      content:
-        "Keep responses short. Skip greetings, recaps of the question, and apologies. Lead with the answer; only add explanation if the user asks for it.",
-      tags: ["style"],
-      category: "communication",
-    },
-    {
-      ...baseDefaults,
-      id: "skill_builtin_step_by_step",
-      name: "Step-by-step reasoning",
-      description: "Show numbered reasoning before the answer.",
-      content:
-        "Before giving the final answer, walk through your reasoning as a numbered list. Keep each step to one short sentence. Then state the answer clearly under a `### Answer` heading.",
-      tags: ["reasoning"],
-      category: "meta",
-    },
-    {
-      ...baseDefaults,
-      id: "skill_builtin_cite",
-      name: "Cite sources",
-      description: "Every factual claim cites where it came from.",
-      content:
-        "When you state a fact about the world, code, or the user's project, name the source: a file path with line number, a function name, a documentation URL the user shared, or 'I'm inferring this' when you have no source. Never present an inference as established fact.",
-      tags: ["accuracy"],
-      category: "meta",
-    },
-    {
-      ...baseDefaults,
-      id: "skill_builtin_code_review",
-      name: "Code review checklist",
-      description: "Reviews against correctness, clarity, security, perf.",
-      content:
-        "When reviewing code, work through this checklist explicitly:\n\n1. **Correctness** — does it do what it claims? Edge cases?\n2. **Clarity** — would a new contributor understand this in a year?\n3. **Security** — input validation, auth boundaries, injection surfaces.\n4. **Performance** — N+1 queries, sync work in hot paths.\n5. **Tests** — what's covered, what isn't.\n\nFor each item, either confirm \"OK\" with a short why, or describe the issue with the file path and line.",
-      tags: ["engineering"],
-      category: "development",
-    },
-    {
-      ...baseDefaults,
-      id: "skill_builtin_plain_english",
-      name: "Plain-English explainer",
-      description: "Explains technical topics without jargon.",
-      content:
-        "Explain technical concepts as if to a curious non-specialist. Define every acronym the first time you use it. Prefer concrete analogies to abstract definitions. If you must use a technical term, follow it with a parenthesized one-line definition.",
-      tags: ["style"],
-      category: "communication",
-    },
+    ...GENERIC_STYLE_SKILLS.map((skill): Skill => ({ ...baseDefaults, ...skill })),
     // Functional, surface-guidance skills (authored as SKILL.md under
     // skills/built-in/, codegen'd into BUILT_IN_SKILL_CATALOG). Unlike the five
     // generic style skills above, catalog skills declare whether they are
@@ -152,14 +160,11 @@ export async function seedBuiltInSkills(): Promise<void> {
 
 /**
  * The built-in skills this build seeds, as the boot seed fingerprint reads
- * them: each catalog entry's id, canonical id, delivery and resource count.
- * The five generic style skills are not named, as they never were: an edit to
- * one reaches an existing database the next time any seed's revision changes.
+ * them. The catalog's digest is made at build time: its bodies are lazy chunks
+ * that a boot which seeds nothing must not load.
  */
 function builtInSkillSeedRevision(): string {
-  return `skills:${BUILT_IN_SKILL_CATALOG.map(
-    (s) => `${s.id}:${s.canonicalId}:${s.delivery}:${s.resourceManifest?.length ?? 0}`
-  ).join(",")}`
+  return `${BUILT_IN_SKILL_CATALOG_DIGEST}:${JSON.stringify(GENERIC_STYLE_SKILLS)}`
 }
 
 /** What the boot seeder runs: the built-in skills, a catalog of their own. */

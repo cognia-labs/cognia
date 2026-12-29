@@ -4,6 +4,7 @@
 import {
   TEAM_ORCHESTRATIONS,
   addMember,
+  buildBuiltInTeams,
   createTeam,
   deleteTeam,
   duplicateTeam,
@@ -327,6 +328,20 @@ describe("seedBuiltInTeams", () => {
       "team_builtin_research_squad",
     ])
     expect(built.every((t) => t.isBuiltIn === true)).toBe(true)
+  })
+
+  it("refreshes a built-in nobody changed and leaves an edited one alone", async () => {
+    await getDb().teams.bulkPut(
+      buildBuiltInTeams(1).map((team) => ({ ...team, description: "Older wording" }))
+    )
+    await updateTeam("team_builtin_brainstorm", { name: "My brainstorm" })
+    await seedBuiltInTeams()
+    expect(await getTeam("team_builtin_brainstorm")).toMatchObject({
+      name: "My brainstorm",
+      description: "Older wording",
+    })
+    const [, research] = buildBuiltInTeams(1)
+    expect((await getTeam(research.id))?.description).toBe(research.description)
   })
 
   /**
