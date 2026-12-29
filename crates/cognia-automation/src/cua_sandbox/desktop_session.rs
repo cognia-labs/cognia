@@ -5,6 +5,7 @@
 use super::{protocol, remote_client::CuaRemoteClient, CuaSandboxRegistry};
 use crate::automation::{
     commands::now_ms,
+    cua_route::REMOTE_TREE_MAX_DEPTH,
     execution,
     permission::ScreenshotScalingSettings,
     platform::shared::{screenshot::downscale_encoded, tree_shape::TreeCut},
@@ -53,6 +54,32 @@ pub(crate) struct DesktopPreemption {
     /// desktop. The guest answers one request at a time, so without this a row
     /// of observers would stand before a person's input.
     pub observing: tokio::sync::Mutex<()>,
+}
+
+impl DesktopPreemption {
+    /// Resolves once a person asks for the desktop.
+    async fn requested(&self) {
+        loop {
+            let asked = self.notify.notified();
+            if self.pending.load(Ordering::SeqCst) {
+                return;
+            }
+            asked.await;
+        }
+    }
+
+    /// One of the agent's own looks at the desktop. It changes nothing, so a
+    /// person who takes over ends it instead of waiting for the answer.
+    pub(super) async fn unless_taken_over<T>(
+        &self,
+        read: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        tokio::select! {
+            biased;
+            _ = self.requested() => Err(AutomationError::PreemptedBeforeSend),
+            read = read => read,
+        }
+    }
 }
 
 /// Lock at once, or let whoever holds it go first.
@@ -108,8 +135,7 @@ pub(crate) struct RemoteDesktop {
 pub(crate) struct AgentLooks {
     pub(crate) sessions: UiSessionManager,
     observed: Vec<Observed>,
-    /// What the last refused action was aimed at and what was there instead.
-    refused: Vec<Arc<FrameSketch>>,
+    refused: Option<RefusedAim>,
     /// Managed desktops only: whose hand the looks were taken under.
     pub(super) epoch: u64,
 }
@@ -121,8 +147,19 @@ struct Observed {
     shown: Arc<FrameSketch>,
 }
 
+/// What the last refused action was aimed at and what was there instead.
+struct RefusedAim {
+    frames: [Arc<FrameSketch>; 2],
+    at: Instant,
+}
+
 impl AgentLooks {
+    /// Someone else had the desktop, or no longer has.
     pub(super) fn forget(&mut self) {
+        self.end_looks();
+        self.refused = None;
+    }
+    fn end_looks(&mut self) {
         self.sessions = UiSessionManager::default();
         self.observed.clear();
     }
@@ -146,22 +183,33 @@ impl AgentLooks {
             .map(|look| look.shown.clone())
     }
     /// The agent looks once for each action, so what a refused action saw is
-    /// kept: a place that changes again and again is moving, not replaced.
+    /// kept: a place that changes again and again is moving, not replaced. That
+    /// says nothing any more once the look after the refusal has expired too.
     fn require_same_target(
         &mut self,
         observed: Option<Arc<FrameSketch>>,
         current: Arc<FrameSketch>,
         targets: &[(i32, i32)],
     ) -> Result<()> {
-        let earlier = std::mem::take(&mut self.refused);
+        let earlier = self
+            .refused
+            .take()
+            .filter(|refused| refused.at.elapsed() <= TURN_TOKEN_TTL);
         let Some(observed) = observed else {
             return Err(AutomationError::StaleElement);
         };
-        let earlier: Vec<&FrameSketch> = earlier.iter().map(|look| &**look).collect();
+        let earlier: Vec<&FrameSketch> = earlier
+            .iter()
+            .flat_map(|refused| &refused.frames)
+            .map(|look| &**look)
+            .collect();
         if still_aims(&earlier, &observed, &current, targets) {
             return Ok(());
         }
-        self.refused = vec![observed, current];
+        self.refused = Some(RefusedAim {
+            frames: [observed, current],
+            at: Instant::now(),
+        });
         Err(AutomationError::StaleElement)
     }
 }
@@ -192,6 +240,17 @@ fn backend(message: impl Into<String>) -> AutomationError {
     AutomationError::BackendError {
         message: message.into(),
     }
+}
+/// Whether `error` comes from a check before the input was handed over. Any
+/// other one can mean that only the answer was lost.
+fn was_not_sent(error: &AutomationError) -> bool {
+    matches!(
+        error,
+        AutomationError::PreemptedBeforeSend
+            | AutomationError::PermissionDenied { .. }
+            | AutomationError::UnsupportedPlatform
+            | AutomationError::StaleElement
+    )
 }
 fn session_error(error: SessionError) -> AutomationError {
     match error {
@@ -260,7 +319,7 @@ impl RemoteDesktop {
         self.cleanup_unconfirmed = true;
     }
     pub(crate) fn finish_mutation<T>(&mut self, result: &Result<T>) {
-        if result.is_ok() || matches!(result, Err(AutomationError::PreemptedBeforeSend)) {
+        if holds_nothing(result) {
             self.cleanup_unconfirmed = false;
         }
     }
@@ -271,7 +330,7 @@ impl RemoteDesktop {
         self.begin_mutation();
         let result = operation.await;
         self.finish_mutation(&result);
-        if matches!(&result, Err(AutomationError::PreemptedBeforeSend)) {
+        if result.is_err() && holds_nothing(&result) {
             self.audit("remote_desktop.agent.preempted", "preempted", json!({}));
         }
         result
@@ -720,27 +779,29 @@ impl CuaSandboxRegistry {
     ) -> Result<UiStateRevision> {
         require_desktop_locator(id, &locator)?;
         let mut view = self.agent_view(id).await?;
-        // Optional accessibility must never suppress pixel access. Unsupported
-        // tree commands yield a truthful empty tree; no semantic refs invented.
-        let (look, mut roots) = match &view {
-            AgentView::Sandbox(_) => {
+        // Optional accessibility must never suppress pixel access. A tree that
+        // cannot be read is an empty one that says so; no semantic refs invented.
+        let (look, roots) = match &view {
+            AgentView::Sandbox(desktop) => {
                 let client = self.client(id).await?;
-                let look = observe(&client).await?;
-                let tree = client
-                    .call_simple(protocol::ACCESSIBILITY_TREE, json!({}))
-                    .await;
-                let roots = tree.map_or_else(
-                    |_| vec![],
-                    |tree| {
-                        crate::automation::cua_route::flatten_a11y(
-                            tree.get("tree")
-                                .or_else(|| tree.get("nodes"))
-                                .unwrap_or(&tree),
-                            0,
-                        )
-                    },
-                );
-                (look, roots)
+                desktop
+                    .preempt
+                    .unless_taken_over(async {
+                        let look = observe(&client).await?;
+                        let tree = client
+                            .call_simple(protocol::ACCESSIBILITY_TREE, json!({}))
+                            .await;
+                        let roots = tree.ok().map(|tree| {
+                            crate::automation::cua_route::flatten_a11y(
+                                tree.get("tree")
+                                    .or_else(|| tree.get("nodes"))
+                                    .unwrap_or(&tree),
+                                0,
+                            )
+                        });
+                        Ok((look, roots))
+                    })
+                    .await?
             }
             AgentView::Managed(_) => {
                 let look = self.managed_look(id).await?;
@@ -749,8 +810,11 @@ impl CuaSandboxRegistry {
                     opts: TreeOpts::default(),
                 };
                 let roots = match self.managed_operation(id, tree).await {
-                    Ok(ActionOutput::Tree(roots)) => roots,
-                    _ => vec![],
+                    Ok(ActionOutput::Tree(roots)) => Some(roots),
+                    Err(AutomationError::PreemptedBeforeSend) => {
+                        return Err(AutomationError::PreemptedBeforeSend)
+                    }
+                    _ => None,
                 };
                 (look, roots)
             }
@@ -766,10 +830,17 @@ impl CuaSandboxRegistry {
         } else {
             original.clone()
         };
-        let cut = options
-            .max_depth
-            .is_some_and(|depth| limit_tree_depth(&mut roots, depth))
-            .then_some(TreeCut::DepthLimit);
+        let unread = roots.is_none();
+        let mut roots = roots.unwrap_or_default();
+        let max_depth = options.max_depth.map_or(REMOTE_TREE_MAX_DEPTH, |depth| {
+            depth.min(REMOTE_TREE_MAX_DEPTH)
+        });
+        let too_deep = limit_tree_depth(&mut roots, max_depth);
+        let cut = if unread {
+            Some(TreeCut::ReadFailed)
+        } else {
+            too_deep.then_some(TreeCut::DepthLimit)
+        };
         let mut revision = view
             .looks()
             .sessions
@@ -802,7 +873,17 @@ impl CuaSandboxRegistry {
                 projection: options.projection,
             })
             .map_err(session_error)?;
-        view.looks().remember(&revision, shown);
+        execution::check_call_target(target_meta(&revision.app, None))?;
+        let looks = view.looks();
+        if options.one_shot {
+            looks
+                .sessions
+                .forget_sessions(std::slice::from_ref(&revision.session_id));
+        } else {
+            looks.remember(&revision, shown);
+        }
+        // The worker does this for the sessions of this computer.
+        looks.sessions.prune();
         if options.disable_diff {
             revision.diff = None;
         }
@@ -872,20 +953,25 @@ impl CuaSandboxRegistry {
             .sessions
             .prepare_action(&request, turn_binding)
             .map_err(session_error)?;
+        execution::check_call_target(target_meta(&prepared.state.app, None))?;
         let observed = looks.shown_with(&request.turn_token);
         // Once an input can be submitted, no other observation may authorize
         // a follow-up action, even if this caller is cancelled during delivery.
-        looks.forget();
+        looks.end_looks();
         let mut action = request.action;
         if let UiAction::Drag { to, .. } = &mut action {
             *to = pixel_to_global_point(&prepared.state.surface, *to).map_err(session_error)?;
         }
         validate_action(prepared.point, &action)?;
         let aimed = aimed_points(prepared.point, &action);
-        match &mut view {
+        let delivery = match &mut view {
             AgentView::Sandbox(desktop) => {
                 let client = self.client(id).await?;
-                let current = observe(&client).await?.shown;
+                let current = desktop
+                    .preempt
+                    .unless_taken_over(observe(&client))
+                    .await?
+                    .shown;
                 preflight(&client, &action)?;
                 desktop
                     .looks
@@ -896,31 +982,53 @@ impl CuaSandboxRegistry {
                 execution::check_call()?;
                 desktop
                     .run_mutation(deliver(&client, prepared.point, &action))
-                    .await?;
+                    .await
             }
             AgentView::Managed(looks) => {
                 let current = self.managed_look(id).await?.shown;
                 looks.require_same_target(observed, current, &aimed)?;
                 let action = managed_action(prepared.point, action)?;
                 execution::check_call()?;
-                self.managed_operation(id, action).await?;
+                self.managed_operation(id, action).await.map(|_| ())
             }
-        }
+        };
+        let (disposition, kind, message) = match delivery {
+            Ok(()) => (
+                DeliveryDisposition::Unverified,
+                "remoteInputAcknowledged",
+                "computer-server acknowledged synthetic input; observe again to verify its effect"
+                    .to_owned(),
+            ),
+            Err(error) if was_not_sent(&error) => return Err(error),
+            Err(error) => (
+                DeliveryDisposition::Uncertain,
+                "deliveryError",
+                error.to_string(),
+            ),
+        };
         Ok(ActionResult {
-            delivery: Some(crate::automation::session::ActionDelivery {
-                engine: crate::automation::session::DeliveryEngine::Remote,
-                disposition: crate::automation::session::DeliveryDisposition::Unverified,
+            delivery: Some(ActionDelivery {
+                engine: DeliveryEngine::Remote,
+                disposition,
                 mechanism: Some(ActionMethod::Synthetic),
                 verification_scope: None,
                 replay_allowed: false,
             }),
-            status: ActionStatus::Unknown, method: Some(ActionMethod::Synthetic),
-            before_revision: prepared.state.revision, after_revision: None,
-            evidence: vec![ActionEvidence { kind: "remoteInputAcknowledged".into(),
-                message: "computer-server acknowledged synthetic input; observe again to verify its effect".into(),
-                revision: Some(prepared.state.revision) }],
-            policy_decision: ActionPolicyDecision { allowed: true, reason: None },
-            duration_ms: started.elapsed().as_millis() as u64 })
+            status: ActionStatus::Unknown,
+            method: Some(ActionMethod::Synthetic),
+            before_revision: prepared.state.revision,
+            after_revision: None,
+            evidence: vec![ActionEvidence {
+                kind: kind.into(),
+                message,
+                revision: Some(prepared.state.revision),
+            }],
+            policy_decision: ActionPolicyDecision {
+                allowed: true,
+                reason: None,
+            },
+            duration_ms: started.elapsed().as_millis() as u64,
+        })
     }
 }
 
@@ -1030,6 +1138,29 @@ pub(super) fn validate_control_action(point: Option<Point>, action: &UiAction) -
     validate_action(point, action)
 }
 
+/// A person took over between two parts of a click, and the button is up again.
+const CLICK_INTERRUPTED: &str = "the click was interrupted after it had begun";
+
+/// The guest has already taken a press, so an error that says nothing was sent
+/// is only true of the rest.
+fn half_sent(error: AutomationError) -> AutomationError {
+    match error {
+        AutomationError::PreemptedBeforeSend => backend(CLICK_INTERRUPTED),
+        error if was_not_sent(&error) => backend(format!("the click had already begun: {error}")),
+        error => error,
+    }
+}
+
+/// Whether the guest is known to hold no button or key after an input that
+/// ended with `result`.
+pub(crate) fn holds_nothing<T>(result: &Result<T>) -> bool {
+    match result {
+        Ok(_) | Err(AutomationError::PreemptedBeforeSend) => true,
+        Err(AutomationError::BackendError { message }) => message == CLICK_INTERRUPTED,
+        Err(_) => false,
+    }
+}
+
 fn direct_click(button: MouseButton, count: u32) -> bool {
     button != MouseButton::Middle && (count == 1 || (button == MouseButton::Left && count == 2))
 }
@@ -1074,10 +1205,11 @@ pub(crate) async fn deliver(
                     .await?;
             } else {
                 client.call(protocol::move_request(point)).await?;
-                for _ in 0..count {
+                for press in 0..count {
                     client
                         .call_simple("mouse_down", json!({"button": button_name(button)}))
-                        .await?;
+                        .await
+                        .map_err(|error| if press == 0 { error } else { half_sent(error) })?;
                     let released = client
                         .call_simple("mouse_up", json!({"button": button_name(button)}))
                         .await;
@@ -1087,7 +1219,7 @@ pub(crate) async fn deliver(
                             .call_simple("mouse_up", json!({"button": button_name(button)}))
                             .await?;
                     }
-                    released?;
+                    released.map_err(half_sent)?;
                 }
             }
         }
@@ -1382,6 +1514,131 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_old_refusal_does_not_make_a_changed_target_a_moving_one() {
+        // Every look shows something else at the target.
+        let drawn = |shot: usize| screen(100, 80, &[((0, 16, 60, 28), [(shot * 40) as u8, 0, 0])]);
+        for expired in [false, true] {
+            let (registry, _) = drawn_registry(drawn).await;
+            let state = observe(&registry).await;
+            let refused = registry
+                .remote_perform_action("a", pixel_action(&state), "turn")
+                .await;
+            assert!(matches!(refused, Err(AutomationError::StaleElement)));
+            if expired {
+                let mut desktop = registry.desktop_guard("a").await;
+                desktop.looks.refused.as_mut().unwrap().at -=
+                    TURN_TOKEN_TTL + Duration::from_secs(1);
+            }
+            let state = observe(&registry).await;
+            let result = registry
+                .remote_perform_action("a", pixel_action(&state), "turn")
+                .await;
+            assert_eq!(result.is_err(), expired);
+        }
+    }
+
+    /// A guest whose answer to `command` is the error `lost`.
+    async fn failing_registry(command: &'static str) -> (CuaSandboxRegistry, Arc<DrawnGuest>) {
+        let (inner, guest) = drawn_guest(|_| screen(100, 80, &[]));
+        let client = CuaRemoteClient::from_handler(Arc::new(move |request, _| {
+            let inner = inner.clone();
+            Box::pin(async move {
+                let failed = request.command == command;
+                let answer = inner.call(request).await?;
+                if failed {
+                    return Err(backend("lost"));
+                }
+                Ok(answer)
+            })
+        }));
+        let registry = CuaSandboxRegistry::default();
+        registry.insert_test_client("a", client).await;
+        (registry, guest)
+    }
+
+    #[tokio::test]
+    async fn an_input_whose_answer_was_lost_is_uncertain_and_not_a_failure() {
+        let (registry, guest) = failing_registry("left_click").await;
+        let state = observe(&registry).await;
+        let result = registry
+            .remote_perform_action("a", pixel_action(&state), "turn")
+            .await
+            .unwrap();
+        assert_eq!(guest.sent(), ["left_click"]);
+        assert_eq!(result.status, ActionStatus::Unknown);
+        let delivery = result.delivery.unwrap();
+        assert_eq!(delivery.disposition, DeliveryDisposition::Uncertain);
+        assert!(!delivery.replay_allowed);
+        assert_eq!(result.evidence[0].kind, "deliveryError");
+        assert!(result.evidence[0].message.contains("lost"));
+        // Nothing goes out after it until the sandbox is known to be quiet.
+        assert!(look(&registry, "a").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_tree_that_could_not_be_read_is_not_an_empty_one() {
+        let (registry, _) = failing_registry(protocol::ACCESSIBILITY_TREE).await;
+        let state = look(&registry, "a").await.unwrap();
+        assert!(state.screenshot.is_some());
+        assert_eq!(state.tree.total_nodes, 0);
+        assert!(state.tree.truncated);
+        assert_eq!(state.truncation[0].reason, "readFailed");
+        let (registry, _) = drawn_registry(|_| screen(100, 80, &[])).await;
+        let state = look(&registry, "a").await.unwrap();
+        assert!(!state.tree.truncated && state.truncation.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_look_that_was_only_asked_for_once_is_not_kept() {
+        let (registry, _) = drawn_registry(|_| screen(100, 80, &[])).await;
+        let bundle_id = desktop_application("a").bundle_id.unwrap();
+        for (one_shot, kept) in [(false, true), (true, false)] {
+            registry
+                .remote_get_app_state(
+                    "a",
+                    "once".into(),
+                    "turn".into(),
+                    AppLocator::BundleId {
+                        bundle_id: bundle_id.clone(),
+                    },
+                    GetAppStateOptions {
+                        one_shot,
+                        ..Default::default()
+                    },
+                    ScreenshotScalingSettings {
+                        enabled: false,
+                        max_width: 0,
+                        max_height: 0,
+                    },
+                )
+                .await
+                .unwrap();
+            let desktop = registry.desktop_guard("a").await;
+            assert_eq!(desktop.looks.sessions.holds("once"), kept);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_person_does_not_wait_for_the_agents_own_look() {
+        let (registry, guest) = drawn_registry(|_| screen(100, 80, &[])).await;
+        let shutter = guest.shutter.lock().await;
+        let agent = registry.clone();
+        let look = tokio::spawn(async move { look(&agent, "a").await });
+        guest.asked_for(1).await;
+        let person = registry.clone();
+        let takeover = tokio::spawn(async move { person.acquire_control("a", true).await });
+        // The guest has not answered the agent, which stands back all the same.
+        let look = tokio::time::timeout(Duration::from_secs(1), look)
+            .await
+            .expect("the agent kept the desktop for its screenshot")
+            .unwrap();
+        assert!(matches!(look, Err(AutomationError::PreemptedBeforeSend)));
+        drop(shutter);
+        takeover.await.unwrap().unwrap();
+        assert!(guest.sent().is_empty());
+    }
+
+    #[tokio::test]
     async fn listing_the_one_application_takes_no_screenshot() {
         let (registry, guest) = drawn_registry(|_| screen(100, 80, &[])).await;
         let apps = registry.remote_list_apps("a").await.unwrap();
@@ -1435,6 +1692,48 @@ mod tests {
             }
             assert!(guest.sent().is_empty());
             assert_eq!(guest.shots(), 3);
+        }
+    }
+    /// A middle or triple click is several messages. A person who takes over
+    /// between them must neither leave a button down nor make it look as if
+    /// nothing had been clicked, because then it would be clicked again.
+    #[tokio::test]
+    async fn a_click_that_had_begun_is_never_called_unsent() {
+        for (button, count, takeover_at, sent) in [
+            (MouseButton::Middle, 1, "mouse_down", 1),
+            (MouseButton::Left, 3, "mouse_down", 1),
+            (MouseButton::Left, 3, "mouse_up", 1),
+            (MouseButton::Middle, 1, "move_cursor", 0),
+        ] {
+            let mut desktop = RemoteDesktop::default();
+            let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (log, preempt) = (commands.clone(), desktop.preempt.clone());
+            let raw = CuaRemoteClient::from_handler(Arc::new(move |request, _| {
+                if request.command == takeover_at {
+                    preempt.epoch.fetch_add(1, Ordering::SeqCst);
+                }
+                log.lock().unwrap().push(request.command);
+                Box::pin(async { Ok(json!({})) })
+            }));
+            let client = desktop.agent_client(&raw);
+            let action = UiAction::Click {
+                button: Some(button),
+                count: Some(count),
+            };
+            let error = desktop
+                .run_mutation(deliver(&client, Some(Point { x: 1, y: 1 }), &action))
+                .await
+                .unwrap_err();
+            let commands = commands.lock().unwrap();
+            for command in ["mouse_down", "mouse_up"] {
+                assert_eq!(
+                    commands.iter().filter(|sent| *sent == command).count(),
+                    sent
+                );
+            }
+            assert_eq!(was_not_sent(&error), sent == 0, "{takeover_at}: {error}");
+            // The button is up, so the person can go on.
+            desktop.require_quiescent().unwrap();
         }
     }
     #[tokio::test]

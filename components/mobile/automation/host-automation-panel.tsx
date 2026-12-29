@@ -286,12 +286,14 @@ function HaltControl({ canControl, onDone }: { canControl: boolean; onDone: () =
   const [halting, setHalting] = useState(false)
   /** Stays until the next attempt. A toast alone could be missed, and with it that the desktop still runs. */
   const [failure, setFailure] = useState<string | null>(null)
+  const [unsaved, setUnsaved] = useState<string | null>(null)
 
   const halt = async () => {
     setHalting(true)
     setFailure(null)
+    setUnsaved(null)
     try {
-      await haltAutomation()
+      setUnsaved((await haltAutomation()) ?? null)
       toast.success(t("haltDone"))
       onDone()
     } catch (err) {
@@ -329,6 +331,11 @@ function HaltControl({ canControl, onDone }: { canControl: boolean; onDone: () =
       {failure && (
         <p className="text-xs text-destructive" role="alert" data-testid="host-halt-failed">
           {t("haltNotDone", { error: failure })}
+        </p>
+      )}
+      {unsaved && (
+        <p className="text-xs text-destructive" role="alert" data-testid="host-halt-not-saved">
+          {t("haltNotSaved", { error: unsaved })}
         </p>
       )}
       {!canControl && (

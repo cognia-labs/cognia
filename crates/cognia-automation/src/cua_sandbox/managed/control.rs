@@ -1417,6 +1417,7 @@ impl ManagedDesktopService {
         let raw = self.control_client(&row, &mut c).await.map_err(deny)?;
         let epoch = c.desktop.agent_epoch;
         let send = admission.clone();
+        let takeover = preempt.clone();
         let live: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
             !preempt.pending.load(Ordering::SeqCst)
                 && preempt.epoch.load(Ordering::SeqCst) == epoch
@@ -1449,16 +1450,24 @@ impl ManagedDesktopService {
                 }
             }
         };
+        let deliver = agent_deliver(&mut c.desktop, &client, action, live);
+        let deliver = async {
+            if mutation {
+                deliver.await
+            } else {
+                takeover.unless_taken_over(deliver).await
+            }
+        };
         let result = tokio::select! {
-            result = agent_deliver(&mut c.desktop, &client, action, live) => result,
+            result = deliver => result,
             _ = refresh => unreachable!("admission refresh runs until delivery completes"),
         };
         let mut activity_failed = false;
         if mutation {
             c.desktop.finish_mutation(&result);
-            if result.is_ok() || matches!(result, Err(AutomationError::PreemptedBeforeSend)) {
+            if desktop_session::holds_nothing(&result) {
                 let held = !c.desktop.held_keys.is_empty() || !c.desktop.held_mouse_buttons.is_empty();
-                let delivered = result.is_ok();
+                let delivered = !matches!(result, Err(AutomationError::PreemptedBeforeSend));
                 let checkpoint = self
                     .transaction(|s, now| {
                         if held {

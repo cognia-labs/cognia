@@ -43,6 +43,7 @@ import {
 import {
   ConsentAnswerState,
   ConsentDetails,
+  ConsentGrantLabel,
   ConsentHoldNotice,
 } from "@/components/automation/consent-details"
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
@@ -182,7 +183,7 @@ export function MobileConsentSheet() {
           {!current.oneShot && (
             <div className="space-y-1.5 sm:flex sm:items-center sm:gap-3 sm:space-y-0">
               <span className="text-[11px] text-muted-foreground sm:shrink-0">
-                {t("actions.allowForLabel")}
+                <ConsentGrantLabel request={current} />
               </span>
               <div className="grid grid-cols-3 gap-1.5 sm:flex-1">
                 {CONSENT_GRANT_DURATIONS_MS.map((ms) => (

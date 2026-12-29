@@ -45,7 +45,12 @@ import {
 import { useAutomationConsent } from "@/hooks/automation/use-automation-consent"
 import { useDecisionHold } from "@/hooks/ui/use-decision-hold"
 
-import { ConsentAnswerState, ConsentDetails, ConsentHoldNotice } from "./consent-details"
+import {
+  ConsentAnswerState,
+  ConsentDetails,
+  ConsentGrantLabel,
+  ConsentHoldNotice,
+} from "./consent-details"
 
 export function ConsentOverlay() {
   const t = useTranslations("automation.consent")
@@ -137,7 +142,7 @@ export function ConsentOverlay() {
           {!current.oneShot && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="shrink-0 text-[11px] text-muted-foreground">
-                {t("actions.allowForLabel")}
+                <ConsentGrantLabel request={current} />
               </span>
               <div className="flex gap-1">
                 {CONSENT_GRANT_DURATIONS_MS.map((ms) => (

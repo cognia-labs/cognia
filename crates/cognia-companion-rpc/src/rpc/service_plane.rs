@@ -2937,12 +2937,11 @@ pub(super) async fn dispatch(
                 return Err(RpcError::headless_unsupported(name));
             }
             let automation = host_automation(host, name)?;
-            cognia_automation::automation::kill_switch::engage(
+            to_json(cognia_automation::automation::kill_switch::engage(
                 automation.events.as_ref(),
                 automation.state,
                 cognia_automation::automation::kill_switch::KillSwitchCause::Renderer,
-            );
-            Ok(Value::Null)
+            ))
         }
 
         // Remote Session Control — read-only capability probe. A paired device

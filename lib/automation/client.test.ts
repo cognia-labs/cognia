@@ -317,8 +317,8 @@ describe("desktop client", () => {
   })
 
   it("desktop.killSwitch invokes the kill switch command", async () => {
-    mockCall.mockResolvedValueOnce(undefined)
-    await desktop.killSwitch()
+    mockCall.mockResolvedValueOnce({ epoch: 1, saveError: "disk full" })
+    await expect(desktop.killSwitch()).resolves.toMatchObject({ saveError: "disk full" })
     expect(mockCall).toHaveBeenCalledWith("automation_kill_switch", {})
   })
 

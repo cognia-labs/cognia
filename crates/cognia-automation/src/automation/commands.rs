@@ -1144,13 +1144,16 @@ pub async fn automation_kill_switch_engaged(
 pub async fn automation_kill_switch(
     app: tauri::AppHandle,
     state: State<'_, AutomationState>,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<super::kill_switch::KillSwitchEvent, String> {
     // Every trigger — this command, the tray item, the global hotkey — goes
     // through one helper, so "what does the kill switch do?" has a single
     // answer. See `kill_switch::engage` for the table of what each path used to
     // do instead.
-    super::kill_switch::engage(&app, &state, super::kill_switch::KillSwitchCause::Renderer);
-    Ok(())
+    Ok(super::kill_switch::engage(
+        &app,
+        &state,
+        super::kill_switch::KillSwitchCause::Renderer,
+    ))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1597,6 +1600,7 @@ mod tests {
             window_title: None,
             command_detail: None,
             session_key: None,
+            desktop: None,
         };
         let expected = prompt.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

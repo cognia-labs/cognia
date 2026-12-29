@@ -120,7 +120,7 @@ describe("ConsentOverlay", () => {
     expect(screen.getByText("Take screenshot")).toBeInTheDocument()
     expect(screen.getByText("Computer Use")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Allow once" })).toBeInTheDocument()
-    expect(screen.getByText("Stop asking for:")).toBeInTheDocument()
+    expect(screen.getByText("Stop asking about notepad.exe for:")).toBeInTheDocument()
     for (const minutes of [15, 30, 60]) {
       expect(screen.getByRole("button", { name: `${minutes} min` })).toBeInTheDocument()
     }
@@ -384,7 +384,7 @@ describe("ConsentOverlay", () => {
     const { fire } = setupListener()
     render(<ConsentOverlay />)
     fire(request({ id: "once", oneShot: true }))
-    expect(screen.queryByText("Stop asking for:")).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Stop asking/)).not.toBeInTheDocument()
     expect(screen.queryByTestId("consent-allow-for-15")).not.toBeInTheDocument()
     expect(allowOnce()).toBeEnabled()
   })

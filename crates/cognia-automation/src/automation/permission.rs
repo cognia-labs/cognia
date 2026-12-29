@@ -4,13 +4,13 @@
 //!
 //! - `off`: every call is denied.
 //! - `whitelist`: only calls whose target window matches the whitelist are
-//!   allowed. Untargeted calls (e.g., a full-screen screenshot) pass.
+//!   allowed. Untargeted calls (e.g., a full-screen screenshot) pass. A call
+//!   that works on one application but does not say which process that is goes
+//!   on to the worker, which asks [`PermissionGate::admits`] once it knows.
 //! - `perCall`: read-only calls follow whitelist semantics; driving calls
 //!   require HITL consent.
 //!
-//! Read-only calls: `capabilities`, `get_focus`, `read_tree`, `find`,
-//! `screenshot`, `subscribe_events`, `unsubscribe`. Driving calls: `click`,
-//! `type_text`, `send_keys`, `invoke_pattern`, `window_op`.
+//! [`Call::kind`] says which calls drive the desktop.
 //!
 //! The settings struct is what `AppSettings` persists to disk. The Rust
 //! gate is authoritative; the TS-side mirror in `lib/automation/permission.ts`
@@ -405,6 +405,11 @@ pub struct ConsentPrompt {
     /// for 30 minutes" grant must not leak into a different conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_key: Option<String>,
+    /// Sandbox desktop the call runs in, filled by the dispatcher. Part of the
+    /// session-grant key: approving an action there says nothing about this
+    /// computer. The event tells a surface with its own `remote` flag.
+    #[serde(skip)]
+    pub desktop: Option<String>,
 }
 
 impl ConsentPrompt {
@@ -439,6 +444,7 @@ fn consent_prompt(call: &Call<'_>) -> ConsentPrompt {
         window_title: call.target.window_title.clone(),
         command_detail: None,
         session_key: None,
+        desktop: None,
     }
 }
 
@@ -715,42 +721,13 @@ impl PermissionGate {
                 reason: "automation engine disabled".into(),
             });
         }
-        // Resolve effective policy: per-plugin override → per-surface → default.
-        let (tier, whitelist_opt) = match call.surface {
-            Surface::Workflow => (
-                effective_tier(&s, s.per_surface.workflow.tier),
-                s.per_surface.workflow.whitelist.as_ref(),
-            ),
-            Surface::ComputerUse => (
-                effective_tier(&s, s.per_surface.computer_use.tier),
-                s.per_surface.computer_use.whitelist.as_ref(),
-            ),
-            Surface::Mcp => (
-                effective_tier(&s, s.per_surface.mcp.tier),
-                s.per_surface.mcp.whitelist.as_ref(),
-            ),
-            Surface::Plugin => {
-                let p = &s.per_surface.plugin;
-                if let Some(pid) = call.plugin_id {
-                    if let Some(over) = p.per_plugin_overrides.get(pid) {
-                        (
-                            effective_tier(&s, over.tier),
-                            over.whitelist.as_ref().or(p.whitelist.as_ref()),
-                        )
-                    } else {
-                        (effective_tier(&s, p.tier), p.whitelist.as_ref())
-                    }
-                } else {
-                    (effective_tier(&s, p.tier), p.whitelist.as_ref())
-                }
-            }
-            // Sandbox calls don't ride this gate; sandbox::sandbox_exec
-            // owns its own strict-mode policy. Returning Allow here means
-            // any code that *does* route a Sandbox-tagged call through
-            // `command_body!` (e.g., future test scaffolding) will pass
-            // the gate and rely on the sandbox subsystem's own checks.
-            Surface::Sandbox => return Decision::Allow,
-            Surface::ChatCopilot => unreachable!("handled before the engine gate"),
+        // Sandbox calls don't ride this gate; sandbox::sandbox_exec
+        // owns its own strict-mode policy. Returning Allow here means
+        // any code that *does* route a Sandbox-tagged call through
+        // `command_body!` (e.g., future test scaffolding) will pass
+        // the gate and rely on the sandbox subsystem's own checks.
+        let Some((tier, active)) = effective_policy(&s, call.surface, call.plugin_id) else {
+            return Decision::Allow;
         };
 
         if tier == Tier::Off {
@@ -759,9 +736,6 @@ impl PermissionGate {
             });
         }
 
-        // Whitelist gate. Effective whitelist is the surface-level one if
-        // present, else the global one.
-        let active = whitelist_opt.unwrap_or(&s.whitelist);
         if !active.is_empty()
             && (call.target.process_name.is_some() || call.target.window_title.is_some())
             && !active.matches(&call.target)
@@ -788,6 +762,50 @@ impl PermissionGate {
             (Tier::Off, _) => unreachable!("guarded above"),
         }
     }
+
+    /// Whether the admission rules of `surface` let a call work on `target`.
+    /// `evaluate` cannot answer this for a call that names no target.
+    pub(crate) fn admits(
+        &self,
+        surface: Surface,
+        plugin_id: Option<&str>,
+        target: &TargetMeta,
+    ) -> bool {
+        effective_policy(&self.inner.read(), surface, plugin_id)
+            .is_none_or(|(_, whitelist)| whitelist.matches(target))
+    }
+}
+
+/// The tier and the admission rules in force: per-plugin override → per-surface
+/// → global. `None` for the surfaces that have rules of their own.
+fn effective_policy<'s>(
+    s: &'s AutomationSettings,
+    surface: Surface,
+    plugin_id: Option<&str>,
+) -> Option<(Tier, &'s Whitelist)> {
+    let (tier, whitelist) = match surface {
+        Surface::Workflow => (
+            s.per_surface.workflow.tier,
+            s.per_surface.workflow.whitelist.as_ref(),
+        ),
+        Surface::ComputerUse => (
+            s.per_surface.computer_use.tier,
+            s.per_surface.computer_use.whitelist.as_ref(),
+        ),
+        Surface::Mcp => (s.per_surface.mcp.tier, s.per_surface.mcp.whitelist.as_ref()),
+        Surface::Plugin => {
+            let source = &s.per_surface.plugin;
+            match plugin_id.and_then(|id| source.per_plugin_overrides.get(id)) {
+                Some(own) => (
+                    own.tier,
+                    own.whitelist.as_ref().or(source.whitelist.as_ref()),
+                ),
+                None => (source.tier, source.whitelist.as_ref()),
+            }
+        }
+        Surface::Sandbox | Surface::ChatCopilot => return None,
+    };
+    Some((effective_tier(s, tier), whitelist.unwrap_or(&s.whitelist)))
 }
 
 /// The one command the chat copilot surface may run.
@@ -1429,6 +1447,7 @@ mod tests {
             window_title: None,
             command_detail: None,
             session_key: None,
+            desktop: None,
         };
         assert!(!prompt.is_one_shot());
     }

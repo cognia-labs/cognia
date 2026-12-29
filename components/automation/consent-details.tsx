@@ -101,6 +101,13 @@ function targetLabel(t: Translate, target: NonNullable<ConsentAction["target"]>)
     : t("details.unnamed", { role })
 }
 
+/** A remembered approval holds for the application that was shown, and for no other. */
+export function ConsentGrantLabel({ request }: { request: ConsentRequestEvent }) {
+  const t = useTranslations("automation.consent.actions")
+  const app = request.action?.app ?? request.processName
+  return app ? t("allowForAppLabel", { app }) : t("allowForLabel")
+}
+
 export function ConsentDetails({
   request,
   place,
@@ -192,7 +199,7 @@ export function ConsentDetails({
           {windowTitle && (
             <DecisionKeyValueRow label={t("fields.window")} value={windowTitle} mono={false} />
           )}
-          {request.processName && (
+          {request.processName && request.processName !== action?.app && (
             <DecisionKeyValueRow label={t("fields.process")} value={request.processName} />
           )}
           {request.pluginId && (

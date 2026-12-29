@@ -7,8 +7,8 @@
 //!    prompt, an event sink (the desktop's `AppHandle`), and the caller's
 //!    timeout budget. The broker:
 //!    - Checks `session_grants` for an unexpired "always-allow" matching the
-//!      `(session_key, surface, command, plugin_id, process_name)` tuple. If
-//!      found, resolves to `Allow` immediately.
+//!      `(session_key, surface, command, plugin_id, desktop, process_name)`
+//!      tuple. If found, resolves to `Allow` immediately.
 //!    - Otherwise generates a UUID, registers a oneshot sender, emits
 //!      `automation:consent-request` with `{ id, prompt, timeoutMs }`, and
 //!      awaits the sender's receiver until the timeout elapses.
@@ -63,8 +63,9 @@ pub const MAX_GRANT_DURATION_MS: u64 = 60 * 60 * 1000;
 /// clients (which only sent `persist: true`) from minting an unbounded grant.
 pub const DEFAULT_GRANT_DURATION_MS: u64 = 30 * 60 * 1000;
 
-/// Identity of a `(session_key, surface, command, plugin_id, process_name)`
-/// grant. Empty strings stand in for None so the map key has a stable hash.
+/// Identity of a `(session_key, surface, command, plugin_id, desktop,
+/// process_name)` grant. Empty strings stand in for None so the map key has a
+/// stable hash.
 ///
 /// `session_key` leads deliberately: a grant handed out in one conversation
 /// must never cover a call made by another, even for the same command against
@@ -75,6 +76,7 @@ struct GrantKey {
     surface: Surface,
     command: String,
     plugin_id: String,
+    desktop: String,
     process_name: String,
 }
 
@@ -85,6 +87,7 @@ impl GrantKey {
             surface: p.surface,
             command: p.command.clone(),
             plugin_id: p.plugin_id.clone().unwrap_or_default(),
+            desktop: p.desktop.clone().unwrap_or_default(),
             process_name: p.process_name.clone().unwrap_or_default(),
         }
     }
@@ -473,6 +476,7 @@ mod tests {
             window_title: None,
             command_detail: None,
             session_key: None,
+            desktop: None,
         }
     }
 

@@ -235,6 +235,17 @@ describe("HostAutomationPanel", () => {
       expect(toast.success).not.toHaveBeenCalled()
       expect(screen.getByTestId("host-halt-button")).toBeEnabled()
     })
+
+    it("says that a stop in force could not be saved", async () => {
+      haltAutomation.mockResolvedValueOnce("disk full")
+      renderPanel()
+      await stop()
+      expect(await screen.findByTestId("host-halt-not-saved")).toHaveTextContent(
+        copy.haltNotSaved.replace("{error}", "disk full")
+      )
+      expect(toast.success).toHaveBeenCalledWith(copy.haltDone)
+      expect(screen.queryByTestId("host-halt-failed")).toBeNull()
+    })
   })
 
   it("halts the host and re-reads its state", async () => {

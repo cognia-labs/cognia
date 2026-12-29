@@ -2810,7 +2810,41 @@
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
-        "type": "null"
+        "type": "object",
+        "x-cognia-wire-source": "crates/cognia-automation/src/automation/kill_switch.rs KillSwitchEvent (rename_all = camelCase). An empty Option is absent. saveError means that the stop is in force but will not outlast a restart.",
+        "required": [
+          "epoch",
+          "settled",
+          "cause",
+          "at"
+        ],
+        "properties": {
+          "epoch": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "cause": {
+            "type": "string",
+            "enum": [
+              "renderer",
+              "shortcut",
+              "tray"
+            ]
+          },
+          "at": {
+            "type": "integer"
+          },
+          "interruptedRecordingId": {
+            "type": "string"
+          },
+          "saveError": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -125998,5 +126032,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "6e6573a02f365918355b4371e57af3b31e7922d956e28c54674559717aee150b"
+  "catalogHash": "e6a93b720da377687f054e80da501674f69a00bc17f623c1006fff4d3718d1c4"
 }

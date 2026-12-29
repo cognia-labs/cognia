@@ -45,13 +45,20 @@ constraints — "only operate on Chrome", "never click in the password-manager s
 URL must match `^https://`" — stored on `AppSettings.automationPolicy` so power users can edit it from
 Settings → Sandbox → Per-action policy. An empty policy means no extra constraints.
 
+Most calls name an application or a session, not the process and window they end up on. The access
+rules and the policy therefore travel with such a call (`TargetRule` in `automation/execution.rs`). The
+worker asks them about the application, window and points it found, before it starts an application,
+takes a picture or sends input. The audit row names what was found, also when the call was refused.
+
 ## Consent is time-boxed, not remembered
 
 The `PerCall` flow is a oneshot round-trip between Rust and the renderer:
 
 1. A Tauri command resolves to `Decision::RequireConsent { prompt }`.
 2. `ConsentBroker::request` first checks `session_grants` for an unexpired "always-allow" matching the
-   `(session_key, surface, command, plugin_id, process_name)` tuple — a hit resolves to `Allow` immediately.
+   `(session_key, surface, command, plugin_id, desktop, process_name)` tuple — a hit resolves to `Allow`
+   immediately. `process_name` is the application the action would work on and `desktop` tells this
+   computer from each sandbox, so an approval for one application never covers another.
 3. Otherwise it generates a UUID, registers a oneshot sender, emits `automation:consent-request` with
    `{ id, prompt, timeoutMs, action }`, and awaits the response until the timeout elapses. `action`
    says what a desktop action does and to which control. Text to be entered is only ever a length in it.

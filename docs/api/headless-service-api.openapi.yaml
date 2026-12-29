@@ -5740,7 +5740,33 @@ paths:
           content:
             application/json:
               schema:
-                type: "null"
+                type: object
+                x-cognia-wire-source: crates/cognia-automation/src/automation/kill_switch.rs KillSwitchEvent (rename_all = camelCase).
+                  An empty Option is absent. saveError means that the stop is in force but will not outlast a restart.
+                required:
+                  - epoch
+                  - settled
+                  - cause
+                  - at
+                properties:
+                  epoch:
+                    type: integer
+                    minimum: 0
+                  settled:
+                    type: boolean
+                  cause:
+                    type: string
+                    enum:
+                      - renderer
+                      - shortcut
+                      - tray
+                  at:
+                    type: integer
+                  interruptedRecordingId:
+                    type: string
+                  saveError:
+                    type: string
+                additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:

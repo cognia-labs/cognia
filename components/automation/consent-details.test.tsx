@@ -4,27 +4,24 @@ import { render, screen } from "@testing-library/react"
 
 import type { ConsentAction, ConsentRequestEvent } from "@/lib/automation/client"
 
-import { ConsentDetails } from "./consent-details"
+import { ConsentDetails, ConsentGrantLabel } from "./consent-details"
+
+const request = (over: Partial<ConsentRequestEvent> = {}): ConsentRequestEvent => ({
+  id: "r1",
+  command: "perform_action",
+  surface: "computerUse",
+  pluginId: null,
+  processName: null,
+  windowTitle: null,
+  timeoutMs: 30_000,
+  ...over,
+})
 
 function show(
   over: Partial<ConsentRequestEvent> = {},
   place: Parameters<typeof ConsentDetails>[0]["place"] = "here"
 ) {
-  return render(
-    <ConsentDetails
-      place={place}
-      request={{
-        id: "r1",
-        command: "perform_action",
-        surface: "computerUse",
-        pluginId: null,
-        processName: null,
-        windowTitle: null,
-        timeoutMs: 30_000,
-        ...over,
-      }}
-    />
-  )
+  return render(<ConsentDetails place={place} request={request(over)} />)
 }
 
 const action = (over: Partial<ConsentAction>): ConsentAction => ({
@@ -91,6 +88,24 @@ describe("ConsentDetails", () => {
     )
     expect(screen.getByText("Finder")).toBeInTheDocument()
     expect(screen.getByText("Downloads")).toBeInTheDocument()
+  })
+
+  it("names the application once, and its process only when that is another name", () => {
+    const { unmount } = show({ action: action({}), processName: "Mail" })
+    expect(screen.getAllByText("Mail")).toHaveLength(1)
+    unmount()
+    show({ action: action({}), processName: "mail-helper" })
+    expect(screen.getByText("Mail")).toBeInTheDocument()
+    expect(screen.getByText("mail-helper")).toBeInTheDocument()
+  })
+
+  it("says which application a remembered approval is for", () => {
+    const { rerender } = render(<ConsentGrantLabel request={request({ action: action({}) })} />)
+    expect(screen.getByText("Stop asking about Mail for:")).toBeInTheDocument()
+    rerender(<ConsentGrantLabel request={request({ processName: "Finder" })} />)
+    expect(screen.getByText("Stop asking about Finder for:")).toBeInTheDocument()
+    rerender(<ConsentGrantLabel request={request()} />)
+    expect(screen.getByText("Stop asking for:")).toBeInTheDocument()
   })
 
   it("says where it runs, and shows no picture of the user's own screen", () => {

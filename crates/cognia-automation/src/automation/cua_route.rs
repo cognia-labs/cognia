@@ -253,6 +253,9 @@ pub async fn pick_at_point(
     }
 }
 
+/// How many levels below its roots a remote tree is kept.
+pub(crate) const REMOTE_TREE_MAX_DEPTH: u32 = 64;
+
 /// Best-effort recursive map of a cua `AccessibilityNode` (`role` / `title` /
 /// `bounds{x,y,width,height}` / `children`) into cognia `ElementInfo`. Synthetic
 /// element refs (`cua:<depth>:<index>`) keep the renderer's tree happy; remote
@@ -267,9 +270,15 @@ fn json_dimension(value: Option<i64>) -> i32 {
     value.unwrap_or(0).clamp(0, i64::from(i32::MAX)) as i32
 }
 
+///
+/// It goes one level and one node past what is kept. Whoever cuts the surplus
+/// off can then tell a tree that was too large from one that just fits.
 pub(crate) fn flatten_a11y(node: &Value, depth: usize) -> Vec<ElementInfo> {
     fn one(node: &Value, depth: usize, next: &mut usize) -> Option<ElementInfo> {
-        if depth > 64 || *next >= super::session::INSPECTOR_TREE_MAX_NODES || !node.is_object() {
+        if depth > REMOTE_TREE_MAX_DEPTH as usize + 1
+            || *next > super::session::INSPECTOR_TREE_MAX_NODES
+            || !node.is_object()
+        {
             return None;
         }
         let index = *next;
@@ -430,6 +439,37 @@ mod tests {
         assert_ne!(
             parents[0].children.as_ref().unwrap()[0].element_ref,
             parents[1].children.as_ref().unwrap()[0].element_ref
+        );
+    }
+
+    #[test]
+    fn flatten_a11y_shows_that_there_was_more_than_is_kept() {
+        let chain = |levels: u32| {
+            (0..levels).fold(
+                json!({ "role": "leaf" }),
+                |child, _| json!({ "role": "group", "children": [child] }),
+            )
+        };
+        let depth = |mut nodes: Vec<ElementInfo>| {
+            let mut levels = 0;
+            while let Some(children) = nodes.pop().and_then(|node| node.children) {
+                levels += u32::from(!children.is_empty());
+                nodes = children;
+            }
+            levels
+        };
+        assert_eq!(depth(flatten_a11y(&chain(3), 0)), 3);
+        assert_eq!(
+            depth(flatten_a11y(&chain(200), 0)),
+            REMOTE_TREE_MAX_DEPTH + 1
+        );
+        let many = json!(vec![
+            json!({ "role": "row" });
+            super::super::session::INSPECTOR_TREE_MAX_NODES + 50
+        ]);
+        assert_eq!(
+            flatten_a11y(&many, 0).len(),
+            super::super::session::INSPECTOR_TREE_MAX_NODES + 1
         );
     }
 

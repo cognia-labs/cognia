@@ -221,6 +221,7 @@ mod tests {
             within: Some("Toolbar".into()),
             position,
             point: None,
+            acts_at: Vec::new(),
             usable_for: Duration::from_secs(30),
         }
     }

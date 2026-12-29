@@ -421,9 +421,12 @@ export const desktop = {
     return transport.call<boolean>("automation_kill_switch_engaged", {})
   },
 
-  /** Revoke local execution; the stop event reports whether cleanup has settled. */
-  killSwitch(): Promise<void> {
-    return transport.call<void>("automation_kill_switch", {})
+  /**
+   * Revoke local execution; the stop event reports whether cleanup has settled.
+   * `saveError` says that the stop is in force but will not outlast a restart.
+   */
+  killSwitch(): Promise<{ saveError?: string } | null> {
+    return transport.call<{ saveError?: string } | null>("automation_kill_switch", {})
   },
 
   /**

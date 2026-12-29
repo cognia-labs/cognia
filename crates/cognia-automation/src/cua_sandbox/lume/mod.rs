@@ -191,6 +191,7 @@ pub async fn lume_sandbox_local_call(
                 plugin_id: None, process_name: None, window_title: None,
                 command_detail: Some(format!("Authorize session {session_id} to use owned VM {} at workspace {} with policy {}. The VM remains exclusive to this session; stop it when the session loses its lease.", reference.resource_id, policy.workspace_root, cognia_desktop_guest::lume::content_hash(&serde_json::to_vec(&policy).map_err(|_| "lume_binding_policy")?))),
                 session_key: None,
+                desktop: None,
             };
             let consent = automation.consent.clone();
             serde_json::to_value(
@@ -241,6 +242,7 @@ pub async fn lume_sandbox_local_call(
                 window_title: None,
                 command_detail: Some(detail),
                 session_key: None,
+                desktop: None,
             };
             let qualification = match &operation {
                 Operation::Qualify { reference, .. } => Some(reference.clone()),

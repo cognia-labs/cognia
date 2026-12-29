@@ -496,7 +496,7 @@ impl AutomationBackend for UiaBackend {
         {
             return Err(AutomationError::PermissionDenied { reason });
         }
-        Ok(())
+        crate::automation::execution::check_live_window(&target.app.display_name, Some(title))
     }
 
     fn focus_action_target(&self, target: &ActionTargetContext<'_>) -> Result<()> {

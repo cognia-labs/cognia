@@ -12,6 +12,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
  * the previous prompt. No timer is involved, so a slow double-click is covered
  * and a fast reader is not kept waiting.
  *
+ * Overlays with different kinds of prompts share one corner of the window, one
+ * over the other. So a prompt that leaves one of them also holds what the
+ * others show, now or next.
+ *
  * What ends the hold:
  * - `release()`, from a control outside the row of decisions;
  * - the mouse leaving the prompt, if the user answered the previous one;
@@ -24,11 +28,16 @@ export interface DecisionHold<T extends HTMLElement> {
   cardRef: RefObject<T | null>
 }
 
+type Departure = "answered" | "gone"
+
+/** The overlays on screen, for a prompt that leaves one to be known to all. */
+const overlays = new Set<(how: Departure, area: DOMRect | null) => void>()
+
 interface HoldState {
   frontId: string | undefined
   answeredId: string | undefined
   /** How the last prompt left, until a gesture shows that it is behind us. */
-  after: "answered" | "gone" | null
+  after: Departure | null
   held: boolean
 }
 
@@ -62,6 +71,24 @@ export function useDecisionHold<T extends HTMLElement = HTMLDivElement>(
   useLayoutEffect(() => {
     if (cardRef.current) areaRef.current = cardRef.current.getBoundingClientRect()
   })
+
+  const heardFromOther = useCallback((how: Departure, area: DOMRect | null) => {
+    // Without a card of its own, this overlay goes by where the gesture was.
+    if (!cardRef.current) areaRef.current = area
+    setState((prev) => ({ ...prev, after: how, held: prev.frontId !== undefined }))
+  }, [])
+  useLayoutEffect(() => {
+    overlays.add(heardFromOther)
+    return () => void overlays.delete(heardFromOther)
+  }, [heardFromOther])
+  const shownRef = useRef(frontId)
+  const how = state.after ?? "gone"
+  useLayoutEffect(() => {
+    const left = shownRef.current
+    shownRef.current = frontId
+    if (left === undefined || left === frontId) return
+    for (const tell of overlays) if (tell !== heardFromOther) tell(how, areaRef.current)
+  }, [frontId, how, heardFromOther])
 
   const { after } = state
   const open = frontId !== undefined

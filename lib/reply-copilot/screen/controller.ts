@@ -150,8 +150,12 @@ export function createScreenCopilotController(
     const pending = pendingConsent
     pendingConsent = null
     if (!pending) return
-    deps.consent.settle(pending.id)
-    await deps.consent.respond({ id: pending.id, allow: false }).catch(() => undefined)
+    try {
+      await deps.consent.respond({ id: pending.id, allow: false })
+      deps.consent.settle(pending.id)
+    } catch {
+      // Still open at the Host: the main window shows it once this one lets go.
+    }
   }
 
   async function cancelRun(): Promise<void> {
@@ -289,20 +293,28 @@ export function createScreenCopilotController(
         const id = runId
         const pending = pendingConsent
         if (!pending || pending.id !== intent.id) return
+        // Off before the answer goes out, so that a second one is not sent.
         pendingConsent = null
-        deps.consent.settle(pending.id)
         const persist = intent.allow && intent.grantDurationMs !== undefined
-        await deps.consent.respond({
-          id: pending.id,
-          allow: intent.allow,
-          ...(persist
-            ? {
-                persist: true,
-                prompt: deps.consent.promptOf(pending),
-                grantDurationMs: intent.grantDurationMs,
-              }
-            : {}),
-        })
+        try {
+          await deps.consent.respond({
+            id: pending.id,
+            allow: intent.allow,
+            ...(persist
+              ? {
+                  persist: true,
+                  prompt: deps.consent.promptOf(pending),
+                  grantDurationMs: intent.grantDurationMs,
+                }
+              : {}),
+          })
+        } catch {
+          // It never arrived, and the Host still waits. The person can answer
+          // again here, or in the main window once this one lets go.
+          if (id === runId && run && !pendingConsent) pendingConsent = pending
+          return
+        }
+        deps.consent.settle(pending.id)
         if (intent.allow && id === runId) publish({ phase: "capturing", runId })
         return
       }

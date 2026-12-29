@@ -31,7 +31,7 @@ use super::background::{
     denied, Reply, WindowFacts, WindowOp as StrictWindowOp, WindowRequest, WindowScope,
 };
 use super::host::{self, AppHandle};
-use super::permission::ScreenshotScalingSettings;
+use super::permission::{ScreenshotScalingSettings, TargetMeta};
 use super::platform::shared::tree_shape::{self, CollectedTree, TreeCut};
 use super::policy::{self, Decision, HardTargetFacts};
 use super::selection::TextSelectionSnapshot;
@@ -611,9 +611,11 @@ fn dispatch(
             limit,
             reply,
         } => {
-            let result = sessions
-                .query_elements(&session_id, &lineage_id, revision, &locator, limit)
-                .map_err(map_session_error);
+            let result = check_observed(sessions, &session_id).and_then(|()| {
+                sessions
+                    .query_elements(&session_id, &lineage_id, revision, &locator, limit)
+                    .map_err(map_session_error)
+            });
             let _ = reply.send(result);
         }
         Request::ZoomRegion {
@@ -623,9 +625,11 @@ fn dispatch(
             region,
             reply,
         } => {
-            let result = sessions
-                .zoom_region(&session_id, &lineage_id, revision, region)
-                .map_err(map_session_error);
+            let result = check_observed(sessions, &session_id).and_then(|()| {
+                sessions
+                    .zoom_region(&session_id, &lineage_id, revision, region)
+                    .map_err(map_session_error)
+            });
             let _ = reply.send(result);
         }
         Request::ExpandElement {
@@ -634,9 +638,11 @@ fn dispatch(
             limit,
             reply,
         } => {
-            let result = sessions
-                .expand_element(&handle, continuation_token.as_deref(), limit)
-                .map_err(map_session_error);
+            let result = check_observed(sessions, &handle.session_id).and_then(|()| {
+                sessions
+                    .expand_element(&handle, continuation_token.as_deref(), limit)
+                    .map_err(map_session_error)
+            });
             let _ = reply.send(result);
         }
         Request::PreviewAction { request, reply } => {
@@ -902,7 +908,7 @@ fn capture_app_state_with_engine(
         return Err(AutomationError::UnsupportedPlatform);
     }
     let app = match options.process_id {
-        None => backend.resolve_application(&locator, options.allow_launch)?,
+        None => resolve_admitted_application(backend, &locator, options.allow_launch)?,
         // The caller chose this instance. No other one may stand in for it.
         Some(process_id) => backend
             .list_applications()?
@@ -928,6 +934,7 @@ fn capture_app_state_with_engine(
         .and_then(|root| root.window_title.as_deref())
         .or_else(|| roots.first().and_then(|root| root.name.as_deref()));
     refuse_hard_target(&app, window_title)?;
+    super::execution::check_target(super::session::target_meta(&app, roots.first()), &[])?;
 
     let application_screenshot = Some(backend.screenshot_application(
         &app,
@@ -1087,6 +1094,48 @@ fn capture_app_state_with_engine(
     Ok(state)
 }
 
+/// The application to look at, started first only if the access rules admit it
+/// by the name it was asked for. Once it runs, it is judged like any other.
+fn resolve_admitted_application(
+    backend: &dyn AutomationBackend,
+    locator: &AppLocator,
+    allow_launch: bool,
+) -> Result<super::session::ResolvedApplication> {
+    match backend.resolve_application(locator, false) {
+        Err(AutomationError::ElementNotFound) if allow_launch => {}
+        resolved => return resolved,
+    }
+    let process_name = match locator {
+        AppLocator::DisplayName { display_name } => Some(display_name.clone()),
+        // Windows names a process with its extension, macOS a bundle without.
+        AppLocator::Path { path } => {
+            let path = std::path::Path::new(path);
+            if cfg!(target_os = "windows") {
+                path.file_name()
+            } else {
+                path.file_stem()
+            }
+            .map(|name| name.to_string_lossy().into_owned())
+        }
+        AppLocator::BundleId { .. } => None,
+    };
+    super::execution::check_target(
+        TargetMeta {
+            process_name,
+            window_title: None,
+        },
+        &[],
+    )?;
+    backend.resolve_application(locator, true)
+}
+
+/// The access rules can have changed since the observation was made.
+fn check_observed(sessions: &UiSessionManager, session_id: &str) -> Result<()> {
+    sessions
+        .target_of(session_id)
+        .map_or(Ok(()), |target| super::execution::check_target(target, &[]))
+}
+
 /// Refuse an application or window that automation never looks at.
 fn refuse_hard_target(
     app: &super::session::ResolvedApplication,
@@ -1209,6 +1258,19 @@ fn perform_session_action_with_engine(
             duration_ms: started.elapsed().as_millis() as u64,
         });
     }
+
+    super::execution::check_target(
+        super::session::target_meta(
+            &prepared.state.app,
+            prepared.state.tree.nodes.first().map(|node| &node.element),
+        ),
+        &super::session::action_points(
+            &prepared.state.surface,
+            &request,
+            prepared.element.as_ref(),
+        )
+        .map_err(map_session_error)?,
+    )?;
 
     if engine.uses_candidate() {
         return perform_candidate_action(backend, engine, prepared, &request, started);
@@ -2141,8 +2203,11 @@ impl AutomationHandle {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::automation::permission::{
+        AutomationSettings, PermissionGate, Surface, Tier, Whitelist,
+    };
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -2651,12 +2716,14 @@ mod tests {
         }
     }
 
-    struct FixtureControl {
+    pub(crate) struct FixtureControl {
         /// Nodes below the window.
         below: Vec<ElementInfo>,
         cut: Option<TreeCut>,
         /// How the application is found when it runs more than once.
         instances: Vec<u32>,
+        launches: usize,
+        captures: usize,
         tree_reads: usize,
         post_action_reads: Vec<(String, Option<u32>)>,
         front_window: Option<u64>,
@@ -2667,7 +2734,7 @@ mod tests {
         focused_element: String,
         interrupt_after_first: bool,
         panic_after_first: bool,
-        inputs: Vec<String>,
+        pub(crate) inputs: Vec<String>,
     }
 
     impl FixtureControl {
@@ -2685,6 +2752,8 @@ mod tests {
                 below: Vec::new(),
                 cut: None,
                 instances: vec![42],
+                launches: 0,
+                captures: 0,
                 tree_reads: 0,
                 post_action_reads: Vec::new(),
                 front_window: None,
@@ -2706,8 +2775,8 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct StateFixtureBackend {
-        control: Arc<parking_lot::Mutex<FixtureControl>>,
+    pub(crate) struct StateFixtureBackend {
+        pub(crate) control: Arc<parking_lot::Mutex<FixtureControl>>,
     }
 
     impl AutomationBackend for StateFixtureBackend {
@@ -2806,6 +2875,25 @@ mod tests {
                 live.focused_element = element.element_ref.0.clone();
             }
             Ok(())
+        }
+
+        fn resolve_application(
+            &self,
+            locator: &AppLocator,
+            allow_launch: bool,
+        ) -> Result<crate::automation::session::ResolvedApplication> {
+            if self.control.lock().instances.is_empty() {
+                if !allow_launch {
+                    return Err(AutomationError::ElementNotFound);
+                }
+                let mut control = self.control.lock();
+                control.launches += 1;
+                control.instances = vec![42];
+            }
+            self.list_applications()?
+                .into_iter()
+                .find(|app| locator.names(app))
+                .ok_or(AutomationError::ElementNotFound)
         }
 
         fn capabilities(&self) -> Capabilities {
@@ -2947,7 +3035,10 @@ mod tests {
             _window: Option<WindowHint<'_>>,
             opts: ScreenshotOpts,
         ) -> Result<crate::automation::backend::ApplicationScreenshot> {
-            assert!(self.control.lock().instances.contains(&app.process_id));
+            let mut control = self.control.lock();
+            assert!(control.instances.contains(&app.process_id));
+            control.captures += 1;
+            drop(control);
             Ok(crate::automation::backend::ApplicationScreenshot {
                 screenshot: self.screenshot(opts)?,
                 window_id: Some(1),
@@ -3075,6 +3166,214 @@ mod tests {
         ScreenshotScalingSettings {
             enabled: false,
             ..Default::default()
+        }
+    }
+
+    /// Runs calls of an agent under the access rules of the settings.
+    struct Ruled {
+        worker: AutomationHandle,
+        control: Arc<parking_lot::Mutex<FixtureControl>>,
+        enforcement: crate::automation::dispatcher::Enforcement,
+    }
+
+    impl Ruled {
+        fn new(admitted: Whitelist, policy: policy::Policy) -> Self {
+            let (worker, control) = fixture_worker();
+            let gate = PermissionGate::new(AutomationSettings {
+                enabled: true,
+                default_tier: Tier::Whitelist,
+                ..Default::default()
+            });
+            let enforcement = crate::automation::dispatcher::Enforcement {
+                execution: Some(worker.execution_control()),
+                gate,
+                audit: crate::automation::audit::AuditRing::new(),
+                consent: crate::automation::consent::ConsentBroker::new(),
+                policy: policy::PolicyState::new(policy),
+                consent_event_sink: None,
+            };
+            let ruled = Self {
+                worker,
+                control,
+                enforcement,
+            };
+            ruled.admit(admitted);
+            ruled
+        }
+
+        fn admit(&self, admitted: Whitelist) {
+            self.enforcement
+                .gate
+                .update(|settings| settings.whitelist = admitted);
+        }
+
+        async fn run<T>(
+            &self,
+            command: &str,
+            call: impl std::future::Future<Output = Result<T>>,
+        ) -> Result<T> {
+            let gctx = crate::automation::dispatcher::GateContext::new(Surface::ComputerUse);
+            crate::automation::dispatcher::run_gated_enf(
+                None,
+                &self.enforcement,
+                gctx,
+                command,
+                || call,
+            )
+            .await
+        }
+
+        async fn look(&self, options: GetAppStateOptions) -> Result<UiStateRevision> {
+            self.run("get_app_state", look(&self.worker, "ruled", options))
+                .await
+        }
+
+        async fn click(&self, state: &UiStateRevision) -> Result<ActionResult> {
+            let click = UiAction::Click {
+                button: None,
+                count: None,
+            };
+            let request = on_root(state, click, ActionStrategy::Auto);
+            self.run(
+                "perform_action",
+                self.worker.perform_action(request, "turn".into()),
+            )
+            .await
+        }
+
+        fn last_row(&self) -> crate::automation::audit::AuditEntry {
+            self.enforcement.audit.snapshot().pop().expect("a row")
+        }
+    }
+
+    fn only(process: &[&str], titles: &[&str]) -> Whitelist {
+        let owned = |list: &[&str]| list.iter().map(|entry| entry.to_string()).collect();
+        Whitelist {
+            process_names: owned(process),
+            window_title_patterns: owned(titles),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_admission_rule_binds_the_application_a_call_really_works_on() {
+        // The caller names no process, so only the worker can tell.
+        for (rule, admitted) in [
+            (only(&["WeChat"], &[]), false),
+            (only(&["notes"], &[]), true),
+            (only(&[], &["*Chat*"]), false),
+            (only(&[], &["Note*"]), true),
+            (only(&[], &[]), true),
+        ] {
+            let ruled = Ruled::new(rule.clone(), Default::default());
+            let state = ruled.look(Default::default()).await;
+            let row = ruled.last_row();
+            assert_eq!(row.process_name.as_deref(), Some("Notes"), "{rule:?}");
+            assert_eq!(row.window_title.as_deref(), Some("Notes"));
+            if admitted {
+                assert_eq!(row.decision, crate::automation::audit::Decision::Allow);
+                ruled.click(&state.unwrap()).await.unwrap();
+                assert_eq!(ruled.last_row().process_name.as_deref(), Some("Notes"));
+                assert_eq!(ruled.control.lock().inputs.len(), 1);
+            } else {
+                assert!(matches!(state, Err(AutomationError::WhitelistMiss)));
+                assert_eq!(row.decision, crate::automation::audit::Decision::Deny);
+                assert_eq!(ruled.control.lock().captures, 0);
+            }
+            ruled.worker.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rule_that_changed_since_the_observation_stops_everything_built_on_it() {
+        let ruled = Ruled::new(only(&["Notes"], &[]), Default::default());
+        let state = ruled.look(Default::default()).await.unwrap();
+        ruled.admit(only(&["WeChat"], &[]));
+        assert!(matches!(
+            ruled.click(&state).await,
+            Err(AutomationError::WhitelistMiss)
+        ));
+        let row = ruled.last_row();
+        assert_eq!(row.decision, crate::automation::audit::Decision::Deny);
+        assert_eq!(row.process_name.as_deref(), Some("Notes"));
+        let (session, lineage) = (state.session_id.clone(), state.lineage_id.clone());
+        let handle = state.tree.nodes[0].handle.clone();
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+        };
+        let worker = &ruled.worker;
+        let zoom = worker.zoom_region(session.clone(), lineage.clone(), 1, whole);
+        let query = worker.query_elements(session, lineage, 1, Default::default(), 10);
+        let expand = worker.expand_element(handle, None, 10);
+        assert!(matches!(
+            ruled.run("zoom", zoom).await,
+            Err(AutomationError::WhitelistMiss)
+        ));
+        assert!(matches!(
+            ruled.run("query_elements", query).await,
+            Err(AutomationError::WhitelistMiss)
+        ));
+        assert!(matches!(
+            ruled.run("expand_element", expand).await,
+            Err(AutomationError::WhitelistMiss)
+        ));
+        assert!(ruled.control.lock().inputs.is_empty());
+        ruled.worker.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_application_the_rules_leave_out_is_not_even_started() {
+        for (rule, launches) in [(only(&["WeChat"], &[]), 0), (only(&["Notes"], &[]), 1)] {
+            let ruled = Ruled::new(rule, Default::default());
+            ruled.control.lock().instances.clear();
+            let opened = ruled
+                .look(GetAppStateOptions {
+                    allow_launch: true,
+                    ..Default::default()
+                })
+                .await;
+            assert_eq!(opened.is_ok(), launches == 1);
+            assert_eq!(ruled.control.lock().launches, launches);
+            ruled.worker.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restriction_is_checked_against_the_real_window_and_place() {
+        let policy = |process: &str, title: &str, x: i32| policy::Policy {
+            allowed_process_names: vec![process.into()],
+            allowed_window_title_patterns: vec![title.into()],
+            // The fixture's window is 800 points wide; its middle is at 400.
+            forbidden_screen_regions: vec![policy::ScreenRect {
+                x,
+                y: 200,
+                width: 200,
+                height: 200,
+            }],
+            ..Default::default()
+        };
+        for (restriction, seen, clicked) in [
+            (policy("Chrome", "^Notes$", 600), false, false),
+            (policy("Notes", "^Bank$", 600), false, false),
+            (policy("Notes", "^Notes$", 300), true, false),
+            (policy("Notes", "^Notes$", 600), true, true),
+        ] {
+            let ruled = Ruled::new(Default::default(), restriction.clone());
+            let state = ruled.look(Default::default()).await;
+            assert_eq!(state.is_ok(), seen, "{restriction:?}");
+            if let Ok(state) = state {
+                let result = ruled.click(&state).await;
+                assert_eq!(result.is_ok(), clicked, "{restriction:?}: {result:?}");
+            }
+            if !clicked {
+                let row = ruled.last_row();
+                assert_eq!(row.decision, crate::automation::audit::Decision::Deny);
+                assert!(row.reason.unwrap().starts_with("policy_deny: "));
+            }
+            assert_eq!(ruled.control.lock().inputs.len(), usize::from(clicked));
+            ruled.worker.shutdown().await;
         }
     }
 

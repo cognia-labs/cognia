@@ -102,8 +102,13 @@ describe("readAutomationHistory", () => {
 
 describe("haltAutomation", () => {
   it("engages the host kill switch", async () => {
-    await haltAutomation()
+    await expect(haltAutomation()).resolves.toBeUndefined()
     expect(killSwitch).toHaveBeenCalledTimes(1)
+  })
+
+  it("passes on that the stop will not outlast a restart", async () => {
+    killSwitch.mockResolvedValue({ epoch: 1, saveError: "disk full" })
+    await expect(haltAutomation()).resolves.toBe("disk full")
   })
 
   it("surfaces a refusal rather than reporting a halt that did not happen", async () => {

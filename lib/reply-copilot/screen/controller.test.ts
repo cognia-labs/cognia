@@ -179,6 +179,47 @@ describe("screen copilot controller", () => {
     capture.resolve(read)
   })
 
+  it("keeps the prompt answerable when the answer did not arrive", async () => {
+    const capture = deferred<ScreenRead>()
+    const { controller, deps, emitConsent, views } = harness({
+      read: jest.fn(() => capture.promise),
+    })
+    void controller.start()
+    await flush()
+    emitConsent(consentEvent)
+    await flush()
+    deps.consent.respond = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("the Host did not answer"))
+      .mockResolvedValue(undefined)
+    await controller.handleIntent({ kind: "consent", id: "c1", allow: true })
+    // Nothing says that it was allowed, and no other window drops the prompt.
+    expect(deps.consent.settle).not.toHaveBeenCalled()
+    expect(views.at(-1)?.phase).toBe("consent")
+
+    await controller.handleIntent({ kind: "consent", id: "c1", allow: true })
+    expect(deps.consent.respond).toHaveBeenCalledTimes(2)
+    expect(deps.consent.settle).toHaveBeenCalledWith("c1")
+    expect(views.at(-1)?.phase).toBe("capturing")
+    capture.resolve(read)
+  })
+
+  it("leaves a prompt it could not reject to the main window", async () => {
+    const capture = deferred<ScreenRead>()
+    const { controller, deps, release, emitConsent } = harness({
+      read: jest.fn(() => capture.promise),
+    })
+    void controller.start()
+    await flush()
+    emitConsent(consentEvent)
+    await flush()
+    deps.consent.respond = jest.fn().mockRejectedValue(new Error("the Host did not answer"))
+    await controller.handleIntent({ kind: "close" })
+    expect(release).toHaveBeenCalled()
+    expect(deps.consent.settle).not.toHaveBeenCalled()
+    capture.reject(new DOMException("aborted", "AbortError"))
+  })
+
   it("explains a declined capture in the overlay", async () => {
     const { controller, views } = harness({
       read: jest.fn(async () => Promise.reject(new ScreenCopilotError("declined"))),

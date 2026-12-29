@@ -1399,6 +1399,23 @@ fn resolve_closed_host_consent(
     broker.resolve(id, approved, false, None, None);
 }
 
+/// A question put to the Host for as long as something waits for its answer.
+/// Dropped unanswered, it is taken back, so that nobody approves a call that
+/// has already ended.
+struct HostQuestion {
+    id: String,
+    events: HostEventSink,
+}
+impl Drop for HostQuestion {
+    fn drop(&mut self) {
+        use cognia_companion::host_consent::{resolve, Approver, CONSENT_CHANNEL};
+        // One that was answered is no longer open and stays as it is.
+        if let Ok(closed) = resolve(&self.id, false, Approver::Host) {
+            (self.events)(CONSENT_CHANNEL, closed.announcement());
+        }
+    }
+}
+
 fn install_host_consent_bridge(
     enforcement: &mut Enforcement,
     events: HostEventSink,
@@ -1430,7 +1447,10 @@ fn install_host_consent_bridge(
         let device_id = device_id.clone();
         let id = event.id.clone();
         let timeout = Duration::from_millis(event.timeout_ms);
-        let request_id = ask.id;
+        let question = HostQuestion {
+            id: ask.id,
+            events: events.clone(),
+        };
         let task = tokio::spawn(async move {
             let started = tokio::time::Instant::now();
             loop {
@@ -1442,7 +1462,7 @@ fn install_host_consent_bridge(
                 // the pending ask. Recheck approval before resolving it closed.
                 if !cognia_companion::host_consent::pending()
                     .iter()
-                    .any(|request| request.id == request_id)
+                    .any(|request| request.id == question.id)
                 {
                     resolve_closed_host_consent(&broker, &id, &device_id, &operations);
                     return;
@@ -3562,6 +3582,7 @@ mod tests {
                     window_title: None,
                     command_detail: Some("Managed desktop desk".into()),
                     session_key: Some("same-session".into()),
+                    desktop: None,
                 },
                 timeout,
                 None,
@@ -3677,13 +3698,17 @@ mod tests {
     async fn cancelled_consent_wait_cannot_be_replayed_by_a_late_approval() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let mut enforcement = consent_enforcement();
-        let request_id = Arc::new(parking_lot::Mutex::new(None::<String>));
+        let request_id = Arc::new(parking_lot::Mutex::new(None::<(String, Vec<String>)>));
         let observed = request_id.clone();
         let device = format!("cancel-test-{}", uuid::Uuid::new_v4());
         let tasks = install_host_consent_bridge(
             &mut enforcement,
             Arc::new(move |_, value| {
-                *observed.lock() = Some(value["id"].as_str().unwrap().into());
+                let text = |key: &str| value[key].as_str().unwrap().to_string();
+                let mut seen = observed.lock();
+                let (id, states) = seen.get_or_insert_with(|| (text("id"), Vec::new()));
+                assert_eq!(*id, text("id"));
+                states.push(text("state"));
             }),
             device.clone(),
             None,
@@ -3707,14 +3732,16 @@ mod tests {
         request.abort();
         assert!(request.await.unwrap_err().is_cancelled());
         drop(tasks);
-        let id = request_id.lock().clone().unwrap();
-        cognia_companion::host_consent::resolve(
+        tokio::task::yield_now().await;
+        // The Host was told, and has nothing left to approve.
+        let (id, states) = request_id.lock().clone().unwrap();
+        assert_eq!(states, ["pending", "denied"]);
+        assert!(cognia_companion::host_consent::resolve(
             &id,
             true,
             cognia_companion::host_consent::Approver::Host,
         )
-        .unwrap();
-        tokio::task::yield_now().await;
+        .is_err());
         assert_eq!(delivered.load(Ordering::SeqCst), 0);
         cognia_companion::host_consent::forget_device(&device);
     }

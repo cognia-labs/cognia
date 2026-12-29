@@ -33,6 +33,7 @@
     "unreachableTitle": "No host to watch",
     "countsScope": "Last {count, plural, one {# call} other {# calls}}",
     "historyFailed": "The host did not return its recent decisions. Stopping still works.",
-    "haltNotDone": "Automation was not stopped: {error}"
+    "haltNotDone": "Automation was not stopped: {error}",
+    "haltNotSaved": "Automation is stopped now, but the host could not save that. It may be on again after the host restarts. {error}"
   }
 }

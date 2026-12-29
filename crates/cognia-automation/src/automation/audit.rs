@@ -184,7 +184,7 @@ impl AuditRing {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn entry(decision: Decision) -> AuditEntry {
@@ -204,7 +204,7 @@ mod tests {
         }
     }
 
-    fn result(
+    pub(crate) fn result(
         disposition: Option<DeliveryDisposition>,
         status: ActionStatus,
         reason: Option<&str>,

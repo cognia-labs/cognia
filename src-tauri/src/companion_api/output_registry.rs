@@ -735,7 +735,7 @@ mod tests {
         ("automation_kill_switch_engaged", OutputShape::Scalar(ScalarShape::Bool)),
         ("automation_settings_get", OutputShape::Declared(RootType::Object)),
         ("automation_audit_snapshot", OutputShape::Declared(RootType::Array)),
-        ("automation_kill_switch", OutputShape::Scalar(ScalarShape::Null)),
+        ("automation_kill_switch", OutputShape::Declared(RootType::Object)),
         ("companion_can_control", OutputShape::Opaque(RootType::Any)),
         ("companion_endpoints", OutputShape::Declared(RootType::Object)),
         ("langfuse_credentials_set", OutputShape::Scalar(ScalarShape::Null)),

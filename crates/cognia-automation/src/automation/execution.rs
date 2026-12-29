@@ -1,5 +1,6 @@
 //! Host-owned admission and cancellation, independent of the worker FIFO.
-use super::types::{AutomationError, Result};
+use super::permission::TargetMeta;
+use super::types::{AutomationError, Point, Result};
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -71,6 +72,53 @@ struct Run {
 #[derive(Clone, Default)]
 pub struct ExecutionControl(Arc<Mutex<Registry>>);
 
+type TargetCheck = dyn Fn(&TargetMeta, &[Point]) -> Result<()> + Send + Sync;
+
+/// What one call may work on, for the code that finds out what that is.
+///
+/// A caller names an application or an earlier observation, not the process and
+/// window behind it, so the rules about those can only be checked where they
+/// are known. What was found goes back to the audit row.
+pub(crate) struct TargetRule {
+    allows: Box<TargetCheck>,
+    found: Mutex<FoundTarget>,
+}
+
+#[derive(Default)]
+struct FoundTarget {
+    target: Option<TargetMeta>,
+    refused: bool,
+}
+
+impl TargetRule {
+    pub(crate) fn new(
+        allows: impl Fn(&TargetMeta, &[Point]) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            allows: Box::new(allows),
+            found: Mutex::default(),
+        }
+    }
+
+    /// `points` are the places on the screen the call would act at.
+    pub(crate) fn check(&self, target: TargetMeta, points: &[Point]) -> Result<()> {
+        let decision = (self.allows)(&target, points);
+        *self.found.lock() = FoundTarget {
+            target: Some(target),
+            refused: decision.is_err(),
+        };
+        decision
+    }
+
+    pub(crate) fn found(&self) -> Option<TargetMeta> {
+        self.found.lock().target.clone()
+    }
+
+    pub(crate) fn refused(&self) -> bool {
+        self.found.lock().refused
+    }
+}
+
 #[derive(Clone)]
 pub struct Admission {
     control: ExecutionControl,
@@ -86,6 +134,7 @@ pub struct Admission {
     /// The call belongs to the virtual display and must never touch the
     /// physical screen.
     screen_off: bool,
+    target_rule: Option<Arc<TargetRule>>,
 }
 
 /// The time a call has once it is admitted, and again once it is approved.
@@ -294,6 +343,7 @@ impl ExecutionControl {
             operation: None,
             consent_wait: Duration::ZERO,
             screen_off: false,
+            target_rule: None,
         })
     }
 
@@ -312,6 +362,7 @@ impl ExecutionControl {
             operation: None,
             consent_wait: Duration::ZERO,
             screen_off: false,
+            target_rule: None,
         })
     }
 
@@ -414,6 +465,20 @@ impl Admission {
 
     pub(crate) fn consent_wait(&self) -> Duration {
         self.consent_wait
+    }
+
+    /// The same call, for `rule` to judge what it turns out to work on.
+    pub(crate) fn with_target_rule(&self, rule: Arc<TargetRule>) -> Self {
+        Self {
+            target_rule: Some(rule),
+            ..self.clone()
+        }
+    }
+
+    fn check_target(&self, target: TargetMeta, points: &[Point]) -> Result<()> {
+        self.target_rule
+            .as_ref()
+            .map_or(Ok(()), |rule| rule.check(target, points))
     }
 
     /// The same call, bound to the virtual display.
@@ -602,6 +667,38 @@ pub(crate) fn checkpoint() -> Result<()> {
     DELIVERY_ADMISSION.with(|current| current.borrow().as_ref().map_or(Ok(()), Admission::check))
 }
 
+/// Check what the call on this worker thread is about to look at or act on.
+pub(crate) fn check_target(target: TargetMeta, points: &[Point]) -> Result<()> {
+    DELIVERY_ADMISSION.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .map_or(Ok(()), |admission| admission.check_target(target, points))
+    })
+}
+
+/// [`check_target`] with the title a window has right before the input. A
+/// browser keeps its window and changes the page in it.
+pub(crate) fn check_live_window(process_name: &str, title: Option<String>) -> Result<()> {
+    if title.is_none() {
+        return Ok(());
+    }
+    check_target(
+        TargetMeta {
+            process_name: Some(process_name.to_owned()),
+            window_title: title,
+        },
+        &[],
+    )
+}
+
+/// [`check_target`] for a call that runs in this task instead of on the worker.
+pub(crate) fn check_call_target(target: TargetMeta) -> Result<()> {
+    CALL_ADMISSION
+        .try_with(|admission| admission.check_target(target, &[]))
+        .unwrap_or(Ok(()))
+}
+
 /// Check the call this task runs for, right before a step that leaves this
 /// process and cannot be called back.
 pub(crate) fn check_call() -> Result<()> {
@@ -617,6 +714,31 @@ pub(crate) fn refused() -> AutomationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_that_changed_in_the_same_window_is_judged_by_its_own_title() {
+        let rule = TargetRule::new(|target, _| match target.window_title.as_deref() {
+            Some("Docs") => Ok(()),
+            title => Err(AutomationError::PermissionDenied {
+                reason: format!("{title:?} is not admitted"),
+            }),
+        });
+        let control = ExecutionControl::default();
+        let admission = control
+            .admit(None, None, false)
+            .unwrap()
+            .with_target_rule(Arc::new(rule));
+        admission
+            .deliver(|| {
+                check_live_window("Browser", Some("Docs".into()))?;
+                // A window that gives no title now was judged when it was read.
+                check_live_window("Browser", None)?;
+                assert!(check_live_window("Browser", Some("Bank".into())).is_err());
+                Ok::<_, AutomationError>(())
+            })
+            .unwrap();
+    }
+
     #[test]
     fn disabled_boot_does_not_admit_runs_or_emit_an_emergency_stop() {
         let control = ExecutionControl::with_enabled(false);

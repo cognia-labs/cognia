@@ -249,7 +249,7 @@
       "title": "动作级策略"
     },
     "saving": "保存中…",
-    "stageAdmitDescription": "在「白名单」层级下生效。两个列表都为空时，任何目标都可准入；一旦有条目，目标只要命中其中任意一条即可准入。",
+    "stageAdmitDescription": "除「关闭」外的所有层级都会检查，对照的是调用实际操作的应用。两个列表都为空时，任何目标都可准入；一旦有条目，目标只要命中其中任意一条即可准入。",
     "stageAdmitTitle": "第 1 阶段 · 准入",
     "stageRestrictDescription": "在你批准之后，对 Computer Use 调用生效。你填写的每一个列表都必须命中，因此它收窄的是一个已经准入的调用能做什么。这里的模式是正则表达式，不是上面那种通配符。",
     "stageRestrictTitle": "第 2 阶段 · 限制",
@@ -335,6 +335,7 @@
   },
   "consent": {
     "actions": {
+      "allowForAppLabel": "接下来不再询问对 {app} 的操作：",
       "allowForLabel": "接下来不再询问：",
       "allowForMinutes": "{minutes} 分钟",
       "allowOnce": "本次允许",

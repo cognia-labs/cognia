@@ -249,7 +249,7 @@
       "title": "Per-action policy"
     },
     "saving": "Saving…",
-    "stageAdmitDescription": "Consulted under the Whitelist tier. Leaving both lists empty admits every target. With entries, a target is admitted when it matches ANY one of them.",
+    "stageAdmitDescription": "Checked on every tier except Off, against the application the call really works on. Leaving both lists empty admits every target. With entries, a target is admitted when it matches ANY one of them.",
     "stageAdmitTitle": "Stage 1 — admission",
     "stageRestrictDescription": "Applied to Computer Use calls after you approve them. Every list you fill in has to match, so these narrow what an already-admitted call may do. Patterns here are regular expressions, not the wildcards used above.",
     "stageRestrictTitle": "Stage 2 — restrictions",
@@ -335,6 +335,7 @@
   },
   "consent": {
     "actions": {
+      "allowForAppLabel": "Stop asking about {app} for:",
       "allowForLabel": "Stop asking for:",
       "allowForMinutes": "{minutes} min",
       "allowOnce": "Allow once",

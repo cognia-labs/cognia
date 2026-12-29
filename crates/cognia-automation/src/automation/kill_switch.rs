@@ -326,6 +326,7 @@ mod tests {
                 window_title: None,
                 command_detail: None,
                 session_key: None,
+                desktop: None,
             };
             broker
                 .request_with_emitter(prompt, 60_000, None, |_| Ok(()))

@@ -14,6 +14,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::automation::instruction_pack::{InstructionPack, InstructionPackRegistry};
+use crate::automation::permission::TargetMeta;
 use crate::automation::platform::shared::screenshot as shared_screenshot;
 use crate::automation::platform::shared::tree_shape::{self, TreeCut};
 use crate::automation::types::{
@@ -603,6 +604,43 @@ pub(crate) struct PreparedAction {
     pub max_depth: Option<u32>,
 }
 
+/// The application and the window below `root`, as the access rules name them.
+pub(crate) fn target_meta(app: &ResolvedApplication, root: Option<&ElementInfo>) -> TargetMeta {
+    TargetMeta {
+        process_name: Some(app.display_name.clone()),
+        window_title: root.and_then(|root| root.window_title.clone().or_else(|| root.name.clone())),
+    }
+}
+
+/// The places on the screen `request` would act at: under a point, in the
+/// middle of a control, and where a drag ends.
+pub(crate) fn action_points(
+    surface: &UiSurface,
+    request: &ActionRequest,
+    element: Option<&ElementInfo>,
+) -> Result<Vec<Point>, SessionError> {
+    let on_picture = matches!(request.target, ActionTarget::Pixel { .. });
+    let mut points = Vec::with_capacity(2);
+    match &request.target {
+        ActionTarget::Pixel { target } => {
+            points.push(pixel_to_global_point(surface, target.point)?);
+        }
+        ActionTarget::Element { .. } => points.extend(
+            element
+                .and_then(|element| element.bounding_rect)
+                .map(tree_shape::rect_center),
+        ),
+    }
+    if let UiAction::Drag { to, .. } = &request.action {
+        points.push(if on_picture {
+            pixel_to_global_point(surface, *to)?
+        } else {
+            *to
+        });
+    }
+    Ok(points)
+}
+
 /// What an observation made right after an action found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AfterAction {
@@ -628,6 +666,16 @@ impl UiSessionManager {
 
     pub(crate) fn holds(&self, session_id: &str) -> bool {
         self.sessions.contains_key(session_id)
+    }
+
+    /// What the kept observation of `session_id` is of.
+    pub(crate) fn target_of(&self, session_id: &str) -> Option<TargetMeta> {
+        self.sessions.get(session_id).map(|record| {
+            target_meta(
+                &record.current.app,
+                record.canonical.first().map(|root| &root.element),
+            )
+        })
     }
 
     /// Release what nobody can use any more, and beyond the limits the sessions
@@ -832,23 +880,32 @@ impl UiSessionManager {
                 });
         let mut unique_since = HashMap::with_capacity(canonical.len());
         if cut.is_none() {
+            let mut places = HashMap::with_capacity(canonical.len());
             let mut shared = std::collections::HashSet::new();
-            for node in &canonical {
-                if unique_since
-                    .insert(node.fingerprint.clone(), revision)
-                    .is_some()
-                {
+            for (index, node) in canonical.iter().enumerate() {
+                if places.insert(node.fingerprint.as_str(), index).is_some() {
                     shared.insert(node.fingerprint.as_str());
                 }
             }
-            unique_since.retain(|shape, _| !shared.contains(shape.as_str()));
-            for (shape, since) in &mut unique_since {
-                if let Some(earlier) = previous
-                    .as_ref()
-                    .and_then(|record| record.unique_since.get(shape))
-                {
-                    *since = *earlier;
-                }
+            places.retain(|shape, _| !shared.contains(shape));
+            let now = Surroundings::of(&canonical);
+            let before = previous.as_ref().map(|record| {
+                let places: HashMap<&str, usize> = record
+                    .canonical
+                    .iter()
+                    .enumerate()
+                    .map(|(index, node)| (node.fingerprint.as_str(), index))
+                    .collect();
+                (record, Surroundings::of(&record.canonical), places)
+            });
+            for (shape, index) in places {
+                let since = before.as_ref().and_then(|(record, before, places)| {
+                    let since = record.unique_since.get(shape)?;
+                    before
+                        .are_left_in(*places.get(shape)?, &now, index)
+                        .then_some(*since)
+                });
+                unique_since.insert(shape.to_owned(), since.unwrap_or(revision));
             }
         }
         let baseline = match previous {
@@ -1242,8 +1299,19 @@ pub(crate) struct ActionPreview {
     /// One-based position of `element` among the controls with its role and name.
     pub position: Option<(usize, usize)>,
     pub point: Option<Point>,
+    /// The places on the screen the action would act at.
+    pub acts_at: Vec<Point>,
     /// How long the observation stays usable for this target.
     pub usable_for: Duration,
+}
+
+impl ActionPreview {
+    pub(crate) fn target(&self) -> TargetMeta {
+        TargetMeta {
+            process_name: Some(self.app.display_name.clone()),
+            window_title: self.window_title.clone(),
+        }
+    }
 }
 
 impl UiSessionManager {
@@ -1281,12 +1349,15 @@ impl UiSessionManager {
                 (session.smallest_node_at(point), Some(target.point))
             }
         };
+        let root = session.canonical.first().map(|root| &root.element);
         Ok(ActionPreview {
             app: session.current.app.clone(),
-            window_title: session
-                .canonical
-                .first()
-                .and_then(|root| root.element.window_title.clone()),
+            window_title: target_meta(&session.current.app, root).window_title,
+            acts_at: action_points(
+                &session.current.surface,
+                request,
+                index.map(|index| &session.canonical[index].element),
+            )?,
             within: index.and_then(|index| session.named_ancestor(index)),
             position: index.and_then(|index| session.position_among_equals(index)),
             element: index.map(|index| session.canonical[index].element.clone()),
@@ -1314,8 +1385,9 @@ impl SessionRecord {
             .filter(|index| self.canonical[*index].fingerprint == handle.fingerprint);
         let index = matches.next().ok_or(SessionError::StaleElementNotFound)?;
         // One match now is not enough. If the shape was shared, or may have
-        // been, since the handle was given out, then the element left over can
-        // be another one.
+        // been, since the handle was given out, or if what stood around it is
+        // gone, then the element left over can be another one. The snapshot
+        // the turn token came with has a new handle for it.
         let proven = self
             .unique_since
             .get(&handle.fingerprint)
@@ -1666,6 +1738,105 @@ fn application_identity(app: &ResolvedApplication) -> String {
         .or(app.path.as_ref())
         .cloned()
         .unwrap_or_else(|| app.display_name.to_lowercase())
+}
+
+/// How large the part of a tree around one element may be to count as its row,
+/// form or dialog.
+const SURROUNDINGS_MAX_NODES: usize = 40;
+
+/// Whether controls of this kind stand beside their equals: `AXRow`,
+/// `ListItem`, `table row`, `page tab`. A cell or a group does not, because the
+/// one beside it can hold the name of the row. Windows calls both the row and
+/// the cell of a grid `DataItem`, so that one counts as a cell.
+fn comes_in_lists(control_type: &str) -> bool {
+    let kind = control_type.to_ascii_lowercase();
+    !matches!(kind.as_str(), "dataitem" | "data item")
+        && [
+            "row",
+            "item",
+            "tab",
+            "option",
+            "radiobutton",
+            "radio button",
+        ]
+        .iter()
+        .any(|ending| kind.ends_with(ending))
+}
+
+/// The names that tell one `Delete` button from the one in the row that took
+/// its place.
+struct Surroundings<'n> {
+    nodes: &'n [FlatNode],
+    /// How many nodes the subtree of each node has, with the node itself. A
+    /// subtree is one piece, because a parent comes before its children.
+    sizes: Vec<usize>,
+}
+
+impl<'n> Surroundings<'n> {
+    fn of(nodes: &'n [FlatNode]) -> Self {
+        let mut sizes = vec![1usize; nodes.len()];
+        for (index, node) in nodes.iter().enumerate().rev() {
+            if let Some(parent) = node.parent_index {
+                sizes[parent] += sizes[index];
+            }
+        }
+        Self { nodes, sizes }
+    }
+
+    fn collect(&self, subtree: usize, names: &mut Vec<&'n str>) {
+        let nodes = &self.nodes[subtree..subtree + self.sizes[subtree]];
+        names.extend(
+            nodes
+                .iter()
+                .filter_map(|node| node.element.name.as_deref())
+                .map(str::trim)
+                .filter(|name| !name.is_empty()),
+        );
+    }
+
+    /// What is in the element, and what stands beside it on every level of its
+    /// row or dialog. The other rows of a list come and go without saying
+    /// anything about it, once its own row has a name.
+    fn around(&self, index: usize) -> Vec<&'n str> {
+        let mut names = Vec::new();
+        if self.sizes[index] <= SURROUNDINGS_MAX_NODES {
+            self.collect(index, &mut names);
+        }
+        let own = names.len();
+        let mut current = index;
+        while let Some(parent) = self.nodes[current].parent_index {
+            if self.sizes[parent] > SURROUNDINGS_MAX_NODES {
+                break;
+            }
+            let kind = &self.nodes[current].element.control_type;
+            let has_equals = kind.as_deref().is_some_and(comes_in_lists)
+                && (current == index || names.len() > own);
+            let mut child = parent + 1;
+            while child < parent + self.sizes[parent] {
+                if child != current
+                    && !(has_equals && self.nodes[child].element.control_type == *kind)
+                {
+                    self.collect(child, &mut names);
+                }
+                child += self.sizes[child];
+            }
+            let name = self.nodes[parent].element.name.as_deref().map(str::trim);
+            names.extend(name.filter(|name| !name.is_empty()));
+            current = parent;
+        }
+        names.sort_unstable();
+        names
+    }
+
+    /// Whether everything around the node `index` is also around `there` in
+    /// `now`. More of it is no sign of another element.
+    fn are_left_in(&self, index: usize, now: &Surroundings<'_>, there: usize) -> bool {
+        let now = now.around(there);
+        let mut now = now.iter();
+        self.around(index)
+            .into_iter()
+            .all(|name| now.find(|candidate| **candidate >= name) == Some(&name))
+    }
 }
 
 fn element_fingerprint(element: &ElementInfo, parent_index: Option<usize>) -> String {
@@ -3004,6 +3175,224 @@ mod tests {
                 .unwrap();
             assert_eq!(prepared.element.unwrap().element_ref.0, "row-b");
         }
+    }
+
+    #[test]
+    fn a_handle_does_not_move_to_the_row_that_took_the_place_of_its_own() {
+        let row = |title: &str| {
+            let mut row = button(title, title);
+            row.control_type = Some("row".into());
+            row.name = None;
+            let mut label = button(title, &format!("label-{title}"));
+            label.control_type = Some("text".into());
+            let mut actions = button("actions", "actions");
+            actions.name = None;
+            actions.control_type = Some("group".into());
+            actions.children = Some(vec![button("Edit", "edit"), button("Delete", title)]);
+            row.children = Some(vec![label, actions]);
+            row
+        };
+        let list = |rows: Vec<ElementInfo>| {
+            let mut list = button("Invoices", "list");
+            list.control_type = Some("list".into());
+            list.children = Some(rows);
+            window_with(vec![list])
+        };
+        for (after, moved) in [
+            (vec![row("B")], true),
+            // Only more than before: the row is still there.
+            (vec![button("Note", "note"), row("A")], false),
+        ] {
+            let mut sessions = UiSessionManager::default();
+            let first = sessions.record_state(list(vec![row("A")])).unwrap();
+            let last = sessions.record_state(list(after)).unwrap();
+            let delete = |state: &UiStateRevision| {
+                let node = state
+                    .tree
+                    .nodes
+                    .iter()
+                    .find(|node| node.element.name.as_deref() == Some("Delete"));
+                node.unwrap().handle.clone()
+            };
+            let result =
+                sessions.prepare_action(&click(&last.turn_token, &delete(&first)), "turn:test");
+            assert_eq!(
+                result.err(),
+                moved.then_some(SessionError::StaleElementAmbiguous)
+            );
+            if moved {
+                // The new row's own handle works with the same token.
+                sessions
+                    .prepare_action(&click(&last.turn_token, &delete(&last)), "turn:test")
+                    .unwrap();
+            }
+        }
+    }
+
+    /// The name of a row can stand in a part of the same kind as the part that
+    /// holds the button, or be a button itself.
+    #[test]
+    fn a_row_is_told_apart_by_parts_of_any_kind() {
+        let part = |kind: &str, children: Vec<ElementInfo>| {
+            let mut part = button("", kind);
+            part.name = None;
+            part.control_type = Some(kind.into());
+            part.children = Some(children);
+            part
+        };
+        let text = |title: &str| {
+            let mut text = button(title, title);
+            text.control_type = Some("text".into());
+            text
+        };
+        let delete = || button("Delete", "delete");
+        let layouts: [&dyn Fn(&str) -> Vec<ElementInfo>; 7] = [
+            &|title| {
+                vec![part(
+                    "AXRow",
+                    vec![
+                        part("AXCell", vec![text(title)]),
+                        part("AXCell", vec![delete()]),
+                    ],
+                )]
+            },
+            &|title| {
+                vec![part(
+                    "AXGroup",
+                    vec![
+                        part("AXGroup", vec![text(title)]),
+                        part("AXGroup", vec![delete()]),
+                    ],
+                )]
+            },
+            // A picture beside the button is no name of the row.
+            &|title| {
+                vec![part(
+                    "table row",
+                    vec![
+                        part("table cell", vec![text(title)]),
+                        part("table cell", vec![text("trash"), delete()]),
+                    ],
+                )]
+            },
+            &|title| vec![part("ListItem", vec![button(title, title), delete()])],
+            // Cells without a row around them.
+            &|title| {
+                vec![
+                    part("DataItem", vec![text(title)]),
+                    part("DataItem", vec![delete()]),
+                ]
+            },
+            // `Edit` beside `Delete` does not name the row either.
+            &|title| {
+                vec![
+                    part("DataItem", vec![text(title)]),
+                    part("DataItem", vec![button("Edit", "edit"), delete()]),
+                ]
+            },
+            &|title| {
+                vec![part(
+                    "DataItem",
+                    vec![
+                        part("DataItem", vec![text(title)]),
+                        part("DataItem", vec![button("Edit", "edit"), delete()]),
+                    ],
+                )]
+            },
+        ];
+        for (layout, row) in layouts.iter().enumerate() {
+            for (after, moved) in [("A", false), ("B", true)] {
+                let mut sessions = UiSessionManager::default();
+                let first = sessions.record_state(window_with(row("A"))).unwrap();
+                let last = sessions.record_state(window_with(row(after))).unwrap();
+                let old = first
+                    .tree
+                    .nodes
+                    .iter()
+                    .find(|node| node.element.name.as_deref() == Some("Delete"))
+                    .unwrap();
+                assert_eq!(
+                    sessions
+                        .prepare_action(&click(&last.turn_token, &old.handle), "turn:test")
+                        .err(),
+                    moved.then_some(SessionError::StaleElementAmbiguous),
+                    "layout {layout} after {after}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_control_outlives_the_other_rows_of_its_list() {
+        let row = |title: &str| {
+            let mut row = button(title, title);
+            row.control_type = Some("row".into());
+            row.children = Some(vec![button(&format!("Open {title}"), title)]);
+            row
+        };
+        let mut sessions = UiSessionManager::default();
+        let first = sessions
+            .record_state(window_with(vec![row("A"), row("B")]))
+            .unwrap();
+        let last = sessions
+            .record_state(window_with(vec![row("C"), row("B")]))
+            .unwrap();
+        let old = &first.tree.nodes[4];
+        assert_eq!(old.element.name.as_deref(), Some("Open B"));
+        let prepared = sessions
+            .prepare_action(&click(&last.turn_token, &old.handle), "turn:test")
+            .unwrap();
+        assert_eq!(prepared.element.unwrap().element_ref.0, "B");
+    }
+
+    #[test]
+    fn a_question_that_was_replaced_takes_its_buttons_along() {
+        let dialog = |question: &str| {
+            let mut text = button(question, "question");
+            text.control_type = Some("text".into());
+            window_with(vec![
+                text,
+                button("Delete", "delete"),
+                button("Cancel", "cancel"),
+            ])
+        };
+        let mut sessions = UiSessionManager::default();
+        let first = sessions.record_state(dialog("Delete draft?")).unwrap();
+        let last = sessions.record_state(dialog("Delete account?")).unwrap();
+        assert_eq!(
+            sessions
+                .prepare_action(
+                    &click(&last.turn_token, &first.tree.nodes[2].handle),
+                    "turn:test"
+                )
+                .unwrap_err(),
+            SessionError::StaleElementAmbiguous
+        );
+    }
+
+    #[test]
+    fn a_large_part_of_the_window_does_not_count_as_the_surroundings_of_a_control() {
+        let window = |clock: &str| {
+            let mut toolbar = button("Toolbar", "toolbar");
+            toolbar.children = Some(vec![button("Save", "save")]);
+            let mut log = button("Log", "log");
+            log.children = Some(
+                (0..SURROUNDINGS_MAX_NODES)
+                    .map(|line| button(&format!("{clock} {line}"), &format!("line-{line}")))
+                    .collect(),
+            );
+            window_with(vec![toolbar, log])
+        };
+        let mut sessions = UiSessionManager::default();
+        let first = sessions.record_state(window("10:00")).unwrap();
+        let last = sessions.record_state(window("10:01")).unwrap();
+        let prepared = sessions
+            .prepare_action(
+                &click(&last.turn_token, &first.tree.nodes[2].handle),
+                "turn:test",
+            )
+            .unwrap();
+        assert_eq!(prepared.element.unwrap().element_ref.0, "save");
     }
 
     #[test]

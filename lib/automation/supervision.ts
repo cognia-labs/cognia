@@ -78,7 +78,10 @@ export async function readAutomationHistory(limit: number): Promise<AutomationHi
  * just a pause. Previously granted "don't ask again" windows are gone and the
  * next call prompts again. Remote callers need the remote-control capability,
  * the same one the consent reply needs, and get a 403 without it.
+ *
+ * Resolves with the reason when the stop could not be saved: it is in force,
+ * and automation may be on again after the host restarts.
  */
-export async function haltAutomation(): Promise<void> {
-  await desktop.killSwitch()
+export async function haltAutomation(): Promise<string | undefined> {
+  return (await desktop.killSwitch())?.saveError
 }

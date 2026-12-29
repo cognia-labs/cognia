@@ -20,14 +20,14 @@ use parking_lot::Mutex;
 
 use super::host::AppHandle;
 
-use super::audit::{AuditAction, AuditEntry, AuditRing, Decision as AuditDecision};
+use super::audit::{ActionOutcome, AuditAction, AuditEntry, AuditRing, Decision as AuditDecision};
 use super::commands::{emit_audit, err_to_string, now_ms, AutomationState};
 use super::consent::action::ActionVerb;
 use super::consent::{
     ConsentAction, ConsentBroker, ConsentDetails, ConsentRequestEvent, ConsentThumbnail,
 };
 use super::cua_route;
-use super::execution::{self, Admission};
+use super::execution::{self, Admission, TargetRule};
 use super::permission::{
     maybe_upgrade_to_consent, strict_window_command, Call, ConsentPrompt, Decision, PermissionGate,
     RateKey, Surface, TargetMeta, Tier, MIN_CONSENT_TIMEOUT_MS,
@@ -351,6 +351,27 @@ fn rate_key(command: &str, target: &TargetMeta, gctx: &GateContext) -> RateKey {
     }
 }
 
+/// Commands that work on one application without saying which process it is.
+fn finds_its_target(command: &str) -> bool {
+    matches!(
+        command,
+        "get_app_state" | "perform_action" | "query_elements" | "expand_element" | "zoom"
+    )
+}
+
+/// The per-action policy, as an error the audit log can tell apart.
+fn check_policy(policy: &PolicyState, facts: &ActionFacts<'_>) -> Result<()> {
+    if policy.is_empty() {
+        return Ok(());
+    }
+    match policy.evaluate(facts) {
+        PolicyDecision::Allow => Ok(()),
+        PolicyDecision::Deny { reason } => Err(AutomationError::PermissionDenied {
+            reason: format!("{POLICY_DENY}{reason}"),
+        }),
+    }
+}
+
 /// The desktops a prompt can describe and show.
 #[derive(Clone, Copy)]
 struct Desktops<'a> {
@@ -390,9 +411,9 @@ impl Desktops<'_> {
         &self,
         remote: Option<&str>,
         request: &ActionRequest,
-    ) -> Result<Option<ActionPreview>> {
+    ) -> Result<ActionPreview> {
         match remote {
-            None => self.local.preview_action(request.clone()).await.map(Some),
+            None => self.local.preview_action(request.clone()).await,
             Some(id) => self
                 .sandboxes
                 .agent_view(id)
@@ -400,7 +421,6 @@ impl Desktops<'_> {
                 .looks()
                 .sessions
                 .preview_action(request)
-                .map(Some)
                 .map_err(map_session_error),
         }
     }
@@ -476,6 +496,36 @@ impl AuditRow<'_> {
 const POLICY_DENY: &str = "policy_deny: ";
 
 impl Pipeline<'_> {
+    /// The access rules for a call whose target the gate does not know. They are
+    /// about this computer. A sandbox call only reports what it worked on.
+    fn target_rule(&self, gctx: &GateContext) -> TargetRule {
+        if gctx.remote.is_some() {
+            return TargetRule::new(|_, _| Ok(()));
+        }
+        let (gate, policy) = (self.gate.clone(), self.policy.clone());
+        let (surface, plugin_id) = (gctx.surface, gctx.plugin_id.clone());
+        let target_url = gctx.target_url.clone();
+        TargetRule::new(move |target, points| {
+            if !gate.admits(surface, plugin_id.as_deref(), target) {
+                return Err(AutomationError::WhitelistMiss);
+            }
+            if surface != Surface::ComputerUse {
+                return Ok(());
+            }
+            let facts = |point: Option<&Point>| ActionFacts {
+                process_name: target.process_name.as_deref(),
+                window_title: target.window_title.as_deref(),
+                target_url: target_url.as_deref(),
+                click_x: point.map(|point| point.x),
+                click_y: point.map(|point| point.y),
+            };
+            check_policy(&policy, &facts(None))?;
+            points
+                .iter()
+                .try_for_each(|point| check_policy(&policy, &facts(Some(point))))
+        })
+    }
+
     async fn run<T, F, Fut>(&self, gctx: GateContext, command: &str, do_call: F) -> Result<T>
     where
         F: FnOnce() -> Fut,
@@ -510,25 +560,27 @@ impl Pipeline<'_> {
             started: Instant::now(),
         };
 
+        let rule = self
+            .admission
+            .filter(|_| finds_its_target(command))
+            .map(|_| Arc::new(self.target_rule(&gctx)));
+        let judged_by_worker = rule.is_some() && gctx.remote.is_none();
+
         // Both entry points of the local window picker are subject to T5.
         let policy_check = || -> Result<()> {
-            let refusal = if strict_window {
+            if strict_window {
                 // Normal policy denials can include a raw title or URL.
-                (!self.policy.allows_window(&gctx.facts()))
-                    .then(|| "window target not allowed".to_owned())
-            } else if surface != Surface::ComputerUse || self.policy.is_empty() {
-                None
-            } else {
-                match self.policy.evaluate(&gctx.facts()) {
-                    PolicyDecision::Allow => None,
-                    PolicyDecision::Deny { reason } => Some(reason),
+                if self.policy.allows_window(&gctx.facts()) {
+                    Ok(())
+                } else {
+                    Err(AutomationError::PermissionDenied {
+                        reason: format!("{POLICY_DENY}window target not allowed"),
+                    })
                 }
-            };
-            match refusal {
-                None => Ok(()),
-                Some(reason) => Err(AutomationError::PermissionDenied {
-                    reason: format!("{POLICY_DENY}{reason}"),
-                }),
+            } else if surface != Surface::ComputerUse || judged_by_worker {
+                Ok(())
+            } else {
+                check_policy(self.policy, &gctx.facts())
             }
         };
 
@@ -571,7 +623,13 @@ impl Pipeline<'_> {
             Decision::Deny(error) => return Err(row.deny(error)),
             Decision::Allow => None,
             Decision::RequireConsent { prompt } => {
-                match self.ask(&gctx, &call, prompt, strict_window).await {
+                let asked = self
+                    .ask(&gctx, &call, prompt, strict_window, rule.as_deref())
+                    .await;
+                if let Some(found) = rule.as_ref().and_then(|rule| rule.found()) {
+                    row.target = found;
+                }
+                match asked {
                     Ok(waited) => Some(waited),
                     Err(error) => return Err(row.deny(error)),
                 }
@@ -617,9 +675,26 @@ impl Pipeline<'_> {
             }
             None => (renewed, None),
         };
+        let admission = match (rule.clone(), self.admission) {
+            (Some(rule), Some(original)) => Some(
+                admission
+                    .as_ref()
+                    .unwrap_or(original)
+                    .with_target_rule(rule),
+            ),
+            _ => admission,
+        };
         let result = match admission {
             Some(admission) => admission.scope(do_call()).await,
             None => do_call().await,
+        };
+        let refused = rule.as_ref().is_some_and(|rule| rule.refused());
+        if let Some(found) = rule.and_then(|rule| rule.found()) {
+            row.target = found;
+        }
+        let result = match result {
+            Err(error) if refused => return Err(row.deny(error)),
+            result => result,
         };
 
         if let Some(action) = gctx.delivery.0.lock().take() {
@@ -628,7 +703,16 @@ impl Pipeline<'_> {
             }
             row.action = Some(AuditAction::delivered(row.action.take(), &action));
         }
+        // The rules can also end an action between two inputs. What was sent by
+        // then was let through.
+        let nothing_sent = row.action.as_ref().map_or(true, |action| {
+            matches!(action.outcome, None | Some(ActionOutcome::NotSent))
+        });
         let (decision, reason) = match approved_after {
+            _ if refused && nothing_sent => (
+                AuditDecision::Deny,
+                row.action.as_ref().and_then(|action| action.detail.clone()),
+            ),
             Some(_) => (AuditDecision::Consent, Some("user consented".to_owned())),
             None => (AuditDecision::Allow, None),
         };
@@ -655,6 +739,7 @@ impl Pipeline<'_> {
         call: &Call<'_>,
         mut prompt: ConsentPrompt,
         strict_window: bool,
+        rule: Option<&TargetRule>,
     ) -> Result<Duration> {
         // The gate sees neither the payload nor the conversation.
         if prompt.command_detail.is_none() {
@@ -680,7 +765,26 @@ impl Pipeline<'_> {
             };
         }
 
-        // Nothing is looked up or captured for a call nobody has to look at.
+        // A grant is for one application on one desktop, so both come first. The
+        // rules do too: nobody is asked about a call they already forbid.
+        let action = self.desktops.zip(gctx.action.as_ref());
+        let preview = match action {
+            Some((desktops, request)) => Some((
+                desktops.preview(gctx.remote.as_deref(), request).await?,
+                request,
+            )),
+            None => None,
+        };
+        prompt.desktop = gctx.remote.clone();
+        if let Some((preview, _)) = &preview {
+            let target = preview.target();
+            prompt.process_name = target.process_name.clone();
+            prompt.window_title = target.window_title.clone();
+            if let Some(rule) = rule {
+                rule.check(target, &preview.acts_at)?;
+            }
+        }
+        // Nothing is captured for a call nobody has to look at.
         if self.consent.has_session_grant(&prompt) {
             return Ok(Duration::ZERO);
         }
@@ -691,20 +795,16 @@ impl Pipeline<'_> {
         };
         if let Some(desktops) = self.desktops {
             let mut expires = None;
-            if let Some(request) = &gctx.action {
-                if let Some(preview) = desktops.preview(gctx.remote.as_deref(), request).await? {
-                    // An approval must not come after the observation it is
-                    // about has expired. The local backend checks an element
-                    // again before it acts, so only a bare point is bound to
-                    // the age of the picture it was read from.
-                    if gctx.remote.is_some() || matches!(request.target, ActionTarget::Pixel { .. })
-                    {
-                        expires = Some(
-                            Instant::now() + preview.usable_for.saturating_sub(DELIVERY_MARGIN),
-                        );
-                    }
-                    details.action = Some(ConsentAction::describe(&request.action, &preview));
+            if let Some((preview, request)) = &preview {
+                // An approval must not come after the observation it is
+                // about has expired. The local backend checks an element
+                // again before it acts, so only a bare point is bound to
+                // the age of the picture it was read from.
+                if gctx.remote.is_some() || matches!(request.target, ActionTarget::Pixel { .. }) {
+                    expires =
+                        Some(Instant::now() + preview.usable_for.saturating_sub(DELIVERY_MARGIN));
                 }
+                details.action = Some(ConsentAction::describe(&request.action, preview));
             }
             // Capture before prompting so the approver sees the screen as it
             // stands at decision time. A failed or oversized capture means a
@@ -796,6 +896,7 @@ mod tests {
                 window_title: Some("x".repeat(512)),
                 command_detail: Some("y".repeat(2048)),
                 session_key: Some("z".repeat(128)),
+                desktop: None,
             },
             timeout_ms: 90_000,
             one_shot: false,
@@ -1325,25 +1426,202 @@ mod tests {
             serde_json::json!({ "verb": "rightClick", "outcome": "sent" })
         );
 
-        // A standing grant is looked up first: nothing is captured or described
-        // for a call that nobody has to look at.
-        let gctx = click_in(&registry).await;
-        rig.consent.allow_for_test(&ConsentPrompt {
-            command: "perform_action".into(),
-            surface: Surface::ComputerUse,
-            plugin_id: None,
-            process_name: None,
-            window_title: None,
-            command_detail: None,
-            session_key: Some("chat".into()),
-        });
-        let before = calls.lock().len();
-        pipeline
-            .run(gctx, "perform_action", || async { Ok(()) })
+        // A standing grant is looked up first: nothing is captured for a call
+        // that nobody has to look at.
+        let mut granted = event.prompt.clone();
+        assert_eq!(granted.window_title.as_deref(), Some("Desktop"));
+        granted.desktop = Some("box".into());
+        for (desktop, prompts) in [
+            (None, 1),
+            (Some("other".to_owned()), 1),
+            (Some("box".into()), 0),
+        ] {
+            let gctx = click_in(&registry).await;
+            rig.consent.revoke_all();
+            rig.consent.allow_for_test(&ConsentPrompt {
+                desktop: desktop.clone(),
+                ..granted.clone()
+            });
+            let before = calls.lock().len();
+            pipeline
+                .run(gctx, "perform_action", || async { Ok(()) })
+                .await
+                .unwrap();
+            // A grant for this computer or for another sandbox is no answer.
+            assert_eq!(shown.lock().drain(..).count(), prompts, "{desktop:?}");
+            assert_eq!(calls.lock().len() == before, prompts == 0);
+        }
+        handle.shutdown().await;
+    }
+
+    /// A click on the fixture application, observed as `session`.
+    async fn click_on_this_computer(handle: &AutomationHandle, session: &str) -> GateContext {
+        use crate::automation::session::{ActionStrategy, UiAction};
+        let state = handle
+            .get_app_state(
+                session.into(),
+                "turn".into(),
+                crate::automation::session::AppLocator::DisplayName {
+                    display_name: "Notes".into(),
+                },
+                Default::default(),
+                false,
+                super::super::permission::ScreenshotScalingSettings {
+                    enabled: false,
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
-        assert_eq!(calls.lock().len(), before);
+        GateContext {
+            action: Some(ActionRequest {
+                turn_token: state.turn_token.clone(),
+                target: ActionTarget::Element {
+                    handle: state.tree.nodes[0].handle.clone(),
+                },
+                action: UiAction::Click {
+                    button: None,
+                    count: None,
+                },
+                strategy: ActionStrategy::Auto,
+            }),
+            session_key: Some("chat".into()),
+            ..GateContext::new(Surface::ComputerUse)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_grant_covers_the_application_that_was_shown_and_no_other() {
+        let (rig, shown) = Rig::new(Tier::PerCall).approving();
+        let handle = super::super::worker::Worker::spawn(|| {
+            Box::new(super::super::worker::tests::StateFixtureBackend::default())
+        });
+        let registry = CuaSandboxRegistry::default();
+        let (_, screens) = screens();
+        let admission = handle.execution_control().admit(None, None, false).unwrap();
+        let pipeline = Pipeline {
+            desktops: Some(Desktops {
+                local: &handle,
+                sandboxes: &registry,
+                screens: &screens,
+            }),
+            admission: Some(&admission),
+            ..rig.pipeline()
+        };
+        for (granted, prompts) in [(Some("Mail"), 1), (None, 1), (Some("Notes"), 0)] {
+            rig.consent.revoke_all();
+            rig.consent.allow_for_test(&ConsentPrompt {
+                command: "perform_action".into(),
+                surface: Surface::ComputerUse,
+                plugin_id: None,
+                process_name: granted.map(str::to_owned),
+                window_title: None,
+                command_detail: None,
+                session_key: Some("chat".into()),
+                desktop: None,
+            });
+            let gctx = click_on_this_computer(&handle, "grants").await;
+            admission
+                .scope(pipeline.run(gctx, "perform_action", || async { Ok(()) }))
+                .await
+                .unwrap();
+            let asked: Vec<_> = shown.lock().drain(..).collect();
+            assert_eq!(asked.len(), prompts, "{granted:?}");
+            for event in asked {
+                assert_eq!(event.prompt.process_name.as_deref(), Some("Notes"));
+                assert_eq!(event.prompt.window_title.as_deref(), Some("Notes"));
+            }
+            // Asked or not, the log says where it happened.
+            assert_eq!(rig.last_row().process_name.as_deref(), Some("Notes"));
+        }
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn nobody_is_asked_about_an_application_the_rules_leave_out() {
+        let (rig, shown) = Rig::new(Tier::PerCall).approving();
+        rig.gate
+            .update(|settings| settings.whitelist.process_names = vec!["WeChat".into()]);
+        let handle = super::super::worker::Worker::spawn(|| {
+            Box::new(super::super::worker::tests::StateFixtureBackend::default())
+        });
+        let registry = CuaSandboxRegistry::default();
+        let (_, screens) = screens();
+        let admission = handle.execution_control().admit(None, None, false).unwrap();
+        let pipeline = Pipeline {
+            desktops: Some(Desktops {
+                local: &handle,
+                sandboxes: &registry,
+                screens: &screens,
+            }),
+            admission: Some(&admission),
+            ..rig.pipeline()
+        };
+        let gctx = click_on_this_computer(&handle, "rules").await;
+        let result: Result<()> = admission
+            .scope(pipeline.run(gctx, "perform_action", || async {
+                panic!("ran against the rules")
+            }))
+            .await;
+        assert!(matches!(result, Err(AutomationError::WhitelistMiss)));
         assert!(shown.lock().is_empty());
+        let row = rig.last_row();
+        assert_eq!(row.decision, AuditDecision::Deny);
+        assert_eq!(row.process_name.as_deref(), Some("Notes"));
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_action_the_rules_end_during_delivery_is_in_the_audit_log() {
+        use crate::automation::session::{ActionStatus, DeliveryDisposition};
+        let rig = Rig::new(Tier::Whitelist);
+        rig.gate
+            .update(|settings| settings.whitelist.process_names = vec!["Notes".into()]);
+        let handle = local();
+        let admission = handle.execution_control().admit(None, None, false).unwrap();
+        let pipeline = Pipeline {
+            admission: Some(&admission),
+            ..rig.pipeline()
+        };
+        for (disposition, status, decision, outcome) in [
+            (
+                DeliveryDisposition::NotDelivered,
+                ActionStatus::Refused,
+                AuditDecision::Deny,
+                ActionOutcome::NotSent,
+            ),
+            (
+                DeliveryDisposition::Uncertain,
+                ActionStatus::Unknown,
+                AuditDecision::Allow,
+                ActionOutcome::Uncertain,
+            ),
+        ] {
+            let gctx = GateContext::new(Surface::ComputerUse);
+            let delivery = gctx.delivery.clone();
+            admission
+                .scope(pipeline.run(gctx, "perform_action", || async {
+                    let refusal = execution::check_call_target(TargetMeta {
+                        process_name: Some("Bank".into()),
+                        window_title: None,
+                    });
+                    delivery.set(&super::super::audit::tests::result(
+                        Some(disposition),
+                        status,
+                        Some(&refusal.unwrap_err().to_string()),
+                    ));
+                    Ok(())
+                }))
+                .await
+                .unwrap();
+            let row = rig.last_row();
+            assert_eq!(row.decision, decision);
+            assert_eq!(row.process_name.as_deref(), Some("Bank"));
+            let action = row.action.unwrap();
+            assert_eq!(action.outcome, Some(outcome));
+            assert!(action.detail.is_some());
+        }
+        assert_eq!(rig.audit.len(), 2);
         handle.shutdown().await;
     }
 

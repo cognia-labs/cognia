@@ -33,6 +33,7 @@
     "unreachableTitle": "没有可查看的主机",
     "countsScope": "最近 {count, number} 次调用",
     "historyFailed": "主机没有返回最近的决策。停止功能不受影响。",
-    "haltNotDone": "自动化没有停止：{error}"
+    "haltNotDone": "自动化没有停止：{error}",
+    "haltNotSaved": "自动化现在已停止，但主机没能保存这次停止。主机重启后，自动化可能会恢复运行。{error}"
   }
 }

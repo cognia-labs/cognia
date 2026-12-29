@@ -254,6 +254,7 @@ impl AutomationBackend for AxBackend {
         }) {
             return Err(AutomationError::PermissionDenied { reason });
         }
+        crate::automation::execution::check_live_window(&target.app.display_name, live_title)?;
         if matches!(kind, TargetActionKind::Pointer | TargetActionKind::Keyboard) {
             validate_live_surface(target.surface, &live_surface)?;
             if raw::system_wide_focused_pid() != Some(target.app.process_id)

@@ -134,4 +134,44 @@ describe("useDecisionHold", () => {
     rerender(<Harness id="b" />)
     expect(screen.getByRole("button", { name: "beside" })).toHaveFocus()
   })
+
+  describe("beside another overlay in the same corner", () => {
+    function Both({ first, second }: { first?: string; second?: string }) {
+      return (
+        <>
+          <Harness id={first} answered={first === undefined ? "a" : undefined} />
+          <Harness id={second} />
+        </>
+      )
+    }
+
+    it.each<[string, string | undefined]>([
+      ["was under the answered prompt all along", "b"],
+      ["opens after it", undefined],
+    ])("holds a prompt that %s", (_name, under) => {
+      const { rerender } = render(<Both first="a" second={under} />)
+      rerender(<Both second={under} />)
+      rerender(<Both second="b" />)
+      // The second half of a double-click on "a".
+      pointer("pointerdown", 150, 150)
+      expect(allow("b")).toBeDisabled()
+      pointer("pointermove", 20, 20)
+      expect(allow("b")).toBeEnabled()
+    })
+
+    it("forgets the other overlay's prompt after a press elsewhere", () => {
+      const { rerender } = render(<Both first="a" />)
+      rerender(<Both />)
+      pointer("pointerdown", 20, 20, "touch")
+      rerender(<Both second="b" />)
+      expect(allow("b")).toBeEnabled()
+    })
+
+    it("does not hold on to an overlay that is gone", () => {
+      const other = render(<Harness id="a" />)
+      other.unmount()
+      render(<Harness id="b" />)
+      expect(allow("b")).toBeEnabled()
+    })
+  })
 })
