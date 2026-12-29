@@ -1,6 +1,6 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { keepSavedState, oneOf, persistLocalStorage, restoreFields } from "@/stores/persist-storage"
 import { initialState } from "./initial-state"
 import { createExternalAgentActionsSlice } from "./slices/actions.slice"
 import type { ExternalAgentStore } from "./types"
@@ -27,6 +27,34 @@ export const useExternalAgentStore = create<ExternalAgentStore>()(
     {
       name: "cognia-external-agents",
       version: 7,
+      // Before 7 one switch turned every agent off. Read without it, agents the
+      // person had switched off would start again.
+      migrate: keepSavedState({ startOverBefore: 7 }),
+      merge: restoreFields(
+        {
+          agents: initialState.agents,
+          delegationRules: initialState.delegationRules,
+          activeAgentId: initialState.activeAgentId,
+          agentValidity: initialState.agentValidity,
+          benchmarkCapabilityMap: initialState.benchmarkCapabilityMap,
+          lastRunSnapshots: initialState.lastRunSnapshots,
+          defaultPermissionMode: initialState.defaultPermissionMode,
+          autoConnectOnStartup: initialState.autoConnectOnStartup,
+          showConnectionNotifications: initialState.showConnectionNotifications,
+          chatFailurePolicy: initialState.chatFailurePolicy,
+          overviewBannerCollapsed: initialState.overviewBannerCollapsed,
+          railGroupBy: initialState.railGroupBy,
+        },
+        {
+          activeAgentId: (saved) => (typeof saved === "string" ? saved : null),
+          defaultPermissionMode: oneOf(
+            ["default", "acceptEdits", "bypassPermissions", "plan"],
+            initialState.defaultPermissionMode
+          ),
+          chatFailurePolicy: oneOf(["fallback", "strict"], initialState.chatFailurePolicy),
+          railGroupBy: oneOf(["readiness", "runtime"], initialState.railGroupBy),
+        }
+      ),
       storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (state) => ({
         agents: state.agents,

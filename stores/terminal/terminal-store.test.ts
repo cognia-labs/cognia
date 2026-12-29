@@ -100,8 +100,15 @@ describe("dock layout state", () => {
     })
   })
 
-  it("has no migrate step, so an older version falls back to the defaults", () => {
-    expect(useTerminalStore.persist.getOptions().migrate).toBeUndefined()
+  it("brings a saved panel size back inside the bounds", () => {
+    const merge = useTerminalStore.persist.getOptions().merge!
+    const merged = merge(
+      { panelHeightPct: 400, panelWidthPct: 1, panelPosition: "left" },
+      useTerminalStore.getState()
+    )
+    expect(merged.panelHeightPct).toBe(TERMINAL_LAYOUT_BOUNDS.panelMaxPct)
+    expect(merged.panelWidthPct).toBe(TERMINAL_LAYOUT_BOUNDS.panelMinWidthPct)
+    expect(merged.panelPosition).toBe("bottom")
   })
 })
 

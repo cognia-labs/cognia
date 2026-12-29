@@ -20,7 +20,12 @@ import { create } from "zustand"
 import { persist } from "zustand/middleware"
 
 import { INCIDENT_CLIENT_STATES, type IncidentClientState } from "@/lib/diagnostic-service/types"
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  keepSavedState,
+  oneOf,
+  persistCoalescedLocalStorage,
+  restoreFields,
+} from "@/stores/persist-storage"
 import { useObservabilityStore } from "@/stores/observability/observability-store"
 import type { CrashLogLevelFilter, CrashLogSourceFilter } from "@/types/logging"
 
@@ -103,6 +108,9 @@ const DEFAULTS = {
   crashLevel: "all" as CrashLogLevelFilter,
   crashSearch: "",
 }
+
+/** The preferences a reload keeps; the crash search is not one of them. */
+const { crashSearch: _crashSearch, ...PERSISTED_DEFAULTS } = DEFAULTS
 
 function clamp(value: number, minimum: number, maximum: number): number {
   if (!Number.isFinite(value)) return DEFAULT_DETAIL_WIDTH
@@ -190,6 +198,20 @@ export const useLogWorkspaceStore = create<LogWorkspaceState>()(
     {
       name: "cognia-log-workspace-v1",
       version: 4,
+      migrate: keepSavedState(),
+      merge: restoreFields(PERSISTED_DEFAULTS, {
+        activeView: (saved) => resolveLogWorkspaceView(saved),
+        density: oneOf(["compact", "comfortable", "spacious"], DEFAULTS.density),
+        detailWidth: (saved) => clamp(saved, DETAIL_WIDTH_MIN, DETAIL_WIDTH_MAX),
+        activeSource: oneOf(["all", "desktop", "mobile"], DEFAULTS.activeSource),
+        incidentStateFilter: oneOf(INCIDENT_STATE_FILTERS, DEFAULTS.incidentStateFilter),
+        traceSubView: (saved) => resolveTraceSubView(saved),
+        crashSource: oneOf(["all", "recent", "persisted", "diagnostic"], DEFAULTS.crashSource),
+        crashLevel: oneOf(
+          ["all", "trace", "debug", "info", "warn", "error", "fatal"],
+          DEFAULTS.crashLevel
+        ),
+      }),
       storage: persistCoalescedLocalStorage({
         waitMs: 150,
         maxWaitMs: 500,

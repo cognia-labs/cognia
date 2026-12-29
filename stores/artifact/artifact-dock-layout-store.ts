@@ -16,7 +16,11 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  keepSavedState,
+  persistCoalescedLocalStorage,
+  restoreFields,
+} from "@/stores/persist-storage"
 import {
   CONTEXT_WORKBENCH_DRAWER_DEFAULT_SNAP,
   CONTEXT_WORKBENCH_DRAWER_SNAP_POINTS,
@@ -629,6 +633,9 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
         skipShallowEqual: true,
       }),
       version: 4,
+      // Before 4 the width followed a profile per panel, so a saved one is not
+      // the width of this dock.
+      migrate: keepSavedState({ startOverBefore: 4 }),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- subset persistence
       partialize: (state): any => ({
         dockSize: state.dockSize,
@@ -637,16 +644,13 @@ export const useArtifactDockLayoutStore = create<ArtifactDockLayoutState>()(
         mobileSnapPoint: state.mobileSnapPoint,
       }),
       merge: (persisted: unknown, current: ArtifactDockLayoutState) => {
-        const p = (persisted ?? {}) as Partial<PersistedArtifactDockLayoutState>
+        const restored = restoreFields<PersistedArtifactDockLayoutState>(DEFAULTS, {
+          dockSize: clampDockSize,
+          mobileSnapPoint: normalizeSnapPoint,
+        })(persisted, DEFAULTS)
         return {
           ...current,
-          dockCollapsed: p.dockCollapsed ?? current.dockCollapsed,
-          layoutVersion: p.layoutVersion ?? current.layoutVersion,
-          dockSize: clampDockSize(p.dockSize ?? current.dockSize),
-          // Added after v3 shipped, so it is absent from every layout already on
-          // disk — `normalizeSnapPoint` supplies the default rather than a
-          // `version` bump, which would have thrown away the dock width too.
-          mobileSnapPoint: normalizeSnapPoint(p.mobileSnapPoint),
+          ...restored,
           // mobileSheetOpen / userDismissed / unreadArtifact / dockSizeRequest /
           // revealIntent / workspaceSurfaceActive are runtime-only — never
           // restore them from disk.

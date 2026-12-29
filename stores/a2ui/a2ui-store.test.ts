@@ -1535,20 +1535,28 @@ describe("useA2UIStore", () => {
   })
 
   describe("persist rehydrate normalization", () => {
-    it("falls back to the defaults for an older version", async () => {
+    it("keeps the surfaces an older version saved", async () => {
       localStorage.setItem(
         "cognia-a2ui-surfaces",
         JSON.stringify({
           version: 2,
           state: {
-            surfaces: { old: { id: "old", type: "panel", rootId: "root", ready: true } },
+            surfaces: {
+              old: {
+                id: "old",
+                type: "panel",
+                rootId: "root",
+                ready: true,
+                components: { root: { id: "root", component: "Text", text: "Hi" } },
+              },
+            },
             activeSurfaceId: "old",
           },
         })
       )
       await useA2UIStore.persist.rehydrate()
-      expect(useA2UIStore.getState().surfaces).toEqual({})
-      expect(useA2UIStore.getState().activeSurfaceId).toBeNull()
+      expect(useA2UIStore.getState().surfaces.old).toMatchObject({ id: "old", ready: true })
+      expect(useA2UIStore.getState().activeSurfaceId).toBe("old")
     })
 
     it("should normalize metadata-only surface to non-ready state", async () => {

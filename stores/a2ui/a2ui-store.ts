@@ -5,7 +5,11 @@
 
 import { create } from "zustand"
 import { persist, subscribeWithSelector } from "zustand/middleware"
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  keepSavedState,
+  persistCoalescedLocalStorage,
+  restoreFields,
+} from "@/stores/persist-storage"
 import type {
   A2UISurfaceState,
   A2UISurfaceType,
@@ -1402,6 +1406,12 @@ export const useA2UIStore = create<A2UIState & A2UIActions>()(
         name: "cognia-a2ui-surfaces",
         storage: a2uiPersistStorage,
         version: 3,
+        // `normalizePersistedSurfaces` below checks every surface, whatever version saved it.
+        migrate: keepSavedState(),
+        merge: restoreFields({
+          surfaces: initialState.surfaces,
+          activeSurfaceId: initialState.activeSurfaceId,
+        }),
         onRehydrateStorage: () => (state) => {
           if (!state) {
             return

@@ -95,8 +95,21 @@ describe("device defaults", () => {
     expect(stored.state.runtimeRef).toEqual(hostRef)
   })
 
-  it("has no migrate step, so an older version falls back to the defaults", () => {
-    expect(useAgentRuntimeStore.persist.getOptions().migrate).toBeUndefined()
+  it("drops a saved lane this build cannot run", () => {
+    const merge = useAgentRuntimeStore.persist.getOptions().merge!
+    const merged = merge(
+      {
+        runtimeRef: { kind: "builtin", engine: "retired" },
+        projectRuntimeRefs: {
+          gone: { kind: "future", id: "x" },
+          unnamed: { kind: "external" },
+          kept: { kind: "external", agentId: "pi" },
+        },
+      },
+      useAgentRuntimeStore.getState()
+    )
+    expect(merged.runtimeRef).toEqual({ kind: "builtin", engine: "claude-agent-sdk" })
+    expect(merged.projectRuntimeRefs).toEqual({ kept: { kind: "external", agentId: "pi" } })
   })
 
   it("never hydrates a row cache or a live link from storage", () => {

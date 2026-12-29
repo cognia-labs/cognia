@@ -34,7 +34,11 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  keepSavedState,
+  persistCoalescedLocalStorage,
+  restoreFields,
+} from "@/stores/persist-storage"
 import { pruneByLastUsed } from "@/stores/context-workbench/context-workbench-store"
 import { isBrowserErrorUrl } from "@/lib/browser/protocol"
 import { isSandboxPreviewBootstrapUrl } from "@/lib/security/redact-credentials"
@@ -625,17 +629,16 @@ export const useDockTabsStore = create<DockTabsState>()(
       name: "cognia-dock-tabs-v1",
       storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
       version: 2,
+      migrate: keepSavedState(),
       partialize: (state) => ({
         // `touch` and `merge` already enforce `pruneByLastUsed`; memoize by
         // persisted fields so runtime-only review/browser flags never rewrite.
         bySession: memoizedPersistedDockTabs(state.bySession),
       }),
-      merge: (persisted, current) => ({
-        ...current,
-        bySession: pruneByLastUsed(
-          normalizeAll((persisted as Partial<DockTabsState> | undefined)?.bySession)
-        ),
-      }),
+      merge: restoreFields<Pick<DockTabsState, "bySession">>(
+        { bySession: {} },
+        { bySession: (saved) => pruneByLastUsed(normalizeAll(saved)) }
+      ),
     }
   )
 )

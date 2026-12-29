@@ -31,10 +31,14 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { keepSavedState, persistLocalStorage, restoreFields } from "@/stores/persist-storage"
 import type { AgentCompositionSelectionV1 } from "@cognia/agent-config-types/agent-composition"
 import { STANDARD_PRESET_ID } from "@/lib/agent/composition/preset-catalog"
-import { builtinRuntimeRef, type AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import {
+  builtinEngineOf,
+  builtinRuntimeRef,
+  type AgentRuntimeRef,
+} from "@/lib/ai/agent/runtime-catalog/types"
 import { readNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import { newChatDraftLane } from "@/lib/chat/new-chat-draft"
 
@@ -96,6 +100,34 @@ interface AgentRuntimeState {
 
 /** A thread's lane before anyone picked one: Claude Code, the primary engine. */
 const DEFAULT_RUNTIME_REF = builtinRuntimeRef("claude-agent-sdk")
+
+/** The lane a saved value names, or `null` when it names none this build knows. */
+function readRuntimeRef(saved: unknown): AgentRuntimeRef | null {
+  if (typeof saved !== "object" || saved === null) return null
+  const ref = saved as AgentRuntimeRef
+  switch (ref.kind) {
+    case "builtin": {
+      const engine = builtinEngineOf(ref.engine)
+      return engine ? builtinRuntimeRef(engine) : null
+    }
+    case "external":
+      return typeof ref.agentId === "string" ? { kind: "external", agentId: ref.agentId } : null
+    case "host":
+      return typeof ref.configId === "string" &&
+        typeof ref.revision === "string" &&
+        typeof ref.lifecycleGeneration === "number"
+        ? {
+            kind: "host",
+            configId: ref.configId,
+            revision: ref.revision,
+            lifecycleGeneration: ref.lifecycleGeneration,
+            ...(typeof ref.name === "string" ? { name: ref.name } : {}),
+          }
+        : null
+    default:
+      return null
+  }
+}
 
 /** Cap on cached per-session row choices retained in memory. */
 const MAX_CACHED_SESSION_CHOICES = 500
@@ -243,9 +275,9 @@ export const useAgentRuntimeStore = create<AgentRuntimeState>()(
       name: "cognia-next.agent-runtime",
       storage: persistLocalStorage({ skipShallowEqual: true }),
       // 4: per-session choices moved onto the session row (ADR-0268 §9) and the
-      // builtin lane names its engine. No migrate step: an older state falls
-      // back to the defaults.
+      // builtin lane names its engine. A lane saved before that names none.
       version: 4,
+      migrate: keepSavedState({ startOverBefore: 4 }),
       partialize: ({ runtimeRef, runtimeRefChosen, projectRuntimeRefs, defaultComposition }) => ({
         runtimeRef,
         runtimeRefChosen,
@@ -254,18 +286,29 @@ export const useAgentRuntimeStore = create<AgentRuntimeState>()(
       }),
       // Only the device defaults come back. The row cache and the live process
       // links are this window's alone, even if a stored blob carries them.
-      merge: (persisted, current) => {
-        const stored = (persisted ?? {}) as Partial<AgentRuntimeState>
-        return {
-          ...current,
-          ...(stored.runtimeRef ? { runtimeRef: stored.runtimeRef } : {}),
-          ...(typeof stored.runtimeRefChosen === "boolean"
-            ? { runtimeRefChosen: stored.runtimeRefChosen }
-            : {}),
-          ...(stored.projectRuntimeRefs ? { projectRuntimeRefs: stored.projectRuntimeRefs } : {}),
-          ...(stored.defaultComposition ? { defaultComposition: stored.defaultComposition } : {}),
+      merge: restoreFields<
+        Pick<
+          AgentRuntimeState,
+          "runtimeRef" | "runtimeRefChosen" | "projectRuntimeRefs" | "defaultComposition"
+        >
+      >(
+        {
+          runtimeRef: DEFAULT_RUNTIME_REF,
+          runtimeRefChosen: false,
+          projectRuntimeRefs: {},
+          defaultComposition: { presetId: STANDARD_PRESET_ID },
+        },
+        {
+          runtimeRef: (saved) => readRuntimeRef(saved) ?? DEFAULT_RUNTIME_REF,
+          projectRuntimeRefs: (saved) =>
+            Object.fromEntries(
+              Object.entries(saved).flatMap(([projectId, savedRef]) => {
+                const ref = readRuntimeRef(savedRef)
+                return ref ? [[projectId, ref]] : []
+              })
+            ),
         }
-      },
+      ),
     }
   )
 )

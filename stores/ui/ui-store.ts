@@ -2,7 +2,12 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  keepSavedState,
+  oneOf,
+  persistCoalescedLocalStorage,
+  restoreFields,
+} from "@/stores/persist-storage"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { nextNavEpoch } from "@/lib/ui/nav-epoch"
 import { runSidebarGesture } from "@/stores/ui/sidebar-gesture"
@@ -409,6 +414,35 @@ function setBoundedBool(
   return next
 }
 
+/**
+ * What a reload keeps. Not member statuses (tied to in-flight requests that
+ * died), stop requests (one-shot, transient) or `findOpen` (transient too).
+ */
+function savedFields(s: UIState) {
+  return {
+    scratchpadCollapsed: s.scratchpadCollapsed,
+    predictionSetupHintHidden: s.predictionSetupHintHidden,
+    followUpPresentation: s.followUpPresentation,
+    runInspectBehavior: s.runInspectBehavior,
+    runShowWhenIdle: s.runShowWhenIdle,
+    runShowTtft: s.runShowTtft,
+    // The user's value: a fold the row budget borrowed is not a preference.
+    sidebarCollapsed: s.sidebarCollapsed && !s.sidebarAutoCollapsed,
+    sidebarTeamsCollapsed: s.sidebarTeamsCollapsed,
+    sidebarWidth: s.sidebarWidth,
+    sidebarPeekEnabled: s.sidebarPeekEnabled,
+    sidebarSearchCollapsible: s.sidebarSearchCollapsible,
+    channelListView: s.channelListView,
+    collapsedFolderIds: s.collapsedFolderIds,
+    groupCollapseOverrides: s.groupCollapseOverrides,
+    conversationFilters: s.conversationFilters,
+    activeConversationView: s.activeConversationView,
+    guildRailCollapsed: s.guildRailCollapsed,
+    statusBarCollapsed: s.statusBarCollapsed,
+    webTitleBarEnabled: s.webTitleBarEnabled,
+  }
+}
+
 export const useUIStore = create<UIState>()(
   persist(
     (set, get) => ({
@@ -679,43 +713,22 @@ export const useUIStore = create<UIState>()(
       name: "cognia-ui",
       storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
       version: 3,
-      merge: (persisted, current) => {
-        const p = (persisted ?? {}) as Partial<UIState>
-        return {
-          ...current,
-          ...p,
+      // Before 3 every shell default was saved as if the person had chosen it,
+      // so reading such a state would keep the old layout for good.
+      migrate: keepSavedState({ startOverBefore: 3 }),
+      merge: (persisted, current) =>
+        restoreFields(savedFields(current), {
+          followUpPresentation: oneOf(["list", "ghost", "cards"], current.followUpPresentation),
+          runInspectBehavior: oneOf(["auto", "dock", "inline"], current.runInspectBehavior),
+          sidebarWidth: clampSidebarWidth,
+          channelListView: oneOf(["active", "archived"], current.channelListView),
           // A persisted filter blob written by another build (or hand-edited in
           // localStorage) must not be able to hide every conversation with no
           // visible cause — normalize it back into the known shape on rehydrate.
-          conversationFilters: resolveConversationFilters(p.conversationFilters),
-          // The scope is not restored, even from a blob an earlier build wrote.
-          selectedGuild: current.selectedGuild,
-        }
-      },
-      // Don't persist member statuses (tied to in-flight requests that died)
-      // or stop requests (one-shot, transient). `findOpen` is transient too.
-      partialize: (s) => ({
-        scratchpadCollapsed: s.scratchpadCollapsed,
-        predictionSetupHintHidden: s.predictionSetupHintHidden,
-        followUpPresentation: s.followUpPresentation,
-        runInspectBehavior: s.runInspectBehavior,
-        runShowWhenIdle: s.runShowWhenIdle,
-        runShowTtft: s.runShowTtft,
-        // The user's value: a fold the row budget borrowed is not a preference.
-        sidebarCollapsed: s.sidebarCollapsed && !s.sidebarAutoCollapsed,
-        sidebarTeamsCollapsed: s.sidebarTeamsCollapsed,
-        sidebarWidth: s.sidebarWidth,
-        sidebarPeekEnabled: s.sidebarPeekEnabled,
-        sidebarSearchCollapsible: s.sidebarSearchCollapsible,
-        channelListView: s.channelListView,
-        collapsedFolderIds: s.collapsedFolderIds,
-        groupCollapseOverrides: s.groupCollapseOverrides,
-        conversationFilters: s.conversationFilters,
-        activeConversationView: s.activeConversationView,
-        guildRailCollapsed: s.guildRailCollapsed,
-        statusBarCollapsed: s.statusBarCollapsed,
-        webTitleBarEnabled: s.webTitleBarEnabled,
-      }),
+          conversationFilters: resolveConversationFilters,
+          activeConversationView: (saved) => (typeof saved?.id === "string" ? saved : null),
+        })(persisted, current),
+      partialize: savedFields,
     }
   )
 )

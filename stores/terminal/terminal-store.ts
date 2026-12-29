@@ -28,7 +28,12 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  keepSavedState,
+  oneOf,
+  persistCoalescedLocalStorage,
+  restoreFields,
+} from "@/stores/persist-storage"
 
 import type { SshHostProfile } from "@/lib/terminal/ssh-profiles"
 import type { SessionInfo, SpawnRequest } from "@/lib/terminal/types"
@@ -1634,6 +1639,27 @@ export const useTerminalStore = create<TerminalStoreState>()(
         skipShallowEqual: true,
       }),
       version: 5,
+      migrate: keepSavedState(),
+      merge: restoreFields<TerminalPersistedState>(
+        {
+          panelHeightPct: TERMINAL_LAYOUT_DEFAULTS.panelHeightPct,
+          panelWidthPct: TERMINAL_LAYOUT_DEFAULTS.panelWidthPct,
+          panelPosition: TERMINAL_LAYOUT_DEFAULTS.panelPosition,
+          pendingReloadLayout: null,
+        },
+        {
+          panelHeightPct: (saved) =>
+            clamp(saved, TERMINAL_LAYOUT_BOUNDS.panelMinPct, TERMINAL_LAYOUT_BOUNDS.panelMaxPct),
+          panelWidthPct: (saved) =>
+            clamp(
+              saved,
+              TERMINAL_LAYOUT_BOUNDS.panelMinWidthPct,
+              TERMINAL_LAYOUT_BOUNDS.panelMaxWidthPct
+            ),
+          panelPosition: oneOf(["bottom", "right"], TERMINAL_LAYOUT_DEFAULTS.panelPosition),
+          pendingReloadLayout: normalizeReloadLayout,
+        }
+      ),
       // `panelOpen` intentionally resets to closed. While reattaching, retain
       // the complete pending snapshot; otherwise capture the current live layout
       // (memoized on layout-relevant fields so high-frequency runtime updates

@@ -16,6 +16,7 @@ import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-
 import { pluginEntrySource, pluginIdentityKey } from "@/lib/plugin/package/entry-identity"
 import {
   createAccountScopedPersistLifecycle,
+  keepSavedState,
   persistCoalescedLocalStorage,
   readPersistedStorageState,
 } from "@/stores/persist-storage"
@@ -299,6 +300,7 @@ export const usePluginMarketplaceStore = create<PluginMarketplaceState>()(
     {
       name: STORAGE_KEY,
       version: 3,
+      migrate: keepSavedState(),
       storage: marketplacePersistStorage,
       partialize: ({ favorites, dismissedRecommendations }) => ({
         favorites,

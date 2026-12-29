@@ -16,7 +16,11 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  keepSavedState,
+  persistCoalescedLocalStorage,
+  restoreFields,
+} from "@/stores/persist-storage"
 import { isInboxGrouping, type InboxGrouping } from "@/lib/inbox/inbox-url-state"
 
 export interface InboxLayoutState {
@@ -131,6 +135,15 @@ export const useInboxLayoutStore = create<InboxLayoutState>()(
         skipShallowEqual: true,
       }),
       version: 3,
+      // Sizes saved before 2 are pixels; since then they are percentages.
+      migrate: keepSavedState({ startOverBefore: 2 }),
+      merge: restoreFields(
+        { ...INBOX_LAYOUT_DEFAULTS, ...LAYOUT_PREFERENCE_DEFAULTS },
+        {
+          grouping: (saved) => (isInboxGrouping(saved) ? saved : null),
+          collapsedSections: sanitizeCollapsedSections,
+        }
+      ),
       partialize: (state) => ({
         sidebarSize: state.sidebarSize,
         listSize: state.listSize,

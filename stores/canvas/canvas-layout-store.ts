@@ -17,10 +17,22 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  keepSavedState,
+  oneOf,
+  persistCoalescedLocalStorage,
+  restoreFields,
+} from "@/stores/persist-storage"
 
-export type CanvasRightTab =
-  "suggestions" | "history" | "comments" | "collaboration" | "execution" | "outline"
+const CANVAS_RIGHT_TABS = [
+  "suggestions",
+  "history",
+  "comments",
+  "collaboration",
+  "execution",
+  "outline",
+] as const
+export type CanvasRightTab = (typeof CANVAS_RIGHT_TABS)[number]
 
 /** Left-rail presentation: time-grouped buckets vs a flat filename.ext list. */
 export type CanvasRailViewMode = "grouped" | "files"
@@ -272,6 +284,8 @@ export const useCanvasLayoutStore = create<CanvasLayoutState>()(
         skipShallowEqual: true,
       }),
       version: 6,
+      // Sizes saved before 6 belong to panels this layout no longer has.
+      migrate: keepSavedState({ startOverBefore: 6 }),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Set → array serialization
       partialize: (state): any => ({
         leftSize: state.leftSize,
@@ -287,13 +301,13 @@ export const useCanvasLayoutStore = create<CanvasLayoutState>()(
         openDocIds: state.openDocIds,
       }),
       merge: (persisted: unknown, current: CanvasLayoutState) => {
-        const p = persisted as PersistedCanvasLayoutState
-        return {
-          ...current,
-          ...p,
-          pinnedDocIds: new Set(p.pinnedDocIds ?? []),
-          openDocIds: [...(p.openDocIds ?? [])],
-        } as CanvasLayoutState
+        const defaults: PersistedCanvasLayoutState = { ...CANVAS_LAYOUT_DEFAULTS, pinnedDocIds: [] }
+        const restored = restoreFields(defaults, {
+          activeRightTab: oneOf(CANVAS_RIGHT_TABS, defaults.activeRightTab),
+          railViewMode: oneOf(["grouped", "files"], defaults.railViewMode),
+          previewMode: oneOf(["code", "split", "preview"], defaults.previewMode),
+        })(persisted, defaults)
+        return { ...current, ...restored, pinnedDocIds: new Set(restored.pinnedDocIds) }
       },
     }
   )

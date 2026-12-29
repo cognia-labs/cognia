@@ -232,18 +232,6 @@ describe("comparison set", () => {
   })
 })
 
-describe("persist options", () => {
-  it("has no migrate step, so an older version falls back to the defaults", () => {
-    const options = (
-      usePluginMarketplaceStore as unknown as {
-        persist: { getOptions: () => { migrate?: unknown; version: number } }
-      }
-    ).persist.getOptions()
-    expect(options.version).toBe(3)
-    expect(options.migrate).toBeUndefined()
-  })
-})
-
 describe("persisted slice", () => {
   it("holds the person's marks and nothing else", () => {
     getStore().toggleFavorite(entry("a"))

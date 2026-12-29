@@ -207,6 +207,76 @@ export function persistLocalStorage<S = unknown>(
 }
 
 // =============================================================================
+// Saved state across versions
+// =============================================================================
+
+/**
+ * The `migrate` option of a store whose saved state survives a new `version`.
+ *
+ * Without one, zustand drops everything a store saved as soon as its version
+ * number differs, in either direction. Here the saved state goes to `merge`
+ * unconverted, so `merge` has to check it field by field (`restoreFields`).
+ *
+ * `startOverBefore` names the first version whose fields mean what they mean
+ * now. A state saved before it would be misread, so it is not read at all; the
+ * store says why next to the number.
+ */
+export function keepSavedState<P>({ startOverBefore = 0 } = {}): (
+  saved: unknown,
+  version: number
+) => P {
+  // Not checked yet; `merge` treats it as unknown.
+  return (saved, version) => (version < startOverBefore ? undefined : saved) as P
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** `saved` where it has the shape of `fallback`, else `fallback`; nested fields one by one. */
+function restoreValue(fallback: unknown, saved: unknown): unknown {
+  // Nothing to compare with: a nullable field needs its own check.
+  if (fallback === null || fallback === undefined) return saved
+  if (Array.isArray(fallback)) return Array.isArray(saved) ? saved : fallback
+  if (!isPlainRecord(fallback)) return typeof saved === typeof fallback ? saved : fallback
+  if (!isPlainRecord(saved)) return fallback
+  const restored = { ...saved }
+  for (const [key, value] of Object.entries(fallback))
+    restored[key] = key in saved ? restoreValue(value, saved[key]) : value
+  return restored
+}
+
+/**
+ * The `merge` option that restores the fields of `defaults` from a saved state.
+ * A field that was not saved gets its default, and so does one of another type.
+ * `checks` go further where the type says too little, such as a choice between
+ * fixed values or a nullable field. Fields that are not in `defaults` are no
+ * longer known and are left out.
+ */
+export function restoreFields<P extends object>(
+  defaults: P,
+  checks: { [K in keyof P]?: (saved: P[K]) => P[K] } = {}
+) {
+  return <S extends P>(saved: unknown, current: S): S => {
+    if (!isPlainRecord(saved)) return current
+    const restored: Partial<P> = {}
+    for (const key of Object.keys(defaults) as (keyof P & string)[]) {
+      const value = (
+        key in saved ? restoreValue(defaults[key], saved[key]) : defaults[key]
+      ) as P[typeof key]
+      const check = checks[key]
+      restored[key] = check ? check(value) : value
+    }
+    return { ...current, ...restored }
+  }
+}
+
+/** A check for {@link restoreFields}: one of `values`, else `fallback`. */
+export function oneOf<T>(values: readonly T[], fallback: T): (saved: T) => T {
+  return (saved) => (values.includes(saved) ? saved : fallback)
+}
+
+// =============================================================================
 // Coalesced writes
 // =============================================================================
 

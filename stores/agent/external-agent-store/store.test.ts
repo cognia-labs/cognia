@@ -37,7 +37,6 @@ beforeEach(() => {
 /** Persist options, read through zustand's persist API. */
 type PersistOpts = {
   version: number
-  migrate?: (state: unknown, version: number) => unknown
   partialize: (state: ExternalAgentStore) => unknown
 }
 type StoreWithPersist = { persist: { getOptions: () => PersistOpts } }
@@ -45,9 +44,8 @@ type StoreWithPersist = { persist: { getOptions: () => PersistOpts } }
 const persistOptions = (useExternalAgentStore as unknown as StoreWithPersist).persist.getOptions()
 
 describe("persist options", () => {
-  it("keeps removed settings out of writes and has no migrate step", () => {
+  it("keeps removed settings out of writes", () => {
     expect(persistOptions.version).toBe(7)
-    expect(persistOptions.migrate).toBeUndefined()
     expect(persistOptions.partialize(useExternalAgentStore.getState())).not.toHaveProperty(
       "enabled"
     )

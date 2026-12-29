@@ -9,7 +9,12 @@
 import { createStore } from "zustand/vanilla"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  keepSavedState,
+  oneOf,
+  persistCoalescedLocalStorage,
+  restoreFields,
+} from "@/stores/persist-storage"
 import type {
   ContextPanelMode,
   ContextWorkbenchMode,
@@ -1024,6 +1029,9 @@ export const useContextWorkbenchStore = create<ContextWorkbenchState>()(
     name: "cognia-context-workbench-v1",
     storage: persistCoalescedLocalStorage({ skipShallowEqual: true }),
     version: 3,
+    // `splitPanelId` was saved before 3 but never shown. Read now, it would open
+    // a second pane nobody asked for.
+    migrate: keepSavedState({ startOverBefore: 3 }),
     partialize: (state) => ({
       // `updateLayout` and `merge` already prune and normalize `state.layouts`;
       // avoid sorting 200 scopes a second time on every write.
@@ -1032,16 +1040,18 @@ export const useContextWorkbenchStore = create<ContextWorkbenchState>()(
       navigationStyle: state.navigationStyle,
       namedLayouts: state.namedLayouts,
     }),
-    merge: (persisted, current) => {
-      const persistedState = persisted as Partial<ContextWorkbenchState>
-      return {
-        ...current,
-        ...persistedState,
-        navigationStyle: persistedState.navigationStyle === "rail" ? "rail" : "tabs",
-        layouts: withoutTakeoverModes(pruneContextWorkbenchLayouts(persistedState.layouts ?? {})),
-        sessionOverrides: persistedState.sessionOverrides ?? {},
-        namedLayouts: normalizeNamedLayouts(persistedState.namedLayouts),
+    merge: restoreFields<
+      Pick<
+        ContextWorkbenchState,
+        "layouts" | "sessionOverrides" | "navigationStyle" | "namedLayouts"
+      >
+    >(
+      { layouts: {}, sessionOverrides: {}, navigationStyle: "tabs", namedLayouts: [] },
+      {
+        layouts: (saved) => withoutTakeoverModes(pruneContextWorkbenchLayouts(saved)),
+        navigationStyle: oneOf(["tabs", "rail"], "tabs"),
+        namedLayouts: normalizeNamedLayouts,
       }
-    },
+    ),
   })
 )

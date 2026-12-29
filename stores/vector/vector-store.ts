@@ -12,9 +12,12 @@
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { keepSavedState, persistLocalStorage, restoreFields } from "@/stores/persist-storage"
 import type { VectorStoreProvider } from "@cognia/vector"
-import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
+import {
+  isRagEmbeddingProvider,
+  type RagEmbeddingProvider,
+} from "@cognia/provider-embedding/embedding-catalog"
 
 export interface VectorSettings {
   provider: VectorStoreProvider
@@ -36,6 +39,15 @@ export interface VectorStoreState {
   reset: () => void
 }
 
+const PROVIDERS: readonly VectorStoreProvider[] = [
+  "native",
+  "chroma",
+  "pinecone",
+  "qdrant",
+  "milvus",
+  "weaviate",
+]
+
 const DEFAULTS: VectorSettings = {
   provider: "native",
   embeddingProvider: "openai",
@@ -51,9 +63,21 @@ export const useVectorStore = create<VectorStoreState>()(
     {
       name: "cognia-vector-settings",
       storage: persistLocalStorage({ skipShallowEqual: true }),
-      // Bump when the persisted shape changes; Zustand then discards a
-      // persisted state from an older version.
       version: 2,
+      // Version 1 held credentials in clear text (ADR-0022).
+      migrate: keepSavedState({ startOverBefore: 2 }),
+      merge: restoreFields(
+        { settings: DEFAULTS },
+        {
+          settings: (saved) => ({
+            ...saved,
+            provider: PROVIDERS.includes(saved.provider) ? saved.provider : DEFAULTS.provider,
+            embeddingProvider: isRagEmbeddingProvider(saved.embeddingProvider)
+              ? saved.embeddingProvider
+              : DEFAULTS.embeddingProvider,
+          }),
+        }
+      ),
       partialize: (state) => ({ settings: state.settings }),
     }
   )

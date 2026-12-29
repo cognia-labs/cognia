@@ -181,10 +181,10 @@ describe("useInboxLayoutStore", () => {
       expect(result.current.grouping).toBe("adapter")
     })
 
-    it("falls back to defaults for an older version", async () => {
+    it("falls back to defaults for sizes saved in pixels", async () => {
       window.localStorage.setItem(
         PERSIST_NAME,
-        JSON.stringify({ state: { sidebarSize: 20, listSize: 30, detailSize: 50 }, version: 2 })
+        JSON.stringify({ state: { sidebarSize: 240, listSize: 320, detailSize: 720 }, version: 1 })
       )
       await act(async () => {
         await useInboxLayoutStore.persist.rehydrate()

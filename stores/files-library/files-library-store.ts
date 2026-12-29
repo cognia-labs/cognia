@@ -13,13 +13,14 @@ import {
   FILES_LENSES,
   FILES_MODIFIED_WITHIN,
   FILES_SIZE_BANDS,
+  FILES_SORT_KEYS,
   type FilesModifiedWithin,
   type FilesProjectScope,
   type FilesSizeBand,
   type FilesSort,
 } from "@/lib/files-library/types"
 import { type FilesLens, type FilesSection } from "@/types/files-library/places"
-import { persistLocalStorage } from "@/stores/persist-storage"
+import { keepSavedState, oneOf, persistLocalStorage, restoreFields } from "@/stores/persist-storage"
 import type { TeamShareAccessTarget } from "@/types/modules/ports/team-files"
 
 export type FilesViewMode = "grid" | "list"
@@ -155,15 +156,19 @@ type Persisted = Pick<
   | "templatesCollapsed"
 >
 
+const PERSISTED_DEFAULTS: Persisted = {
+  viewMode: "grid",
+  sort: null,
+  projectScope: "current",
+  sidebarWidthPx: FILES_SIDEBAR_DEFAULT_PX,
+  expandedFolderIds: [],
+  templatesCollapsed: false,
+}
+
 export const useFilesLibraryStore = create<FilesLibraryState>()(
   persist(
     (set) => ({
-      viewMode: "grid",
-      sort: null,
-      projectScope: "current",
-      sidebarWidthPx: FILES_SIDEBAR_DEFAULT_PX,
-      expandedFolderIds: [],
-      templatesCollapsed: false,
+      ...PERSISTED_DEFAULTS,
 
       section: DEFAULT_FILES_SECTION,
       lens: DEFAULT_FILES_LENS,
@@ -286,6 +291,16 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
     {
       name: "files-library-prefs",
       version: 2,
+      migrate: keepSavedState(),
+      merge: restoreFields(PERSISTED_DEFAULTS, {
+        viewMode: oneOf(["grid", "list"], PERSISTED_DEFAULTS.viewMode),
+        sort: (saved) =>
+          saved && FILES_SORT_KEYS.includes(saved.key) && ["asc", "desc"].includes(saved.dir)
+            ? saved
+            : null,
+        projectScope: oneOf(["current", "all"], PERSISTED_DEFAULTS.projectScope),
+        sidebarWidthPx: clampSidebar,
+      }),
       storage: persistLocalStorage({ skipShallowEqual: true }),
       partialize: (s): Persisted => ({
         viewMode: s.viewMode,

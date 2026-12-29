@@ -4,10 +4,13 @@
 // removed or redefined at all.
 import {
   createAccountScopedPersistLifecycle,
+  keepSavedState,
+  oneOf,
   persistCoalescedLocalStorage,
   persistLocalStorage,
   readPersistedStorageState,
   resolvePersistStorage,
+  restoreFields,
   safeLocalStorageGetItem,
   safeLocalStorageRemoveItem,
   withoutPersistWrites,
@@ -182,6 +185,69 @@ describe("resolvePersistStorage", () => {
         })
       }
     )
+  })
+})
+
+describe("keepSavedState", () => {
+  it("hands the saved state on, whichever version wrote it", () => {
+    const saved = { width: 3 }
+    expect(keepSavedState()(saved, 0)).toBe(saved)
+    expect(keepSavedState()(saved, 99)).toBe(saved)
+  })
+
+  it("reads nothing from before the version a store starts over at", () => {
+    const migrate = keepSavedState({ startOverBefore: 3 })
+    expect(migrate({ width: 3 }, 2)).toBeUndefined()
+    expect(migrate({ width: 3 }, 3)).toEqual({ width: 3 })
+  })
+})
+
+describe("restoreFields", () => {
+  const defaults = {
+    width: 10,
+    open: true,
+    tags: [] as string[],
+    folded: {} as Record<string, boolean>,
+    nested: { mode: "a", depth: 1 },
+    picked: null as string | null,
+  }
+  const setWidth = () => {}
+  const current = { ...defaults, live: "runtime", setWidth }
+
+  it("restores what was saved and leaves the rest of the store alone", () => {
+    const saved = { width: 20, open: false, tags: ["x"], folded: { a: true }, picked: "p" }
+    expect(restoreFields(defaults)(saved, current)).toEqual({ ...current, ...saved })
+  })
+
+  it("fills in what was not saved, also inside a nested value", () => {
+    const merged = restoreFields(defaults)({ nested: { mode: "b" } }, current)
+    expect(merged).toEqual({ ...current, nested: { mode: "b", depth: 1 } })
+  })
+
+  it("does not take a value of another type", () => {
+    const saved = { width: "20", open: 1, tags: {}, folded: [], nested: { mode: 5, depth: 2 } }
+    expect(restoreFields(defaults)(saved, current)).toEqual({
+      ...current,
+      nested: { mode: "a", depth: 2 },
+    })
+  })
+
+  it("leaves out fields it does not know, so a saved one cannot replace an action", () => {
+    const merged = restoreFields(defaults)({ setWidth: "x", live: "saved", gone: 1 }, current)
+    expect(merged).toEqual(current)
+  })
+
+  it("runs a check after the type matched", () => {
+    const merge = restoreFields(defaults, {
+      width: (saved) => Math.min(saved, 50),
+      picked: oneOf<string | null>(["p", "q"], null),
+    })
+    expect(merge({ width: 80, picked: "q" }, current)).toMatchObject({ width: 50, picked: "q" })
+    expect(merge({ width: "80", picked: "z" }, current)).toMatchObject({ width: 10, picked: null })
+  })
+
+  it.each([undefined, null, [], "text", 7])("keeps the store as it is for %p", (saved) => {
+    expect(restoreFields(defaults)(saved, current)).toBe(current)
   })
 })
 
