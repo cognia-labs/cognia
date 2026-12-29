@@ -7,7 +7,7 @@
  * change a field without bumping the protocol on both sides.
  */
 
-import { HEADLESS_CATALOG_HASH, HEADLESS_CONTRACT_VERSION } from "./headless-contract-identity"
+import { HEADLESS_CONTRACT_VERSION, HEADLESS_EXECUTION_HASH } from "./headless-contract-identity"
 
 export const BRIDGE_PROTOCOL_VERSION = 3
 
@@ -26,7 +26,7 @@ export interface HelloFrame {
   protocol: number
   accountId: string
   capabilities: string[]
-  catalogHash: string
+  executionHash: string
   contractVersion: number
 }
 
@@ -36,7 +36,7 @@ export interface HelloAckFrame {
   serverVersion: string
   protocol: number
   accountId: string
-  catalogHash: string
+  executionHash: string
   contractVersion: number
 }
 
@@ -51,7 +51,7 @@ export interface HelloRefusedFrame {
   reason: "protocol_mismatch" | "contract_mismatch"
   serverVersion: string
   protocol: number
-  catalogHash: string
+  executionHash: string
   contractVersion: number
 }
 
@@ -199,7 +199,7 @@ export function serializeBridgeFrame(frame: BridgeFrame): string {
  * What this brain build can answer, announced in `hello`.
  *
  * `media` is load-bearing rather than decorative. The command catalog does not
- * change when a `respond` command is added, so the catalog hash stays equal and
+ * change when a `respond` command is added, so the execution hash stays equal and
  * an older brain connects to a newer server perfectly happily, then never
  * answers a session-media request: the device waits out the full timeout and
  * reports a retryable 503 that describes nothing. Declaring the capability lets
@@ -241,7 +241,7 @@ export function buildHello(opts: {
     protocol: BRIDGE_PROTOCOL_VERSION,
     accountId: opts.accountId,
     capabilities: opts.capabilities ?? [...DEFAULT_BRAIN_CAPABILITIES],
-    catalogHash: HEADLESS_CATALOG_HASH,
+    executionHash: HEADLESS_EXECUTION_HASH,
     contractVersion: HEADLESS_CONTRACT_VERSION,
   }
 }

@@ -105,8 +105,8 @@ describe("companion contract verdict (ADR-0175)", () => {
     const refusal = {
       reason: "contract_mismatch",
       atMs: 1,
-      brain: { version: "0.2.0", protocol: 3, contractVersion: 4, catalogHash: "b" },
-      server: { version: "0.1.0", protocol: 3, contractVersion: 3, catalogHash: "s" },
+      brain: { version: "0.2.0", protocol: 3, contractVersion: 4, executionHash: "b" },
+      server: { version: "0.1.0", protocol: 3, contractVersion: 3, executionHash: "s" },
     }
 
     it("reads both sides of the mismatch and nothing malformed", () => {

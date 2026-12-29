@@ -6,7 +6,7 @@
  * @jest-environment node
  */
 import fixtures from "./fixtures/bridge-frames.json"
-import { HEADLESS_CATALOG_HASH, HEADLESS_CONTRACT_VERSION } from "./headless-contract-identity"
+import { HEADLESS_CONTRACT_VERSION, HEADLESS_EXECUTION_HASH } from "./headless-contract-identity"
 import {
   BRIDGE_PROTOCOL_VERSION,
   buildHello,
@@ -22,11 +22,11 @@ import { RUNTIME_CONTROL_RESPONSE_COMMAND, type RuntimeControlAnswer } from "./r
 describe("bridge protocol golden fixtures", () => {
   it("matches the protocol version", () => {
     expect(fixtures.protocol).toBe(BRIDGE_PROTOCOL_VERSION)
-    expect(fixtures.frames.hello.catalogHash).toBe(HEADLESS_CATALOG_HASH)
+    expect(fixtures.frames.hello.executionHash).toBe(HEADLESS_EXECUTION_HASH)
     expect(fixtures.frames.hello.contractVersion).toBe(HEADLESS_CONTRACT_VERSION)
-    expect(fixtures.frames.helloAck.catalogHash).toBe(HEADLESS_CATALOG_HASH)
+    expect(fixtures.frames.helloAck.executionHash).toBe(HEADLESS_EXECUTION_HASH)
     expect(fixtures.frames.helloAck.contractVersion).toBe(HEADLESS_CONTRACT_VERSION)
-    expect(fixtures.frames.helloRefused.catalogHash).toBe(HEADLESS_CATALOG_HASH)
+    expect(fixtures.frames.helloRefused.executionHash).toBe(HEADLESS_EXECUTION_HASH)
     expect(fixtures.frames.helloRefused.contractVersion).toBe(HEADLESS_CONTRACT_VERSION)
   })
 

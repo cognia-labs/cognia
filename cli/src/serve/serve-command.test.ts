@@ -15,7 +15,7 @@ import type { OutputSink } from "../cli/output"
 import { parseArgv } from "../cli/args"
 import { __resetCliDbForTesting } from "../db/bootstrap"
 import type { WebSocketLike } from "./bridge-client"
-import { HEADLESS_CATALOG_HASH, HEADLESS_CONTRACT_VERSION } from "./headless-contract-identity"
+import { HEADLESS_CONTRACT_VERSION, HEADLESS_EXECUTION_HASH } from "./headless-contract-identity"
 import { durabilityRoot, sqliteFile } from "./persistence/backend"
 import { inspectSqliteStore } from "./persistence/sqlite"
 import { hasLiveWriter } from "./persistence/writer-lock"
@@ -215,7 +215,7 @@ class FakeServerSocket implements WebSocketLike {
             serverVersion: "0.0.0-test",
             protocol: BRIDGE_PROTOCOL_VERSION,
             accountId: frame.accountId,
-            catalogHash: HEADLESS_CATALOG_HASH,
+            executionHash: HEADLESS_EXECUTION_HASH,
             contractVersion: HEADLESS_CONTRACT_VERSION,
           }),
         0

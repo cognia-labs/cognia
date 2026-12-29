@@ -20,7 +20,7 @@ import {
   type MediaResponse,
   type RuntimeBridge,
 } from "@/lib/headless/types"
-import { HEADLESS_CATALOG_HASH, HEADLESS_CONTRACT_VERSION } from "./headless-contract-identity"
+import { HEADLESS_CONTRACT_VERSION, HEADLESS_EXECUTION_HASH } from "./headless-contract-identity"
 import { reconnectDelayMs } from "../runtime/reconnect-delay"
 
 import {
@@ -54,7 +54,7 @@ export type BridgeClientState = "idle" | "connecting" | "connected" | "reconnect
 export interface BridgePeerIdentity {
   version?: string
   protocol?: number
-  catalogHash?: string
+  executionHash?: string
   contractVersion?: number
 }
 
@@ -71,9 +71,9 @@ export class BridgeRefusedError extends Error {
   ) {
     super(
       `the server refused this brain (${reason}): brain protocol ${BRIDGE_PROTOCOL_VERSION} ` +
-        `contract ${HEADLESS_CONTRACT_VERSION} catalog ${HEADLESS_CATALOG_HASH}, server ` +
+        `contract ${HEADLESS_CONTRACT_VERSION} execution ${HEADLESS_EXECUTION_HASH}, server ` +
         `${server.version ?? "unknown"} protocol ${server.protocol ?? "?"} contract ` +
-        `${server.contractVersion ?? "?"} catalog ${server.catalogHash ?? "?"}. ` +
+        `${server.contractVersion ?? "?"} execution ${server.executionHash ?? "?"}. ` +
         "The server and brain come from different builds; update the host so both match."
     )
     this.name = "BridgeRefusedError"
@@ -469,7 +469,7 @@ export class BridgeClient implements RuntimeBridge {
             return
           }
           if (
-            frame.catalogHash !== HEADLESS_CATALOG_HASH ||
+            frame.executionHash !== HEADLESS_EXECUTION_HASH ||
             frame.contractVersion !== HEADLESS_CONTRACT_VERSION
           ) {
             this.refuse(new BridgeRefusedError("contract_mismatch", serverIdentity(frame)))
@@ -652,13 +652,13 @@ export class BridgeClient implements RuntimeBridge {
 function serverIdentity(frame: {
   serverVersion?: string
   protocol?: number
-  catalogHash?: string
+  executionHash?: string
   contractVersion?: number
 }): BridgePeerIdentity {
   return {
     ...(frame.serverVersion !== undefined ? { version: frame.serverVersion } : {}),
     ...(frame.protocol !== undefined ? { protocol: frame.protocol } : {}),
-    ...(frame.catalogHash !== undefined ? { catalogHash: frame.catalogHash } : {}),
+    ...(frame.executionHash !== undefined ? { executionHash: frame.executionHash } : {}),
     ...(frame.contractVersion !== undefined ? { contractVersion: frame.contractVersion } : {}),
   }
 }

@@ -126,8 +126,10 @@ pub enum BridgeFrame {
         local_account_id: String,
         #[serde(default)]
         capabilities: Vec<String>,
-        #[serde(rename = "catalogHash")]
-        catalog_hash: String,
+        /// Empty when the brain sent none, so that it is refused and told so
+        /// rather than left to time out.
+        #[serde(default, rename = "executionHash")]
+        execution_hash: String,
         #[serde(rename = "contractVersion")]
         contract_version: u32,
     },
@@ -139,8 +141,8 @@ pub enum BridgeFrame {
         protocol: u32,
         #[serde(rename = "accountId")]
         local_account_id: String,
-        #[serde(rename = "catalogHash")]
-        catalog_hash: String,
+        #[serde(rename = "executionHash")]
+        execution_hash: String,
         #[serde(rename = "contractVersion")]
         contract_version: u32,
     },
@@ -156,8 +158,8 @@ pub enum BridgeFrame {
         #[serde(rename = "serverVersion")]
         server_version: String,
         protocol: u32,
-        #[serde(rename = "catalogHash")]
-        catalog_hash: String,
+        #[serde(rename = "executionHash")]
+        execution_hash: String,
         #[serde(rename = "contractVersion")]
         contract_version: u32,
     },
@@ -367,7 +369,7 @@ pub struct BrainHello {
     #[serde(rename = "account_id")]
     pub local_account_id: String,
     pub capabilities: Vec<String>,
-    pub catalog_hash: String,
+    pub execution_hash: String,
     pub contract_version: u32,
 }
 
@@ -437,7 +439,7 @@ pub struct BridgeIdentity {
     pub version: String,
     pub protocol: u32,
     pub contract_version: u32,
-    pub catalog_hash: String,
+    pub execution_hash: String,
 }
 
 /// Why the last brain was refused, while no brain has been accepted since.
@@ -511,17 +513,17 @@ pub fn subscribe_refusals() -> watch::Receiver<u64> {
 
 fn record_refusal(refusal: BrainRefusal) {
     log::error!(
-        "companion-api ws-bridge: refused brain {} ({}): brain protocol {} contract {} catalog {}, \
-         server {} protocol {} contract {} catalog {}",
+        "companion-api ws-bridge: refused brain {} ({}): brain protocol {} contract {} execution {}, \
+         server {} protocol {} contract {} execution {}",
         refusal.brain.version,
         refusal.reason,
         refusal.brain.protocol,
         refusal.brain.contract_version,
-        refusal.brain.catalog_hash,
+        refusal.brain.execution_hash,
         refusal.server.version,
         refusal.server.protocol,
         refusal.server.contract_version,
-        refusal.server.catalog_hash,
+        refusal.server.execution_hash,
     );
     *BRAIN_REFUSAL.write() = Some(refusal);
     REFUSALS
@@ -921,7 +923,7 @@ pub fn brain_hello() -> Option<BrainHello> {
 /// Capability a brain must announce before it will answer a media read.
 ///
 /// Adding a `respond` command does not change the command catalog, so the
-/// catalog hash stays equal and an older brain connects to a newer server
+/// execution hash stays equal and an older brain connects to a newer server
 /// perfectly happily. Without this check it then simply never answers a
 /// `companion://session-media-request`, and the device waits out the full
 /// timeout for a retryable 503 that describes nothing. The handshake already
@@ -1151,12 +1153,12 @@ async fn refuse(
     close_reason: &str,
     person: bool,
 ) {
-    let (contract_version, catalog_hash) = server_contract.unwrap_or_default();
+    let (contract_version, execution_hash) = server_contract.unwrap_or_default();
     let server = BridgeIdentity {
         version: env!("CARGO_PKG_VERSION").to_string(),
         protocol: BRIDGE_PROTOCOL_VERSION,
         contract_version,
-        catalog_hash,
+        execution_hash,
     };
     let refusal = BrainRefusal {
         reason: reason.to_string(),
@@ -1170,7 +1172,7 @@ async fn refuse(
         reason: reason.to_string(),
         server_version: server.version,
         protocol: server.protocol,
-        catalog_hash: server.catalog_hash,
+        execution_hash: server.execution_hash,
         contract_version: server.contract_version,
     };
     if let Ok(text) = serde_json::to_string(&frame) {
@@ -1197,7 +1199,7 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, local_account_
         local_account_id: hello_account,
         brain_version,
         capabilities,
-        catalog_hash,
+        execution_hash,
         contract_version,
         ..
     } = hello
@@ -1209,7 +1211,7 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, local_account_
         version: brain_version.clone(),
         protocol,
         contract_version,
-        catalog_hash: catalog_hash.clone(),
+        execution_hash: execution_hash.clone(),
     };
     if protocol != BRIDGE_PROTOCOL_VERSION {
         let server_contract = super::command_manifest::headless_contract().ok();
@@ -1219,7 +1221,7 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, local_account_
             brain_identity,
             server_contract
                 .as_ref()
-                .map(|c| (c.schema_version(), c.catalog_hash().to_string())),
+                .map(|c| (c.schema_version(), c.execution_hash().to_string())),
             &format!(
                 "unsupported bridge protocol {protocol} (server speaks {BRIDGE_PROTOCOL_VERSION})"
             ),
@@ -1240,7 +1242,8 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, local_account_
             return;
         }
     };
-    if catalog_hash != contract.catalog_hash() || contract_version != contract.schema_version() {
+    if execution_hash != contract.execution_hash() || contract_version != contract.schema_version()
+    {
         super::metrics::record_contract_mismatch();
         refuse(
             &mut socket,
@@ -1248,7 +1251,7 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, local_account_
             brain_identity,
             Some((
                 contract.schema_version(),
-                contract.catalog_hash().to_string(),
+                contract.execution_hash().to_string(),
             )),
             "Headless contract mismatch",
             person,
@@ -1280,7 +1283,7 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, local_account_
         server_version: env!("CARGO_PKG_VERSION").to_string(),
         protocol: BRIDGE_PROTOCOL_VERSION,
         local_account_id: local_account_id.clone(),
-        catalog_hash: contract.catalog_hash().to_string(),
+        execution_hash: contract.execution_hash().to_string(),
         contract_version: contract.schema_version(),
     };
     let ack_text = match serde_json::to_string(&ack) {
@@ -1304,7 +1307,7 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, local_account_
             brain_version,
             local_account_id: local_account_id.clone(),
             capabilities,
-            catalog_hash,
+            execution_hash,
             contract_version,
         };
     let installed = if let Some(token) = person_token.as_ref() {
@@ -2138,9 +2141,9 @@ pub mod test_support {
                 brain_version: "0.0.0-test".to_string(),
                 local_account_id: "local_acct_a".to_string(),
                 capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
-                catalog_hash: crate::command_manifest::headless_contract()
+                execution_hash: crate::command_manifest::headless_contract()
                     .expect("embedded contract")
-                    .catalog_hash()
+                    .execution_hash()
                     .to_string(),
                 contract_version: crate::command_manifest::headless_contract()
                     .expect("embedded contract")
@@ -2162,7 +2165,7 @@ pub mod test_support {
         let (tx, rx) = mpsc::channel(MAX_BRIDGE_QUEUE_FRAMES);
         let transport = SocketBridgeTransport::new(tx, CONN_COUNTER.fetch_add(1, Ordering::SeqCst));
         let (shutdown, _) = watch::channel(false);
-        install_socket_bridge(transport, shutdown, BrainHello { brain_version: "test".into(), local_account_id: local_account_id.into(), capabilities: capabilities.iter().map(|s| (*s).into()).collect(), catalog_hash: String::new(), contract_version: 0 }, Some(Arc::as_ptr(state) as usize), true);
+        install_socket_bridge(transport, shutdown, BrainHello { brain_version: "test".into(), local_account_id: local_account_id.into(), capabilities: capabilities.iter().map(|s| (*s).into()).collect(), execution_hash: String::new(), contract_version: 0 }, Some(Arc::as_ptr(state) as usize), true);
         TestBridgeReceiver { rx }
     }
 
@@ -2198,7 +2201,7 @@ pub mod test_support {
             version: version.to_string(),
             protocol: BRIDGE_PROTOCOL_VERSION,
             contract_version,
-            catalog_hash: format!("hash-{contract_version}"),
+            execution_hash: format!("hash-{contract_version}"),
         };
         record_refusal(BrainRefusal {
             reason: reason.to_string(),
@@ -2416,7 +2419,7 @@ mod tests {
             "v": BRIDGE_PROTOCOL_VERSION, "type": "hello", "role": "brain", "brainVersion": "0.0.0-test",
             "protocol": BRIDGE_PROTOCOL_VERSION, "accountId": ACCOUNT_ID,
             "capabilities": ["sync", "messages", "writes"],
-            "catalogHash": contract.catalog_hash(),
+            "executionHash": contract.execution_hash(),
             "contractVersion": contract.schema_version()
         }))
         .unwrap()
@@ -2558,6 +2561,14 @@ mod tests {
 
         let frames = fixture["frames"].as_object().expect("frames object");
         assert!(!frames.is_empty(), "fixture has frames");
+        // The brain's constant is held to the same value by `protocol.test.ts`.
+        assert_eq!(
+            frames["hello"]["executionHash"],
+            crate::command_manifest::headless_contract()
+                .expect("embedded contract")
+                .execution_hash(),
+            "both sides execute the same commands"
+        );
         for (name, frame_value) in frames {
             let frame: BridgeFrame = serde_json::from_value(frame_value.clone())
                 .unwrap_or_else(|e| panic!("fixture frame {name} must parse: {e}"));
@@ -2738,7 +2749,7 @@ mod tests {
         assert_eq!(hello.brain_version, "0.0.0-test");
         assert_eq!(hello.capabilities, vec!["sync", "messages", "writes"]);
         let contract = crate::command_manifest::headless_contract().expect("embedded contract");
-        assert_eq!(hello.catalog_hash, contract.catalog_hash());
+        assert_eq!(hello.execution_hash, contract.execution_hash());
         assert_eq!(hello.contract_version, contract.schema_version());
         assert_eq!(serde_json::to_value(&hello).unwrap()["account_id"], ACCOUNT_ID);
 
@@ -2792,7 +2803,7 @@ mod tests {
         let bad_hello = serde_json::to_string(&json!({
             "v": BRIDGE_PROTOCOL_VERSION, "type": "hello", "role": "brain", "brainVersion": "x",
             "protocol": 99, "accountId": ACCOUNT_ID, "capabilities": [],
-            "catalogHash": "mismatch", "contractVersion": 1
+            "executionHash": "mismatch", "contractVersion": 1
         }))
         .unwrap();
         ws.send(WsMessage::Text(bad_hello.into())).await.unwrap();
@@ -2805,28 +2816,47 @@ mod tests {
         assert_eq!(refusal.server.version, env!("CARGO_PKG_VERSION"));
     }
 
+    /// A brain on this contract version that executes other commands is
+    /// refused, and so is one that names no hash at all, or only the hash of
+    /// the whole catalog.
     #[tokio::test]
-    async fn catalog_mismatch_closes_with_1002() {
+    async fn execution_mismatch_closes_with_1002() {
         let _guard = lock_slot().await;
         test_support::clear_socket_for_testing();
-        let state = test_state();
-        let addr = serve_bridge(state).await;
-        let mut ws = connect(addr, &service_token()).await;
+        let addr = serve_bridge(test_state()).await;
+        let contract = crate::command_manifest::headless_contract().expect("embedded contract");
 
-        let bad_hello = serde_json::to_string(&json!({
-            "v": BRIDGE_PROTOCOL_VERSION, "type": "hello", "role": "brain", "brainVersion": "x",
-            "protocol": BRIDGE_PROTOCOL_VERSION, "accountId": ACCOUNT_ID, "capabilities": [],
-            "catalogHash": "stale-catalog", "contractVersion": 1
-        }))
-        .unwrap();
-        ws.send(WsMessage::Text(bad_hello.into())).await.unwrap();
+        for (identity, reported) in [
+            (
+                json!({ "executionHash": "stale-commands" }),
+                "stale-commands",
+            ),
+            (json!({ "catalogHash": contract.catalog_hash() }), ""),
+        ] {
+            test_support::clear_refusal_for_testing();
+            let mut hello = json!({
+                "v": BRIDGE_PROTOCOL_VERSION, "type": "hello", "role": "brain", "brainVersion": "x",
+                "protocol": BRIDGE_PROTOCOL_VERSION, "accountId": ACCOUNT_ID, "capabilities": [],
+                "contractVersion": contract.schema_version()
+            });
+            hello
+                .as_object_mut()
+                .unwrap()
+                .extend(identity.as_object().unwrap().clone());
+            let mut ws = connect(addr, &service_token()).await;
+            ws.send(WsMessage::Text(hello.to_string().into()))
+                .await
+                .unwrap();
 
-        expect_refusal(&mut ws, "contract_mismatch").await;
-        assert!(!bridge_connected(), "stale brain must not install");
-        let refusal = brain_refusal().expect("the refusal is recorded");
-        assert_eq!(refusal.reason, "contract_mismatch");
-        assert_eq!(refusal.brain.version, "x");
-        assert_eq!(refusal.server.version, env!("CARGO_PKG_VERSION"));
+            expect_refusal(&mut ws, "contract_mismatch").await;
+            assert!(!bridge_connected(), "stale brain must not install");
+            let refusal = brain_refusal().expect("the refusal is recorded");
+            assert_eq!(refusal.reason, "contract_mismatch");
+            assert_eq!(refusal.brain.version, "x");
+            assert_eq!(refusal.brain.execution_hash, reported);
+            assert_eq!(refusal.server.version, env!("CARGO_PKG_VERSION"));
+            assert_eq!(refusal.server.execution_hash, contract.execution_hash());
+        }
     }
 
     #[tokio::test]
@@ -2860,7 +2890,7 @@ mod tests {
         let wrong_account = serde_json::to_string(&json!({
             "v": BRIDGE_PROTOCOL_VERSION, "type": "hello", "role": "brain", "brainVersion": "x",
             "protocol": BRIDGE_PROTOCOL_VERSION, "accountId": "some_other_account", "capabilities": [],
-            "catalogHash": crate::command_manifest::headless_contract().expect("contract").catalog_hash(),
+            "executionHash": crate::command_manifest::headless_contract().expect("contract").execution_hash(),
             "contractVersion": crate::command_manifest::headless_contract().expect("contract").schema_version()
         }))
         .unwrap();

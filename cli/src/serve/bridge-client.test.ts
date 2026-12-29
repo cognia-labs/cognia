@@ -5,7 +5,7 @@
  */
 import { BridgeClient, BridgeRefusedError, type WebSocketLike } from "./bridge-client"
 import { BRAIN_REFUSED_EXIT_CODE, BRIDGE_PROTOCOL_VERSION } from "./protocol"
-import { HEADLESS_CATALOG_HASH, HEADLESS_CONTRACT_VERSION } from "./headless-contract-identity"
+import { HEADLESS_CONTRACT_VERSION, HEADLESS_EXECUTION_HASH } from "./headless-contract-identity"
 import { MAX_MEDIA_RESPONSE_BYTES } from "@/lib/headless/types"
 
 type Listener = (event: {
@@ -54,7 +54,7 @@ class FakeSocket implements WebSocketLike {
 
 function helloAck(
   protocol: number = BRIDGE_PROTOCOL_VERSION,
-  catalogHash: string = HEADLESS_CATALOG_HASH,
+  executionHash: string = HEADLESS_EXECUTION_HASH,
   accountId: string = "local_acct_a"
 ) {
   return {
@@ -63,7 +63,7 @@ function helloAck(
     serverVersion: "0.9.0",
     protocol,
     accountId,
-    catalogHash,
+    executionHash,
     contractVersion: HEADLESS_CONTRACT_VERSION,
   }
 }
@@ -637,7 +637,7 @@ describe("BridgeClient", () => {
       reason: "contract_mismatch",
       serverVersion: "9.9.9",
       protocol: BRIDGE_PROTOCOL_VERSION,
-      catalogHash: "server-catalog",
+      executionHash: "server-commands",
       contractVersion: 4,
     })
     // The server closes right after; that must not schedule a reconnect.
@@ -648,7 +648,7 @@ describe("BridgeClient", () => {
     expect(error).toMatchObject({
       reason: "contract_mismatch",
       exitCode: BRAIN_REFUSED_EXIT_CODE,
-      server: { version: "9.9.9", contractVersion: 4, catalogHash: "server-catalog" },
+      server: { version: "9.9.9", contractVersion: 4, executionHash: "server-commands" },
     })
     expect((error as Error).message).toContain("update the host")
     expect(h.client.getState()).toBe("closed")
@@ -670,17 +670,17 @@ describe("BridgeClient", () => {
     const connected = h.client.connect()
     h.sockets[0].fire("open", {})
     h.sockets[0].serverSend(
-      helloAck(BRIDGE_PROTOCOL_VERSION, HEADLESS_CATALOG_HASH, "local_acct_b")
+      helloAck(BRIDGE_PROTOCOL_VERSION, HEADLESS_EXECUTION_HASH, "local_acct_b")
     )
     await expect(connected).rejects.toThrow(/account mismatch/)
     expect(h.client.getState()).toBe("closed")
   })
 
-  it("rejects connect when the server catalog differs", async () => {
+  it("rejects connect when the server executes other commands", async () => {
     const h = makeClient()
     const connected = h.client.connect()
     h.sockets[0].fire("open", {})
-    h.sockets[0].serverSend(helloAck(BRIDGE_PROTOCOL_VERSION, "stale-catalog"))
+    h.sockets[0].serverSend(helloAck(BRIDGE_PROTOCOL_VERSION, "stale-commands"))
     await expect(connected).rejects.toMatchObject({ reason: "contract_mismatch" })
     expect(h.client.getState()).toBe("closed")
   })

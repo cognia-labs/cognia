@@ -158,7 +158,7 @@ export async function hostFixture() {
             serverVersion: "benchmark-fixture",
             protocol: frame.v,
             accountId: frame.accountId,
-            catalogHash: frame.catalogHash,
+            executionHash: frame.executionHash,
             contractVersion: frame.contractVersion,
           })
         )

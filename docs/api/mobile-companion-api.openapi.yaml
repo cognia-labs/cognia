@@ -180117,7 +180117,7 @@ components:
         - version
         - protocol
         - contractVersion
-        - catalogHash
+        - executionHash
       properties:
         version:
           type: string
@@ -180125,7 +180125,7 @@ components:
           type: integer
         contractVersion:
           type: integer
-        catalogHash:
+        executionHash:
           type: string
 x-cognia-generated:
   sources:

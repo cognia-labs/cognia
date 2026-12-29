@@ -260,7 +260,7 @@ components:
           - protocol
           - accountId
           - capabilities
-          - catalogHash
+          - executionHash
           - contractVersion
         properties:
           v:
@@ -283,9 +283,9 @@ components:
             type: array
             items:
               type: string
-          catalogHash:
+          executionHash:
             type: string
-            const: 60ef84b40f01c08dcb67053a3abef958508dc00421beec5b3705edc434af368c
+            const: 84369746fe0bda44636cc6c42a5480546afd6528d20d302a9dd70109e295f206
           contractVersion:
             type: integer
             const: 4
@@ -300,7 +300,7 @@ components:
           - serverVersion
           - protocol
           - accountId
-          - catalogHash
+          - executionHash
           - contractVersion
         properties:
           v:
@@ -316,9 +316,9 @@ components:
             const: 3
           accountId:
             type: string
-          catalogHash:
+          executionHash:
             type: string
-            const: 60ef84b40f01c08dcb67053a3abef958508dc00421beec5b3705edc434af368c
+            const: 84369746fe0bda44636cc6c42a5480546afd6528d20d302a9dd70109e295f206
           contractVersion:
             type: integer
             const: 4
@@ -333,7 +333,7 @@ components:
           - reason
           - serverVersion
           - protocol
-          - catalogHash
+          - executionHash
           - contractVersion
         properties:
           v:
@@ -352,9 +352,9 @@ components:
           protocol:
             type: integer
             const: 3
-          catalogHash:
+          executionHash:
             type: string
-            const: 60ef84b40f01c08dcb67053a3abef958508dc00421beec5b3705edc434af368c
+            const: 84369746fe0bda44636cc6c42a5480546afd6528d20d302a9dd70109e295f206
           contractVersion:
             type: integer
             const: 4

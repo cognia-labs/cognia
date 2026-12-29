@@ -25,6 +25,7 @@ pub const EMBEDDED_DEVICE_PLANE_OVERRIDES_BYTES: &[u8] =
 struct Catalog {
     schema_version: u32,
     catalog_hash: String,
+    execution_hash: String,
     commands: Vec<CatalogCommand>,
 }
 
@@ -115,6 +116,7 @@ pub enum ContractPlane {
 pub struct HeadlessContract {
     schema_version: u32,
     catalog_hash: String,
+    execution_hash: String,
     commands: HashMap<String, CommandContract>,
     /// Device-plane input validators, keyed by command. Only populated for
     /// commands whose device shape differs; everything else falls back to the
@@ -147,6 +149,7 @@ impl HeadlessContract {
         Ok(Self {
             schema_version: catalog.schema_version,
             catalog_hash: catalog.catalog_hash,
+            execution_hash: catalog.execution_hash,
             commands,
             device_inputs: HashMap::new(),
         })
@@ -178,8 +181,15 @@ impl HeadlessContract {
         self.schema_version
     }
 
+    /// The sha256 of the whole catalog, text for readers included.
     pub fn catalog_hash(&self) -> &str {
         &self.catalog_hash
+    }
+
+    /// The sha256 of what the catalog has the Host and its brain execute,
+    /// without its titles, summaries, descriptions and examples (ADR-0175).
+    pub fn execution_hash(&self) -> &str {
+        &self.execution_hash
     }
 
     pub fn command_count(&self) -> usize {
@@ -284,6 +294,7 @@ mod tests {
         serde_json::to_vec(&json!({
             "schemaVersion": 1,
             "catalogHash": "known-hash",
+            "executionHash": "known-commands",
             "commands": [{
                 "name": "session_get",
                 "inputSchema": {
@@ -327,6 +338,7 @@ mod tests {
 
         assert_eq!(contract.schema_version(), 1);
         assert_eq!(contract.catalog_hash(), "known-hash");
+        assert_eq!(contract.execution_hash(), "known-commands");
         assert_eq!(contract.command_count(), 1);
         assert!(contract.validate_input("missing", &json!({})).is_err());
     }

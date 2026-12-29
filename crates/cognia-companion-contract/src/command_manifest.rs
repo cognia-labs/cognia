@@ -463,13 +463,14 @@ mod tests {
     #[test]
     fn embedded_headless_contract_matches_the_generated_inventory() {
         let contract = headless_contract().expect("embedded Headless contract");
-        // One version and one hash. The catalog the Brain validates against,
-        // the table the host dispatches from, and the identity the bridge
-        // handshake compares are all rendered from the same contract in the
-        // same generator run, so they must agree or the run was partial.
+        // The catalog the Brain validates against and the table the host
+        // dispatches from are rendered from the same contract in the same
+        // generator run, so they must agree or the run was partial.
         assert_eq!(contract.schema_version(), CONTRACT_VERSION);
         assert_eq!(contract.catalog_hash(), CATALOG_HASH);
         assert_eq!(contract.catalog_hash().len(), 64);
+        assert_eq!(contract.execution_hash().len(), 64);
+        assert_ne!(contract.execution_hash(), contract.catalog_hash());
         // Bound to the dispatch allowlist rather than a literal. This assertion
         // was `490` against a 493-command catalog and had been failing in CI.
         // A hardcoded inventory count goes stale on every command added, and a

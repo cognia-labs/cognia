@@ -841,6 +841,7 @@ test("builds a deterministic host catalog from the generated Headless command se
   )
   assert.deepEqual(first, second)
   assert.match(first.catalogHash, /^[a-f0-9]{64}$/)
+  assert.match(first.executionHash, /^[a-f0-9]{64}$/)
   assert.equal(first.categories.length, 9)
   assert.equal(first.resources.length > first.categories.length, true)
   assert.equal(new Set(first.resources.map((resource) => resource.id)).size, first.resources.length)
@@ -873,6 +874,42 @@ test("builds a deterministic host catalog from the generated Headless command se
     ),
     true,
   )
+})
+
+test("a reworded command keeps the execution hash and a changed one does not", () => {
+  const { manifest, remoteNames, desiredHeadlessSpec, desiredHostCommandCatalog: built } =
+    inspectCommittedContract()
+  const catalogAfter = (edit) => {
+    const spec = structuredClone(desiredHeadlessSpec)
+    const contract = structuredClone(manifest)
+    edit({
+      operation: spec.paths["/internal/_rpc/session_list"].post,
+      command: contract.commands.find(({ name }) => name === "session_list"),
+    })
+    return buildHostCommandCatalog(contract, remoteNames, spec)
+  }
+
+  for (const reword of [
+    ({ operation }) => (operation.summary = "Other words"),
+    ({ operation }) => (operation.description = "Other words."),
+    ({ operation }) =>
+      (operation.requestBody.content["application/json"].schema.description = "Other words."),
+  ]) {
+    const { catalogHash, executionHash } = catalogAfter(reword)
+    assert.notEqual(catalogHash, built.catalogHash, `${reword}`)
+    assert.equal(executionHash, built.executionHash, `${reword}`)
+  }
+
+  for (const change of [
+    ({ command }) => (command.capability = "sessions.write"),
+    ({ command }) => (command.approval = "signed-policy"),
+    ({ operation }) =>
+      (operation.requestBody.content["application/json"].schema.properties.added = {
+        type: "string",
+      }),
+  ]) {
+    assert.notEqual(catalogAfter(change).executionHash, built.executionHash, `${change}`)
+  }
 })
 
 test("refuses to emit an AsyncAPI that does not cover every bridge frame", () => {
@@ -918,7 +955,7 @@ test("runtime health schemas admit legacy and bootstrap-aware brains", () => {
   )
   for (const hello of [fixtures.hello, fixtures.helloRuntimeHealth]) {
     assert.equal(validateHello(hello), true, JSON.stringify(validateHello.errors))
-    assert.equal(hello.catalogHash, inspected.desiredHostCommandCatalog.catalogHash)
+    assert.equal(hello.executionHash, inspected.desiredHostCommandCatalog.executionHash)
   }
   const responses = JSON.parse(readFileSync(new URL("../../protocol/companion-response-schemas.json", import.meta.url), "utf8"))
   const runtimeSchema = responses.$defs.HostRuntime
@@ -941,7 +978,14 @@ test("generates one drift-free identity for HTTP, WebSocket, CLI, and bridge con
   assert.equal(asyncApi.info.version, String(catalog.schemaVersion))
   assert.equal(asyncApi.channels.headlessEvents.address, "/internal/events")
   assert.equal(asyncApi.channels.headlessBridge.address, "/internal/bridge")
-  assert.match(inspected.desiredHeadlessContractIdentitySource, new RegExp(catalog.catalogHash))
+  assert.match(
+    inspected.desiredHeadlessContractIdentitySource,
+    new RegExp(`HEADLESS_CATALOG_HASH = "${catalog.catalogHash}"`),
+  )
+  assert.match(
+    inspected.desiredHeadlessContractIdentitySource,
+    new RegExp(`HEADLESS_EXECUTION_HASH = "${catalog.executionHash}"`),
+  )
   assert.match(
     inspected.desiredHeadlessContractIdentitySource,
     new RegExp(`HEADLESS_CONTRACT_VERSION = ${catalog.schemaVersion}`),
@@ -970,7 +1014,8 @@ test("generates one drift-free identity for HTTP, WebSocket, CLI, and bridge con
   for (const frame of Object.values(bridgeFixture.frames).filter((frame) =>
     ["hello", "hello_ack", "hello_refused"].includes(frame.type),
   )) {
-    assert.equal(frame.catalogHash, catalog.catalogHash)
+    assert.equal(frame.executionHash, catalog.executionHash)
+    assert.equal("catalogHash" in frame, false)
     assert.equal(frame.contractVersion, catalog.schemaVersion)
   }
   assert.equal(inspected.headlessAsyncApiDrift, false)
