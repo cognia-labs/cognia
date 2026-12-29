@@ -25,6 +25,10 @@ jest.mock("./tauri-bridge", () => ({
   listenResumeEvents: jest.fn(),
 }))
 
+// A browser has a device id. Without one this would be a plain Node process,
+// which holds no synced runs and so drives its whole table.
+jest.mock("@/lib/device/device-identity", () => ({ getDeviceId: async () => "this-browser" }))
+
 import { ackRunCompleted, hasNativeWorkflowPlane, reloadInFlightRuns } from "./tauri-bridge"
 
 const mockedReload = reloadInFlightRuns as jest.MockedFunction<typeof reloadInFlightRuns>
@@ -324,7 +328,7 @@ describe("resumeInFlightRuns", () => {
     expect(await db.workflowInvocations.get(invocation.id)).toMatchObject({ status: "completed" })
   })
 
-  it("does not scan the run table on a host that only mirrors another Host's runs", async () => {
+  it("leaves the synced copies of another Host's runs alone", async () => {
     await getDb().workflowRuns.put(interruptedRow({ id: "run_synced" }))
     const r = await resumeInFlightRuns()
     expect(r.attempted).toBe(0)

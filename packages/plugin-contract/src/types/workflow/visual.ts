@@ -1339,6 +1339,13 @@ export interface WorkflowRunRow {
    */
   releasedForHandoffAt?: number
   /**
+   * The install that started this run, set by a browser or a phone only. Their
+   * run table also holds copies of a paired Host's runs, so they continue the
+   * runs that carry their own id and leave the rest alone. A Host drives its
+   * whole table and sets none. Additive + non-indexed.
+   */
+  startedOnDeviceId?: string
+  /**
    * Dead-letter / replay metadata (A3). All additive + non-indexed (no Dexie
    * version bump): the dead-letter panel queries the existing `status` index
    * for `"failed"` rows.

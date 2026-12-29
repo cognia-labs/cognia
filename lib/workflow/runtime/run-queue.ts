@@ -27,6 +27,7 @@ import { settleRunInvocation } from "@/lib/db/workflow-invocations"
 import { announceEndedWaitpoints, cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
 import { appendEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
 import { countWorkflowRunCapacity } from "./run-admission"
+import { drivableRuns } from "./own-runs"
 import { isRunLive } from "./run-cancel-registry"
 import { getExecutorId } from "./run-lease"
 
@@ -100,12 +101,14 @@ export async function listQueuedWorkflowRuns(workflowId: string): Promise<Workfl
 /**
  * Atomically claim one free concurrency slot for the oldest queued run of
  * `workflowId` by clearing `queuedAt`. Returns `undefined` when either no slot
- * is free or the queue is empty.
+ * is free or the queue is empty. Runs another device started stay in its queue.
  */
 export async function promoteNextQueuedRun(
-  workflowId: string
+  workflowId: string,
+  drivableHere?: (row: WorkflowRunRow) => boolean
 ): Promise<WorkflowRunRow | undefined> {
   const db = getDb()
+  const drivable = drivableHere ?? (await drivableRuns())
   return Dexie.ignoreTransaction(() =>
     db.transaction("rw", db.workflowRuns, async () => {
       const pending = await db.workflowRuns
@@ -113,7 +116,10 @@ export async function promoteNextQueuedRun(
         .equals([workflowId, "pending"])
         .toArray()
       const queued = pending
-        .filter((row) => row.queuedAt !== undefined && row.cancelRequestedAt === undefined)
+        .filter(
+          (row) =>
+            row.queuedAt !== undefined && row.cancelRequestedAt === undefined && drivable(row)
+        )
         .sort((left, right) => left.queuedAt! - right.queuedAt! || left.id.localeCompare(right.id))
       const next = queued[0]
       if (!next) return undefined
@@ -299,10 +305,11 @@ export async function drainWorkflowRunQueue(
   try {
     do {
       state.again = false
+      const drivable = await drivableRuns()
       while (true) {
         let next: WorkflowRunRow | undefined
         try {
-          next = await promoteNextQueuedRun(workflowId)
+          next = await promoteNextQueuedRun(workflowId, drivable)
         } catch (error) {
           // A closed database (account switch, shutdown) has nothing to
           // drain; anything else is retried a few times, then reported.

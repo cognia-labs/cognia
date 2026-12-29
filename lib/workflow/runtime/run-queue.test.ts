@@ -169,6 +169,17 @@ describe("workflow overflow queue & run receipts (Gap 3)", () => {
     }
   })
 
+  it("leaves the queued runs of another device in its queue", async () => {
+    const wf = makeWorkflow(1, 5)
+    await getDb().workflowRuns.bulkPut([
+      makeRun("run_theirs", wf, { status: "pending", queuedAt: 1 }),
+      makeRun("run_ours", wf, { status: "pending", queuedAt: 2, startedOnDeviceId: "here" }),
+    ])
+    const ours = (row: WorkflowRunRow) => row.startedOnDeviceId === "here"
+    expect((await promoteNextQueuedRun(wf.id, ours))?.id).toBe("run_ours")
+    expect((await getDb().workflowRuns.get("run_theirs"))?.queuedAt).toBe(1)
+  })
+
   it("looks again when a slot opens while a drain is already running", async () => {
     const wf = makeWorkflow(1, 5)
     await getDb().workflowRuns.bulkPut([

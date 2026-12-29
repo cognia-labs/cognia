@@ -34,7 +34,7 @@ import {
   disposePluginTriggerLifecycle,
   initPluginTriggerLifecycle,
 } from "@/lib/workflow/triggers/lifecycle"
-import { resumeInFlightRuns } from "@/lib/workflow/runtime/resume-controller"
+import { resumeInFlightRuns, watchAbandonedRuns } from "@/lib/workflow/runtime/resume-controller"
 import { installTeamWorkflowNodeRuntime } from "@/lib/squads/workflow-nodes/install"
 import { installPlanRunRecovery } from "@/lib/workflow/nodes/plans/run-recovery"
 import { loggers } from "@cognia/logging"
@@ -208,13 +208,12 @@ export function WorkflowRuntimeProvider({ children }: { children?: React.ReactNo
       // The Scheduler shows the failure; the next registration subscribes again.
       if (bridgeFailed && !cancelled) disposers.push(offerTriggerListenerRetry(installBridge))
 
-      // Replay any runs the Rust mirror still holds in-flight — e.g. after a
-      // webview crash / reload. Runs AFTER trigger sync so a resumed run sees a
-      // fully wired runtime. No-op in web mode (the mirror call returns []), so
-      // this is safe on all three shells. Previously `resumeInFlightRuns` was
-      // dead code (zero callers), so durable runs never actually resumed.
+      // Continue the runs a crash, a reload or a closed tab left unfinished:
+      // every run on a Host, and on the web and phones the ones started there.
+      // Runs AFTER trigger sync so a resumed run sees a fully wired runtime.
       try {
         if (!cancelled) {
+          disposers.push(watchAbandonedRuns({ signal: startupController.signal }))
           // Returns once the replays are dispatched; a resumed run that waits
           // on a human must not hold the rest of the runtime's startup.
           const { settled, ...summary } = await resumeInFlightRuns({

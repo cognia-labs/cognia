@@ -222,7 +222,10 @@ foundation.
     draft bounds (`draftScope`); a formal run continues through its
     invocation so the invocation settles with it. A Host that executes runs
     also scans its own `pending`/`running` rows, which covers an admission
-    that crashed before its first mirror write. Replays are dispatched
+    that crashed before its first mirror write. A browser or a phone executes
+    runs as well, but its table also holds synced copies of the paired Host's
+    runs. It marks the runs it starts (`startedOnDeviceId`, `own-runs.ts`) and
+    continues marked runs only. Replays are dispatched
     concurrently and never block startup; a run whose lease another executor
     still holds is re-checked when that lease expires. Step completions
     record the route they chose (`decision`, handled-failure `route`, exact
@@ -234,6 +237,13 @@ foundation.
     runtime (`resumePlanRun`), which restores the step context and pause /
     cancel wiring, continues the run under its id and settles the plan with
     it. An orphaned plan run whose plan no longer expects it is cancelled.
+  - Browser tabs share one run table. Each executor holds a Web Lock named
+    after itself from its first claim on, so for a marked run the lock and not
+    the clock says whether its tab is gone: a reload is continued at once, and
+    a background tab whose timers are slowed keeps its run although its lease
+    ran out. `watchAbandonedRuns` scans again when the person returns to a tab,
+    and continues a run nobody drives when one of its waits is answered there.
+    A step that was executing when its tab closed runs again.
   - Shared cancel ladder (`cancel-run.ts`) behind both remote surfaces:
     local abort → `cancelRequestedAt` lease signal (the owning executor's
     heartbeat aborts within one beat) → soft-cancel with companion

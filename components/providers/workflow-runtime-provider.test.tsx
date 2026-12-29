@@ -17,6 +17,8 @@ const resolveWorkflowDeploymentMock = jest.fn()
 const syncWorkflowTriggersMock = jest.fn()
 const unsyncWorkflowTriggersMock = jest.fn()
 const resumeInFlightRunsMock = jest.fn()
+const stopWatchingAbandonedRunsMock = jest.fn()
+const watchAbandonedRunsMock = jest.fn((..._args: unknown[]) => stopWatchingAbandonedRunsMock)
 const initPluginTriggerLifecycleMock = jest.fn()
 const disposePluginTriggerLifecycleMock = jest.fn(async () => undefined)
 const registerScheduleHandoffDeliveryMock = jest.fn()
@@ -59,6 +61,7 @@ jest.mock("@/lib/workflow/runtime/webhook-bridge", () => ({
 jest.mock("@/lib/workflow/runtime/resume-controller", () => ({
   __esModule: true,
   resumeInFlightRuns: (...args: unknown[]) => resumeInFlightRunsMock(...args),
+  watchAbandonedRuns: (...args: unknown[]) => watchAbandonedRunsMock(...args),
 }))
 
 const installTeamWorkflowNodeRuntimeMock = jest.fn()
@@ -213,8 +216,13 @@ describe("WorkflowRuntimeProvider", () => {
       resumeInFlightRunsMock.mock.invocationCallOrder[0]
     )
 
+    // Runs that other tabs leave behind later are watched until it unmounts.
+    expect(watchAbandonedRunsMock).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) })
+    expect(stopWatchingAbandonedRunsMock).not.toHaveBeenCalled()
+
     unmount()
     expect(uninstallPlanRunRecoveryMock).toHaveBeenCalled()
+    expect(stopWatchingAbandonedRunsMock).toHaveBeenCalled()
   })
 
   it("survives a failing resume without crashing children", async () => {

@@ -102,6 +102,7 @@ import { describeStepError } from "./step-event-payload"
 import { storedKeyResolver } from "./stored-key-resolver"
 import { recordMirrorPersistFailure } from "./trigger-registration-health"
 import { ackRunCompleted, persistRunState } from "./tauri-bridge"
+import { ownRunMark } from "./own-runs"
 import {
   isRunLive,
   registerRun,
@@ -476,6 +477,7 @@ async function driveWorkflowRun(
     }
   }
   let runRow: WorkflowRunRow = {
+    ...(await ownRunMark()),
     id: runId,
     workflowId: workflow.id,
     ...(executionBinding

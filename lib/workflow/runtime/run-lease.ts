@@ -15,6 +15,12 @@
  */
 
 import { getDb, withDbReopenRetry } from "@/lib/db/schema"
+import {
+  hasBrowserWindow,
+  hostLockManager,
+  webLockClaims,
+  type OwnershipClaims,
+} from "@/lib/locks/ownership-claims"
 import type {
   WorkflowRunLease,
   WorkflowRunRow,
@@ -37,6 +43,43 @@ export function getExecutorId(): string {
     executorId = "exec_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10)
   }
   return executorId
+}
+
+const EXECUTOR_LOCK_PREFIX = "cognia:workflow-executor:"
+
+/** The locks tabs show each other. A process without a window has no other tab. */
+function executorClaims(): OwnershipClaims | undefined {
+  const locks = hasBrowserWindow() ? hostLockManager() : undefined
+  return locks && webLockClaims(locks, EXECUTOR_LOCK_PREFIX)
+}
+
+let executorClaim: Promise<() => void> | undefined
+
+/**
+ * Hold this executor's lock until its document goes away. Taken before the
+ * first lease, so a lease whose owner holds no lock was left by a dead tab.
+ */
+async function showExecutorAlive(): Promise<void> {
+  executorClaim ??= executorClaims()?.hold(getExecutorId())
+  try {
+    await executorClaim
+  } catch {
+    // No lock to show. The lease still expires if this executor goes away.
+  }
+}
+
+/**
+ * Whether the executor behind a lease still exists, or `undefined` when this
+ * host cannot tell. Browsers slow the timers of a background tab, so its lease
+ * can expire while it is still driving the run; its lock stays.
+ */
+export async function isExecutorAlive(ownerId: string): Promise<boolean | undefined> {
+  if (ownerId === getExecutorId()) return true
+  try {
+    return (await executorClaims()?.held())?.has(ownerId)
+  } catch {
+    return undefined
+  }
 }
 
 export type ClaimOutcome = "claimed" | "held" | "not-found" | "terminal"
@@ -119,6 +162,7 @@ export async function claimRunLeaseFence(
 ): Promise<ClaimFenceResult> {
   const ownerId = opts.ownerId ?? getExecutorId()
   const ttlMs = opts.ttlMs ?? DEFAULT_LEASE_TTL_MS
+  await showExecutorAlive()
   return withDbReopenRetry(() => {
     const db = getDb()
     return db.transaction("rw", db.workflowRuns, () =>
@@ -307,6 +351,8 @@ export function stopLeaseHeartbeat(runId: string): void {
 /** Test-only — reset process identity + heartbeats. */
 export function __resetRunLeaseForTesting(): void {
   executorId = null
+  void executorClaim?.then((release) => release()).catch(() => undefined)
+  executorClaim = undefined
   for (const handle of heartbeats.values()) clearInterval(handle)
   heartbeats.clear()
 }

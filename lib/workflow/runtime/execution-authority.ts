@@ -58,6 +58,7 @@ import {
   WorkflowRunCapacityError,
   WorkflowRunQueueFullError,
 } from "./run-admission"
+import { ownRunMark } from "./own-runs"
 import { drainWorkflowRunQueue, isQueuedWorkflowRun } from "./run-queue"
 
 /**
@@ -512,6 +513,7 @@ export async function executeDeployedWorkflow(
   }
   executionBinding.invocationId = invocation.id
   const pendingRun: WorkflowRunRow = {
+    ...(await ownRunMark()),
     id: proposedRunId,
     workflowId: resolved.workflow.id,
     ...(scopedProjectId ? { projectId: scopedProjectId } : {}),

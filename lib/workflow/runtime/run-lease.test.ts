@@ -8,6 +8,7 @@ import {
   claimRunLeaseFence,
   getExecutorId,
   heldRunIds,
+  isExecutorAlive,
   releaseRunLease,
   renewRunLease,
   startLeaseHeartbeat,
@@ -52,6 +53,54 @@ describe("executor identity", () => {
     const id = getExecutorId()
     expect(id).toMatch(/^exec_/)
     expect(getExecutorId()).toBe(id)
+  })
+})
+
+describe("executor lock", () => {
+  const held = new Set<string>()
+  const locks = {
+    request: async (name: string, callback: () => Promise<void>) => {
+      held.add(name)
+      await callback()
+      held.delete(name)
+    },
+    query: async () => ({ held: [...held].map((name) => ({ name })) }),
+  }
+  const useLocks = (value: unknown) =>
+    Object.defineProperty(navigator, "locks", { configurable: true, value })
+
+  beforeEach(() => held.clear())
+  afterEach(() => Reflect.deleteProperty(navigator, "locks"))
+
+  it("is taken before the lease is written, once", async () => {
+    let leaseWhenLocked: unknown = "not locked"
+    useLocks({
+      ...locks,
+      request: async (name: string, callback: () => Promise<void>) => {
+        leaseWhenLocked = (await getDb().workflowRuns.get("run_lease"))?.lease
+        return locks.request(name, callback)
+      },
+    })
+    expect(await claimRunLease("run_lease")).toBe("claimed")
+    expect(leaseWhenLocked).toBeUndefined()
+    await claimRunLease("run_lease")
+    expect([...held]).toEqual([`cognia:workflow-executor:${getExecutorId()}`])
+  })
+
+  it("tells an open tab from a closed one", async () => {
+    useLocks(locks)
+    held.add("cognia:workflow-executor:exec_open")
+    expect(await isExecutorAlive("exec_open")).toBe(true)
+    expect(await isExecutorAlive("exec_closed")).toBe(false)
+    expect(await isExecutorAlive(getExecutorId())).toBe(true)
+  })
+
+  it("says so when the host cannot tell, and still claims", async () => {
+    expect(await isExecutorAlive("exec_other")).toBeUndefined()
+    const refuse = () => Promise.reject(new Error("SecurityError"))
+    useLocks({ request: refuse, query: refuse })
+    expect(await isExecutorAlive("exec_other")).toBeUndefined()
+    expect(await claimRunLease("run_lease")).toBe("claimed")
   })
 })
 

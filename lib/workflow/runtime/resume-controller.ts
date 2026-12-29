@@ -2,11 +2,15 @@
  * Boot-time resume controller.
  *
  * On app start, continues every run a dead process left unfinished. Two
- * sources name them: the Rust mirror (`workflow_reload_in_flight_runs`), and —
- * on a Host that executes runs — the durable `workflowRuns` table itself,
- * because an admission records its `pending` run (and hands out its run id)
- * before the first mirror write, so a crash in between leaves a run only
- * Dexie knows about.
+ * sources name them: the Rust mirror (`workflow_reload_in_flight_runs`), and
+ * the durable `workflowRuns` table itself, because an admission records its
+ * `pending` run (and hands out its run id) before the first mirror write, so a
+ * crash in between leaves a run only Dexie knows about.
+ *
+ * A browser or a phone has no mirror, and its table also holds copies of a
+ * paired Host's runs. It continues the runs it started itself and no others
+ * (`own-runs.ts`). Its tabs share one table, so a run is also left unfinished
+ * when only its tab closes: {@link watchAbandonedRuns} keeps looking.
  *
  * The Dexie row is the source of truth for WHAT to continue: its frozen
  * snapshot, its original trigger (kind, node, payload, binding, origin time),
@@ -21,7 +25,8 @@
  * up the others, nor the boot sequence that called this. A run whose lease
  * is still held by another executor (a fast restart leaves the dead process's
  * lease live for up to its TTL) is re-checked when that lease expires, and
- * keeps being followed while a live executor renews it.
+ * keeps being followed while a live executor renews it. For a marked run the
+ * lock its executor held says at once whether that executor is gone.
  *
  * Runs another runtime synthesized go through that runtime, which registers a
  * {@link RunRecoveryOwner}. One that recovers its runs itself (Agent Team runs,
@@ -33,11 +38,13 @@
  */
 
 import { getDb } from "@/lib/db/schema"
+import { subscribeWorkflowWaitpointChanges } from "@/lib/db/workflow-waitpoints"
 import { bootReplayAllowed, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
 import { runWorkflow } from "./orchestrator"
 import { resumeAdmittedRun } from "./execution-authority"
 import { ackRunCompleted, hasNativeWorkflowPlane, reloadInFlightRuns } from "./tauri-bridge"
-import { getExecutorId } from "./run-lease"
+import { drivableRuns } from "./own-runs"
+import { DEFAULT_LEASE_TTL_MS, getExecutorId, isExecutorAlive, releaseRunLease } from "./run-lease"
 import { isRunLive } from "./run-cancel-registry"
 import { drainWorkflowRunQueue, isQueuedWorkflowRun, originalTriggerOf } from "./run-queue"
 export { originalTriggerOf }
@@ -53,6 +60,8 @@ const TERMINAL_STATUSES: ReadonlySet<RunStatus> = new Set(["succeeded", "failed"
 
 /** Slack after a lease's expiry before it is re-checked. */
 const LEASE_RECHECK_SLACK_MS = 250
+/** How soon to look again at a run whose executor lives but renews late. */
+const LATE_EXECUTOR_RECHECK_MS = 10_000
 
 export interface ResumeSettlement {
   succeeded: number
@@ -129,8 +138,28 @@ function inFlightViewOf(row: WorkflowRunRow): InFlightRunRow {
   }
 }
 
-function heldElsewhere(row: WorkflowRunRow, now = Date.now()): boolean {
-  return Boolean(row.lease && row.lease.expiresAt > now && row.lease.ownerId !== getExecutorId())
+/**
+ * When to look again at a run another executor may be driving, or `undefined`
+ * when this one may drive it now.
+ */
+async function heldUntil(row: WorkflowRunRow): Promise<number | undefined> {
+  const now = Date.now()
+  const { lease } = row
+  if (lease?.ownerId === getExecutorId()) return undefined
+  const leaseEnd = lease && lease.expiresAt > now ? lease.expiresAt : undefined
+  // Whoever drives an unmarked run may hold no lock, so its lease decides.
+  if (!row.startedOnDeviceId) return leaseEnd
+  if (!lease) {
+    // Another tab may have admitted it a moment ago and be about to claim it.
+    const claimedBy = row.startedAt + DEFAULT_LEASE_TTL_MS
+    return claimedBy > now ? claimedBy : undefined
+  }
+  const alive = await isExecutorAlive(lease.ownerId)
+  if (alive === undefined) return leaseEnd
+  if (alive) return leaseEnd ?? now + LATE_EXECUTOR_RECHECK_MS
+  // Its tab is gone. The lease it left would refuse this executor until it ends.
+  await releaseRunLease(row.id, lease.ownerId, lease.claimedAt)
+  return undefined
 }
 
 /** The runs the mirror and the run table name as unfinished. */
@@ -138,14 +167,13 @@ async function inFlightCandidates(): Promise<Map<string, InFlightRunRow | undefi
   const mirrorRows = await reloadInFlightRuns()
   const candidates = new Map<string, InFlightRunRow | undefined>()
   for (const row of mirrorRows) candidates.set(row.runId, row)
-  // Only a Host that executes runs scans its own table: a paired client's
-  // `workflowRuns` are synced copies of runs another Host is driving.
-  if (hasNativeWorkflowPlane()) {
-    const durable = await getDb()
-      .workflowRuns.where("status")
-      .anyOf(RESUMABLE_STATUSES as RunStatus[])
-      .primaryKeys()
-    for (const runId of durable) if (!candidates.has(runId)) candidates.set(runId, undefined)
+  const drivable = await drivableRuns()
+  const durable = await getDb()
+    .workflowRuns.where("status")
+    .anyOf(RESUMABLE_STATUSES as RunStatus[])
+    .toArray()
+  for (const row of durable) {
+    if (drivable(row) && !candidates.has(row.id)) candidates.set(row.id, undefined)
   }
   return candidates
 }
@@ -218,9 +246,10 @@ export async function resumeInFlightRuns(options: ResumeOptions = {}): Promise<R
       result.skipped += 1
       continue
     }
-    if (heldElsewhere(row)) {
+    const held = await heldUntil(row)
+    if (held !== undefined) {
       result.deferred += 1
-      followLease(runId, row.lease!.expiresAt, options.signal)
+      followLease(runId, held, options.signal)
       continue
     }
     result.started += 1
@@ -272,6 +301,9 @@ async function replay(row: WorkflowRunRow): Promise<RunStatus> {
   }
 }
 
+/** Runs waiting for a re-check, so a repeated scan does not follow one twice. */
+const followedRuns = new Set<string>()
+
 /**
  * Re-check a run whose lease another executor held at boot, once that lease
  * expires. A dead process stops renewing, so its lease lapses and the run is
@@ -279,29 +311,87 @@ async function replay(row: WorkflowRunRow): Promise<RunStatus> {
  * its next expiry until it finishes or is taken over.
  */
 function followLease(runId: string, expiresAt: number, signal?: AbortSignal): void {
-  if (signal?.aborted) return
+  if (signal?.aborted || followedRuns.has(runId)) return
+  followedRuns.add(runId)
   const timer = setTimeout(
     () => {
       signal?.removeEventListener("abort", stop)
-      void (async () => {
-        if (signal?.aborted) return
-        const row = await getDb().workflowRuns.get(runId)
-        if (signal?.aborted) return
-        if (!row || !RESUMABLE_STATUSES.includes(row.status) || isRunLive(runId)) return
-        if (heldElsewhere(row)) {
-          followLease(runId, row.lease!.expiresAt, signal)
-          return
-        }
-        await replay(row).catch(() => undefined)
-      })().catch((err) => {
-        console.warn("workflow resume controller: lease re-check failed", {
-          runId,
-          error: err instanceof Error ? err.message : String(err),
-        })
-      })
+      followedRuns.delete(runId)
+      void continueUnlessHeld(runId, signal)
     },
     Math.max(0, expiresAt - Date.now()) + LEASE_RECHECK_SLACK_MS
   )
-  const stop = () => clearTimeout(timer)
+  const stop = () => {
+    clearTimeout(timer)
+    followedRuns.delete(runId)
+  }
   signal?.addEventListener("abort", stop, { once: true })
+}
+
+/** Continue one run here, or follow it while another executor drives it. */
+async function continueUnlessHeld(runId: string, signal?: AbortSignal): Promise<void> {
+  try {
+    if (signal?.aborted) return
+    const row = await getDb().workflowRuns.get(runId)
+    if (signal?.aborted) return
+    if (!row || !RESUMABLE_STATUSES.includes(row.status) || isRunLive(runId)) return
+    // Its place in the queue starts it.
+    if (isQueuedWorkflowRun(row)) return
+    const held = await heldUntil(row)
+    if (signal?.aborted) return
+    if (held !== undefined) {
+      followLease(runId, held, signal)
+      return
+    }
+    await replay(row).catch(() => undefined)
+  } catch (err) {
+    console.warn("workflow resume controller: lease re-check failed", {
+      runId,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
+
+/**
+ * Continue runs whose tab closed after this one had scanned the table: when
+ * the person comes back to this tab, and when a wait of such a run is answered
+ * here. Without this the answer would be recorded and change nothing.
+ *
+ * Only a browser or a phone needs it; a Host drives all its runs itself.
+ * Returns its uninstall.
+ */
+export function watchAbandonedRuns(options: ResumeOptions = {}): () => void {
+  if (hasNativeWorkflowPlane()) return () => undefined
+  const controller = new AbortController()
+  const stop = () => controller.abort()
+  if (options.signal?.aborted) return stop
+  options.signal?.addEventListener("abort", stop, { once: true })
+  const { signal } = controller
+
+  // Waits are never synced, so one that is stored here belongs to a run this
+  // browser drove, marked or not.
+  const unsubscribe = subscribeWorkflowWaitpointChanges((waitpoint) => {
+    if (waitpoint.status !== "pending") void continueUnlessHeld(waitpoint.runId, signal)
+  })
+  signal.addEventListener("abort", unsubscribe, { once: true })
+
+  let scanning = false
+  const onFocus = async () => {
+    if (scanning) return
+    scanning = true
+    try {
+      await resumeInFlightRuns({ signal })
+    } catch (err) {
+      console.warn("workflow resume controller: scan on focus failed", {
+        error: err instanceof Error ? err.message : String(err),
+      })
+    } finally {
+      scanning = false
+    }
+  }
+  window.addEventListener("focus", onFocus, { signal })
+  return () => {
+    options.signal?.removeEventListener("abort", stop)
+    stop()
+  }
 }
