@@ -28,12 +28,12 @@ export interface BrowserEngine {
   ): Promise<unknown>
   /**
    * Resolve one top-document recorded selector in this engine's ref namespace.
-   * `recorded` is what the element was called when it was recorded; another
-   * element at the same place does not match.
+   * `recorded` is what the element was called when it was recorded, and the
+   * text of its row; another element at the same place does not match.
    */
   resolveRecordedTarget?(
     selector: string,
-    recorded?: Pick<RecordedTarget, "role" | "name">
+    recorded?: Pick<RecordedTarget, "role" | "name" | "row">
   ): Promise<string>
   snapshot(opts?: SnapshotOptions): Promise<BrowserSnapshot>
   act(

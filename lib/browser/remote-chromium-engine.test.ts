@@ -44,9 +44,15 @@ describe("RemoteChromiumEngine", () => {
     const engine = new RemoteChromiumEngine("recording-session")
     await engine.recordingControl("drain")
     await engine.resolveRecordedTarget("#save")
+    const recorded = { role: "button", name: "Delete", row: "Invoice 42 Delete" }
+    await engine.resolveRecordedTarget("#a", recorded)
     expect(call.mock.calls).toEqual([
       ["browser_recording_control", { browserSessionId: "recording-session", action: "drain" }],
       ["browser_recording_ref", { browserSessionId: "recording-session", selector: "#save" }],
+      [
+        "browser_recording_ref",
+        { browserSessionId: "recording-session", selector: "#a", ...recorded },
+      ],
     ])
   })
   it("keeps the public BrowserEngine contract while adding session context", async () => {

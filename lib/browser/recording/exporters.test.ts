@@ -74,6 +74,13 @@ describe("toPlaywrightLocator", () => {
     const locator = toPlaywrightLocator(target({ name: 'Say "hi"' }))
     expect(locator).toBe('page.getByRole("button", { name: "Say \\"hi\\"" })')
   })
+
+  it("looks in the recorded row when other rows have the same button", () => {
+    const locator = toPlaywrightLocator(target({ name: "Delete", row: "Invoice 42 (paid) Delete" }))
+    expect(locator).toBe(
+      'page.locator("*").filter({ hasText: /^\\s*Invoice\\s*42\\s*\\(paid\\)\\s*Delete\\s*$/ }).getByRole("button", { name: "Delete" })'
+    )
+  })
 })
 
 describe("toPlaywrightSpec", () => {

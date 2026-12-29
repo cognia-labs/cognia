@@ -11,6 +11,7 @@ import type { BrowserEngine, BrowserMutationResult } from "@/lib/browser/agent-e
 import { withRequestAbort } from "@/lib/network/request-abort"
 import {
   resolveStepUrl,
+  rowLabel,
   secretKey,
   type RecordedFlow,
   type RecordedStep,
@@ -109,11 +110,19 @@ class StepRun {
       throw new StepError("Recorded-target resolution is unavailable on this browser engine")
     }
     const ref = await this.look(() =>
-      this.engine.resolveRecordedTarget!(target.selector, { role: target.role, name: target.name })
+      this.engine.resolveRecordedTarget!(target.selector, {
+        role: target.role,
+        name: target.name,
+        row: target.row,
+      })
     )
     if (!ref) {
       const called = target.name ? ` called "${target.name}"` : ""
-      throw new StepError(`no element${called} matches ${target.selector}`)
+      throw new StepError(
+        target.row
+          ? `no element${called} was found in the row ${rowLabel(target.row)}`
+          : `no element${called} matches ${target.selector}. If several rows have one, record this step again.`
+      )
     }
     return ref
   }

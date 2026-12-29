@@ -18212,6 +18212,9 @@ paths:
                     - type: string
                       maxLength: 4096
                     - type: "null"
+                row:
+                  type: string
+                  maxLength: 4096
                 adminLease:
                   type: string
                   minLength: 1

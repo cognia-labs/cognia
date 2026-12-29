@@ -227,6 +227,30 @@ test("a recorded element is found by its name after the order changed", async (t
   assert.equal(await service.resolveRecordedTarget("s", target.selector, target), "")
 })
 
+test("a button that every row has is found in the row it was recorded in", async (t) => {
+  const row = (name) =>
+    `<tr><td>${name}</td><td><button onclick="document.title='${name}'">Delete</button></td></tr>`
+  const { service, page } =
+    (await recording(t, `<table><tbody id="rows">${row("Ann")}${row("Bob")}</tbody></table>`)) ?? {}
+  if (!service) return
+  await service.recordingControl("s", "start")
+  await page.click("tr:first-child button")
+  const { target } = (await service.recordingControl("s", "drain")).at(-1)
+  assert.equal(target.row, "Ann Delete")
+  await page.evaluate(() => {
+    const rows = document.querySelector("#rows")
+    rows.prepend(rows.lastElementChild)
+    document.title = ""
+  })
+  const ref = await service.resolveRecordedTarget("s", target.selector, target)
+  await service.act("s", ref, "click", {})
+  assert.equal(await page.title(), "Ann")
+
+  // Only the button of the other row is left, in the place of the recorded one.
+  await page.evaluate(() => document.querySelector("tr:last-child").remove())
+  assert.equal(await service.resolveRecordedTarget("s", target.selector, target), "")
+})
+
 test("input goes to the page in the picture it was made on", async (t) => {
   const counter = `<body style="margin:0"><button style="width:200px;height:80px" onclick="document.title+='x'">Go</button>`
   const { service, session, page, pageId } = (await recording(t, counter)) ?? {}

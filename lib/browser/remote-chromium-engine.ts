@@ -147,11 +147,11 @@ export class RemoteChromiumEngine implements BrowserEngine, SubmissionGuardedEng
   }
   resolveRecordedTarget(
     selector: string,
-    recorded?: Pick<RecordedTarget, "role" | "name">
+    recorded?: Pick<RecordedTarget, "role" | "name" | "row">
   ): Promise<string> {
     return this.call("browser_recording_ref", {
       selector,
-      ...(recorded ? { role: recorded.role, name: recorded.name } : {}),
+      ...(recorded ? { role: recorded.role, name: recorded.name, row: recorded.row } : {}),
     })
   }
   snapshot(options?: SnapshotOptions): Promise<BrowserSnapshot> {

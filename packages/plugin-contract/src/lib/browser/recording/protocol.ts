@@ -29,6 +29,13 @@ export interface RecordedTarget {
   role: string | null
   /** Accessible name at record time, or null. */
   name: string | null
+  /**
+   * The text of the row it was in, when other rows had an element of the same
+   * role and name. Replay finds the element in the row that reads the same.
+   * Absent when there was no such row; replay then refuses an element that is
+   * in one of several.
+   */
+  row?: string
   /** Short human-readable path (`div.card > button#submit`) for the step list UI. */
   domPath: string | null
 }

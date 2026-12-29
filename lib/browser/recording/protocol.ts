@@ -127,6 +127,13 @@ export function secretKey(target: RecordedTarget): string {
   return slug || "SECRET"
 }
 
+const MAX_ROW_LABEL = 120
+
+/** A recorded row as a person reads it in a message or a step list. */
+export function rowLabel(row: string): string {
+  return `"${row.length > MAX_ROW_LABEL ? `${row.slice(0, MAX_ROW_LABEL)}…` : row}"`
+}
+
 /** Secret fields in the flow, deduped by {@link secretKey} — what replay must be given. */
 export function requiredSecrets(flow: RecordedFlow): string[] {
   const keys = flow.steps

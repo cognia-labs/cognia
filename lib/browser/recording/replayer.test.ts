@@ -75,6 +75,24 @@ describe("replayFlow", () => {
     expect(refFor).not.toHaveBeenCalled()
   })
 
+  it("asks for the element of the recorded row and says which row is gone", async () => {
+    const resolve = jest.fn().mockResolvedValue("")
+    const engine = engineMock({ resolveRecordedTarget: resolve })
+    const row = `Invoice 42 ${"x".repeat(200)}`
+
+    const result = await replayFlow(
+      flow([{ act: "click", at: 1, target: { ...target(), name: "Delete", row } }]),
+      engine
+    )
+
+    expect(resolve).toHaveBeenCalledWith("#submit", { role: "button", name: "Delete", row })
+    expect(engine.act).not.toHaveBeenCalled()
+    expect(result.steps[0]).toMatchObject({
+      state: "failed",
+      error: `no element called "Delete" was found in the row "${row.slice(0, 120)}…"`,
+    })
+  })
+
   it("fails a required navigation when its destination never arrives", async () => {
     const engine = engineMock({
       waitForLoad: jest.fn().mockResolvedValue({ ok: false, timedOut: true }),
@@ -222,7 +240,9 @@ describe("failure handling", () => {
     const engine = engineMock()
     const res = await replayFlow(flow([{ act: "click", at: 1, target: target() }]), engine)
     expect(res.ok).toBe(false)
-    expect(res.steps[0].error).toBe('no element called "Sign in" matches #submit')
+    expect(res.steps[0].error).toBe(
+      'no element called "Sign in" matches #submit. If several rows have one, record this step again.'
+    )
     expect(engine.act).not.toHaveBeenCalled()
   })
 

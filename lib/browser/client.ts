@@ -294,9 +294,10 @@ export const browserClient = {
     selector,
     role,
     name,
-  }: Pick<RecordedTarget, "selector"> & Partial<Pick<RecordedTarget, "role" | "name">>) =>
+    row,
+  }: Pick<RecordedTarget, "selector"> & Partial<Pick<RecordedTarget, "role" | "name" | "row">>) =>
     transport.call<string>("browser_embed_ref_for", {
-      selector: JSON.stringify({ selector, role, name }),
+      selector: JSON.stringify({ selector, role, name, row }),
       ownerToken: requiredEmbedOwnerToken(),
     }),
   /** Begin a fresh take, discarding anything the page had buffered. */

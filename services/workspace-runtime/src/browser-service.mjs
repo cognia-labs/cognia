@@ -264,6 +264,7 @@ function normalizeRecordingSteps(raw) {
       for (const key of ["role", "name", "domPath"]) {
         result.target[key] = target[key] == null ? null : text(target[key], 4096)
       }
+      if (target.row !== undefined) result.target.row = text(target.row, 4096)
     }
     const secret =
       step.secret === true ||
@@ -2971,9 +2972,10 @@ export class RemoteChromiumService {
   }
 
   /**
-   * A recorded element's ref: the one at `selector` if it is still called what
-   * `recorded` says, else the only one that is. Recorded selectors address the
-   * main document; refs keep page/generation affinity.
+   * A recorded element's ref: the one at `selector` if its name and row are
+   * still what `recorded` says, else the only one of which that is true.
+   * Recorded selectors address the main document; refs keep page/generation
+   * affinity.
    */
   async resolveRecordedTarget(sessionId, selector, recorded) {
     const session = this.requireSession(sessionId)
@@ -2981,7 +2983,7 @@ export class RemoteChromiumService {
       throw new RemoteBrowserError("browser_recording_invalid", "Invalid recorded selector")
     }
     const target = { selector }
-    for (const key of ["role", "name"]) {
+    for (const key of ["role", "name", "row"]) {
       const value = recorded?.[key]
       if (value === undefined) continue
       if (value !== null && (typeof value !== "string" || value.length > 4096))

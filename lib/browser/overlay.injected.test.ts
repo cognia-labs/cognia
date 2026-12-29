@@ -1812,6 +1812,58 @@ describe("finding a recorded element again", () => {
     expect(find({ selector, role: "link", name: "Second" })).toBeNull()
   })
 
+  const rows = (...names: string[]) =>
+    `<ul>${names.map((name) => `<li>${name} <button>Edit</button><button id="${name}">Delete</button></li>`).join("")}</ul>`
+  const inFirstRow = {
+    selector: "body > ul > li:nth-of-type(1) > button:nth-of-type(2)",
+    role: "button",
+    name: "Delete",
+  }
+
+  it("follows the row a button was in, not its place", () => {
+    install()
+    const target = { ...inFirstRow, row: "A Edit Delete" }
+    document.body.innerHTML = rows("A", "B")
+    expect(find(target)).toBe("A")
+    document.body.innerHTML = rows("C", "B", "A")
+    expect(find(target)).toBe("A")
+  })
+
+  it.each([
+    ["is gone", ["B"]],
+    ["reads differently now", ["A2", "B"]],
+  ])("finds nothing when that row %s", (_case, names) => {
+    document.body.innerHTML = rows(...names)
+    install()
+    expect(
+      find({ ...inFirstRow, selector: "li > button:nth-of-type(2)", row: "A Edit Delete" })
+    ).toBeNull()
+    expect(find({ ...inFirstRow, row: "A Edit Delete" })).toBeNull()
+  })
+
+  it("goes by the place among rows that read the same, and does not choose otherwise", () => {
+    document.body.innerHTML = `${rows("B")}${rows("A", "A")}`
+    install()
+    const target = { ...inFirstRow, row: "A Edit Delete" }
+    expect(find({ ...target, selector: "ul:nth-of-type(2) > li:nth-of-type(1) > #A" })).toBe("A")
+    expect(find({ ...target, selector: "#gone" })).toBeNull()
+  })
+
+  it("does not guess the row of a step that was recorded without one", () => {
+    install()
+    document.body.innerHTML = rows("A", "B")
+    expect(find(inFirstRow)).toBeNull()
+    document.body.innerHTML = rows("A")
+    expect(find({ ...inFirstRow, selector: "#A" })).toBe("A")
+  })
+
+  it("finds a button nobody named by its row", () => {
+    document.body.innerHTML = `<ul><li>B <button id="b"><svg></svg></button></li><li>A <button>Edit</button><button id="a"><svg></svg></button></li></ul>`
+    install()
+    const selector = "body > ul > li:nth-of-type(1) > button"
+    expect(find({ selector, role: "button", name: null, row: "A Edit" })).toBe("a")
+  })
+
   it("does not choose between two elements of the same name", () => {
     document.body.innerHTML = `<p id="gone"></p><button id="a">Delete</button><button id="b">Delete</button>`
     install()

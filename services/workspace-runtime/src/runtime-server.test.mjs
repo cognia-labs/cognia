@@ -867,6 +867,7 @@ test("a named pageId addresses that tab, except where the page is the op's subje
     selector: "#submit",
     role: "button",
     name: "Send",
+    row: "Draft Send",
   })
   assert.deepEqual(calls, [
     ["target", "s", "p2"],
@@ -877,7 +878,7 @@ test("a named pageId addresses that tab, except where the page is the op's subje
     ["target", "s", "p2"],
     ["recordingControl", "s", "drain"],
     ["target", "s", "p2"],
-    ["resolveRecordedTarget", "s", "#submit", { role: "button", name: "Send" }],
+    ["resolveRecordedTarget", "s", "#submit", { role: "button", name: "Send", row: "Draft Send" }],
   ])
 })
 

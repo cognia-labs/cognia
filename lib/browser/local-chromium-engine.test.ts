@@ -48,9 +48,12 @@ describe("LocalChromiumEngine", () => {
     const e = new LocalChromiumEngine("s1", "local-chromium", { pageId: "p1" })
     await e.recordingControl("start")
     await e.resolveRecordedTarget("#save")
+    const recorded = { role: "button", name: "Delete", row: "Invoice 42 Delete" }
+    await e.resolveRecordedTarget("#a", recorded)
     expect(mockRpc.mock.calls).toEqual([
       ["browser.recording.control", { sessionId: "s1", pageId: "p1", action: "start" }],
       ["browser.recording.ref", { sessionId: "s1", pageId: "p1", selector: "#save" }],
+      ["browser.recording.ref", { sessionId: "s1", pageId: "p1", selector: "#a", ...recorded }],
     ])
   })
   it("maps the shared BrowserEngine surface onto the runtime op vocabulary", async () => {

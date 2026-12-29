@@ -362,7 +362,7 @@ export class EmbeddedEngine implements BrowserEngine {
   }
   resolveRecordedTarget(
     selector: string,
-    recorded?: Pick<RecordedTarget, "role" | "name">
+    recorded?: Pick<RecordedTarget, "role" | "name" | "row">
   ): Promise<string> {
     return browserClient.embedRefFor({ ...recorded, selector })
   }

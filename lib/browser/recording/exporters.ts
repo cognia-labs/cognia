@@ -9,6 +9,7 @@
  */
 import {
   resolveStepUrl,
+  rowLabel,
   secretKey,
   type RecordedFlow,
   type RecordedStep,
@@ -47,11 +48,16 @@ export function toPlaywrightKey(chord: string): string {
  * Prefer a role locator: `getByRole("button", { name: "Sign in" })` survives
  * markup churn, which is the whole reason `role`/`name` are captured at record
  * time. Fall back to the CSS selector only when the element had no mapped role
- * or no accessible name.
+ * or no accessible name. With a recorded row, the element is looked for in
+ * whatever reads exactly like that row, never by its place.
  */
 export function toPlaywrightLocator(target: RecordedTarget): string {
   if (target.role && target.name) {
-    return `page.getByRole(${quote(target.role)}, { name: ${quote(target.name)} })`
+    const byRole = `getByRole(${quote(target.role)}, { name: ${quote(target.name)} })`
+    if (!target.row) return `page.${byRole}`
+    // Playwright reads the text of an element without a space between its parts.
+    const words = target.row.split(" ").map((word) => word.replace(/[\\/^$.*+?()[\]{}|]/g, "\\$&"))
+    return `page.locator("*").filter({ hasText: /^\\s*${words.join("\\s*")}\\s*$/ }).${byRole}`
   }
   return `page.locator(${quote(target.selector)})`
 }
@@ -131,9 +137,10 @@ export function toPlaywrightSpec(flow: RecordedFlow): string {
 }
 
 function describeTarget(target: RecordedTarget): string {
-  if (target.role && target.name) return `${target.role} "${target.name}"`
-  if (target.name) return `"${target.name}"`
-  return target.selector
+  const row = target.row ? ` in the row ${rowLabel(target.row)}` : ""
+  if (target.role && target.name) return `${target.role} "${target.name}"${row}`
+  if (target.name) return `"${target.name}"${row}`
+  return `${target.selector}${row}`
 }
 
 function agentLine(flow: RecordedFlow, step: RecordedStep): string | null {

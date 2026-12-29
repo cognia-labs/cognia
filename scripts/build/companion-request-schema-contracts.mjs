@@ -804,6 +804,7 @@ const schemas = {
     selector: z.string().min(1).max(4096),
     role: z.string().max(4096).nullable().optional(),
     name: z.string().max(4096).nullable().optional(),
+    row: z.string().max(4096).optional(),
   }),
   browser_read_console: browserDiagnostics,
   browser_read_network: browserDiagnostics,

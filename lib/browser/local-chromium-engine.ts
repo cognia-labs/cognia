@@ -221,11 +221,11 @@ export class LocalChromiumEngine implements BrowserEngine, SubmissionGuardedEngi
   }
   resolveRecordedTarget(
     selector: string,
-    recorded?: Pick<RecordedTarget, "role" | "name">
+    recorded?: Pick<RecordedTarget, "role" | "name" | "row">
   ): Promise<string> {
     return this.op("browser.recording.ref", {
       selector,
-      ...(recorded ? { role: recorded.role, name: recorded.name } : {}),
+      ...(recorded ? { role: recorded.role, name: recorded.name, row: recorded.row } : {}),
     })
   }
   snapshot(options?: SnapshotOptions): Promise<BrowserSnapshot> {

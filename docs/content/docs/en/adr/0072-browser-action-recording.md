@@ -243,8 +243,8 @@ only a human knows what the flow was supposed to prove.
   invisible, synthetic events are `isTrusted:false`, closed shadow DOM is
   unreachable. A flow that depends on those was never replayable.
 - **A recorded selector is as durable as the markup.** The role/name capture is
-  what makes the Playwright export resilient; the JSON and replay paths still
-  anchor on CSS and will drift with a refactor.
+  what makes the Playwright export resilient; an element without a name is still
+  found by its CSS path and will drift with a refactor.
 
 ## Consequences
 
@@ -285,3 +285,23 @@ now asks for a browser like its siblings.
   not work around the refusal.
 - A recording without recorded elements (keys, waits, navigation) replays there.
 - Flows stay on the device that recorded them. The run needs the recording locally.
+
+## Addendum (2026-12-30) — one of several rows is found by its text
+
+Every row of a list can have a "Delete" button. Role and name do not tell those
+apart, so replay went by the place, and a list in another order had the wrong row
+deleted. A step now also keeps `row`: the text of the smallest row that tells its
+element from those of the same role and name in other rows.
+
+- Replay takes the element only from a row that reads exactly the same. When the
+  row is gone or reads differently, the step fails and names the row. It is not
+  matched loosely, because a guess here can delete something else.
+- A step without `row`, from an older recording or from a list that had one row,
+  fails when its element is now in one of several rows. It has to be recorded
+  again.
+- Rows that all read the same have only their place, as before. So do elements in
+  a part of the page with more than 1000 characters, and lists whose rows have no
+  element of their own around them.
+- What a field holds is not part of the row, so typed text is never kept.
+- The agent export names the row. The Playwright export looks inside whatever
+  reads like the row, so it fails instead of picking another one.

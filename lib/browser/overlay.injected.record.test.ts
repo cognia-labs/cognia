@@ -19,7 +19,13 @@ const CODE = fs.readFileSync(path.join(__dirname, "overlay.injected.js"), "utf8"
 const FLAG_KEY = "__cognia_recording"
 const STEPS_KEY = "__cognia_record_steps"
 
-type Target = { selector: string; role: string | null; name: string | null; domPath: string | null }
+type Target = {
+  selector: string
+  role: string | null
+  name: string | null
+  domPath: string | null
+  row?: string
+}
 type Step = {
   act: string
   at: number
@@ -143,6 +149,64 @@ describe("recordTarget", () => {
       const matches = document.querySelectorAll(api.recordTarget(button).selector)
       expect([...matches]).toEqual([button])
     }
+  })
+
+  it.each([
+    [
+      "a table row",
+      `<table><tbody><tr><td>Invoice 1</td><td><button>Edit</button><button id="t">Delete</button></td></tr>
+       <tr><td>Invoice 2</td><td><button>Edit</button><button>Delete</button></td></tr></tbody></table>`,
+      "Invoice 1 Edit Delete",
+    ],
+    [
+      "a card with two buttons of one name",
+      `<div><div>Ann <p>name <button id="t">Edit</button></p><p>mail <button>Edit</button></p></div>
+       <div>Bob <p>name <button>Edit</button></p><p>mail <button>Edit</button></p></div></div>`,
+      "Ann name Edit mail Edit",
+    ],
+    [
+      "a row with a button nobody named",
+      `<ul><li>One <button id="t"><svg></svg></button></li><li>Two <button><svg></svg></button></li></ul>`,
+      "One",
+    ],
+    [
+      "a clicked row itself",
+      `<ul><li role="listitem" id="t"><b>One</b> new</li><li role="listitem"><b>Two</b> old</li></ul>`,
+      "One new",
+    ],
+    [
+      "a field, without what is in it",
+      `<ul><li>One <input id="t" placeholder="Qty" value="3" /><textarea>draft</textarea></li>
+       <li>Two <input placeholder="Qty" /></li></ul>`,
+      "One",
+    ],
+  ])("keeps the text of %s", (_name, html, row) => {
+    document.body.innerHTML = html
+    expect(api.recordTarget(document.querySelector("#t")!).row).toBe(row)
+  })
+
+  it.each([
+    [
+      "the only one of its name",
+      `<ul><li>One <button id="t">Delete</button></li><li>Two</li></ul>`,
+    ],
+    ["one of two side by side", `<p>One <button id="t">Delete</button><button>Delete</button></p>`],
+    [
+      "one in rows that read the same",
+      `<ul><li>New <button id="t">Delete</button></li><li>New <button>Delete</button></li></ul>`,
+    ],
+    [
+      "one in another part of the page",
+      `<header>Shop <button id="t">Details</button></header><main>Item <button>Details</button></main>`,
+    ],
+    [
+      "one in a large part of the page",
+      `<div>${"text ".repeat(300)}<button id="t">Details</button></div><div><button>Details</button></div>`,
+    ],
+    ["a container without a role", `<div id="t"><p>One</p></div><div><p>Two</p></div>`],
+  ])("keeps no row for %s", (_name, html) => {
+    document.body.innerHTML = html
+    expect(api.recordTarget(document.querySelector("#t")!)).not.toHaveProperty("row")
   })
 
   it.each([

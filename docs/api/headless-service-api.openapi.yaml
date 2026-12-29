@@ -18051,6 +18051,9 @@ paths:
                     - type: string
                       maxLength: 4096
                     - type: "null"
+                row:
+                  type: string
+                  maxLength: 4096
               required:
                 - browserSessionId
                 - selector

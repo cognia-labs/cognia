@@ -126,7 +126,7 @@ human clicks in the pane ──► overlay.injected.js  [capture-phase passive l
 - **eval 桥无法被 jest 或 cargo 覆盖。** 桥之上的一切都有单测（protocol、exporters、recorder、replayer、hook、面板、Dexie CRUD），overlay 的纯函数也在 jsdom 下测过。但 `eval_with_callback` 对活的 WKWebView/WebView2 的行为，两个 runner 都跑不到。人工门禁是用 `pnpm tauri dev` 冒烟跑一次 record → replay 闭环。**截至撰写本文时尚未执行。** 这与 ADR-0055 为其 snapshot→click→snapshot 闭环所声明的上限是同一个。
 - **上限 500 步，保留头部。** `MAX_RECORD_STEPS` 达到后停止推入，而非环形缓冲。环形缓冲会悄悄*砍掉录制的头部*，而开头几步正是定义这条流程的部分——长到这个地步的录制本身已属病态。
 - **一切都继承 ADR-0055 的第一阶段能力边界**：跨源 iframe 不可见、合成事件 `isTrusted:false`、closed shadow DOM 不可达。依赖这些的流程本来就无法回放。
-- **录制下来的选择器，其寿命等同于标记结构。** role/name 的采集是 Playwright 导出得以稳健的原因；JSON 与回放路径仍以 CSS 为锚，会随重构而漂移。
+- **录制下来的选择器，其寿命等同于标记结构。** role/name 的采集是 Playwright 导出得以稳健的原因；没有名称的元素仍按 CSS 路径查找，会随重构而漂移。
 
 ## 后果
 
@@ -150,3 +150,14 @@ human clicks in the pane ──► overlay.injected.js  [capture-phase passive l
 - 共享 Host 不向成员提供 `browser_recording_ref`。节点会读取 Host 列出的操作，在打开页面之前停下并说明原因，不会绕过限制。
 - 不涉及录制元素的流程（按键、等待、跳转）仍可在那里回放。
 - 流程只保存在录制它的设备上，运行时需要本机有这份录制。
+
+## 补充（2026-12-30）：多行中的一行按文字查找
+
+列表的每一行都可能有「删除」按钮。role 和名称分不清它们，回放只能按位置找，列表换了顺序就会删错行。
+现在步骤还会保存 `row`：能把该元素与其他行里同 role、同名元素区分开的最小一行的文字。
+
+- 回放只接受文字完全相同的那一行里的元素。该行不在了或文字变了，步骤就失败并写明是哪一行。这里不做模糊匹配，因为猜错可能删掉别的内容。
+- 没有 `row` 的步骤（旧录制，或录制时列表只有一行），如果元素现在处于多行之一，就会失败，需要重新录制。
+- 各行文字完全相同时，仍然只能按位置区分。所在区域超过 1000 个字符，或各行没有自己的外层元素时，也是如此。
+- 字段里的内容不算行文字，因此不会保存输入过的文本。
+- 智能体导出会写明所在行。Playwright 导出只在文字相同的行里查找，找不到就失败，不会选中别的行。
