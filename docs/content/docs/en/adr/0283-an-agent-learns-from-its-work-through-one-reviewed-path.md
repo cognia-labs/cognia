@@ -5,7 +5,7 @@ description: "Run retrospectives become the only way an agent turns finished wor
 
 # ADR 0283 — An agent learns from its work through one reviewed path
 
-**Status:** Proposed. The decisions were settled with the owner on 2026-12-29. The text awaits review and nothing is built. The plan is `docs/plans/2026-12-29-agent-learning-and-memory.md`.
+**Status:** Accepted (2026-12-29), being built. `docs/plans/2026-12-29-agent-learning-and-memory.md` is the plan and records what is done.
 **Date:** 2026-12-29
 **Amends, once accepted:** [ADR-0202](./0202-memory-ages-and-every-change-can-be-undone) §2 (a project decision also carries the dates on which it applies)
 **Related:** [ADR-0103](./0103-cross-host-session-handoff) (handoff), [ADR-0115](./0115-unified-memory-rag-infrastructure) (memory and retrieval), [ADR-0237](./0237-an-agents-harness-evolves-through-probed-approved-versions) (Harness Evolution), [ADR-0268](./0268-daily-coding-drives-official-harnesses-through-one-converged-loop) (Claude Code and Codex first), [ADR-0280](./0280-the-terminal-ui-becomes-a-client-before-it-leaves-the-repository) and [ADR-0282](./0282-the-code-index-becomes-a-library-others-can-embed) (when code leaves this repository)

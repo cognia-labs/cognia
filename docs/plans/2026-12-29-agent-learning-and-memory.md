@@ -2,7 +2,7 @@
 
 | 项目     | 内容                                                                                                                                                                                                                                                                                                                                                                                                              |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 状态     | **待评审，代码未动** · 2026-12-29                                                                                                                                                                                                                                                                                                                                                                                 |
+| 状态     | **实施中** · 2026-12-29，进度见第 10 节                                                                                                                                                                                                                                                                                                                                                                           |
 | 深度     | Heavy：新增数据表，改动模型外发内容，会写仓库文件，覆盖所有引擎                                                                                                                                                                                                                                                                                                                                                   |
 | 影响     | `packages/memory`、`lib/memory`、`lib/execution`、`lib/skills`、`lib/db`、`hooks/chat`、`lib/chat`、`components/chat`、`components/inbox`、`scripts/bench/coding-replay`、`scripts/gates`                                                                                                                                                                                                                         |
 | 相关     | [ADR-0283](../content/docs/zh/adr/0283-an-agent-learns-from-its-work-through-one-reviewed-path.md) · [ADR-0202](../content/docs/zh/adr/0202-memory-ages-and-every-change-can-be-undone.md) · [ADR-0237](../content/docs/zh/adr/0237-an-agents-harness-evolves-through-probed-approved-versions.md) · [ADR-0268](../content/docs/zh/adr/0268-daily-coding-drives-official-harnesses-through-one-converged-loop.md) |
@@ -340,6 +340,8 @@ interface LearningProposalDetail {
 | WP10   | 生效时间，M36、M60                                                               | WP4       | 补录、未来生效、已失效三种情形都答对                                 |
 | WP11   | 决策摘要和三层，M39、M41，单独评测                                               | WP8、WP10 | 来源变动、删除和无权查看三种情形正确                                 |
 | WP12   | 其余 30 项                                                                       | WP8       | 每项有结论                                                           |
+
+进度（2026-12-29）：WP1、WP2、WP3、WP9 已完成并提交到本地 `dev`。WP9 没有依赖，先做了。
 
 顺序按编号。WP1 到 WP5 做完后停下来评审，那时会有基线数据。用户可见的改动各带 changeset，新文案有中英文，全部只提交到本地 `dev`。
 

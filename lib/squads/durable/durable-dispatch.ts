@@ -35,6 +35,7 @@ import type { AgentExecutionEnvironment } from "@/lib/ai/agent/execution/local-t
 import type { DurableChildControl, DurableTeamCoordinator } from "./durable-runtime"
 import { isStoredChildReplaySafe } from "@cognia/agent-orchestration/coordinator"
 import { tokenize } from "@/lib/terminal/completion/tokenize"
+import { VERIFIER_INVOCATION } from "@/lib/execution/verification-command"
 import { sleepUnlessAborted } from "@/lib/network/http-retry"
 import { isUiInspectionTool, visualEvidenceOf, type VisualEvidence } from "./visual-evidence"
 
@@ -83,9 +84,7 @@ function isVerificationCommand(
     )
   )
     return false
-  return /^(?:rtk\s+)?(?:(?:pnpm|npm|yarn|bun)(?:\s+(?:exec|run))?\s+(?:test(?::[\w-]+)?|vitest|jest|playwright\s+test|lint|typecheck|tsc|build)|(?:npx\s+)?(?:vitest|jest|tsc)|cargo\s+(?:test|check|build))(?=\s|$)/i.test(
-    command.trim()
-  )
+  return VERIFIER_INVOCATION.test(command.trim())
 }
 
 function redactedJson(value: unknown): string {

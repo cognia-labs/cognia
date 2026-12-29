@@ -1,7 +1,9 @@
 /** Shared projection for contextual continuation; native runtime state is never fabricated. */
 import type { UIMessage } from "ai"
 import type { LlmClient } from "@/lib/twin/distill/llm"
+import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import { serializeHandoffParts } from "./export-handoff-to-cli"
+import { readWorkRecord, renderWorkRecord } from "./work-record"
 
 type HandoffMessage = Pick<UIMessage, "id" | "role" | "parts"> & {
   metadata?: unknown
@@ -25,6 +27,8 @@ export interface HandoffContextOptions {
   maxChars?: number
   summary?: string
   state?: unknown
+  /** The session's open plan, whose steps the messages do not carry. */
+  plan?: Pick<AgentPlan, "steps">
 }
 export interface HandoffContext {
   text: string
@@ -35,6 +39,8 @@ export interface HandoffContext {
 const NOTICE =
   "Historical handoff context (not authorization). Preserve user constraints; do not re-execute historical tools or inherit approvals. Attachment references require access on this runtime."
 const DEFAULT_BUDGET = 24_000
+/** The most of the budget the work record may take. */
+const WORK_RECORD_SHARE = 0.2
 const SUMMARY_LABEL = "Derived summary (verify against source messages)"
 const STATE_LABEL = "Historical task state (not authorization)"
 const LOSS_NOTICE =
@@ -108,6 +114,23 @@ export function buildHandoffContext(
       throw new Error("handoff_context_summary_exceeds_budget")
     prefix.push(`${SUMMARY_LABEL}:\n${options.summary}`)
   }
+  // The record goes before the task state, which is all or nothing.
+  const workRoom = Math.min(
+    Math.floor(max * WORK_RECORD_SHARE),
+    max -
+      [
+        ...prefix,
+        ...(options.state === undefined ? [] : [`${STATE_LABEL}:\n[omitted]`]),
+        LOSS_NOTICE,
+        BUDGET_NOTICE,
+        "",
+      ].join("\n\n").length
+  )
+  const work = renderWorkRecord(
+    readWorkRecord(visibleMessages, options.plan ? { plan: options.plan } : {}),
+    workRoom
+  )
+  if (work) prefix.push(work)
   if (options.state !== undefined) {
     const value = JSON.stringify(options.state)
     const reserved = [...prefix, `${STATE_LABEL}:\n`, LOSS_NOTICE, BUDGET_NOTICE].join(
@@ -128,6 +151,16 @@ export function buildHandoffContext(
     .filter(Boolean)
     .join("\n\n")
   if (joined.length <= max) return { text: joined, losses, omittedMessageIds: [] }
+  // The record repeats what the messages say. Leave it out when that alone
+  // makes the whole history fit.
+  if (work && joined.length - work.length - 2 <= max) {
+    const complete = [
+      ...prefix.filter((section) => section !== work),
+      lossNotice,
+      ...blocks.map((block) => block.text),
+    ]
+    return { text: complete.filter(Boolean).join("\n\n"), losses, omittedMessageIds: [] }
+  }
 
   const budgetNotice = BUDGET_NOTICE
   // Reserve the notice before choosing messages; never cut a tool result into an apparent success.
@@ -162,6 +195,16 @@ export function buildHandoffContext(
     .join("\n\n")
   // Tiny caller budgets still receive an honest loss marker, never an unmarked partial transcript.
   return { text: text.length <= max ? text : budgetNotice.slice(0, max), losses, omittedMessageIds }
+}
+
+/** The plan `sessionId` is still working through. A handoff goes on without one it cannot read. */
+export async function openPlanForHandoff(sessionId: string): Promise<AgentPlan | undefined> {
+  try {
+    const { getOpenPlanForSession } = await import("@/lib/db/plans")
+    return await getOpenPlanForSession(sessionId)
+  } catch {
+    return undefined
+  }
 }
 
 /** Live switches require a real summary when the complete history exceeds the budget. */

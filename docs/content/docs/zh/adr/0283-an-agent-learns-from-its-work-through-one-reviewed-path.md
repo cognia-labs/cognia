@@ -5,7 +5,7 @@ description: "运行复盘成为唯一入口，把做完的工作变成技能和
 
 # ADR 0283 — Agent 从做过的事里学习，只走一条经审核的路径
 
-**状态：** 提议中。各项决定已在 2026-12-29 与负责人商定，文本等待评审，尚未实现。计划见 `docs/plans/2026-12-29-agent-learning-and-memory.md`。
+**状态：** 已接受（2026-12-29），实现中。计划和进度见 `docs/plans/2026-12-29-agent-learning-and-memory.md`。
 **日期：** 2026-12-29
 **接受后修订：** [ADR-0202](./0202-memory-ages-and-every-change-can-be-undone) §2（项目决策还会记录它在什么时间适用）
 **相关：** [ADR-0103](./0103-cross-host-session-handoff)（交接）、[ADR-0115](./0115-unified-memory-rag-infrastructure)（记忆与检索）、[ADR-0237](./0237-an-agents-harness-evolves-through-probed-approved-versions)（Harness Evolution）、[ADR-0268](./0268-daily-coding-drives-official-harnesses-through-one-converged-loop)（Claude Code 和 Codex 优先）、[ADR-0280](./0280-the-terminal-ui-becomes-a-client-before-it-leaves-the-repository) 和 [ADR-0282](./0282-the-code-index-becomes-a-library-others-can-embed)（代码什么时候离开本仓库）

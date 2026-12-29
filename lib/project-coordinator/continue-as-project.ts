@@ -10,7 +10,7 @@ import type { UIMessage } from "ai"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
 import { hasNoLeakingPii } from "@cognia/redact"
-import { buildHandoffContext } from "@/lib/chat/handoff-context"
+import { buildHandoffContext, openPlanForHandoff } from "@/lib/chat/handoff-context"
 import { extractAssistantText } from "@/lib/chat/message-text"
 import { listMessages } from "@/lib/db/messages"
 import {
@@ -133,8 +133,10 @@ export async function continueAsProject(
     { sessionId: session.id }
   )
   const visibleTitle = label.messages[0].text
+  const plan = history.withheldMessageIds.length ? undefined : await openPlanForHandoff(session.id)
   const context = buildHandoffContext(history.messages, {
     maxChars: CONTINUE_CONTEXT_MAX_CHARS,
+    ...(plan ? { plan } : {}),
   }).text
   // Most to least: with the context, without it, and without the title — the
   // send path refuses a prompt carrying an email, key or token outright.

@@ -201,19 +201,25 @@ export async function foreignTurnsHandoffText(
     executionRunId: options.executionRunId,
   })
   messages = filtered.messages
-  const { buildHandoffContext, prepareHandoffContext } = await import("@/lib/chat/handoff-context")
+  const { buildHandoffContext, openPlanForHandoff, prepareHandoffContext } =
+    await import("@/lib/chat/handoff-context")
   // Imported summaries have no message-level provenance. Once any of their
   // source messages is withheld, only the filtered canonical rows may travel.
   const stateOption =
     options.state === undefined || filtered.withheldMessageIds.length
       ? {}
       : { state: options.state }
-  const projected = buildHandoffContext(messages, stateOption)
+  const open =
+    options.sessionId && !filtered.withheldMessageIds.length
+      ? await openPlanForHandoff(options.sessionId)
+      : undefined
+  const carried = { ...stateOption, ...(open ? { plan: open } : {}) }
+  const projected = buildHandoffContext(messages, carried)
   if (!projected.losses.some((loss) => loss.kind === "budget")) return projected.text
   try {
     return (
       await prepareHandoffContext(messages, {
-        ...stateOption,
+        ...carried,
         client: await options.client(),
         ...(options.signal ? { signal: options.signal } : {}),
       })

@@ -75,20 +75,19 @@ function inputPaths(name: string, input: Record<string, unknown>): string[] {
  * that failed, was denied or is still waiting wrote nothing.
  */
 export function editedPathsFromMessages(messages: readonly UIMessage[]): string[] {
-  const out: string[] = []
-  for (const message of messages) {
-    if (message.role !== "assistant") continue
-    for (const part of message.parts ?? []) {
-      const p = part as { type?: string; toolName?: string; state?: string; input?: unknown }
-      if (!p.type || (!p.type.startsWith("tool-") && p.type !== "dynamic-tool")) continue
-      if (p.state !== "output-available") continue
-      const name = resolveToolPartName(p)?.toLowerCase()
-      if (!name || !EDIT_TOOLS.has(name)) continue
-      if (!p.input || typeof p.input !== "object") continue
-      out.push(...inputPaths(name, p.input as Record<string, unknown>))
-    }
-  }
-  return out
+  return messages.flatMap((message) =>
+    message.role === "assistant" ? (message.parts ?? []).flatMap(editedPathsOfPart) : []
+  )
+}
+
+/** The same for one message part; empty for anything but a completed edit. */
+export function editedPathsOfPart(part: unknown): string[] {
+  const p = part as { type?: string; toolName?: string; state?: string; input?: unknown }
+  if (p.state !== "output-available") return []
+  const name = resolveToolPartName(p)?.toLowerCase()
+  if (!name || !EDIT_TOOLS.has(name)) return []
+  if (!p.input || typeof p.input !== "object") return []
+  return inputPaths(name, p.input as Record<string, unknown>)
 }
 
 /**

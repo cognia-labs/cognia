@@ -163,4 +163,61 @@ describe("handoff context", () => {
     expect(JSON.stringify(complete.mock.calls)).not.toContain("Secret before /clear")
     expect(summarized.text).toContain("Summary of post-clear work.")
   })
+
+  describe("the work record", () => {
+    const tool = (toolCallId: string, input: object, result: object) => ({
+      type: "dynamic-tool",
+      toolName: "Bash",
+      toolCallId,
+      input,
+      ...result,
+    })
+    const work = {
+      id: "work",
+      role: "assistant",
+      parts: [
+        tool(
+          "c1",
+          { command: "docker compose up" },
+          {
+            state: "output-error",
+            errorText: `Error: port 5432 is in use\n${"trace ".repeat(300)}`,
+          }
+        ),
+        tool("c2", { command: "pnpm lint" }, { state: "output-available", output: "ok" }),
+      ],
+    } as unknown as UIMessage
+    const history = [
+      message("goal", "Fix the database"),
+      work,
+      ...Array.from({ length: 40 }, (_, i) => message(`later-${i}`, "chatter ".repeat(60))),
+    ]
+
+    it("survives when the messages it came from do not fit", () => {
+      const result = buildHandoffContext(history, { maxChars: 6_000, state: { tasks: ["t"] } })
+      expect(result.omittedMessageIds).toContain("work")
+      expect(result.text).toContain("Bash `docker compose up`: Error: port 5432 is in use [work]")
+      expect(result.text).toContain("passed: `pnpm lint`; no file changed since")
+      expect(result.text.indexOf("Work record")).toBeLessThan(
+        result.text.indexOf("Historical task state")
+      )
+      expect(result.text.length).toBeLessThanOrEqual(6_000)
+    })
+
+    it("gives way when the whole history fits without it", () => {
+      const short = [message("goal", "Fix the database"), work]
+      const full = buildHandoffContext(short)
+      expect(full.text).toContain("Work record")
+      const without = full.text.length - full.text.indexOf("USER [goal]") + 400
+      const tight = buildHandoffContext(short, { maxChars: without })
+      expect(tight.omittedMessageIds).toEqual([])
+      expect(tight.text).not.toContain("Work record")
+    })
+
+    it("lists the steps left in the session's plan", () => {
+      const plan = { steps: [{ id: "s", title: "ship it", status: "pending", order: 0 }] }
+      const result = buildHandoffContext([message("goal", "Go")], { plan: plan as never })
+      expect(result.text).toContain("- next: [pending] ship it")
+    })
+  })
 })
