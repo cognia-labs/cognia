@@ -151,7 +151,7 @@ One line per subsystem. Full detail lives in the ADR under `docs/content/docs/en
 
 ## Cross-cutting hooks (reuse, don't reinvent)
 
-- **Version checks** (ADR-0284, proposed): a version check names what a reader would misread, corrupt or wrongly do without it; otherwise the value is derived or the check goes. Plan `docs/plans/2026-12-29-version-governance.md`.
+- **Version checks** (ADR-0284): a version check names what a reader would misread, corrupt or wrongly do without it; otherwise the value is derived or the check goes. A persisted store that raises its `version` keeps what was saved through `keepSavedState` and `restoreFields` in `stores/persist-storage.ts`. Plan `docs/plans/2026-12-29-version-governance.md`.
 - **PII redaction**: `packages/redact/src/index.ts:hasNoLeakingPii` gates every LLM/embed call (key in `lib/twin/ingest/redaction-key.ts`). Used by Twin, Goal, Connector auto-mode (`lib/connectors/ai-loop/safe-send-prompt.ts`), Agent Team shared memory.
 - **Quiet hours**: one evaluator, `lib/notifications/policy/quiet-hours.ts`: `isInQuietHours` / `quietHoursReleaseAt` for a window, `isInQuietRange` / `msUntilQuietRangeEnd` for a `from`–`to` range (DST-aware). Used by the connectors (SLA, outbound runner, job badges, `quiet-hours-chip`), notification routing, goal pacing and Squad delegation.
 - **Build-options pipeline**: `lib/claude/build-options.ts:resolveSendOptions` is where A2UI, brief mode, active goal, computer-use tools, module context contributions (the twin's identity among them), and per-channel capability prompts converge.

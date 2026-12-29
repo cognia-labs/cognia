@@ -92,7 +92,7 @@ S12 剩下的情况是 WIT 次版本变化时，纯 JS 插件也会被拒。按 
   > **Version checks.** Add or keep one only if you can name what a reader would misread, corrupt or wrongly do without it. Otherwise derive the value or drop the check. Before the first stable release only databases, saved settings and synced data must upgrade ([ADR-0284](docs/content/docs/en/adr/0284-a-version-check-names-the-failure-it-prevents.md)).
 
 - `docs/development/SUBSYSTEMS.md` 的 “Cross-cutting hooks” 指向 ADR-0284 和 WP3 的共用函数。
-- ADR 状态改为已接受，被修订的五份 ADR 各加一段 Amendment，中英两份都改。
+- ADR 状态改为已接受。被修订的五份 ADR 各加一段 Amendment，中英两份都改，随实现它的工作包一起提交：0215 在 WP7，0242 在 WP8，0175 在 WP9，0272 在 WP10，0211 在 WP12。这样 ADR 不会写着还没实现的行为。
 
 **WP2（前半）数据库门禁** · `scripts/gates/check-data-governance.mjs`
 
