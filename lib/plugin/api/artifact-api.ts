@@ -8,9 +8,13 @@ import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-iden
 import { selectActiveArtifactId, useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
-import { captureDatabaseScope } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { resolveArtifactToolProjectId } from "@/lib/artifacts/agent-tools"
-import { invocationSessionId, resolveInvocationRoot } from "@/lib/plugin/core/invocation-root"
+import {
+  invocationExecutionRunId,
+  invocationSessionId,
+  resolveInvocationRoot,
+} from "@/lib/plugin/core/invocation-root"
 import { captureStartOrigin, conversationDirectory } from "@/lib/plugin/persistent-processes/place"
 import {
   buildArtifactSourceMetadata,
@@ -86,8 +90,9 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
       }
       const scope = captureDatabaseScope()
       const { signal } = options
-      const { sessionId, workspaceRoot } = await artifactPlace(pluginId, options)
-      const projectId = await resolveArtifactToolProjectId(sessionId, undefined, {
+      const place = await artifactPlace(pluginId, options)
+      const { sessionId, workspaceRoot } = place
+      const projectId = await resolveArtifactToolProjectId(sessionId, place.projectId, {
         requireSession: true,
       })
       scope.assertActive()
@@ -342,26 +347,41 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
 async function artifactPlace(
   pluginId: string,
   options: Pick<CreateArtifactOptions, "sessionId" | "invocationId">
-): Promise<{ sessionId: string; workspaceRoot?: string }> {
+): Promise<{ sessionId: string; projectId?: string; workspaceRoot?: string }> {
   // Taken before the first await: the call may settle, or another may start.
   const { invocationId } = captureStartOrigin(pluginId, { invocationId: options.invocationId })
   const callSession = invocationSessionId(invocationId)
+  const callRunId = invocationExecutionRunId(invocationId)
   const callRoot = resolveInvocationRoot(invocationId)
   const sessionId =
     options.sessionId ??
     // A delegated child has no conversation of its own that could keep it.
     (callSession && (await sessionExists(callSession)) ? callSession : "")
+  // Without a conversation the run it was made in says whose it is.
+  const projectId = sessionId ? undefined : await projectOfRun(callRunId)
   try {
     const place = callSession ?? (invocationId ? undefined : sessionId)
     const here = place ? await conversationDirectory(place) : undefined
     // A call keeps the directory it began in, also when its conversation moves.
     const workspaceRoot = place && !here ? undefined : ((await callRoot) ?? here)
-    return { sessionId, workspaceRoot }
+    return { sessionId, projectId, workspaceRoot }
   } catch (error) {
     // The artifact is worth more than where it came from.
     console.warn(`plugin ${pluginId}: the directory of an artifact is unknown`, error)
-    return { sessionId }
+    return { sessionId, projectId }
   }
+}
+
+/** The project that a run, or else the run that started it, works for. */
+async function projectOfRun(runId: string | undefined): Promise<string | undefined> {
+  const seen = new Set<string>()
+  for (let id = runId; id && !seen.has(id);) {
+    seen.add(id)
+    const run = await getDb().executionRuns.get(id)
+    if (run?.projectId) return run.projectId
+    id = run?.parentRunId
+  }
+  return undefined
 }
 
 async function sessionExists(sessionId: string): Promise<boolean> {

@@ -50,10 +50,10 @@ const create = async (options: Partial<CreateArtifactOptions> = {}) => {
 }
 /** Run `body` while a call into the plugin is open. */
 async function duringCall(
-  call: { root?: string; sessionId?: string },
+  call: { root?: string; sessionId?: string; executionRunId?: string },
   body: (invocationId: string) => Promise<void>
 ) {
-  const close = openInvocationRoot("call", async () => call.root, { sessionId: call.sessionId })
+  const close = openInvocationRoot("call", async () => call.root, call)
   try {
     await body("call")
   } finally {
@@ -117,6 +117,29 @@ it("belongs to the project alone without a conversation, or for a delegated chil
       expect((await create({ invocationId })).sessionId).toBe("")
     }
   )
+})
+
+it("belongs to the project of its run when no conversation can keep it", async () => {
+  await getDb().executionRuns.bulkPut([
+    { id: "execution:workflow:nightly", projectId: "A" },
+    { id: "delegated", parentRunId: "execution:workflow:nightly" },
+  ] as never)
+  const inRun = (executionRunId: string, sessionId?: string) =>
+    new Promise((resolve) =>
+      duringCall({ root: "/worktrees/a", sessionId, executionRunId }, async (invocationId) =>
+        resolve(await create({ invocationId }))
+      )
+    )
+  await expect(inRun("execution:workflow:nightly")).resolves.toEqual({
+    sessionId: "",
+    projectId: "A",
+    root: "/worktrees/a",
+  })
+  await expect(inRun("delegated", "child-without-row")).resolves.toMatchObject({ projectId: "A" })
+  await expect(inRun("execution:workflow:nightly", "b")).resolves.toMatchObject({
+    sessionId: "b",
+    projectId: "B",
+  })
 })
 
 it("does not let the plugin say where it was made", async () => {
