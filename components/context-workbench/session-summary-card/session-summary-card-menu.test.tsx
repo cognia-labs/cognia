@@ -4,7 +4,6 @@ import userEvent from "@testing-library/user-event"
 
 import { SessionSummaryCardMenu } from "./session-summary-card-menu"
 import { useSessionSummaryCardPrefs } from "@/components/shell/use-session-summary-card-prefs"
-import { revealSessionPanel } from "@/lib/artifacts/reveal"
 import { DEFAULT_SUMMARY_CARD_ROWS } from "@cognia/plugin-contract/types/shell/session-summary-card"
 
 jest.mock("next-intl", () => ({
@@ -14,7 +13,6 @@ jest.mock("@/components/shell/use-session-summary-card-prefs", () => ({
   ...jest.requireActual("@/components/shell/use-session-summary-card-prefs"),
   useSessionSummaryCardPrefs: jest.fn(),
 }))
-jest.mock("@/lib/artifacts/reveal", () => ({ revealSessionPanel: jest.fn() }))
 
 const setRow = jest.fn(async () => {})
 const reset = jest.fn(async () => {})
@@ -40,19 +38,20 @@ beforeEach(() => {
 
 async function openMenu(props: Partial<Parameters<typeof SessionSummaryCardMenu>[0]> = {}) {
   const user = userEvent.setup()
+  const onOpenOverview = jest.fn()
   const onManageSources = jest.fn()
   const onHide = jest.fn()
   render(
     <SessionSummaryCardMenu
-      sessionId="s1"
       mode="popover"
+      onOpenOverview={onOpenOverview}
       onManageSources={onManageSources}
       onHide={onHide}
       {...props}
     />
   )
   await user.click(screen.getByRole("button", { name: "menu" }))
-  return { user, onManageSources, onHide }
+  return { user, onOpenOverview, onManageSources, onHide }
 }
 
 it("lists every row with its current visibility", async () => {
@@ -95,9 +94,9 @@ it("resets rows that differ from the defaults", async () => {
 })
 
 it("opens the task overview and the capabilities settings", async () => {
-  const { user, onManageSources } = await openMenu()
+  const { user, onOpenOverview, onManageSources } = await openMenu()
   await user.click(screen.getByRole("menuitem", { name: "openOverview" }))
-  expect(revealSessionPanel).toHaveBeenCalledWith("s1", "metadata")
+  expect(onOpenOverview).toHaveBeenCalledTimes(1)
   await user.click(screen.getByRole("button", { name: "menu" }))
   await user.click(screen.getByRole("menuitem", { name: "addSource" }))
   expect(onManageSources).toHaveBeenCalled()

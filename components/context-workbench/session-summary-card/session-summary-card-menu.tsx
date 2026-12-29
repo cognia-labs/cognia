@@ -27,7 +27,6 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { revealSessionPanel } from "@/lib/artifacts/reveal"
 import {
   SUMMARY_CARD_ROW_VISIBILITIES,
   type SummaryCardRowVisibility,
@@ -35,8 +34,8 @@ import {
 import type { SummaryCardMode } from "./summary-card-placement"
 
 export interface SessionSummaryCardMenuProps {
-  sessionId: string
   mode: SummaryCardMode
+  onOpenOverview: () => void
   onManageSources: () => void
   /** Dock / float mode: put the summary away for this conversation. */
   onHide?: () => void
@@ -48,8 +47,8 @@ export interface SessionSummaryCardMenuProps {
  * settings. Visibility is a preference, so it applies to every conversation.
  */
 export function SessionSummaryCardMenu({
-  sessionId,
   mode,
+  onOpenOverview,
   onManageSources,
   onHide,
 }: SessionSummaryCardMenuProps) {
@@ -97,7 +96,7 @@ export function SessionSummaryCardMenu({
           {t("resetRows")}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => revealSessionPanel(sessionId, "metadata")}>
+        <DropdownMenuItem onSelect={onOpenOverview}>
           <LayoutListIcon className="size-4" aria-hidden />
           {t("openOverview")}
         </DropdownMenuItem>

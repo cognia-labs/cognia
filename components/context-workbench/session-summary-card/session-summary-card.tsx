@@ -184,6 +184,7 @@ export function SessionSummaryCard({
         session={session}
         mode={mode}
         onManage={onManage}
+        onOpenOverview={() => navigate("metadata")}
         onManageSources={onManageSources}
         onHide={onHide}
       />
@@ -424,12 +425,14 @@ function CardHeader({
   session,
   mode,
   onManage,
+  onOpenOverview,
   onManageSources,
   onHide,
 }: {
   session: ChatSession
   mode: SummaryCardMode
   onManage: () => void
+  onOpenOverview: () => void
   onManageSources: () => void
   onHide?: () => void
 }) {
@@ -476,8 +479,8 @@ function CardHeader({
         <Settings2Icon className="size-3.5" aria-hidden />
       </Button>
       <SessionSummaryCardMenu
-        sessionId={session.id}
         mode={mode}
+        onOpenOverview={onOpenOverview}
         onManageSources={onManageSources}
         onHide={onHide}
       />

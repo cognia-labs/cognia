@@ -71,7 +71,11 @@ jest.mock("@/components/chat/shared-session-panel", () => ({
   ),
 }))
 jest.mock("./session-summary-card-menu", () => ({
-  SessionSummaryCardMenu: () => <button type="button">menu</button>,
+  SessionSummaryCardMenu: ({ onOpenOverview }: { onOpenOverview: () => void }) => (
+    <button type="button" onClick={onOpenOverview}>
+      open overview
+    </button>
+  ),
 }))
 jest.mock("./session-summary-context-sections", () => ({
   useSummaryInspectionModel: () => ({
@@ -278,6 +282,14 @@ it("shows the step in progress and opens the Tasks panel", () => {
   fireEvent.click(row)
   expect(revealSessionPanel).toHaveBeenCalledWith("s1", "plan")
   expect(onNavigated).toHaveBeenCalled()
+})
+
+// A popover left open would cover the panel it just opened.
+it("opens the task overview from its menu and reports the navigation", () => {
+  renderCard()
+  fireEvent.click(screen.getByRole("button", { name: "open overview" }))
+  expect(revealSessionPanel).toHaveBeenCalledWith("s1", "metadata")
+  expect(onNavigated).toHaveBeenCalledTimes(1)
 })
 
 it("says where a stopped list stopped", () => {
