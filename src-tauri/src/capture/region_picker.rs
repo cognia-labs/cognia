@@ -43,7 +43,7 @@ use crate::automation::region_pick::metrics::{HostMemorySampler, HoverOutcome, S
 use crate::automation::region_pick::rollout::RegionPickerPreferences;
 use crate::automation::region_pick::session::{CancelOutcome, ResultMeta, Ticket};
 use crate::automation::region_pick::{
-    ConfirmRequest, HoverReply, PickCapabilities, PickError, PickSource, PortalOutcome,
+    ConfirmRequest, HoverReply, PickCapabilities, PickError, PickSource, Picked, PortalOutcome,
     RegionPicker, SessionView,
 };
 use crate::pet_window::OverlayPanelRole;
@@ -59,6 +59,9 @@ pub const SESSION_EVENT: &str = "region-picker://session";
 pub const ENDED_EVENT: &str = "region-picker://ended";
 /// To `main`: a confirmed selection is waiting. Payload: [`ResultNotice`].
 pub const RESULT_EVENT: &str = "region-picker://result";
+/// To `main`: where the area framed for a background window is. Nothing is
+/// kept for it to take.
+pub const AREA_EVENT: &str = "region-picker://area";
 /// To `main` and the selection toolbar: the switches changed, so entry points
 /// appear or disappear. Payload: [`PickCapabilities`].
 pub const CAPABILITIES_EVENT: &str = "region-picker://capabilities";
@@ -203,7 +206,7 @@ impl Default for RegionPickerState {
 fn start_allowed(label: &str, source: PickSource) -> bool {
     match source {
         PickSource::SelectionToolbar => label == SELECTION_TOOLBAR_LABEL,
-        PickSource::Composer | PickSource::Shortcut => label == MAIN_LABEL,
+        PickSource::Composer | PickSource::Shortcut | PickSource::WindowArea => label == MAIN_LABEL,
     }
 }
 
@@ -971,7 +974,7 @@ pub async fn region_picker_start(
             let _ = overlay.hide();
         }
     }
-    if source == PickSource::Composer {
+    if matches!(source, PickSource::Composer | PickSource::WindowArea) {
         let still_live = state
             .live
             .lock()
@@ -1307,7 +1310,7 @@ pub async fn region_picker_follow_cursor(
 }
 
 /// Confirm the selection. On success the session is over and `main` is told
-/// where the result is; a recoverable refusal leaves the overlay up.
+/// where the result is, or what area was framed; a recoverable refusal leaves the overlay up.
 #[tauri::command]
 pub async fn region_picker_confirm(
     app: AppHandle,
@@ -1330,16 +1333,20 @@ pub async fn region_picker_confirm(
         session.metrics.confirmed(asked.elapsed());
     }
     match confirmed {
-        Ok(meta) => {
+        Ok(picked) => {
             end_session(&app, &session_id, EndReason::Completed, None);
-            let _ = app.emit_to(
-                EventTarget::webview_window(MAIN_LABEL),
-                RESULT_EVENT,
-                ResultNotice {
-                    result_id: meta.result_id,
-                    source: meta.source,
-                },
-            );
+            let main = EventTarget::webview_window(MAIN_LABEL);
+            let _ = match picked {
+                Picked::Image(meta) => app.emit_to(
+                    main,
+                    RESULT_EVENT,
+                    ResultNotice {
+                        result_id: meta.result_id,
+                        source: meta.source,
+                    },
+                ),
+                Picked::Area(pick) => app.emit_to(main, AREA_EVENT, pick),
+            };
             Ok(())
         }
         Err(error) if error.keeps_session() => Err(error),
@@ -1531,6 +1538,11 @@ mod tests {
         ));
         assert!(start_allowed(MAIN_LABEL, PickSource::Composer));
         assert!(start_allowed(MAIN_LABEL, PickSource::Shortcut));
+        assert!(start_allowed(MAIN_LABEL, PickSource::WindowArea));
+        assert!(!start_allowed(
+            SELECTION_TOOLBAR_LABEL,
+            PickSource::WindowArea
+        ));
         assert!(!start_allowed(MAIN_LABEL, PickSource::SelectionToolbar));
         assert!(!start_allowed(
             SELECTION_TOOLBAR_LABEL,

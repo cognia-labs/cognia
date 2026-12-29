@@ -16988,6 +16988,12 @@
                     }
                   },
                   "additionalProperties": false
+                },
+                "workflows": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               },
               "additionalProperties": false
@@ -126008,5 +126014,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "333f204e2fdb477747bcf8c75d737afe1a188dc8290f3e85a166259a061dd68e"
+  "catalogHash": "2842ecfbcae3cb759f74c228bf8a1484ba12a39f5c0b11e649ddf36c1b1483b1"
 }

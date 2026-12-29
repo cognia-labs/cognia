@@ -8,10 +8,20 @@ jest.mock("@/lib/tauri", () => ({
 
 const toastError = jest.fn()
 jest.mock("sonner", () => ({
-  toast: { error: (...args: unknown[]) => toastError(...args) },
+  toast: { error: (...args: unknown[]) => toastError(...args), success: jest.fn() },
 }))
 
+jest.mock("@/lib/tauri/region-picker", () => ({
+  ...jest.requireActual("@/lib/tauri/region-picker"),
+  getRegionPickerCapabilities: jest.fn(async () => ({
+    ...jest.requireActual("@/lib/tauri/region-picker").UNSUPPORTED_CAPABILITIES,
+    platformSupported: true,
+  })),
+  listenRegionPickerCapabilities: jest.fn(async () => jest.fn()),
+  pickWindowArea: jest.fn(),
+}))
 jest.mock("@/lib/automation/client", () => ({
+  RESULT_AREA: "resultArea",
   validWindowInsertion: jest.requireActual<typeof import("@/lib/automation/background-window")>(
     "@/lib/automation/background-window"
   ).validWindowInsertion,
@@ -27,6 +37,7 @@ jest.mock("@/lib/automation/client", () => ({
     list: jest.fn(),
     bind: jest.fn(),
     unbind: jest.fn(async () => undefined),
+    frame: jest.fn(async () => undefined),
     read: jest.fn(),
     act: jest.fn(),
     wait: jest.fn(),
@@ -52,6 +63,7 @@ import {
   type WindowWaitResult,
 } from "@/lib/automation/client"
 import type { UiStateRevision, UiTreeNode } from "@/lib/automation/types"
+import { pickWindowArea } from "@/lib/tauri/region-picker"
 import { InspectorTab } from "./inspector-tab"
 
 const mockedDesktop = desktop as jest.Mocked<typeof desktop>
@@ -1097,6 +1109,43 @@ describe("InspectorTab bound window", () => {
       expect(click).toBeEnabled()
     }
     expect(api.act).not.toHaveBeenCalled()
+  })
+
+  it("checks a click against a framed area and asks for one where controls are equal", async () => {
+    const user = await bind()
+    const picked = {
+      sessionId: "s1",
+      area: { x: 20, y: 60, width: 40, height: 20 },
+      processId: 42,
+      window: { x: 10, y: 50, width: 400, height: 300 },
+    }
+    jest.mocked(pickWindowArea).mockResolvedValueOnce(null).mockResolvedValueOnce(picked)
+    const frame = await screen.findByRole("button", { name: "Frame an area" })
+    await user.click(frame)
+    expect(screen.getByText("Observation 1")).toBeInTheDocument()
+    await user.click(frame)
+    await waitFor(() => expect(api.frame).toHaveBeenCalledWith(api.bind.mock.calls[0][0], picked))
+    // What was read before the area no longer counts.
+    await waitFor(() => expect(screen.queryByText("Observation 1")).toBeNull())
+
+    const state = observation(2)
+    state.controls = [
+      ...state.controls.filter(({ role }) => role !== "AXStaticText"),
+      { alias: "twin", role: "AXButton", name: "Search", enabled: true, unclear: true },
+      { alias: "area", role: "resultArea", enabled: true },
+    ]
+    api.read.mockResolvedValueOnce(state)
+    await user.click(screen.getByRole("button", { name: "Read window" }))
+    expect(screen.getByText(/several controls like this/)).toBeInTheDocument()
+    expect(screen.queryByText("Read only")).toBeNull()
+    await user.selectOptions(screen.getByRole("combobox", { name: "Check control" }), "area")
+    await user.type(screen.getByRole("textbox", { name: "Expected text" }), "3 results")
+    await user.click(screen.getByRole("button", { name: /Click Search/ }))
+    expect(api.act.mock.calls[0][3]).toEqual({
+      alias: "area",
+      kind: "valueContains",
+      text: "3 results",
+    })
   })
 
   it("explains why clicks are disabled when the observation has no static text", async () => {

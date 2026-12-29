@@ -6,7 +6,8 @@
     "selectWindows": "Click a window to select it, or drag to select an area",
     "wholeDisplay": "Click to select the whole screen, or drag to select an area",
     "escape": "Press Esc to cancel",
-    "elementSnapOff": "Allow Accessibility access for Cognia to snap to individual controls"
+    "elementSnapOff": "Allow Accessibility access for Cognia to snap to individual controls",
+    "windowArea": "Drag over the part of the window to use, or click a control. Only its position is kept, not a picture."
   },
   "toolbar": {
     "label": "Selection actions",
@@ -14,7 +15,8 @@
     "addElementReference": "Add as control reference",
     "addWindowReference": "Add as window reference",
     "reselect": "Reselect",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "useArea": "Use this area"
   },
   "errors": {
     "targetChanged": "The control moved or changed. Select it again.",

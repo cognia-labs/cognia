@@ -6,7 +6,8 @@
     "selectWindows": "点击窗口将其选中，或拖动框选区域",
     "wholeDisplay": "点击选中整个屏幕，或拖动框选区域",
     "escape": "按 Esc 取消",
-    "elementSnapOff": "为 Cognia 开启辅助功能权限后，可吸附到单个控件"
+    "elementSnapOff": "为 Cognia 开启辅助功能权限后，可吸附到单个控件",
+    "windowArea": "拖动框出窗口中要使用的部分，或点击控件。只记录位置，不保存画面。"
   },
   "toolbar": {
     "label": "选区操作",
@@ -14,7 +15,8 @@
     "addElementReference": "作为控件引用添加",
     "addWindowReference": "作为窗口引用添加",
     "reselect": "重选",
-    "cancel": "取消"
+    "cancel": "取消",
+    "useArea": "使用此区域"
   },
   "errors": {
     "targetChanged": "控件已移动或变化，请重新选择。",

@@ -1,8 +1,9 @@
 "use client"
 
 /**
- * The confirmation strip next to a region picker selection: add the image,
- * add the snapped window or control as a reference, reselect, or cancel.
+ * The confirmation strip next to a region picker selection: add the image, or
+ * use the area of a background window, add the snapped window or control as a
+ * reference, reselect, or cancel.
  *
  * Presentation only: `RegionPickerStage` decides which actions apply and runs
  * them. Shares the selection toolbar's glass so the two read as one tool.
@@ -11,6 +12,7 @@
 import { forwardRef } from "react"
 import { useTranslations } from "next-intl"
 import {
+  CheckIcon,
   CrosshairIcon,
   ImagePlusIcon,
   Loader2Icon,
@@ -27,10 +29,12 @@ import { cn } from "@/lib/utils"
 import { SELECTION_GLASS, SELECTION_GLASS_TINT, SelectionDivider } from "../selection-surface"
 import type { TargetKind } from "./region-picker-machine"
 
-export type RegionPickerToolbarAction = "image" | "elementRef" | "reselect" | "cancel"
+export type RegionPickerToolbarAction = "image" | "elementRef" | "area" | "reselect" | "cancel"
 
 export interface RegionPickerToolbarProps {
   style?: React.CSSProperties
+  /** What confirming hands over: the picture, or only where it is. */
+  primary: "image" | "area"
   /** What the selection snapped to, when "add as reference" applies. */
   referenceTarget: TargetKind | null
   busy: RegionPickerToolbarAction | null
@@ -47,7 +51,7 @@ const ERROR_KEYS: Partial<Record<RegionPickErrorCode, string>> = {
 }
 
 export const RegionPickerToolbar = forwardRef<HTMLDivElement, RegionPickerToolbarProps>(
-  function RegionPickerToolbar({ style, referenceTarget, busy, error, onAction }, ref) {
+  function RegionPickerToolbar({ style, primary, referenceTarget, busy, error, onAction }, ref) {
     const t = useTranslations("regionPicker")
     const disabled = busy !== null
     const spinner = (action: RegionPickerToolbarAction) =>
@@ -94,10 +98,15 @@ export const RegionPickerToolbar = forwardRef<HTMLDivElement, RegionPickerToolba
             size="sm"
             className="rounded-full"
             disabled={disabled}
-            onClick={() => onAction("image")}
+            onClick={() => onAction(primary)}
           >
-            {spinner("image") ?? <ImagePlusIcon className="size-4" aria-hidden />}
-            {t("toolbar.addImage")}
+            {spinner(primary) ??
+              (primary === "area" ? (
+                <CheckIcon className="size-4" aria-hidden />
+              ) : (
+                <ImagePlusIcon className="size-4" aria-hidden />
+              ))}
+            {t(primary === "area" ? "toolbar.useArea" : "toolbar.addImage")}
           </Button>
           {referenceTarget ? (
             <Button

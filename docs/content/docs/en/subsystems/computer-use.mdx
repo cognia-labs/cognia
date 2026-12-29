@@ -128,6 +128,24 @@ base64. The JSON half keeps the screenshot dimensions and drops the bytes, becau
 validated against those dimensions. The same projection serves the in-app tools and the External
 Bridge's `computer_use`.
 
+### Equal controls in a selected background window
+
+A background window a person selected (`desktop_window_read`, `_act` and `_wait`, macOS) shows the model
+only opaque aliases, roles and actions, never the window's text. Two search buttons, or several labels
+that could show a result, look the same to it. The system does not guess:
+
+- Equal controls come back marked `unclear`, without an action.
+- A click whose result could show in any of several labels is not sent (`result_area_needed`).
+
+The person then frames an area on the window with **Frame an area**, in the attach menu or the
+Inspector. Of equal controls, the one inside the area gets its action back. The area also becomes the
+place to check a click: any label inside it counts, including one the application has rebuilt. A text
+that was already there before the click proves nothing.
+
+The framing uses the screen region picker, so its switch has to be on. Only the position leaves the
+picker, never a picture. The area moves with the window and is dropped when the window changes size.
+Setting it needs the same approval as every other operation on the window.
+
 ## Scaling costs nothing, because zoom reads the capture
 
 Screenshot scaling (Settings → Automation → Behavior, 1280x800 by default) bounds the frame handed to

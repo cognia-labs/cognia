@@ -6156,6 +6156,8 @@
       "appOption": "{name} · PID {pid}",
       "application": "应用",
       "appsEmpty": "未找到正在运行的应用。",
+      "areaElsewhere": "框选的区域在另一个窗口上。请在所选窗口上框选。",
+      "areaFramed": "区域已设置，窗口大小改变前一直有效。",
       "bindSlot": "为 W{slot} 选择窗口",
       "binding": "正在绑定…",
       "bounds": "{width} × {height}，位置 ({x}, {y})",
@@ -6165,7 +6167,7 @@
       "candidate": "#{number} · {title}",
       "choose": "选择控件",
       "click": "单击 {name}",
-      "clickHint": "要验证单击结果，请选择「静态文本」控件，并检查它的值或名称。",
+      "clickHint": "要验证单击结果，请选择「静态文本」控件或框选的区域，并检查它的值或名称。",
       "clickNeedsText": "本次读取没有可用于验证的静态文本，已停用单击。",
       "clickVerified": "已确认单击后满足所选条件。",
       "condition": "条件",
@@ -6190,6 +6192,8 @@
       "findText": "要查找的文本",
       "findUnavailable": "当前主机不支持查找，仍可读取所选窗口。",
       "finding": "正在查找窗口中可访问的内容…",
+      "frameArea": "框选区域",
+      "frameAreaIn": "在 {window} 中框选区域",
       "goal": "检查控件",
       "goalHint": "写入搜索词后仅检查对应搜索框。",
       "goalLimit": "预期文本不能超过 512 个 UTF-8 字节。",
@@ -6218,6 +6222,7 @@
       "reading": "正在读取所选窗口…",
       "refresh": "刷新应用",
       "restricted": "无法安全访问此窗口。请检查辅助功能权限、窗口身份和应用支持情况。",
+      "resultArea": "框选的区域",
       "revision": "第 {number} 次观察",
       "selectAgain": "重新选择窗口",
       "selection": "{app} · {window}",
@@ -6236,6 +6241,7 @@
       "title": "后台窗口",
       "unavailable": "当前主机无法使用后台窗口功能。",
       "unbind": "解除绑定",
+      "unclearControl": "有多个相同的控件。请框选你要用的那一个。",
       "untitled": "无标题窗口",
       "valueContains": "值包含",
       "valueEquals": "值等于",
@@ -6292,6 +6298,7 @@
         "cursor_position": "读取光标位置",
         "drag": "在云桌面上拖拽",
         "expand_element": "读取控件的更多内容",
+        "frame_window_area": "使用你在后台窗口上框选的区域",
         "get_app_state": "查看应用窗口",
         "get_focus": "读取当前焦点控件",
         "keys": "在云桌面上按键",
@@ -48229,7 +48236,8 @@
       "escape": "按 Esc 取消",
       "select": "点击窗口或控件将其选中，或拖动框选区域",
       "selectWindows": "点击窗口将其选中，或拖动框选区域",
-      "wholeDisplay": "点击选中整个屏幕，或拖动框选区域"
+      "wholeDisplay": "点击选中整个屏幕，或拖动框选区域",
+      "windowArea": "拖动框出窗口中要使用的部分，或点击控件。只记录位置，不保存画面。"
     },
     "overlayLabel": "框选屏幕区域",
     "settings": {
@@ -48253,7 +48261,8 @@
       "addWindowReference": "作为窗口引用添加",
       "cancel": "取消",
       "label": "选区操作",
-      "reselect": "重选"
+      "reselect": "重选",
+      "useArea": "使用此区域"
     }
   },
   "remoteDesktop": {

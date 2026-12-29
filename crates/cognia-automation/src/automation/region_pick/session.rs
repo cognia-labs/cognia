@@ -313,6 +313,17 @@ impl PickStore {
         Ok(meta)
     }
 
+    /// Free the slot of a confirmed session that hands over no image.
+    pub fn finish_without_result(&self, ticket: &Ticket) -> Result<(), PickError> {
+        let mut inner = self.inner.lock();
+        let slot = live_slot(&mut inner, &ticket.session_id, ticket.generation)?;
+        if slot.phase != Phase::Confirming {
+            return Err(PickError::Stale);
+        }
+        inner.slot = None;
+        Ok(())
+    }
+
     /// Store a result that bypassed the overlay (`Freezing` → done), used by
     /// system-managed selectors such as the Linux Wayland screenshot portal.
     /// Still enforces exact session id, generation, and account epoch so a

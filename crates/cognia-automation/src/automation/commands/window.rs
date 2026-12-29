@@ -3,7 +3,8 @@
 //! generic element handle can enter this path.
 use super::*;
 use crate::automation::background::{
-    FindText, WindowAction, WindowFacts, WindowGoal, WindowOp, WindowRequest, WindowScope,
+    FindText, FramedArea, WindowAction, WindowFacts, WindowGoal, WindowOp, WindowRequest,
+    WindowScope,
 };
 use crate::automation::permission::{Call, Decision};
 use crate::automation::policy::ActionFacts;
@@ -35,6 +36,14 @@ pub struct BindWindowArgs {
 pub struct BoundWindowArgs {
     scope: WindowScope,
     window_ref: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FrameWindowAreaArgs {
+    scope: WindowScope,
+    window_ref: String,
+    framed: FramedArea,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +104,9 @@ fn command(op: &WindowOp) -> Result<&'static str> {
         }
         WindowOp::Bind { candidate_id } if id_ok(candidate_id) => "bind_window",
         WindowOp::Unbind { window_ref } if id_ok(window_ref) => "unbind_window",
+        WindowOp::Frame { window_ref, framed } if id_ok(window_ref) && framed.valid() => {
+            "frame_window_area"
+        }
         WindowOp::Read {
             window_ref,
             operation_id,
@@ -275,6 +287,7 @@ impl Registration {
                 operation_id,
                 ..
             } => (Some(window_ref.clone()), operation_id.clone()),
+            WindowOp::Frame { window_ref, .. } => (Some(window_ref.clone()), None),
             _ => (None, None),
         };
         let mut all = PENDING.lock();
@@ -344,6 +357,13 @@ fn detail(op: &WindowOp, facts: &WindowFacts, scope: &WindowScope, zh: bool) -> 
                 "绑定窗口"
             } else {
                 "Select window"
+            }
+        }
+        WindowOp::Frame { .. } => {
+            if zh {
+                "按你框选的区域区分相同的控件"
+            } else {
+                "Tell equal controls apart by the area you framed"
             }
         }
         WindowOp::Read {
@@ -462,7 +482,10 @@ async fn dispatch(
     let command = command(&op).map_err(|e| err_to_string(&e))?;
     let picker = matches!(
         op,
-        WindowOp::List { .. } | WindowOp::Bind { .. } | WindowOp::Unbind { .. }
+        WindowOp::List { .. }
+            | WindowOp::Bind { .. }
+            | WindowOp::Unbind { .. }
+            | WindowOp::Frame { .. }
     );
     let ctx = context(&scope, picker).map_err(|e| err_to_string(&e))?;
     let mut req = WindowRequest {
@@ -616,6 +639,29 @@ pub async fn desktop_unbind_window(
         args.scope,
         WindowOp::Unbind {
             window_ref: args.window_ref,
+        },
+    )
+    .await
+}
+
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
+pub async fn desktop_frame_window_area(
+    request: tauri::ipc::Request<'_>,
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AutomationState>,
+    args: FrameWindowAreaArgs,
+) -> std::result::Result<Value, String> {
+    dispatch(
+        &app,
+        &window,
+        &request,
+        state.inner(),
+        args.scope,
+        WindowOp::Frame {
+            window_ref: args.window_ref,
+            framed: args.framed,
         },
     )
     .await
@@ -842,6 +888,45 @@ mod tests {
         ] {
             assert!(read(text).is_err());
         }
+    }
+
+    #[test]
+    fn strict_window_area_is_framed_by_a_person_and_never_by_a_turn() {
+        let args = json!({
+            "scope":{"source":"chat","sessionId":"s","slot":2},
+            "windowRef":"framed",
+            "framed":{
+                "area":{"x":10,"y":10,"width":20,"height":20},
+                "processId":7,
+                "window":{"x":0,"y":0,"width":400,"height":300}
+            }
+        });
+        let parsed = serde_json::from_value::<FrameWindowAreaArgs>(args.clone()).unwrap();
+        let mut scope = parsed.scope;
+        scope.owner = "host".into();
+        assert!(context(&scope, true).is_ok());
+        assert!(context(&chat(), true).is_err());
+        let op = WindowOp::Frame {
+            window_ref: parsed.window_ref,
+            framed: parsed.framed,
+        };
+        assert_eq!(command(&op).unwrap(), "frame_window_area");
+        for zh in [false, true] {
+            let text = detail(&op, &facts(), &scope, zh).unwrap();
+            assert!(text.contains("W2") && text.contains(if zh { "框选" } else { "framed" }));
+            assert!(!text.contains("private"));
+        }
+        let mut outside = args.clone();
+        outside["framed"]["area"]["x"] = json!(390);
+        let outside = serde_json::from_value::<FrameWindowAreaArgs>(outside).unwrap();
+        assert!(command(&WindowOp::Frame {
+            window_ref: outside.window_ref,
+            framed: outside.framed,
+        })
+        .is_err());
+        let mut forged = args;
+        forged["framed"]["alias"] = json!("control");
+        assert!(serde_json::from_value::<FrameWindowAreaArgs>(forged).is_err());
     }
 
     #[test]

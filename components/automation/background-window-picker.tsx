@@ -15,6 +15,7 @@ import {
   type WindowScope,
 } from "@/lib/automation/client"
 import { parseAutomationError, type ResolvedApplication } from "@/lib/automation/types"
+import { getRegionPickerCapabilities, pickWindowArea } from "@/lib/tauri/region-picker"
 
 export function useBackgroundWindowAvailable(enabled: boolean) {
   const remote = useRemoteHostActive()
@@ -40,6 +41,7 @@ export function useBackgroundWindowTargets(owner?: WindowScope) {
   const t = useTranslations("automation.backgroundWindow")
   const [multi, setMulti] = useState<WindowScope>()
   const [selection, setSelection] = useState<{ owner: WindowScope; targets: Target[] }>()
+  const [canFrame, setCanFrame] = useState(false)
   const targets = owner && selection?.owner === owner ? selection.targets : []
   const limit = owner && multi === owner ? 4 : 1
   const slot = [1, 2, 3, 4].find(
@@ -54,6 +56,11 @@ export function useBackgroundWindowTargets(owner?: WindowScope) {
   useEffect(() => {
     if (!owner) return
     let alive = true
+    // Offered while the picker is switched off too: starting it then says where
+    // the switch is.
+    void getRegionPickerCapabilities().then(({ platformSupported }) => {
+      if (alive) setCanFrame(platformSupported)
+    })
     let multiple = false
     const unsubscribe =
       owner.source === "chat"
@@ -108,12 +115,27 @@ export function useBackgroundWindowTargets(owner?: WindowScope) {
     void backgroundWindow.unbind(scope).catch(() => toast.error(t("failed")))
   }
 
+  /** Have the person frame an area on a chosen window. Whether it is in use now. */
+  async function frame(scope: WindowScope) {
+    try {
+      const picked = await pickWindowArea()
+      if (!picked) return false
+      await backgroundWindow.frame(scope, picked)
+      toast.success(t("areaFramed"))
+      return true
+    } catch (reason) {
+      const elsewhere = parseAutomationError(reason)?.code === "ELEMENT_NOT_FOUND"
+      toast.error(t(elsewhere ? "areaElsewhere" : windowError(reason)))
+      return false
+    }
+  }
+
   function display({ scope, label, expired }: Target) {
     const window = limit > 1 ? t("target", { slot: scope.slot ?? 1, window: label }) : label
     return expired ? t("expired", { window }) : window
   }
 
-  return { targets, limit, next, add, disconnect, display }
+  return { targets, limit, next, add, disconnect, canFrame, frame, display }
 }
 
 // A Host exception can contain private application text. Only display a known

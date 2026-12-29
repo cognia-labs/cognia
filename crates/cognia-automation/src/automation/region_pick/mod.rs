@@ -87,6 +87,9 @@ pub enum PickSource {
     /// The `chat.captureDesktopRegion` shortcut. Nothing is hidden: the user
     /// pressed it over whatever they want to capture.
     Shortcut,
+    /// "Frame an area" for a bound background window. The main window is hidden
+    /// as for the composer. The session ends with a position, never an image.
+    WindowArea,
 }
 
 /// A system permission the picker can be missing.
@@ -287,6 +290,9 @@ pub enum ConfirmAction {
     Image,
     /// The screenshot plus a reference to the highlighted control or window.
     ElementRef,
+    /// Only where the selection is. What a [`PickSource::WindowArea`] session
+    /// asks for, and no other session may.
+    Area,
 }
 
 /// What the overlay had highlighted when the user chose "add as reference".
@@ -311,6 +317,25 @@ pub struct ConfirmRequest {
     pub target: Option<ConfirmTarget>,
     /// The highlighted target's rect. Required for `ElementRef`.
     pub expected: Option<CssRect>,
+}
+
+/// Where a [`PickSource::WindowArea`] session ended up, in desktop units: the
+/// part of the selection that lies on the window under its middle, and that
+/// window as it was frozen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowAreaPick {
+    pub session_id: String,
+    pub area: crate::automation::types::Rect,
+    pub process_id: u32,
+    pub window: crate::automation::types::Rect,
+}
+
+/// What a confirmed session hands over.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Picked {
+    Image(Box<ResultMeta>),
+    Area(WindowAreaPick),
 }
 
 /// Outcome of an OS-managed interactive screenshot portal (Linux Wayland).
@@ -611,20 +636,27 @@ impl RegionPicker {
         &self,
         request: ConfirmRequest,
         account_epoch: u64,
-    ) -> Result<ResultMeta, PickError> {
+    ) -> Result<Picked, PickError> {
         let snapshot = self.store.begin_confirm(&request.session_id)?;
         let ticket = snapshot.ticket.clone();
         let outcome = self.confirm_inner(&request, &snapshot, account_epoch).await;
         match outcome {
-            Ok((image, rect, element)) => self.store.finish(
-                &ticket,
-                image,
-                snapshot.frozen.display.id.clone(),
-                rect,
-                element,
-                chrono::Utc::now().timestamp_millis(),
-                Instant::now(),
-            ),
+            Ok(Confirmed::Image(image, rect, element)) => self
+                .store
+                .finish(
+                    &ticket,
+                    image,
+                    snapshot.frozen.display.id.clone(),
+                    rect,
+                    element.map(|element| *element),
+                    chrono::Utc::now().timestamp_millis(),
+                    Instant::now(),
+                )
+                .map(|meta| Picked::Image(Box::new(meta))),
+            Ok(Confirmed::Area(pick)) => {
+                self.store.finish_without_result(&ticket)?;
+                Ok(Picked::Area(pick))
+            }
             Err(error) => {
                 if error.keeps_session() {
                     self.store
@@ -642,14 +674,7 @@ impl RegionPicker {
         request: &ConfirmRequest,
         snapshot: &session::SessionSnapshot,
         account_epoch: u64,
-    ) -> Result<
-        (
-            EncodedImage,
-            geometry::PixelRect,
-            Option<DesktopElementReference>,
-        ),
-        PickError,
-    > {
+    ) -> Result<Confirmed, PickError> {
         if snapshot.ticket.account_epoch != account_epoch {
             return Err(PickError::Stale);
         }
@@ -664,16 +689,25 @@ impl RegionPicker {
             .css_rect_to_pixels(clipped)
             .ok_or(PickError::SelectionTooSmall)?;
 
-        let element = match request.action {
-            ConfirmAction::Image => None,
-            ConfirmAction::ElementRef => Some(self.resolve_reference(request, snapshot).await?),
+        let element = match (request.action, snapshot.ticket.source) {
+            (ConfirmAction::Area, PickSource::WindowArea) => {
+                return area_on_window(display.css_rect_to_desktop(clipped), snapshot)
+                    .map(Confirmed::Area);
+            }
+            (ConfirmAction::Area, _) | (_, PickSource::WindowArea) => {
+                return Err(PickError::Forbidden);
+            }
+            (ConfirmAction::Image, _) => None,
+            (ConfirmAction::ElementRef, _) => {
+                Some(Box::new(self.resolve_reference(request, snapshot).await?))
+            }
         };
 
         let frame = snapshot.frozen.frame.clone();
         let image = tokio::task::spawn_blocking(move || frame.crop(pixels))
             .await
             .map_err(|error| PickError::capture_failed(format!("crop task: {error}")))??;
-        Ok((image, pixels, element))
+        Ok(Confirmed::Image(image, pixels, element))
     }
 
     async fn resolve_reference(
@@ -750,9 +784,7 @@ impl RegionPicker {
             rx
         };
         struct ClearPortalCancel<'a> {
-            slot: &'a parking_lot::Mutex<
-                Option<(String, u64, tokio::sync::watch::Sender<bool>)>,
-            >,
+            slot: &'a parking_lot::Mutex<Option<(String, u64, tokio::sync::watch::Sender<bool>)>>,
             session_id: String,
             generation: u64,
         }
@@ -857,6 +889,34 @@ impl RegionPicker {
     pub fn revoke_results(&self) -> usize {
         self.store.revoke_results()
     }
+}
+
+enum Confirmed {
+    Image(
+        EncodedImage,
+        geometry::PixelRect,
+        Option<Box<DesktopElementReference>>,
+    ),
+    Area(WindowAreaPick),
+}
+
+fn area_on_window(
+    selection: crate::automation::types::Rect,
+    snapshot: &session::SessionSnapshot,
+) -> Result<WindowAreaPick, PickError> {
+    let middle = DesktopPoint {
+        x: f64::from(selection.x) + f64::from(selection.width) / 2.0,
+        y: f64::from(selection.y) + f64::from(selection.height) / 2.0,
+    };
+    let window = window_at(&snapshot.frozen.windows, middle)
+        .filter(|window| window.selectable)
+        .ok_or(PickError::NoTarget)?;
+    Ok(WindowAreaPick {
+        session_id: snapshot.ticket.session_id.clone(),
+        area: geometry::intersect(selection, window.bounds).ok_or(PickError::NoTarget)?,
+        process_id: window.pid,
+        window: window.bounds,
+    })
 }
 
 fn session_view(ticket: &Ticket, display_generation: u64, frozen: &FrozenState) -> SessionView {
@@ -1171,6 +1231,140 @@ mod tests {
         let json = serde_json::to_value(reply).unwrap();
         assert_eq!(json["kind"], "none");
         assert_eq!(json["displayGeneration"], 1);
+    }
+
+    /// A picker showing one 400 x 300 window at (100, 50), under one of
+    /// Cognia's own at the top left.
+    fn selecting(source: PickSource) -> (RegionPicker, Ticket) {
+        let picker = RegionPicker::with_rollout(
+            rollout::PreferenceStore::in_memory(rollout::RegionPickerPreferences::default()),
+            rollout::Switches {
+                enabled: true,
+                element_snap: false,
+            },
+        );
+        let window = |pid, bounds, selectable| WindowSnapshot {
+            id: u64::from(pid),
+            pid,
+            app_name: None,
+            bundle_id: None,
+            title: None,
+            bounds,
+            selectable,
+        };
+        let ticket = picker.store.begin(source, 11, Instant::now()).unwrap();
+        let frozen = FrozenState {
+            display: DisplayGeometry {
+                id: "1".into(),
+                desktop_bounds: rect(0, 0, 800, 600),
+                css_per_desktop_unit: 1.0,
+                pixel_width: 800,
+                pixel_height: 600,
+            },
+            windows: vec![
+                window(1, rect(0, 0, 90, 40), false),
+                window(7, rect(100, 50, 400, 300), true),
+            ],
+            frame: FrozenFrame::from_rgba(image::RgbaImage::new(800, 600)),
+            element_snap: false,
+            frozen_at: Instant::now(),
+        };
+        picker.store.install(&ticket, frozen).unwrap();
+        (picker, ticket)
+    }
+
+    fn rect(x: i32, y: i32, width: i32, height: i32) -> crate::automation::types::Rect {
+        crate::automation::types::Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    async fn confirm(
+        picker: &RegionPicker,
+        ticket: &Ticket,
+        action: ConfirmAction,
+        (x, y, width, height): (f64, f64, f64, f64),
+    ) -> Result<Picked, PickError> {
+        let request = ConfirmRequest {
+            session_id: ticket.session_id.clone(),
+            display_generation: 1,
+            action,
+            rect: CssRect {
+                x,
+                y,
+                width,
+                height,
+            },
+            anchor: None,
+            target: None,
+            expected: None,
+        };
+        picker.confirm(request, 11).await
+    }
+
+    #[tokio::test]
+    async fn an_area_is_a_position_on_the_window_under_it_and_leaves_no_image() {
+        let (picker, ticket) = selecting(PickSource::WindowArea);
+        // Reaches 20 units past the left edge, which is not part of the window.
+        let picked = confirm(
+            &picker,
+            &ticket,
+            ConfirmAction::Area,
+            (80.0, 200.0, 120.0, 40.0),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            picked,
+            Picked::Area(WindowAreaPick {
+                session_id: ticket.session_id.clone(),
+                area: rect(100, 200, 100, 40),
+                process_id: 7,
+                window: rect(100, 50, 400, 300),
+            })
+        );
+        assert!(picker.current().is_none());
+        assert!(picker.pending_results(11).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_area_off_every_other_window_can_be_framed_again() {
+        let (picker, ticket) = selecting(PickSource::WindowArea);
+        for at in [(600.0, 400.0, 50.0, 50.0), (10.0, 10.0, 40.0, 20.0)] {
+            assert_eq!(
+                confirm(&picker, &ticket, ConfirmAction::Area, at).await,
+                Err(PickError::NoTarget)
+            );
+        }
+        let inside = (120.0, 60.0, 40.0, 20.0);
+        assert!(confirm(&picker, &ticket, ConfirmAction::Area, inside)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn only_a_session_for_an_area_ends_with_one() {
+        let at = (120.0, 60.0, 40.0, 20.0);
+        for (source, action) in [
+            (PickSource::WindowArea, ConfirmAction::Image),
+            (PickSource::WindowArea, ConfirmAction::ElementRef),
+            (PickSource::Composer, ConfirmAction::Area),
+        ] {
+            let (picker, ticket) = selecting(source);
+            assert_eq!(
+                confirm(&picker, &ticket, action, at).await,
+                Err(PickError::Forbidden)
+            );
+            assert!(picker.current().is_none());
+        }
+        let (picker, ticket) = selecting(PickSource::Composer);
+        let picked = confirm(&picker, &ticket, ConfirmAction::Image, at)
+            .await
+            .unwrap();
+        assert!(matches!(picked, Picked::Image(meta) if (meta.width, meta.height) == (40, 20)));
     }
 
     #[tokio::test]

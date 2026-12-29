@@ -1,4 +1,5 @@
 import { isTauri, localTransport } from "@/lib/tauri"
+import type { WindowAreaPick } from "@/lib/tauri/region-picker"
 import { isRemoteHostActive, onBeforeRemoteTransportChange } from "@/lib/tauri/transport-routing"
 import {
   bindBackgroundWindowPresentation,
@@ -27,7 +28,11 @@ export type WindowControl = {
   value?: string
   enabled: boolean
   action?: WindowAction["kind"]
+  /** One of several equal controls. It has no action until one is framed. */
+  unclear?: boolean
 }
+/** The row for the area a person framed. No native control has this role. */
+export const RESULT_AREA = "resultArea"
 export type WindowFindResult = {
   status: "matched" | "noMatch" | "inconclusive"
   matchCount: number
@@ -306,6 +311,22 @@ export const backgroundWindow = {
     pending.delete(id)
     const entry = takeSelection(id)
     if (entry) await release(entry.scope, entry.binding)
+  },
+  /**
+   * Tell equal controls apart by where a person framed. What was read before
+   * no longer counts, and a window that changes size loses its area.
+   */
+  async frame(scope: WindowScope, { area, processId, window }: WindowAreaPick) {
+    requireLocal(scope)
+    const entry = selected.get(key(scope))
+    if (!entry || expired(entry)) throw new Error("WINDOW_INVALIDATED")
+    await localTransport.call("desktop_frame_window_area", {
+      args: {
+        scope: entry.scope,
+        windowRef: entry.binding.windowRef,
+        framed: { area, processId, window },
+      },
+    })
   },
   read(scope: WindowScope, signal?: AbortSignal) {
     const params = signal && cancellableRead ? { operationId: crypto.randomUUID() } : {}

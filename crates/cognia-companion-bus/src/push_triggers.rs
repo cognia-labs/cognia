@@ -171,6 +171,11 @@ const DESKTOP_ACTIONS: &[(&str, &str, &str)] = &[
         "Read more of a control",
         "读取控件的更多内容",
     ),
+    (
+        "frame_window_area",
+        "Use an area you framed on a background window",
+        "使用你在后台窗口上框选的区域",
+    ),
     ("get_app_state", "Look at an app's window", "查看应用窗口"),
     ("get_focus", "Read the focused control", "读取当前焦点控件"),
     ("keys", "Press keys on a cloud desktop", "在云桌面上按键"),

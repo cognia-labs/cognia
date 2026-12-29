@@ -1,6 +1,8 @@
 //! Strict local window operations. No member of this API accepts an AppLocator,
-//! a pixel, a legacy element handle, or an arbitrary native action name.
-use super::types::{AutomationError, Result};
+//! a pixel to act on, a legacy element handle, or an arbitrary native action
+//! name. The one position it takes is an area a person framed, which only tells
+//! equal controls apart.
+use super::types::{AutomationError, Rect, Result};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -129,6 +131,24 @@ impl WindowAction {
     }
 }
 
+/// An area a person framed on a window, in desktop units, and the window as it
+/// was then.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FramedArea {
+    pub area: Rect,
+    pub process_id: u32,
+    pub window: Rect,
+}
+
+impl FramedArea {
+    pub(crate) fn valid(&self) -> bool {
+        use super::region_pick::geometry::intersect;
+        (1..=i32::MAX as u32).contains(&self.process_id)
+            && intersect(self.area, self.window) == Some(self.area)
+    }
+}
+
 /// Never include a local content query in operation diagnostics. Explicit
 /// null is invalid so malformed searches cannot become broad control reads.
 #[derive(Clone)]
@@ -167,6 +187,10 @@ pub(crate) enum WindowOp {
     Unbind {
         window_ref: String,
     },
+    Frame {
+        window_ref: String,
+        framed: FramedArea,
+    },
     Read {
         window_ref: String,
         operation_id: Option<String>,
@@ -194,6 +218,7 @@ impl WindowOp {
         match self {
             Self::List { .. } | Self::Bind { .. } => None,
             Self::Read { window_ref, .. }
+            | Self::Frame { window_ref, .. }
             | Self::Act { window_ref, .. }
             | Self::Wait { window_ref, .. }
             | Self::Unbind { window_ref } => Some(window_ref),
@@ -269,6 +294,27 @@ mod tests {
             json!({"alias":"a","kind":"click","value":"extra"}),
         ] {
             assert!(!serde_json::from_value::<WindowAction>(val).is_ok_and(|a| a.valid()));
+        }
+    }
+    #[test]
+    fn strict_window_takes_only_an_area_inside_the_framed_window() {
+        let framed = |area: serde_json::Value| {
+            serde_json::from_value::<FramedArea>(json!({
+                "area": area,
+                "processId": 7,
+                "window": {"x":100,"y":50,"width":400,"height":300},
+            }))
+            .is_ok_and(|framed| framed.valid())
+        };
+        assert!(framed(json!({"x":120,"y":60,"width":40,"height":20})));
+        assert!(framed(json!({"x":100,"y":50,"width":400,"height":300})));
+        for area in [
+            json!({"x":90,"y":60,"width":40,"height":20}),
+            json!({"x":480,"y":60,"width":40,"height":20}),
+            json!({"x":120,"y":60,"width":0,"height":20}),
+            json!({"x":120,"y":60,"width":-4,"height":20}),
+        ] {
+            assert!(!framed(area));
         }
     }
     #[test]

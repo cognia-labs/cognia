@@ -6,6 +6,7 @@ use crate::automation::{
         background::{self as ax, Control, Window},
         raw,
     },
+    region_pick::geometry::{rects_within, TARGET_MOVE_TOLERANCE},
     session::DeliveryDisposition,
     virtual_display::driver_macos,
     wait::Probe,
@@ -56,8 +57,48 @@ struct Evidence {
     disposition: DeliveryDisposition,
 }
 
+/// The row that stands for the framed area. No native role has this name.
+const RESULT_AREA: &str = "resultArea";
+
+/// Where a person said to look. Kept from the window's corner, so it moves with
+/// the window, and only for the size the window had: another size is another
+/// layout.
+struct Area {
+    alias: String,
+    rect: Rect,
+    width: i32,
+    height: i32,
+}
+
+impl Area {
+    /// `None` when the person framed another window than the bound one.
+    fn new(framed: &FramedArea, process_id: u32, bounds: Rect) -> Option<Self> {
+        (framed.process_id == process_id
+            && rects_within(framed.window, bounds, TARGET_MOVE_TOLERANCE))
+        .then(|| Self {
+            alias: id(),
+            rect: Rect {
+                x: framed.area.x - framed.window.x,
+                y: framed.area.y - framed.window.y,
+                ..framed.area
+            },
+            width: bounds.width,
+            height: bounds.height,
+        })
+    }
+
+    fn on_screen(&self, bounds: Rect) -> Option<Rect> {
+        ((self.width, self.height) == (bounds.width, bounds.height)).then(|| Rect {
+            x: bounds.x + self.rect.x,
+            y: bounds.y + self.rect.y,
+            ..self.rect
+        })
+    }
+}
+
 struct Binding {
     candidate: Candidate,
+    area: Option<Area>,
     revision: u64,
     current: Option<Observation>,
     last: Option<Evidence>,
@@ -126,12 +167,14 @@ impl Windows {
                 if b.candidate.owner != selection {
                     return Err(stale());
                 }
+                let framing = matches!(req.op, WindowOp::Frame { .. });
                 if req.scope.source == "chat"
+                    && !framing
                     && (!admission.is_run_bound() || req.scope.turn_id.is_none())
                 {
                     return Err(denied());
                 }
-                if !matches!(req.op, WindowOp::Read { .. }) {
+                if !framing && !matches!(req.op, WindowOp::Read { .. }) {
                     let obs = b.current.as_ref().ok_or_else(stale)?;
                     if obs.turn != req.scope.turn_id || !obs.run.same_run(admission) {
                         return Err(stale());
@@ -284,6 +327,7 @@ impl Windows {
                     key.clone(),
                     Binding {
                         candidate,
+                        area: None,
                         revision: 0,
                         current: None,
                         last: None,
@@ -297,6 +341,17 @@ impl Windows {
             _ => {
                 let reference = req.op.reference().ok_or_else(denied)?;
                 let b = self.bindings.get_mut(reference).ok_or_else(stale)?;
+                if let WindowOp::Frame { framed, .. } = &req.op {
+                    let bounds = b.candidate.window.bounds()?;
+                    let area = Area::new(framed, facts.process_id, bounds)
+                        .ok_or(AutomationError::ElementNotFound)?;
+                    check()?;
+                    // What was read before the area says nothing about it.
+                    b.current = None;
+                    b.last = None;
+                    b.area = Some(area);
+                    return Ok(Reply::Complete(json!({"framed":true})));
+                }
                 if let WindowOp::Read {
                     find_text: Some(text),
                     operation_id,
@@ -315,8 +370,22 @@ impl Windows {
                     b.last = None;
                     return Ok(Reply::Complete(find_result(count)));
                 }
-                let controls = b.candidate.window.observe(&facts, &check)?;
-                if b.candidate.window.validate()? != facts {
+                let bounds = match &b.area {
+                    Some(_) => Some(b.candidate.window.bounds()?),
+                    None => None,
+                };
+                let area = b
+                    .area
+                    .as_ref()
+                    .zip(bounds)
+                    .and_then(|(area, bounds)| area.on_screen(bounds));
+                if area.is_none() {
+                    b.area = None;
+                }
+                let controls = b.candidate.window.observe(&facts, area, &check)?;
+                if b.candidate.window.validate()? != facts
+                    || (area.is_some() && Some(b.candidate.window.bounds()?) != bounds)
+                {
                     return Err(stale());
                 }
                 check()?;
@@ -395,11 +464,14 @@ impl Windows {
                         let before = before.filter(|_| {
                             action.kind != "click"
                                 || goal.as_ref().is_some_and(|goal| {
-                                    let role = b
-                                        .resolve(&controls, &goal.alias)
-                                        .ok()
-                                        .flatten()
-                                        .map(|c| c.role.as_str());
+                                    let role = if b.is_area(&goal.alias) {
+                                        Some(RESULT_AREA)
+                                    } else {
+                                        b.resolve(&controls, &goal.alias)
+                                            .ok()
+                                            .flatten()
+                                            .map(|c| c.role.as_str())
+                                    };
                                     click_result(role, &goal.kind)
                                 })
                         });
@@ -452,7 +524,14 @@ impl Binding {
         Ok(found)
     }
 
+    fn is_area(&self, alias: &str) -> bool {
+        self.area.as_ref().is_some_and(|area| area.alias == alias)
+    }
+
     fn evaluate(&self, controls: &[Control], goal: &WindowGoal) -> Option<bool> {
+        if self.is_area(&goal.alias) {
+            return area_shows(controls, goal);
+        }
         let c = self.resolve(controls, &goal.alias).ok()?;
         goal.evaluate(
             c.is_some(),
@@ -483,6 +562,9 @@ impl Binding {
             if let Some(a) = control.action {
                 row["action"] = json!(a)
             }
+            if control.unclear {
+                row["unclear"] = json!(true)
+            }
             // A chat observation cannot transit raw application content.
             if turn.is_none() {
                 if let Some(v) = &control.value {
@@ -502,6 +584,9 @@ impl Binding {
                 },
             ));
         }
+        if let Some(area) = &self.area {
+            rows.push(json!({"alias":area.alias,"role":RESULT_AREA,"enabled":true}));
+        }
         self.current = Some(Observation {
             run: run.clone(),
             turn,
@@ -513,8 +598,36 @@ impl Binding {
     }
 }
 
+fn text_goal(kind: &str) -> bool {
+    matches!(kind, "valueEquals" | "valueContains" | "nameContains")
+}
+
 fn click_result(role: Option<&str>, goal: &str) -> bool {
-    role == Some("AXStaticText") && matches!(goal, "valueEquals" | "valueContains" | "nameContains")
+    matches!(role, Some("AXStaticText" | RESULT_AREA)) && text_goal(goal)
+}
+
+/// Whether a label in the framed area shows the text. The area is what was
+/// named, so a label the application rebuilt still counts. A label whose place
+/// or text cannot be read may be the one, so without a match nothing is known.
+fn area_shows(controls: &[Control], goal: &WindowGoal) -> Option<bool> {
+    if !text_goal(&goal.kind) {
+        return None;
+    }
+    let mut unread = false;
+    for label in controls.iter().filter(|c| c.role == "AXStaticText") {
+        let readable = label.name.is_some() || label.value.is_some();
+        match label.framed {
+            Some(false) => {}
+            Some(true) if readable => {
+                if goal.evaluate(true, label.name.as_deref(), label.value.as_deref()) == Some(true)
+                {
+                    return Some(true);
+                }
+            }
+            _ => unread = true,
+        }
+    }
+    (!unread).then_some(false)
 }
 
 impl Evidence {
@@ -537,6 +650,8 @@ mod tests {
         assert!(!click_result(None, "absent"));
         assert!(!click_result(Some("AXStaticText"), "exists"));
         assert!(click_result(Some("AXStaticText"), "valueContains"));
+        assert!(click_result(Some(RESULT_AREA), "valueContains"));
+        assert!(!click_result(Some(RESULT_AREA), "absent"));
     }
 
     /// Any two processes give two elements that are not the same.
@@ -549,6 +664,36 @@ mod tests {
             enabled: true,
             action: None,
             state: None,
+            framed: None,
+            unclear: false,
+        }
+    }
+
+    fn placed(framed: Option<bool>, control: Control) -> Control {
+        Control { framed, ..control }
+    }
+
+    fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    const WINDOW: Rect = Rect {
+        x: 100,
+        y: 50,
+        width: 400,
+        height: 300,
+    };
+
+    fn framed() -> FramedArea {
+        FramedArea {
+            area: rect(140, 250, 80, 20),
+            process_id: 7,
+            window: WINDOW,
         }
     }
 
@@ -570,6 +715,7 @@ mod tests {
                 },
                 admission: run.clone(),
             },
+            area: None,
             revision: 0,
             current: None,
             last: None,
@@ -628,6 +774,107 @@ mod tests {
             binding.evaluate(&rebuilt, &reads(&aliases[0], "results")),
             None
         );
+    }
+
+    #[test]
+    fn a_framed_area_moves_with_its_window_until_the_window_has_another_size() {
+        let area = Area::new(&framed(), 7, WINDOW).unwrap();
+        assert_eq!(area.on_screen(WINDOW), Some(rect(140, 250, 80, 20)));
+        assert_eq!(
+            area.on_screen(rect(0, 0, 400, 300)),
+            Some(rect(40, 200, 80, 20))
+        );
+        assert_eq!(area.on_screen(rect(100, 50, 401, 300)), None);
+    }
+
+    #[test]
+    fn an_area_framed_on_another_window_is_not_taken() {
+        assert!(Area::new(&framed(), 8, WINDOW).is_none());
+        assert!(Area::new(&framed(), 7, rect(500, 50, 400, 300)).is_none());
+        // A shadow or a rounded edge is not another window.
+        assert!(Area::new(&framed(), 7, rect(102, 50, 398, 300)).is_some());
+    }
+
+    /// What the framed area of `binding` says about `controls`.
+    fn area_reads(binding: &Binding, controls: &[Control], text: &str) -> Option<bool> {
+        binding.evaluate(
+            controls,
+            &reads(&binding.area.as_ref().unwrap().alias, text),
+        )
+    }
+
+    fn with_area(controls: Vec<Control>) -> Binding {
+        let (mut binding, _) = seen(controls);
+        binding.area = Area::new(&framed(), 7, WINDOW);
+        binding
+    }
+
+    #[test]
+    fn a_framed_area_counts_only_the_labels_in_it() {
+        let before = vec![
+            placed(Some(true), label(1, "Idle")),
+            placed(Some(false), label(2, "3 results")),
+        ];
+        let binding = with_area(before.clone());
+        assert_eq!(area_reads(&binding, &before, "results"), Some(false));
+        let after = vec![
+            placed(Some(true), label(1, "3 results")),
+            placed(Some(false), label(2, "Idle")),
+        ];
+        assert_eq!(area_reads(&binding, &after, "results"), Some(true));
+    }
+
+    #[test]
+    fn a_label_rebuilt_in_the_framed_area_is_the_result() {
+        let binding = with_area(vec![placed(Some(true), label(1, "Idle"))]);
+        let rebuilt = [placed(Some(true), label(3, "3 results"))];
+        assert_eq!(area_reads(&binding, &rebuilt, "results"), Some(true));
+        assert_eq!(area_reads(&binding, &[], "results"), Some(false));
+    }
+
+    #[test]
+    fn a_label_that_cannot_be_read_or_placed_leaves_the_area_unknown() {
+        let binding = with_area(vec![placed(Some(true), label(1, "Idle"))]);
+        let blank = Control {
+            value: None,
+            ..label(1, "")
+        };
+        assert_eq!(
+            area_reads(&binding, &[placed(Some(true), blank)], "x"),
+            None
+        );
+        let lost = placed(None, label(1, "Idle"));
+        assert_eq!(area_reads(&binding, &[lost], "x"), None);
+    }
+
+    #[test]
+    fn a_result_already_in_the_framed_area_verifies_nothing() {
+        let shown = vec![placed(Some(true), label(1, "3 results"))];
+        let binding = with_area(shown.clone());
+        let goal = reads(&binding.area.as_ref().unwrap().alias, "results");
+        let before = binding.evaluate(&shown, &goal);
+        assert_eq!(before, Some(true));
+        assert!(!click_with(before, &goal).verifies(Some("click"), &goal, 1));
+    }
+
+    #[test]
+    fn a_read_names_the_framed_area_and_nothing_in_it() {
+        let run = execution::ExecutionControl::default()
+            .admit(None, None, false)
+            .unwrap();
+        let mut binding = with_area(vec![label(1, "Idle")]);
+        let turn = Some("turn".to_string());
+        let read = |binding: &mut Binding| {
+            let revision = binding.publish(&run, turn.clone(), vec![label(1, "Idle")]);
+            assert!(!revision.to_string().contains("Idle"));
+            revision["controls"].as_array().unwrap().clone()
+        };
+        let rows = read(&mut binding);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["role"], json!(RESULT_AREA));
+        assert_eq!(read(&mut binding)[1]["alias"], rows[1]["alias"]);
+        binding.area = None;
+        assert_eq!(read(&mut binding).len(), 1);
     }
 
     #[test]

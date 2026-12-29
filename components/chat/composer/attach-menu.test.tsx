@@ -9,20 +9,23 @@ jest.mock("@/lib/automation/client", () => ({
     list: jest.fn(),
     bind: jest.fn(),
     unbind: jest.fn(async () => undefined),
+    frame: jest.fn(async () => undefined),
   },
   desktop: { listApps: jest.fn() },
 }))
 jest.mock("@/lib/ui/screenshot", () => ({ captureScreenshot: jest.fn() }))
-jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
+jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 jest.mock("@/components/ai-elements/prompt-input", () => ({
   usePromptInputAttachments: jest.fn(() => ({ add: jest.fn(), files: [] })),
 }))
 const regionCapabilitiesMock = jest.fn()
 const startRegionPickerMock = jest.fn()
+const pickWindowAreaMock = jest.fn()
 jest.mock("@/lib/tauri/region-picker", () => ({
   ...jest.requireActual("@/lib/tauri/region-picker"),
   getRegionPickerCapabilities: () => regionCapabilitiesMock(),
   startRegionPicker: (...args: unknown[]) => startRegionPickerMock(...args),
+  pickWindowArea: () => pickWindowAreaMock(),
 }))
 jest.mock("@/lib/chat/folder-context", () => {
   const actual = jest.requireActual<typeof import("@/lib/chat/folder-context")>(
@@ -41,7 +44,7 @@ jest.mock("@/components/ui/popover", () => ({
 }))
 
 import { registerDocsProvider } from "@/lib/docs-providers/registry"
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { backgroundWindow, desktop, type WindowBinding } from "@/lib/automation/client"
@@ -52,6 +55,7 @@ import {
   registerMockExtension,
 } from "@/components/plugins/test-utils/register-mock-extension"
 import { usePlatform } from "@/hooks/use-platform"
+import { UNSUPPORTED_CAPABILITIES } from "@/lib/tauri/region-picker"
 import { pickFolder, summarizeFolder, type FolderSummary } from "@/lib/chat/folder-context"
 import { captureScreenshot } from "@/lib/ui/screenshot"
 import { toast } from "sonner"
@@ -562,6 +566,53 @@ it("keeps slot numbers stable across apps, individual disconnects and slot reuse
   expect(captureMock).not.toHaveBeenCalled()
   unmount()
   expect(api.unbindAll).toHaveBeenCalledWith(scope)
+})
+
+it("frames an area on the window it is asked for", async () => {
+  const api = jest.mocked(backgroundWindow)
+  const scope = { source: "chat", sessionId: "framing" } as const
+  jest.mocked(useClientLiveQuery).mockReturnValue({
+    session: { id: scope.sessionId, characterId: "agent", kind: "direct" },
+    character: { id: "agent", enableComputerUse: true },
+  })
+  api.supported.mockResolvedValue(true)
+  api.slotLimit.mockResolvedValue(4)
+  regionCapabilitiesMock.mockResolvedValue({
+    ...UNSUPPORTED_CAPABILITIES,
+    platformSupported: true,
+  })
+  const picked = { sessionId: "s1", processId: 42 }
+  pickWindowAreaMock.mockResolvedValue(picked)
+  jest
+    .mocked(desktop.listApps)
+    .mockResolvedValue([{ displayName: "Search", processId: 42, bundleId: null, path: null }])
+  render(
+    <TooltipProvider>
+      <ComposerSessionProvider value={scope.sessionId}>
+        <ComposerAttachMenu onPickFiles={jest.fn()} onAcceptFiles={acceptFiles} />
+      </ComposerSessionProvider>
+    </TooltipProvider>
+  )
+  const entry = await screen.findByRole("button", { name: "Background window" })
+  expect(screen.queryByRole("button", { name: "Frame an area" })).toBeNull()
+  for (const slot of [1, 2]) {
+    fireEvent.click(slot === 1 ? entry : screen.getByRole("button", { name: "Add window" }))
+    await screen.findByRole("option", { name: /Search/ })
+    const bounds = { x: 0, y: 0, width: 400, height: 300 }
+    api.list.mockResolvedValueOnce([{ candidateId: "b", title: "Book " + slot, bounds }])
+    api.bind.mockResolvedValueOnce({ appName: "Search", windowRef: "w" + slot })
+    fireEvent.click(screen.getByRole("button", { name: "List windows" }))
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp("Book " + slot) }))
+    if (slot === 1) {
+      fireEvent.click(await screen.findByRole("button", { name: "Frame an area" }))
+      await waitFor(() => expect(api.frame).toHaveBeenCalledWith(scope, picked))
+    }
+  }
+  fireEvent.click(await screen.findByRole("button", { name: /Manage background windows/ }))
+  fireEvent.click(await screen.findByRole("button", { name: /Frame an area in W2.*Book 2/ }))
+  await waitFor(() => expect(api.frame).toHaveBeenLastCalledWith({ ...scope, slot: 2 }, picked))
+  act(() => api.onExpired.mock.calls.at(-1)![0]({ ...scope, slot: 2 }))
+  expect(screen.queryByRole("button", { name: /Frame an area in .*Book 2/ })).toBeNull()
 })
 
 it.each(["conversation", "branch", "target", "character"])(

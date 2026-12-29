@@ -550,6 +550,64 @@ it("uses the generated dispatcher and the exact bound attempt through a full sea
   expect(windows.wait).toHaveBeenCalledTimes(2)
 })
 
+describe("a window with several equal controls", () => {
+  type Row = { alias: string; role: string; action?: string; unclear?: boolean }
+  const label = (alias: string) => ({ alias, role: "AXStaticText", name: "secret", enabled: true })
+  const area = { alias: "secretArea", role: "resultArea", enabled: true }
+  const [field, button] = observation.controls
+  const readRows = async (controls: WindowRevision["controls"], id: string) => {
+    windows.read.mockResolvedValueOnce({ ...observation, controls })
+    return (await read(context(id))).controls as Row[]
+  }
+  const press = (rows: Row[], goal: string | undefined, id: string, kind = "valueContains") =>
+    act(
+      {
+        kind: "click",
+        alias: rows.find((row) => row.action === "click")!.alias,
+        goal: { alias: goal, kind, ...(kind === "exists" ? {} : { text: "test" }) },
+      },
+      context(id)
+    )
+
+  it("does not click while the result could be any of several labels", async () => {
+    authorize()
+    const labels = [label("secretA"), label("secretB")]
+    let rows = await readRows([field, button, ...labels], "many")
+    await expect(press(rows, rows[2].alias, "guess")).resolves.toEqual({
+      ok: false,
+      code: "result_area_needed",
+    })
+    expect(windows.act).not.toHaveBeenCalled()
+
+    // Nothing was sent, so the turn goes on once a person has framed the result.
+    rows = await readRows([field, button, ...labels, area], "framed")
+    expect(rows.at(-1)).toEqual({ alias: expect.any(String), role: "resultArea", enabled: true })
+    expect(JSON.stringify(rows)).not.toContain("secret")
+    const [first, framed] = [rows[2].alias, rows.at(-1)!.alias]
+    const invalid = { ok: false, code: "invalid_arguments" }
+    await expect(press(rows, first, "label")).resolves.toEqual(invalid)
+    await expect(press(rows, framed, "exists", "exists")).resolves.toEqual(invalid)
+    await expect(press(rows, framed, "area")).resolves.toMatchObject({ ok: true })
+    expect(windows.act).toHaveBeenCalledTimes(1)
+    expect(windows.act.mock.calls[0][3]).toEqual({
+      alias: "secretArea",
+      kind: "valueContains",
+      text: "test",
+    })
+  })
+
+  it("says which controls cannot be told apart, and offers no action on them", async () => {
+    authorize()
+    const equal = { ...button, action: undefined, unclear: true }
+    const rows = await readRows([field, equal, { ...equal, alias: "secretOther" }], "equal")
+    expect(rows.map(({ action, unclear }) => [action, unclear])).toEqual([
+      ["setValue", undefined],
+      [undefined, true],
+      [undefined, true],
+    ])
+  })
+})
+
 function twoWindows() {
   const targets = new Map([
     [1, binding()],

@@ -13,7 +13,13 @@ describe("RegionPickerToolbar", () => {
   it("offers the image, reselect and cancel, and the reference only for a snap", () => {
     const onAction = jest.fn()
     const { rerender } = render(
-      <RegionPickerToolbar referenceTarget={null} busy={null} error={null} onAction={onAction} />
+      <RegionPickerToolbar
+        primary="image"
+        referenceTarget={null}
+        busy={null}
+        error={null}
+        onAction={onAction}
+      />
     )
     expect(screen.getByRole("toolbar", { name: "toolbar.label" })).toBeInTheDocument()
     expect(screen.queryByText("toolbar.addElementReference")).toBeNull()
@@ -25,20 +31,54 @@ describe("RegionPickerToolbar", () => {
     expect(onAction.mock.calls.map(([action]) => action)).toEqual(["image", "reselect", "cancel"])
 
     rerender(
-      <RegionPickerToolbar referenceTarget="element" busy={null} error={null} onAction={onAction} />
+      <RegionPickerToolbar
+        primary="image"
+        referenceTarget="element"
+        busy={null}
+        error={null}
+        onAction={onAction}
+      />
     )
     fireEvent.click(screen.getByText("toolbar.addElementReference"))
     expect(onAction).toHaveBeenLastCalledWith("elementRef")
 
     rerender(
-      <RegionPickerToolbar referenceTarget="window" busy={null} error={null} onAction={onAction} />
+      <RegionPickerToolbar
+        primary="image"
+        referenceTarget="window"
+        busy={null}
+        error={null}
+        onAction={onAction}
+      />
     )
     expect(screen.getByText("toolbar.addWindowReference")).toBeInTheDocument()
   })
 
+  it("hands over the area instead of the image when that is what is asked", () => {
+    const onAction = jest.fn()
+    render(
+      <RegionPickerToolbar
+        primary="area"
+        referenceTarget={null}
+        busy={null}
+        error={null}
+        onAction={onAction}
+      />
+    )
+    expect(screen.queryByText("toolbar.addImage")).toBeNull()
+    fireEvent.click(screen.getByText("toolbar.useArea"))
+    expect(onAction).toHaveBeenCalledWith("area")
+  })
+
   it("locks everything but cancel while a confirmation runs", () => {
     render(
-      <RegionPickerToolbar referenceTarget="element" busy="image" error={null} onAction={jest.fn()} />
+      <RegionPickerToolbar
+        primary="image"
+        referenceTarget="element"
+        busy="image"
+        error={null}
+        onAction={jest.fn()}
+      />
     )
     expect(screen.getByText("toolbar.addImage").closest("button")).toBeDisabled()
     expect(screen.getByText("toolbar.addElementReference").closest("button")).toBeDisabled()
@@ -48,11 +88,23 @@ describe("RegionPickerToolbar", () => {
 
   it("explains a refusal the user can act on, and falls back to a generic message", () => {
     const { rerender } = render(
-      <RegionPickerToolbar referenceTarget={null} busy={null} error="targetChanged" onAction={jest.fn()} />
+      <RegionPickerToolbar
+        primary="image"
+        referenceTarget={null}
+        busy={null}
+        error="targetChanged"
+        onAction={jest.fn()}
+      />
     )
     expect(screen.getByRole("alert")).toHaveTextContent("errors.targetChanged")
     rerender(
-      <RegionPickerToolbar referenceTarget={null} busy={null} error="captureFailed" onAction={jest.fn()} />
+      <RegionPickerToolbar
+        primary="image"
+        referenceTarget={null}
+        busy={null}
+        error="captureFailed"
+        onAction={jest.fn()}
+      />
     )
     expect(screen.getByRole("alert")).toHaveTextContent("errors.generic")
   })
@@ -61,7 +113,13 @@ describe("RegionPickerToolbar", () => {
     const outer = jest.fn()
     render(
       <div onPointerDown={outer}>
-        <RegionPickerToolbar referenceTarget={null} busy={null} error={null} onAction={jest.fn()} />
+        <RegionPickerToolbar
+          primary="image"
+          referenceTarget={null}
+          busy={null}
+          error={null}
+          onAction={jest.fn()}
+        />
       </div>
     )
     fireEvent.pointerDown(screen.getByText("toolbar.addImage"))

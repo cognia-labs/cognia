@@ -17,7 +17,7 @@
     "candidate": "#{number} · {title}",
     "choose": "选择控件",
     "click": "单击 {name}",
-    "clickHint": "要验证单击结果，请选择「静态文本」控件，并检查它的值或名称。",
+    "clickHint": "要验证单击结果，请选择「静态文本」控件或框选的区域，并检查它的值或名称。",
     "clickNeedsText": "本次读取没有可用于验证的静态文本，已停用单击。",
     "clickVerified": "已确认单击后满足所选条件。",
     "condition": "条件",
@@ -98,7 +98,13 @@
     "zoomIn": "放大",
     "zoomInVerified": "已确认 PDF 页面显示尺寸变大。",
     "zoomOut": "缩小",
-    "zoomOutVerified": "已确认 PDF 页面显示尺寸变小。"
+    "zoomOutVerified": "已确认 PDF 页面显示尺寸变小。",
+    "areaElsewhere": "框选的区域在另一个窗口上。请在所选窗口上框选。",
+    "areaFramed": "区域已设置，窗口大小改变前一直有效。",
+    "frameArea": "框选区域",
+    "frameAreaIn": "在 {window} 中框选区域",
+    "resultArea": "框选的区域",
+    "unclearControl": "有多个相同的控件。请框选你要用的那一个。"
   },
   "lume": {
     "setup": "清空剪贴板并打开准备窗口",
@@ -366,7 +372,8 @@
       "managed_desktop_files_read": "读取云桌面上的文件",
       "managed_desktop_files_write": "写入云桌面上的文件",
       "managed_desktop_clipboard_get": "读取云桌面的剪贴板",
-      "managed_desktop_clipboard_set": "设置云桌面的剪贴板"
+      "managed_desktop_clipboard_set": "设置云桌面的剪贴板",
+      "frame_window_area": "使用你在后台窗口上框选的区域"
     },
     "fields": {
       "action": "操作：",

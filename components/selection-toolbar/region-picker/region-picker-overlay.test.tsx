@@ -3,10 +3,7 @@
  */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
-import type {
-  RegionPickerEndedNotice,
-  RegionPickerSessionView,
-} from "@/lib/tauri/region-picker"
+import type { RegionPickerEndedNotice, RegionPickerSessionView } from "@/lib/tauri/region-picker"
 
 const hitTestMock = jest.fn()
 const confirmMock = jest.fn()
@@ -52,8 +49,18 @@ function sessionView(overrides: Partial<RegionPickerSessionView> = {}): RegionPi
       cssPerDesktopUnit: 1,
     },
     windows: [
-      { id: "w1", rect: { x: 100, y: 100, width: 400, height: 300 }, selectable: true, appName: "Safari" },
-      { id: "own", rect: { x: 600, y: 100, width: 200, height: 200 }, selectable: false, appName: null },
+      {
+        id: "w1",
+        rect: { x: 100, y: 100, width: 400, height: 300 },
+        selectable: true,
+        appName: "Safari",
+      },
+      {
+        id: "own",
+        rect: { x: 600, y: 100, width: 200, height: 200 },
+        selectable: false,
+        appName: null,
+      },
     ],
     elementSnap: true,
     frameMime: "image/png",
@@ -123,6 +130,34 @@ beforeEach(() => {
   hitTestMock.mockReturnValue(new Promise(() => {}))
   confirmMock.mockResolvedValue(undefined)
   cancelMock.mockResolvedValue(undefined)
+})
+
+describe("framing an area of a background window", () => {
+  const view = sessionView({ source: "windowArea" })
+
+  it("says only the position is kept and offers no picture or reference", () => {
+    const { stage } = renderStage({ view })
+    expect(screen.getByRole("status")).toHaveTextContent("hint.windowArea")
+    fireEvent.pointerMove(stage, { clientX: 200, clientY: 200 })
+    click(stage, 200, 200)
+    expect(screen.queryByText("toolbar.addImage")).toBeNull()
+    expect(screen.queryByText("toolbar.addWindowReference")).toBeNull()
+    fireEvent.click(screen.getByText("toolbar.useArea"))
+    expect(confirmMock).toHaveBeenCalledWith({
+      sessionId: "s1",
+      displayGeneration: 1,
+      action: "area",
+      rect: { x: 100, y: 100, width: 400, height: 300 },
+    })
+  })
+
+  it("confirms the area with Enter too", () => {
+    const { stage } = renderStage({ view })
+    fireEvent.pointerMove(stage, { clientX: 200, clientY: 200 })
+    click(stage, 200, 200)
+    fireEvent.keyDown(window, { key: "Enter" })
+    expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({ action: "area" }))
+  })
 })
 
 describe("RegionPickerOverlay", () => {

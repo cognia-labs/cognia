@@ -459,6 +459,7 @@ commands.allow = [
   "desktop_capture_frontmost_window",
   "desktop_cursor_position",
   "desktop_expand_element",
+  "desktop_frame_window_area",
   "desktop_get_app_state",
   "desktop_get_focus",
   "desktop_hot_backup_create",

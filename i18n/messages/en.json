@@ -6156,6 +6156,8 @@
       "appOption": "{name} · PID {pid}",
       "application": "Application",
       "appsEmpty": "No running applications found.",
+      "areaElsewhere": "That area is on another window. Frame an area on the window you chose.",
+      "areaFramed": "Area set. It applies until the window changes size.",
       "bindSlot": "Choose a window for W{slot}",
       "binding": "Connecting…",
       "bounds": "{width} × {height} at ({x}, {y})",
@@ -6165,7 +6167,7 @@
       "candidate": "#{number} · {title}",
       "choose": "Choose a control",
       "click": "Click {name}",
-      "clickHint": "To verify a click, choose a Static text item and check its value or name.",
+      "clickHint": "To verify a click, choose a Static text item or the framed area and check its value or name.",
       "clickNeedsText": "Clicks are disabled because this observation has no static text to check.",
       "clickVerified": "The selected condition was met after the click.",
       "condition": "Condition",
@@ -6190,6 +6192,8 @@
       "findText": "Text to find",
       "findUnavailable": "Search is unavailable on this host. You can still read the selected window.",
       "finding": "Searching accessible content…",
+      "frameArea": "Frame an area",
+      "frameAreaIn": "Frame an area in {window}",
       "goal": "Check control",
       "goalHint": "Setting search text checks only the search field.",
       "goalLimit": "Use at most 512 bytes of UTF-8 text.",
@@ -6218,6 +6222,7 @@
       "reading": "Reading the selected window…",
       "refresh": "Refresh applications",
       "restricted": "Cognia could not safely access this window. Check Accessibility permissions, window identity and app support.",
+      "resultArea": "Framed area",
       "revision": "Observation {number}",
       "selectAgain": "Choose another window",
       "selection": "{app} · {window}",
@@ -6236,6 +6241,7 @@
       "title": "Background window",
       "unavailable": "Background window access is unavailable on this host.",
       "unbind": "Disconnect",
+      "unclearControl": "There are several controls like this. Frame an area around the one you mean.",
       "untitled": "Untitled window",
       "valueContains": "Value contains",
       "valueEquals": "Value equals",
@@ -6292,6 +6298,7 @@
         "cursor_position": "Read the pointer position",
         "drag": "Drag on a cloud desktop",
         "expand_element": "Read more of a control",
+        "frame_window_area": "Use an area you framed on a background window",
         "get_app_state": "Look at an app's window",
         "get_focus": "Read the focused control",
         "keys": "Press keys on a cloud desktop",
@@ -48229,7 +48236,8 @@
       "escape": "Press Esc to cancel",
       "select": "Click a window or control to select it, or drag to select an area",
       "selectWindows": "Click a window to select it, or drag to select an area",
-      "wholeDisplay": "Click to select the whole screen, or drag to select an area"
+      "wholeDisplay": "Click to select the whole screen, or drag to select an area",
+      "windowArea": "Drag over the part of the window to use, or click a control. Only its position is kept, not a picture."
     },
     "overlayLabel": "Select a region of the screen",
     "settings": {
@@ -48253,7 +48261,8 @@
       "addWindowReference": "Add as window reference",
       "cancel": "Cancel",
       "label": "Selection actions",
-      "reselect": "Reselect"
+      "reselect": "Reselect",
+      "useArea": "Use this area"
     }
   },
   "remoteDesktop": {

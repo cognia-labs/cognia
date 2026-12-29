@@ -10,6 +10,7 @@ import type {
 import { toToolSchema } from "./action-schemas"
 import {
   backgroundWindow,
+  RESULT_AREA,
   validWindowInsertion,
   validWindowQuery,
   type WindowAction,
@@ -82,9 +83,9 @@ const schemas = {
 }
 const descriptions = {
   [READ]:
-    "Inspect the user's selected background window. Returns only opaque control aliases, roles and supported actions. Use the latest aliases only.",
+    "Inspect the user's selected background window. Returns only opaque control aliases, roles and supported actions. Use the latest aliases only. Equal controls are marked unclear and have no action. Ask the user to frame the one they mean with Frame an area in the attach menu, then read again. A resultArea row stands for the area the user framed.",
   [ACT]:
-    "Use only the action and latest alias returned for that control. TextEdit insertText inserts value at a collapsed caret (1-256 UTF-8 bytes, no control characters). Preview zoomIn and zoomOut press PDF zoom controls. Finder sortByName presses the Name header and may toggle the sort direction. For these four actions use goal.kind actionEffect and copy the control alias into goal.alias. Omit goal.text. Omit value except for insertText and setValue. Search field setValue requires valueEquals with the same alias and exact value. For search button click compare text on an AXStaticText result using valueContains, valueEquals or nameContains. Dispatch is unverified. Call desktop_window_wait with no goal next. Never retry or switch to foreground input.",
+    "Use only the action and latest alias returned for that control. TextEdit insertText inserts value at a collapsed caret (1-256 UTF-8 bytes, no control characters). Preview zoomIn and zoomOut press PDF zoom controls. Finder sortByName presses the Name header and may toggle the sort direction. For these four actions use goal.kind actionEffect and copy the control alias into goal.alias. Omit goal.text. Omit value except for insertText and setValue. Search field setValue requires valueEquals with the same alias and exact value. For search button click compare text on the resultArea, or without one on the only AXStaticText result, using valueContains, valueEquals or nameContains. With several AXStaticText results and no resultArea the click is not sent and returns result_area_needed. Ask the user to frame where the result shows, then read again. Dispatch is unverified. Call desktop_window_wait with no goal next. Never retry or switch to foreground input.",
   [WAIT]:
     "After an action omit goal to verify its original condition against the Host receipt. A verified actionEffect means document text changed, a PDF page grew or shrank, or Finder row order changed. It does not prove a particular sort direction. Otherwise pass a goal to observe the current state. A verified fieldValue proves only a field change. Never claim an app search finished from the input or pre-existing content. Only a verified resultCondition proves the requested search result changed. Stop on failure or uncertainty. Use refreshed aliases from a match.",
 }
@@ -272,6 +273,7 @@ export function captureWindowTurn(sessionId: string, turnId?: string, runId?: st
 
 const denied = { ok: false, code: "window_unavailable" } as const
 const invalid = { ok: false, code: "invalid_arguments" } as const
+const areaNeeded = { ok: false, code: "result_area_needed" } as const
 const verification = {
   setValue: { goal: "fieldValue", result: "fieldUpdated" },
   click: { goal: "resultCondition", result: "verified" },
@@ -286,8 +288,9 @@ const verification = {
 function project(target: Target, revision: WindowRevision) {
   target.aliases.clear()
   target.state = { revision: revision.revision, turnToken: revision.turnToken, controls: [] }
-  return revision.controls.flatMap(({ role, enabled, action, alias }) => {
-    if (!["AXTextField", "AXTextArea", "AXButton", "AXStaticText"].includes(role)) return []
+  return revision.controls.flatMap(({ role, enabled, action, alias, unclear }) => {
+    if (!["AXTextField", "AXTextArea", "AXButton", "AXStaticText", RESULT_AREA].includes(role))
+      return []
     const permitted =
       enabled &&
       ((role === "AXTextField" && action === "setValue") ||
@@ -301,7 +304,15 @@ function project(target: Target, revision: WindowRevision) {
         : undefined
     const id = crypto.randomUUID()
     target.aliases.set(id, { alias, role, enabled, action: permitted })
-    return [{ alias: id, role, enabled, ...(permitted ? { action: permitted } : {}) }]
+    return [
+      {
+        alias: id,
+        role,
+        enabled,
+        ...(permitted ? { action: permitted } : {}),
+        ...(unclear === true ? { unclear } : {}),
+      },
+    ]
   })
 }
 
@@ -392,11 +403,17 @@ export async function runWindowTool(name: WindowTool, args: unknown, call: ToolC
       if (!control?.enabled || control.action !== data.kind || !goal) return invalid
       // A field echo cannot serve as the result of pressing Search.
       if (data.kind === "click") {
+        const results = [...target.aliases.values()].map(({ role }) => role)
+        const framed = results.includes(RESULT_AREA)
         if (
-          target.aliases.get(data.goal.alias)?.role !== "AXStaticText" ||
+          target.aliases.get(data.goal.alias)?.role !== (framed ? RESULT_AREA : "AXStaticText") ||
           !["valueEquals", "valueContains", "nameContains"].includes(data.goal.kind)
         )
           return invalid
+        // Which label will show the result is a guess, and a click cannot be
+        // taken back to try another one.
+        if (!framed && results.filter((role) => role === "AXStaticText").length > 1)
+          return areaNeeded
       } else {
         if (data.goal.alias !== data.alias) return invalid
         if (data.kind === "setValue") {

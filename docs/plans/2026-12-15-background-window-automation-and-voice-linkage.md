@@ -145,6 +145,7 @@ worker 串行校验 B → AX 写值或按下按钮 → 重新读取 B
 | ----------------------------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `desktop_list_windows`                                      | 已选应用 → 限量 `WindowInfo[]`                                              | 仅用户主动打开的本机选择器。列出标题也要授权，不作为被动检查                                        |
 | `desktop_bind_window` / `desktop_unbind_window`             | 当前选择 → `windowRef` 与预览可用状态。解绑只接受所属绑定                   | 绑定不可指定任意 PID 或窗口号。解绑同时撤销等待和缓存，可重复释放                                   |
+| `desktop_frame_window_area`                                 | 人在屏幕上框选的 `framed` 位置 → 是否生效                                   | 只接受所选窗口内的区域，不接受轮次。用于区分相同控件和核对单击结果，窗口尺寸变化后失效              |
 | `desktop_read_window`                                       | `scope, windowRef, operationId?, findText?` → 控件修订或查找结果            | 查找须有 `strictBackgroundWindowFind`，只返回状态与次数，清除旧写入令牌。禁止按路径读文件或启动应用 |
 | `desktop_perform_window_action`                             | `sessionId, windowRef, request, goal?` → `ActionResult` 与关联的 `actionId` | 复用 `ActionRequest`，只允许 WP 2.1 白名单。动作关联标识由 Host 持有                                |
 | `desktop_wait_for_condition` / `desktop_cancel_window_wait` | Phase 3 的条件与 `waitId` → 终态                                            | 取消仅能影响所属操作，不能被正在等待的 worker 阻塞                                                  |

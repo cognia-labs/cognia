@@ -29,11 +29,13 @@ export const REGION_PICKER_SESSION_EVENT = "region-picker://session"
 export const REGION_PICKER_ENDED_EVENT = "region-picker://ended"
 /** To main: a confirmed selection is waiting to be taken. */
 export const REGION_PICKER_RESULT_EVENT = "region-picker://result"
+/** To main: the area framed for a background window. Nothing is left to take. */
+export const REGION_PICKER_AREA_EVENT = "region-picker://area"
 /** To `main` and the selection toolbar: the Settings switches changed. */
 export const REGION_PICKER_CAPABILITIES_EVENT = "region-picker://capabilities"
 
 /** Where the picker was opened from. */
-export type RegionPickSource = "selectionToolbar" | "composer" | "shortcut"
+export type RegionPickSource = "selectionToolbar" | "composer" | "shortcut" | "windowArea"
 export type RegionPickPermission = "screenRecording" | "accessibility"
 export type RegionPickPermissionState = "granted" | "missing" | "notRequired"
 
@@ -282,7 +284,8 @@ export type RegionPickerHoverReply =
   | { kind: "superseded"; seq: number }
   | { kind: "stale"; seq: number }
 
-export type RegionPickerConfirmAction = "image" | "elementRef"
+/** `area` is what a `windowArea` session asks for, and no other one may. */
+export type RegionPickerConfirmAction = "image" | "elementRef" | "area"
 export type RegionPickerConfirmTarget = "element" | "window"
 
 export interface RegionPickerConfirmRequest {
@@ -300,6 +303,22 @@ export interface RegionPickerPixelRect {
   y: number
   width: number
   height: number
+}
+
+/** A rectangle in desktop units. */
+export interface RegionPickerDesktopRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** Where an area was framed, and the window under it as it was frozen. */
+export interface WindowAreaPick {
+  sessionId: string
+  area: RegionPickerDesktopRect
+  processId: number
+  window: RegionPickerDesktopRect
 }
 
 /** A confirmed selection, before its image is taken. */
@@ -431,6 +450,42 @@ export async function startRegionPicker(
 ): Promise<string> {
   if (!isTauri()) throw { code: "unsupported" } satisfies RegionPickError
   return invoke<string>(MAIN_COMMANDS.start, { source })
+}
+
+/**
+ * Have the person frame an area on a window. Resolves to `null` when they did
+ * not; `RegionCaptureInitializer` says why where there is something to say.
+ */
+export async function pickWindowArea(): Promise<WindowAreaPick | null> {
+  if (!isTauri()) return null
+  // Either notice may arrive before the start has answered with its id.
+  const heard = new Map<string, WindowAreaPick | null>()
+  let started: string | undefined
+  let settle: (pick: WindowAreaPick | null) => void = () => {}
+  const picked = new Promise<WindowAreaPick | null>((resolve) => {
+    settle = resolve
+  })
+  const hear = (sessionId: string | null, pick: WindowAreaPick | null) => {
+    if (sessionId === null) return
+    heard.set(sessionId, pick)
+    if (sessionId === started) settle(pick)
+  }
+  const stops = await Promise.all([
+    listen<WindowAreaPick>(REGION_PICKER_AREA_EVENT, ({ payload }) =>
+      hear(payload.sessionId, payload)
+    ),
+    listenRegionPickerEnded(({ sessionId, reason }) => {
+      if (reason !== "completed") hear(sessionId, null)
+    }),
+  ])
+  try {
+    started = await invoke<string>(MAIN_COMMANDS.start, { source: "windowArea" })
+    return heard.has(started) ? (heard.get(started) ?? null) : await picked
+  } catch {
+    return null
+  } finally {
+    for (const stop of stops) stop()
+  }
 }
 
 export async function cancelRegionPicker(sessionId: string): Promise<void> {

@@ -17,7 +17,9 @@ import {
   MAIN_COMMANDS,
   OVERLAY_COMMANDS,
   pendingRegionPickerResults,
+  pickWindowArea,
   readRegionPickerCapabilities,
+  REGION_PICKER_AREA_EVENT,
   REGION_PICKER_CAPABILITIES_EVENT,
   REGION_PICKER_ENDED_EVENT,
   REGION_PICKER_RESULT_EVENT,
@@ -253,6 +255,63 @@ describe("main window calls", () => {
       reason: "cancelled",
       error: null,
     })
+  })
+})
+
+describe("pickWindowArea", () => {
+  const pick = {
+    sessionId: "s1",
+    area: { x: 120, y: 60, width: 40, height: 20 },
+    processId: 7,
+    window: { x: 100, y: 50, width: 400, height: 300 },
+  }
+  const unlisten = jest.fn()
+  let send: (name: string, payload: unknown) => void
+  beforeEach(() => {
+    unlisten.mockReset()
+    const handlers = new Map<string, (event: { payload: unknown }) => void>()
+    listenMock.mockImplementation(async (name, handler) => {
+      handlers.set(name, handler as (event: { payload: unknown }) => void)
+      return unlisten
+    })
+    send = (name, payload) => handlers.get(name)!({ payload })
+  })
+  const ended = (sessionId: string | null, reason: string) =>
+    send(REGION_PICKER_ENDED_EVENT, { sessionId, source: "windowArea", reason, error: null })
+
+  it("waits for this session's area through the end of another one", async () => {
+    invokeMock.mockResolvedValueOnce("s1")
+    const picked = pickWindowArea()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(invokeMock).toHaveBeenLastCalledWith("region_picker_start", { source: "windowArea" })
+    ended("s0", "cancelled")
+    ended("s1", "completed")
+    send(REGION_PICKER_AREA_EVENT, { ...pick, sessionId: "s0" })
+    send(REGION_PICKER_AREA_EVENT, pick)
+    await expect(picked).resolves.toEqual(pick)
+    expect(unlisten).toHaveBeenCalledTimes(2)
+  })
+
+  it("hears an area that came before the start answered", async () => {
+    invokeMock.mockImplementationOnce(async () => {
+      send(REGION_PICKER_AREA_EVENT, pick)
+      return "s1"
+    })
+    await expect(pickWindowArea()).resolves.toEqual(pick)
+  })
+
+  it.each(["cancelled", "failed", "focusLost"])("has no area when it is %s", async (reason) => {
+    invokeMock.mockImplementationOnce(async () => {
+      ended("s1", reason)
+      return "s1"
+    })
+    await expect(pickWindowArea()).resolves.toBeNull()
+  })
+
+  it("has no area when the picker refuses to open", async () => {
+    invokeMock.mockRejectedValueOnce({ code: "disabled" })
+    await expect(pickWindowArea()).resolves.toBeNull()
+    expect(unlisten).toHaveBeenCalledTimes(2)
   })
 })
 

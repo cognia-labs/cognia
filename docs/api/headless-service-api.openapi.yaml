@@ -40094,6 +40094,10 @@ paths:
                               items:
                                 type: string
                           additionalProperties: false
+                        workflows:
+                          type: array
+                          items:
+                            type: string
                       additionalProperties: false
                 additionalProperties: false
         "202":

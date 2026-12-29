@@ -17,7 +17,7 @@
     "candidate": "#{number} · {title}",
     "choose": "Choose a control",
     "click": "Click {name}",
-    "clickHint": "To verify a click, choose a Static text item and check its value or name.",
+    "clickHint": "To verify a click, choose a Static text item or the framed area and check its value or name.",
     "clickNeedsText": "Clicks are disabled because this observation has no static text to check.",
     "clickVerified": "The selected condition was met after the click.",
     "condition": "Condition",
@@ -98,7 +98,13 @@
     "zoomIn": "Zoom in",
     "zoomInVerified": "The displayed PDF page grew larger.",
     "zoomOut": "Zoom out",
-    "zoomOutVerified": "The displayed PDF page became smaller."
+    "zoomOutVerified": "The displayed PDF page became smaller.",
+    "areaElsewhere": "That area is on another window. Frame an area on the window you chose.",
+    "areaFramed": "Area set. It applies until the window changes size.",
+    "frameArea": "Frame an area",
+    "frameAreaIn": "Frame an area in {window}",
+    "resultArea": "Framed area",
+    "unclearControl": "There are several controls like this. Frame an area around the one you mean."
   },
   "lume": {
     "setup": "Clear clipboard and open setup",
@@ -366,7 +372,8 @@
       "managed_desktop_files_read": "Read files on a cloud desktop",
       "managed_desktop_files_write": "Write files on a cloud desktop",
       "managed_desktop_clipboard_get": "Read the clipboard of a cloud desktop",
-      "managed_desktop_clipboard_set": "Set the clipboard of a cloud desktop"
+      "managed_desktop_clipboard_set": "Set the clipboard of a cloud desktop",
+      "frame_window_area": "Use an area you framed on a background window"
     },
     "fields": {
       "action": "Action:",

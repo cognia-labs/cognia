@@ -9267,6 +9267,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "desktop_frame_window_area",
+      "resource": "desktop.window",
+      "verb": "set",
+      "arm": "desktop_frame_window_area",
+      "target": "client",
+      "operation": "side-effect",
+      "capability": "client.local",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "transports": ["internal"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "desktop_get_app_state",
       "resource": "desktop.app_state",
       "verb": "get",

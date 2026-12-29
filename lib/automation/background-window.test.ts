@@ -99,6 +99,30 @@ it("isolates selection, requires an actual chat turn and drops a late observatio
   expect(windows.selected(scope)).toBeUndefined()
 })
 
+it("sends a framed area for the selected window only, with no turn and no session id", async () => {
+  const picked = {
+    sessionId: "picker",
+    area: { x: 120, y: 60, width: 40, height: 20 },
+    processId: 7,
+    window: { x: 100, y: 50, width: 400, height: 300 },
+  }
+  await expect(windows.frame(scope, picked)).rejects.toThrow("WINDOW_INVALIDATED")
+  call.mockResolvedValueOnce(binding)
+  await windows.bind(scope, "candidate")
+  await windows.frame(turn, picked)
+  expect(call).toHaveBeenLastCalledWith("desktop_frame_window_area", {
+    args: {
+      scope,
+      windowRef: "only-b",
+      framed: { area: picked.area, processId: 7, window: picked.window },
+    },
+  })
+  await expect(windows.frame({ ...scope, slot: 2 }, picked)).rejects.toThrow("WINDOW_INVALIDATED")
+  jest.mocked(isRemoteHostActive).mockReturnValue(true)
+  await expect(windows.frame(scope, picked)).rejects.toThrow("WINDOW_LOCAL_ONLY")
+  expect(call).toHaveBeenCalledTimes(2)
+})
+
 it("expires a chat slot at consumption even if the timer was suspended, keeping strict mode until disconnect", async () => {
   jest.useFakeTimers()
   try {

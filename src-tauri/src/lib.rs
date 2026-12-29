@@ -1820,6 +1820,7 @@ pub fn run() {
             automation::commands::dictation::dictation_finish,
             automation::commands::desktop_bind_window,
             automation::commands::desktop_cancel_window_wait,
+            automation::commands::desktop_frame_window_area,
             automation::commands::desktop_list_windows,
             automation::commands::desktop_perform_window_action,
             automation::commands::desktop_read_window,

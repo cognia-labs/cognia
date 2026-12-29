@@ -28,6 +28,7 @@ import {
   regionPickErrorKeepsSession,
   regionPickerHitTest,
   type CssPoint,
+  type RegionPickerConfirmAction,
   type RegionPickerConfirmRequest,
   type RegionPickerEndedNotice,
 } from "@/lib/tauri/region-picker"
@@ -105,6 +106,7 @@ export function RegionPickerStage({
   const t = useTranslations("regionPicker")
   const { view, url } = frame
   const { sessionId, displayGeneration, display } = view
+  const primary = view.source === "windowArea" ? "area" : "image"
   const bounds = useMemo(
     () => ({ width: display.cssWidth, height: display.cssHeight }),
     [display.cssWidth, display.cssHeight]
@@ -150,7 +152,7 @@ export function RegionPickerStage({
   }, [sessionId])
 
   const confirm = useCallback(
-    async (selection: Selection, action: "image" | "elementRef") => {
+    async (selection: Selection, action: RegionPickerConfirmAction) => {
       const request: RegionPickerConfirmRequest = {
         sessionId,
         displayGeneration,
@@ -204,7 +206,7 @@ export function RegionPickerStage({
         // A focused strip button handles its own Enter.
         if ((event.target as HTMLElement | null)?.closest?.("button")) return
         event.preventDefault()
-        void confirm(adjustable, "image")
+        void confirm(adjustable, primary)
         return
       }
       const step = event.shiftKey ? NUDGE_LARGE : NUDGE_SMALL
@@ -222,7 +224,7 @@ export function RegionPickerStage({
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [over, adjustable, cancel, confirm])
+  }, [over, adjustable, cancel, confirm, primary])
 
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     if (over) return
@@ -366,7 +368,7 @@ export function RegionPickerStage({
                 cursor: phase.kind === "adjusting" && phase.busy ? "progress" : "move",
               }}
               onDoubleClick={() => {
-                if (adjustable) void confirm(adjustable, "image")
+                if (adjustable) void confirm(adjustable, primary)
               }}
             />
           ) : null}
@@ -415,11 +417,13 @@ export function RegionPickerStage({
               className="pointer-events-none absolute top-6 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1 rounded-xl bg-black/70 px-3 py-2 text-center text-xs text-white"
             >
               <span>
-                {highlight
-                  ? view.elementSnap
-                    ? t("hint.select")
-                    : t("hint.selectWindows")
-                  : t("hint.wholeDisplay")}
+                {primary === "area"
+                  ? t("hint.windowArea")
+                  : highlight
+                    ? view.elementSnap
+                      ? t("hint.select")
+                      : t("hint.selectWindows")
+                    : t("hint.wholeDisplay")}
               </span>
               <span className="opacity-70">{t("hint.escape")}</span>
               {view.elementSnap ? null : (
@@ -437,8 +441,11 @@ export function RegionPickerStage({
                   : // Measured off screen first, then placed.
                     { left: -10_000, top: -10_000 }
               }
+              primary={primary}
               referenceTarget={
-                view.elementSnap && phase.selection.target ? phase.selection.target.kind : null
+                primary === "image" && view.elementSnap && phase.selection.target
+                  ? phase.selection.target.kind
+                  : null
               }
               busy={busy}
               error={phase.error}

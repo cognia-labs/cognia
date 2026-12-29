@@ -53,6 +53,7 @@ import {
   LightbulbIcon,
   PlugIcon,
   PlusIcon,
+  ScanIcon,
   ScanTextIcon,
   SlashIcon,
   SquareDashedMousePointerIcon,
@@ -434,6 +435,16 @@ export function ComposerAttachMenu({
                       }}
                     />
                   )}
+                  {single && !single.expired && windows.canFrame && (
+                    <PanelItem
+                      icon={<ScanIcon className="size-4" />}
+                      label={tWindow("frameArea")}
+                      onSelect={() => {
+                        closeMenu()
+                        void windows.frame(single.scope)
+                      }}
+                    />
+                  )}
                   {regionPicker?.supported ? (
                     <PanelItem
                       icon={<SquareDashedMousePointerIcon className="size-4" />}
@@ -621,6 +632,18 @@ export function ComposerAttachMenu({
                   return (
                     <li key={target.scope.slot ?? 1} className="flex items-center gap-2 py-1">
                       <span className="min-w-0 flex-1 break-all text-sm">{label}</span>
+                      {windows.canFrame && !target.expired && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={tWindow("frameAreaIn", { window: label })}
+                          title={tWindow("frameAreaIn", { window: label })}
+                          onClick={() => void windows.frame(target.scope)}
+                        >
+                          <ScanIcon />
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         variant="ghost"

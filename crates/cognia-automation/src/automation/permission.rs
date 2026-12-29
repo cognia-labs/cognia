@@ -323,6 +323,7 @@ pub(crate) fn strict_window_command(command: &str) -> bool {
         command,
         "list_windows"
             | "bind_window"
+            | "frame_window_area"
             | "read_window"
             | "perform_window_action"
             | "wait_for_condition"
@@ -1388,6 +1389,7 @@ mod tests {
             for command in [
                 "list_windows",
                 "bind_window",
+                "frame_window_area",
                 "read_window",
                 "perform_window_action",
                 "wait_for_condition",

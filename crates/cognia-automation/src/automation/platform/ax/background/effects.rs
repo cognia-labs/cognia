@@ -374,6 +374,8 @@ mod tests {
             value: None,
             enabled: true,
             action: Some("zoomIn"),
+            framed: None,
+            unclear: false,
             state: Some(State::Page {
                 page,
                 width,

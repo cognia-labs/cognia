@@ -9,7 +9,13 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react"
 import { useTranslations } from "next-intl"
-import { ChevronRightIcon, MousePointerClickIcon, RefreshCwIcon, SearchIcon } from "lucide-react"
+import {
+  ChevronRightIcon,
+  MousePointerClickIcon,
+  RefreshCwIcon,
+  ScanIcon,
+  SearchIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -38,6 +44,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { supportsAppSessions } from "@/lib/automation/app-sessions"
 import {
   backgroundWindow,
+  RESULT_AREA,
   desktop,
   validWindowInsertion,
   validWindowQuery,
@@ -1060,6 +1067,11 @@ function WindowInspector({ onOpenPermissions }: InspectorTabProps) {
     setError(undefined)
   }
 
+  async function frameArea() {
+    // The host drops what it read before the area.
+    if (selection && (await windows.frame(selection.scope))) setObservation(undefined)
+  }
+
   function cancelCheck() {
     request.current?.abort()
     request.current = null
@@ -1252,6 +1264,18 @@ function WindowInspector({ onOpenPermissions }: InspectorTabProps) {
             >
               {t("read")}
             </Button>
+            {windows.canFrame && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!!busy}
+                onClick={() => void frameArea()}
+              >
+                <ScanIcon className="size-4" />
+                {t("frameArea")}
+              </Button>
+            )}
           </div>
         )}
         {selection && canFind && (
@@ -1368,8 +1392,10 @@ function WindowObservation({
     (control) => control.enabled && control.action === "setValue"
   )
   const readOnly = !state.controls.some((control) => control.enabled && control.action)
-  const staticText = state.controls.filter((control) => control.role === "AXStaticText")
-  const canClick = valid && expectsText && staticText.some((control) => control.alias === alias)
+  const results = state.controls.filter(
+    (control) => control.role === "AXStaticText" || control.role === RESULT_AREA
+  )
+  const canClick = valid && expectsText && results.some((control) => control.alias === alias)
   if (!state.controls.length)
     return (
       <p role="status" className="text-sm">
@@ -1381,7 +1407,7 @@ function WindowObservation({
       <p className="text-sm font-medium">{t("revision", { number: state.revision })}</p>
       <div className="space-y-2">
         <div className="text-sm text-muted-foreground">
-          {hasClick && <p>{staticText.length ? t("clickHint") : t("clickNeedsText")}</p>}
+          {hasClick && <p>{results.length ? t("clickHint") : t("clickNeedsText")}</p>}
           {hasField && <p>{t("goalHint")}</p>}
           {readOnly && <p>{t("readOnly")}</p>}
         </div>
@@ -1400,7 +1426,12 @@ function WindowObservation({
                 <NativeSelectOption key={control.alias} value={control.alias}>
                   {t("control", {
                     number: index + 1,
-                    name: control.role === "AXStaticText" ? t("staticText", { name }) : name,
+                    name:
+                      control.role === RESULT_AREA
+                        ? t("resultArea")
+                        : control.role === "AXStaticText"
+                          ? t("staticText", { name })
+                          : name,
                   })}
                 </NativeSelectOption>
               )
@@ -1453,13 +1484,18 @@ function WindowObservation({
             <li key={control.alias} className="flex flex-wrap items-center gap-2 py-3">
               <div className="min-w-32 flex-1 break-all text-sm">
                 <p className="font-mono text-xs text-muted-foreground">
-                  {t("control", { number: index + 1, name: control.role })}
+                  {t("control", {
+                    number: index + 1,
+                    name: control.role === RESULT_AREA ? t("resultArea") : control.role,
+                  })}
                 </p>
                 {control.name && <p className="font-medium">{control.name}</p>}
                 {control.value != null && <p className="whitespace-pre-wrap">{control.value}</p>}
                 {!control.enabled && <p className="text-muted-foreground">{t("disabled")}</p>}
-                {control.enabled && !control.action && (
-                  <p className="text-muted-foreground">{t("readOnlyControl")}</p>
+                {control.enabled && !control.action && control.role !== RESULT_AREA && (
+                  <p className="text-muted-foreground">
+                    {t(control.unclear ? "unclearControl" : "readOnlyControl")}
+                  </p>
                 )}
                 {insert && <p className="text-muted-foreground">{t("insertHint")}</p>}
                 {action === "sortByName" && (

@@ -82,6 +82,60 @@ pub(crate) struct Control {
     pub enabled: bool,
     pub action: Option<&'static str>,
     pub state: Option<effects::State>,
+    /// Whether it lies in the area a person framed. `None` without an area, or
+    /// when the control does not say where it is.
+    pub framed: Option<bool>,
+    /// One of several equal controls, so it has no action until a person frames
+    /// the one they mean.
+    pub unclear: bool,
+}
+
+fn lies_in(area: Rect, control: Rect) -> bool {
+    let holds = |from: i32, length: i32, at: i32, size: i32| {
+        let middle = i64::from(at) + i64::from(size) / 2;
+        (i64::from(from)..i64::from(from) + i64::from(length)).contains(&middle)
+    };
+    holds(area.x, area.width, control.x, control.width)
+        && holds(area.y, area.height, control.y, control.height)
+}
+
+/// Whether `kind` names at most one control. Of several, the one that lies in
+/// the framed area is the one that was meant. Otherwise none keeps its action.
+fn single(controls: &mut [Control], kind: &str) -> bool {
+    let of_kind = |c: &Control| c.action == Some(kind);
+    if controls.iter().filter(|c| of_kind(c)).count() <= 1 {
+        return true;
+    }
+    let meant = |c: &Control| of_kind(c) && c.framed == Some(true);
+    let found = controls.iter().filter(|c| meant(c)).count() == 1;
+    for control in controls.iter_mut().filter(|c| of_kind(c)) {
+        if !found || control.framed != Some(true) {
+            control.action = None;
+            control.unclear = !found;
+        }
+    }
+    found
+}
+
+/// Leave an action only where it is clear which control it is for.
+fn settle_actions(controls: &mut [Control]) {
+    for kind in ["insertText", "zoomIn", "zoomOut", "sortByName"] {
+        single(controls, kind);
+    }
+    // A generic text field may accept AXValue without updating its SwiftUI
+    // binding. Require one unambiguous native search field and at most one
+    // enabled search button in this root.
+    let field = single(controls, "setValue");
+    let button = single(controls, "click");
+    let has_field = controls.iter().any(|c| c.action == Some("setValue"));
+    if !(field && button && has_field) {
+        for control in controls
+            .iter_mut()
+            .filter(|c| matches!(c.action, Some("setValue" | "click")))
+        {
+            control.action = None;
+        }
+    }
 }
 
 fn check_time(start: Instant) -> Result<()> {
@@ -235,8 +289,13 @@ impl Window {
     pub fn observe(
         &self,
         facts: &WindowFacts,
+        area: Option<Rect>,
         check: impl Fn() -> Result<()>,
     ) -> Result<Vec<Control>> {
+        let framed = |node: &AxElement| {
+            let area = area?;
+            raw::read_rect(node).map(|rect| lies_in(area, rect))
+        };
         let mut targets = effects::Targets::default();
         let start = Instant::now();
         let mut stack = vec![(self.root.clone(), 0)];
@@ -259,6 +318,7 @@ impl Window {
                 if let Some(state) = effects::editor(&node, &self.root) {
                     let enabled = matches!(state, effects::State::Editor { caret: Some(_), .. });
                     controls.push(Control {
+                        framed: framed(&node),
                         element: node,
                         role,
                         name: None,
@@ -266,6 +326,7 @@ impl Window {
                         enabled,
                         action: enabled.then_some("insertText"),
                         state: Some(state),
+                        unclear: false,
                     });
                 }
                 continue;
@@ -308,6 +369,7 @@ impl Window {
                     return Err(denied());
                 }
                 controls.push(Control {
+                    framed: framed(&node),
                     element: node,
                     role,
                     name,
@@ -315,6 +377,7 @@ impl Window {
                     enabled,
                     action,
                     state: None,
+                    unclear: false,
                 });
             } else {
                 let children = node.bounded_children(left).ok_or_else(denied)?;
@@ -335,32 +398,7 @@ impl Window {
         }
         check_time(start)?;
         check()?;
-        // A generic text field may accept AXValue without updating its
-        // SwiftUI binding. Require one unambiguous native search field and
-        // at most one enabled search button in this root.
-        let fields = controls
-            .iter()
-            .filter(|c| c.action == Some("setValue"))
-            .count();
-        let buttons = controls
-            .iter()
-            .filter(|c| c.action == Some("click"))
-            .count();
-        if fields != 1 || buttons > 1 {
-            for control in controls
-                .iter_mut()
-                .filter(|c| matches!(c.action, Some("setValue" | "click")))
-            {
-                control.action = None;
-            }
-        }
-        for kind in ["insertText", "zoomIn", "zoomOut", "sortByName"] {
-            if controls.iter().filter(|c| c.action == Some(kind)).count() > 1 {
-                for c in controls.iter_mut().filter(|c| c.action == Some(kind)) {
-                    c.action = None;
-                }
-            }
-        }
+        settle_actions(&mut controls);
         Ok(controls)
     }
 
@@ -524,6 +562,104 @@ fn search_label(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn acts(action: Option<&'static str>, framed: Option<bool>) -> Control {
+        Control {
+            element: AxElement::application(1),
+            role: "AXButton".into(),
+            name: None,
+            value: None,
+            enabled: true,
+            action,
+            state: None,
+            framed,
+            unclear: false,
+        }
+    }
+
+    fn zoom() -> Option<&'static str> {
+        Some("zoomIn")
+    }
+
+    fn settled(mut controls: Vec<Control>) -> Vec<Option<&'static str>> {
+        settle_actions(&mut controls);
+        controls.iter().map(|c| c.action).collect()
+    }
+
+    #[test]
+    fn strict_window_equal_controls_keep_no_action_without_a_framed_area() {
+        let (field, search) = (Some("setValue"), Some("click"));
+        assert_eq!(
+            settled(vec![acts(field, None), acts(search, None)]),
+            [field, search]
+        );
+        assert_eq!(
+            settled(vec![
+                acts(field, None),
+                acts(search, None),
+                acts(search, None)
+            ]),
+            [None; 3]
+        );
+        assert_eq!(settled(vec![acts(search, None)]), [None]);
+        assert_eq!(
+            settled(vec![acts(zoom(), None), acts(zoom(), None)]),
+            [None; 2]
+        );
+        assert_eq!(settled(vec![acts(zoom(), None)]), [zoom()]);
+    }
+
+    #[test]
+    fn strict_window_of_equal_controls_the_framed_one_keeps_its_action() {
+        let (field, search) = (Some("setValue"), Some("click"));
+        let (inside, outside) = (Some(true), Some(false));
+        assert_eq!(
+            settled(vec![
+                acts(field, outside),
+                acts(search, outside),
+                acts(search, inside)
+            ]),
+            [field, None, search]
+        );
+        for places in [[inside, inside], [outside, outside], [None, outside]] {
+            assert_eq!(
+                settled(vec![
+                    acts(field, outside),
+                    acts(search, places[0]),
+                    acts(search, places[1])
+                ]),
+                [None; 3]
+            );
+        }
+        let unclear = |inside| {
+            let mut controls = vec![acts(zoom(), outside), acts(zoom(), inside)];
+            settle_actions(&mut controls);
+            controls.iter().map(|c| c.unclear).collect::<Vec<_>>()
+        };
+        assert_eq!(unclear(outside), [true; 2]);
+        assert_eq!(unclear(inside), [false; 2]);
+        // Framing where the result shows takes nothing from the only button.
+        assert_eq!(
+            settled(vec![acts(field, outside), acts(search, outside)]),
+            [field, search]
+        );
+    }
+
+    #[test]
+    fn strict_window_places_a_control_by_its_middle() {
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let area = rect(100, 100, 50, 20);
+        assert!(lies_in(area, rect(110, 105, 10, 10)));
+        assert!(lies_in(area, rect(80, 90, 60, 40)));
+        assert!(!lies_in(area, rect(140, 105, 40, 10)));
+        assert!(!lies_in(area, rect(110, 118, 10, 10)));
+    }
+
     #[test]
     fn strict_window_find_excludes_toolbar_sidebar_and_other_folders() {
         assert!(!Content::Other.is_content("AXStaticText"));

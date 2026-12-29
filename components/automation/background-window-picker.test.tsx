@@ -14,15 +14,29 @@ jest.mock("@/lib/automation/client", () => ({
     list: jest.fn(),
     bind: jest.fn(),
     unbind: jest.fn(),
+    frame: jest.fn(),
   },
   desktop: { listApps: jest.fn() },
 }))
+jest.mock("@/lib/tauri/region-picker", () => ({
+  ...jest.requireActual("@/lib/tauri/region-picker"),
+  getRegionPickerCapabilities: jest.fn(),
+  listenRegionPickerCapabilities: jest.fn(async () => jest.fn()),
+  pickWindowArea: jest.fn(),
+}))
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
-import { act, render, renderHook, screen } from "@testing-library/react"
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { toast } from "sonner"
 import { localTransport } from "@/lib/tauri"
 import { backgroundWindow as selections } from "@/lib/automation/background-window"
 import { backgroundWindow, desktop, type WindowBinding } from "@/lib/automation/client"
+import {
+  getRegionPickerCapabilities,
+  pickWindowArea,
+  UNSUPPORTED_CAPABILITIES,
+} from "@/lib/tauri/region-picker"
 import {
   BackgroundWindowPicker,
   useBackgroundWindowTargets,
@@ -47,6 +61,61 @@ beforeEach(() => {
   api.list.mockResolvedValue([candidate])
   api.bind.mockResolvedValue({ appName: "Search", windowRef: "only-b" })
   api.unbind.mockResolvedValue(undefined)
+  jest.mocked(getRegionPickerCapabilities).mockResolvedValue(UNSUPPORTED_CAPABILITIES)
+})
+
+describe("framing an area", () => {
+  const picked = {
+    sessionId: "s1",
+    area: { x: 120, y: 60, width: 40, height: 20 },
+    processId: 7,
+    window: { x: 100, y: 50, width: 400, height: 300 },
+  }
+  const targets = () => renderHook(() => useBackgroundWindowTargets(scope)).result
+
+  it("is offered where there is a picker, also while it is switched off", async () => {
+    jest.mocked(getRegionPickerCapabilities).mockResolvedValue({
+      ...UNSUPPORTED_CAPABILITIES,
+      platformSupported: true,
+    })
+    const result = targets()
+    await waitFor(() => expect(result.current.canFrame).toBe(true))
+  })
+
+  it("is not offered without a picker", async () => {
+    const result = targets()
+    await act(async () => {})
+    expect(result.current.canFrame).toBe(false)
+  })
+
+  it("sends what was framed and says it is in use", async () => {
+    const result = targets()
+    jest.mocked(pickWindowArea).mockResolvedValueOnce(picked)
+    await act(async () => expect(await result.current.frame(scope)).toBe(true))
+    expect(api.frame).toHaveBeenCalledWith(scope, picked)
+    expect(toast.success).toHaveBeenCalledWith(
+      "Area set. It applies until the window changes size."
+    )
+  })
+
+  it("changes nothing when no area was framed", async () => {
+    const result = targets()
+    jest.mocked(pickWindowArea).mockResolvedValueOnce(null)
+    await act(async () => expect(await result.current.frame(scope)).toBe(false))
+    expect(api.frame).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ code: "ELEMENT_NOT_FOUND" }, /another window/],
+    [{ code: "USER_DECLINED" }, /declined/i],
+  ])("says why an area was not taken (%j)", async (refusal, text) => {
+    const result = targets()
+    jest.mocked(pickWindowArea).mockResolvedValueOnce(picked)
+    api.frame.mockRejectedValueOnce(JSON.stringify(refusal))
+    await act(async () => expect(await result.current.frame(scope)).toBe(false))
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(text))
+  })
 })
 
 it("retains only explicitly temporary window errors for retry", () => {
