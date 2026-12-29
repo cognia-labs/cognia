@@ -138548,6 +138548,7 @@ paths:
                         enum:
                           - partial_failure
                           - not_found
+                          - version_conflict
                           - disabled
                           - temporary
                           - pii_blocked

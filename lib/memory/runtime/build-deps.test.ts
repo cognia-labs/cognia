@@ -759,9 +759,11 @@ describe("tryBuildMemoryVectorReader", () => {
     })
     const reader = await tryBuildMemoryVectorReader(cfg())
     const out = await reader!.getEmbeddings([
-      { id: "mem-a", vectorDocId: "doc-a" },
-      { id: "mem-b", vectorDocId: "doc-b" },
+      { id: "mem-a", vectorDocId: "doc-a", vectorTextHash: "a" },
+      { id: "mem-b", vectorDocId: "doc-b", vectorTextHash: "b" },
       { id: "mem-none" },
+      // Edited since it was embedded: this vector describes the old wording.
+      { id: "mem-edited", vectorDocId: "doc-edited" },
     ])
     expect(getDocuments).toHaveBeenCalledWith(MEMORY_VECTOR_COLLECTION, ["doc-a", "doc-b"])
     expect(out).toEqual(
@@ -801,7 +803,9 @@ describe("tryBuildMemoryVectorReader", () => {
     })
     const reader = await tryBuildMemoryVectorReader(cfg())
     const ids = ["missing", "empty", "nan", "inf", "ok", "3d", "ok2"]
-    const out = await reader!.getEmbeddings(ids.map((id) => ({ id, vectorDocId: `doc-${id}` })))
+    const out = await reader!.getEmbeddings(
+      ids.map((id) => ({ id, vectorDocId: `doc-${id}`, vectorTextHash: id }))
+    )
     expect([...out.keys()]).toEqual(["ok", "ok2"])
     expect(out.get("ok")).toEqual([0.5, 0.5])
   })
@@ -809,6 +813,7 @@ describe("tryBuildMemoryVectorReader", () => {
   it("reads in bounded batches and keeps the dimension fixed across batches", async () => {
     const memories = Array.from({ length: 600 }, (_, index) => ({
       id: `mem-${index}`,
+      vectorTextHash: "h",
       vectorDocId: `doc-${index}`,
     }))
     const getDocuments = jest.fn(async (_collection: string, batch: string[]) => {

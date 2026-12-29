@@ -74,14 +74,15 @@ describe("computeMemoryCorpusInsights", () => {
     expect(result.stats.total).toBe(6)
   })
 
-  it("reports vector coverage as embedded-over-active", () => {
+  it("counts only current vectors towards coverage", () => {
     const result = computeMemoryCorpusInsights([
-      memory({ vectorDocId: "v1" }),
-      memory({ vectorDocId: "v2" }),
-      memory(),
+      memory({ vectorDocId: "v1", vectorTextHash: "h1" }),
+      memory({ vectorDocId: "v2", vectorTextHash: "h2" }),
+      // Edited since it was embedded: the vector no longer counts.
+      memory({ vectorDocId: "v4" }),
       memory(),
       // Invalidated rows count for neither numerator nor denominator.
-      memory({ status: "invalidated", vectorDocId: "v3" }),
+      memory({ status: "invalidated", vectorDocId: "v3", vectorTextHash: "h3" }),
     ])
 
     expect(result.vector).toEqual({ embedded: 2, active: 4, coverage: 0.5 })

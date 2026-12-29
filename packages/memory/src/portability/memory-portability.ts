@@ -8,6 +8,7 @@
  */
 
 import { classifySensitiveMemoryTopic } from "../control-plane/sensitive-topics"
+import { sameMemoryNamespace, type MemoryConsolidationNamespace } from "../consolidate/consolidator"
 import { meaningfulTerms } from "../retrieve/retriever"
 import {
   isMemoryType,
@@ -43,6 +44,8 @@ export interface MemoryPortableItem {
   observedAt?: number
   sensitivity?: MemorySensitivity
   provenance?: MemoryProvenance
+  /** The memory had been archived: history, not something to recall. */
+  archived?: boolean
 }
 
 export interface MemoryExportBundleV1 {
@@ -62,7 +65,18 @@ export interface ExportMemoriesBundleOptions {
   scopes?: readonly MemoryScope[]
 }
 
-export type MemoryImportDisposition = "add" | "duplicate" | "conflict" | "blocked_pii"
+/** `needs_target`: the workspace, character or agent it belongs to is not known here. */
+export type MemoryImportDisposition =
+  "add" | "duplicate" | "conflict" | "blocked_pii" | "needs_target"
+
+export type MemoryImportConflictChoice = "skip" | "keep-both" | "overwrite"
+
+export interface MemoryImportTarget {
+  scope: MemoryScope
+  projectId?: string
+  characterId?: string
+  agentId?: string
+}
 
 export type MemoryImportTrustPosture =
   "unreviewed" | "pending_instruction" | "quarantined_sensitive"
@@ -71,7 +85,12 @@ export interface MemoryImportPreviewItem {
   index: number
   candidate: MemoryPortableItem
   disposition: MemoryImportDisposition
+  /** The stored memory it repeats or contradicts. */
   existingId?: string
+  existingVersion?: number
+  /** The earlier entry of the same file it repeats or contradicts. */
+  matchedIndex?: number
+  /** Text of whichever of the two it matched. */
   existingText?: string
   trustPosture: MemoryImportTrustPosture
   sensitiveCategories: SensitiveMemoryCategory[]
@@ -82,6 +101,11 @@ export interface MemoryImportPreviewItem {
 
 export interface MemoryImportPreview {
   ok: boolean
+  /**
+   * Workspaces the file names that do not exist here, with how many entries
+   * wait for a target. `id` is empty when the file does not say which.
+   */
+  unknownProjects: Array<{ id: string; count: number }>
   format: "json" | "markdown" | "invalid"
   error?: string
   items: MemoryImportPreviewItem[]
@@ -91,17 +115,22 @@ export interface MemoryImportPreview {
     duplicate: number
     conflict: number
     blockedPii: number
+    needsTarget: number
     pendingReview: number
     sensitive: number
   }
 }
 
 export interface PreviewMemoryImportOptions {
-  /** Override every imported item's scope (e.g. force into current workspace). */
-  overrideScope?: MemoryScope
-  defaultProjectId?: string
-  defaultCharacterId?: string
-  defaultAgentId?: string
+  /**
+   * Move every entry here, whatever namespace the file says. Absent: each entry
+   * keeps the namespace it came from.
+   */
+  redirectTo?: MemoryImportTarget
+  /** Workspaces that exist here. Unset accepts any id the file names. */
+  knownProjectIds?: readonly string[]
+  /** Where entries of an unknown workspace go, by the id the file gives it. */
+  projectTargets?: Readonly<Record<string, string>>
   /** PII safety predicate (e.g. `hasNoLeakingPii`). */
   isPiiSafe?: (text: string) => boolean
   /** Mirrors `MemoryConfig.allowSensitiveTopics` (default false). */
@@ -142,6 +171,7 @@ function toPortableItem(memory: Memory): MemoryPortableItem {
       ? { sensitivity: memory.sensitivity }
       : {}),
     provenance: memory.provenance,
+    ...(memory.status === "invalidated" ? { archived: true } : {}),
   }
 }
 
@@ -214,6 +244,11 @@ export function exportMemoriesBundle(
       if (row.projectMemoryKind) metaParts.push(`kind=${row.projectMemoryKind}`)
       if (row.branch) metaParts.push(`branch=${encodeURIComponent(row.branch)}`)
       if (row.pathPattern) metaParts.push(`path=${encodeURIComponent(row.pathPattern)}`)
+      if (row.projectId && row.scope !== "workspace") {
+        metaParts.push(`project=${encodeURIComponent(row.projectId)}`)
+      }
+      if (row.observedAt !== undefined) metaParts.push(`observed=${row.observedAt}`)
+      if (row.archived) metaParts.push("archived=true")
       const singleLineText = row.text.replace(/\r?\n/g, " ").trim()
       lines.push(`- [${row.type}] ${singleLineText} <!-- ${metaParts.join("; ")} -->`)
     }
@@ -289,6 +324,7 @@ function parseJsonCandidates(raw: string): MemoryPortableItem[] | null {
       ...(typeof record.observedAt === "number" && Number.isFinite(record.observedAt)
         ? { observedAt: record.observedAt }
         : {}),
+      ...(record.archived === true || record.status === "invalidated" ? { archived: true } : {}),
     })
   }
   return out
@@ -327,6 +363,9 @@ function parseMarkdownCandidates(raw: string): MemoryPortableItem[] {
     let projectMemoryKind: ProjectMemoryKind | undefined
     let branch: string | undefined
     let pathPattern: string | undefined
+    let projectId: string | undefined
+    let observedAt: number | undefined
+    let archived = false
 
     const commentMatch = /^(.*?)\s*<!--\s*(.*?)\s*-->$/.exec(body)
     if (commentMatch) {
@@ -346,6 +385,9 @@ function parseMarkdownCandidates(raw: string): MemoryPortableItem[] {
         } else if (k === "kind" && isProjectMemoryKind(v)) projectMemoryKind = v
         else if (k === "branch") branch = decodeURIComponent(v)
         else if (k === "path") pathPattern = decodeURIComponent(v)
+        else if (k === "project") projectId = decodeURIComponent(v)
+        else if (k === "observed" && Number.isFinite(Number(v))) observedAt = Number(v)
+        else if (k === "archived") archived = v === "true"
       }
     }
 
@@ -364,63 +406,112 @@ function parseMarkdownCandidates(raw: string): MemoryPortableItem[] {
       importance,
       ...(key ? { key } : {}),
       tags,
-      ...(currentScope === "workspace" && currentTargetId ? { projectId: currentTargetId } : {}),
+      ...(currentScope === "workspace" && currentTargetId
+        ? { projectId: currentTargetId }
+        : projectId
+          ? { projectId }
+          : {}),
       ...(currentScope === "character" && currentTargetId ? { characterId: currentTargetId } : {}),
       ...(currentScope === "agent" && currentTargetId ? { agentId: currentTargetId } : {}),
       ...(projectMemoryKind ? { projectMemoryKind } : {}),
       ...(branch ? { branch } : {}),
       ...(pathPattern ? { pathPattern } : {}),
+      ...(observedAt !== undefined ? { observedAt } : {}),
+      ...(archived ? { archived } : {}),
     })
   }
   return out
 }
 
-function sameImportNamespace(a: MemoryPortableItem, b: Memory): boolean {
-  if (a.scope !== b.scope) return false
-  if (a.scope === "workspace") return (a.projectId ?? "") === (b.projectId ?? "")
-  if (a.scope === "character") return (a.characterId ?? "") === (b.characterId ?? "")
-  if (a.scope === "agent") return (a.agentId ?? "") === (b.agentId ?? "")
-  return true
+/**
+ * Where an entry lands. A redirect replaces the whole namespace the file gives;
+ * otherwise only a workspace unknown here is replaced, by what the user picked.
+ */
+function placeCandidate(
+  raw: MemoryPortableItem,
+  options: PreviewMemoryImportOptions
+): { candidate: MemoryPortableItem; placed: boolean } {
+  const { projectId, characterId, agentId, projectMemoryKind, ...rest } = raw
+  const target: MemoryImportTarget = options.redirectTo ?? {
+    scope: raw.scope,
+    // Kept on every scope: on a global memory it says "recall this only there".
+    projectId: isUnknownProject(raw, options)
+      ? options.projectTargets?.[projectId ?? ""]
+      : projectId,
+    characterId,
+    agentId,
+  }
+  const { scope } = target
+  const candidate: MemoryPortableItem = {
+    ...rest,
+    scope,
+    ...(target.projectId ? { projectId: target.projectId } : {}),
+    ...(scope === "character" && target.characterId ? { characterId: target.characterId } : {}),
+    ...(scope === "agent" && target.agentId ? { agentId: target.agentId } : {}),
+    // A project claim is about a workspace; anywhere else it is a plain memory.
+    ...(scope === "workspace" && projectMemoryKind ? { projectMemoryKind } : {}),
+  }
+  const placed =
+    (scope !== "workspace" || Boolean(candidate.projectId)) &&
+    (scope !== "character" || Boolean(candidate.characterId)) &&
+    (scope !== "agent" || Boolean(candidate.agentId)) &&
+    (Boolean(options.redirectTo) || !projectId || Boolean(candidate.projectId))
+  return { candidate, placed }
 }
 
-function findMatchingMemory(
+function isUnknownProject(raw: MemoryPortableItem, options: PreviewMemoryImportOptions): boolean {
+  if (!raw.projectId) return raw.scope === "workspace"
+  return options.knownProjectIds !== undefined && !options.knownProjectIds.includes(raw.projectId)
+}
+
+/** Something an entry can repeat or contradict: a stored memory or an earlier entry. */
+interface ComparableMemory extends MemoryConsolidationNamespace {
+  text: string
+  key?: string
+  archived: boolean
+  stored?: Pick<Memory, "id" | "version" | "type">
+  index?: number
+  /** Computed on first use: most memories are in another namespace. */
+  terms?: Set<string>
+}
+
+function termOverlap(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+  if (a.size < 2 || b.size < 2) return 0
+  let shared = 0
+  for (const term of a) if (b.has(term)) shared += 1
+  return shared / (a.size + b.size - shared)
+}
+
+/**
+ * `pool` is searched in order, so of two memories with the same key the first
+ * wins. An archived entry is history: it can only repeat archived history, and
+ * contradicts nothing.
+ */
+function findMatch(
   candidate: MemoryPortableItem,
-  existing: readonly Memory[]
-): { kind: "duplicate" | "conflict"; memory: Memory } | undefined {
-  const normCandidate = normalizeTextForComparison(candidate.text)
-  const keyCandidate = candidate.key?.trim().toLowerCase()
-  const candidateTerms = meaningfulTerms(candidate.text)
+  pool: readonly ComparableMemory[]
+): { kind: "duplicate" | "conflict"; memory: ComparableMemory } | undefined {
+  const archived = Boolean(candidate.archived)
+  const peers = pool.filter(
+    (memory) => memory.archived === archived && sameMemoryNamespace(memory, candidate)
+  )
+  const wording = normalizeTextForComparison(candidate.text)
+  const duplicate = peers.find((memory) => normalizeTextForComparison(memory.text) === wording)
+  if (duplicate) return { kind: "duplicate", memory: duplicate }
+  if (archived) return undefined
 
-  let bestConflict: { memory: Memory; overlap: number } | undefined
+  const key = candidate.key?.trim().toLowerCase()
+  const sameKey = key && peers.find((memory) => memory.key?.trim().toLowerCase() === key)
+  if (sameKey) return { kind: "conflict", memory: sameKey }
 
-  for (const row of existing) {
-    if (row.status !== "active" || row.revisionOf !== undefined) continue
-    if (!sameImportNamespace(candidate, row)) continue
-
-    if (normalizeTextForComparison(row.text) === normCandidate) {
-      return { kind: "duplicate", memory: row }
-    }
-    if (keyCandidate && row.key?.trim().toLowerCase() === keyCandidate) {
-      return { kind: "conflict", memory: row }
-    }
-
-    if (candidateTerms.size >= 2) {
-      const rowTerms = meaningfulTerms(row.text)
-      if (rowTerms.size >= 2) {
-        let shared = 0
-        for (const term of candidateTerms) {
-          if (rowTerms.has(term)) shared += 1
-        }
-        const union = candidateTerms.size + rowTerms.size - shared
-        const jaccard = union > 0 ? shared / union : 0
-        if (jaccard >= 0.5 && (!bestConflict || jaccard > bestConflict.overlap)) {
-          bestConflict = { memory: row, overlap: jaccard }
-        }
-      }
-    }
+  const terms = meaningfulTerms(candidate.text)
+  let best: { memory: ComparableMemory; overlap: number } | undefined
+  for (const memory of peers) {
+    memory.terms ??= meaningfulTerms(memory.text)
+    const overlap = termOverlap(terms, memory.terms)
+    if (overlap >= 0.5 && (!best || overlap > best.overlap)) best = { memory, overlap }
   }
-
-  return bestConflict ? { kind: "conflict", memory: bestConflict.memory } : undefined
+  return best && { kind: "conflict", memory: best.memory }
 }
 
 export function previewMemoryImport(
@@ -435,6 +526,7 @@ export function previewMemoryImport(
     duplicate: 0,
     conflict: 0,
     blockedPii: 0,
+    needsTarget: 0,
     pendingReview: 0,
     sensitive: 0,
   }
@@ -444,6 +536,7 @@ export function previewMemoryImport(
       format: "invalid",
       error: "empty_input",
       items: [],
+      unknownProjects: [],
       counts: emptyCounts,
     }
   }
@@ -457,6 +550,7 @@ export function previewMemoryImport(
       format: "invalid",
       error: "invalid_json",
       items: [],
+      unknownProjects: [],
       counts: emptyCounts,
     }
   }
@@ -471,6 +565,7 @@ export function previewMemoryImport(
       format: "invalid",
       error: "no_memories_found",
       items: [],
+      unknownProjects: [],
       counts: emptyCounts,
     }
   }
@@ -478,24 +573,26 @@ export function previewMemoryImport(
   const items: MemoryImportPreviewItem[] = []
   const counts = { ...emptyCounts, total: parsedCandidates.length }
 
+  const unknownProjects = new Map<string, number>()
+  const stored: ComparableMemory[] = existing
+    .filter((row) => row.revisionOf === undefined)
+    .map((row) => ({ ...row, archived: row.status !== "active", stored: row }))
+  // Entries already accepted from this file, latest first: they will be stored
+  // before the next one, so it has to be compared with them too.
+  const accepted: ComparableMemory[] = []
+
   parsedCandidates.forEach((rawCandidate, index) => {
-    const scope = options.overrideScope ?? rawCandidate.scope
-    const candidate: MemoryPortableItem = {
-      ...rawCandidate,
-      scope,
-      projectId:
-        scope === "workspace" ? (rawCandidate.projectId ?? options.defaultProjectId) : undefined,
-      characterId:
-        scope === "character"
-          ? (rawCandidate.characterId ?? options.defaultCharacterId)
-          : undefined,
-      agentId: scope === "agent" ? (rawCandidate.agentId ?? options.defaultAgentId) : undefined,
+    const { candidate, placed } = placeCandidate(rawCandidate, options)
+    if (!options.redirectTo && isUnknownProject(rawCandidate, options)) {
+      const source = rawCandidate.projectId ?? ""
+      unknownProjects.set(source, (unknownProjects.get(source) ?? 0) + 1)
     }
 
     const sensitivity = classifySensitiveMemoryTopic(candidate.text)
     const quarantineSensitive = sensitivity.sensitive && !options.allowSensitiveTopics
-    const match = findMatchingMemory(candidate, existing)
-    const isProcedural = candidate.type === "procedural" || match?.memory.type === "procedural"
+    const match = placed ? findMatch(candidate, [...accepted, ...stored]) : undefined
+    const isProcedural =
+      candidate.type === "procedural" || match?.memory.stored?.type === "procedural"
     const trustPosture: MemoryImportTrustPosture = quarantineSensitive
       ? "quarantined_sensitive"
       : isProcedural
@@ -508,35 +605,36 @@ export function previewMemoryImport(
       quarantineSensitive || isProcedural ? "quarantined" : "untrusted"
     const effectiveSensitivity: MemorySensitivity = sensitivity.sensitive ? "sensitive" : "normal"
 
-    if (options.isPiiSafe && !options.isPiiSafe(candidate.text)) {
-      counts.blockedPii += 1
-      items.push({
-        index,
-        candidate,
-        disposition: "blocked_pii",
-        trustPosture,
-        sensitiveCategories: sensitivity.categories,
-        effectiveReviewStatus,
-        effectiveTrustState,
-        effectiveSensitivity,
-      })
-      return
-    }
-    const disposition: MemoryImportDisposition = match ? match.kind : "add"
+    const disposition: MemoryImportDisposition =
+      options.isPiiSafe && !options.isPiiSafe(candidate.text)
+        ? "blocked_pii"
+        : placed
+          ? (match?.kind ?? "add")
+          : "needs_target"
     if (disposition === "add") counts.add += 1
     else if (disposition === "duplicate") counts.duplicate += 1
     else if (disposition === "conflict") counts.conflict += 1
+    else if (disposition === "needs_target") counts.needsTarget += 1
+    else counts.blockedPii += 1
 
-    if (disposition !== "duplicate") {
+    if (disposition === "add" || disposition === "conflict") {
       counts.pendingReview += 1
       if (sensitivity.sensitive) counts.sensitive += 1
+      accepted.unshift({ ...candidate, archived: Boolean(candidate.archived), index })
     }
 
     items.push({
       index,
       candidate,
       disposition,
-      ...(match ? { existingId: match.memory.id, existingText: match.memory.text } : {}),
+      ...(match && disposition !== "blocked_pii"
+        ? {
+            existingText: match.memory.text,
+            ...(match.memory.stored
+              ? { existingId: match.memory.stored.id, existingVersion: match.memory.stored.version }
+              : { matchedIndex: match.memory.index }),
+          }
+        : {}),
       trustPosture,
       sensitiveCategories: sensitivity.categories,
       effectiveReviewStatus,
@@ -549,6 +647,64 @@ export function previewMemoryImport(
     ok: true,
     format,
     items,
+    unknownProjects: [...unknownProjects].map(([id, count]) => ({ id, count })),
     counts,
   }
+}
+
+export type MemoryImportStep =
+  | {
+      kind: "create"
+      item: MemoryImportPreviewItem
+      /** Kept next to what it contradicts: a stored memory, or an earlier entry. */
+      conflictsWith?: { memoryId: string } | { index: number }
+    }
+  | {
+      kind: "replace"
+      item: MemoryImportPreviewItem
+      memoryId: string
+      /** The version the user compared the entry with. */
+      expectedVersion: number
+    }
+
+/**
+ * Exactly what applying a reviewed preview does, in order. Entries that are
+ * duplicates, blocked or without a target take no step.
+ */
+export function planMemoryImport(
+  preview: MemoryImportPreview,
+  choose: (item: MemoryImportPreviewItem) => MemoryImportConflictChoice
+): MemoryImportStep[] {
+  const steps = new Map<number, MemoryImportStep>()
+  for (const item of preview.items) {
+    if (item.disposition === "add") {
+      steps.set(item.index, { kind: "create", item })
+      continue
+    }
+    if (item.disposition !== "conflict") continue
+    const choice = choose(item)
+    if (choice === "skip") continue
+    const { existingId, existingVersion, matchedIndex } = item
+    if (existingId !== undefined && existingVersion !== undefined) {
+      steps.set(
+        item.index,
+        choice === "overwrite"
+          ? { kind: "replace", item, memoryId: existingId, expectedVersion: existingVersion }
+          : { kind: "create", item, conflictsWith: { memoryId: existingId } }
+      )
+      continue
+    }
+    // It contradicts an earlier entry, which the user may have skipped.
+    const earlier = matchedIndex === undefined ? undefined : steps.get(matchedIndex)
+    if (matchedIndex === undefined || !earlier) {
+      steps.set(item.index, { kind: "create", item })
+    } else if (choice === "keep-both") {
+      steps.set(item.index, { kind: "create", item, conflictsWith: { index: matchedIndex } })
+    } else {
+      // The later entry takes the earlier one's place, whatever that was doing.
+      steps.delete(matchedIndex)
+      steps.set(item.index, { ...earlier, item })
+    }
+  }
+  return [...steps.values()]
 }

@@ -34,6 +34,13 @@ jest.mock("@/lib/memory/control-plane/manage", () => ({
   manageMemory: (...args: unknown[]) => mockManageMemory(...args),
 }))
 const mockRevealSessionPanel = jest.fn()
+const mockGetMemory = jest.fn()
+jest.mock("@/lib/db/memories", () => ({
+  getMemory: (...args: unknown[]) => mockGetMemory(...args),
+}))
+/** The memory as stored now, which the excerpt on a source only samples. */
+const storedMemory = (text: string, version = 1) => ({ text, version, status: "active" })
+
 jest.mock("@/lib/artifacts/reveal", () => ({
   revealSessionPanel: (...args: unknown[]) => mockRevealSessionPanel(...args),
 }))
@@ -728,6 +735,7 @@ describe("SourcesPart deleted memory placeholder and direct actions (N4, G2)", (
 
   it("supports direct inspect link, inline correction, and archive + undo from a recalled memory row (G2)", async () => {
     mockManageMemory.mockResolvedValue({ ok: true })
+    mockGetMemory.mockResolvedValue(storedMemory("Uses npm"))
     render(
       <SourcesPart
         part={{
@@ -754,7 +762,7 @@ describe("SourcesPart deleted memory placeholder and direct actions (N4, G2)", (
     expect(screen.getByTestId("sources-part-jump")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("sources-part-memory-edit"))
-    const input = screen.getByTestId("sources-part-memory-edit-input")
+    const input = await screen.findByTestId("sources-part-memory-edit-input")
     fireEvent.change(input, { target: { value: "Uses pnpm across workspaces" } })
     fireEvent.click(screen.getByTestId("sources-part-memory-edit-save"))
 
@@ -762,11 +770,14 @@ describe("SourcesPart deleted memory placeholder and direct actions (N4, G2)", (
       expect(mockManageMemory).toHaveBeenCalledWith({
         kind: "update",
         id: "m1",
+        expectedVersion: 1,
         patch: { text: "Uses pnpm across workspaces" },
       })
     )
-    expect(screen.getByTestId("sources-part-snippet")).toHaveTextContent(
-      "Uses pnpm across workspaces"
+    await waitFor(() =>
+      expect(screen.getByTestId("sources-part-snippet")).toHaveTextContent(
+        "Uses pnpm across workspaces"
+      )
     )
 
     fireEvent.click(screen.getByTestId("sources-part-memory-archive"))
@@ -779,6 +790,82 @@ describe("SourcesPart deleted memory placeholder and direct actions (N4, G2)", (
     await waitFor(() =>
       expect(mockManageMemory).toHaveBeenCalledWith({ kind: "restore", id: "m1" })
     )
+  })
+})
+
+describe("correcting a recalled memory", () => {
+  const full = `Uses npm. ${"This project also has a long build note. ".repeat(8)}Never touch CI.`
+  const excerpt = `${full.slice(0, 199).trimEnd()}…`
+  const part = {
+    type: "sources" as const,
+    sources: [
+      {
+        id: "memory-m1",
+        title: "Uses npm…",
+        snippet: excerpt,
+        origin: "memory" as const,
+        memoryRef: "m1",
+      },
+    ],
+  }
+  const openEditor = async () => {
+    render(<SourcesPart part={part} defaultOpen />)
+    fireEvent.click(screen.getByTestId("sources-part-memory-edit"))
+    return screen.findByTestId<HTMLTextAreaElement>("sources-part-memory-edit-input")
+  }
+
+  beforeEach(() => {
+    mockManageMemory.mockReset()
+    mockGetMemory.mockReset()
+    mockToastError.mockReset()
+    mockGetMemory.mockResolvedValue(storedMemory(full, 5))
+  })
+
+  it("edits the whole stored memory, never the excerpt on the reply", async () => {
+    mockManageMemory.mockResolvedValue({ ok: true })
+    const editor = await openEditor()
+    expect(editor.value).toBe(full)
+    fireEvent.change(editor, { target: { value: full.replace("npm", "pnpm") } })
+    fireEvent.click(screen.getByTestId("sources-part-memory-edit-save"))
+    await waitFor(() =>
+      expect(mockManageMemory).toHaveBeenCalledWith({
+        kind: "update",
+        id: "m1",
+        expectedVersion: 5,
+        patch: { text: full.replace("npm", "pnpm") },
+      })
+    )
+  })
+
+  it("shows a newer wording and asks again before replacing it", async () => {
+    mockManageMemory.mockResolvedValueOnce({ ok: false, reason: "version_conflict" })
+    const editor = await openEditor()
+    fireEvent.change(editor, { target: { value: "Uses pnpm" } })
+    mockGetMemory.mockResolvedValue(storedMemory("Uses bun now", 6))
+    fireEvent.click(screen.getByTestId("sources-part-memory-edit-save"))
+    expect(await screen.findByTestId("sources-part-memory-changed")).toHaveTextContent(
+      "Uses bun now"
+    )
+    expect(editor.value).toBe("Uses pnpm")
+
+    mockManageMemory.mockResolvedValueOnce({ ok: true })
+    fireEvent.click(screen.getByTestId("sources-part-memory-edit-save"))
+    await waitFor(() =>
+      expect(mockManageMemory).toHaveBeenLastCalledWith(
+        expect.objectContaining({ expectedVersion: 6, patch: { text: "Uses pnpm" } })
+      )
+    )
+    await waitFor(() => expect(screen.queryByTestId("sources-part-memory-changed")).toBeNull())
+  })
+
+  it("says so instead of opening an editor for a memory no longer in use", async () => {
+    mockGetMemory.mockResolvedValue({ ...storedMemory(full), status: "invalidated" })
+    render(<SourcesPart part={part} defaultOpen />)
+    fireEvent.click(screen.getByTestId("sources-part-memory-edit"))
+    await waitFor(() =>
+      expect(mockToastError).toHaveBeenCalledWith("This memory is no longer active")
+    )
+    expect(screen.queryByTestId("sources-part-memory-edit-input")).toBeNull()
   })
 })
 
@@ -896,21 +983,23 @@ describe("SourcesToolbarTrigger (O8)", () => {
     expect(screen.getByTestId("sources-popover-memory-meta")).toHaveTextContent(/4/)
 
     // Escape inside edit input exits edit mode without closing the Popover
+    mockGetMemory.mockResolvedValue(storedMemory("Uses npm"))
     fireEvent.click(screen.getByTestId("sources-part-memory-edit"))
-    const input = screen.getByTestId("sources-part-memory-edit-input")
+    const input = await screen.findByTestId("sources-part-memory-edit-input")
     fireEvent.keyDown(input, { key: "Escape" })
     expect(screen.queryByTestId("sources-part-memory-edit-input")).toBeNull()
     expect(screen.getByTestId("sources-popover")).toBeInTheDocument()
 
     // Enter inside edit input saves cleanly
     fireEvent.click(screen.getByTestId("sources-part-memory-edit"))
-    const nextInput = screen.getByTestId("sources-part-memory-edit-input")
+    const nextInput = await screen.findByTestId("sources-part-memory-edit-input")
     fireEvent.change(nextInput, { target: { value: "Use pnpm workspaces" } })
     fireEvent.keyDown(nextInput, { key: "Enter" })
     await waitFor(() =>
       expect(mockManageMemory).toHaveBeenCalledWith({
         kind: "update",
         id: "m-edit",
+        expectedVersion: 1,
         patch: { text: "Use pnpm workspaces" },
       })
     )

@@ -13,6 +13,7 @@
 
 import { createContextManager } from "@cognia/rag/context-manager"
 import { computeMemoryStats, type MemoryStats } from "@cognia/memory"
+import { hasCurrentVector } from "@cognia/memory/retrieve"
 import type { Memory, MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 import {
   MEMORY_JOB_KINDS,
@@ -43,7 +44,7 @@ export interface MemoryCorpusInsights {
   /** Active rows per scope. */
   byScope: MemoryScopeCounts
   vector: {
-    /** Active rows carrying a `vectorDocId`. */
+    /** Active rows whose current text has a vector. */
     embedded: number
     active: number
     /** `embedded / active`, or 0 when there is nothing active. */
@@ -69,7 +70,7 @@ export function computeMemoryCorpusInsights(memories: Memory[]): MemoryCorpusIns
   for (const memory of memories) {
     if (memory.status !== "active") continue
     byScope[memory.scope] = (byScope[memory.scope] ?? 0) + 1
-    if (memory.vectorDocId) embedded++
+    if (hasCurrentVector(memory)) embedded++
     tokenTotal += counter.estimateTokens(`- ${memory.text}`)
   }
 

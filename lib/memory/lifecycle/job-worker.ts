@@ -9,6 +9,7 @@
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import { getSettings } from "@/lib/db/settings"
 import { getSession } from "@/lib/db/sessions"
+import { memoryNamespaceFor } from "@/lib/memory/scope/resolve-write-target"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { listMessages } from "@/lib/db/messages"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
@@ -24,12 +25,7 @@ import {
   MemoryJobWriteError,
   type MemoryJobWriteGuardOptions,
 } from "@/lib/db/memory-governance"
-import {
-  getMemory,
-  listMemories,
-  listProjectClaimsNeedingRecheck,
-  updateMemory,
-} from "@/lib/db/memories"
+import { listMemories, listProjectClaimsNeedingRecheck, updateMemory } from "@/lib/db/memories"
 import {
   memoryTranscriptProse,
   projectMiningMessageText,
@@ -52,6 +48,7 @@ import {
 } from "@cognia/memory/write"
 import { hasUntrustedMemoryContext } from "@cognia/memory"
 import { readProjectMemoryPolicy, resolveAgentMemoryPolicy } from "@/lib/memory/agent-policy"
+import { publishMemoryVector, syncMemoryVector } from "@/lib/memory/runtime/vector-publication"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { hasNoLeakingPii } from "@cognia/redact"
 
@@ -529,10 +526,7 @@ async function processTurnExtraction(job: MemoryJob): Promise<MemoryJobProcessOu
         assistantText: context.contaminationState === "external-context" ? "" : pair.assistantText,
       },
       recentMessages,
-      scope: job.scope,
-      characterId: job.characterId,
-      projectId: job.projectId,
-      agentId: job.agentId,
+      ...memoryNamespaceFor(job.scope, job),
       provenance: job.provenance,
       source: { sessionId: job.sessionId, messageId: pair.assistantMessageId },
       config: context.config,
@@ -593,10 +587,7 @@ async function processSessionDistill(job: MemoryJob): Promise<MemoryJobProcessOu
       transcript: context.transcript.filter(
         (message) => context.contaminationState !== "external-context" || message.role === "user"
       ),
-      scope: job.scope,
-      characterId: job.characterId,
-      projectId: job.projectId,
-      agentId: job.agentId,
+      ...memoryNamespaceFor(job.scope, job),
       provenance: job.provenance,
       contaminationState: context.contaminationState,
       source: { sessionId: job.sessionId },
@@ -1039,7 +1030,7 @@ async function processVectorReconcile(
 
   const rows = await listMemories({ status: "active" })
   const readableIds = new Set((await filterPersonalMemories(rows)).map((memory) => memory.id))
-  const activeDocIds = new Set<string>()
+  const referencedDocIds = new Set<string>()
   let changes = 0
   let upserts = 0
   for (const row of rows) {
@@ -1049,46 +1040,48 @@ async function processVectorReconcile(
     if (!readableIds.has(row.id)) {
       // Keep existing owner-scoped derived vectors; the recall boundary checks
       // their canonical provenance. This background job must not re-embed them.
-      if (row.vectorDocId) activeDocIds.add(row.vectorDocId)
+      if (row.vectorDocId) referencedDocIds.add(row.vectorDocId)
       continue
     }
     // PII-bearing text must not live in the vector store; skipping the row
     // also lets the orphan sweep below remove any legacy embedding of it.
     if (!hasNoLeakingPii(row.text)) continue
-    const docId = row.vectorDocId ?? row.id
-    activeDocIds.add(docId)
-    const textHash = hashContent(row.text)
-    // Missing hashes on legacy rows mean unknown freshness. Apply exactly the
+    // A missing hash means the document's wording is unknown. Apply exactly the
     // same visibility/PII gates as missing ids, including during lazy backfill.
     const drift =
-      !row.vectorDocId || row.vectorTextHash !== textHash || (backendIds && !backendIds.has(docId))
-    if (drift && !cleanupOnly && upserts < MAX_VECTOR_RECONCILE_UPSERTS) {
-      await sink.upsert(docId, row.text)
-      if (!(await isMemoryJobClaimActive(job))) {
-        throw new MemoryJobWriteError("job_claim_lost")
-      }
-      const live = await getMemory(row.id)
-      if (live && live.status !== "active") {
-        activeDocIds.delete(docId)
-        await sink.delete([docId]).catch(() => undefined)
-        continue
-      }
-      if (live && hashContent(live.text) !== textHash) {
-        continue
-      }
-      await updateMemory(row.id, { vectorDocId: docId, vectorTextHash: textHash })
+      !row.vectorDocId ||
+      row.vectorTextHash !== hashContent(row.text) ||
+      (backendIds && !backendIds.has(row.vectorDocId))
+    if (!drift || cleanupOnly || upserts >= MAX_VECTOR_RECONCILE_UPSERTS) {
+      if (row.vectorDocId) referencedDocIds.add(row.vectorDocId)
+      continue
+    }
+    const outcome = await publishMemoryVector({
+      memory: row,
+      sink,
+      write: async (apply) => {
+        if (!(await isMemoryJobClaimActive(job))) {
+          throw new MemoryJobWriteError("job_claim_lost")
+        }
+        return apply()
+      },
+    })
+    if (outcome === "published") {
       upserts += 1
       changes += 1
     }
   }
 
-  // Orphans: backend docs no active memory points at (invalidated/hard-deleted
-  // rows whose vector cleanup failed). Only possible with a listing API.
+  // Orphans: backend docs no active memory pointed at when this pass read it, nor
+  // points at now (invalidated or deleted rows whose vector cleanup failed, late
+  // embeddings of a wording since replaced). Only possible with a listing API.
   if (backendIds) {
     if (!(await isMemoryJobClaimActive(job))) {
       throw new MemoryJobWriteError("job_claim_lost")
     }
-    const orphans = [...backendIds].filter((id) => !activeDocIds.has(id))
+    const live = await listMemories({ status: "active" })
+    for (const row of live) if (row.vectorDocId) referencedDocIds.add(row.vectorDocId)
+    const orphans = [...backendIds].filter((id) => !referencedDocIds.has(id))
     if (orphans.length > 0) {
       await sink.delete(orphans)
       changes += orphans.length
@@ -1155,20 +1148,10 @@ async function processLifecycleSweep(
   ) => {
     if (!sink) return
     if (!(await buildDeps.filterPersonalMemories([memory])).length) return
-    try {
-      if (hasNoLeakingPii(text)) {
-        await sink.upsert(memory.vectorDocId ?? memory.id, text)
-        await memDb.updateMemory(memory.id, {
-          vectorDocId: memory.vectorDocId ?? memory.id,
-          vectorTextHash: hashContent(text),
-        })
-      } else if (memory.vectorDocId) {
-        await sink.delete([memory.vectorDocId])
-      }
-    } catch {
-      const { noteMemoryVectorFailure } = await import("./enqueue-reconcile")
-      noteMemoryVectorFailure()
-    }
+    await syncMemoryVector({
+      memory: { id: memory.id, text, vectorDocId: memory.vectorDocId },
+      sink,
+    })
   }
 
   const report = await runMemoryLifecycleSweep(

@@ -50,6 +50,7 @@ function mem(
     pinned: false,
     provenance: "user",
     vectorDocId: id,
+    vectorTextHash: "current",
     reviewStatus: type === "procedural" ? "verified" : "unreviewed",
     ...rest,
   }

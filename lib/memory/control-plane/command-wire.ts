@@ -13,7 +13,11 @@
  * the dispatching host) can share it.
  */
 
-import { isMemoryType, type MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
+import {
+  isMemoryType,
+  isProjectMemoryKind,
+  type MemoryScope,
+} from "@cognia/plugin-contract/types/memory/memory"
 import {
   RETRIEVAL_FEEDBACK_VERDICTS,
   type RetrievalFeedbackVerdict,
@@ -25,6 +29,14 @@ const SCOPES: readonly MemoryScope[] = ["global", "workspace", "character", "age
 const CONSERVATIVE_REVIEW_STATUSES = ["unreviewed", "pending_instruction"] as const
 const CONSERVATIVE_TRUST_STATES = ["quarantined", "untrusted"] as const
 const SENSITIVITIES = ["normal", "sensitive"] as const
+const NAMESPACE_AND_KEY_FIELDS = [
+  "key",
+  "characterId",
+  "projectId",
+  "agentId",
+  "branch",
+  "pathPattern",
+] as const
 const MAX_TEXT = 20_000
 const MAX_TAGS = 64
 const MAX_ID = 512
@@ -110,6 +122,75 @@ function listQuery(value: unknown): ListMemoriesQuery | undefined | null {
   return query
 }
 
+interface ConservativeGovernance {
+  reviewStatus?: (typeof CONSERVATIVE_REVIEW_STATUSES)[number]
+  trustState?: (typeof CONSERVATIVE_TRUST_STATES)[number]
+  sensitivity?: (typeof SENSITIVITIES)[number]
+}
+
+/** Governance a device may ask for: only values that lower trust. `null` when malformed. */
+function conservativeGovernance(value: Json): ConservativeGovernance | null {
+  const governance: ConservativeGovernance = {}
+  const fields = [
+    ["reviewStatus", CONSERVATIVE_REVIEW_STATUSES],
+    ["trustState", CONSERVATIVE_TRUST_STATES],
+    ["sensitivity", SENSITIVITIES],
+  ] as const
+  for (const [field, allowed] of fields) {
+    const raw = value[field]
+    if (raw === undefined) continue
+    if (typeof raw !== "string" || !(allowed as readonly string[]).includes(raw)) return null
+    Object.assign(governance, { [field]: raw })
+  }
+  return governance
+}
+
+function importCommand(value: Json): Extract<ManageMemoryCommand, { kind: "import" }> | null {
+  const itemId = id(value.id)
+  const body = text(value.text)
+  const tagList = tags(value.tags)
+  const weight = importance(value.importance)
+  const target = scope(value.scope)
+  if (!itemId || !body || !tagList || weight === null || !target || !isMemoryType(value.type)) {
+    return null
+  }
+  const governance = conservativeGovernance(value)
+  if (!governance) return null
+  const command: Extract<ManageMemoryCommand, { kind: "import" }> = {
+    kind: "import",
+    id: itemId,
+    text: body,
+    type: value.type,
+    importance: weight,
+    tags: tagList,
+    scope: target,
+    ...governance,
+  }
+  for (const field of NAMESPACE_AND_KEY_FIELDS) {
+    const parsed = optionalId(value[field])
+    if (parsed === null) return null
+    if (parsed !== undefined) command[field] = parsed
+  }
+  if (value.projectMemoryKind !== undefined) {
+    if (!isProjectMemoryKind(value.projectMemoryKind)) return null
+    command.projectMemoryKind = value.projectMemoryKind
+  }
+  if (value.observedAt !== undefined) {
+    if (typeof value.observedAt !== "number" || !Number.isFinite(value.observedAt)) return null
+    command.observedAt = value.observedAt
+  }
+  if (value.archived !== undefined) {
+    if (typeof value.archived !== "boolean") return null
+    command.archived = value.archived
+  }
+  if (value.conflictWithIds !== undefined) {
+    const partners = tags(value.conflictWithIds)
+    if (!partners) return null
+    command.conflictWithIds = partners
+  }
+  return command
+}
+
 /** Parse a wire payload into a console command, or `null` when it is malformed. */
 export function parseManageMemoryCommand(value: unknown): ManageMemoryCommand | null {
   if (!isRecord(value)) return null
@@ -131,47 +212,17 @@ export function parseManageMemoryCommand(value: unknown): ManageMemoryCommand | 
         if (!parsed) return null
         command.scope = parsed
       }
-      for (const field of [
-        "key",
-        "characterId",
-        "projectId",
-        "agentId",
-        "branch",
-        "pathPattern",
-      ] as const) {
+      for (const field of NAMESPACE_AND_KEY_FIELDS) {
         const parsed = optionalId(value[field])
         if (parsed === null) return null
         if (parsed !== undefined) command[field] = parsed
       }
-      if (value.reviewStatus !== undefined) {
-        if (
-          typeof value.reviewStatus !== "string" ||
-          !(CONSERVATIVE_REVIEW_STATUSES as readonly string[]).includes(value.reviewStatus)
-        ) {
-          return null
-        }
-        command.reviewStatus = value.reviewStatus as (typeof CONSERVATIVE_REVIEW_STATUSES)[number]
-      }
-      if (value.trustState !== undefined) {
-        if (
-          typeof value.trustState !== "string" ||
-          !(CONSERVATIVE_TRUST_STATES as readonly string[]).includes(value.trustState)
-        ) {
-          return null
-        }
-        command.trustState = value.trustState as (typeof CONSERVATIVE_TRUST_STATES)[number]
-      }
-      if (value.sensitivity !== undefined) {
-        if (
-          typeof value.sensitivity !== "string" ||
-          !(SENSITIVITIES as readonly string[]).includes(value.sensitivity)
-        ) {
-          return null
-        }
-        command.sensitivity = value.sensitivity as (typeof SENSITIVITIES)[number]
-      }
-      return command
+      const governance = conservativeGovernance(value)
+      if (!governance) return null
+      return { ...command, ...governance }
     }
+    case "import":
+      return importCommand(value)
     case "update": {
       const target = id(value.id)
       if (!target || !isRecord(value.patch)) return null
@@ -196,35 +247,14 @@ export function parseManageMemoryCommand(value: unknown): ManageMemoryCommand | 
         if (!key) return null
         patch.key = key
       }
-      if (value.patch.reviewStatus !== undefined) {
-        if (
-          typeof value.patch.reviewStatus !== "string" ||
-          !(CONSERVATIVE_REVIEW_STATUSES as readonly string[]).includes(value.patch.reviewStatus)
-        ) {
-          return null
-        }
-        patch.reviewStatus = value.patch
-          .reviewStatus as (typeof CONSERVATIVE_REVIEW_STATUSES)[number]
-      }
-      if (value.patch.trustState !== undefined) {
-        if (
-          typeof value.patch.trustState !== "string" ||
-          !(CONSERVATIVE_TRUST_STATES as readonly string[]).includes(value.patch.trustState)
-        ) {
-          return null
-        }
-        patch.trustState = value.patch.trustState as (typeof CONSERVATIVE_TRUST_STATES)[number]
-      }
-      if (value.patch.sensitivity !== undefined) {
-        if (
-          typeof value.patch.sensitivity !== "string" ||
-          !(SENSITIVITIES as readonly string[]).includes(value.patch.sensitivity)
-        ) {
-          return null
-        }
-        patch.sensitivity = value.patch.sensitivity as (typeof SENSITIVITIES)[number]
-      }
-      return Object.keys(patch).length > 0 ? { kind: "update", id: target, patch } : null
+      const governance = conservativeGovernance(value.patch)
+      if (!governance) return null
+      Object.assign(patch, governance)
+      if (Object.keys(patch).length === 0) return null
+      if (value.expectedVersion === undefined) return { kind: "update", id: target, patch }
+      return Number.isSafeInteger(value.expectedVersion)
+        ? { kind: "update", id: target, patch, expectedVersion: value.expectedVersion as number }
+        : null
     }
     case "pin": {
       const target = id(value.id)
@@ -292,10 +322,11 @@ export function parseManageMemoryCommand(value: unknown): ManageMemoryCommand | 
       }
       return command
     }
-    case "clear": {
+    case "clear":
+    case "clear-history": {
       const query = listQuery(value.query)
       if (query === null) return null
-      return query ? { kind: "clear", query } : { kind: "clear" }
+      return query ? { kind: value.kind, query } : { kind: value.kind }
     }
     default:
       return null

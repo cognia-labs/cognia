@@ -21,6 +21,7 @@ function mem(id: string, text: string, over: Partial<Memory> = {}): Memory {
     status: "active",
     pinned: false,
     provenance: "user",
+    ...(over.vectorDocId ? { vectorTextHash: "current" } : {}),
     ...over,
   }
 }

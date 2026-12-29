@@ -94,7 +94,7 @@ beforeEach(() => {
 describe("useMemoryInsights", () => {
   it("reports loading until the corpus query resolves, then derives counts", async () => {
     mockListMemories.mockResolvedValue([
-      memory({ scope: "global", vectorDocId: "v1" }),
+      memory({ scope: "global", vectorDocId: "v1", vectorTextHash: "h" }),
       memory({ scope: "workspace" }),
     ])
 

@@ -114,6 +114,17 @@ describe("checkConsolidationTarget", () => {
     }
   )
 
+  it("refuses a target reworded since it was judged", () => {
+    const guard = { expected: snapshot, judged: { version: snapshot.version, text: snapshot.text } }
+    expect(checkConsolidationTarget({ ...snapshot }, guard, "update")).toEqual({ ok: true })
+    for (const change of [{ version: snapshot.version + 1 }, { text: "reworded" }]) {
+      expect(checkConsolidationTarget({ ...snapshot, ...change }, guard, "forget")).toEqual({
+        ok: false,
+        reason: "target_changed",
+      })
+    }
+  })
+
   it.each([undefined, existing("inactive", { status: "invalidated" })])(
     "refuses a missing or inactive target",
     (current) => {
@@ -216,6 +227,7 @@ describe("consolidate", () => {
     const result = await consolidate({ ...baseInput, candidates: [cand("Uses pnpm v9")] }, deps)
     expect(update).toHaveBeenCalledWith("t1", "Uses pnpm v9", {
       expected: expect.objectContaining({ id: "t1", scope: "global" }),
+      judged: { version: 1, text: expect.any(String) },
       permissions: undefined,
     })
     expect(result.applied).toEqual([{ op: "UPDATE", targetId: "t1" }])
@@ -383,14 +395,91 @@ describe("consolidate", () => {
     expect(deps.persisted).toHaveLength(0)
   })
 
-  it("swallows findSimilar errors and ADDs", async () => {
+  it("rejects when the similarity lookup fails, instead of adding an unchecked fact", async () => {
+    const persist = jest.fn()
     const deps = makeDeps({
       findSimilar: async () => {
-        throw new Error("vector down")
+        throw new Error("database closed")
       },
+      persist,
     })
-    const res = await consolidate({ ...baseInput, candidates: [cand("fact")] }, deps)
-    expect(res.applied[0].op).toBe("ADD")
+    await expect(consolidate({ ...baseInput, candidates: [cand("fact")] }, deps)).rejects.toThrow(
+      "database closed"
+    )
+    expect(persist).not.toHaveBeenCalled()
+  })
+
+  describe("a target the user rewords while the judge is thinking", () => {
+    const judgedRow = existing("Uses npm", { id: "t1" })
+    const corrected = { ...judgedRow, text: "Uses pnpm, never npm", version: 2 }
+
+    it("throws the verdict away and judges the new wording", async () => {
+      const complete = jest
+        .fn()
+        .mockResolvedValueOnce('{"op":"UPDATE","targetId":"t1","mergedText":"Uses npm 11"}')
+        .mockResolvedValueOnce('{"op":"NOOP","targetId":"t1"}')
+      const update = jest.fn()
+      const deps = makeDeps({
+        client: { complete },
+        findSimilar: jest
+          .fn()
+          .mockResolvedValueOnce([judgedRow])
+          .mockResolvedValueOnce([corrected]),
+        readTarget: async () => corrected,
+        update,
+      })
+      const { applied } = await consolidate(
+        { ...baseInput, candidates: [cand("Uses npm 11")] },
+        deps
+      )
+      expect(applied).toEqual([{ op: "NOOP", targetId: "t1" }])
+      expect(update).not.toHaveBeenCalled()
+      expect(complete.mock.calls[1][0]).toContain("Uses pnpm, never npm")
+    })
+
+    it("judges again when the change is only caught inside the write", async () => {
+      const update = jest
+        .fn()
+        .mockResolvedValueOnce({ ok: false, reason: "target_changed" })
+        .mockResolvedValueOnce({ ok: true })
+      const deps = makeDeps({
+        client: {
+          complete: async () => '{"op":"UPDATE","targetId":"t1","mergedText":"merged"}',
+        },
+        findSimilar: jest
+          .fn()
+          .mockResolvedValueOnce([judgedRow])
+          .mockResolvedValueOnce([corrected]),
+        update,
+      })
+      const { applied } = await consolidate({ ...baseInput, candidates: [cand("fact")] }, deps)
+      expect(applied).toEqual([{ op: "UPDATE", targetId: "t1" }])
+      expect(update.mock.calls.map(([, , guard]) => guard.judged)).toEqual([
+        { version: 1, text: "Uses npm" },
+        { version: 2, text: "Uses pnpm, never npm" },
+      ])
+    })
+
+    it.each(["UPDATE", "DELETE", "CONFLICT"])(
+      "sends %s to review when the target keeps changing",
+      async (op) => {
+        const refused = async () => ({ ok: false as const, reason: "target_changed" as const })
+        const complete = jest.fn(async () => JSON.stringify({ op, targetId: "t1" }))
+        const deps = makeDeps({
+          client: { complete },
+          findSimilar: async () => [judgedRow],
+          readTarget: async () => ({ ...corrected, version: 9 }),
+          update: refused,
+          invalidate: refused,
+          markConflict: refused,
+        })
+        const { applied } = await consolidate({ ...baseInput, candidates: [cand("fact")] }, deps)
+        expect(complete).toHaveBeenCalledTimes(2)
+        expect(applied).toMatchObject([
+          { op: "CONFLICT", targetId: "t1", reason: "target_changed" },
+        ])
+      }
+    )
   })
 })
 
@@ -574,6 +663,7 @@ describe("project claim attributes", () => {
       "Build pins Rust 1.77.2",
       {
         expected: expect.objectContaining({ id: "t1", scope: "global" }),
+        judged: { version: 1, text: "Rust is pinned" },
         permissions: undefined,
       },
       candidate

@@ -5,7 +5,7 @@ import type { MemoryConsoleState } from "@/hooks/memory/use-memory-console"
 jest.mock("@/hooks/data/use-client-live-query", () => ({ useClientLiveQuery: () => [] }))
 jest.mock("@/lib/db/characters", () => ({ listCharacters: async () => [] }))
 jest.mock("@/hooks/memory/use-memory-command", () => ({
-  useMemoryCommand: () => ({ run: jest.fn(), authority: "local" }),
+  useMemoryCommand: () => ({ run: jest.fn(), send: jest.fn(), authority: "local" }),
 }))
 
 import { MemoryConsoleDialogs } from "./memory-console-dialogs"

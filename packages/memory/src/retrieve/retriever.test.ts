@@ -42,6 +42,7 @@ function mem(text: string, over: Partial<Memory> = {}): Memory {
     status: "active",
     pinned: false,
     provenance: "user",
+    ...(over.vectorDocId ? { vectorTextHash: "current" } : {}),
     ...over,
   }
 }
@@ -796,6 +797,30 @@ it("does not block recall on an outstanding access metadata write", async () => 
   expect(result).toHaveLength(1)
   finish()
   await pending
+})
+
+it("never matches an edited memory by the vector of its old wording", async () => {
+  const vectorSearch = jest.fn(async () => [{ id: "v", score: 1 }])
+  const deps: MemoryRetrieverDeps = {
+    loadCandidates: async () => [
+      mem("use vim", { id: "edited", vectorDocId: "v", vectorTextHash: undefined }),
+      mem("likes oranges", { id: "current", vectorDocId: "w" }),
+    ],
+    vectorSearch,
+  }
+  const outcome = await retrieveMemoriesWithOutcome(
+    { ...base, queryText: "citrus", precomputedQueryEmbedding: [0.1] },
+    deps
+  )
+  expect(outcome.hits).toEqual([])
+  expect(vectorSearch).toHaveBeenCalledWith([0.1], expect.any(Number), {
+    vectorDocIds: ["w"],
+    signal: expect.any(AbortSignal),
+  })
+  // The new wording is still found by its words.
+  expect(
+    (await retrieveMemories({ ...base, queryText: "vim" }, deps)).map((h) => h.memory.id)
+  ).toEqual(["edited"])
 })
 
 describe("bounded vector recall", () => {

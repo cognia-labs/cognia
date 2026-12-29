@@ -38,8 +38,8 @@ import {
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
 import { hasNoLeakingPii, hasNoLeakingPiiDeep, redactText } from "@cognia/redact"
-import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import { syncMemoryVector } from "@/lib/memory/runtime/vector-publication"
 import { withConsolidationTarget } from "./guarded-consolidation-write"
 import type { MemoryWriteOrigin } from "@/lib/memory/memory-event-bus"
 
@@ -293,31 +293,33 @@ export async function buildAutoExtractionDeps(
     findSimilar: async (candidate, namespace) => {
       dbScope.assertActive()
       if (!memDeps) return []
-      const hits = await memoryEngine
-        .retrieve(
-          {
-            queryText: candidate.text,
-            reader: namespace,
-            topK: 5,
-            relevanceFloor: 0,
-            types: [candidate.type],
-            // CROSS-CORPUS GUARD, mirroring the project miner's. Without it the
-            // judge can be shown a mined project claim and answer UPDATE, folding
-            // a fact about the repo into a memory the user stated about
-            // themselves — and the row keeps its personal identity, so it goes on
-            // rendering under "What you remember about the user".
-            claimFilter: "personal-only",
-            // A similarity lookup for the judge, not a recall: the user's recall
-            // preferences (LLM rerank, session routing, belief weight) do not apply.
-            rerank: false,
-            sessionRecallRouting: false,
-            beliefRankingWeight: 0,
-          },
-          withPersonalMemoryVisibility(memDeps)
-        )
-        .catch(() => [])
+      const hits = await memoryEngine.retrieve(
+        {
+          queryText: candidate.text,
+          reader: namespace,
+          topK: 5,
+          relevanceFloor: 0,
+          types: [candidate.type],
+          // CROSS-CORPUS GUARD, mirroring the project miner's. Without it the
+          // judge can be shown a mined project claim and answer UPDATE, folding
+          // a fact about the repo into a memory the user stated about
+          // themselves — and the row keeps its personal identity, so it goes on
+          // rendering under "What you remember about the user".
+          claimFilter: "personal-only",
+          // A similarity lookup for the judge, not a recall: the user's recall
+          // preferences (LLM rerank, session routing, belief weight) do not apply.
+          rerank: false,
+          sessionRecallRouting: false,
+          beliefRankingWeight: 0,
+        },
+        withPersonalMemoryVisibility(memDeps)
+      )
       dbScope.assertActive()
       return hits.map((h) => h.memory).filter((memory) => sameMemoryNamespace(memory, namespace))
+    },
+    readTarget: async (id) => {
+      dbScope.assertActive()
+      return memDb.getMemory(id)
     },
     persist: async (pInput) => {
       const row = await write(async () => {
@@ -334,30 +336,7 @@ export async function buildAutoExtractionDeps(
         )
         return memory
       })
-      // Make the new memory semantically searchable when embeddings are
-      // configured. Best-effort: a vector failure must not lose the memory.
-      if (vectorSink && hasNoLeakingPii(row.text) && dbScope.isActive()) {
-        try {
-          await vectorSink.upsert(row.id, row.text)
-          if (dbScope.isActive()) {
-            await write(() =>
-              withConsolidationTarget(
-                row.id,
-                { expected: row },
-                "update",
-                () =>
-                  memDb.updateMemory(row.id, {
-                    vectorDocId: row.id,
-                    vectorTextHash: hashContent(row.text),
-                  }),
-                dbScope
-              )
-            )
-          }
-        } catch {
-          // BM25 recall still works without the vector.
-        }
-      }
+      await syncMemoryVector({ memory: row, sink: vectorSink, write, isActive: dbScope.isActive })
       return row
     },
     update: async (id, text, guard) => {
@@ -379,25 +358,12 @@ export async function buildAutoExtractionDeps(
         )
       )
       if (!result.ok) return result
-      if (vectorSink && dbScope.isActive()) {
-        try {
-          await vectorSink.upsert(id, text)
-          if (dbScope.isActive()) {
-            await write(() =>
-              withConsolidationTarget(
-                id,
-                guard,
-                "update",
-                () =>
-                  memDb.updateMemory(id, { vectorDocId: id, vectorTextHash: hashContent(text) }),
-                dbScope
-              )
-            )
-          }
-        } catch {
-          // ignore — keep the Dexie update
-        }
-      }
+      await syncMemoryVector({
+        memory: { id, text },
+        sink: vectorSink,
+        write,
+        isActive: dbScope.isActive,
+      })
       return result
     },
     invalidate: (id, replacement, guard) =>

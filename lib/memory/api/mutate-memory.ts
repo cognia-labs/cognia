@@ -21,7 +21,6 @@ import { type TrustedMemoryCaller, memoryRowWithinNamespaces } from "@cognia/mem
 import { captureDatabaseScope } from "@/lib/db/schema"
 import { clampImportance } from "./store-memory"
 import { localUserCaller, resolveMemoryCaller } from "./caller"
-import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import type {
   MutateExternalMemoryResult,
   UpdateExternalMemoryPatch,
@@ -210,31 +209,16 @@ export async function updateExternalMemory(
     }
   }
 
-  // Keep the vector doc in sync with a text change — best-effort, the Dexie
-  // update is authoritative and BM25 recall works without the vector.
-  if (text !== undefined && existing.vectorDocId) {
-    try {
-      const { tryBuildMemoryVectorSink } = await import("@/lib/memory/runtime/build-deps")
-      const sink = await tryBuildMemoryVectorSink(config)
-      if (sink) {
-        await sink.upsert(existing.vectorDocId, text)
-        if (scope.isActive()) {
-          const { updateMemory } = await import("@/lib/db/memories")
-          if (scope.isActive()) {
-            await updateMemory(id, {
-              vectorDocId: existing.vectorDocId,
-              vectorTextHash: hashContent(text),
-            })
-          }
-        }
-      }
-    } catch {
-      // ignore — keep the Dexie update
-      if (scope.isActive()) {
-        const { noteMemoryVectorFailure } = await import("@/lib/memory/lifecycle/enqueue-reconcile")
-        if (scope.isActive()) noteMemoryVectorFailure()
-      }
-    }
+  if (text !== undefined && scope.isActive()) {
+    const [{ tryBuildMemoryVectorSink }, { syncMemoryVector }] = await Promise.all([
+      import("@/lib/memory/runtime/build-deps"),
+      import("@/lib/memory/runtime/vector-publication"),
+    ])
+    await syncMemoryVector({
+      memory: { id, text },
+      sink: await tryBuildMemoryVectorSink(config),
+      isActive: scope.isActive,
+    })
   }
   return {
     ok: true,

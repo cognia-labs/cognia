@@ -3212,7 +3212,11 @@
     "feedbackOutdatedShort": "Outdated",
     "feedbackWrongShort": "Not relevant",
     "archiveShort": "Archive",
-    "restoreShort": "Restore"
+    "restoreShort": "Restore",
+    "memoryLoadFailed": "Couldn't open the full memory",
+    "memoryGone": "This memory is no longer active",
+    "memoryChanged": "This memory changed while you were editing. It now says:",
+    "memoryChangedSaveAgain": "Save again to replace it with your version."
   },
   "steer": {
     "accepted": "Delivered",

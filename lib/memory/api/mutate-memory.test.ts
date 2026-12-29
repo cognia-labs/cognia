@@ -1,6 +1,7 @@
 import { updateExternalMemory, forgetExternalMemory } from "./mutate-memory"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
+import { memoryVectorDocId } from "@/lib/memory/runtime/vector-publication"
 
 const mockGetSettings = jest.fn()
 jest.mock("@/lib/db/settings", () => ({
@@ -9,9 +10,11 @@ jest.mock("@/lib/db/settings", () => ({
 
 const mockGetMemory = jest.fn()
 const mockUpdateMemory = jest.fn()
+const mockRecordVector = jest.fn(async (..._args: unknown[]) => ({ recorded: true }))
 jest.mock("@/lib/db/memories", () => ({
   getMemory: (...args: unknown[]) => mockGetMemory(...(args as [])),
   updateMemory: (...args: unknown[]) => mockUpdateMemory(...args),
+  recordMemoryVector: (...args: unknown[]) => mockRecordVector(...args),
 }))
 
 const mockVectorSink = jest.fn()
@@ -299,28 +302,25 @@ describe("updateExternalMemory", () => {
     const upsert = jest.fn().mockResolvedValue(undefined)
     mockVectorSink.mockResolvedValue({ upsert })
     await updateExternalMemory("m1", { text: "new text" })
-    expect(upsert).toHaveBeenCalledWith("m1", "new text")
-    expect(mockUpdateMemory).toHaveBeenLastCalledWith("m1", {
-      vectorDocId: "m1",
+    expect(upsert).toHaveBeenCalledWith(memoryVectorDocId("m1", "new text"), "new text")
+    expect(mockRecordVector).toHaveBeenLastCalledWith("m1", "new text", {
+      vectorDocId: memoryVectorDocId("m1", "new text"),
       vectorTextHash: hashContent("new text"),
     })
-    mockUpdateMemory.mockClear()
+    mockRecordVector.mockClear()
 
     mockVectorSink.mockResolvedValue({
       upsert: jest.fn().mockRejectedValue(new Error("vec down")),
     })
     expect(await updateExternalMemory("m1", { text: "again" })).toEqual({ ok: true, version: 4 })
-    expect(mockUpdateMemory).not.toHaveBeenCalled()
+    expect(mockRecordVector).not.toHaveBeenCalled()
   })
 
-  it("skips the vector sink for non-text patches and rows without a vector doc", async () => {
+  it("embeds nothing for a patch that leaves the text alone", async () => {
     await updateExternalMemory("m1", { importance: 5 })
     expect(mockVectorSink).not.toHaveBeenCalled()
-
-    mockGetMemory.mockResolvedValue({ ...ROW, id: "m2", vectorDocId: undefined })
-    await updateExternalMemory("m2", { text: "new" })
-    expect(mockVectorSink).not.toHaveBeenCalled()
   })
+
   it("treats a revision snapshot id as not_found (history is not editable)", async () => {
     mockGetMemory.mockResolvedValue({ ...SNAPSHOT })
     expect(await updateExternalMemory("snap1", { text: "rewrite history" })).toEqual({

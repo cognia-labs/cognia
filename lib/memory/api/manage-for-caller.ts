@@ -30,6 +30,7 @@ import type {
   ManageMemoryResult,
   ManageMemoryCommitContext,
 } from "@/lib/memory/control-plane/manage"
+import { isClearCommand, listClearTargets } from "@/lib/memory/control-plane/clear-targets"
 import { captureDatabaseScope } from "@/lib/db/schema"
 import { resolveMemoryCaller } from "./caller"
 import { MemoryPreWriteError } from "./store-memory"
@@ -63,7 +64,7 @@ type NamespaceRow = Pick<Memory, "scope" | "projectId" | "characterId" | "agentI
 
 /** The namespace a command would write a NEW row into, if it creates one. */
 function createdNamespace(command: ManageMemoryCommand): NamespaceRow | undefined {
-  if (command.kind === "create") {
+  if (command.kind === "create" || command.kind === "import") {
     return {
       scope: command.scope ?? "global",
       projectId: command.projectId,
@@ -88,6 +89,7 @@ function touchedIds(command: ManageMemoryCommand): string[] {
   switch (command.kind) {
     case "create":
     case "clear":
+    case "clear-history":
       return []
     case "resolve-conflict":
       return [command.keepId, command.dropId]
@@ -138,7 +140,7 @@ export async function manageMemoryForCaller(
     const isProceduralOrQuarantined = (row: Memory | undefined) =>
       row?.type === "procedural" || row?.trustState === "quarantined"
     if (
-      (command.kind === "create" && command.type === "procedural") ||
+      ((command.kind === "create" || command.kind === "import") && command.type === "procedural") ||
       (command.kind === "review" &&
         command.status === "verified" &&
         isProceduralOrQuarantined(touched.get(command.id))) ||
@@ -322,14 +324,15 @@ export async function manageMemoryForCaller(
     commitEnvelope?: ManageMemoryCommitContext["commit"],
     opKey?: string
   ): Promise<ManageMemoryForCallerResult> {
-    if (next.kind !== "clear" || (!namespaces && caller.pairedReader === undefined)) {
+    if (!isClearCommand(next) || (!namespaces && caller.pairedReader === undefined)) {
       try {
         scope.assertActive()
         const needsContext =
           Boolean(commitEnvelope) ||
           Boolean(opKey) ||
           caller.pairedReader !== undefined ||
-          next.kind === "create"
+          next.kind === "create" ||
+          next.kind === "import"
         return await (needsContext
           ? manageMemory(next, {
               ...(commitEnvelope ? { commit: commitEnvelope } : {}),
@@ -341,20 +344,14 @@ export async function manageMemoryForCaller(
       } catch (error) {
         // clear catches every per-row write failure as partial_failure. Its
         // only escaping failure is the initial list, before any delete.
-        if (next.kind === "clear" && !commitEntered) throw new MemoryPreWriteError(error)
+        if (isClearCommand(next) && !commitEntered) throw new MemoryPreWriteError(error)
         throw error
       }
     }
     // A restricted or member device clears only what it may see.
-    const rows = await memDb
-      .listMemories(
-        next.query?.status === "invalidated"
-          ? { ...next.query, includeRevisions: true }
-          : next.query
-      )
-      .catch((error) => {
-        throw new MemoryPreWriteError(error)
-      })
+    const rows = await listClearTargets(next).catch((error) => {
+      throw new MemoryPreWriteError(error)
+    })
     scope.assertActive()
     let allowed = rows.filter((row) => memoryRowWithinNamespaces(row, namespaces))
     if (caller.pairedReader !== undefined && allowed.length > 0) {
@@ -362,14 +359,12 @@ export async function manageMemoryForCaller(
       scope.assertActive()
       allowed = await filterPairedMemories(allowed, caller.pairedReader)
     }
-    const allowedIds = new Set(allowed.map((row) => row.id))
-    const targetRows = allowed.filter((row) => !(row.revisionOf && allowedIds.has(row.revisionOf)))
     if (commitEnvelope) {
-      const targetIds = targetRows.map((row) => row.id)
-      const ownerIds = targetRows.filter((row) => row.revisionOf === undefined).map((row) => row.id)
+      const targetIds = allowed.map((row) => row.id)
+      const ownerIds = allowed.filter((row) => row.revisionOf === undefined).map((row) => row.id)
       const vectorDocIds = [
         ...new Set(
-          targetRows
+          allowed
             .filter((row) => row.revisionOf === undefined)
             .map((row) => row.vectorDocId ?? row.id)
         ),
@@ -382,7 +377,7 @@ export async function manageMemoryForCaller(
           const { appendMemoryAuditEvent } = await import("@/lib/db/memory-governance")
           await appendMemoryAuditEvent({
             action: "deleted",
-            reason: "user_clear",
+            reason: next.kind === "clear" ? "user_clear" : "user_clear_history",
             metadata: { operationKey: opKey, cleared: true, clearedCount },
           })
         }
@@ -398,7 +393,7 @@ export async function manageMemoryForCaller(
             temporary: false,
           })
           await sink?.delete(vectorDocIds)
-          if (!sink && targetRows.some((row) => Boolean(row.vectorDocId))) {
+          if (!sink && allowed.some((row) => Boolean(row.vectorDocId))) {
             const { noteMemoryVectorFailure } =
               await import("@/lib/memory/lifecycle/enqueue-reconcile")
             noteMemoryVectorFailure()
@@ -423,10 +418,14 @@ export async function manageMemoryForCaller(
     }
     let clearedCount = 0
     const failedIds: string[] = []
-    for (const row of targetRows) {
+    for (const row of allowed) {
       scope.assertActive()
       try {
         scope.assertActive()
+        if (row.revisionOf !== undefined) {
+          clearedCount += await memDb.hardDeleteMemories([row.id])
+          continue
+        }
         const deleted = await manageMemory({ kind: "delete", id: row.id })
         if (deleted.ok) clearedCount += 1
         else if (deleted.reason !== "not_found") failedIds.push(row.id)

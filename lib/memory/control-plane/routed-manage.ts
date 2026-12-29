@@ -89,7 +89,7 @@ function gateCommand(
   command: ManageMemoryCommand,
   gate: (raw: string) => string | null
 ): ManageMemoryCommand | "pii_blocked" {
-  if (command.kind === "create") {
+  if (command.kind === "create" || command.kind === "import") {
     const text = gate(command.text)
     return text ? { ...command, text } : "pii_blocked"
   }

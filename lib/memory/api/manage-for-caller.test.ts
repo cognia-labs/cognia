@@ -334,6 +334,20 @@ describe("manageMemoryForCaller", () => {
     expect(mockManage).toHaveBeenCalledWith({ kind: "delete", id: "w1" })
   })
 
+  it("narrows a restricted history clear to the memories the device may see", async () => {
+    restrictToWorkspace("p1")
+    for (const projectId of ["p1", "p2"]) {
+      await createMemory(row({ id: projectId, scope: "workspace", projectId, text: "first" }))
+      await updateMemory(projectId, { text: "second", bumpVersion: true })
+    }
+    await expect(
+      manageMemoryForCaller({ kind: "clear-history" }, { caller: device })
+    ).resolves.toEqual({ ok: true, clearedCount: 1 })
+    expect(await listMemoryRevisions("p1")).toHaveLength(0)
+    expect(await listMemoryRevisions("p2")).toHaveLength(1)
+    expect((await getMemory("p1"))?.text).toBe("second")
+  })
+
   it("passes an unrestricted clear straight through", async () => {
     mockManage.mockResolvedValueOnce({ ok: true, clearedCount: 4 })
     await expect(

@@ -67,9 +67,6 @@ export interface MemoryCreateInput {
   agentId?: string
   branch?: string
   pathPattern?: string
-  reviewStatus?: Memory["reviewStatus"]
-  trustState?: Memory["trustState"]
-  sensitivity?: Memory["sensitivity"]
 }
 
 export interface UseMemoryConsoleOptions {
@@ -88,7 +85,7 @@ export function useMemoryConsole({
 }: UseMemoryConsoleOptions = {}) {
   const t = useTranslations("memory.panel")
   const tBulk = useTranslations("memory.bulk")
-  const { run, authority } = useMemoryCommand()
+  const { run, send, authority } = useMemoryCommand()
 
   const memoriesQuery = useLiveQueryState(() => listMemories({}), [])
   const all = memoriesQuery.data ?? EMPTY_MEMORIES
@@ -387,6 +384,7 @@ export function useMemoryConsole({
   return {
     authority,
     run,
+    send,
     // data
     all,
     isLoading: memoriesQuery.isLoading,

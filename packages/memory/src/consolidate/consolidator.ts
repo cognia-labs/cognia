@@ -10,8 +10,13 @@
  * agent.ts` and the version/ACL discipline from the agent-team shared-memory
  * orchestrator.
  *
- * Dependency-injected + fail-safe: a parse/LLM failure for a candidate defaults
- * to NOOP (never a destructive guess).
+ * Dependency-injected + fail-safe: a parse/LLM failure for a candidate takes the
+ * caller's failure mode (never a destructive guess), and a similarity lookup
+ * that fails rejects instead of passing for "nothing similar".
+ *
+ * The judge is slow and the user is not waiting for it, so its verdict is about
+ * the wording it was shown. A target reworded in the meantime is judged once
+ * more; if it changes again, the candidate goes to review.
  */
 
 import { extractJson } from "@cognia/primitives/extract-json"
@@ -104,23 +109,33 @@ export interface ConsolidationCandidate extends MemoryCandidate {
 }
 
 export type ConsolidationReviewReason =
-  "update_denied" | "forget_denied" | "target_moved" | "target_unavailable"
+  "update_denied" | "forget_denied" | "target_moved" | "target_changed" | "target_unavailable"
 
 export type ConsolidationMutationResult =
   { ok: true } | { ok: false; reason: ConsolidationReviewReason }
 
 export interface ConsolidationTargetGuard {
   expected: MemoryConsolidationNamespace
+  /** The wording the decision was made about. Absent for a write that decides nothing about it. */
+  judged?: Pick<Memory, "version" | "text">
   permissions?: ConsolidationPermissions
 }
 
 export interface ConsolidateDeps {
   client: LlmClient
-  /** Top-k active memories similar to the candidate (same scope/reader). */
+  /**
+   * Top-k active memories similar to the candidate (same scope/reader). An empty
+   * list means there are none; a lookup that could not run must reject.
+   */
   findSimilar: (
     candidate: MemoryCandidate,
     namespace: MemoryConsolidationNamespace
   ) => Promise<Memory[]>
+  /**
+   * The target as stored now. Read after the judge answers, so a verdict about a
+   * wording the user has since changed is thrown away before anything is written.
+   */
+  readTarget?: (id: string) => Promise<Memory | undefined>
   /** ADD — create + persist a new memory; returns the row. */
   persist: (input: PersistMemoryInput) => Promise<Memory>
   /** UPDATE — replace text + bump version; project claims also refresh provenance. */
@@ -278,7 +293,7 @@ export interface MemoryConsolidationNamespace {
 
 /** Strict equality prevents a similarity hit from mutating a broader namespace. */
 export function sameMemoryNamespace(
-  memory: Memory,
+  memory: MemoryConsolidationNamespace,
   namespace: MemoryConsolidationNamespace
 ): boolean {
   return (
@@ -291,6 +306,13 @@ export function sameMemoryNamespace(
   )
 }
 
+function sameWording(
+  current: Pick<Memory, "version" | "text">,
+  judged: Pick<Memory, "version" | "text">
+): boolean {
+  return current.version === judged.version && current.text === judged.text
+}
+
 /** Must be called on a fresh row inside the transaction performing the mutation. */
 export function checkConsolidationTarget(
   current: Memory | undefined,
@@ -301,6 +323,8 @@ export function checkConsolidationTarget(
   // Owner callers without permissions still need this check: the judge reasoned
   // about the old namespace, so even an owner must review a moved target again.
   if (!sameMemoryNamespace(current, guard.expected)) return { ok: false, reason: "target_moved" }
+  if (guard.judged && !sameWording(current, guard.judged))
+    return { ok: false, reason: "target_changed" }
   const permissions = guard.permissions
   if (
     permissions &&
@@ -471,31 +495,44 @@ export async function deferConsolidationForReview(
   return { op: "CONFLICT", memory, targetId, candidate, reason }
 }
 
+/** One verdict on the wording first shown, one on whatever replaced it. */
+const MAX_JUDGEMENTS = 2
+
 export async function consolidate(
   input: ConsolidateInput,
   deps: ConsolidateDeps
 ): Promise<{ applied: ConsolidationOp[] }> {
   const applied: ConsolidationOp[] = []
-
   for (const candidate of input.candidates) {
     if (!candidate.text.trim() || !hasNoLeakingPii(candidate.text)) continue
-    const namespace: MemoryConsolidationNamespace = {
-      scope: input.scope,
-      characterId: input.scope === "character" ? input.characterId : undefined,
-      projectId: input.projectId,
-      agentId: input.scope === "agent" ? input.agentId : undefined,
-      branch: input.branch,
-      pathPattern: input.pathPattern,
-    }
-    const similar = (await deps.findSimilar(candidate, namespace).catch(() => []))
+    applied.push(...(await consolidateCandidate(candidate, input, deps)))
+  }
+  return { applied }
+}
+
+async function consolidateCandidate(
+  candidate: ConsolidationCandidate,
+  input: ConsolidateInput,
+  deps: ConsolidateDeps
+): Promise<ConsolidationOp[]> {
+  const namespace: MemoryConsolidationNamespace = {
+    scope: input.scope,
+    characterId: input.scope === "character" ? input.characterId : undefined,
+    projectId: input.projectId,
+    agentId: input.scope === "agent" ? input.agentId : undefined,
+    branch: input.branch,
+    pathPattern: input.pathPattern,
+  }
+
+  for (let judgement = 1; ; judgement += 1) {
+    const mayJudgeAgain = judgement < MAX_JUDGEMENTS
+    const similar = (await deps.findSimilar(candidate, namespace))
       .filter((memory) => hasNoLeakingPii(memory.text))
       .map((memory) => ({ ...memory }))
 
     // No neighbors → unambiguous ADD, no LLM call needed.
     if (similar.length === 0) {
-      const memory = await persistCandidate(candidate, input, deps)
-      applied.push({ op: "ADD", memory, candidate })
-      continue
+      return [{ op: "ADD", memory: await persistCandidate(candidate, input, deps), candidate }]
     }
 
     let decision: RawDecision
@@ -507,37 +544,49 @@ export async function consolidate(
       })
       decision = extractJson<RawDecision>(raw)
     } catch {
-      applied.push(await failClosed(candidate, input, deps, "judge_unavailable"))
-      continue
+      return [await failClosed(candidate, input, deps, "judge_unavailable")]
     }
 
     const op = typeof decision.op === "string" ? decision.op.toUpperCase() : "NOOP"
-    const targetId =
-      typeof decision.targetId === "string" && similar.some((m) => m.id === decision.targetId)
-        ? decision.targetId
+    const target =
+      typeof decision.targetId === "string"
+        ? similar.find((memory) => memory.id === decision.targetId)
         : undefined
+    const targetId = target?.id
 
-    const target = similar.find((memory) => memory.id === targetId)
+    if (op === "NOOP") return [targetId ? { op: "NOOP", targetId } : { op: "NOOP" }]
+    if (op === "ADD") {
+      return [{ op: "ADD", memory: await persistCandidate(candidate, input, deps), candidate }]
+    }
+    if (!target || !targetId || (op !== "UPDATE" && op !== "DELETE" && op !== "CONFLICT")) {
+      // An UPDATE/DELETE/CONFLICT whose targetId was missing or hallucinated
+      // (not in the candidate set), or an operation name we do not recognise.
+      // The judge decided nothing usable, so this takes the configured failure
+      // mode — never a silent drop, which would lose a genuinely new fact.
+      return [await failClosed(candidate, input, deps, "unresolvable_target")]
+    }
+
+    if (mayJudgeAgain) {
+      const live = await deps.readTarget?.(targetId)
+      if (live && !sameWording(live, target)) continue
+    }
+
     const guard: ConsolidationTargetGuard = {
-      expected: target ?? namespace,
+      expected: target,
+      judged: { version: target.version, text: target.text },
       permissions: input.permissions,
     }
-    const canMutate = (operation: "update" | "forget") =>
-      !input.permissions ||
-      (!!target &&
-        (operation === "update" ? input.permissions.canUpdate : input.permissions.canForget) &&
-        input.permissions.scopeAllowed(operation, target.scope))
+    const operation = op === "DELETE" ? "forget" : "update"
     if (
-      targetId &&
-      (op === "UPDATE" || op === "DELETE" || op === "CONFLICT") &&
-      !canMutate(op === "DELETE" ? "forget" : "update")
+      input.permissions &&
+      (!(operation === "update" ? input.permissions.canUpdate : input.permissions.canForget) ||
+        !input.permissions.scopeAllowed(operation, target.scope))
     ) {
-      const reason = op === "DELETE" ? "forget_denied" : "update_denied"
-      applied.push(await deferConsolidationForReview(candidate, input, deps, targetId, reason))
-      continue
+      const reason = operation === "forget" ? "forget_denied" : "update_denied"
+      return [await deferConsolidationForReview(candidate, input, deps, targetId, reason)]
     }
 
-    if (op === "UPDATE" && targetId) {
+    if (op === "UPDATE") {
       const mergedText =
         typeof decision.mergedText === "string" && decision.mergedText.trim()
           ? hasNoLeakingPii(decision.mergedText.trim())
@@ -547,62 +596,41 @@ export async function consolidate(
       const result = candidate.projectClaim
         ? await deps.update(targetId, mergedText, guard, candidate)
         : await deps.update(targetId, mergedText, guard)
-      applied.push(
-        result.ok
-          ? { op: "UPDATE", targetId, ...(candidate.projectClaim ? { candidate } : {}) }
-          : await deferConsolidationForReview(candidate, input, deps, targetId, result.reason)
-      )
-    } else if (op === "DELETE" && targetId) {
-      // Start review-only. The dep promotes this row atomically with target
-      // invalidation, so a refused write (or a crash) cannot leave a live duplicate.
-      const draft = await persistCandidate(candidate, input, deps, {
-        reviewStatus: "conflict",
-        conflictWithIds: [targetId],
-      })
+      if (result.ok) {
+        return [{ op: "UPDATE", targetId, ...(candidate.projectClaim ? { candidate } : {}) }]
+      }
+      if (result.reason === "target_changed" && mayJudgeAgain) continue
+      return [await deferConsolidationForReview(candidate, input, deps, targetId, result.reason)]
+    }
+
+    // Both remaining operations start review-only. DELETE's dep promotes this
+    // row atomically with the target's invalidation, so a refused write (or a
+    // crash) cannot leave a live duplicate.
+    const draft = await persistCandidate(candidate, input, deps, {
+      reviewStatus: "conflict",
+      conflictWithIds: [targetId],
+    })
+    if (op === "DELETE") {
       const result = await deps.invalidate(targetId, draft, guard)
       if (!result.ok) {
-        applied.push(
-          await deferConsolidationForReview(candidate, input, deps, targetId, result.reason, draft)
-        )
-      } else {
-        applied.push({ op: "DELETE", targetId })
-        applied.push({
+        return [
+          await deferConsolidationForReview(candidate, input, deps, targetId, result.reason, draft),
+        ]
+      }
+      return [
+        { op: "DELETE", targetId },
+        {
           op: "ADD",
           memory: { ...draft, reviewStatus: "unreviewed", conflictWithIds: [] },
           candidate,
-        })
-      }
-    } else if (op === "CONFLICT" && targetId) {
-      const memory = await persistCandidate(candidate, input, deps, {
-        reviewStatus: "conflict",
-        conflictWithIds: [targetId],
-      })
-      const result = await deps.markConflict?.(targetId, memory.id, guard)
-      applied.push(
-        result && !result.ok
-          ? await deferConsolidationForReview(
-              candidate,
-              input,
-              deps,
-              targetId,
-              result.reason,
-              memory
-            )
-          : { op: "CONFLICT", memory, targetId, candidate }
-      )
-    } else if (op === "NOOP") {
-      applied.push(targetId ? { op: "NOOP", targetId } : { op: "NOOP" })
-    } else if (op === "ADD") {
-      const memory = await persistCandidate(candidate, input, deps)
-      applied.push({ op: "ADD", memory, candidate })
-    } else {
-      // An UPDATE/DELETE/CONFLICT whose targetId was missing or hallucinated
-      // (not in the candidate set), or an operation name we do not recognise.
-      // The judge decided nothing usable, so this takes the configured failure
-      // mode — never a silent drop, which would lose a genuinely new fact.
-      applied.push(await failClosed(candidate, input, deps, "unresolvable_target"))
+        },
+      ]
     }
+    const result = await deps.markConflict?.(targetId, draft.id, guard)
+    return [
+      result && !result.ok
+        ? await deferConsolidationForReview(candidate, input, deps, targetId, result.reason, draft)
+        : { op: "CONFLICT", memory: draft, targetId, candidate },
+    ]
   }
-
-  return { applied }
 }

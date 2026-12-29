@@ -17,6 +17,7 @@ const mockRestoreRevision = jest.fn()
 const mockRestoreArchived = jest.fn()
 const mockMoveNamespace = jest.fn()
 const mockMarkTombstonesScrubbed = jest.fn(async (..._args: unknown[]) => undefined)
+const mockRecordVector = jest.fn(async (..._args: unknown[]) => ({ recorded: true }))
 const mockScrubSources = jest.fn(async (..._args: unknown[]) => 0)
 
 jest.mock("@/lib/memory/api/store-memory", () => ({
@@ -28,6 +29,7 @@ jest.mock("@/lib/db/messages", () => ({
 jest.mock("@/lib/db/memories", () => ({
   getMemory: (...args: unknown[]) => mockGet(...args),
   updateMemory: (...args: unknown[]) => mockUpdate(...args),
+  recordMemoryVector: (...args: unknown[]) => mockRecordVector(...args),
   setMemoryPinned: (...args: unknown[]) => mockPin(...args),
   hardDeleteMemory: (...args: unknown[]) => mockDelete(...args),
   invalidateMemory: (...args: unknown[]) => mockInvalidate(...args),
@@ -66,6 +68,7 @@ jest.mock("@/lib/db/governance-ledger", () => ({
 import { manageMemory } from "./manage"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { getSettings } from "@/lib/db/settings"
+import { memoryVectorDocId } from "@/lib/memory/runtime/vector-publication"
 
 const getSettingsMock = getSettings as jest.Mock
 
@@ -119,8 +122,8 @@ describe("manageMemory", () => {
     expect(mockEvidence).toHaveBeenCalledWith(expect.objectContaining({ memoryId: "m1" }))
     expect(result).toMatchObject({ ok: true, piiRedacted: true })
     const [, text] = mockSinkUpsert.mock.calls[0]
-    expect(mockUpdate).toHaveBeenLastCalledWith("m1", {
-      vectorDocId: "m1",
+    expect(mockRecordVector).toHaveBeenLastCalledWith("m1", text, {
+      vectorDocId: memoryVectorDocId("m1", text),
       vectorTextHash: hashContent(text),
     })
   })
@@ -269,7 +272,10 @@ describe("manageMemory", () => {
         reviewStatus: "verified",
       })
     )
-    expect(mockSinkUpsert).toHaveBeenCalledWith("vec-a", "User migrated from npm to pnpm in 2026")
+    expect(mockSinkUpsert).toHaveBeenCalledWith(
+      memoryVectorDocId("a", "User migrated from npm to pnpm in 2026"),
+      "User migrated from npm to pnpm in 2026"
+    )
     expect(mockEvidence).toHaveBeenCalledWith(
       expect.objectContaining({ memoryId: "a", sourceId: "conflict-merge:a:b" })
     )
@@ -371,12 +377,7 @@ describe("manageMemory", () => {
   })
 
   it("continues a partial clear and counts only successful owner deletions", async () => {
-    mockList.mockResolvedValue([
-      { id: "m1" },
-      { id: "history", revisionOf: "m1" },
-      { id: "m2" },
-      { id: "m3" },
-    ])
+    mockList.mockResolvedValue([{ id: "m1" }, { id: "m2" }, { id: "m3" }])
     mockGet.mockImplementation(async (id) => ({ id, version: 1 }))
     mockDelete.mockRejectedValueOnce(new Error("storage unavailable"))
     await expect(manageMemory({ kind: "clear" })).resolves.toEqual({
@@ -422,8 +423,8 @@ describe("manageMemory", () => {
     mockList.mockResolvedValue([{ id: "i1" }, { id: "i2" }, { id: "i3" }])
     mockGet.mockImplementation(async (id) => ({ id, version: 1 }))
     const result = await manageMemory({ kind: "clear", query: { status: "invalidated" } })
-    // Clearing forgotten memories also clears revision history.
-    expect(mockList).toHaveBeenCalledWith({ status: "invalidated", includeRevisions: true })
+    // Snapshots of active memories are invalidated rows too: they must not be listed.
+    expect(mockList).toHaveBeenCalledWith({ status: "invalidated" })
     expect(result).toEqual({ ok: true, clearedCount: 3 })
   })
 })
@@ -530,7 +531,10 @@ describe("manageMemory restore-revision", () => {
     const result = await manageMemory({ kind: "restore-revision", id: "m1", revisionId: "snap1" })
     expect(result).toEqual({ ok: true, memoryId: "m1" })
     expect(mockRestoreRevision).toHaveBeenCalledWith("m1", "snap1")
-    expect(mockSinkUpsert).toHaveBeenCalledWith("vec-m1", "older wording")
+    expect(mockSinkUpsert).toHaveBeenCalledWith(
+      memoryVectorDocId("m1", "older wording"),
+      "older wording"
+    )
     expect(mockEvidence).toHaveBeenCalledWith(
       expect.objectContaining({
         memoryId: "m1",
@@ -548,16 +552,10 @@ describe("manageMemory restore-revision", () => {
     })
   })
 
-  it("falls back to the memory id as the vector doc id when the row was never indexed", async () => {
-    mockGet.mockResolvedValue({ id: "m1", text: "current", version: 3 })
-    await manageMemory({ kind: "restore-revision", id: "m1", revisionId: "snap1" })
-    expect(mockSinkUpsert).toHaveBeenCalledWith("m1", "older wording")
-  })
-
   it("skips the embedder when the restored text would leak PII, but still restores", async () => {
     mockRestoreRevision.mockResolvedValue({
       ok: true,
-      memory: { id: "m1", text: "mail bob@example.com", version: 4 },
+      memory: { id: "m1", text: "mail bob@example.com", version: 4, vectorDocId: "vec-m1" },
     })
     const result = await manageMemory({ kind: "restore-revision", id: "m1", revisionId: "snap1" })
     expect(result).toEqual({ ok: true, memoryId: "m1" })
@@ -637,7 +635,10 @@ describe("manageMemory restore (un-archive)", () => {
       memoryId: "m1",
     })
     expect(mockRestoreArchived).toHaveBeenCalledWith("m1")
-    expect(mockSinkUpsert).toHaveBeenCalledWith("vec-m1", "archived fact")
+    expect(mockSinkUpsert).toHaveBeenCalledWith(
+      memoryVectorDocId("m1", "archived fact"),
+      "archived fact"
+    )
     expect(mockAudit).toHaveBeenCalledWith({ action: "restored", memoryId: "m1", reason: "user" })
   })
 

@@ -51,6 +51,7 @@ import {
   estimateMessageTokens,
   DEFAULT_WINDOW_MAX_TOKENS,
 } from "@cognia/memory/write"
+import { syncMemoryVector } from "@/lib/memory/runtime/vector-publication"
 import { withConsolidationTarget } from "./guarded-consolidation-write"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
@@ -605,34 +606,33 @@ export async function buildProjectMiningDeps(
     },
     findSimilar: async (candidate, namespace) => {
       if (!memDeps) return []
-      const hits = await memoryEngine
-        .retrieve(
-          {
-            queryText: candidate.text,
-            reader: { ...namespace, path: namespace.pathPattern },
-            topK: 5,
-            relevanceFloor: 0,
-            types: [candidate.type],
-            // CROSS-CORPUS GUARD. Without it the judge can be shown a personal
-            // memory and answer UPDATE, rewriting a fact the user stated about
-            // themselves with a fact mined about their repo — and the rewritten
-            // row keeps its personal identity, so it goes on rendering under
-            // "What you remember about the user". This is the write-side twin of
-            // the retriever's `claimFilter` partition.
-            claimFilter: "project-only",
-            // A similarity lookup for the judge, not a recall: the user's recall
-            // preferences (LLM rerank, session routing, belief weight) do not apply.
-            rerank: false,
-            sessionRecallRouting: false,
-            beliefRankingWeight: 0,
-          },
-          withPersonalMemoryVisibility(memDeps)
-        )
-        .catch(() => [])
+      const hits = await memoryEngine.retrieve(
+        {
+          queryText: candidate.text,
+          reader: { ...namespace, path: namespace.pathPattern },
+          topK: 5,
+          relevanceFloor: 0,
+          types: [candidate.type],
+          // CROSS-CORPUS GUARD. Without it the judge can be shown a personal
+          // memory and answer UPDATE, rewriting a fact the user stated about
+          // themselves with a fact mined about their repo — and the rewritten
+          // row keeps its personal identity, so it goes on rendering under
+          // "What you remember about the user". This is the write-side twin of
+          // the retriever's `claimFilter` partition.
+          claimFilter: "project-only",
+          // A similarity lookup for the judge, not a recall: the user's recall
+          // preferences (LLM rerank, session routing, belief weight) do not apply.
+          rerank: false,
+          sessionRecallRouting: false,
+          beliefRankingWeight: 0,
+        },
+        withPersonalMemoryVisibility(memDeps)
+      )
       return hits
         .map((hit) => hit.memory)
         .filter((memory) => sameMemoryNamespace(memory, namespace))
     },
+    readTarget: (id) => memDb.getMemory(id),
     persist: async (pInput) => {
       const row = await write(async () => {
         const created = await memDb.createMemory(pInput)
@@ -666,21 +666,7 @@ export async function buildProjectMiningDeps(
         }
         return created
       })
-      if (vectorSink && hasNoLeakingPii(row.text)) {
-        try {
-          await vectorSink.upsert(row.id, row.text)
-          await write(() =>
-            withConsolidationTarget(row.id, { expected: row }, "update", () =>
-              memDb.updateMemory(row.id, {
-                vectorDocId: row.id,
-                vectorTextHash: hashContent(row.text),
-              })
-            )
-          )
-        } catch {
-          // BM25 recall still works without the vector.
-        }
-      }
+      await syncMemoryVector({ memory: row, sink: vectorSink, write })
       return row
     },
     update: async (id, text, guard, candidate) => {
@@ -714,18 +700,7 @@ export async function buildProjectMiningDeps(
         return updated
       })
       if (!result.ok) return result
-      if (vectorSink) {
-        try {
-          await vectorSink.upsert(id, text)
-          await write(() =>
-            withConsolidationTarget(id, guard, "update", () =>
-              memDb.updateMemory(id, { vectorDocId: id, vectorTextHash: hashContent(text) })
-            )
-          )
-        } catch {
-          // ignore — keep the Dexie update
-        }
-      }
+      await syncMemoryVector({ memory: { id, text }, sink: vectorSink, write })
       return result
     },
     invalidate: (id, replacement, guard) =>

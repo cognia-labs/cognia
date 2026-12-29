@@ -8,7 +8,13 @@ import {
   getMemoryJob,
 } from "@/lib/db/memory-governance"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
-import { createMemory, getMemory, moveMemoryToNamespace, updateMemory } from "@/lib/db/memories"
+import {
+  createMemory,
+  getMemory,
+  listActiveForReader,
+  moveMemoryToNamespace,
+  updateMemory,
+} from "@/lib/db/memories"
 import { buildAutoExtractionDeps } from "@/lib/memory/write/run-memory-extraction"
 import {
   consolidate,
@@ -23,6 +29,7 @@ import type {
 import { DEFAULT_MEMORY_CONFIG, type Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { drainMemoryJobs, processMemoryJob } from "./job-worker"
 import { revokeClaimsForDeletedSession } from "./claim-deletion-closure"
+import { memoryVectorDocId } from "@/lib/memory/runtime/vector-publication"
 
 const mockGetSettings = jest.fn()
 const mockBuildVectorReader = jest.fn()
@@ -92,9 +99,10 @@ beforeEach(async () => {
     consolidate: (input: ConsolidateInput) => mockConsolidateProjectClaims(input),
   }))
   mockListVectorIds.mockResolvedValue([])
-  mockUpsert.mockImplementation(async (id: string, text: string) => {
+  mockRetrieveMemories.mockResolvedValue([])
+  mockUpsert.mockImplementation(async (docId: string, text: string) => {
     expect(Dexie.currentTransaction).toBeNull()
-    expect(await getDb().memories.get(id)).toMatchObject({ text })
+    expect(await getDb().memories.get(docId.split(":")[0]!)).toMatchObject({ text })
   })
   await getDb().sessions.put({ id: "source", transcriptRevision: 0 } as never)
   await getDb().messages.bulkPut([
@@ -120,7 +128,7 @@ const reply = JSON.stringify({
   memories: [{ type: "semantic", text: "The user uses pnpm", importance: 6 }],
 })
 
-async function enqueue() {
+async function enqueue(over: Partial<Parameters<typeof enqueueMemoryJob>[0]> = {}) {
   return enqueueMemoryJob({
     dedupeKey: "turn-extraction:source:turn:2",
     kind: "turn-extraction",
@@ -128,10 +136,33 @@ async function enqueue() {
     scope: "global",
     provenance: "user",
     evidenceIds: [],
+    ...over,
   })
 }
 
 describe("durable turn-extraction persistence", () => {
+  it.each([
+    ["global", { p1: 1, p2: 1, none: 1 }],
+    ["workspace", { p1: 1, p2: 0, none: 0 }],
+  ] as const)(
+    "a %s fact learned in a workspace is recalled where an explicit one would be",
+    async (scope, expected) => {
+      await getDb().sessions.update("source", { projectId: "p1" })
+      const job = await enqueue({ scope, projectId: "p1" })
+      mockComplete.mockResolvedValueOnce(reply)
+      await drainMemoryJobs()
+      expect((await getDb().memoryJobs.get(job.id))?.status).toBe("succeeded")
+
+      const recalled = async (projectId?: string) =>
+        (await listActiveForReader({ projectId })).length
+      expect({
+        p1: await recalled("p1"),
+        p2: await recalled("p2"),
+        none: await recalled(),
+      }).toEqual(expected)
+    }
+  )
+
   it.each(["outside", "inside"])(
     "fences exactly the recent extractor window when a message %s it is deleted",
     async (position) => {
@@ -266,7 +297,7 @@ describe("durable turn-extraction persistence", () => {
     const [memory] = await getDb().memories.toArray()
     expect(memory).toMatchObject({
       text: "The user uses pnpm",
-      vectorDocId: memory.id,
+      vectorDocId: memoryVectorDocId(memory.id, memory.text),
       vectorTextHash: hashContent(memory.text),
     })
     expect(mockUpsert).toHaveBeenCalledTimes(1)
@@ -508,7 +539,7 @@ describe("durable turn-extraction persistence", () => {
     expect(await getMemory("indexed")).not.toHaveProperty("vectorTextHash")
     await processMemoryJob({ ...(await enqueue()), kind: "vector-reconcile" })
     expect(await getMemory("indexed")).toMatchObject({ vectorTextHash: hashContent(newText) })
-    expect(mockUpsert).toHaveBeenLastCalledWith("indexed", newText)
+    expect(mockUpsert).toHaveBeenLastCalledWith(memoryVectorDocId("indexed", newText), newText)
     // A later text edit, without any vector transport, still exposes drift.
     await updateMemory("indexed", { text: "The user uses bun" })
     expect(await getMemory("indexed")).not.toHaveProperty("vectorTextHash")
@@ -527,7 +558,7 @@ describe("durable turn-extraction persistence", () => {
       vectorDocId: "indexed",
       vectorTextHash: hashContent(textA),
     })
-    const vectors = new Map([[existing.id, textA]])
+    const vectors = new Map<string, string>()
     mockBuildMemoryDeps.mockResolvedValue({})
     mockRetrieveMemories.mockResolvedValue([{ memory: existing }])
     mockComplete
@@ -544,7 +575,10 @@ describe("durable turn-extraction persistence", () => {
     await drainMemoryJobs({ workerId: "worker", maxJobs: 1 })
     expect(await getMemoryJob(job.id)).toMatchObject({ status: "cancelled" })
     expect(await getMemory(existing.id)).toMatchObject({ text: textB })
-    expect(vectors.get(existing.id)).toBe(textB)
+    expect([...vectors.values()]).toEqual([textB])
+    // B is stored, but nothing points at it.
+    expect(await getMemory(existing.id)).toMatchObject({ vectorDocId: existing.id })
+    expect(await getMemory(existing.id)).not.toHaveProperty("vectorTextHash")
 
     // A manual edit has no vector transport. It must not revive A's old receipt.
     await updateMemory(existing.id, { text: textA })
@@ -557,9 +591,11 @@ describe("durable turn-extraction persistence", () => {
       status: "succeeded",
       resultCode: "vectors_reconciled",
     })
-    expect(mockUpsert).toHaveBeenLastCalledWith(existing.id, textA)
-    expect(vectors.get(existing.id)).toBe(textA)
-    expect((await getMemory(existing.id))?.vectorTextHash).toBe(hashContent(textA))
+    expect(await getMemory(existing.id)).toMatchObject({
+      vectorDocId: memoryVectorDocId(existing.id, textA),
+      vectorTextHash: hashContent(textA),
+    })
+    expect(vectors.get(memoryVectorDocId(existing.id, textA))).toBe(textA)
   })
 })
 

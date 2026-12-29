@@ -3212,7 +3212,11 @@
     "feedbackOutdatedShort": "已过时",
     "feedbackWrongShort": "不适用",
     "archiveShort": "归档",
-    "restoreShort": "恢复"
+    "restoreShort": "恢复",
+    "memoryLoadFailed": "无法打开完整记忆",
+    "memoryGone": "这条记忆已不再使用",
+    "memoryChanged": "编辑期间这条记忆被修改过，现在的内容是：",
+    "memoryChangedSaveAgain": "再次保存会用你的版本替换它。"
   },
   "steer": {
     "accepted": "已送达",

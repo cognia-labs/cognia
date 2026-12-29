@@ -32,6 +32,7 @@ import {
 } from "@/lib/db/memories"
 import { createBedrockSidecarEmbeddingModel } from "@/lib/ai/providers/sidecar-models"
 import type { EmbeddingConfig } from "@cognia/provider-embedding/embedding"
+import { hasCurrentVector } from "@cognia/memory/retrieve"
 import { isLocalEmbeddingProvider } from "@cognia/rag"
 import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import { hasNoLeakingPii } from "@cognia/redact"
@@ -453,11 +454,11 @@ export async function tryBuildMemoryDeps(
 export interface MemoryVectorReader {
   /**
    * Stored vectors for the given memories, keyed by MEMORY id. Rows without a
-   * vector, or whose vector is empty / non-finite / of a different dimension
+   * vector of their current text, or whose vector is empty / non-finite / of a different dimension
    * than the rest, are simply absent from the map.
    */
   getEmbeddings: (
-    memories: readonly Pick<Memory, "id" | "vectorDocId">[]
+    memories: readonly Pick<Memory, "id" | "vectorDocId" | "vectorTextHash">[]
   ) => Promise<Map<string, number[]>>
 }
 
@@ -479,7 +480,7 @@ export async function tryBuildMemoryVectorReader(
       getEmbeddings: async (memories) => {
         const byDocId = new Map<string, string>()
         for (const memory of memories) {
-          if (memory.vectorDocId) byDocId.set(memory.vectorDocId, memory.id)
+          if (hasCurrentVector(memory)) byDocId.set(memory.vectorDocId, memory.id)
         }
         const valid: { memoryId: string; embedding: number[] }[] = []
         const docIds = [...byDocId.keys()]

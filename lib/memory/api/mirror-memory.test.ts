@@ -124,6 +124,16 @@ describe("applyMirroredMemoryCommand", () => {
     expect(await getMemory("keep")).toBeDefined()
   })
 
+  it("clears the earlier wordings of kept memories only when that is what was asked", async () => {
+    await createMemory(row({ id: "m1", text: "first" }))
+    await updateMemory("m1", { text: "second", bumpVersion: true })
+    const wordings = async () => (await getDb().memories.toArray()).map((m) => m.text).sort()
+    await applyMirroredMemoryCommand({ kind: "clear", query: { status: "invalidated" } })
+    expect(await wordings()).toEqual(["first", "second"])
+    await applyMirroredMemoryCommand({ kind: "clear-history" })
+    expect(await wordings()).toEqual(["second"])
+  })
+
   it.each(["keep", "merge"] as const)(
     "resolves a conflict (%s) by verifying the winner and archiving the loser",
     async (mode) => {

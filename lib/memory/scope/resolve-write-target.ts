@@ -124,6 +124,25 @@ async function firstSatisfiable(
   return undefined
 }
 
+/**
+ * The namespace ids a memory of `scope` carries: only the one its scope owns.
+ *
+ * Where a fact was learned and who may recall it are different things. A
+ * `global` row that also carries a `projectId` is recalled in that workspace
+ * only, so the conversation's own ids must not be copied onto every scope.
+ */
+export function memoryNamespaceFor(
+  scope: MemoryScope,
+  origin: { projectId?: string; characterId?: string; agentId?: string }
+): { scope: MemoryScope; projectId?: string; characterId?: string; agentId?: string } {
+  return {
+    scope,
+    ...(scope === "workspace" && origin.projectId ? { projectId: origin.projectId } : {}),
+    ...(scope === "character" && origin.characterId ? { characterId: origin.characterId } : {}),
+    ...(scope === "agent" && origin.agentId ? { agentId: origin.agentId } : {}),
+  }
+}
+
 export async function resolveMemoryWriteTarget(
   input: ResolveMemoryWriteTargetInput
 ): Promise<MemoryWriteTarget> {
@@ -143,12 +162,11 @@ export async function resolveMemoryWriteTarget(
 
   return {
     ok: true,
-    scope: winner.scope,
-    ...(winner.projectId ? { projectId: winner.projectId } : {}),
-    ...(winner.scope === "character" && input.session?.characterId
-      ? { characterId: input.session.characterId }
-      : {}),
-    ...(winner.scope === "agent" && input.agentId ? { agentId: input.agentId } : {}),
+    ...memoryNamespaceFor(winner.scope, {
+      projectId: winner.projectId,
+      characterId: input.session?.characterId,
+      agentId: input.agentId,
+    }),
     scopeRationale: await rationaleFor(winner.scope, input, resolveProject),
   }
 }

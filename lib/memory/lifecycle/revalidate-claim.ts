@@ -298,7 +298,9 @@ export async function buildClaimRevalidationDeps(): Promise<RevalidateClaimDeps>
       return result
     },
     recordVerdict: (id, verdict) => governance.recordMemoryEvidenceVerdict(id, verdict),
-    patchMemory: (id, patch) => memDb.updateMemory(id, patch),
+    patchMemory: async (id, patch) => {
+      await memDb.updateMemory(id, patch)
+    },
     invalidateMemory: (id) => memDb.invalidateMemory(id),
   }
 }

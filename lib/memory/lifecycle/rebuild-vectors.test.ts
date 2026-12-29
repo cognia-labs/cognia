@@ -1,7 +1,11 @@
 jest.mock("@/lib/db/memories", () => ({
   getMemory: jest.fn(),
   listMemories: jest.fn(),
+  recordMemoryVector: jest.fn(),
   updateMemory: jest.fn(async () => undefined),
+}))
+jest.mock("@/lib/memory/lifecycle/enqueue-reconcile", () => ({
+  noteMemoryVectorFailure: jest.fn(),
 }))
 jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn(async () => ({ memory: {} })) }))
 jest.mock("@/lib/retrieval/ingest/deps", () => ({
@@ -14,11 +18,12 @@ jest.mock("../runtime/build-deps", () => ({
   tryBuildMemoryVectorSink: jest.fn(),
 }))
 
-import { getMemory, listMemories, updateMemory } from "@/lib/db/memories"
+import { getMemory, listMemories, recordMemoryVector, updateMemory } from "@/lib/db/memories"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { ingestStoreOf } from "@/lib/retrieval/ingest/deps"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { filterPersonalMemories, tryBuildMemoryVectorSink } from "../runtime/build-deps"
+import { memoryVectorDocId } from "../runtime/vector-publication"
 import { rebuildMemoryVectors } from "./rebuild-vectors"
 
 function memory(id: string, text: string, over: Partial<Memory> = {}): Memory {
@@ -39,8 +44,18 @@ beforeEach(() => {
   jest.mocked(listMemories).mockResolvedValue(rows)
   jest.mocked(filterPersonalMemories).mockImplementation(async (list) => [...list])
   jest.mocked(tryBuildMemoryVectorSink).mockResolvedValue(sink)
-  jest.mocked(getMemory).mockImplementation(async (id) => rows.find((row) => row.id === id))
+  useLiveRows(rows)
 })
+
+/** What the database holds now, which may differ from the rows that were listed. */
+function useLiveRows(live: Memory[]): void {
+  const find = (id: string) => live.find((row) => row.id === id)
+  jest.mocked(getMemory).mockImplementation(async (id) => find(id))
+  jest.mocked(recordMemoryVector).mockImplementation(async (id, text) => {
+    const row = find(id)
+    return { recorded: row?.status === "active" && row.text === text }
+  })
+}
 
 const signal = () => new AbortController().signal
 
@@ -53,16 +68,12 @@ it("drops the old profile's collection and re-embeds every readable, PII-free me
   expect(deleteCollection).toHaveBeenCalledWith("cognia_memory")
   expect(listMemories).toHaveBeenCalledWith({ status: "active" })
   expect(sink.upsert.mock.calls).toEqual([
-    ["v1", "prefers email"],
-    ["m2", "uses vim"],
+    [memoryVectorDocId("m1", "prefers email"), "prefers email"],
+    [memoryVectorDocId("m2", "uses vim"), "uses vim"],
   ])
-  expect(updateMemory).toHaveBeenCalledWith("m1", {
-    vectorDocId: "v1",
+  expect(recordMemoryVector).toHaveBeenCalledWith("m1", "prefers email", {
+    vectorDocId: memoryVectorDocId("m1", "prefers email"),
     vectorTextHash: hashContent("prefers email"),
-  })
-  expect(updateMemory).toHaveBeenCalledWith("m2", {
-    vectorDocId: "m2",
-    vectorTextHash: hashContent("uses vim"),
   })
 })
 
@@ -89,20 +100,20 @@ it("counts a failed upsert and clears that memory's hash", async () => {
 })
 
 it("keeps the vector in step with a memory edited or forgotten while it was embedded", async () => {
-  jest
-    .mocked(getMemory)
-    .mockImplementation(async (id) =>
-      id === "m1"
-        ? memory("m1", "prefers phone calls", { vectorDocId: "v1" })
-        : memory(id, "uses vim", { status: "invalidated" })
-    )
+  const reworded = memory("m1", "prefers phone calls", { vectorDocId: "v1" })
+  useLiveRows([reworded, memory("m2", "uses vim", { status: "invalidated" })])
   await expect(rebuildMemoryVectors(signal())).resolves.toMatchObject({ sources: 1 })
-  expect(sink.upsert).toHaveBeenCalledWith("v1", "prefers phone calls")
-  expect(updateMemory).toHaveBeenCalledWith("m1", {
-    vectorDocId: "v1",
-    vectorTextHash: hashContent("prefers phone calls"),
+  expect(recordMemoryVector).toHaveBeenLastCalledWith("m2", "uses vim", expect.anything())
+  await expect(jest.mocked(recordMemoryVector).mock.results[1]!.value).resolves.toEqual({
+    recorded: true,
   })
-  expect(sink.delete).toHaveBeenCalledWith(["m2"])
+  expect(sink.upsert).toHaveBeenCalledWith(
+    memoryVectorDocId("m1", reworded.text),
+    "prefers phone calls"
+  )
+  // Neither the old wording nor the forgotten memory keeps a document.
+  expect(sink.delete).toHaveBeenCalledWith([memoryVectorDocId("m1", "prefers email")])
+  expect(sink.delete).toHaveBeenCalledWith([memoryVectorDocId("m2", "uses vim")])
 })
 
 it("stops when the reindex job is cancelled", async () => {

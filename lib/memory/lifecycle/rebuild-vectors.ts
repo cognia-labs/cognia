@@ -15,15 +15,15 @@
 import { hasNoLeakingPii } from "@cognia/redact"
 import { getMemory, listMemories, updateMemory } from "@/lib/db/memories"
 import { getSettings } from "@/lib/db/settings"
-import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { buildRetrievalIngestDeps, ingestStoreOf } from "@/lib/retrieval/ingest/deps"
-import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
+import { resolveMemoryConfig, type Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type { RetrievalRebuildOutcome } from "@/types/modules/ports/retrieval-domain"
 import {
   filterPersonalMemories,
   MEMORY_VECTOR_COLLECTION,
   tryBuildMemoryVectorSink,
 } from "../runtime/build-deps"
+import { publishMemoryVector } from "../runtime/vector-publication"
 
 export async function rebuildMemoryVectors(signal: AbortSignal): Promise<RetrievalRebuildOutcome> {
   const config = resolveMemoryConfig((await getSettings().catch(() => undefined))?.memory)
@@ -40,8 +40,7 @@ export async function rebuildMemoryVectors(signal: AbortSignal): Promise<Retriev
     signal.throwIfAborted()
     // PII-bearing text never lives in the vector store; the reconcile skips it too.
     if (!hasNoLeakingPii(row.text)) continue
-    const docId = row.vectorDocId ?? row.id
-    const embedded = sink ? await embed(sink, row.id, docId, row.text) : "skipped"
+    const embedded = sink ? await embed(sink, row) : "skipped"
     if (embedded === "embedded") sources += 1
     else {
       if (embedded === "failed") failed += 1
@@ -56,32 +55,19 @@ type EmbedOutcome = "embedded" | "failed" | "skipped"
 
 async function embed(
   sink: NonNullable<Awaited<ReturnType<typeof tryBuildMemoryVectorSink>>>,
-  memoryId: string,
-  docId: string,
-  text: string
+  row: Memory
 ): Promise<EmbedOutcome> {
+  let memory: Memory | undefined = row
   try {
-    await sink.upsert(docId, text)
+    // The memory may be reworded while it is embedded: follow it once. Whoever
+    // changes it again publishes that wording themselves.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!memory || memory.status !== "active" || !hasNoLeakingPii(memory.text)) return "skipped"
+      if ((await publishMemoryVector({ memory, sink })) === "published") return "embedded"
+      memory = await getMemory(row.id)
+    }
   } catch {
     return "failed"
   }
-  // The memory may have changed while it was embedded: keep its vector in step.
-  const live = await getMemory(memoryId)
-  if (!live || live.status !== "active") {
-    await sink.delete([docId]).catch(() => undefined)
-    return "skipped"
-  }
-  if (live.text !== text) {
-    if (!hasNoLeakingPii(live.text)) {
-      await sink.delete([docId]).catch(() => undefined)
-      return "skipped"
-    }
-    try {
-      await sink.upsert(docId, live.text)
-    } catch {
-      return "failed"
-    }
-  }
-  await updateMemory(memoryId, { vectorDocId: docId, vectorTextHash: hashContent(live.text) })
-  return "embedded"
+  return "skipped"
 }

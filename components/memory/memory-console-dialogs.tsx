@@ -29,8 +29,7 @@ export function MemoryConsoleDialogs({ state }: { state: MemoryConsoleState }) {
         allMemories={state.all}
         filteredRows={state.rows}
         projectNames={state.projectNames}
-        onCreate={state.create}
-        onRunCommand={state.run}
+        onCommand={state.send}
         onCopyText={state.copyText}
       />
       <MemoryMoveDialog

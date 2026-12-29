@@ -30,6 +30,8 @@ import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { buildAgentBackedLlmClient } from "@/lib/ai/generation/agent-backed-client"
 import { memoryEngine } from "@/lib/memory/runtime/engine"
 import { tryBuildMemoryVectorSink } from "@/lib/memory/runtime/build-deps"
+import { memoryVectorDocId } from "@/lib/memory/runtime/vector-publication"
+import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import {
   resolveAgentMemoryPolicy,
   resolvePersistedAgentMemoryPolicy,
@@ -55,6 +57,12 @@ beforeEach(async () => {
 afterAll(fixture.dispose)
 
 const namespace = { scope: "workspace" as const, projectId: "project" }
+/** A vector document's id is the memory's, then the hash of its wording. */
+const memoryIdOf = (docId: string) => docId.split(":")[0]!
+const vectorOf = (memory: Memory) => ({
+  vectorDocId: memoryVectorDocId(memory.id, memory.text),
+  vectorTextHash: hashContent(memory.text),
+})
 const candidate = { type: "semantic" as const, text: "Uses pnpm now", importance: 6 }
 const permissions: ConsolidationPermissions = {
   canUpdate: true,
@@ -201,8 +209,9 @@ describe.each([
       let moved: Memory | undefined
       jest.mocked(tryBuildMemoryVectorSink).mockResolvedValue({
         delete: async () => undefined,
-        upsert: async (id) => {
+        upsert: async (docId) => {
           expect(Dexie.currentTransaction).toBeNull()
+          const id = memoryIdOf(docId)
           replacementId = id
           if (change === "moved") moved = await moveMemoryToNamespace(id, { scope: "global" })
           else await getDb().memories.delete(id)
@@ -219,7 +228,8 @@ describe.each([
         { op: "CONFLICT", reason: change === "moved" ? "target_moved" : "target_unavailable" },
       ])
       expect(await getMemory(target.id)).toEqual(target)
-      expect(await getMemory(replacementId!)).toEqual(moved)
+      // The draft still says what was embedded, so its vector follows it.
+      expect(await getMemory(replacementId!)).toEqual(moved && { ...moved, ...vectorOf(moved) })
       if (moved)
         expect(moved).toMatchObject({ reviewStatus: "conflict", conflictWithIds: [target.id] })
     }
@@ -311,9 +321,9 @@ it("keeps a DELETE replacement review-only when the target moves after its draft
     complete: async () => JSON.stringify({ op: "DELETE", targetId: target.id }),
   })
   let moved: Memory | undefined
-  const upsert = jest.fn(async (id: string) => {
+  const upsert = jest.fn(async (docId: string) => {
     expect(Dexie.currentTransaction).toBeNull()
-    expect(await getMemory(id)).toMatchObject({
+    expect(await getMemory(memoryIdOf(docId))).toMatchObject({
       reviewStatus: "conflict",
       conflictWithIds: [target.id],
     })
@@ -423,7 +433,7 @@ it.each(["UPDATE", "DELETE", "CONFLICT"])(
   }
 )
 
-it("skips vector receipts and store governance patches after a post-update relocation", async () => {
+it("keeps the vector but skips store governance patches after a post-update relocation", async () => {
   const target = await createMemory({
     ...namespace,
     type: "semantic",
@@ -450,7 +460,7 @@ it("skips vector receipts and store governance patches after a post-update reloc
     provenance: "explicit",
   })
   expect(result).toMatchObject({ ok: true, applied: ["UPDATE"] })
-  expect(await getMemory(target.id)).toEqual(moved)
+  expect(await getMemory(target.id)).toEqual({ ...moved, ...vectorOf(moved!) })
   expect((await getMemory(target.id))?.text).toBe(candidate.text)
   expect(await getDb().memoryEvidence.count()).toBe(0)
 })

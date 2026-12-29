@@ -188,7 +188,11 @@ describe("MemoryConsole — layout", () => {
   })
 
   it("summarises the corpus in the header instead of a row of stat tiles", () => {
-    mockData = [mem({ pinned: true, vectorDocId: "v1" }), mem({ reviewStatus: "conflict" }), mem()]
+    mockData = [
+      mem({ pinned: true, vectorDocId: "v1", vectorTextHash: "h" }),
+      mem({ reviewStatus: "conflict" }),
+      mem(),
+    ]
     render(<MemoryConsole />)
     const summary = screen.getByTestId("memory-summary").textContent ?? ""
     expect(summary).toContain("3 active")

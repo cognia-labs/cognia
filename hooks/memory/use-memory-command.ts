@@ -25,10 +25,18 @@ import {
   runMemoryCommand,
   subscribeMemoryWriteAuthority,
   type MemoryWriteAuthority,
+  type RoutedMemoryResult,
 } from "@/lib/memory/control-plane/routed-manage"
+
+export type MemoryCommandOutcome = RoutedMemoryResult | { ok: false; reason: "mutation_failed" }
 
 export interface UseMemoryCommandResult {
   run: (command: ManageMemoryCommand) => Promise<boolean>
+  /**
+   * The same door without the toasts, for a caller that sends many commands and
+   * reports on them together. Never rejects.
+   */
+  send: (command: ManageMemoryCommand) => Promise<MemoryCommandOutcome>
   authority: MemoryWriteAuthority
 }
 
@@ -42,29 +50,32 @@ export function useMemoryCommand(): UseMemoryCommandResult {
     () => "local" as const
   )
 
-  const run = useCallback(
-    async (command: ManageMemoryCommand): Promise<boolean> => {
+  const send = useCallback(
+    async (command: ManageMemoryCommand): Promise<MemoryCommandOutcome> => {
       try {
-        const result = await runMemoryCommand(command, {
-          authority,
-          label: tQueue(command.kind),
-        })
-        if (!result.ok) {
-          toast.error(tErrors(result.reason))
-          return false
-        }
-        // The control plane rewrites text that trips the PII gate. Saying so is
-        // the difference between "saved" and "saved something slightly
-        // different from what you typed".
-        if ("piiRedacted" in result && result.piiRedacted) toast.warning(t("piiRedacted"))
-        return true
+        return await runMemoryCommand(command, { authority, label: tQueue(command.kind) })
       } catch {
-        toast.error(tErrors("mutation_failed"))
-        return false
+        return { ok: false, reason: "mutation_failed" }
       }
     },
-    [authority, t, tErrors, tQueue]
+    [authority, tQueue]
   )
 
-  return { run, authority }
+  const run = useCallback(
+    async (command: ManageMemoryCommand): Promise<boolean> => {
+      const result = await send(command)
+      if (!result.ok) {
+        toast.error(tErrors(result.reason))
+        return false
+      }
+      // The control plane rewrites text that trips the PII gate. Saying so is
+      // the difference between "saved" and "saved something slightly
+      // different from what you typed".
+      if ("piiRedacted" in result && result.piiRedacted) toast.warning(t("piiRedacted"))
+      return true
+    },
+    [send, t, tErrors]
+  )
+
+  return { run, send, authority }
 }

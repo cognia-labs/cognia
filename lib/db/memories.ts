@@ -34,7 +34,7 @@ import { captureDatabaseScope, getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 import { newRowId } from "./row-id"
 
-function newMemoryId(): string {
+export function newMemoryId(): string {
   return newRowId("mem")
 }
 
@@ -279,20 +279,24 @@ export interface MemoryUpdatePatch {
   compactedAt?: number
   /** Corroboration counters, refreshed whenever evidence changes. */
   beliefInputs?: Memory["beliefInputs"]
+  /** Write only while the row is still at this version: the caller edited that wording. */
+  expectedVersion?: number
 }
 
 /**
  * Apply a partial patch, always bumping `updatedAt`. A patch that changes
  * `text` first preserves the outgoing text as a revision snapshot, in the same
- * transaction.
+ * transaction. Resolves false, having written nothing, when `expectedVersion`
+ * no longer holds.
  */
-export async function updateMemory(id: string, patch: MemoryUpdatePatch): Promise<void> {
-  const { bumpVersion, revisionReason, skipRevision, ...rest } = patch
+export async function updateMemory(id: string, patch: MemoryUpdatePatch): Promise<boolean> {
+  const { bumpVersion, revisionReason, skipRevision, expectedVersion, ...rest } = patch
   const db = getDb()
-  await db.transaction("rw", db.memories, async () => {
+  return db.transaction("rw", db.memories, async () => {
     const now = Date.now()
-    const needsRow = bumpVersion || rest.text !== undefined
+    const needsRow = bumpVersion || rest.text !== undefined || expectedVersion !== undefined
     const existing = needsRow ? await db.memories.get(id) : undefined
+    if (expectedVersion !== undefined && existing?.version !== expectedVersion) return false
     const next: Partial<Memory> = { ...rest, updatedAt: now }
     if (existing && !skipRevision) {
       Object.assign(
@@ -305,6 +309,33 @@ export async function updateMemory(id: string, patch: MemoryUpdatePatch): Promis
     }
     if (bumpVersion) next.version = (existing?.version ?? 0) + 1
     await db.memories.update(id, next)
+    return true
+  })
+}
+
+export type RecordMemoryVectorResult =
+  | { recorded: true; /** The document this one took over from. */ replacedDocId?: string }
+  | { recorded: false }
+
+/**
+ * Point a memory at the vector of `text`, if `text` is still what it says.
+ *
+ * Does not stamp `updatedAt`: the vector is derived on this machine, so a new
+ * one changes nothing a paired device or a "recently changed" list should see.
+ */
+export async function recordMemoryVector(
+  id: string,
+  text: string,
+  vector: { vectorDocId: string; vectorTextHash: string }
+): Promise<RecordMemoryVectorResult> {
+  const db = getDb()
+  return db.transaction("rw", db.memories, async () => {
+    const live = await db.memories.get(id)
+    if (!live || live.status !== "active" || live.text !== text) return { recorded: false }
+    await db.memories.update(id, vector)
+    return live.vectorDocId && live.vectorDocId !== vector.vectorDocId
+      ? { recorded: true, replacedDocId: live.vectorDocId }
+      : { recorded: true }
   })
 }
 
@@ -394,6 +425,10 @@ export type MemoryNamespaceTarget =
  * still match that character's reader and nobody else's expectation. `branch`
  * and `pathPattern` narrow a workspace row, so they only survive a move that
  * stays inside the same workspace.
+ *
+ * The memory's earlier wordings move with it, in the same transaction. Left
+ * behind, they would split one history across two namespaces: the old one could
+ * still recall what the memory used to say, the new one could not.
  */
 export async function moveMemoryToNamespace(
   id: string,
@@ -407,19 +442,21 @@ export async function moveMemoryToNamespace(
       target.scope === "workspace" &&
       row.scope === "workspace" &&
       row.projectId === target.projectId
-    const next: Memory = {
-      ...row,
+    const now = Date.now()
+    const moved = (memory: Memory): Memory => ({
+      ...memory,
       scope: target.scope,
       projectId: target.scope === "workspace" ? target.projectId : undefined,
       characterId: target.scope === "character" ? target.characterId : undefined,
       agentId: target.scope === "agent" ? target.agentId : undefined,
-      branch: sameWorkspace ? row.branch : undefined,
-      pathPattern: sameWorkspace ? row.pathPattern : undefined,
+      branch: sameWorkspace ? memory.branch : undefined,
+      pathPattern: sameWorkspace ? memory.pathPattern : undefined,
       // The automatic narrowing rationale described the old namespace.
       scopeRationale: undefined,
-      updatedAt: Date.now(),
-    }
-    await db.memories.put(next)
+      updatedAt: now,
+    })
+    const next = moved(row)
+    await db.memories.bulkPut([next, ...(await listMemoryRevisions(id)).map(moved)])
     return next
   })
 }

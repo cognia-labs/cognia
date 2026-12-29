@@ -14,7 +14,6 @@ import {
   hardDeleteMemory,
   invalidateMemory,
   markMemoryTombstonesSourcesScrubbed,
-  listMemories,
   moveMemoryToNamespace,
   recordRetrievalFeedback,
   restoreArchivedMemory,
@@ -29,18 +28,46 @@ import type { RetrievalFeedbackVerdict } from "@cognia/memory/lifecycle"
 import { appendMemoryAuditEvent, createMemoryEvidence } from "@/lib/db/memory-governance"
 import { noteMemoryVectorFailure } from "@/lib/memory/lifecycle/enqueue-reconcile"
 import { tryBuildMemoryVectorSink } from "@/lib/memory/runtime/build-deps"
+import { syncMemoryVector } from "@/lib/memory/runtime/vector-publication"
 import { storeMemoryCore } from "@/lib/memory/api/store-memory"
+import { isClearCommand, listClearTargets } from "./clear-targets"
 import {
   resolveMemoryConfig,
+  type MemoryConfig,
   type MemoryReviewStatus,
   type MemoryScope,
   type MemorySensitivity,
   type MemoryTrustState,
   type MemoryType,
+  type ProjectMemoryKind,
 } from "@cognia/plugin-contract/types/memory/memory"
 import { recordMemoryConflictGovernance } from "@/lib/governance/producers/memory"
 import { reportGovernanceProjectionFailure } from "@/lib/db/governance-ledger"
-import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
+
+export interface ImportedMemory {
+  /** Chosen by the importer, so one entry can name another and a retry cannot store it twice. */
+  id: string
+  text: string
+  type: MemoryType
+  importance: number
+  tags: string[]
+  scope: MemoryScope
+  key?: string
+  characterId?: string
+  projectId?: string
+  agentId?: string
+  branch?: string
+  pathPattern?: string
+  projectMemoryKind?: ProjectMemoryKind
+  observedAt?: number
+  /** Kept as history: stored, but not recalled until the user restores it. */
+  archived?: boolean
+  /** Memories this one contradicts. It waits for the user's verdict and is not recalled. */
+  conflictWithIds?: string[]
+  reviewStatus?: "unreviewed" | "pending_instruction"
+  trustState?: "quarantined" | "untrusted"
+  sensitivity?: MemorySensitivity
+}
 
 export type ManageMemoryCommand =
   | {
@@ -60,9 +87,18 @@ export type ManageMemoryCommand =
       trustState?: MemoryTrustState
       sensitivity?: MemorySensitivity
     }
+  /**
+   * Store one memory exactly as the user reviewed it in an import preview:
+   * nothing is merged or judged again. Its own kind rather than flags on
+   * `create`, because a host that does not know the flags would merge the
+   * entry or make an archived one recallable.
+   */
+  | ({ kind: "import" } & ImportedMemory)
   | {
       kind: "update"
       id: string
+      /** The version the edit was made from. A newer one refuses the edit. */
+      expectedVersion?: number
       patch: {
         text?: string
         tags?: string[]
@@ -129,9 +165,15 @@ export type ManageMemoryCommand =
    * returns both when `status` is unset.
    */
   | { kind: "clear"; query?: ListMemoriesQuery }
+  /**
+   * Hard-delete the earlier wordings of the ACTIVE memories matching `query`;
+   * the memories stay. Its own kind rather than a flag on `clear`, because a
+   * host that does not know a flag would clear the memories themselves.
+   */
+  | { kind: "clear-history"; query?: ListMemoriesQuery }
 
 export type ManageMemoryResult =
-  /** `clearedCount` is only set by `clear` — how many rows the query matched. */
+  /** `clearedCount` is only set by the clears: how many memories, or earlier wordings, went. */
   | { ok: true; memoryId?: string; piiRedacted?: boolean; clearedCount?: number }
   | {
       ok: false
@@ -145,6 +187,8 @@ export type ManageMemoryResult =
         | "pii_blocked"
         | "policy_denied"
         | "scope_denied"
+        /** The memory changed after the version the edit was made from. */
+        | "version_conflict"
         // The store path's wider failure surface passes through unchanged —
         // `manage` never produces these, but a type-level remap would lie.
         | "idempotency_key_reused"
@@ -176,6 +220,15 @@ export async function manageMemory(
   const noteVectorDrift = () => {
     if (scope.isActive()) noteMemoryVectorFailure()
   }
+  const publishVector = async (
+    config: MemoryConfig,
+    memory: { id: string; text: string; vectorDocId?: string }
+  ) =>
+    syncMemoryVector({
+      memory,
+      sink: await tryBuildMemoryVectorSink(config),
+      isActive: scope.isActive,
+    })
   const opMeta = (extra?: Record<string, string | number | boolean>) =>
     context.operationKey
       ? { metadata: { ...extra, operationKey: context.operationKey } }
@@ -199,7 +252,7 @@ export async function manageMemory(
       unregister()
     }
   }
-  if (command.kind === "create") {
+  if (command.kind === "create" || command.kind === "import") {
     const isPairedMember = context.caller?.pairedReader === "member"
     if (isPairedMember && command.type === "procedural") {
       return { ok: false, reason: "policy_denied" }
@@ -220,6 +273,17 @@ export async function manageMemory(
       ...(!isPairedMember && command.reviewStatus ? { reviewStatus: command.reviewStatus } : {}),
       ...(!isPairedMember && command.trustState ? { trustState: command.trustState } : {}),
       ...(!isPairedMember && command.sensitivity ? { sensitivity: command.sensitivity } : {}),
+      ...(command.kind === "import"
+        ? {
+            exactRow: {
+              id: command.id,
+              projectMemoryKind: command.projectMemoryKind,
+              observedAt: command.observedAt,
+              archived: command.archived,
+              conflictWithIds: command.conflictWithIds,
+            },
+          }
+        : {}),
       provenance: isPairedMember ? "external" : "explicit",
       piiGate: "redact",
       databaseScope: scope,
@@ -254,19 +318,10 @@ export async function manageMemory(
       : result
   }
 
-  if (command.kind === "clear") {
-    // Clearing forgotten memories also drops revision snapshots (earlier
-    // wordings kept for undo). Any other clear reaches snapshots through
-    // their owner's delete.
-    const rows = await listMemories(
-      command.query?.status === "invalidated"
-        ? { ...command.query, includeRevisions: true }
-        : command.query
-    )
+  if (isClearCommand(command)) {
+    const targetRows = await listClearTargets(command)
     scope.assertActive()
-    const selectedIds = new Set(rows.map((row) => row.id))
-    const targetRows = rows.filter((row) => !(row.revisionOf && selectedIds.has(row.revisionOf)))
-    const targetIds = targetRows.map((row) => row.id)
+    const auditReason = command.kind === "clear" ? "user_clear" : "user_clear_history"
     const ownerIds = targetRows.filter((row) => row.revisionOf === undefined).map((row) => row.id)
     const vectorDocIds = [
       ...new Set(
@@ -279,7 +334,7 @@ export async function manageMemory(
     scope.assertActive()
     const config = resolveMemoryConfig(settings?.memory)
 
-    if (targetIds.length === 0) {
+    if (targetRows.length === 0) {
       return commit(async () => ({ ok: true, clearedCount: 0 }))
     }
 
@@ -289,12 +344,12 @@ export async function manageMemory(
         scope.assertActive()
         for (const row of targetRows) {
           await hardDeleteMemory(row.id)
-          if (row.revisionOf === undefined) clearedCount += 1
+          clearedCount += 1
         }
         if (context.operationKey) {
           await appendMemoryAuditEvent({
             action: "deleted",
-            reason: "user_clear",
+            reason: auditReason,
             metadata: { operationKey: context.operationKey, cleared: true, clearedCount },
           })
         }
@@ -338,10 +393,8 @@ export async function manageMemory(
       try {
         scope.assertActive()
         await hardDeleteMemory(row.id)
-        if (row.revisionOf === undefined) {
-          clearedCount += 1
-          deletedOwnerIds.push(row.id)
-        }
+        clearedCount += 1
+        if (row.revisionOf === undefined) deletedOwnerIds.push(row.id)
       } catch {
         failedIds.push(row.id)
         continue
@@ -505,22 +558,7 @@ export async function manageMemory(
     if (!outcome.ok) return outcome
 
     if (command.mode === "merge" && redactedMergeText !== undefined) {
-      try {
-        const sink = await tryBuildMemoryVectorSink(config)
-        if (sink) {
-          const docId = keep.vectorDocId ?? keep.id
-          await sink.upsert(docId, redactedMergeText)
-          if (scope.isActive()) {
-            await updateMemory(keep.id, {
-              vectorDocId: docId,
-              vectorTextHash: hashContent(redactedMergeText),
-            })
-          }
-        }
-      } catch {
-        // Canonical update remains BM25-searchable.
-        noteVectorDrift()
-      }
+      await publishVector(config, { id: keep.id, text: redactedMergeText })
     }
     if (command.mode !== "keep-both" && drop.vectorDocId) {
       try {
@@ -731,30 +769,7 @@ export async function manageMemory(
       return { ok: true, memoryId: command.id }
     })
     if (!outcome.ok || !restored?.ok) return outcome
-    // Restored text was PII-gated when it was first written; re-check anyway,
-    // because the vector sink sends it to the embedder.
-    try {
-      const sink = await tryBuildMemoryVectorSink(config)
-      if (hasNoLeakingPii(restored.memory.text)) {
-        if (sink) {
-          const docId = existing.vectorDocId ?? existing.id
-          await sink.upsert(docId, restored.memory.text)
-          if (scope.isActive()) {
-            await updateMemory(existing.id, {
-              vectorDocId: docId,
-              vectorTextHash: hashContent(restored.memory.text),
-            })
-          }
-        }
-      } else if (existing.vectorDocId) {
-        // Never embed it — and drop the vector of the text it replaced, which
-        // would otherwise keep matching.
-        await sink?.delete([existing.vectorDocId])
-      }
-    } catch {
-      // Canonical restore remains BM25-searchable.
-      noteVectorDrift()
-    }
+    await publishVector(config, restored.memory)
     return outcome
   }
 
@@ -778,27 +793,8 @@ export async function manageMemory(
       return { ok: true, memoryId: command.id }
     })
     if (!outcome.ok || !restored?.ok) return outcome
-    // `invalidate` dropped the vector doc; put it back so semantic recall finds
-    // the row again. Its text was gated when written, but the embedder is an
-    // outbound call, so it is checked again rather than trusted.
-    if (hasNoLeakingPii(restored.memory.text)) {
-      try {
-        const sink = await tryBuildMemoryVectorSink(config)
-        if (sink) {
-          const docId = existing.vectorDocId ?? existing.id
-          await sink.upsert(docId, restored.memory.text)
-          if (scope.isActive()) {
-            await updateMemory(existing.id, {
-              vectorDocId: docId,
-              vectorTextHash: hashContent(restored.memory.text),
-            })
-          }
-        }
-      } catch {
-        // Canonical restore remains BM25-searchable.
-        noteVectorDrift()
-      }
-    }
+    // `invalidate` dropped the vector; put it back so semantic recall finds it.
+    await publishVector(config, restored.memory)
     return outcome
   }
 
@@ -902,8 +898,11 @@ export async function manageMemory(
     : requestedSensitivity
   const nextContaminationState = isPairedMember ? "external-context" : "clean"
   const outcome = await commit(async () => {
-    await updateMemory(command.id, {
+    const applied = await updateMemory(command.id, {
       ...basePatch,
+      ...(command.expectedVersion !== undefined
+        ? { expectedVersion: command.expectedVersion }
+        : {}),
       ...(redactedText !== undefined ? { text: redactedText, bumpVersion: true } : {}),
       evidenceState: "supported",
       ...(nextReviewStatus !== undefined ? { reviewStatus: nextReviewStatus } : {}),
@@ -911,6 +910,7 @@ export async function manageMemory(
       ...(nextSensitivity !== undefined ? { sensitivity: nextSensitivity } : {}),
       contaminationState: nextContaminationState,
     })
+    if (applied === false) return { ok: false, reason: "version_conflict" }
     scope.assertActive()
     await createMemoryEvidence({
       memoryId: command.id,
@@ -934,23 +934,8 @@ export async function manageMemory(
       piiRedacted: rawText !== undefined && rawText !== redactedText,
     }
   })
-  if (redactedText !== undefined) {
-    try {
-      const sink = await tryBuildMemoryVectorSink(config)
-      if (sink) {
-        const docId = existing.vectorDocId ?? existing.id
-        await sink.upsert(docId, redactedText)
-        if (scope.isActive()) {
-          await updateMemory(existing.id, {
-            vectorDocId: docId,
-            vectorTextHash: hashContent(redactedText),
-          })
-        }
-      }
-    } catch {
-      // Canonical update remains BM25-searchable.
-      noteVectorDrift()
-    }
+  if (redactedText !== undefined && outcome.ok) {
+    await publishVector(config, { id: existing.id, text: redactedText })
   }
   return outcome
 }

@@ -168,7 +168,8 @@
     "scope_denied": "That scope isn't allowed for this memory",
     "temporary": "Memory is in temporary mode",
     "unauthorized_namespace": "This caller isn't allowed to access that memory namespace",
-    "hostRefused": "The host didn't apply your memory change: {reason}"
+    "hostRefused": "The host didn't apply your memory change: {reason}",
+    "version_conflict": "This memory changed in the meantime. Review the latest version and try again."
   },
   "external": {
     "agents": {
@@ -518,7 +519,9 @@
     "restore-revision": "Restore an earlier wording",
     "relocate": "Move memory",
     "resolve-conflict": "Resolve a memory conflict",
-    "clear": "Clear memories"
+    "clear": "Clear memories",
+    "import": "Import a memory",
+    "clear-history": "Clear earlier wordings"
   },
   "portability": {
     "title": "Export & import memories",
@@ -565,13 +568,15 @@
         "conflict": "{count} conflicts",
         "duplicate": "{count} duplicates skipped",
         "pii": "{count} blocked (PII)",
-        "sensitive": "{count} sensitive (quarantined)"
+        "sensitive": "{count} sensitive (quarantined)",
+        "needsTarget": "{count} waiting for a target"
       },
       "disposition": {
         "add": "New",
         "duplicate": "Duplicate",
         "conflict": "Conflict",
-        "blocked_pii": "PII blocked"
+        "blocked_pii": "PII blocked",
+        "needs_target": "Needs a target"
       },
       "trustNote": "Imported preferences and sensitive topics enter Needs review / Quarantined until you verify them.",
       "errors": {
@@ -580,8 +585,25 @@
         "no_memories_found": "No valid memory entries were found."
       },
       "confirm": "Import {count, plural, =1 {# memory} other {# memories}}",
-      "importedToast": "Imported {count, plural, =1 {# memory} other {# memories}}",
-      "failedToast": "No memories could be imported"
+      "archived": "Archived",
+      "chooseWorkspace": "Choose a workspace",
+      "noWorkspaces": "There is no workspace here yet",
+      "unknownWorkspace": "Workspace {id} does not exist here ({count, plural, =1 {# memory} other {# memories}}). Import into",
+      "unnamedWorkspace": "The file names no workspace for {count, plural, =1 {# memory} other {# memories}}. Import into",
+      "contradictsStored": "Stored now: {text}",
+      "contradictsEntry": "Earlier in this file: {text}",
+      "conflictChoiceLabel": "What to do with “{text}”",
+      "previousPage": "Previous",
+      "nextPage": "Next",
+      "pageSummary": "{from}–{to} of {total}",
+      "retry": "Retry {count, plural, =1 {# memory} other {# memories}}",
+      "resultToast": "Added {created}, updated {updated}, unchanged {unchanged}, sent to the host {queued}, failed {failed}",
+      "outcomes": {
+        "created": "Added",
+        "updated": "Updated",
+        "queued": "Sent to the host",
+        "failed": "Failed"
+      }
     }
   }
 }

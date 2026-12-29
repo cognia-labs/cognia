@@ -12382,7 +12382,11 @@
       "jumpMissing": "该消息已不存在。",
       "memoryArchiveFailed": "无法归档记忆",
       "memoryArchived": "已归档",
+      "memoryChanged": "编辑期间这条记忆被修改过，现在的内容是：",
+      "memoryChangedSaveAgain": "再次保存会用你的版本替换它。",
       "memoryDeleted": "记忆已删除",
+      "memoryGone": "这条记忆已不再使用",
+      "memoryLoadFailed": "无法打开完整记忆",
       "memoryRestoreFailed": "无法恢复记忆",
       "memoryRestored": "已恢复记忆",
       "memorySaveFailed": "无法更新记忆",
@@ -33322,7 +33326,8 @@
       "policy_denied": "记忆策略拦截了本次改动",
       "scope_denied": "该记忆不允许使用这个作用域",
       "temporary": "记忆当前处于临时模式",
-      "unauthorized_namespace": "调用方无权访问该记忆命名空间"
+      "unauthorized_namespace": "调用方无权访问该记忆命名空间",
+      "version_conflict": "这条记忆刚被修改过，请查看最新内容后重试。"
     },
     "external": {
       "agents": {
@@ -33654,40 +33659,59 @@
         "summary": "{count, plural, =0 {没有可导出的记忆} other {共 # 条记忆可导出}}"
       },
       "import": {
+        "archived": "已归档",
         "badges": {
           "add": "新增 {count} 条",
           "conflict": "冲突 {count} 条",
           "duplicate": "重复跳过 {count} 条",
+          "needsTarget": "待选择目标 {count} 条",
           "pii": "隐私拦截 {count} 条",
           "sensitive": "敏感隔离 {count} 条"
         },
+        "chooseWorkspace": "选择工作区",
         "confirm": "导入 {count} 条记忆",
+        "conflictChoiceLabel": "如何处理“{text}”",
         "conflictLabel": "遇到冲突记忆时",
         "conflicts": {
           "keepBoth": "作为待审冲突保留两条",
           "overwrite": "覆盖已有记忆",
           "skip": "跳过冲突项"
         },
+        "contradictsEntry": "文件中的前一条：{text}",
+        "contradictsStored": "现有内容：{text}",
         "disposition": {
           "add": "新增",
           "blocked_pii": "PII 拦截",
           "conflict": "冲突",
-          "duplicate": "重复"
+          "duplicate": "重复",
+          "needs_target": "待选择目标"
         },
         "errors": {
           "empty_input": "请先粘贴或上传导入内容。",
           "invalid_json": "无法解析 JSON 记忆包。",
           "no_memories_found": "未识别到有效的记忆条目。"
         },
-        "failedToast": "未能导入任何记忆",
-        "importedToast": "已导入 {count} 条记忆",
         "inputLabel": "JSON 记忆包或 Markdown 列表",
+        "nextPage": "下一页",
+        "noWorkspaces": "这里还没有工作区",
+        "outcomes": {
+          "created": "已新增",
+          "failed": "失败",
+          "queued": "已发送到主机",
+          "updated": "已更新"
+        },
+        "pageSummary": "第 {from}–{to} 条，共 {total} 条",
         "placeholder": "粘贴 Cognia JSON 导出内容或 Markdown 列表（例如：- 用户偏好 pnpm…）",
+        "previousPage": "上一页",
+        "resultToast": "新增 {created} 条，更新 {updated} 条，未变 {unchanged} 条，已发送到主机 {queued} 条，失败 {failed} 条",
+        "retry": "重试 {count} 条记忆",
         "targetScopeLabel": "导入目标范围",
         "targetScopes": {
           "preserve": "保留原包中的作用域"
         },
         "trustNote": "导入的偏好指令与敏感话题会进入“待审阅 / 已隔离待审”，在人工验证前不会直接注入。",
+        "unknownWorkspace": "这里没有工作区 {id}（{count} 条记忆），导入到",
+        "unnamedWorkspace": "文件没有注明 {count} 条记忆所属的工作区，导入到",
         "uploadFile": "选择 .json 或 .md 文件"
       },
       "tabs": {
@@ -33714,8 +33738,10 @@
     },
     "queue": {
       "clear": "清除记忆",
+      "clear-history": "清除历史版本",
       "create": "添加记忆",
       "delete": "删除记忆",
+      "import": "导入记忆",
       "invalidate": "归档记忆",
       "pin": "置顶记忆",
       "relocate": "移动记忆",
@@ -63138,6 +63164,7 @@
         "clearFailed": "无法清除记忆",
         "clearQueued": "清除请求已发送到主机。",
         "cleared": "已清除 {count} 条记忆",
+        "clearedHistory": "已清除 {count} 个历史版本",
         "collapse": "收起",
         "confirm": {
           "cancel": "取消",
@@ -63146,9 +63173,11 @@
             "all": "永久删除所有已存记忆，包括已失效记录。",
             "character": "永久删除按人格作用域保存的记忆。",
             "global": "永久删除所有工作区和人格都可使用的全局记忆。",
-            "invalidated": "永久删除已经失效的记忆。",
+            "history": "永久删除仍在使用的记忆的历史版本。记忆本身会保留，但旧版本无法再查看或恢复。",
+            "invalidated": "永久删除已经失效的记忆及其历史版本。仍在使用的记忆和它们的历史版本不受影响。",
             "workspace": "永久删除按工作区作用域保存的记忆。"
           },
+          "matching": "将删除 {count} 条。",
           "title": "清除所选记忆？"
         },
         "description": "清除记忆后无法恢复。请先备份仍可能需要的内容。",
@@ -63159,6 +63188,7 @@
             "all": "全部",
             "character": "人格记忆",
             "global": "全局记忆",
+            "history": "现有记忆的历史版本",
             "invalidated": "已失效记忆",
             "workspace": "工作区记忆"
           }

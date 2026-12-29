@@ -72,6 +72,7 @@ const DENIALS: Record<ManageMemoryDenial, true> = {
   policy_denied: true,
   scope_denied: true,
   unauthorized_namespace: true,
+  version_conflict: true,
   idempotency_key_reused: true,
 }
 

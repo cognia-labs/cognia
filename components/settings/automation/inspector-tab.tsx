@@ -20,6 +20,7 @@ import { toast } from "sonner"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
+import { PageStepper } from "@/components/shared/page-stepper"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -663,7 +664,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
                         </div>
                       )}
                     </ScrollArea>
-                    <Pagination
+                    <PageStepper
                       page={safePage}
                       pageCount={pageCount}
                       onPage={setPage}
@@ -679,7 +680,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
                     <pre className="max-h-[480px] overflow-auto rounded-md border border-transparent bg-muted/60 p-3 text-[11px]">
                       {JSON.stringify(visibleNodes, null, 2)}
                     </pre>
-                    <Pagination
+                    <PageStepper
                       page={safePage}
                       pageCount={pageCount}
                       onPage={setPage}
@@ -864,39 +865,6 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
           </div>
         </>
       )}
-    </div>
-  )
-}
-
-function Pagination({
-  page,
-  pageCount,
-  onPage,
-  previous,
-  next,
-  summary,
-}: {
-  page: number
-  pageCount: number
-  onPage: (page: number) => void
-  previous: string
-  next: string
-  summary: string
-}) {
-  return (
-    <div className="flex items-center justify-between">
-      <Button size="sm" variant="outline" disabled={page === 0} onClick={() => onPage(page - 1)}>
-        {previous}
-      </Button>
-      <span className="text-xs text-muted-foreground">{summary}</span>
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={page + 1 >= pageCount}
-        onClick={() => onPage(page + 1)}
-      >
-        {next}
-      </Button>
     </div>
   )
 }

@@ -45,10 +45,12 @@
         "all": "Permanently delete every stored memory, including invalidated rows.",
         "character": "Permanently delete memories scoped to characters.",
         "global": "Permanently delete memories available across all workspaces and characters.",
-        "invalidated": "Permanently delete memories that have already been invalidated.",
-        "workspace": "Permanently delete memories scoped to workspaces."
+        "invalidated": "Permanently delete memories that have already been invalidated, together with their history. Memories still in use and their history stay.",
+        "workspace": "Permanently delete memories scoped to workspaces.",
+        "history": "Permanently delete the earlier wordings of memories still in use. The memories stay, but their earlier wordings can no longer be viewed or restored."
       },
-      "title": "Clear selected memories?"
+      "title": "Clear selected memories?",
+      "matching": "This deletes {count, plural, =1 {# item} other {# items}}."
     },
     "description": "Clearing memory is permanent. Create a backup before removing anything you may need.",
     "expand": "Expand",
@@ -59,11 +61,13 @@
         "character": "Character memories",
         "global": "Global memories",
         "invalidated": "Invalidated memories",
-        "workspace": "Workspace memories"
+        "workspace": "Workspace memories",
+        "history": "History of current memories"
       }
     },
     "title": "Danger zone",
-    "clearQueued": "Clear sent to the host."
+    "clearQueued": "Clear sent to the host.",
+    "clearedHistory": "Cleared {count, plural, =1 {# earlier wording} other {# earlier wordings}}"
   },
   "description": "What the assistant remembers about you across conversations.",
   "enabled": {

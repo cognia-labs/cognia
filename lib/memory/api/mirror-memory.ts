@@ -22,7 +22,6 @@
 
 import {
   invalidateMemory,
-  listMemories,
   moveMemoryToNamespace,
   restoreArchivedMemory,
   setMemoryPinned,
@@ -32,6 +31,7 @@ import {
 import { appendMemoryAuditEvent } from "@/lib/db/memory-governance"
 import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import type { MemoryAuditAction } from "@cognia/memory/types"
+import { listClearTargets } from "@/lib/memory/control-plane/clear-targets"
 import type { ManageMemoryCommand } from "@/lib/memory/control-plane/manage"
 
 export interface MirroredMemoryResult {
@@ -101,12 +101,9 @@ export async function applyMirroredMemoryCommand(
       case "resolve-conflict":
         await mirrorConflictResolution(command, scope)
         return { ok: true }
-      case "clear": {
-        const rows = await listMemories(
-          command.query?.status === "invalidated"
-            ? { ...command.query, includeRevisions: true }
-            : command.query
-        )
+      case "clear":
+      case "clear-history": {
+        const rows = await listClearTargets(command)
         scope.assertActive()
         await dropFromMirror(
           rows.map((row) => row.id),
@@ -115,6 +112,7 @@ export async function applyMirroredMemoryCommand(
         return { ok: true }
       }
       case "create":
+      case "import":
       case "restore-revision":
       case "retrieval-feedback":
         return { ok: true, reason: "deferred" }

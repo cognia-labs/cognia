@@ -21,6 +21,7 @@ import {
   listMemoryRevisions,
   moveMemoryToNamespace,
   preserveRevisionIfTextChanges,
+  recordMemoryVector,
   recordRetrievalFeedback,
   restoreArchivedMemory,
   restoreMemoryRevision,
@@ -833,6 +834,32 @@ describe("revision snapshots", () => {
   })
 })
 
+describe("recordMemoryVector", () => {
+  const vector = { vectorDocId: "m1:new", vectorTextHash: "h" }
+
+  it("points the memory at the vector and names the document it replaced", async () => {
+    const row = await createMemory(buildInput({ id: "m1", vectorDocId: "m1" }))
+    await expect(recordMemoryVector("m1", row.text, vector)).resolves.toEqual({
+      recorded: true,
+      replacedDocId: "m1",
+    })
+    // The vector is local and derived: nothing a paired device should pull again.
+    expect(await getMemory("m1")).toEqual({ ...row, ...vector })
+    await expect(recordMemoryVector("m1", row.text, vector)).resolves.toEqual({ recorded: true })
+  })
+
+  it.each([
+    ["reworded", () => updateMemory("m1", { text: "something else" })],
+    ["archived", () => invalidateMemory("m1")],
+    ["deleted", () => hardDeleteMemory("m1")],
+  ])("refuses once the memory was %s", async (_name, change) => {
+    const row = await createMemory(buildInput({ id: "m1" }))
+    await change()
+    await expect(recordMemoryVector("m1", row.text, vector)).resolves.toEqual({ recorded: false })
+    expect((await getMemory("m1"))?.vectorDocId).toBeUndefined()
+  })
+})
+
 describe("moveMemoryToNamespace", () => {
   it("moves a character row to global and clears every namespace id", async () => {
     await createMemory(buildInput({ id: "m1", scope: "character", characterId: "c1" }))
@@ -876,6 +903,23 @@ describe("moveMemoryToNamespace", () => {
     expect(got?.agentId).toBe("a1")
     expect(got?.projectId).toBeUndefined()
     expect((await listMemories({ scope: "workspace" })).map((m) => m.id)).not.toContain("m1")
+  })
+
+  it("takes the earlier wordings along, so neither workspace sees half a history", async () => {
+    await createMemory(
+      buildInput({ id: "m1", scope: "workspace", projectId: "p1", text: "uses npm" })
+    )
+    await updateMemory("m1", { text: "uses pnpm", bumpVersion: true })
+    await moveMemoryToNamespace("m1", { scope: "workspace", projectId: "p2" })
+
+    const texts = async (projectId: string) =>
+      (await listHistoricalForReader({ projectId })).map((memory) => memory.text).sort()
+    expect(await texts("p1")).toEqual([])
+    expect(await texts("p2")).toEqual(["uses npm", "uses pnpm"])
+    // The windows each wording was live in are untouched.
+    const [earlier] = await listMemoryRevisions("m1")
+    expect(earlier).toMatchObject({ revisionOf: "m1", projectId: "p2", status: "invalidated" })
+    expect(wasLiveAt(earlier!, earlier!.invalidatedAt! - 1)).toBe(true)
   })
 
   it("returns undefined for a missing row", async () => {

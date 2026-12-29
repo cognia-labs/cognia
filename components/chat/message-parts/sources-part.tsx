@@ -36,8 +36,10 @@ import {
   DrawerTrigger,
 } from "@/components/ui/drawer"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Textarea } from "@/components/ui/textarea"
 import { useTouchShell } from "@/hooks/ui/use-pointer"
 import { revealSessionPanel } from "@/lib/artifacts/reveal"
+import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import { ExternalLink } from "@/components/shared/external-link"
 import { toast } from "sonner"
@@ -631,11 +633,14 @@ const SourceRow = memo(function SourceRow({
   const isScrubbedMemory = isMemoryOrigin && !source.title.trim() && !source.snippet
   const [editing, setEditing] = useState(false)
   const [editedText, setEditedText] = useState<string | null>(null)
-  const [draft, setDraft] = useState(source.snippet ?? source.title)
+  const [draft, setDraft] = useState("")
+  // The stored memory the draft was made from. The source only carries an
+  // excerpt from when the reply was written, which must never be saved back.
+  const [base, setBase] = useState<{ text: string; version: number } | null>(null)
+  const [changedText, setChangedText] = useState<string | null>(null)
   const [archived, setArchived] = useState(false)
   const [busy, setBusy] = useState(false)
 
-  const currentText = editedText ?? source.snippet ?? source.title
   const displayTitle = editedText ?? source.title
   const hasInteractiveControls = Boolean(
     source.chunkRef ||
@@ -656,11 +661,46 @@ const SourceRow = memo(function SourceRow({
     }
   }, [source.url])
 
-  const saveEdit = async () => {
+  const closeEditor = () => {
+    setEditing(false)
+    setChangedText(null)
+  }
+
+  const loadMemory = async () => {
+    const { getMemory } = await import("@/lib/db/memories")
+    const memory = await getMemory(source.memoryRef!)
+    return memory?.status === "active" ? memory : undefined
+  }
+
+  const toggleEditor = async () => {
     if (!source.memoryRef) return
+    if (editing) {
+      closeEditor()
+      return
+    }
+    setBusy(true)
+    try {
+      const memory = await loadMemory()
+      if (!memory) {
+        toast.error(t("memoryGone"))
+        return
+      }
+      setBase({ text: memory.text, version: memory.version })
+      setDraft(memory.text)
+      setChangedText(null)
+      setEditing(true)
+    } catch {
+      toast.error(t("memoryLoadFailed"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveEdit = async () => {
+    if (!source.memoryRef || !base) return
     const next = draft.trim()
-    if (!next || next === currentText) {
-      setEditing(false)
+    if (!next || next === base.text) {
+      closeEditor()
       return
     }
     setBusy(true)
@@ -669,12 +709,24 @@ const SourceRow = memo(function SourceRow({
       const result = await runMemoryCommand({
         kind: "update",
         id: source.memoryRef,
+        expectedVersion: base.version,
         patch: { text: next },
       })
       if (result.ok) {
         setEditedText(next)
-        setEditing(false)
+        closeEditor()
         toast.success(t("memorySaved"))
+      } else if (result.reason === "version_conflict") {
+        // Keep the draft and show what it would replace; saving again is then a
+        // decision made knowing the current text.
+        const memory = await loadMemory()
+        if (!memory) {
+          closeEditor()
+          toast.error(t("memoryGone"))
+          return
+        }
+        setBase({ text: memory.text, version: memory.version })
+        setChangedText(memory.text)
       } else {
         toast.error(t("memorySaveFailed"))
       }
@@ -696,7 +748,7 @@ const SourceRow = memo(function SourceRow({
       })
       if (result.ok) {
         setArchived(nextArchived)
-        setEditing(false)
+        closeEditor()
         toast.success(t(nextArchived ? "memoryArchived" : "memoryRestored"))
       } else {
         toast.error(t(nextArchived ? "memoryArchiveFailed" : "memoryRestoreFailed"))
@@ -811,8 +863,7 @@ const SourceRow = memo(function SourceRow({
                       onClick={(event) => {
                         event.preventDefault()
                         event.stopPropagation()
-                        setDraft(currentText)
-                        setEditing((prev) => !prev)
+                        void toggleEditor()
                       }}
                     >
                       <PencilIcon className="size-3" aria-hidden="true" />
@@ -869,16 +920,17 @@ const SourceRow = memo(function SourceRow({
           </div>
         </div>
         {editing && source.memoryRef && (
-          <div className="flex items-center gap-1" data-testid="sources-part-memory-editor">
-            <input
-              type="text"
+          <div className="flex items-end gap-1" data-testid="sources-part-memory-editor">
+            <Textarea
               value={draft}
+              rows={1}
               aria-label={t("editMemoryLabel")}
               data-testid="sources-part-memory-edit-input"
               onChange={(event) => setDraft(event.target.value)}
               onClick={(event) => event.stopPropagation()}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !busy && draft.trim()) {
+                if (event.key === "Enter" && !event.shiftKey && !isImeComposing(event)) {
+                  if (busy || !draft.trim()) return
                   event.preventDefault()
                   event.stopPropagation()
                   void saveEdit()
@@ -886,11 +938,10 @@ const SourceRow = memo(function SourceRow({
                   event.preventDefault()
                   event.stopPropagation()
                   event.nativeEvent.stopImmediatePropagation()
-                  setDraft(currentText)
-                  setEditing(false)
+                  closeEditor()
                 }
               }}
-              className="h-6 min-w-0 flex-1 rounded border border-border bg-background px-1.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="max-h-40 min-h-7 min-w-0 flex-1 px-1.5 py-1 text-xs md:text-xs"
             />
             <button
               type="button"
@@ -915,14 +966,26 @@ const SourceRow = memo(function SourceRow({
               onClick={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
-                setDraft(currentText)
-                setEditing(false)
+                closeEditor()
               }}
             >
               <XIcon className="size-3" aria-hidden="true" />
             </button>
           </div>
         )}
+        {editing && changedText !== null ? (
+          <div
+            role="status"
+            className="rounded border border-border bg-muted/50 px-2 py-1 text-muted-foreground"
+            data-testid="sources-part-memory-changed"
+          >
+            <p>{t("memoryChanged")}</p>
+            <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-foreground">
+              {changedText}
+            </p>
+            <p>{t("memoryChangedSaveAgain")}</p>
+          </div>
+        ) : null}
         {!isScrubbedMemory && (editedText ?? source.snippet) && (
           <span
             className={cn(
@@ -985,8 +1048,7 @@ const SourceRow = memo(function SourceRow({
                 onClick={(event) => {
                   event.preventDefault()
                   event.stopPropagation()
-                  setDraft(currentText)
-                  setEditing((prev) => !prev)
+                  void toggleEditor()
                 }}
               >
                 <PencilIcon className="size-3" aria-hidden="true" />
@@ -1273,7 +1335,7 @@ export const SourcesToolbarTrigger = memo(function SourcesToolbarTrigger({
           align="start"
           sideOffset={8}
           onEscapeKeyDown={(event) => {
-            if (event.target instanceof HTMLInputElement) event.preventDefault()
+            if (event.target instanceof HTMLTextAreaElement) event.preventDefault()
           }}
           className="flex max-h-80 w-[356px] max-w-[calc(100vw-1rem)] flex-col overflow-hidden p-0 text-xs"
           data-testid="sources-popover"

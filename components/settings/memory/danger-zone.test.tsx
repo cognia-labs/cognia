@@ -2,11 +2,16 @@
  * @jest-environment jsdom
  */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
-import { MemoryDangerZone, clearQueryFor } from "./danger-zone"
+import { MemoryDangerZone, clearCommandFor } from "./danger-zone"
 
 const mockManageMemory = jest.fn()
+const mockListTargets = jest.fn()
+jest.mock("@/lib/memory/control-plane/clear-targets", () => ({
+  listClearTargets: (...args: unknown[]) => mockListTargets(...args),
+}))
+
 jest.mock("@/lib/memory/control-plane/manage", () => ({
   manageMemory: (...args: unknown[]) => mockManageMemory(...args),
 }))
@@ -37,20 +42,46 @@ jest.mock("@/components/chat/motion/motion-reveal", () => ({
     open ? <div>{children}</div> : null,
 }))
 
-describe("clearQueryFor", () => {
+describe("clearCommandFor", () => {
   it("maps every destructive scope to the database query contract", () => {
-    expect(clearQueryFor("all")).toBeUndefined()
-    expect(clearQueryFor("invalidated")).toEqual({ status: "invalidated" })
-    expect(clearQueryFor("global")).toEqual({ scope: "global" })
-    expect(clearQueryFor("workspace")).toEqual({ scope: "workspace" })
-    expect(clearQueryFor("character")).toEqual({ scope: "character" })
+    expect(clearCommandFor("all")).toEqual({ kind: "clear" })
+    expect(clearCommandFor("invalidated")).toEqual({
+      kind: "clear",
+      query: { status: "invalidated" },
+    })
+    for (const scope of ["global", "workspace", "character"] as const) {
+      expect(clearCommandFor(scope)).toEqual({ kind: "clear", query: { scope } })
+    }
+    expect(clearCommandFor("history")).toEqual({ kind: "clear-history" })
   })
 })
+
+/** The dialog's button; the one that opened it carries the same name. */
+const confirmButton = async () =>
+  within(await screen.findByRole("alertdialog")).getByRole("button", { name: /clear memories/i })
 
 describe("MemoryDangerZone", () => {
   beforeEach(() => {
     mockManageMemory.mockReset()
     mockManageMemory.mockResolvedValue({ ok: true, clearedCount: 4 })
+    mockListTargets.mockReset()
+    mockListTargets.mockResolvedValue([{ id: "a" }, { id: "b" }])
+  })
+
+  it("says how much would go before anything is deleted", async () => {
+    render(<MemoryDangerZone defaultOpen />)
+    fireEvent.click(screen.getByRole("button", { name: /clear memories/i }))
+    expect(await screen.findByText(/This deletes 2 items\./)).toBeInTheDocument()
+    expect(mockListTargets).toHaveBeenCalledWith({ kind: "clear" })
+    expect(mockManageMemory).not.toHaveBeenCalled()
+  })
+
+  it("still lets the user clear when the count cannot be read", async () => {
+    mockListTargets.mockRejectedValue(new Error("closed"))
+    render(<MemoryDangerZone defaultOpen />)
+    fireEvent.click(screen.getByRole("button", { name: /clear memories/i }))
+    expect(await screen.findByText(/Permanently delete every stored memory/)).toBeInTheDocument()
+    expect(screen.queryByText(/This deletes/)).not.toBeInTheDocument()
   })
 
   it("stays collapsed until the user expands it", () => {
@@ -69,11 +100,9 @@ describe("MemoryDangerZone", () => {
   it("requires confirmation before clearing all memories", async () => {
     render(<MemoryDangerZone defaultOpen />)
     fireEvent.click(screen.getByRole("button", { name: /clear memories/i }))
-    fireEvent.click(await screen.findByRole("button", { name: /^clear memories$/i }))
+    fireEvent.click(await confirmButton())
 
-    await waitFor(() =>
-      expect(mockManageMemory).toHaveBeenCalledWith({ kind: "clear", query: undefined })
-    )
+    await waitFor(() => expect(mockManageMemory).toHaveBeenCalledWith({ kind: "clear" }))
   })
 
   it("tells a paired device its clear went to the host", async () => {
@@ -81,7 +110,7 @@ describe("MemoryDangerZone", () => {
     try {
       render(<MemoryDangerZone defaultOpen />)
       fireEvent.click(screen.getByRole("button", { name: /clear memories/i }))
-      fireEvent.click(await screen.findByRole("button", { name: /^clear memories$/i }))
+      fireEvent.click(await confirmButton())
       await waitFor(() => expect(mockToastSuccess).toHaveBeenCalledWith("Clear sent to the host."))
       expect(mockManageMemory).not.toHaveBeenCalled()
     } finally {

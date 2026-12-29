@@ -28,6 +28,7 @@ const mockWithPersonalMemoryVisibility = jest.fn((deps) => ({ ...deps, personalV
 const mockRetrieveMemories = jest.fn()
 const mockCreateMemory = jest.fn()
 const mockUpdateMemory = jest.fn()
+const mockRecordVector = jest.fn(async (..._args: unknown[]) => ({ recorded: true }))
 const mockInvalidateMemory = jest.fn()
 const mockGetMemory = jest.fn()
 const mockListMemories = jest.fn()
@@ -49,6 +50,7 @@ jest.mock("@/lib/memory/runtime/engine", () => ({
 jest.mock("@/lib/db/memories", () => ({
   createMemory: (...a: unknown[]) => mockCreateMemory(...a),
   updateMemory: (...a: unknown[]) => mockUpdateMemory(...a),
+  recordMemoryVector: (...args: unknown[]) => mockRecordVector(...args),
   invalidateMemory: (...a: unknown[]) => mockInvalidateMemory(...a),
   getMemory: (...a: unknown[]) => mockGetMemory(...a),
   listMemories: (...a: unknown[]) => mockListMemories(...a),
@@ -72,6 +74,7 @@ import {
   __setPromptOverrideSnapshotForTests,
   buildPromptOverrideSnapshot,
 } from "@/lib/prompts/snapshot"
+import { memoryVectorDocId } from "@/lib/memory/runtime/vector-publication"
 
 function cfg(over: Partial<MemoryConfig> = {}): MemoryConfig {
   return { ...DEFAULT_MEMORY_CONFIG, ...over }
@@ -375,19 +378,24 @@ describe("buildProjectMiningDeps", () => {
     await deps!.consolidate({ candidates: [], scope: "workspace", provenance: "user" })
     const wired = mockConsolidate.mock.calls[0]![1]
     await wired.persist({ text: "fact" })
-    expect(mockUpdateMemory).toHaveBeenCalledWith("new1", {
-      vectorDocId: "new1",
+    expect(mockRecordVector).toHaveBeenCalledWith("new1", "fact", {
+      vectorDocId: memoryVectorDocId("new1", "fact"),
       vectorTextHash: hashContent("fact"),
     })
     await wired.update("new1", "updated fact", guard)
-    expect(sink.upsert).toHaveBeenCalledWith("new1", "updated fact")
-    expect(mockUpdateMemory).toHaveBeenLastCalledWith("new1", {
-      vectorDocId: "new1",
+    expect(sink.upsert).toHaveBeenCalledWith(
+      memoryVectorDocId("new1", "updated fact"),
+      "updated fact"
+    )
+    expect(mockRecordVector).toHaveBeenLastCalledWith("new1", "updated fact", {
+      vectorDocId: memoryVectorDocId("new1", "updated fact"),
       vectorTextHash: hashContent("updated fact"),
     })
     mockUpdateMemory.mockClear()
+    mockRecordVector.mockClear()
     await wired.update("new1", "Email owner@example.com", guard)
     expect(mockUpdateMemory).not.toHaveBeenCalled()
+    expect(mockRecordVector).not.toHaveBeenCalled()
   })
 
   it("works without retrieval or vector dependencies", async () => {

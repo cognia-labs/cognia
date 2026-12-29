@@ -168,7 +168,8 @@
     "scope_denied": "该记忆不允许使用这个作用域",
     "temporary": "记忆当前处于临时模式",
     "unauthorized_namespace": "调用方无权访问该记忆命名空间",
-    "hostRefused": "主机未应用你的记忆更改：{reason}"
+    "hostRefused": "主机未应用你的记忆更改：{reason}",
+    "version_conflict": "这条记忆刚被修改过，请查看最新内容后重试。"
   },
   "external": {
     "agents": {
@@ -518,7 +519,9 @@
     "restore-revision": "恢复较早的表述",
     "relocate": "移动记忆",
     "resolve-conflict": "解决记忆冲突",
-    "clear": "清除记忆"
+    "clear": "清除记忆",
+    "import": "导入记忆",
+    "clear-history": "清除历史版本"
   },
   "portability": {
     "title": "导出与导入记忆",
@@ -565,13 +568,15 @@
         "conflict": "冲突 {count} 条",
         "duplicate": "重复跳过 {count} 条",
         "pii": "隐私拦截 {count} 条",
-        "sensitive": "敏感隔离 {count} 条"
+        "sensitive": "敏感隔离 {count} 条",
+        "needsTarget": "待选择目标 {count} 条"
       },
       "disposition": {
         "add": "新增",
         "duplicate": "重复",
         "conflict": "冲突",
-        "blocked_pii": "PII 拦截"
+        "blocked_pii": "PII 拦截",
+        "needs_target": "待选择目标"
       },
       "trustNote": "导入的偏好指令与敏感话题会进入“待审阅 / 已隔离待审”，在人工验证前不会直接注入。",
       "errors": {
@@ -580,8 +585,25 @@
         "no_memories_found": "未识别到有效的记忆条目。"
       },
       "confirm": "导入 {count} 条记忆",
-      "importedToast": "已导入 {count} 条记忆",
-      "failedToast": "未能导入任何记忆"
+      "archived": "已归档",
+      "chooseWorkspace": "选择工作区",
+      "noWorkspaces": "这里还没有工作区",
+      "unknownWorkspace": "这里没有工作区 {id}（{count} 条记忆），导入到",
+      "unnamedWorkspace": "文件没有注明 {count} 条记忆所属的工作区，导入到",
+      "contradictsStored": "现有内容：{text}",
+      "contradictsEntry": "文件中的前一条：{text}",
+      "conflictChoiceLabel": "如何处理“{text}”",
+      "previousPage": "上一页",
+      "nextPage": "下一页",
+      "pageSummary": "第 {from}–{to} 条，共 {total} 条",
+      "retry": "重试 {count} 条记忆",
+      "resultToast": "新增 {created} 条，更新 {updated} 条，未变 {unchanged} 条，已发送到主机 {queued} 条，失败 {failed} 条",
+      "outcomes": {
+        "created": "已新增",
+        "updated": "已更新",
+        "queued": "已发送到主机",
+        "failed": "失败"
+      }
     }
   }
 }

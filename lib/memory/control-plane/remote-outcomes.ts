@@ -37,6 +37,7 @@ export function subscribeRemoteMemoryRefusals(listener: Listener): () => void {
 const KNOWN_REASONS: ReadonlySet<string> = new Set<RemoteMemoryRefusalReason>([
   "partial_failure",
   "not_found",
+  "version_conflict",
   "disabled",
   "temporary",
   "pii_blocked",

@@ -27,6 +27,8 @@ describe("parseManageMemoryCommand", () => {
       { kind: "resolve-conflict", keepId: "a", dropId: "b", mode: "keep" },
       { kind: "resolve-conflict", keepId: "a", dropId: "b", mode: "merge", mergedText: "both" },
       { kind: "clear" },
+      { kind: "clear-history" },
+      { kind: "clear-history", query: { scope: "global" } },
       { kind: "clear", query: { status: "invalidated", scope: "global", type: "episodic" } },
     ]
     for (const command of commands) {

@@ -29,6 +29,7 @@ import type {
   MemorySourceChannel,
   MemoryTrustState,
   MemoryType,
+  ProjectMemoryKind,
 } from "@cognia/plugin-contract/types/memory/memory"
 import {
   classifySensitiveMemoryTopic,
@@ -39,6 +40,7 @@ import {
 import { memoryRowWithinNamespaces, type TrustedMemoryCaller } from "@cognia/memory/types"
 import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { localUserCaller, resolveMemoryCaller } from "./caller"
+import type { MemoryCreateInput } from "@/lib/db/memories"
 import type { MemoryWriteOrigin } from "@/lib/memory/memory-event-bus"
 import { withConsolidationTarget } from "@/lib/memory/write/guarded-consolidation-write"
 import type {
@@ -76,6 +78,17 @@ export interface StoreMemoryCoreInput {
   reviewStatus?: MemoryReviewStatus
   trustState?: MemoryTrustState
   sensitivity?: MemorySensitivity
+  /**
+   * Store exactly this row, without asking the consolidator: the user already
+   * compared it with what is stored (a reviewed import).
+   */
+  exactRow?: {
+    id: string
+    projectMemoryKind?: ProjectMemoryKind
+    observedAt?: number
+    archived?: boolean
+    conflictWithIds?: string[]
+  }
   /** PII gate mode; external surfaces must use "block". */
   piiGate?: "block" | "redact"
   source?: { sessionId?: string; messageId?: string }
@@ -128,6 +141,19 @@ export interface StoreMemoryCoreInput {
 export function clampImportance(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return 7
   return Math.min(10, Math.max(1, Math.round(value)))
+}
+
+function exactRowFields(exact: StoreMemoryCoreInput["exactRow"]): Partial<MemoryCreateInput> {
+  if (!exact) return {}
+  return {
+    id: exact.id,
+    ...(exact.projectMemoryKind ? { projectMemoryKind: exact.projectMemoryKind } : {}),
+    ...(exact.observedAt !== undefined ? { observedAt: exact.observedAt } : {}),
+    ...(exact.archived ? { status: "invalidated", invalidatedAt: Date.now() } : {}),
+    ...(exact.conflictWithIds?.length
+      ? { reviewStatus: "conflict", conflictWithIds: exact.conflictWithIds }
+      : {}),
+  }
 }
 
 /** Only this failure proves that retrying cannot duplicate a canonical write. */
@@ -325,70 +351,79 @@ async function applyStoreMemory(
     ...(piiRedacted ? { piiRedacted: true } : {}),
   }
   let canonicalReceiptWritten = false
-  const deps = await buildAutoExtractionDeps(
-    {
-      session: null,
-      appSettings: settings,
-      databaseScope: dbScope,
-      writeOrigin: input.writeOrigin,
-      ...(input.withCanonicalCommit
-        ? {
-            withCanonicalWrite: (write) => runCommit(write),
-            recordCanonicalOperation: async (op) => {
-              dbScope.assertActive()
-              const id = consolidationOpMemoryId(op)
-              if (!id) return
-              if (Object.keys(postAddPatch).length > 0 && op.op === "ADD") {
-                dbScope.assertActive()
-                await memDb.updateMemory(id, postAddPatch)
+  const deps = input.exactRow
+    ? undefined
+    : await buildAutoExtractionDeps(
+        {
+          session: null,
+          appSettings: settings,
+          databaseScope: dbScope,
+          writeOrigin: input.writeOrigin,
+          ...(input.withCanonicalCommit
+            ? {
+                withCanonicalWrite: (write) => runCommit(write),
+                recordCanonicalOperation: async (op) => {
+                  dbScope.assertActive()
+                  const id = consolidationOpMemoryId(op)
+                  if (!id) return
+                  if (Object.keys(postAddPatch).length > 0 && op.op === "ADD") {
+                    dbScope.assertActive()
+                    await memDb.updateMemory(id, postAddPatch)
+                  }
+                  dbScope.assertActive()
+                  await memDb.updateMemory(id, {
+                    evidenceState: "supported",
+                    reviewStatus: op.op === "CONFLICT" ? "conflict" : defaultReviewStatus,
+                    contaminationState:
+                      input.provenance === "external" ? "external-context" : "clean",
+                    sensitivity: effectiveSensitivity,
+                    ...(effectiveTrustState ? { trustState: effectiveTrustState } : {}),
+                  })
+                  dbScope.assertActive()
+                  await governance.createMemoryEvidence({
+                    memoryId: id,
+                    kind: input.provenance === "external" ? "external" : "manual",
+                    sourceId:
+                      input.source?.messageId ??
+                      input.source?.sessionId ??
+                      input.attribution?.pluginId ??
+                      input.attribution?.channel ??
+                      `manual:${id}`,
+                    sessionId: input.source?.sessionId,
+                    messageId: input.source?.messageId,
+                    contaminationState:
+                      input.provenance === "external" ? "external-context" : "clean",
+                    reviewed: input.provenance === "explicit",
+                  })
+                  dbScope.assertActive()
+                  await governance.appendMemoryAuditEvent({
+                    action:
+                      op.op === "CONFLICT"
+                        ? "conflict"
+                        : op.op === "UPDATE"
+                          ? "revised"
+                          : "created",
+                    memoryId: id,
+                    sessionId: input.source?.sessionId,
+                    reason:
+                      op.op === "CONFLICT" ? (op.reason ?? input.provenance) : input.provenance,
+                    ...(Object.keys(auditMetadata).length > 0 ? { metadata: auditMetadata } : {}),
+                  })
+                  dbScope.assertActive()
+                  await input.onCanonicalApplied?.({
+                    stored: true,
+                    consolidated: true,
+                    memoryId: op.op === "ADD" || op.op === "CONFLICT" ? id : undefined,
+                    applied: [op.op],
+                    ...(piiRedacted ? { piiRedacted: true } : {}),
+                  })
+                  canonicalReceiptWritten = true
+                },
               }
-              dbScope.assertActive()
-              await memDb.updateMemory(id, {
-                evidenceState: "supported",
-                reviewStatus: op.op === "CONFLICT" ? "conflict" : defaultReviewStatus,
-                contaminationState: input.provenance === "external" ? "external-context" : "clean",
-                sensitivity: effectiveSensitivity,
-                ...(effectiveTrustState ? { trustState: effectiveTrustState } : {}),
-              })
-              dbScope.assertActive()
-              await governance.createMemoryEvidence({
-                memoryId: id,
-                kind: input.provenance === "external" ? "external" : "manual",
-                sourceId:
-                  input.source?.messageId ??
-                  input.source?.sessionId ??
-                  input.attribution?.pluginId ??
-                  input.attribution?.channel ??
-                  `manual:${id}`,
-                sessionId: input.source?.sessionId,
-                messageId: input.source?.messageId,
-                contaminationState: input.provenance === "external" ? "external-context" : "clean",
-                reviewed: input.provenance === "explicit",
-              })
-              dbScope.assertActive()
-              await governance.appendMemoryAuditEvent({
-                action:
-                  op.op === "CONFLICT" ? "conflict" : op.op === "UPDATE" ? "revised" : "created",
-                memoryId: id,
-                sessionId: input.source?.sessionId,
-                reason: op.op === "CONFLICT" ? (op.reason ?? input.provenance) : input.provenance,
-                ...(Object.keys(auditMetadata).length > 0 ? { metadata: auditMetadata } : {}),
-              })
-              dbScope.assertActive()
-              await input.onCanonicalApplied?.({
-                stored: true,
-                consolidated: true,
-                memoryId: op.op === "ADD" || op.op === "CONFLICT" ? id : undefined,
-                applied: [op.op],
-                ...(piiRedacted ? { piiRedacted: true } : {}),
-              })
-              canonicalReceiptWritten = true
-            },
-          }
-        : {}),
-    },
-    config
-  )
+            : {}),
+        },
+        config
+      )
   const memDb = await import("@/lib/db/memories")
   const postAddPatch = {
     ...(tags.length > 0 ? { tags } : {}),
@@ -423,7 +458,9 @@ async function applyStoreMemory(
               op.memory.id,
               { expected: expectedNamespace },
               "update",
-              () => memDb.updateMemory(op.memory.id, postAddPatch),
+              async () => {
+                await memDb.updateMemory(op.memory.id, postAddPatch)
+              },
               dbScope
             )
           } catch {
@@ -555,9 +592,13 @@ async function applyStoreMemory(
     }
   }
 
-  // Degraded path: no utility LLM client → direct insert (BM25-findable) +
-  // best-effort vector upsert. The fact still lands; only dedupe is skipped.
-  const { tryBuildMemoryVectorSink } = await import("@/lib/memory/runtime/build-deps")
+  // Direct insert (BM25-findable) + best-effort vector upsert: the row is wanted
+  // exactly as given, or no utility LLM client can judge it. In the second case
+  // the fact still lands; only dedupe is skipped.
+  const [{ tryBuildMemoryVectorSink }, { syncMemoryVector }] = await Promise.all([
+    import("@/lib/memory/runtime/build-deps"),
+    import("@/lib/memory/runtime/vector-publication"),
+  ])
   dbScope.assertActive()
   let degradedCommitted = false
   const applyDegradedGovernance = async (created: { id: string }) => {
@@ -623,6 +664,7 @@ async function applyStoreMemory(
     ...(effectiveTrustState ? { trustState: effectiveTrustState } : {}),
     ...(input.scopeRationale ? { scopeRationale: input.scopeRationale } : {}),
     ...(input.writeOrigin ? { writeOrigin: input.writeOrigin } : {}),
+    ...exactRowFields(input.exactRow),
   }
   beforeWrite()
   const row = input.withCanonicalCommit
@@ -633,21 +675,12 @@ async function applyStoreMemory(
   if (!degradedCommitted) {
     await runCommit(() => applyDegradedGovernance(row))
   }
-  const sink = dbScope.isActive() ? await tryBuildMemoryVectorSink(config) : null
-  if (sink && dbScope.isActive()) {
-    try {
-      await sink.upsert(row.id, row.text)
-      if (dbScope.isActive()) {
-        await memDb.updateMemory(row.id, { vectorDocId: row.id })
-      }
-    } catch {
-      // BM25 recall still works without the vector, but the row is now missing
-      // from the index. Report the drift so the reconcile threshold can fire.
-      if (dbScope.isActive()) {
-        const { noteMemoryVectorFailure } = await import("@/lib/memory/lifecycle/enqueue-reconcile")
-        if (dbScope.isActive()) noteMemoryVectorFailure()
-      }
-    }
+  if (!input.exactRow?.archived && dbScope.isActive()) {
+    await syncMemoryVector({
+      memory: row,
+      sink: await tryBuildMemoryVectorSink(config),
+      isActive: dbScope.isActive,
+    })
   }
   return {
     ok: true,

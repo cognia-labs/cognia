@@ -427,6 +427,18 @@ export function isMemoryEligibleForRetrieval(memory: Memory, now: number = Date.
   return passesGovernanceExclusions(memory)
 }
 
+/**
+ * Whether the memory's vector document describes the text it has now. Every
+ * text change drops the hash and only a finished embedding puts one back, so
+ * until then the memory is found by keyword alone — never by what it used to
+ * say.
+ */
+export function hasCurrentVector<T extends Pick<Memory, "vectorDocId" | "vectorTextHash">>(
+  memory: T
+): memory is T & { vectorDocId: string } {
+  return Boolean(memory.vectorDocId && memory.vectorTextHash)
+}
+
 /** The hard exclusions shared by live and historical recall. */
 function passesGovernanceExclusions(memory: Memory): boolean {
   if (memory.staleness === "expired" || memory.trustState === "quarantined") return false
@@ -658,7 +670,7 @@ async function retrieveWithOutcome(
   const byId = new Map(candidates.map((m) => [m.id, m]))
   const byVectorDocId = new Map<string, Memory>()
   for (const m of candidates) {
-    if (m.vectorDocId) byVectorDocId.set(m.vectorDocId, m)
+    if (hasCurrentVector(m)) byVectorDocId.set(m.vectorDocId, m)
   }
 
   // Keyword search path — always available. Index is cached by corpus signature so an

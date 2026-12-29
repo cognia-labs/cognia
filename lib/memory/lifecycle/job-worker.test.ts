@@ -29,6 +29,7 @@ const mockCreateEvidence = jest.fn()
 const mockBindOutcome = jest.fn()
 const mockListMemories = jest.fn()
 const mockUpdateMemory = jest.fn()
+const mockRecordVector = jest.fn(async (..._args: unknown[]) => ({ recorded: true }))
 const mockBuildExtractionDeps = jest.fn()
 const mockRunExtraction = jest.fn()
 const mockBuildMaintenanceDeps = jest.fn()
@@ -75,6 +76,7 @@ jest.mock("@/lib/db/memories", () => ({
   listMemories: (...args: unknown[]) => mockListMemories(...args),
   listProjectClaimsNeedingRecheck: (...args: unknown[]) => mockListClaimsNeedingRecheck(...args),
   updateMemory: (...args: unknown[]) => mockUpdateMemory(...args),
+  recordMemoryVector: (...args: unknown[]) => mockRecordVector(...args),
 }))
 jest.mock("@/lib/memory/lifecycle/revalidate-claim", () => ({
   buildClaimRevalidationDeps: (...args: unknown[]) => mockBuildRevalidateDeps(...args),
@@ -127,6 +129,7 @@ import {
   startMemoryJobWorker,
   type MemoryJobWorkerDeps,
 } from "./job-worker"
+import { memoryVectorDocId } from "@/lib/memory/runtime/vector-publication"
 
 function job(id: string): MemoryJob {
   return {
@@ -474,7 +477,7 @@ describe("memory job worker", () => {
           { id: "u1", role: "user", text: "I always use pnpm", parts: expect.any(Array) },
           { id: "a1", role: "assistant", text: "Noted.", parts: expect.any(Array) },
         ],
-        projectId: "p1",
+        scope: "global",
         // Recovery must re-stamp the assistant message id so chat chips still
         // attribute recovered learnings to the originating reply.
         source: { sessionId: "s1", messageId: "a1" },
@@ -577,7 +580,7 @@ describe("memory job worker", () => {
     expect(mockRunMaintenance).toHaveBeenCalledWith(
       expect.objectContaining({
         source: { sessionId: "s1" },
-        projectId: "p1",
+        scope: "global",
         transcript: [
           { role: "user", text: "I always use pnpm", parts: expect.any(Array) },
           { role: "assistant", text: "Noted.", parts: expect.any(Array) },
@@ -600,9 +603,9 @@ describe("memory job worker", () => {
     ])
     await processMemoryJob({ ...job("vector"), kind: "vector-reconcile" })
     expect(upsert).toHaveBeenCalledTimes(1)
-    expect(upsert).toHaveBeenCalledWith("safe", "Uses pnpm")
-    expect(mockUpdateMemory).toHaveBeenCalledWith("safe", {
-      vectorDocId: "safe",
+    expect(upsert).toHaveBeenCalledWith(memoryVectorDocId("safe", "Uses pnpm"), "Uses pnpm")
+    expect(mockRecordVector).toHaveBeenCalledWith("safe", "Uses pnpm", {
+      vectorDocId: memoryVectorDocId("safe", "Uses pnpm"),
       vectorTextHash: hashContent("Uses pnpm"),
     })
   })
@@ -625,11 +628,17 @@ describe("memory job worker", () => {
       { id: "fresh", text: "Never indexed" },
     ])
     await processMemoryJob({ ...job("vector"), kind: "vector-reconcile" })
-    // "lost" re-upserted under its existing doc id; "fresh" indexed anew.
-    expect(upsert).toHaveBeenCalledWith("lost", "Backend lost me")
-    expect(upsert).toHaveBeenCalledWith("fresh", "Never indexed")
-    expect(mockUpdateMemory).toHaveBeenCalledWith("fresh", {
-      vectorDocId: "fresh",
+    // Both get the document of the wording they have now.
+    expect(upsert).toHaveBeenCalledWith(
+      memoryVectorDocId("lost", "Backend lost me"),
+      "Backend lost me"
+    )
+    expect(upsert).toHaveBeenCalledWith(
+      memoryVectorDocId("fresh", "Never indexed"),
+      "Never indexed"
+    )
+    expect(mockRecordVector).toHaveBeenCalledWith("fresh", "Never indexed", {
+      vectorDocId: memoryVectorDocId("fresh", "Never indexed"),
       vectorTextHash: hashContent("Never indexed"),
     })
     // Only the orphan is swept.
@@ -662,11 +671,11 @@ describe("memory job worker", () => {
       resultCode: "vectors_reconciled",
     })
     expect(upsert.mock.calls).toEqual([
-      ["stale", "new wording"],
-      ["legacy", "legacy wording"],
+      [memoryVectorDocId("stale", "new wording"), "new wording"],
+      [memoryVectorDocId("legacy", "legacy wording"), "legacy wording"],
     ])
-    expect(mockUpdateMemory).toHaveBeenCalledWith("stale", {
-      vectorDocId: "stale",
+    expect(mockRecordVector).toHaveBeenCalledWith("stale", "new wording", {
+      vectorDocId: memoryVectorDocId("stale", "new wording"),
       vectorTextHash: hashContent("new wording"),
     })
   })
@@ -683,8 +692,9 @@ describe("memory job worker", () => {
     mockListMemories.mockImplementation(async () =>
       ids.map((id) => ({ id, vectorDocId: id, text: id, vectorTextHash: hashes.get(id) }))
     )
-    mockUpdateMemory.mockImplementation(async (id, patch) => {
-      hashes.set(id, patch.vectorTextHash)
+    mockRecordVector.mockImplementation(async (id, _text, vector) => {
+      hashes.set(id as string, (vector as { vectorTextHash: string }).vectorTextHash)
+      return { recorded: true }
     })
     await processMemoryJob({ ...job("backfill"), kind: "vector-reconcile" })
     expect(upsert).toHaveBeenCalledTimes(MAX_VECTOR_RECONCILE_UPSERTS)
@@ -1537,19 +1547,17 @@ describe("memory-lifecycle-sweep job", () => {
     const deps = await capturedDeps()
 
     await deps.reviseText(row(), "compacted text", "compaction", 1)
-    expect(upsert).toHaveBeenCalledWith("m1", "compacted text")
-    expect(mockUpdateMemory).toHaveBeenLastCalledWith("m1", {
-      vectorDocId: "m1",
+    expect(upsert).toHaveBeenCalledWith(memoryVectorDocId("m1", "compacted text"), "compacted text")
+    expect(mockRecordVector).toHaveBeenLastCalledWith("m1", "compacted text", {
+      vectorDocId: memoryVectorDocId("m1", "compacted text"),
       vectorTextHash: hashContent("compacted text"),
     })
 
-    mockUpdateMemory.mockClear()
     await deps.reviseText(row({ id: "m2", vectorDocId: "doc-2" }), "next text", "compaction", 2)
-    expect(upsert).toHaveBeenLastCalledWith("doc-2", "next text")
+    expect(upsert).toHaveBeenLastCalledWith(memoryVectorDocId("m2", "next text"), "next text")
     // Existing ids also need a receipt for the replacement text.
-    expect(mockUpdateMemory).toHaveBeenCalledTimes(2)
-    expect(mockUpdateMemory).toHaveBeenLastCalledWith("m2", {
-      vectorDocId: "doc-2",
+    expect(mockRecordVector).toHaveBeenLastCalledWith("m2", "next text", {
+      vectorDocId: memoryVectorDocId("m2", "next text"),
       vectorTextHash: hashContent("next text"),
     })
   })

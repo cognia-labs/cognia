@@ -29,6 +29,7 @@ const mockWithPersonalMemoryVisibility = jest.fn((deps) => ({ ...deps, personalV
 const mockRetrieveMemories = jest.fn()
 const mockCreateMemory = jest.fn()
 const mockUpdateMemory = jest.fn()
+const mockRecordVector = jest.fn(async (..._args: unknown[]) => ({ recorded: true }))
 const mockInvalidateMemory = jest.fn()
 const mockGetMemory = jest.fn()
 const mockExtractMemories = jest.fn()
@@ -49,6 +50,7 @@ jest.mock("@/lib/memory/runtime/engine", () => ({
 jest.mock("@/lib/db/memories", () => ({
   createMemory: (...a: unknown[]) => mockCreateMemory(...a),
   updateMemory: (...a: unknown[]) => mockUpdateMemory(...a),
+  recordMemoryVector: (...args: unknown[]) => mockRecordVector(...args),
   invalidateMemory: (...a: unknown[]) => mockInvalidateMemory(...a),
   getMemory: (...a: unknown[]) => mockGetMemory(...a),
 }))
@@ -82,6 +84,7 @@ import {
   MEMORY_CONSOLIDATE_PROMPT,
   MEMORY_EXTRACT_PROMPT,
 } from "./run-memory-extraction"
+import { memoryVectorDocId } from "@/lib/memory/runtime/vector-publication"
 
 function cfg(over: Partial<MemoryConfig> = {}): MemoryConfig {
   return { ...DEFAULT_MEMORY_CONFIG, ...over }
@@ -223,9 +226,9 @@ describe("buildAutoExtractionDeps", () => {
       importance: 6,
       provenance: "user",
     })
-    expect(upsert).toHaveBeenCalledWith("new1", "fact")
-    expect(mockUpdateMemory).toHaveBeenCalledWith("new1", {
-      vectorDocId: "new1",
+    expect(upsert).toHaveBeenCalledWith(memoryVectorDocId("new1", "fact"), "fact")
+    expect(mockRecordVector).toHaveBeenCalledWith("new1", "fact", {
+      vectorDocId: memoryVectorDocId("new1", "fact"),
       vectorTextHash: hashContent("fact"),
     })
   })

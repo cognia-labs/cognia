@@ -6,8 +6,7 @@
  *
  * The scope selector is the point: a `clear` command used to be
  * all-or-nothing, so "my workspace memories are stale" had no answer short of
- * deleting everything the assistant had ever learned. `clearMemories(query)`
- * already supported a filter — only the command dropped it.
+ * deleting everything the assistant had ever learned.
  */
 
 import { useState } from "react"
@@ -17,8 +16,12 @@ import { DatabaseBackupIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { MotionCollapse } from "@/components/chat/motion/motion-reveal"
-import { isQueuedMemoryResult, runMemoryCommand } from "@/lib/memory/control-plane/routed-manage"
-import type { ListMemoriesQuery } from "@/lib/db/memories"
+import { listClearTargets, type ClearMemoryCommand } from "@/lib/memory/control-plane/clear-targets"
+import {
+  isQueuedMemoryResult,
+  memoryWriteAuthority,
+  runMemoryCommand,
+} from "@/lib/memory/control-plane/routed-manage"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import {
@@ -31,7 +34,8 @@ import {
 import { ConfirmActionDialog } from "@/components/shared/confirm-action-dialog"
 
 /** Which rows a clear should match. */
-export type MemoryClearScope = "all" | "global" | "workspace" | "character" | "invalidated"
+export type MemoryClearScope =
+  "all" | "global" | "workspace" | "character" | "invalidated" | "history"
 
 const CLEAR_SCOPES: readonly MemoryClearScope[] = [
   "all",
@@ -39,19 +43,22 @@ const CLEAR_SCOPES: readonly MemoryClearScope[] = [
   "workspace",
   "character",
   "invalidated",
+  "history",
 ]
 
 /** Exported for the test — the mapping is the whole behavioral surface here. */
-export function clearQueryFor(scope: MemoryClearScope): ListMemoriesQuery | undefined {
+export function clearCommandFor(scope: MemoryClearScope): ClearMemoryCommand {
   switch (scope) {
     case "all":
-      // Undefined, not `{}` — `listMemories()` returns active *and* invalidated
-      // rows when no status is given, which is what "everything" must mean.
-      return undefined
+      // No query: `listMemories()` returns active *and* invalidated rows when
+      // no status is given, which is what "everything" must mean.
+      return { kind: "clear" }
     case "invalidated":
-      return { status: "invalidated" }
+      return { kind: "clear", query: { status: "invalidated" } }
+    case "history":
+      return { kind: "clear-history" }
     default:
-      return { scope }
+      return { kind: "clear", query: { scope } }
   }
 }
 
@@ -65,6 +72,20 @@ export function MemoryDangerZone({ defaultOpen = false }: MemoryDangerZoneProps)
   const [open, setOpen] = useState(defaultOpen)
   const [scope, setScope] = useState<MemoryClearScope>("all")
   const [confirmOpen, setConfirmOpen] = useState(false)
+  // Undefined on a paired device: only its host knows how much it holds.
+  const [matching, setMatching] = useState<number>()
+
+  const askToClear = async () => {
+    setMatching(
+      memoryWriteAuthority() === "local"
+        ? await listClearTargets(clearCommandFor(scope)).then(
+            (rows) => rows.length,
+            () => undefined
+          )
+        : undefined
+    )
+    setConfirmOpen(true)
+  }
 
   return (
     <div className="rounded-lg border border-destructive/30 p-3" data-testid="memory-danger-zone">
@@ -114,7 +135,7 @@ export function MemoryDangerZone({ defaultOpen = false }: MemoryDangerZoneProps)
                 {t("backupFirst")}
               </Link>
             </Button>
-            <Button variant="destructive" size="sm" onClick={() => setConfirmOpen(true)}>
+            <Button variant="destructive" size="sm" onClick={() => void askToClear()}>
               <Trash2Icon className="size-3.5" />
               {t("clear")}
             </Button>
@@ -126,18 +147,25 @@ export function MemoryDangerZone({ defaultOpen = false }: MemoryDangerZoneProps)
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={t("confirm.title")}
-        description={t(`confirm.descriptions.${scope}`)}
+        description={[
+          t(`confirm.descriptions.${scope}`),
+          ...(matching === undefined ? [] : [t("confirm.matching", { count: matching })]),
+        ].join(" ")}
         confirmLabel={t("confirm.confirm")}
         cancelLabel={t("confirm.cancel")}
         tone="destructive"
         onConfirm={async () => {
           // On a paired device the host owns the store, so the clear is sent
           // there and its count is the host's to report.
-          const result = await runMemoryCommand({ kind: "clear", query: clearQueryFor(scope) })
+          const result = await runMemoryCommand(clearCommandFor(scope))
           if (isQueuedMemoryResult(result)) {
             toast.success(t("clearQueued"))
           } else if (result.ok) {
-            toast.success(t("cleared", { count: result.clearedCount ?? 0 }))
+            toast.success(
+              t(scope === "history" ? "clearedHistory" : "cleared", {
+                count: result.clearedCount ?? 0,
+              })
+            )
           } else {
             toast.error(t("clearFailed"))
           }
