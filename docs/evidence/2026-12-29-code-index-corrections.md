@@ -10,7 +10,7 @@
 
 > 开始完整实现，注意先完成不影响其他正在修改文件的修改
 
-The engine was corrected where it is, in `sidecar/src/services/code-graph`. The move to `packages/code-index` (WP2) and the change to `node:sqlite` touch the root manifest, the root lockfile and the workspace file, which other work was changing at the time.
+The engine was corrected where it is, in `sidecar/src/services/code-graph`. The move to `packages/code-index` (WP2) touches the root manifest, the root lockfile and the workspace file, which other work was changing at the time.
 
 ## What changed
 
@@ -52,6 +52,16 @@ The engine was corrected where it is, in `sidecar/src/services/code-graph`. The 
 - Extraction threads stay off. On the 3,073 files a build took 12.5 and 16.3 s without them and 13.5 and 10.0 s with them, which is within the noise, for about 170 MB more.
 - The whole repository (37,696 files, once): build 200 s, 535 MB on disk, questions 0.3–92 ms, held up 2 ms at most. Comparing everything after a restart took 11–16 s on a busy disk, in the background.
 
+## Built-in SQLite
+
+`node:sqlite` replaced `better-sqlite3` and `bun:sqlite` after the measurements above, so one binding serves Node and Bun.
+
+- **Accuracy.** Same result for every row of the table above.
+- **Cost.** Both bindings built the index of the 272 files in turn, 8 rounds each: 1,179 ms of CPU time with `better-sqlite3`, 1,204 ms with `node:sqlite`. A lookup by key went from about 2 to 3.4 µs.
+- **A trap.** `run()` in `node:sqlite` also reads the last inserted row's number and throws when a JavaScript number cannot hold it. Deleting from an FTS5 table leaves such a number, so indexing a changed file again failed. Statements that write now read numbers as `BigInt`. `store.test.ts` fails without that.
+- **Compiled executable.** A Bun 1.4.5 executable of the same engine and worker entries, run outside the repository with an empty environment, built an index in its own thread and answered from an edit.
+- **Left.** `cli/package.json` still declares `better-sqlite3` as an optional dependency, and the root workspace file still allows its build. Nothing loads it. Both go with the root lockfile.
+
 ## Audit items
 
 | Items            | Result                                                                                                                                                     | Shown by                                                          |
@@ -79,5 +89,5 @@ The engine was corrected where it is, in `sidecar/src/services/code-graph`. The 
 ## Open
 
 - **Linux and Windows.** The watcher's Linux path (one watch per directory) ran against a fake file system only; its real-event test runs on Linux.
-- **Distributions.** The npm layout was started from a staged directory and answered a search with the index in its own thread. The desktop bundle, the compiled Bun executable and the Host archive were not built again after this change.
+- **Distributions.** The npm layout was started from a staged directory and answered a search with the index in its own thread. The desktop bundle, the full Bun release and the Host archive were not built again after this change. The last two cannot be at present: they stage the native agent bridges, whose sources changed since `sidecar/native-agents/pins.json` was written.
 - **An agent's real use.** Whether Code Graph helps an agent is the evaluation of WP7.

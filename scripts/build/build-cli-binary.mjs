@@ -102,10 +102,8 @@ const SIDECAR_EXTERNALS = [
   "@anthropic-ai/claude-agent-sdk",
   "node-pty",
   "pdfjs-dist",
-  // better-sqlite3 is a native addon; web-tree-sitter loads its `.wasm` runtime
-  // by path, which esbuild can't inline. The grammars are staged on their own
-  // (`stageCodeIndex`).
-  "better-sqlite3",
+  // web-tree-sitter loads its `.wasm` runtime by path, which esbuild can't
+  // inline. The grammars are staged on their own (`stageCodeIndex`).
   "web-tree-sitter",
 ]
 

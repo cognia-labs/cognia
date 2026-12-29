@@ -29,7 +29,6 @@ import { pruneSidecarResidue } from "./lib/prune-sidecar-residue.mjs"
 /** Imports the bundled host keeps; npm resolves them from the package. */
 export const NPM_SIDECAR_EXTERNALS = [
   "@anthropic-ai/claude-agent-sdk",
-  "better-sqlite3",
   "node-pty",
   "pdfjs-dist",
   "web-tree-sitter",

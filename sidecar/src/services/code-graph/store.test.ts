@@ -6,15 +6,13 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 
 import { extractFile } from "./extractor.ts"
 import { searchExpressions } from "./search-text.ts"
-import { CodeGraphUnavailableError, createStore, isSqliteBusy, loadSqliteBinding } from "./store.ts"
+import { CodeGraphUnavailableError, createStore, isSqliteBusy } from "./store.ts"
 import { createSqliteStore, IndexLayoutNotReadyError, SCHEMA_VERSION } from "./store-sqlite.ts"
-import type { SqliteDatabaseCtor } from "./store-sqlite.ts"
 import type { IndexStore, ResolvedModule } from "./store.ts"
-
-const Database = loadSqliteBinding()!
 
 /** Index one file; imports are missing unless `modules` says otherwise. */
 async function put(
@@ -52,21 +50,6 @@ function tempIndexPath(t: TestContext): string {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   return path.join(dir, "index.db")
 }
-
-test("Bun runtimes prefer the built-in SQLite binding over better-sqlite3", () => {
-  const calls: string[] = []
-  class BunDatabase {}
-  const binding = loadSqliteBinding({
-    bunRuntime: true,
-    requireModule(specifier) {
-      calls.push(specifier)
-      if (specifier === "bun:sqlite") return { Database: BunDatabase }
-      throw new Error(`unexpected module: ${specifier}`)
-    },
-  })
-  assert.ok(new binding!(":memory:") instanceof BunDatabase)
-  assert.deepEqual(calls, ["bun:sqlite"])
-})
 
 test("a file's contribution comes back as it was put, and is replaced as a whole", async (t) => {
   const store = open(t)
@@ -272,14 +255,14 @@ test("a reader sees one state while a writer commits another", async (t) => {
 })
 
 test("the write lease has one owner at a time, until it expires or is released", () => {
-  const s = createSqliteStore(":memory:", Database!)
+  const s = createSqliteStore(":memory:")
   try {
     assert.equal(s.writeLease(), null)
     assert.equal(s.acquireWriteLease("a", 1_000, 60_000), true)
-    assert.deepEqual(s.writeLease(), { owner: "a", expiresAt: 61_000 })
+    assert.deepEqual({ ...s.writeLease() }, { owner: "a", expiresAt: 61_000 })
     assert.equal(s.acquireWriteLease("b", 2_000, 60_000), false, "a live lease is a's")
     assert.equal(s.acquireWriteLease("a", 30_000, 60_000), true, "its owner renews it")
-    assert.deepEqual(s.writeLease(), { owner: "a", expiresAt: 90_000 })
+    assert.deepEqual({ ...s.writeLease() }, { owner: "a", expiresAt: 90_000 })
     assert.equal(s.acquireWriteLease("b", 89_999, 60_000), false)
     assert.equal(s.acquireWriteLease("b", 90_000, 60_000), true, "an expired lease is taken over")
     s.releaseWriteLease("a")
@@ -293,27 +276,30 @@ test("the write lease has one owner at a time, until it expires or is released",
 
 test("an index from an older layout is deleted and laid out again; the current one is kept", async (t) => {
   const dbPath = tempIndexPath(t)
-  const old = new Database(dbPath)
+  const old = new DatabaseSync(dbPath)
   old.exec(
     "CREATE TABLE edges (id INTEGER); INSERT INTO edges VALUES (1); PRAGMA user_version = 1;"
   )
   old.close()
   fs.writeFileSync(`${dbPath}-wal`, "stale")
-  const store = createSqliteStore(dbPath, Database)
+  const store = createSqliteStore(dbPath)
   assert.deepEqual(store.allFiles(), [])
   await put(store, "a.ts", "export const a = 1")
   // A second open while the first is, and one after it.
-  const second = createSqliteStore(dbPath, Database)
+  const second = createSqliteStore(dbPath)
   assert.ok(second.nodeById("a.ts::a"))
   second.close()
   store.close()
-  const again = createSqliteStore(dbPath, Database)
+  const again = createSqliteStore(dbPath)
   assert.ok(again.nodeById("a.ts::a"))
   again.close()
-  const raw = new Database(dbPath)
+  const raw = new DatabaseSync(dbPath)
   try {
-    assert.deepEqual(raw.prepare("PRAGMA journal_mode").get(), { journal_mode: "wal" })
-    assert.deepEqual(raw.prepare("PRAGMA user_version").get(), { user_version: SCHEMA_VERSION })
+    assert.deepEqual({ ...raw.prepare("PRAGMA journal_mode").get() }, { journal_mode: "wal" })
+    assert.deepEqual(
+      { ...raw.prepare("PRAGMA user_version").get() },
+      { user_version: SCHEMA_VERSION }
+    )
   } finally {
     raw.close()
   }
@@ -323,46 +309,43 @@ test("a reader opens only an index already at the current layout, and creates no
   const dbPath = tempIndexPath(t)
   assert.throws(() => createStore({ dbPath, reader: true }), IndexLayoutNotReadyError)
   assert.equal(fs.existsSync(dbPath), false)
-  const old = new Database(dbPath)
+  const old = new DatabaseSync(dbPath)
   old.exec("CREATE TABLE edges (id INTEGER); PRAGMA user_version = 1;")
   old.close()
   assert.throws(() => createStore({ dbPath, reader: true }), IndexLayoutNotReadyError)
-  const untouched = new Database(dbPath)
-  assert.deepEqual(untouched.prepare("PRAGMA user_version").get(), { user_version: 1 })
+  const untouched = new DatabaseSync(dbPath)
+  assert.deepEqual({ ...untouched.prepare("PRAGMA user_version").get() }, { user_version: 1 })
   untouched.close()
 })
 
-test("a file another connection holds is never deleted to be rebuilt", (t) => {
+test("a file another connection holds is never deleted to be rebuilt", async (t) => {
   const dbPath = tempIndexPath(t)
-  fs.writeFileSync(dbPath, "another process's index")
-  const busy = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })
-  assert.equal(isSqliteBusy(busy), true)
-  assert.equal(
-    isSqliteBusy(Object.assign(new Error("x"), { code: "SQLITE_LOCKED_SHAREDCACHE" })),
-    true
-  )
-  assert.equal(isSqliteBusy(Object.assign(new Error("x"), { code: "SQLITE_CORRUPT" })), false)
-  assert.equal(isSqliteBusy(null), false)
-  class Locked {
-    constructor() {
-      throw busy
+  const store = createStore({ dbPath })
+  await put(store, "a.ts", "export const a = 1")
+  store.close()
+  const holder = new DatabaseSync(dbPath)
+  holder.exec("BEGIN IMMEDIATE")
+  // Waits as little as the test can: the store sets ten seconds of its own.
+  class Impatient extends DatabaseSync {
+    override exec(sql: string): void {
+      super.exec(sql.startsWith("PRAGMA busy_timeout") ? "PRAGMA busy_timeout = 1" : sql)
     }
   }
-  assert.throws(
-    () => createStore({ dbPath, loadBinding: () => Locked as unknown as SqliteDatabaseCtor }),
-    (error: unknown) => error === busy
-  )
-  assert.equal(fs.readFileSync(dbPath, "utf8"), "another process's index")
+  assert.throws(() => createStore({ dbPath, Database: Impatient }), isSqliteBusy)
+  holder.exec("COMMIT")
+  holder.close()
+  const again = createStore({ dbPath })
+  assert.ok(again.nodeById("a.ts::a"))
+  again.close()
 })
 
-test("createStore reports the code domain unavailable without a SQLite binding", () => {
-  assert.throws(
-    () => createStore({ dbPath: ":memory:", loadBinding: () => null }),
-    (error: unknown) =>
-      error instanceof CodeGraphUnavailableError &&
-      error.reason === "no-sqlite-binding" &&
-      /no SQLite binding/.test(error.message)
-  )
+test("busy is told from every other failure by SQLite's own code", () => {
+  const failure = (errcode: unknown) => Object.assign(new Error("x"), { errcode })
+  // BUSY, BUSY_SNAPSHOT, LOCKED, LOCKED_SHAREDCACHE.
+  for (const code of [5, 517, 6, 262]) assert.equal(isSqliteBusy(failure(code)), true, `${code}`)
+  // CORRUPT, NOTADB, and what is no SQLite error.
+  for (const code of [11, 26, undefined, "5"]) assert.equal(isSqliteBusy(failure(code)), false)
+  assert.equal(isSqliteBusy(null), false)
 })
 
 test("a damaged index is deleted and built again, once", async (t) => {
@@ -383,13 +366,11 @@ test("createStore gives up after one rebuild and says why", (t) => {
       opens += 1
       throw new Error("database is locked")
     }
-  } as unknown as SqliteDatabaseCtor
+  } as unknown as typeof DatabaseSync
   assert.throws(
-    () => createStore({ dbPath, loadBinding: () => Unopenable }),
+    () => createStore({ dbPath, Database: Unopenable }),
     (error: unknown) =>
-      error instanceof CodeGraphUnavailableError &&
-      error.reason === "index-unopenable" &&
-      /database is locked/.test(error.message)
+      error instanceof CodeGraphUnavailableError && /database is locked/.test(error.message)
   )
   assert.equal(opens, 2, "one open, one rebuild, no more")
 })
@@ -401,11 +382,10 @@ test("an in-memory index that cannot open is unavailable without a rebuild", () 
       opens += 1
       throw new Error("out of memory")
     }
-  } as unknown as SqliteDatabaseCtor
+  } as unknown as typeof DatabaseSync
   assert.throws(
-    () => createStore({ dbPath: ":memory:", loadBinding: () => Unopenable }),
-    (error: unknown) =>
-      error instanceof CodeGraphUnavailableError && error.reason === "index-unopenable"
+    () => createStore({ dbPath: ":memory:", Database: Unopenable }),
+    CodeGraphUnavailableError
   )
   assert.equal(opens, 1)
 })

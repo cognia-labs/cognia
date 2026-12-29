@@ -67,7 +67,6 @@ export const TAURI_SIDECAR_EXTERNALS = [
   "@anthropic-ai/claude-agent-sdk",
   "node-pty",
   "pdfjs-dist",
-  "better-sqlite3",
   "web-tree-sitter",
   "undici",
 ]

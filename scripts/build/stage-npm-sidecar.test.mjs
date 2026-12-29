@@ -32,7 +32,7 @@ function scratch(t) {
 test("the package installs what its sidecar imports, in the sidecar's own versions", () => {
   assert.deepEqual(undeclaredSidecarPackages(manifest), [])
   assert.deepEqual(undeclaredSidecarPackages({ dependencies: {} }), NPM_SIDECAR_PACKAGES)
-  for (const name of ["@anthropic-ai/claude-agent-sdk", "@anthropic-ai/sdk", "better-sqlite3", "@ast-grep/cli"]) {
+  for (const name of ["@anthropic-ai/claude-agent-sdk", "@anthropic-ai/sdk", "@ast-grep/cli"]) {
     const range = (pkg) => pkg.dependencies?.[name] ?? pkg.optionalDependencies?.[name]
     assert.equal(range(manifest), range(sidecar), name)
   }

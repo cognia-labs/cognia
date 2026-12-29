@@ -1,10 +1,11 @@
 // SQLite-backed index store (FTS5).
 //
-// The code graph's only store: FTS5 ranking and on-disk persistence. The
-// caller (store.ts) constructs it once a SQLite binding has loaded, and owns
-// the rebuild-once recovery when the index file cannot be opened.
+// The code graph's only store: FTS5 ranking and on-disk persistence, on the
+// SQLite that Node and Bun ship. The caller (store.ts) owns the rebuild-once
+// recovery when the index file cannot be opened.
 
 import fs from "node:fs"
+import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite"
 
 import type { LinkRole } from "./model.ts"
 import { SCHEMA_SQL } from "./schema.ts"
@@ -32,16 +33,20 @@ export const SCHEMA_VERSION = 5
 
 /**
  * How long a statement waits for another connection's write to finish before
- * failing with SQLITE_BUSY. Bun's binding waits not at all by default and
- * better-sqlite3 five seconds; the writer runs off the thread that serves
- * sessions, and readers never wait in WAL mode, so this bounds only writes.
+ * failing with SQLITE_BUSY; by default it does not wait at all. The writer
+ * runs off the thread that serves sessions, and readers never wait in WAL
+ * mode, so this bounds only writes.
  */
 const BUSY_TIMEOUT_MS = 10_000
 /** A reader's wait: in WAL mode readers do not wait on writers, so this is rare. */
 const READER_BUSY_TIMEOUT_MS = 200
 
+type DatabaseClass = new (dbPath: string) => DatabaseSync
+
 /** How a store opens its file. */
 export interface SqliteStoreOptions {
+  /** The connection to open it with: a test's, that fails as it needs. */
+  Database?: DatabaseClass
   /**
    * Open for reading only: no layout reset, no schema statements, nothing
    * written. A file not yet at the current layout fails to open, and the
@@ -62,22 +67,6 @@ export class IndexLayoutNotReadyError extends Error {
   }
 }
 
-/** The statement surface both better-sqlite3 and bun:sqlite provide. */
-export interface SqliteStatement {
-  run(...params: unknown[]): unknown
-  get(...params: unknown[]): unknown
-  all(...params: unknown[]): unknown[]
-}
-
-export interface SqliteDatabase {
-  exec(sql: string): unknown
-  prepare(sql: string): SqliteStatement
-  close(): unknown
-}
-
-/** The better-sqlite3 constructor, or a bun:sqlite class adapted to it. */
-export type SqliteDatabaseCtor = new (dbPath: string) => SqliteDatabase
-
 type CountRow = { c: number }
 
 const NODE_SELECT = `
@@ -86,14 +75,14 @@ const NODE_SELECT = `
          n.signature, n.visibility, n.is_exported, n.is_async, n.is_static, n.is_part, n.return_type
   FROM nodes n JOIN files f ON f.id = n.file`
 
-function schemaVersion(db: SqliteDatabase): number {
+function schemaVersion(db: DatabaseSync): number {
   return (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version
 }
 
 /** Per-connection settings; the journal mode is the file's, and persists. */
 const CONNECTION_PRAGMAS = "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = OFF;"
 
-function closeQuietly(db: SqliteDatabase): void {
+function closeQuietly(db: DatabaseSync): void {
   try {
     db.close()
   } catch {
@@ -108,7 +97,7 @@ function closeQuietly(db: SqliteDatabase): void {
  * for this one to finish and then finds the current version, never the
  * half-made tables it might take for an old layout and delete.
  */
-function layOut(db: SqliteDatabase, inMemory: boolean): "current" | "other-layout" {
+function layOut(db: DatabaseSync, inMemory: boolean): "current" | "other-layout" {
   db.exec("BEGIN IMMEDIATE")
   try {
     if (schemaVersion(db) === SCHEMA_VERSION) {
@@ -147,7 +136,7 @@ function layOut(db: SqliteDatabase, inMemory: boolean): "current" | "other-layou
  * waiting, while another connection is switching it too; the caller retries
  * an open that failed busy (`isSqliteBusy`), and never deletes the file.
  */
-function openCurrentLayout(dbPath: string, Database: SqliteDatabaseCtor): SqliteDatabase {
+function openCurrentLayout(dbPath: string, Database: DatabaseClass): DatabaseSync {
   const inMemory = dbPath === ":memory:"
   for (let attempt = 0; ; attempt += 1) {
     const db = new Database(dbPath)
@@ -170,7 +159,7 @@ function openCurrentLayout(dbPath: string, Database: SqliteDatabaseCtor): Sqlite
 }
 
 /** Open an index another connection has already brought to the current layout. */
-function openForReading(dbPath: string, Database: SqliteDatabaseCtor): SqliteDatabase {
+function openForReading(dbPath: string, Database: DatabaseClass): DatabaseSync {
   // Opening a path SQLite has no file for would create one.
   if (dbPath !== ":memory:" && !fs.existsSync(dbPath)) throw new IndexLayoutNotReadyError(null)
   const db = new Database(dbPath)
@@ -192,9 +181,9 @@ function openForReading(dbPath: string, Database: SqliteDatabaseCtor): SqliteDat
 }
 
 /** SQL and parameters that hold a search to `filter`. */
-function filterSql(filter: SearchFilter): { sql: string; params: unknown[] } {
+function filterSql(filter: SearchFilter): { sql: string; params: SQLInputValue[] } {
   const parts: string[] = []
-  const params: unknown[] = []
+  const params: SQLInputValue[] = []
   const oneOf = (column: string, values: readonly string[] | undefined) => {
     if (!values || values.length === 0) return
     parts.push(`${column} IN (${values.map(() => "?").join(", ")})`)
@@ -217,22 +206,27 @@ function filterSql(filter: SearchFilter): { sql: string; params: unknown[] } {
 /** A store over `dbPath` (":memory:" or a filesystem path). */
 export function createSqliteStore(
   dbPath: string,
-  Database: SqliteDatabaseCtor,
-  { reader = false }: SqliteStoreOptions = {}
+  { reader = false, Database = DatabaseSync }: SqliteStoreOptions = {}
 ): IndexStore {
   const db = reader ? openForReading(dbPath, Database) : openCurrentLayout(dbPath, Database)
 
-  const prepared = new Map<string, SqliteStatement>()
+  const prepared = new Map<string, StatementSync>()
   /** Each statement is prepared once, on first use: a query needs few of them. */
-  const sql = (text: string): SqliteStatement => {
+  const sql = (text: string): StatementSync => {
     let statement = prepared.get(text)
     if (!statement) prepared.set(text, (statement = db.prepare(text)))
     return statement
   }
-  const one = <T>(text: string, ...params: unknown[]): T | null =>
-    (sql(text).get(...params) as T | undefined | null) ?? null
-  const all = <T>(text: string, ...params: unknown[]): T[] => sql(text).all(...params) as T[]
-  const run = (text: string, ...params: unknown[]): void => void sql(text).run(...params)
+  const one = <T>(text: string, ...params: SQLInputValue[]): T | null =>
+    (sql(text).get(...params) as T | undefined) ?? null
+  const all = <T>(text: string, ...params: SQLInputValue[]): T[] => sql(text).all(...params) as T[]
+  const run = (text: string, ...params: SQLInputValue[]): void => {
+    const statement = sql(text)
+    // `run` also reads the last inserted row's number, and throws when a number
+    // cannot hold it: deleting from an FTS5 table leaves one of its own there.
+    statement.setReadBigInts(true)
+    statement.run(...params)
+  }
   const next = (table: string, column: string): number =>
     one<{ n: number }>(`SELECT COALESCE(MAX(${column}), 0) + 1 AS n FROM ${table}`)!.n
 

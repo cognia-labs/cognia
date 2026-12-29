@@ -255,7 +255,7 @@ RUN echo "No plugin artifact set: pass --build-context plugin-artifacts=<set dir
 
 # ── Node: brain (cognia-agent) + sidecar bundle ─────────────────────────────
 # Full (non-slim) image: node-gyp needs python3/make/g++ for the sidecar's
-# native optional deps (node-pty, better-sqlite3).
+# native optional dep (node-pty).
 FROM node:26-trixie AS brain-builder
 ARG COREPACK_VERSION=0.35.0
 ARG PNPM_VERSION=11.18.0

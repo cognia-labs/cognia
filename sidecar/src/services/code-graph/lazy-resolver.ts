@@ -1,9 +1,7 @@
 // Shared lazy code-graph resolver construction for both dispatch paths.
 //
-// Mirrors `src/services/lsp/lazy-resolver.ts`: the index (and thus the
-// better-sqlite3 / web-tree-sitter loads) is held only from the first tool
-// use, scoped to the session cwd. The
-// index itself is the process's one for that repository (`index-registry.ts`),
+// Mirrors `src/services/lsp/lazy-resolver.ts`: the index is held only from the
+// first tool use, scoped to the session cwd. The index itself is the process's one for that repository (`index-registry.ts`),
 // shared with code search and other sessions. Callers MUST invoke `dispose()`
 // at session end to let go of it.
 

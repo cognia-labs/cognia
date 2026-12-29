@@ -5,13 +5,14 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import fsp from "node:fs/promises"
 import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { setTimeout as delay } from "node:timers/promises"
 
 import { tmpRepo, writeFiles, type Files } from "../../../test-support/code-index.ts"
 import { createIndexService, type IndexService } from "./index-service.ts"
 import type { IndexServiceOptions } from "./index-service.ts"
 import { WRITE_LEASE_TTL_MS } from "./index-writer.ts"
-import { createStore, loadSqliteBinding } from "./store.ts"
+import { CodeGraphUnavailableError, createStore } from "./store.ts"
 import type { WatcherOptions } from "./watcher.ts"
 
 const CALLS: Files = {
@@ -451,11 +452,11 @@ test("an index that cannot be opened even then is unavailable, and is not tried 
   const failure = async () =>
     service.search("target").then(
       () => null,
-      (error: unknown) => error as Error & { reason?: string }
+      (error: unknown) => error as Error
     )
   const first = await failure()
   assert.match(first!.message, /could not be opened even after a rebuild/)
-  assert.equal(first!.reason, "index-unopenable")
+  assert.ok(first instanceof CodeGraphUnavailableError)
   assert.equal(await failure(), first)
   assert.match((await service.status()).unavailable!, /could not be opened/)
   assert.ok(fs.statSync(dbPath).isDirectory())
@@ -495,7 +496,7 @@ test("definitions that share a line and a name stay apart, and leave no words be
   assert.deepEqual(await names(service, "value"), [])
   assert.deepEqual(await names(service, "run"), ["run"])
   service.dispose()
-  const db = new (loadSqliteBinding()!)(dbPath)
+  const db = new DatabaseSync(dbPath)
   // Fails with "database disk image is malformed" when the text and its rows disagree.
   db.exec("INSERT INTO search(search, rank) VALUES ('integrity-check', 1)")
   db.close()

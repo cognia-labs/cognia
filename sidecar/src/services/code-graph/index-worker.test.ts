@@ -79,7 +79,6 @@ test("an unavailable index stays a CodeGraphUnavailableError on this side", asyn
     (failure: unknown) => failure
   )
   assert.ok(error instanceof CodeGraphUnavailableError)
-  assert.equal(error.reason, "index-unopenable")
   assert.match(error.message, /could not be opened even after a rebuild/)
 })
 

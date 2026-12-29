@@ -1,18 +1,15 @@
 // Store facade — the code graph's one backend is SQLite (FTS5 ranking and
-// on-disk persistence), through Bun's built-in binding or better-sqlite3.
-// There is no other backend (ADR-0115 §12, D17): a missing binding, or an
-// index that cannot be opened even after one rebuild, makes the code domain
-// unavailable with a reason instead of degrading to a weaker store.
+// on-disk persistence), as Node and Bun ship it. There is no other backend
+// (ADR-0115 §12, D17): an index that cannot be opened even after one rebuild
+// makes the code domain unavailable with a reason instead of degrading to a
+// weaker store.
 
 import fs from "node:fs"
-import { createRequire } from "node:module"
 
 import { createSqliteStore } from "./store-sqlite.ts"
-import type { SqliteDatabase, SqliteDatabaseCtor } from "./store-sqlite.ts"
+import type { SqliteStoreOptions } from "./store-sqlite.ts"
 import type { ExtractedFile, LinkRole, RelationKind } from "./model.ts"
 import type { ModuleTarget } from "./specifiers.ts"
-
-const require = createRequire(import.meta.url)
 
 /** A symbol, section or file as stored. `key` and `id` are certain within one revision. */
 export interface GraphNode {
@@ -209,60 +206,19 @@ export interface IndexStore extends IndexReader {
   writeLease(): WriteLease | null
 }
 
-/** Prefer Bun's built-in SQLite, then retain the Node fallback for source hosts. */
-export function loadSqliteBinding({
-  bunRuntime = Boolean(process.versions.bun),
-  requireModule = require as (id: string) => unknown,
-}: {
-  bunRuntime?: boolean
-  requireModule?: (id: string) => unknown
-} = {}): SqliteDatabaseCtor | null {
-  if (bunRuntime) {
-    try {
-      const mod = requireModule("bun:sqlite") as { Database?: unknown } | null | undefined
-      if (typeof mod?.Database === "function") {
-        const BunDatabase = mod.Database as new (
-          dbPath: string,
-          options: { strict: boolean }
-        ) => SqliteDatabase
-        return class BunSqliteDatabase extends BunDatabase {
-          constructor(dbPath: string) {
-            super(dbPath, { strict: true })
-          }
-        }
-      }
-    } catch {
-      // Fall through for partial/older Bun runtimes.
-    }
-  }
-  try {
-    const mod = requireModule("better-sqlite3")
-    return typeof mod === "function" ? (mod as SqliteDatabaseCtor) : null
-  } catch {
-    return null
-  }
-}
-
-/** Why the code graph cannot run here. */
-export type CodeGraphUnavailableReason = "no-sqlite-binding" | "index-unopenable"
-
-/** The code domain is unavailable; `message` says why, for the tool result. */
+/** The index cannot be opened, so the code domain is unavailable; `message` says why. */
 export class CodeGraphUnavailableError extends Error {
-  readonly reason: CodeGraphUnavailableReason
-
-  constructor(reason: CodeGraphUnavailableReason, detail: string) {
-    super(
-      reason === "no-sqlite-binding"
-        ? `code graph unavailable: no SQLite binding (bun:sqlite or better-sqlite3) loads in this runtime`
-        : `code graph unavailable: the index could not be opened even after a rebuild (${detail})`
-    )
+  constructor(message: string) {
+    super(message)
     this.name = "CodeGraphUnavailableError"
-    this.reason = reason
   }
 }
 
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+function unopenable(error: unknown): CodeGraphUnavailableError {
+  const detail = error instanceof Error ? error.message : String(error)
+  return new CodeGraphUnavailableError(
+    `code graph unavailable: the index could not be opened even after a rebuild (${detail})`
+  )
 }
 
 /** The on-disk files one SQLite database occupies in WAL mode. */
@@ -270,20 +226,25 @@ function removeIndexFiles(dbPath: string): void {
   for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(dbPath + suffix, { force: true })
 }
 
+/** SQLite's own result codes; `node:sqlite` exports no names for them. */
+const SQLITE_BUSY = 5
+const SQLITE_LOCKED = 6
+
 /**
  * Another connection holds the file: a writer in another process or thread.
  * Waiting is the answer, never deleting the file it is writing.
  */
 export function isSqliteBusy(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code
-  return typeof code === "string" && /^SQLITE_(BUSY|LOCKED)/.test(code)
+  const code = (error as { errcode?: unknown } | null)?.errcode
+  // The low byte is the primary code; the rest says which kind of it.
+  return typeof code === "number" && [SQLITE_BUSY, SQLITE_LOCKED].includes(code & 0xff)
 }
 
 /**
  * Open the code-graph store at `dbPath` (a filesystem path, or ":memory:" for
  * a store that lives only as long as the process). A corrupt index file is the
  * cache of a rebuildable graph, so it is deleted and opened once more; a
- * second failure, or no binding at all, throws {@link CodeGraphUnavailableError}.
+ * second failure throws {@link CodeGraphUnavailableError}.
  * A file another connection holds is never deleted: that error is rethrown.
  *
  * `reader` opens an index a writer has already laid out, for queries only:
@@ -292,27 +253,19 @@ export function isSqliteBusy(error: unknown): boolean {
  */
 export function createStore({
   dbPath,
-  reader = false,
-  loadBinding = loadSqliteBinding,
-}: {
-  dbPath: string
-  reader?: boolean
-  loadBinding?: () => SqliteDatabaseCtor | null
-}): IndexStore {
-  const Database = loadBinding()
-  if (!Database) throw new CodeGraphUnavailableError("no-sqlite-binding", "")
-  if (reader) return createSqliteStore(dbPath, Database, { reader: true })
+  ...options
+}: { dbPath: string } & SqliteStoreOptions): IndexStore {
+  if (options.reader) return createSqliteStore(dbPath, options)
   try {
-    return createSqliteStore(dbPath, Database)
+    return createSqliteStore(dbPath, options)
   } catch (first) {
     if (isSqliteBusy(first)) throw first
-    if (dbPath === ":memory:")
-      throw new CodeGraphUnavailableError("index-unopenable", describe(first))
+    if (dbPath === ":memory:") throw unopenable(first)
     try {
       removeIndexFiles(dbPath)
-      return createSqliteStore(dbPath, Database)
+      return createSqliteStore(dbPath, options)
     } catch (second) {
-      throw new CodeGraphUnavailableError("index-unopenable", describe(second))
+      throw unopenable(second)
     }
   }
 }

@@ -43,9 +43,9 @@ pub const AGENT_EVENT: &str = "agent://message";
 const SIDECAR_READY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Minimum Node.js major version the chat sidecar requires. Matches the repo's
-/// `engines.node` (>= 26): the sidecar's native addons (`better-sqlite3` 13.x,
-/// `node-pty`) declare Node >= 22, and the `@anthropic-ai/claude-agent-sdk` +
-/// undici proxy stack assumes a current runtime. Older runtimes fail late and
+/// `engines.node` (>= 26): the code index and the brain's storage run on Node's
+/// built-in `node:sqlite`, and the `@anthropic-ai/claude-agent-sdk` + undici
+/// proxy stack assumes a current runtime. Older runtimes fail late and
 /// opaquely deep inside the SDK, so we probe up front and surface an actionable
 /// error instead.
 const MIN_NODE_MAJOR: u32 = 26;

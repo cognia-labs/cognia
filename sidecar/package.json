@@ -62,7 +62,6 @@
   },
   "optionalDependencies": {
     "@ast-grep/cli": "^0.45.3",
-    "better-sqlite3": "^13.0.3",
     "node-pty": "^1.1.0",
     "tree-sitter-wasms": "^0.1.13",
     "web-tree-sitter": "^0.25.10"

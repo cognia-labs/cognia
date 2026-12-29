@@ -319,6 +319,9 @@ export async function codeIndexBenchmark({
     failures: [],
     summary: [],
   }
+  // A run leaves 25 MB: its copy of the files and the index made of them. One of
+  // each result is kept, to look into a difference; so are runs that failed.
+  const kept = new Set()
   for (let round = -warmups; round < iterations; round++) {
     for (const runtime of Math.abs(round) % 2 ? ["bun", "node"] : ["node", "bun"])
       for (const count of Math.abs(round) % 2 ? [...workers].reverse() : workers) {
@@ -334,6 +337,9 @@ export async function codeIndexBenchmark({
             `${runtime}/${count} ${round}: ${sample.phases.map((p) => `${p.name}=${p.elapsedMs.toFixed(1)}ms lag=${p.maxTimerLagMs.toFixed(1)}ms`).join(", ")}; RSS=${sample.peakRssMiB.toFixed(1)}MiB\n`
           )
           if (round >= 0) report.samples.push({ ...sample, round })
+          const made = sample.phases.map((phase) => phase.signature.hash).join()
+          if (kept.has(made)) await fs.rm(sample.home, { recursive: true, force: true })
+          else kept.add(made)
         } catch (error) {
           report.failures.push({ runtime, workers: count, round, error: String(error) })
           process.stderr.write(`${error}\n`)

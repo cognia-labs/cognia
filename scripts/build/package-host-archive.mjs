@@ -524,7 +524,7 @@ export function parseArgs(argv, host = `${process.platform}-${process.arch}`) {
   const { platform } = hostArchiveTarget(options.target)
   if (options.target !== host) {
     throw new Error(
-      `cannot package ${options.target} on ${host}: the brain's native addons (better-sqlite3, node-pty) and platform runtimes come from this machine's install. Build on a ${options.target} machine.`
+      `cannot package ${options.target} on ${host}: the brain's native addon (node-pty) and platform runtimes come from this machine's install. Build on a ${options.target} machine.`
     )
   }
   if (platform !== "darwin" && (options.sign || options.notarize)) {

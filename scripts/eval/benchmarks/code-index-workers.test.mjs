@@ -123,6 +123,8 @@ test(
     assert.deepEqual(report.failures, [])
     assert.equal(report.sourceUnchanged, true)
     assert.equal(report.samples.length, 4)
+    // One copy of the files and its index stand for all four.
+    assert.equal((await fs.readdir(path.join(base, "run"))).length, 2)
     assert.deepEqual(
       report.summary.map((row) => [row.runtime, row.workers, row.successful]),
       [

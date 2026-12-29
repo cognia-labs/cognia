@@ -417,8 +417,7 @@ test("an open another connection holds busy is waited out, never failed or delet
     openStore: (dbPath) => {
       attempts += 1
       // What a concurrent switch to WAL answers: busy, at once.
-      if (attempts <= 3)
-        throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })
+      if (attempts <= 3) throw Object.assign(new Error("database is locked"), { errcode: 5 })
       return createStore({ dbPath })
     },
   })
@@ -431,7 +430,7 @@ test("an open that fails for another reason is not retried", async (t) => {
   const { writer } = await filed(t, CALLS, {
     openStore: () => {
       attempts += 1
-      throw Object.assign(new Error("file is not a database"), { code: "SQLITE_NOTADB" })
+      throw Object.assign(new Error("file is not a database"), { errcode: 26 })
     },
   })
   await assert.rejects(writer.sync("all"), /not a database/)

@@ -17,7 +17,7 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 import { createIndexService } from "./index-service.ts"
 import type { IndexService, IndexServiceOptions, QueryOptions } from "./index-service.ts"
 import { indexWorkerEntry } from "./resources.ts"
-import { CodeGraphUnavailableError, type CodeGraphUnavailableReason } from "./store.ts"
+import { CodeGraphUnavailableError } from "./store.ts"
 
 const ROLE = "cognia-code-index"
 
@@ -47,7 +47,8 @@ type Request =
 /** A failure, as it crosses the thread boundary. */
 interface WireError {
   message: string
-  unavailable?: CodeGraphUnavailableReason
+  /** It was a `CodeGraphUnavailableError`. */
+  unavailable: boolean
 }
 
 type Reply =
@@ -59,16 +60,11 @@ type Reply =
 
 const toWire = (error: unknown): WireError => ({
   message: error instanceof Error ? error.message : String(error),
-  ...(error instanceof CodeGraphUnavailableError ? { unavailable: error.reason } : {}),
+  unavailable: error instanceof CodeGraphUnavailableError,
 })
 
-function fromWire({ message, unavailable }: WireError): Error {
-  if (!unavailable) return new Error(message)
-  const error = new CodeGraphUnavailableError(unavailable, "")
-  // With the detail of the other side; the reason drives behaviour.
-  Object.defineProperty(error, "message", { value: message })
-  return error
-}
+const fromWire = ({ message, unavailable }: WireError): Error =>
+  unavailable ? new CodeGraphUnavailableError(message) : new Error(message)
 
 const CLOSED = "code index is closed"
 
