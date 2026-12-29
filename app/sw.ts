@@ -21,15 +21,18 @@
  *     is the canonical source; the SW only serves cached responses if the
  *     network times out (4s) so users see SOMETHING instead of a blank
  *     screen when the desktop server is unreachable.
+ *   - **NetworkFirst** for the app's own pages, in a cache of their own with
+ *     one copy per route (`lib/pwa/page-documents.ts`).
  *   - **CacheFirst** for content-addressed built-in plugin files (the URL
  *     carries the SHA-256), **NetworkFirst** for the rest of
  *     `/_cognia/builtin-plugins/`, whose URLs survive a release.
  *   - **StaleWhileRevalidate** for images so avatars / OCR previews load
  *     instantly on repeat visits.
  *   - **NetworkOnly** for every other request to another origin
- *     (`lib/pwa/cross-origin-requests.ts`).
+ *     (`lib/pwa/cross-origin-requests.ts`), and for the model catalog, which
+ *     the database keeps.
  *   - **defaultCache** handles the remaining static assets (unhashed
- *     JS/CSS, fonts, documents and RSC payloads) with Serwist's runtime rules.
+ *     JS/CSS, fonts and RSC payloads) with Serwist's runtime rules.
  *
  * Skip rules:
  *   - `companion://*` schemes (Tauri IPC) — never cache.
@@ -41,6 +44,7 @@ import {
   deleteStoredCrossOriginAnswers,
   isUncachedCrossOriginRequest,
 } from "../lib/pwa/cross-origin-requests"
+import { isModelCatalogShard, isPageDocument, pageDocumentPlugin } from "../lib/pwa/page-documents"
 import { defaultCache } from "@serwist/next/worker"
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist"
 import { ExpirationPlugin, NetworkFirst, NetworkOnly, Serwist, StaleWhileRevalidate } from "serwist"
@@ -160,6 +164,23 @@ const serwist = new Serwist({
         request.cache === "no-store" && url.pathname.endsWith("/snapshot"),
       handler: new NetworkOnly(),
     },
+    {
+      matcher: isPageDocument,
+      handler: new NetworkFirst({
+        cacheName: "page-documents",
+        plugins: [
+          pageDocumentPlugin,
+          new ExpirationPlugin({
+            maxEntries: 100,
+            // As long as the scripts the page needs.
+            maxAgeSeconds: 30 * 24 * 60 * 60,
+            maxAgeFrom: "last-used",
+            purgeOnQuotaError: true,
+          }),
+        ],
+      }),
+    },
+    { matcher: isModelCatalogShard, handler: new NetworkOnly() },
     ...defaultCache,
   ],
 })

@@ -7,9 +7,10 @@
  *
  * What a browser can and cannot prove here:
  *  - CAN: manifest link + fields, every manifest asset resolving, `sw.js`
- *    registering, the navigation offline fallback serving `offline.html`,
+ *    registering, a visited page opening offline, the navigation offline
+ *    fallback serving `offline.html`,
  *    the in-app install entry mounting on the web shell.
- *  - The four contract tests carry `@critical`, so the PR gate's tag filter
+ *  - The five contract tests carry `@critical`, so the PR gate's tag filter
  *    runs them: a worker whose precache names a file the export lacks fails
  *    registration, and that used to surface only after merge.
  *  - CANNOT: `beforeinstallprompt`. Headless Chromium never fires it, so the
@@ -109,6 +110,40 @@ test.describe("PWA install surface", () => {
     await context.setOffline(false)
     await page.goto("/")
     await expect(page.locator('link[rel="manifest"]')).toBeAttached()
+  })
+
+  test("@critical opens a visited page offline once there is an account", async ({
+    page,
+    context,
+  }) => {
+    test.setTimeout(120_000)
+    // An account's first load fetches a few hundred files of the model catalog.
+    // Kept in the same cache as the pages, they pushed every page out of it.
+    await page.goto("/")
+    await resetCogniaDb(page)
+    await waitForServiceWorker(page)
+    const ops = page.getByTestId("workflow-approvals-ops")
+    // The worker controls the first of these, and by the second it has stored
+    // everything the page asks for.
+    for (let visit = 0; visit < 2; visit++) {
+      await page.goto("/workflows/approvals")
+      await expect(ops).toBeVisible({ timeout: 30_000 })
+      await page.waitForLoadState("networkidle")
+    }
+
+    await context.setOffline(true)
+    await page.goto("/workflows/approvals?from=bookmark", { waitUntil: "domcontentloaded" })
+    await expect(ops).toBeVisible({ timeout: 30_000 })
+
+    // The query of a page is not what it is stored under, nor kept anywhere.
+    const stored = await page.evaluate(async () => {
+      const cache = await caches.open("page-documents")
+      return (await cache.keys()).map(
+        (request) => new URL(request.url).pathname + new URL(request.url).search
+      )
+    })
+    expect(stored).toContain("/workflows/approvals")
+    expect(stored.filter((key) => key.includes("?"))).toEqual([])
   })
 
   test("shows the install card on the web shell's About section", async ({ page }) => {

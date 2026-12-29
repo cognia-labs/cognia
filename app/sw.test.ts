@@ -145,6 +145,29 @@ describe("deferred worker activation (HU-01)", () => {
   })
 })
 
+describe("pages and the model catalog", () => {
+  const sameOriginRouteFor = (path: string, destination: string) =>
+    routes.find((route) =>
+      route.matcher({
+        url: new URL(path, "https://app.example"),
+        sameOrigin: true,
+        request: { destination, headers: new Headers() },
+      })
+    )?.handler
+
+  it("keeps pages in a cache no other file can push them out of", () => {
+    const owner = sameOriginRouteFor("/workflows/approvals?id=a", "document")
+    expect(owner).toMatchObject({ strategy: "NetworkFirst", cacheName: "page-documents" })
+    expect(routes.filter((route) => route.handler.cacheName === "page-documents")).toHaveLength(1)
+  })
+
+  it("stores no copy of the catalog files the database keeps", () => {
+    expect(
+      sameOriginRouteFor(`/catalog/models-dev/providers/anthropic.json?v=sha256%3A${SHA}`, "")
+    ).toMatchObject({ strategy: "NetworkOnly" })
+  })
+})
+
 describe("requests to other origins", () => {
   const crossOriginRouteFor = (href: string, destination: string) =>
     routes.find((route) =>
