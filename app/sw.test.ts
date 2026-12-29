@@ -4,7 +4,11 @@
  */
 
 interface CapturedRoute {
-  matcher: (options: { url: URL; request: { destination: string } }) => boolean
+  matcher: (options: {
+    url: URL
+    sameOrigin: boolean
+    request: { destination: string; headers: Headers }
+  }) => boolean
   handler: { strategy: string; cacheName?: string }
 }
 
@@ -42,6 +46,7 @@ jest.mock("serwist", () => {
   return {
     CacheFirst: strategy("CacheFirst"),
     NetworkFirst: strategy("NetworkFirst"),
+    NetworkOnly: strategy("NetworkOnly"),
     StaleWhileRevalidate: strategy("StaleWhileRevalidate"),
     ExpirationPlugin: class {},
     Serwist: class {
@@ -62,9 +67,12 @@ jest.mock("serwist", () => {
 })
 jest.mock("@serwist/next/worker", () => ({ defaultCache: [] }))
 
+import { ScriptCacheFirst } from "@/lib/pwa/script-cache-first"
+
 function routeFor(pathname: string) {
   const url = new URL(pathname, "https://app.example")
-  return routes.find((route) => route.matcher({ url, request: { destination: "script" } }))?.handler
+  const request = { destination: "script", headers: new Headers() }
+  return routes.find((route) => route.matcher({ url, sameOrigin: true, request }))?.handler
 }
 
 const SHA = "b4c8353ded0d88d2e2009574a29eb4e0c3ff7e942ecdf51ef5f71566a9667f31"
@@ -96,6 +104,18 @@ describe("built-in plugin caching", () => {
       strategy: "NetworkFirst",
       cacheName: "builtin-plugin-resources",
     })
+  })
+})
+
+// Plain `CacheFirst` lets Chromium abort a cached script (see the class).
+describe("cached scripts", () => {
+  it.each([
+    ["/_next/static/chunks/main-0123456789abcdef.js", "next-build-output"],
+    [`/_cognia/builtin-plugins/cognia-browser-tools/${SHA}.cjs`, "builtin-plugin-assets"],
+  ])("answers %s with ScriptCacheFirst", (pathname, cacheName) => {
+    const handler = routeFor(pathname)
+    expect(handler).toBeInstanceOf(ScriptCacheFirst)
+    expect(handler).toMatchObject({ cacheName })
   })
 })
 

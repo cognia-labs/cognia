@@ -38,14 +38,8 @@
 
 import { defaultCache } from "@serwist/next/worker"
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist"
-import {
-  CacheFirst,
-  ExpirationPlugin,
-  NetworkFirst,
-  NetworkOnly,
-  Serwist,
-  StaleWhileRevalidate,
-} from "serwist"
+import { ExpirationPlugin, NetworkFirst, NetworkOnly, Serwist, StaleWhileRevalidate } from "serwist"
+import { ScriptCacheFirst } from "../lib/pwa/script-cache-first"
 
 declare global {
   interface WorkerGlobalScope extends SerwistGlobalConfig {
@@ -104,7 +98,7 @@ const serwist = new Serwist({
         sameOrigin &&
         url.pathname.startsWith(NEXT_BUILD_OUTPUT_PREFIX) &&
         !request.headers.has("range"),
-      handler: new CacheFirst({
+      handler: new ScriptCacheFirst({
         cacheName: "next-build-output",
         plugins: [
           new ExpirationPlugin({
@@ -126,7 +120,7 @@ const serwist = new Serwist({
     },
     {
       matcher: ({ url }) => CONTENT_ADDRESSED_BUILTIN_PLUGIN_ASSET.test(url.pathname),
-      handler: new CacheFirst({
+      handler: new ScriptCacheFirst({
         cacheName: "builtin-plugin-assets",
         plugins: [new ExpirationPlugin({ maxEntries: 300, maxAgeSeconds: 30 * 24 * 60 * 60 })],
       }),
