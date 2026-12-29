@@ -118,10 +118,13 @@ test("@smoke task summary opens from the title bar and hands off to the task ove
   await expect(card).toBeVisible()
   await expect(card).toHaveAttribute("data-mode", "popover")
   await expect(trigger).toHaveAttribute("aria-expanded", "true")
-  const cardBounds = (await card.boundingBox())!
-  expect(cardBounds.y).toBeGreaterThanOrEqual(triggerBounds.y + triggerBounds.height)
-  expect(cardBounds.x + cardBounds.width).toBeLessThanOrEqual(page.viewportSize()!.width)
-  expect(cardBounds.y + cardBounds.height).toBeLessThanOrEqual(page.viewportSize()!.height)
+  // The card slides in from under the trigger, so measure it where it stops.
+  await expect(async () => {
+    const cardBounds = (await card.boundingBox())!
+    expect(cardBounds.y).toBeGreaterThanOrEqual(triggerBounds.y + triggerBounds.height)
+    expect(cardBounds.x + cardBounds.width).toBeLessThanOrEqual(page.viewportSize()!.width)
+    expect(cardBounds.y + cardBounds.height).toBeLessThanOrEqual(page.viewportSize()!.height)
+  }).toPass({ timeout: 5_000 })
   // The workspace, the standing rows, and no column reserved for the card.
   await expect(card.getByText("Default", { exact: true })).toBeVisible()
   await expect(card.getByTestId("summary-row-changes")).toBeVisible()
