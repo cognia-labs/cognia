@@ -18,7 +18,7 @@ CONTEXT_FILES=()
 CONTEXT_PENDING=0
 OVERRIDES=() HANDOFF=() CHILD_ENV=() SHELL_ARGS=() LOCKS=()
 ERROR='' STEPS=0 CANCELLED=0 TERMINATED=0 ACTIVE_PID='' WORKER_PID='' WORKER_OPEN=0
-DEADLINE=0 TMP='' HISTORY='' CHECKS='[]' REUSED=false
+DEADLINE=0 TMP='' HISTORY='' CHECKS='[]' MISSING='[]' REUSED=false
 
 usage() {
   cat <<'HELP'
@@ -688,6 +688,24 @@ run_checks() {
   jq -e -n --argjson c "$CHECKS" '$c|all(.[];.passed)' >/dev/null
 }
 
+outputs_exist() {
+  local path
+  MISSING='[]'
+  while IFS= read -r path; do
+    if safe_path "$path"; then [[ -f $SAFE_PATH || -d $SAFE_PATH ]] && continue; else ERROR=; fi
+    MISSING=$(jq -cn --argjson m "$MISSING" --arg path "$path" '$m+[$path]')
+  done < <(jq -r '.reuse.outputs[]' "$TMP/config.json")
+  [[ $MISSING == '[]' ]]
+}
+# The one condition for init: every check passes in a fresh shell and every
+# declared output exists. Returns 1 when one does not hold, 2 on an error.
+init_ready() {
+  local rc
+  run_checks; rc=$?
+  [[ $rc != 2 ]] || return 2
+  outputs_exist && [[ $rc == 0 ]]
+}
+
 ensure_credential() {
   local credential='' character started terminal_state failed=0
   [[ $AUTH != none && -z ${!API_ENV} ]] || return 0
@@ -947,7 +965,7 @@ agent_turn() {
     done
     [[ -z $ERROR ]] || break
     if [[ $init == true || $count == 0 ]]; then
-      run_checks; rc=$?
+      if [[ $init == true ]]; then init_ready; else run_checks; fi; rc=$?
       [[ $rc != 2 ]] || break
       if [[ $rc == 0 ]]; then
         if [[ $count -gt 0 ]]; then jq '.+[{role:"assistant",content:"Environment readiness checks passed."}]' "$HISTORY" > "$TMP/history.next"; mv "$TMP/history.next" "$HISTORY"; fi
@@ -957,7 +975,7 @@ agent_turn() {
         jq -r '.[-1].content' "$HISTORY" > "$TMP/final.message"
         return 0
       fi
-      if [[ $count == 0 ]]; then jq --arg checks "$CHECKS" '.+[{role:"user",content:("Readiness checks still fail: "+$checks+". Continue repair.")}]' "$HISTORY" > "$TMP/history.next"; mv "$TMP/history.next" "$HISTORY"; fi
+      if [[ $init == true || $count == 0 ]]; then jq --arg checks "$CHECKS" --arg missing "$MISSING" '.+[{role:"user",content:("Not ready yet. Readiness checks: "+$checks+(if $missing!="[]" then ". Missing outputs: "+$missing else "" end)+". Continue repair.")}]' "$HISTORY" > "$TMP/history.next"; mv "$TMP/history.next" "$HISTORY"; fi
     fi
   done
   [[ -n $ERROR ]] || ERROR='step-budget-exhausted'
@@ -976,10 +994,6 @@ fingerprint() {
   done < <(jq -r '.reuse.inputs[]' "$TMP/config.json")
   FINGERPRINT=$("${HASH[@]}" < "$TMP/fingerprint.input"); FINGERPRINT=$(printf '%s' "$FINGERPRINT"|awk '{for(i=1;i<=NF;i++)if(length($i)==64)print $i}')
 }
-outputs_exist() {
-  local path
-  while IFS= read -r path; do safe_path "$path" || return; [[ -f $SAFE_PATH || -d $SAFE_PATH ]] || return 1; done < <(jq -r '.reuse.outputs[]' "$TMP/config.json")
-}
 save_state() {
   [[ -n $STATE ]] || return 0
   if fingerprint; then jq -cn --arg hash "$FINGERPRINT" '{version:1,fingerprint:$hash}' > "$TMP/state.next"; atomic_file "$STATE" "$TMP/state.next"; else ERROR=; fi
@@ -991,12 +1005,12 @@ initialize() {
     STATE=$(absolute "$STATE"); lock_file "$STATE" || return
     if [[ -f $STATE ]]; then
       previous=$(jq -r '.fingerprint//""' "$STATE" 2>/dev/null); invalidated=1
-      if fingerprint && [[ -n $previous && $previous == "$FINGERPRINT" ]] && outputs_exist; then REUSED=true; invalidated=0; fi
+      if fingerprint && [[ -n $previous && $previous == "$FINGERPRINT" ]]; then REUSED=true; invalidated=0; fi
       ERROR=
     fi
   fi
   if [[ $FORCE == 0 && $invalidated == 0 ]]; then
-    run_checks; rc=$?
+    init_ready; rc=$?
     if [[ $rc == 0 ]]; then save_state; return; elif [[ $rc == 2 ]]; then return 1; fi
   fi
   REUSED=false
@@ -1004,10 +1018,11 @@ initialize() {
   if [[ -n $setup ]]; then
     run_shell "$setup" "$CMD_TIMEOUT" true true || return
     guard "$TMP/tool.result" || return
-    run_checks; rc=$?
+    init_ready; rc=$?
     if [[ $rc == 0 ]]; then save_state; return; elif [[ $rc == 2 ]]; then return 1; fi
   fi
   configured_task
+  if ! outputs_exist; then CONFIGURED_TASK+=$'\nMissing outputs: '$MISSING; fi
   agent_turn "$CONFIGURED_TASK" true || return
   save_state
 }

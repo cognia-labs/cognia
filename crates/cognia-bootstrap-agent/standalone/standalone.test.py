@@ -1044,6 +1044,44 @@ class StandaloneContract:
         self.assertEqual(json.loads(marker.read_text()), ["argument with spaces", "literal$argument"])
         self.assertEqual(self.requests, [])
 
+    def test_init_is_ready_only_when_checks_pass_and_declared_outputs_exist(self):
+        output = self.work / "build.out"
+        self.config.update({"checks": [{"name": "ready", "command": self.shell("true", "$true")}],
+            "reuse": {"inputs": [], "outputs": ["build.out"]}})
+        create = self.shell("printf made > build.out", "Set-Content build.out made")
+        for force in ([], ["--force"]):
+            for state in ([], ["--state", self.work / "state.json"]):
+                with self.subTest(force=bool(force), state=bool(state)):
+                    # The setup leaves the output out: the agent makes it.
+                    output.unlink(missing_ok=True)
+                    self.requests.clear()
+                    self.config["setupCommand"] = self.shell("true", "$true")
+                    self.respond = lambda _body, index: tool("bash", {"command": create if index else
+                        self.shell("true", "$true")}, f"call_{index}")
+                    repaired = self.invoke("init", *force, *state)
+                    self.succeeded(repaired)
+                    self.assertEqual(json.loads(repaired.stdout)["steps"], 2)
+                    told = json.dumps([entry["body"]["messages"] for entry in self.requests])
+                    self.assertGreaterEqual(told.count("build.out"), 2)
+                    self.assertTrue(output.exists())
+                    # The setup makes it: no model is asked.
+                    output.unlink()
+                    self.requests.clear()
+                    self.config["setupCommand"] = create
+                    prepared = self.invoke("init", *force, *state)
+                    self.succeeded(prepared)
+                    self.assertEqual(json.loads(prepared.stdout)["steps"], 0)
+                    self.assertEqual(self.requests, [])
+        # Nobody makes it: the same failure as any check that never passes.
+        output.unlink()
+        self.config["setupCommand"] = self.shell("true", "$true")
+        self.config.setdefault("limits", {})["maxSteps"] = 2
+        self.respond = lambda _body, _index: answer("Everything is ready.")
+        failed = self.invoke("init")
+        self.assertEqual(failed.returncode, 3, failed.stdout + failed.stderr)
+        record = json.loads(failed.stdout)
+        self.assertEqual((record["status"], record["errorCode"]), ("budget-exhausted", "step-budget-exhausted"))
+
     def test_invalid_reserved_credential_and_budget_configuration(self):
         for path, value in (("model.extraBody.messages", []), ("model.thinking.credentials.api_key", "secret"),
                             ("model.extraBody.metadata", '{"api_key":"nested-secret"}'),

@@ -200,10 +200,10 @@ commands. The PowerShell default uses PowerShell syntax; selecting a runtime
 does not translate existing Bash setup commands. An explicitly configured shell
 executable and its arguments take precedence over each runtime's defaults.
 
-`init --then -- PROGRAM ARG...` launches the exact command only after fresh
-readiness checks pass. State files contain reuse hashes, while optional session
-files contain completed conversations. A changed configuration/input or missing
-declared output forces setup again.
+`init` is ready when every check passes and every declared output exists.
+`init --then -- PROGRAM ARG...` launches the exact command only then. State
+files contain reuse hashes, while optional session files contain completed
+conversations. A changed configuration or input forces setup again.
 
 ## Cognia environment settings
 

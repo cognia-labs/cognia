@@ -49,13 +49,16 @@ pub fn fingerprint(root: &Path, config: &Config) -> Result<String, &'static str>
     Ok(hex::encode(hash.finalize()))
 }
 
-/// Returns `true` if every configured reuse output path exists inside `root` without crossing symlinks.
-pub fn outputs_exist(root: &Path, config: &Config) -> bool {
+/// The configured reuse outputs that do not exist inside `root` as a file or directory, or are
+/// reached through a symlink.
+pub fn missing_outputs<'a>(root: &Path, config: &'a Config) -> Vec<&'a str> {
     config
         .reuse
         .outputs
         .iter()
-        .all(|p| confined(root, p).is_ok())
+        .map(String::as_str)
+        .filter(|path| !confined(root, path).is_ok_and(|path| path.is_file() || path.is_dir()))
+        .collect()
 }
 
 impl StateLock {
@@ -179,9 +182,9 @@ mod tests {
         let a = fingerprint(dir.path(), &config()).unwrap();
         std::fs::write(dir.path().join("input"), "second").unwrap();
         assert_ne!(a, fingerprint(dir.path(), &config()).unwrap());
-        assert!(!outputs_exist(dir.path(), &config()));
+        assert_eq!(missing_outputs(dir.path(), &config()), ["output"]);
         std::fs::write(dir.path().join("output"), "ok").unwrap();
-        assert!(outputs_exist(dir.path(), &config()));
+        assert!(missing_outputs(dir.path(), &config()).is_empty());
     }
     #[cfg(unix)]
     #[test]

@@ -163,15 +163,17 @@ skip the model and do not require an API key. Otherwise the deterministic
 Each model turn is one step; retries are capped at three attempts and happen
 only for HTTP 429/5xx. After each initialization tool batch, fresh checks run
 again, so the final budgeted repair step can establish readiness directly.
-Readiness comes from exit code zero for every check, never
-model prose or functions/exports left in the persistent agent shell.
+`init` is ready when every check exits with zero and every declared output
+exists without symlinks. That one condition decides every time: before setup,
+after setup, after each tool batch, with `--force`, and with or without
+`--state`. Model prose and functions/exports left in the persistent agent shell
+never count.
 
 `init --force` skips initial checks and runs initialization again. With `--state`,
 initializations serialize through an OS file lock; an atomic record stores only
 a SHA-256 fingerprint of canonical cwd, normalized config, and declared input
-file contents. Successful checks always run again before reuse, and declared
-outputs must exist without symlinks. Changed config/inputs or missing outputs
-invalidate reuse and rerun setup even if presence-only readiness checks pass;
+file contents. Readiness is always checked again before reuse. Changed
+config/inputs invalidate reuse and rerun setup even if `init` is ready;
 configured inputs must be regular files, at most 16 MiB each. State and lock
 parents must already exist. The state contains no transcript or credential.
 

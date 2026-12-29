@@ -185,6 +185,23 @@ async fn checks(
     Ok((passed, output))
 }
 
+/// The one condition for `init`: every check passes in a fresh shell and every
+/// declared output exists. The value says which of them do not hold.
+async fn readiness(
+    config: &Config,
+    root: &Path,
+    tools: &Tools,
+    cancel: &mut watch::Receiver<bool>,
+    progress: &mut Progress,
+) -> Result<(bool, Value), &'static str> {
+    let (passed, results) = checks(config, tools, cancel, progress).await?;
+    let missing = state::missing_outputs(root, config);
+    Ok((
+        passed && missing.is_empty(),
+        json!({"checks":results,"missingOutputs":missing}),
+    ))
+}
+
 async fn perform(
     config: &Config,
     root: &Path,
@@ -209,8 +226,8 @@ async fn perform(
     });
     let mut evidence = Vec::new();
     if options.init && !options.force && !invalidated {
-        let (ready, results) = checks(config, tools, cancel, progress).await?;
-        if ready && state::outputs_exist(root, config) {
+        let (ready, results) = readiness(config, root, tools, cancel, progress).await?;
+        if ready {
             let fp = if state_lock.is_some() {
                 Some(state::fingerprint(root, config)?)
             } else {
@@ -236,8 +253,8 @@ async fn perform(
                 return Err("cancelled");
             }
             evidence.push(json!({"setupResult":result}));
-            let (ready, results) = checks(config, tools, cancel, progress).await?;
-            if ready && state::outputs_exist(root, config) {
+            let (ready, results) = readiness(config, root, tools, cancel, progress).await?;
+            if ready {
                 save_ready(&state_lock, root, config)?;
                 return Ok((Status::Ready, "Readiness checks passed.".into()));
             }
@@ -294,8 +311,13 @@ async fn perform(
         progress.steps += 1;
         if reply.calls.is_empty() {
             if !config.checks.is_empty() {
-                let (ready, results) = checks(config, tools, cancel, progress).await?;
-                if ready && (!options.init || state::outputs_exist(root, config)) {
+                let (ready, results) = if options.init {
+                    readiness(config, root, tools, cancel, progress).await?
+                } else {
+                    let (passed, results) = checks(config, tools, cancel, progress).await?;
+                    (passed, json!(results))
+                };
+                if ready {
                     if options.init {
                         save_ready(&state_lock, root, config)?;
                     }
@@ -324,8 +346,8 @@ async fn perform(
             exchange.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&result).map_err(|_| "invalid-tool-result")?}));
         }
         if options.init {
-            let (ready, results) = checks(config, tools, cancel, progress).await?;
-            if ready && state::outputs_exist(root, config) {
+            let (ready, results) = readiness(config, root, tools, cancel, progress).await?;
+            if ready {
                 save_ready(&state_lock, root, config)?;
                 return Ok((Status::Ready, "Readiness checks passed.".into()));
             }
@@ -417,6 +439,48 @@ mod tests {
             std::fs::read_to_string(dir.path().join("output")).unwrap(),
             "two"
         );
+    }
+    /// The same cases as `standalone.test.py` runs on the Bash and PowerShell
+    /// agents: a workspace is ready once its checks pass and its declared
+    /// outputs exist, with or without a state file and `--force`.
+    #[tokio::test]
+    async fn init_is_ready_only_when_checks_pass_and_declared_outputs_exist() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"choices":[{
+                "index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+                "tool_calls":[{"id":"call","type":"function","function":{"name":"shell",
+                    "arguments":"{\"command\":\"printf made > build.out\"}"}}]}}]})))
+            .mount(&server)
+            .await;
+        let config = |setup: &str| {
+            Config::parse(
+                &json!({"version":1,"task":"prepare","setupCommand":setup,
+                    "model":{"baseUrl":server.uri(),"model":"local","auth":"none"},
+                    "checks":[{"name":"ready","command":"true"}],
+                    "reuse":{"outputs":["build.out"]}})
+                .to_string(),
+            )
+            .unwrap()
+        };
+        for force in [false, true] {
+            for with_state in [false, true] {
+                for (setup, steps) in [("true", 1), ("printf made > build.out", 0)] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let options = Options {
+                        init: true,
+                        force,
+                        state: with_state.then(|| dir.path().join("state.json")),
+                    };
+                    let (_sender, mut cancel) = watch::channel(false);
+                    let result = run(&config(setup), dir.path(), options, &mut cancel).await;
+                    assert_eq!(result.exit_code(), 0, "{result:?}");
+                    assert_eq!(result.steps, steps, "{setup} force={force}");
+                    assert!(dir.path().join("build.out").exists());
+                }
+            }
+        }
     }
     #[tokio::test]
     async fn deterministic_setup_without_credentials() {
