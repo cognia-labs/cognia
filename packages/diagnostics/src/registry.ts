@@ -611,6 +611,15 @@ export const DIAGNOSTIC_CODES: Readonly<Record<DiagnosticCode, DiagnosticCodeSpe
   // Retryable, unlike its neighbour: the agent IS selected, and the reason it
   // could not start (a binary not on PATH yet, a host still handshaking) is
   // usually gone by the time the user reads this.
+  runPlaceRefused: {
+    severity: "error",
+    // Works once the environment, or the Host, has changed.
+    retryable: true,
+    persistent: false,
+    actions: [{ kind: "retry" }],
+    icon: "server",
+    messageIsReason: true,
+  },
   externalAgentNotReady: {
     severity: "error",
     retryable: true,

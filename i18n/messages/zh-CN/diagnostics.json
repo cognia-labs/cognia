@@ -465,6 +465,10 @@
       "hint": "路由链中没有服务商可以处理该请求——请检查服务商与模型映射配置。",
       "label": "没有可用服务商"
     },
+    "runPlaceRefused": {
+      "hint": "请为此对话另选一个环境，或修改这个环境的运行位置。",
+      "label": "不能在这里运行"
+    },
     "runtimeVersionUnsupported": {
       "hint": "已安装该 Agent，但版本低于所支持的最低版本——请升级后重新连接。",
       "label": "Agent 版本过低"

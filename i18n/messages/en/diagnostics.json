@@ -465,6 +465,10 @@
       "hint": "No provider in the routing chain can serve this request — check your providers and model mappings.",
       "label": "No provider available"
     },
+    "runPlaceRefused": {
+      "hint": "Choose another environment for this conversation, or change where this one runs.",
+      "label": "Cannot run here"
+    },
     "runtimeVersionUnsupported": {
       "hint": "This agent is installed but its version is below the supported minimum — upgrade it, then reconnect.",
       "label": "Agent version too old"

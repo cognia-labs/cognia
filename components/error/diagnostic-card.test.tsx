@@ -48,6 +48,24 @@ describe("DiagnosticCard", () => {
     expect(screen.getByTestId("diagnostic-card-message")).toHaveTextContent("upstream said <nope>")
   })
 
+  it("shows a localized reason above the hint, and the Host's own words behind the disclosure", () => {
+    render(
+      <DiagnosticCard
+        diagnostic={diag("runPlaceRefused", {
+          message: "Sandboxes are switched off here.",
+          detail: "in the Host's words",
+        })}
+      />
+    )
+    expect(screen.getByTestId("diagnostic-card-reason")).toHaveTextContent(
+      "Sandboxes are switched off here."
+    )
+    expect(screen.getByText(/Choose another environment/)).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("diagnostic-card-detail-toggle"))
+    expect(screen.queryByTestId("diagnostic-card-message")).not.toBeInTheDocument()
+    expect(screen.getByTestId("diagnostic-card-detail")).toHaveTextContent("in the Host's words")
+  })
+
   it("exposes the code and severity for styling and assertions", () => {
     render(<DiagnosticCard diagnostic={diag("rateLimited")} />)
     const card = screen.getByTestId("diagnostic-card")

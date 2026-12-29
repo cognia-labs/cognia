@@ -16814,7 +16814,7 @@
       "contextTitle": "上下文",
       "contextTokens": "{used} / {max} tokens",
       "envMcpTools": "{count} 工具",
-      "envNone": "默认运行环境",
+      "envNone": "没有启用技能或 MCP",
       "envSandbox": {
         "container": "容器",
         "cua-desktop": "绑定桌面",
@@ -20564,6 +20564,10 @@
       "routingNoCandidates": {
         "hint": "路由链中没有服务商可以处理该请求——请检查服务商与模型映射配置。",
         "label": "没有可用服务商"
+      },
+      "runPlaceRefused": {
+        "hint": "请为此对话另选一个环境，或修改这个环境的运行位置。",
+        "label": "不能在这里运行"
       },
       "runtimeVersionUnsupported": {
         "hint": "已安装该 Agent，但版本低于所支持的最低版本——请升级后重新连接。",
@@ -45529,10 +45533,10 @@
     "osOverridesHint": "在对应的操作系统上，这里的脚本会替代上方脚本运行。",
     "outcome": {
       "fallback": {
-        "bundleUnavailable": "没有可用的 Agent 运行时包，本次运行改用标准执行路径。",
-        "catalogUnreadable": "无法读取镜像目录，本次运行改用标准执行路径。",
-        "poolDisabled": "该部署未启用运行环境，本次运行改用标准执行路径。",
-        "providerUnavailable": "此主机目前没有沙箱提供方能运行该项目，因此本次运行使用标准执行路径。"
+        "bundleUnavailable": "此主机没有可放进沙箱的 Agent 运行时包，因此在沙箱外运行。",
+        "catalogUnreadable": "无法读取镜像目录，因此在沙箱外运行。",
+        "poolDisabled": "此主机没有启用沙箱，因此在沙箱外运行。",
+        "providerUnavailable": "此主机现在没有沙箱能运行该项目，因此在沙箱外运行。"
       },
       "hostFallback": {
         "bundleStageFailed": "主机无法将 Agent 运行时包注入容器，本次运行已在沙箱外继续。",
@@ -45565,10 +45569,10 @@
       "refused": {
         "approvalPending": "该仓库声明了运行环境，但尚无人批准。请先批准，再执行无人值守运行。",
         "bundlePinRetired": "所固定的 Agent 运行时包已不再保留，请选择当前版本。",
-        "bundleUnavailable": "此主机没有可放进沙箱的 Agent 运行时包，而该项目只在沙箱里运行。",
+        "bundleUnavailable": "此主机没有可放进沙箱的 Agent 运行时包，而这项工作只在沙箱里运行。",
         "catalogDefaultMissing": "该部署没有默认镜像，无处运行。",
         "catalogEntryUnavailable": "所选镜像已不在目录中，请另选一个。",
-        "catalogUnreadable": "无法读取镜像目录，而该项目只在沙箱里运行。",
+        "catalogUnreadable": "无法读取镜像目录，而这项工作只在沙箱里运行。",
         "declarationInvalid": "无法读取该仓库的运行环境声明。",
         "declarationRestricted": "该工作区未受信任，无法使用它的运行环境声明。",
         "declarationUnversioned": "该仓库的运行环境声明没有受支持的版本号。",
@@ -45585,7 +45589,7 @@
         "providerUnavailable": "{reason, select, none {现在没有沙箱能运行该项目：{local, select, missing {此主机没有自己的沙箱} tier {此主机提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离} other {此主机的容器服务没有响应}}；{remote, select, missing {没有默认的远程提供方} tier {{provider} 提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离} image {镜像是在此主机上构建的，{provider} 拿不到} other {{provider} 没有响应}}。} tier {该项目在 {provider} 上运行，但它提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离。} other {该项目在 {provider} 上运行，但它没有响应。}}",
         "providerUnknown": "该项目在沙箱提供方“{provider}”上运行，但此主机没有这个提供方。请另选运行位置。",
         "runtimeSelectionInvalid": "该项目的运行环境设置无效。",
-        "sandboxPoolDisabled": "此主机没有启用沙箱，而该项目只在沙箱里运行。",
+        "sandboxPoolDisabled": "此主机没有启用沙箱，而这项工作只在沙箱里运行。",
         "sizeClassNotOffered": "该镜像不提供所选规格。",
         "sizeClassUnknown": "该部署未定义所选规格。",
         "taskShellRemoteUnsupported": "内置 Agent 的容器工具只能在此主机自己的沙箱里运行，而该项目在 {provider} 上运行。请把运行位置改为此主机上的容器或自动选择。",

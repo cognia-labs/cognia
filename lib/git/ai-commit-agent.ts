@@ -107,7 +107,7 @@ export interface CommitAgentDeps {
       onEvent?: (event: ExternalAgentEvent) => void
       newRunId?: () => string
     }
-  ) => Promise<ExternalAgentResult | null>
+  ) => Promise<ExternalAgentResult>
   interruptHost: (runId: string) => Promise<void>
   newId: () => string
 }

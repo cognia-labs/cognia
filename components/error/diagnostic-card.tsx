@@ -102,7 +102,8 @@ export function DiagnosticCard({
   // coincide with the code's hint. Printing the same sentence twice reads as a
   // rendering bug, so each is dropped when it only repeats what is already up.
   const rawMessage = diagnostic.message.trim()
-  const message = rawMessage === hint.trim() ? "" : rawMessage
+  const reason = spec.messageIsReason ? rawMessage : ""
+  const message = rawMessage === hint.trim() || reason ? "" : rawMessage
   const detail = diagnostic.detail?.trim() ?? ""
   const hasDetail = detail !== "" && detail !== rawMessage && detail !== hint.trim()
 
@@ -153,6 +154,14 @@ export function DiagnosticCard({
         <Icon className={cn("mt-0.5 size-4 shrink-0", tone)} aria-hidden />
         <div className="min-w-0 flex-1">
           <p className={cn("text-sm leading-5 font-medium", tone)}>{label}</p>
+          {reason && (
+            <p
+              className="mt-0.5 text-xs leading-snug text-foreground/75"
+              data-testid="diagnostic-card-reason"
+            >
+              {reason}
+            </p>
+          )}
           {hint && <p className="mt-0.5 text-xs leading-snug text-foreground/75">{hint}</p>}
           {hints.length > 0 && (
             <ul className="mt-1 list-disc space-y-0.5 ps-4 text-xs text-muted-foreground">

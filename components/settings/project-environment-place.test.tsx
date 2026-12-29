@@ -231,6 +231,24 @@ describe("a remote provider", () => {
     expect(onChange.mock.lastCall[0].target).toEqual({ kind: "provider", providerId: "cloud" })
   })
 
+  it("is refused for the Host's own reason when its sandboxes are switched off", () => {
+    const poolOff = refused("sandbox_pool_disabled")
+    show({
+      driver: undefined,
+      forecast: says(off, {
+        places: PLACES.flatMap(({ target }) =>
+          target.kind === "provider"
+            ? []
+            : [{ target, forecast: target.kind === "process" ? off : poolOff }]
+        ),
+      }),
+    })
+    expect(screen.getByRole("radio", { name: "Remote provider" })).toBeDisabled()
+    expect(screen.getByTestId("environment-place-provider")).toHaveTextContent(
+      "Sandboxes are switched off on this host"
+    )
+  })
+
   it("keeps one that the Host lost, so its reason has something to point at", () => {
     show({
       ...chosen("gone"),

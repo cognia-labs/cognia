@@ -29,10 +29,10 @@
   "outputTruncated": "输出已按主机上限截断",
   "outcome": {
     "fallback": {
-      "bundleUnavailable": "没有可用的 Agent 运行时包，本次运行改用标准执行路径。",
-      "catalogUnreadable": "无法读取镜像目录，本次运行改用标准执行路径。",
-      "poolDisabled": "该部署未启用运行环境，本次运行改用标准执行路径。",
-      "providerUnavailable": "此主机目前没有沙箱提供方能运行该项目，因此本次运行使用标准执行路径。"
+      "bundleUnavailable": "此主机没有可放进沙箱的 Agent 运行时包，因此在沙箱外运行。",
+      "catalogUnreadable": "无法读取镜像目录，因此在沙箱外运行。",
+      "poolDisabled": "此主机没有启用沙箱，因此在沙箱外运行。",
+      "providerUnavailable": "此主机现在没有沙箱能运行该项目，因此在沙箱外运行。"
     },
     "hostFallback": {
       "bundleStageFailed": "主机无法将 Agent 运行时包注入容器，本次运行已在沙箱外继续。",
@@ -65,10 +65,10 @@
     "refused": {
       "approvalPending": "该仓库声明了运行环境，但尚无人批准。请先批准，再执行无人值守运行。",
       "bundlePinRetired": "所固定的 Agent 运行时包已不再保留，请选择当前版本。",
-      "bundleUnavailable": "此主机没有可放进沙箱的 Agent 运行时包，而该项目只在沙箱里运行。",
+      "bundleUnavailable": "此主机没有可放进沙箱的 Agent 运行时包，而这项工作只在沙箱里运行。",
       "catalogDefaultMissing": "该部署没有默认镜像，无处运行。",
       "catalogEntryUnavailable": "所选镜像已不在目录中，请另选一个。",
-      "catalogUnreadable": "无法读取镜像目录，而该项目只在沙箱里运行。",
+      "catalogUnreadable": "无法读取镜像目录，而这项工作只在沙箱里运行。",
       "declarationInvalid": "无法读取该仓库的运行环境声明。",
       "declarationRestricted": "该工作区未受信任，无法使用它的运行环境声明。",
       "declarationUnversioned": "该仓库的运行环境声明没有受支持的版本号。",
@@ -80,7 +80,7 @@
       "imageDigestNotPinned": "所选镜像未固定到摘要，实际运行的内容无法确定。",
       "localContainerUnavailable": "该项目只在此主机上的容器里运行，但{reason, select, missing {此主机没有自己的沙箱} tier {此主机提供不了{tier, select, gvisor { gVisor } vm {虚拟机} other {容器}}隔离} other {此主机的容器服务没有响应}}。",
       "runtimeSelectionInvalid": "该项目的运行环境设置无效。",
-      "sandboxPoolDisabled": "此主机没有启用沙箱，而该项目只在沙箱里运行。",
+      "sandboxPoolDisabled": "此主机没有启用沙箱，而这项工作只在沙箱里运行。",
       "sizeClassNotOffered": "该镜像不提供所选规格。",
       "sizeClassUnknown": "该部署未定义所选规格。",
       "providerUnknown": "该项目在沙箱提供方“{provider}”上运行，但此主机没有这个提供方。请另选运行位置。",

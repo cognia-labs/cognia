@@ -115,6 +115,10 @@ export function ProjectEnvironmentPlace({
     const wanted = JSON.stringify(targetOf(place))
     return forecast?.places?.find((entry) => JSON.stringify(entry.target) === wanted)?.forecast
   }
+  // With its sandboxes switched off the Host names no provider, and refuses a
+  // remote one for the same reason as its own container.
+  const own = forecastFor("local")
+  const poolOff = own?.kind === "refused" && own.code === "sandbox_pool_disabled" ? own : undefined
 
   const { next } = forecast ?? {}
   // A process of the Host has no image and no size.
@@ -143,9 +147,9 @@ export function ProjectEnvironmentPlace({
         className="gap-0 divide-y border-y"
       >
         {PLACES.map((place) => {
-          const run = forecastFor(place)
           const id = `${ids}-place-${place}`
           const unavailable = place === "provider" && providerId === undefined
+          const run = unavailable ? poolOff : forecastFor(place)
           return (
             <div key={place} className="flex items-start gap-2.5 py-2.5">
               <RadioGroupItem

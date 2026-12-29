@@ -47,6 +47,7 @@ import {
   type RemoteRunFrame,
   type RemoteRunDeps,
 } from "./remote-run-service"
+import { RunEnvironmentRefusedError } from "@/lib/sandbox/run-environment"
 import { resolveExternalAgentModels } from "../../session/session-models"
 
 // Accepted means queued. Let the admitted Host-run preparation and placement
@@ -508,6 +509,34 @@ describe("placement on an always-on host (ADR-0224 A8)", () => {
         error: "Approve this project's environment first.",
       })
       expect(h.released).toContain("run-1")
+    } finally {
+      undo()
+    }
+  })
+
+  it("ends a run that was refused its place with the code of the refusal", async () => {
+    const undo = __setRemoteRunDepsForTests({
+      prepareExecution: async () => {
+        throw new RunEnvironmentRefusedError("size_class_unknown", "No such size.", { size: "xl" })
+      },
+    })
+    try {
+      await startRemoteExternalRun({
+        runId: "run-1",
+        chatSessionId: "chat-1",
+        stamp: STAMP,
+        prompt: "hi",
+      })
+      await flush()
+      await flush()
+      expect(h.manager.executed).toEqual([])
+      expect(h.frames.filter((f) => f.terminal)).toEqual([
+        expect.objectContaining({
+          terminal: "failed",
+          error: "No such size.",
+          refusedPlace: { code: "size_class_unknown", detail: { size: "xl" } },
+        }),
+      ])
     } finally {
       undo()
     }

@@ -389,7 +389,7 @@ describe("missing frames (audit F1)", () => {
 })
 
 it("does not acknowledge a reset when the Host refuses admission", async () => {
-  startReply = { started: false, refusal: { kind: "stale" } }
+  startReply = { started: false, refusal: { kind: "config", reason: "stale-revision" } }
   const onStarted = jest.fn()
   await expect(
     executeOnRemoteHostAgent("after clear", {
@@ -398,7 +398,7 @@ it("does not acknowledge a reset when the Host refuses admission", async () => {
       resetExternalSession: true,
       onStarted,
     })
-  ).resolves.toBeNull()
+  ).resolves.toMatchObject({ success: false, refused: {} })
   expect(onStarted).not.toHaveBeenCalled()
 })
 
@@ -918,18 +918,42 @@ describe("executeOnRemoteHostAgent", () => {
     expect(seen).toEqual(["permission_request", "message_delta"])
   })
 
-  // `null` is the local path's "no external agent available for this request",
-  // so the controller's existing refusal handling applies without a new branch.
-  it("returns null when the host refuses to start", async () => {
-    startReply = { started: false, refusal: { kind: "config", reason: "stale-revision" } }
+  it.each([
+    [{ kind: "config", reason: "stale-revision" }, "stale-revision"],
+    [{ kind: "readiness", status: "blocked", reasonCode: "runtime_missing" }, "runtime_missing"],
+    [
+      { kind: "readiness", status: "blocked", reason: "A managed hook cannot be enforced." },
+      "A managed hook cannot be enforced.",
+    ],
+  ])("says why the Host refused to start: %j", async (refusal, error) => {
+    startReply = { started: false, refusal }
     await expect(
       executeOnRemoteHostAgent("hi", {
         stamp: STAMP,
         chatSessionId: "c",
         newRunId: () => "run-1",
       })
-    ).resolves.toBeNull()
+    ).resolves.toMatchObject({ runId: "run-1", success: false, error, refused: {} })
     expect(stop).toHaveBeenCalled()
+  })
+
+  it("keeps the code of a place the Host refused", async () => {
+    const run = executeOnRemoteHostAgent("hi", {
+      stamp: STAMP,
+      chatSessionId: "c",
+      newRunId: () => "run-1",
+    })
+    await flushRunDispatch()
+    handlers?.onEvent(evt({ type: "session_end" }), {
+      terminal: "failed",
+      refusedPlace: { code: "sandbox_pool_disabled" },
+    })
+    handlers?.onTerminal("failed", "Sandboxes are switched off on this host.")
+    await expect(run).resolves.toMatchObject({
+      success: false,
+      error: "Sandboxes are switched off on this host.",
+      refused: { place: { code: "sandbox_pool_disabled" } },
+    })
   })
 
   it("reports a failed turn as unsuccessful with the host's message", async () => {

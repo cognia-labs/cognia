@@ -40,6 +40,8 @@ export type ExternalAgentReadiness =
   | { ok: false; reason: "unknown-agent" }
   /** The gate refuses before anything is started. `detail` is the reason. */
   | { ok: false; reason: "blocked"; detail: string }
+  /** The run was refused its place. `detail` says why, in the user's language. */
+  | { ok: false; reason: "no-place"; detail: string }
   /** Registering or connecting threw. `detail` is what came back. */
   | { ok: false; reason: "failed"; detail: string }
 
@@ -105,7 +107,7 @@ async function run(
       if (outcome.kind === "refused") {
         const { outcomeMessage } = await import("@/lib/sandbox/environment-outcome-message")
         const detail = (await outcomeMessage(outcome).catch(() => undefined)) ?? outcome.code
-        return { ok: false, reason: "blocked", detail }
+        return { ok: false, reason: "no-place", detail }
       }
       respawn = agentNeedsRespawn(
         agentId,

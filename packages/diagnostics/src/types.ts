@@ -204,6 +204,8 @@ export interface DiagnosticCodeSpec {
   /** Default remediation, most useful first. Producers may append more. */
   actions: readonly DiagnosticAction[]
   icon: DiagnosticIcon
+  /** `message` is the reason in the reader's language, shown above the hint and not as raw text. */
+  messageIsReason?: true
 }
 
 /**
@@ -398,6 +400,11 @@ export type DiagnosticCode =
   | "noSessionOpen"
   | "promptBlockedByPlugin"
   | "externalAgentNotSelected"
+  /**
+   * The Host refused the turn its place (ADR-0281): what the conversation's
+   * environment asks for is not to be had there, so no agent was started.
+   */
+  | "runPlaceRefused"
   | "externalAgentNotReady"
   /**
    * An external agent asked to change the workspace or run something in a

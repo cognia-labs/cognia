@@ -115,6 +115,7 @@ const NOT_STARTED_CODES: ReadonlySet<DiagnosticCode> = new Set<DiagnosticCode>([
   "workspaceStopUnconfirmed",
   "workspaceUnavailable",
   "externalAgentNotReady",
+  "runPlaceRefused",
   "externalAgentNotSelected",
   "hostUpdateRequired",
 ])

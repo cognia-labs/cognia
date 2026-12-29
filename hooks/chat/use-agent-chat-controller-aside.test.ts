@@ -287,18 +287,12 @@ it("keeps the remote reset pending through refusal and consumes it only after ac
     await Promise.resolve()
     if (attempt < 2)
       expect((await getDb().sessions.get(asideId))?.engineSession?.nativeId).toBeUndefined()
-    if (attempt++ === 0) return null
-    options.onStarted?.()
-    return {
-      runId: "remote-run",
-      success: true,
-      sessionId: "fresh-native",
-      finalResponse: "Reply",
-      messages: [],
-      steps: [],
-      toolCalls: [],
-      duration: 1,
+    const ended = { runId: "remote-run", messages: [], steps: [], toolCalls: [], duration: 1 }
+    if (attempt++ === 0) {
+      return { ...ended, success: false, sessionId: "", finalResponse: "", refused: {} }
     }
+    options.onStarted?.()
+    return { ...ended, success: true, sessionId: "fresh-native", finalResponse: "Reply" }
   })
   const { result, unmount } = renderHook(useAgentChat)
   try {

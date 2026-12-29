@@ -583,7 +583,7 @@
     "envSummary": "{skills, plural, one {# skill} other {# skills}} · {mcp} MCP",
     "envSkillBadge": "skill",
     "envMcpTools": "{count, plural, one {# tool} other {# tools}}",
-    "envNone": "Default runtime environment"
+    "envNone": "No skills or MCP servers"
   },
   "navigation": {
     "tabs": "Labeled tabs",

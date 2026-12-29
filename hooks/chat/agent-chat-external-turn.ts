@@ -39,7 +39,10 @@ import {
 import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
 import { presetIdsSharingEcosystem } from "@/lib/agent-ecosystem/runtime-link"
 import { isCogniaProjectedTool } from "@/lib/ai/agent/external/policy/tool-preapproval"
-import { type RemoteAttachmentsWithheld } from "@/lib/ai/agent/external/runtimes/remote/remote-execute"
+import type {
+  RemoteAttachmentsWithheld,
+  RemoteExternalAgentResult,
+} from "@/lib/ai/agent/external/runtimes/remote/remote-execute"
 import {
   externalAgentProviderId,
   externalAgentRouteKey,
@@ -112,6 +115,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
 import { runtimeFailureSource } from "@/lib/perf/turn-failure-class"
+import { outcomeMessage } from "@/lib/sandbox/environment-outcome-message"
 import { partsHaveText } from "@/lib/chat/message-text"
 import { dispatchChatError as dispatchPluginChatError } from "@/lib/plugin/messaging/agent-hook-dispatch"
 import { SystemEvents, emitSystemBusEvent } from "@/lib/plugin/messaging/message-bus"
@@ -392,14 +396,17 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       return await refuseTurn({
         errorCode: "external_agent_unavailable",
         finishRun: true,
-        diagnostic: createDiagnostic("externalAgentNotReady", {
-          source: "external-agent",
-          message:
-            readiness.reason === "unknown-agent"
-              ? undefined
-              : (readiness as { detail: string }).detail,
-          meta: { sessionId, agentId: extAgentId },
-        }),
+        diagnostic: createDiagnostic(
+          readiness.reason === "no-place" ? "runPlaceRefused" : "externalAgentNotReady",
+          {
+            source: "external-agent",
+            message:
+              readiness.reason === "unknown-agent"
+                ? undefined
+                : (readiness as { detail: string }).detail,
+            meta: { sessionId, agentId: extAgentId },
+          }
+        ),
       })
     }
   }
@@ -508,7 +515,11 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
   }
   const assistantId = `assistant-${Date.now()}-${randomIdPart()}`
   bindPersonalMessageRun(assistantId, executionRunId)
-  const handleExternalFailure = async (message: string, error?: Error): Promise<void> => {
+  const handleExternalFailure = async (
+    message: string,
+    error?: Error,
+    refused?: RemoteExternalAgentResult["refused"]
+  ): Promise<void> => {
     // Before the fallback re-issues this turn on the sidecar: the
     // external agent is gone, so its card is dead and would sit in front
     // of the fallback turn's own approval.
@@ -588,7 +599,19 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     // still held by another process. Each has a code whose localized hint
     // says what happened and what to do; the runtime's English sentence
     // moves to `detail`. Anything untyped keeps the text classifier.
-    const typedCode = error ? classifyExternalTurnFailure(error) : null
+    const typedCode = refused
+      ? refused.place
+        ? "runPlaceRefused"
+        : "externalAgentNotReady"
+      : error
+        ? classifyExternalTurnFailure(error)
+        : null
+    // The Host words a refused place in its own language; its code is worded here.
+    const refusedPlace =
+      refused?.place &&
+      (await outcomeMessage({ kind: "refused", notices: [], ...refused.place }).catch(
+        () => undefined
+      ))
     // A refused plugin Pi package says WHICH refusal in the user's
     // language (ADR-0210); the adapter's English stays in `detail`.
     const piPackageFailure =
@@ -598,7 +621,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
           source: "external-agent",
           message: piPackageFailure
             ? tPiPackages(`errors.${piPackageFailure.messageKey}`, piPackageFailure.params)
-            : tDiagnostics(`code.${typedCode}.hint`),
+            : (refusedPlace ?? tDiagnostics(`code.${typedCode}.hint`)),
           detail: message,
           meta: { sessionId, agentId: extAgentId },
         })
@@ -1946,7 +1969,11 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     // fallback: the agent has already acted on the Host.
     const incompleteReply = "failureReason" in result && result.failureReason === "incomplete"
     if (!result.success && !incompleteReply) {
-      await handleExternalFailure(result.error ?? "External agent execution failed")
+      await handleExternalFailure(
+        result.error ?? "External agent execution failed",
+        undefined,
+        (result as Partial<RemoteExternalAgentResult>).refused
+      )
       return true
     }
 

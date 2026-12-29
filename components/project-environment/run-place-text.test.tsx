@@ -88,7 +88,7 @@ describe("useRunPlaceText", () => {
     [
       { kind: "fallback", code: "sandbox_fallback_pool_disabled", notices: [] },
       "Host process on mac-mini",
-      "without container isolation. Runtime environments are not enabled",
+      "without container isolation. Sandboxes are switched off on this host, so it runs outside one.",
     ],
     [
       { kind: "process", fallback: "sandbox_fallback_store_unavailable" },

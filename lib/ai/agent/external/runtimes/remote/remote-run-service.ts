@@ -61,6 +61,7 @@ import type { SessionWorkspaceBaseSpec } from "@cognia/plugin-contract/types/exe
 import { externalAgentWorkspaceCaptureSupport } from "@/lib/task-workspace/capture-support"
 
 import { mountHostConfigAgent, resetHostConfigMountsForTests } from "../../config/host-config-mount"
+import type { RunEnvironmentRefusedError } from "@/lib/sandbox/run-environment"
 import { holdPersonSpawn } from "@/lib/sandbox/spawn-placement-registry"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import { admitExternalAgentRun, releaseExternalAgentRun } from "../../policy/run-admission"
@@ -304,7 +305,12 @@ export interface RemoteRunFrame {
   workspace?: RemoteRunWorkspace
   workspaceUnavailable?:
     "no-workspace" | "capture-failed" | "remote-filesystem" | "unsupported-runtime"
+  /** On a `failed` terminal frame: the run was refused its place, so no agent started. */
+  refusedPlace?: RefusedRunPlace
 }
+
+/** The code is worded by the client that shows it; `error` is in this Host's language. */
+export type RefusedRunPlace = Pick<RunEnvironmentRefusedError, "code" | "detail">
 
 export interface RemoteRunWorkspace {
   bundleTurnId?: string
@@ -482,6 +488,7 @@ interface ActiveRun {
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
   finalResponse?: string
   finalResponseTruncated?: true
+  refusedPlace?: RefusedRunPlace
   finalOutcome?: "completed" | "failed" | "cancelled"
   executorStop?: Promise<void>
   confirmExecutorStop?: () => void
@@ -1351,6 +1358,7 @@ function nextFrame(
     ...(terminal && run.workspaceUnavailable
       ? { workspaceUnavailable: run.workspaceUnavailable }
       : {}),
+    ...(terminal === "failed" && run.refusedPlace ? { refusedPlace: run.refusedPlace } : {}),
   }
 }
 
@@ -2357,6 +2365,10 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       // A refused model fails the turn after the session opened, and is the
       // moment the client most needs the list the agent actually has.
       if (!controller.signal.aborted) await reportSessionModels(run, manager)
+      const { RunEnvironmentRefusedError } = await import("@/lib/sandbox/run-environment")
+      if (cause instanceof RunEnvironmentRefusedError) {
+        run.refusedPlace = { code: cause.code, ...(cause.detail ? { detail: cause.detail } : {}) }
+      }
       await settle(run, controller.signal.aborted ? "cancelled" : "failed", message)
     } finally {
       releasePersonHold?.()

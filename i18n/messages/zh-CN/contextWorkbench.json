@@ -583,7 +583,7 @@
     "envSummary": "{skills} 技能 · {mcp} MCP",
     "envSkillBadge": "技能",
     "envMcpTools": "{count} 工具",
-    "envNone": "默认运行环境"
+    "envNone": "没有启用技能或 MCP"
   },
   "navigation": {
     "tabs": "文字标签页",

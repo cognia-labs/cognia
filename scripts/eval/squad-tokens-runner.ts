@@ -217,7 +217,7 @@ async function createProject() {
     actions: [],
     variables: {},
     keyringReferences: [],
-    runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: Date.now() },
+    runtime: { target: { kind: "process" }, source: { kind: "auto" }, updatedAt: Date.now() },
   }
   await saveProjectEnvironment({ environment, baseRevision: null })
   const version = await createProjectEnvironmentVersion(environment, {

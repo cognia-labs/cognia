@@ -29,10 +29,10 @@
   "outputTruncated": "Output truncated by host limit",
   "outcome": {
     "fallback": {
-      "bundleUnavailable": "No agent bundle is available, so this run is using the standard execution path.",
-      "catalogUnreadable": "The image catalog could not be read, so this run is using the standard execution path.",
-      "poolDisabled": "Runtime environments are not enabled on this deployment, so this run is using the standard execution path.",
-      "providerUnavailable": "No sandbox provider on this host can run this project right now, so this run is using the standard execution path."
+      "bundleUnavailable": "This host has no agent bundle to put in a sandbox, so it runs outside one.",
+      "catalogUnreadable": "The image catalog could not be read, so it runs outside a sandbox.",
+      "poolDisabled": "Sandboxes are switched off on this host, so it runs outside one.",
+      "providerUnavailable": "No sandbox on this host can run this project now, so it runs outside one."
     },
     "hostFallback": {
       "bundleStageFailed": "The host could not stage the agent bundle into the container, so the run continued outside the sandbox.",
@@ -65,10 +65,10 @@
     "refused": {
       "approvalPending": "This repository declares a runtime environment that nobody has approved yet. Approve it before running unattended.",
       "bundlePinRetired": "The pinned agent bundle is no longer retained. Choose the current bundle.",
-      "bundleUnavailable": "This host has no agent bundle to put in a sandbox, and this project runs only in one.",
+      "bundleUnavailable": "This host has no agent bundle to put in a sandbox, and this work runs only in one.",
       "catalogDefaultMissing": "This deployment has no default image, so there is nothing to run in.",
       "catalogEntryUnavailable": "The selected image is no longer in the catalog. Choose another one.",
-      "catalogUnreadable": "The image catalog could not be read, and this project runs only in a sandbox.",
+      "catalogUnreadable": "The image catalog could not be read, and this work runs only in a sandbox.",
       "declarationInvalid": "This repository's runtime-environment declaration could not be read.",
       "declarationRestricted": "This workspace is not trusted, so its runtime-environment declaration cannot be used.",
       "declarationUnversioned": "This repository's runtime-environment declaration has no supported version.",
@@ -80,7 +80,7 @@
       "imageDigestNotPinned": "The selected image is not pinned to a digest, so what would run is not fixed.",
       "localContainerUnavailable": "This project runs only in a container on this host, and {reason, select, missing {this host has no sandbox of its own} tier {this host does not offer {tier, select, gvisor {gVisor} vm {virtual machine} other {container}} isolation} other {its container service does not answer}}.",
       "runtimeSelectionInvalid": "The runtime-environment settings for this project are not valid.",
-      "sandboxPoolDisabled": "Sandboxes are switched off on this host, and this project runs only in one.",
+      "sandboxPoolDisabled": "Sandboxes are switched off on this host, and this work runs only in one.",
       "sizeClassNotOffered": "The selected size is not offered for this image.",
       "sizeClassUnknown": "This deployment does not define the selected size.",
       "providerUnknown": "This project runs on the sandbox provider “{provider}”, which this host does not have. Choose another run location.",

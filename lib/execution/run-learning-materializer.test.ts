@@ -103,7 +103,11 @@ describe("run learning materializer", () => {
 
   it("keeps everything a proposal does not name on the environment version a proposal creates", async () => {
     const setupReuse = { enabled: true, inputs: ["pnpm-lock.yaml"], outputs: ["node_modules"] }
-    const runtime = { source: { kind: "auto" as const }, updatedAt: 1 }
+    const runtime = {
+      target: { kind: "follow" as const },
+      source: { kind: "auto" as const },
+      updatedAt: 1,
+    }
     const bootstrapAgent = {
       enabled: true,
       task: "Install the tools",

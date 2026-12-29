@@ -189,7 +189,7 @@ describe("ensureExternalAgentReady — the run's environment (ADR-0182)", () => 
     placeAgentRun.mockResolvedValue({ kind: "refused", code: "sandbox_pool_disabled", notices: [] })
     await expect(ensureExternalAgentReady("pi-1", { environment })).resolves.toEqual({
       ok: false,
-      reason: "blocked",
+      reason: "no-place",
       detail: "localized:sandbox_pool_disabled",
     })
     expect(managerConnect).not.toHaveBeenCalled()

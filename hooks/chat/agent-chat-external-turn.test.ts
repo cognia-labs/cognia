@@ -10,12 +10,16 @@ import {
 } from "./agent-chat-external-turn"
 import { CODEX_THREAD_APP_NOTE } from "@cognia/agent-codex/runtime-policy"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import type { RemoteExternalAgentResult } from "@/lib/ai/agent/external/runtimes/remote/remote-execute"
 import { useSessionContextStore } from "@/stores/chat/session-context-store"
 
 jest.mock("@/lib/db/session-usage", () => ({
   recordExternalAgentUsage: jest.fn(async () => undefined),
 }))
 
+jest.mock("@/lib/i18n/runtime-translator", () => ({
+  getRuntimeTranslator: async () => (key: string) => `worded: ${key}`,
+}))
 const ensureExternalAgentReady = jest.fn()
 jest.mock("@/lib/agent/ensure-external-agent-ready", () => ({
   ensureExternalAgentReady: (...args: unknown[]) => ensureExternalAgentReady(...args),
@@ -170,7 +174,7 @@ it("refuses a turn no agent was routed to and rolls back the optimistic user row
 it("refuses before dispatch when the local agent cannot be readied, naming the gate's reason", async () => {
   ensureExternalAgentReady.mockResolvedValue({
     ok: false,
-    reason: "blocked",
+    reason: "no-place",
     detail: "environment refused",
   })
   const { ctx, replaceSessionMessages, refuseTurn } = lane({
@@ -197,7 +201,7 @@ it("refuses before dispatch when the local agent cannot be readied, naming the g
       errorCode: "external_agent_unavailable",
       finishRun: true,
       diagnostic: expect.objectContaining({
-        code: "externalAgentNotReady",
+        code: "runPlaceRefused",
         message: "environment refused",
       }),
     })
@@ -877,6 +881,70 @@ describe("the origin a Host-lane turn declares", () => {
     })
     await runExternalAgentTurn(ctx)
     expect(seenMcp).toEqual([])
+  })
+})
+
+describe("a turn the Host refused", () => {
+  const shown = async (refused: RemoteExternalAgentResult["refused"]) => {
+    executeOnRemoteHostAgentMock.mockReset()
+    executeOnRemoteHostAgentMock.mockResolvedValueOnce({
+      runId: "rer_refused",
+      success: false,
+      sessionId: "",
+      finalResponse: "",
+      messages: [],
+      steps: [],
+      toolCalls: [],
+      duration: 1,
+      error: "in the Host's words",
+      refused,
+    })
+    getRemoteHostConfigMock.mockResolvedValue(null)
+    const setSessionDiagnostic = jest.fn()
+    const { ctx } = lane({
+      registry: {
+        get: () => ({
+          commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+          persist: { call: jest.fn(), cancel: jest.fn() },
+        }),
+        release: jest.fn(),
+      } as unknown as SessionCoalescingRegistry,
+      store: {
+        getState: () => ({
+          replaceSessionMessages: jest.fn(),
+          setSessionError: jest.fn(),
+          setSessionStatus: jest.fn(),
+          setSessionDiagnostic,
+          clearApproval: jest.fn(),
+          sessions: {},
+        }),
+      } as unknown as typeof useChatStore,
+      routedExternalAgentId: "eac_1",
+      turnRuntimeRef: {
+        kind: "host",
+        configId: "eac_1",
+        revision: "eacr_1",
+        lifecycleGeneration: 1,
+        name: "Remote Pi",
+      } as unknown as ExternalAgentTurnContext["turnRuntimeRef"],
+    })
+    await runExternalAgentTurn(ctx)
+    return setSessionDiagnostic.mock.calls[0][1]
+  }
+
+  it("words a refused place from its code and keeps the Host's sentence as detail", async () => {
+    await expect(shown({ place: { code: "sandbox_pool_disabled" } })).resolves.toMatchObject({
+      code: "runPlaceRefused",
+      message: "worded: refused.sandboxPoolDisabled",
+      detail: "in the Host's words",
+    })
+  })
+
+  it("keeps the reason the Host gave for not starting the agent", async () => {
+    await expect(shown({})).resolves.toMatchObject({
+      code: "externalAgentNotReady",
+      detail: "in the Host's words",
+    })
   })
 })
 

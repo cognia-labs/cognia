@@ -56,6 +56,7 @@ import {
 } from "./remote-run-client"
 import {
   remoteDecisionId,
+  type RefusedRunPlace,
   type RemoteRunWorkspace,
   type RemoteRunFrame,
 } from "./remote-run-service"
@@ -173,6 +174,8 @@ export type RemoteExternalAgentResult = ExternalAgentResult & {
   /** The source Host's ledger identities. The client must bind their originating Host. */
   workspace?: RemoteRunWorkspace
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
+  /** The Host started no agent for the turn. `error` says why, in the Host's words. */
+  refused?: { place?: RefusedRunPlace }
 }
 
 /** The chat-side id for a question this run is blocked on. */
@@ -330,15 +333,13 @@ async function recordUnavailableWorkspaceTurn(
 /**
  * Run one turn on the host and resolve when it ends.
  *
- * Returns `null` only when the host refused to start — the same signal the
- * local path uses for "no external agent available for this request", so the
- * controller's existing refusal handling applies unchanged. A turn that started
- * and then failed resolves with `success: false` and the host's message.
+ * A turn the Host refused, or started and saw fail, resolves with
+ * `success: false` and the Host's message; `refused` tells the first apart.
  */
 export async function executeOnRemoteHostAgent(
   prompt: string,
   options: RemoteExecuteOptions
-): Promise<RemoteExternalAgentResult | null> {
+): Promise<RemoteExternalAgentResult> {
   assertExternalAgentContentSafety(prompt, {
     contentSafety: options.contentSafety,
     attachments: options.attachments,
@@ -381,11 +382,12 @@ export async function executeOnRemoteHostAgent(
   // the Host's own settled figure on the terminal frame wins when present.
   const usage = createTurnUsageTracker()
   let settledUsage: RemoteRunFrame["tokenUsage"]
+  let refusedPlace: RefusedRunPlace | undefined
   let missingFrames = 0
 
   const startedAt = Date.now()
-  let settle: (value: RemoteExternalAgentResult | null) => void = () => {}
-  const finished = new Promise<RemoteExternalAgentResult | null>((resolve) => {
+  let settle: (value: RemoteExternalAgentResult) => void = () => {}
+  const finished = new Promise<RemoteExternalAgentResult>((resolve) => {
     settle = resolve
   })
   let giveUp!: () => void
@@ -494,6 +496,7 @@ export async function executeOnRemoteHostAgent(
           workspace = frame.workspace
           workspaceUnavailable = frame.workspaceUnavailable
           settledUsage = frame.tokenUsage
+          refusedPlace = frame.refusedPlace
         }
         usage.observe(event)
         if (event.type === "session_start" && (event as { sessionId?: string }).sessionId) {
@@ -551,6 +554,7 @@ export async function executeOnRemoteHostAgent(
               : terminal === "completed"
                 ? {}
                 : { error: error ?? terminal }),
+            ...(refusedPlace ? { refused: { place: refusedPlace } } : {}),
           })
         if (workspaceOrigin && databaseScope) {
           const record = async () => {
@@ -686,8 +690,22 @@ export async function executeOnRemoteHostAgent(
     }
     if (!started.started) {
       clearPendingRemoteRun(options.chatSessionId, runId)
-      releaseSubscriptionOnce()
-      return null
+      const { refusal } = started
+      return {
+        runId,
+        success: false,
+        sessionId: externalSessionId,
+        finalResponse: "",
+        messages: [],
+        steps: [],
+        toolCalls: [],
+        duration: Date.now() - startedAt,
+        error:
+          refusal.kind === "config"
+            ? refusal.reason
+            : (refusal.reason ?? refusal.reasonCode ?? refusal.status),
+        refused: {},
+      }
     }
     options.onStarted?.()
     return await finished
