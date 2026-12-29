@@ -2223,7 +2223,7 @@ describe("persisted state", () => {
   it("restores the current version's preferences", () => {
     const state = rehydrate({
       state: {
-        artifactWorkspace: { scope: "all" },
+        artifactWorkspace: { scope: "recent" },
         openArtifactIdsBySession: { s1: ["a1"], s2: ["a2"] },
         activeArtifactIdBySession: { s1: "a1", s2: "a2" },
       },
@@ -2231,7 +2231,24 @@ describe("persisted state", () => {
     })
     expect(state.openArtifactIdsBySession).toEqual({ s1: ["a1"], s2: ["a2"] })
     expect(state.activeArtifactIdBySession).toEqual({ s1: "a1", s2: "a2" })
-    expect(state.artifactWorkspace.scope).toBe("all")
+    // What that blob did not carry has its default, not nothing.
+    expect(state.artifactWorkspace).toMatchObject({ scope: "recent", recentArtifactIds: [] })
+  })
+
+  it("drops a tab list or a filter that this build cannot use", () => {
+    const state = rehydrate({
+      state: {
+        artifactWorkspace: { scope: "all", typeFilter: "hologram", returnContext: "elsewhere" },
+        openArtifactIdsBySession: { s1: ["a1"], s2: "a2" },
+      },
+      version: 7,
+    })
+    expect(state.openArtifactIdsBySession).toEqual({ s1: ["a1"] })
+    expect(state.artifactWorkspace).toMatchObject({
+      scope: "session",
+      typeFilter: "all",
+      returnContext: null,
+    })
   })
 
   it("never reads artifacts, versions or canvas documents from the blob", () => {
@@ -2249,7 +2266,7 @@ describe("persisted state", () => {
     expect(state.canvasDocuments).toEqual({})
   })
 
-  it("falls back to the defaults for an older version", () => {
+  it("starts over from a version whose tabs point at artifacts that are gone", () => {
     const state = rehydrate({
       state: {
         artifacts: { a1: onDiskArtifact("a1") },

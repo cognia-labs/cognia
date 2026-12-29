@@ -8,6 +8,7 @@ import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store/store"
 import { useA2UIStore } from "@/stores/a2ui/a2ui-store"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
+import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
 import { useCanvasLayoutStore } from "@/stores/canvas/canvas-layout-store"
 import { useContextWorkbenchStore } from "@/stores/context-workbench/context-workbench-store"
@@ -15,6 +16,7 @@ import { useFilesLibraryStore } from "@/stores/files-library/files-library-store
 import { useInboxLayoutStore } from "@/stores/inbox/inbox-layout-store"
 import { useLogWorkspaceStore } from "@/stores/logging/log-workspace-store"
 import { usePluginMarketplaceStore } from "@/stores/plugin-runtime/plugin-marketplace-store"
+import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
 import { useUIStore } from "@/stores/ui/ui-store"
 import { useVectorStore } from "@/stores/vector/vector-store"
@@ -40,6 +42,8 @@ interface Case {
   store: PersistedStore
   /** Something a person arranged or chose, as the store writes it. */
   saved: Record<string, unknown>
+  /** What the store already holds from the database, when saving depends on it. */
+  loaded?: Record<string, unknown>
   /** The first version that is still read; older ones start over on purpose. */
   startOverBefore?: number
 }
@@ -75,6 +79,16 @@ const CASES: Record<string, Case> = {
     store: useArtifactDockLayoutStore as unknown as PersistedStore,
     saved: { dockSize: 45, dockCollapsed: false, layoutVersion: 2 },
     startOverBefore: 4,
+  },
+  "artifact workspace": {
+    store: useArtifactStore as unknown as PersistedStore,
+    saved: {
+      artifactWorkspace: { scope: "recent", typeFilter: "svg", recentArtifactIds: ["a1"] },
+      openArtifactIdsBySession: { s1: ["a1", "a2"] },
+      activeArtifactIdBySession: { s1: "a2" },
+    },
+    loaded: { artifacts: { a1: { id: "a1" }, a2: { id: "a2" } } },
+    startOverBefore: 6,
   },
   "canvas layout": {
     store: useCanvasLayoutStore as unknown as PersistedStore,
@@ -143,6 +157,27 @@ const CASES: Record<string, Case> = {
       dismissedRecommendations: { "registry|b": true },
     },
   },
+  plugins: {
+    store: usePluginStore as unknown as PersistedStore,
+    saved: {
+      removedPlugins: { gone: true },
+      plugins: {
+        demo: {
+          manifest: { id: "demo", name: "Demo", version: "1.0.0", capabilities: [] },
+          status: "disabled",
+          source: "local",
+          path: "/plugins/demo",
+          config: { depth: 3 },
+        },
+      },
+      pluginDirectory: "/plugins",
+      pluginSettings: { developerModeEnabled: true },
+      rememberedPermissions: { demo: { "network:fetch": "allow" } },
+      globalPermissionPolicy: "deny",
+      groupPermissionPolicies: { network: "ask" },
+      reviews: { demo: [{ id: "r1", rating: 5 }] },
+    },
+  },
   "terminal panel": {
     store: useTerminalStore as unknown as PersistedStore,
     saved: { panelHeightPct: 44, panelWidthPct: 40, panelPosition: "right" },
@@ -178,12 +213,12 @@ async function readSaved(store: PersistedStore, state: unknown, version: number)
   return written(store)
 }
 
-describe.each(Object.entries(CASES))("%s", (_name, { store, saved, startOverBefore }) => {
+describe.each(Object.entries(CASES))("%s", (_name, { store, saved, loaded, startOverBefore }) => {
   const version = store.persist.getOptions().version!
   let defaults: unknown
 
   beforeEach(() => {
-    store.setState(store.getInitialState() as never, true)
+    store.setState({ ...(store.getInitialState() as object), ...loaded } as never, true)
     flushPendingPersistWrites()
     window.localStorage.clear()
     defaults = written(store)

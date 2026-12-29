@@ -118,6 +118,30 @@ describe("LocalProfile persistence", () => {
     activatePluginAccountStorage("acct_b")
     expect(usePluginStore.getState().rememberedPermissions.demo).toBeUndefined()
   })
+
+  it("reads an account's plugins past an entry and a policy it cannot use", () => {
+    window.localStorage.setItem(
+      pluginAccountStorageKey("acct_a"),
+      JSON.stringify({
+        version: 1,
+        state: {
+          plugins: {
+            demo: { manifest: { id: "demo" }, status: "error", config: {} },
+            broken: null,
+          },
+          globalPermissionPolicy: "always",
+          groupPermissionPolicies: { network: "deny", system: "always" },
+        },
+      })
+    )
+
+    activatePluginAccountStorage("acct_a")
+    const state = usePluginStore.getState()
+    expect(Object.keys(state.plugins)).toEqual(["demo"])
+    expect(state.plugins.demo.status).toBe("installed")
+    expect(state.globalPermissionPolicy).toBe("ask")
+    expect(state.groupPermissionPolicies).toEqual({ network: "deny" })
+  })
 })
 
 describe("coalesced persistence", () => {

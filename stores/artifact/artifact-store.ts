@@ -17,8 +17,11 @@ import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import {
   createAccountScopedPersistLifecycle,
+  keepSavedState,
+  oneOf,
   persistCoalescedLocalStorage,
   readPersistedStorageState,
+  restoreFields,
 } from "@/stores/persist-storage"
 import { nanoid } from "nanoid"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
@@ -96,6 +99,7 @@ import type {
   ArtifactReviewReceipt,
   DetectedArtifact,
 } from "@cognia/plugin-contract/types/artifact/artifact"
+import { ARTIFACT_TYPES } from "@cognia/plugin-contract/types/artifact/artifact"
 
 /**
  * Cap on staged review receipts. A session spent churning through proposals
@@ -379,25 +383,6 @@ function mergeCanvasEditorContext(
   return rehydrateCanvasEditorContext(merged)
 }
 
-/**
- * The fields `partialize` writes. Artifacts, their versions and canvas
- * documents live in Dexie, so nothing else in a persisted blob is read.
- */
-function persistedArtifactPreferences(persisted: unknown): Partial<ArtifactState> {
-  if (!persisted || typeof persisted !== "object") return {}
-  const { artifactWorkspace, openArtifactIdsBySession, activeArtifactIdBySession } =
-    persisted as Partial<ArtifactState>
-  return {
-    ...(artifactWorkspace && typeof artifactWorkspace === "object" ? { artifactWorkspace } : {}),
-    ...(openArtifactIdsBySession && typeof openArtifactIdsBySession === "object"
-      ? { openArtifactIdsBySession }
-      : {}),
-    ...(activeArtifactIdBySession && typeof activeArtifactIdBySession === "object"
-      ? { activeArtifactIdBySession }
-      : {}),
-  }
-}
-
 /** Artifacts / canvas documents of a deleted session that the Files page keeps. */
 export interface ArtifactSessionKeep {
   artifactIds?: ReadonlySet<string>
@@ -473,6 +458,43 @@ const INITIAL_ARTIFACT_WORKSPACE: ArtifactWorkspaceState = {
   recentArtifactIds: [],
   returnContext: null,
 }
+
+const SCOPES: ArtifactWorkspaceScope[] = ["session", "recent"]
+const TYPE_FILTERS: ArtifactWorkspaceState["typeFilter"][] = ["all", ...ARTIFACT_TYPES]
+const RUNTIME_FILTERS: ArtifactWorkspaceState["runtimeFilter"][] = [
+  "all",
+  "ready",
+  "loading",
+  "error",
+  "unsupported",
+]
+
+/**
+ * The fields `partialize` writes. Artifacts, their versions and canvas
+ * documents live in Dexie, so nothing else in a persisted blob is read.
+ */
+const restoreArtifactPreferences = restoreFields<ArtifactPersistCache["result"]>(
+  {
+    artifactWorkspace: INITIAL_ARTIFACT_WORKSPACE,
+    openArtifactIdsBySession: {},
+    activeArtifactIdBySession: {},
+  },
+  {
+    artifactWorkspace: (saved) => ({
+      ...saved,
+      scope: oneOf(SCOPES, INITIAL_ARTIFACT_WORKSPACE.scope)(saved.scope),
+      sessionId: typeof saved.sessionId === "string" ? saved.sessionId : null,
+      typeFilter: oneOf(TYPE_FILTERS, INITIAL_ARTIFACT_WORKSPACE.typeFilter)(saved.typeFilter),
+      runtimeFilter: oneOf(
+        RUNTIME_FILTERS,
+        INITIAL_ARTIFACT_WORKSPACE.runtimeFilter
+      )(saved.runtimeFilter),
+      returnContext: typeof saved.returnContext === "object" ? saved.returnContext : null,
+    }),
+    openArtifactIdsBySession: (saved) =>
+      Object.fromEntries(Object.entries(saved).filter(([, ids]) => Array.isArray(ids))),
+  }
+)
 
 /** Project-owned rows stay in their project; legacy rows remain visible everywhere. */
 /**
@@ -3192,10 +3214,9 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       // v6 — artifacts + their versions left this blob for Dexie.
       // v7 — canvas documents followed them.
       version: 7,
-      merge: (persistedState, currentState) => ({
-        ...currentState,
-        ...persistedArtifactPreferences(persistedState),
-      }),
+      // Tabs saved before 6 name artifacts that were in this blob and are gone.
+      migrate: keepSavedState({ startOverBefore: 6 }),
+      merge: restoreArtifactPreferences,
       partialize: (state) => memoizedArtifactPersistSlice(state),
     }
   )
@@ -3215,10 +3236,8 @@ const artifactAccountLifecycle = createAccountScopedPersistLifecycle<ArtifactSta
     artifactStorageGeneration += 1
     useDockTabsStore.getState().clearReviewState()
   },
-  readState: (storageKey) => ({
-    ...initialState,
-    ...persistedArtifactPreferences(readPersistedStorageState(storageKey)),
-  }),
+  readState: (storageKey) =>
+    restoreArtifactPreferences(readPersistedStorageState(storageKey), initialState),
   resetState: () => initialState,
 })
 

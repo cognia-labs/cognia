@@ -7,8 +7,11 @@ import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import {
   createAccountScopedPersistLifecycle,
+  keepSavedState,
+  oneOf,
   persistCoalescedLocalStorage,
   readPersistedStorageState,
+  restoreFields,
   safeLocalStorageGetItem,
 } from "@/stores/persist-storage"
 import { invoke } from "@tauri-apps/api/core"
@@ -257,6 +260,37 @@ const initialState: PluginStoreState & {
 }
 
 const PLUGIN_STORAGE_KEY = "cognia-plugins"
+
+const POLICIES: PluginPermissionPolicy[] = ["ask", "allow", "deny"]
+
+/** The fields `partialize` writes, for both the signed-out and the account snapshot. */
+const restorePluginFields = restoreFields(
+  {
+    removedPlugins: initialState.removedPlugins,
+    plugins: initialState.plugins,
+    pluginDirectory: initialState.pluginDirectory,
+    pluginSettings: initialState.pluginSettings,
+    rememberedPermissions: initialState.rememberedPermissions,
+    globalPermissionPolicy: initialState.globalPermissionPolicy,
+    groupPermissionPolicies: initialState.groupPermissionPolicies,
+    reviews: initialState.reviews,
+  },
+  {
+    plugins: (saved) =>
+      Object.fromEntries(
+        Object.entries(saved)
+          .filter(([, plugin]) => plugin?.manifest)
+          .map(([id, plugin]) => [
+            id,
+            { ...plugin, status: normalizePersistedPluginStatus(plugin.status) },
+          ])
+      ),
+    globalPermissionPolicy: oneOf(POLICIES, initialState.globalPermissionPolicy),
+    // An unknown policy is left out, so that group follows the global one.
+    groupPermissionPolicies: (saved) =>
+      Object.fromEntries(Object.entries(saved).filter(([, policy]) => POLICIES.includes(policy))),
+  }
+)
 
 /**
  * The plugin snapshot carries every plugin's full manifest (~0.5 MB with the
@@ -1364,6 +1398,7 @@ export const usePluginStore = create<PluginState>()(
     {
       name: PLUGIN_STORAGE_KEY,
       version: 2,
+      migrate: keepSavedState(),
       storage: pluginPersistStorage,
       partialize: (state) => ({
         // Only persist essential plugin state; memoized per plugin's persisted
@@ -1378,36 +1413,13 @@ export const usePluginStore = create<PluginState>()(
         reviews: state.reviews,
       }),
       merge: (persistedState, currentState) => {
-        const persisted = persistedState as Partial<PluginState> | undefined
+        const restored = restorePluginFields(persistedState, currentState)
         return {
-          ...currentState,
-          ...persisted,
-          pluginSettings: {
-            ...currentState.pluginSettings,
-            ...(persisted?.pluginSettings || {}),
-          },
-          rememberedPermissions: {
-            ...currentState.rememberedPermissions,
-            ...(persisted?.rememberedPermissions || {}),
-          },
-          globalPermissionPolicy:
-            persisted?.globalPermissionPolicy || currentState.globalPermissionPolicy,
-          groupPermissionPolicies: {
-            ...currentState.groupPermissionPolicies,
-            ...(persisted?.groupPermissionPolicies || {}),
-          },
-          reviews: {
-            ...currentState.reviews,
-            ...(persisted?.reviews || {}),
-          },
-          // Ensure non-serializable fields are always proper types after hydration
+          ...restored,
           loading: new Set<string>(),
           eventListeners: new Map<string, Set<(event: PluginSystemEvent) => void>>(),
-          // Merge plugins from persisted state, keeping current state's runtime fields
-          plugins: {
-            ...currentState.plugins,
-            ...(persisted?.plugins || {}),
-          },
+          // A plugin that is running but was not saved yet stays.
+          plugins: { ...currentState.plugins, ...restored.plugins },
         }
       },
     }
@@ -1427,7 +1439,12 @@ const pluginAccountLifecycle = createAccountScopedPersistLifecycle<PluginState>(
   keyForAccount: pluginAccountStorageKey,
   store: usePluginStore,
   storage: pluginPersistStorage,
-  readState: readPluginAccountState,
+  readState: (storageKey) =>
+    restorePluginFields(readPersistedStorageState(storageKey), {
+      ...initialState,
+      loading: new Set<string>(),
+      eventListeners: new Map(),
+    }),
   resetState: () => ({ ...initialState, eventListeners: new Map() }),
   onPurge: purgePluginAccountData,
 })
@@ -1436,30 +1453,6 @@ const pluginAccountLifecycle = createAccountScopedPersistLifecycle<PluginState>(
 export const activatePluginAccountStorage = pluginAccountLifecycle.activate
 export const clearPluginAccountStorage = pluginAccountLifecycle.clear
 export const purgePluginAccountStorage = pluginAccountLifecycle.purge
-
-function readPluginAccountState(storageKey: string): Partial<PluginState> {
-  const persisted = readPersistedStorageState<Partial<PluginState>>(storageKey)
-  if (!persisted || typeof persisted !== "object") {
-    return { ...initialState, eventListeners: new Map() }
-  }
-  const plugins = Object.fromEntries(
-    Object.entries(persisted.plugins ?? {}).map(([id, plugin]) => [
-      id,
-      { ...plugin, status: normalizePersistedPluginStatus(plugin.status) },
-    ])
-  )
-  return {
-    ...initialState,
-    ...persisted,
-    plugins,
-    pluginSettings: { ...initialState.pluginSettings, ...(persisted.pluginSettings ?? {}) },
-    rememberedPermissions: { ...(persisted.rememberedPermissions ?? {}) },
-    groupPermissionPolicies: { ...(persisted.groupPermissionPolicies ?? {}) },
-    reviews: { ...(persisted.reviews ?? {}) },
-    loading: new Set(),
-    eventListeners: new Map(),
-  }
-}
 
 // =============================================================================
 // Selectors
