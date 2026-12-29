@@ -9,11 +9,8 @@ import os from "node:os"
 import path from "node:path"
 import { Worker } from "node:worker_threads"
 
-import {
-  COMPILED_WORKER_ENTRY,
-  setWriterWorkerFactory,
-  spawnIndexWriterWorker,
-} from "./index-writer-worker.ts"
+import { setWriterWorkerFactory, spawnIndexWriterWorker } from "./index-writer-worker.ts"
+import { COMPILED_WORKER_ENTRY } from "./resources.ts"
 import { CodeGraphUnavailableError, createStore } from "./store.ts"
 
 async function tmpRepo(files: Record<string, string>): Promise<{ root: string; db: string }> {
@@ -158,7 +155,6 @@ test(
         outExtension: { ".js": ".mjs" },
         logLevel: "silent",
       })
-      await fsp.copyFile(new URL("./schema.sql", import.meta.url), path.join(built, "schema.sql"))
       await fsp.symlink(
         path.resolve("sidecar/node_modules"),
         path.join(built, "node_modules"),

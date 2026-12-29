@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url"
 
 import {
   bundleSidecarEntries,
-  stageCodeGraphFiles,
+  stageCodeIndex,
   stageSandboxChild,
   stageWebcloneRunner,
 } from "./lib/bundle-sidecar.mjs"
@@ -68,9 +68,7 @@ export async function stageNpmSidecar({
   await bundleSidecarEntries({ root, outDir: sidecar, external: NPM_SIDECAR_EXTERNALS })
   await stageSandboxChild({ root, outDir: sidecar })
   await stageWebcloneRunner({ root, outDir: sidecar })
-  if (stageCodeGraphFiles({ root, outDir: sidecar }).length === 0) {
-    throw new Error("no code graph grammars, run node scripts/build/copy-codegraph-grammars.mjs")
-  }
+  await stageCodeIndex({ root, outDir: sidecar, external: NPM_SIDECAR_EXTERNALS })
   return sidecar
 }
 

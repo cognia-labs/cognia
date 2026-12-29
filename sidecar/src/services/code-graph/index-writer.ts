@@ -28,7 +28,7 @@ import { isSupportedFile, languageFor } from "./languages/index.ts"
 import { extractFile } from "./extractor.ts"
 import type { ExtractResult } from "./extractor.ts"
 import type { ExtractionPool } from "./extraction-pool.ts"
-import { standaloneResourceDir } from "./parser.ts"
+import { stagedResourceDir, standaloneResourceDir } from "./resources.ts"
 import { resolvePending } from "./resolver-pass.ts"
 import { createStore, isSqliteBusy } from "./store.ts"
 import type { CodeGraphStore } from "./store.ts"
@@ -139,8 +139,10 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
   const owner = randomUUID()
   const workersEnabled =
     (opts.extractionWorkers ?? (process.env.COGNIA_CODE_INDEX_WORKERS === "2" ? 2 : 0)) === 2 &&
-    // A compiled /$bunfs URL may identify the whole host, not a worker entry.
-    !standaloneResourceDir()
+    // In a bundle or a compiled executable the pool's module URL names the
+    // whole program, not a worker entry.
+    !standaloneResourceDir() &&
+    !stagedResourceDir()
 
   let store: CodeGraphStore | null = opts.store ?? null
   let disposed = false

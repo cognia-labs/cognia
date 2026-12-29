@@ -21,6 +21,24 @@ export function nodeId(filePath: string, qualifiedName: string, startLine: numbe
   return `${filePath}::${qualifiedName}::${startLine}`
 }
 
+/**
+ * `nodeId`, told apart by column from a definition of the same name on the
+ * same line (a getter and its setter, a minified file). `taken` collects the
+ * file's ids: two nodes with one id would overwrite each other in the store.
+ */
+export function uniqueNodeId(
+  taken: Set<string>,
+  filePath: string,
+  qualifiedName: string,
+  startLine: number,
+  startCol: number
+): string {
+  let id = nodeId(filePath, qualifiedName, startLine)
+  if (taken.has(id)) id = `${id}:${startCol}`
+  taken.add(id)
+  return id
+}
+
 /** The file node id is just its path. */
 export function fileNodeId(filePath: string): string {
   return filePath

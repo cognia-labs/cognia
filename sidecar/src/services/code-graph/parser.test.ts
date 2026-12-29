@@ -9,9 +9,9 @@ import {
   grammarSearchDirs,
   resetParsers,
   resolveGrammarWasm,
-  standaloneResourceDir,
   treeSitterInitOptions,
 } from "./parser.ts"
+import { standaloneResourceDir } from "./resources.ts"
 
 test("grammarSearchDirs puts the co-located grammars/ dir first", () => {
   const dirs = grammarSearchDirs("/base")

@@ -26,7 +26,12 @@ import {
 } from "./languages/index.ts"
 import { getParser, type ParsedTree } from "./parser.ts"
 import type { GraphEdge, GraphNode, UnresolvedRef } from "./store.ts"
-import { fileNodeId, nodeId, type ExtractResult, type ExtractedNode } from "./extract-result.ts"
+import {
+  fileNodeId,
+  uniqueNodeId,
+  type ExtractResult,
+  type ExtractedNode,
+} from "./extract-result.ts"
 import { extractMarkdown } from "./markdown.ts"
 
 export { fileNodeId, nodeId, type ExtractResult, type ExtractedNode } from "./extract-result.ts"
@@ -93,6 +98,7 @@ export async function extractFile(
   const importTypes = bundle.IMPORT_TYPES
   /** bare name → first local node (for impl edges) */
   const localByName = new Map<string, GraphNode>()
+  const takenIds = new Set<string>()
 
   /**
    * Recursive visitor. `container` is the nearest enclosing symbol node (graph
@@ -110,7 +116,13 @@ export async function extractFile(
         const qualified = qnamePrefix ? `${qnamePrefix}.${name}` : name
         const startLine = tsNode.startPosition.row + 1
         const mods = safeModifiers(bundle, tsNode, source)
-        const id = nodeId(filePath, qualified, startLine)
+        const id = uniqueNodeId(
+          takenIds,
+          filePath,
+          qualified,
+          startLine,
+          tsNode.startPosition.column
+        )
         const graphNode: GraphNode = {
           id,
           kind,

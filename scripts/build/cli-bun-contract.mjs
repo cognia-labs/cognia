@@ -34,7 +34,7 @@ const TARGETS = Object.freeze({
  * executable as its `import.meta.url`, so a worker cannot load the module that
  * starts it; Bun embeds each extra entrypoint at its path from the common
  * root of the entrypoints (here the repository root), and `new Worker` takes
- * that path. Each module names its own path (`COMPILED_WORKER_ENTRY`).
+ * that path. The code that starts it names the path (`COMPILED_WORKER_ENTRY`).
  */
 export const CLI_WORKER_ENTRYPOINTS = Object.freeze([
   "sidecar/src/services/code-graph/index-writer-worker.ts",

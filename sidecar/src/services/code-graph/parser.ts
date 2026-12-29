@@ -3,9 +3,8 @@
 // Uses `web-tree-sitter` (wasm) so there is no per-platform native compile.
 // The runtime (`tree-sitter.wasm`) ships inside the `web-tree-sitter` package
 // (a Tauri resource via `node_modules/**`); the per-grammar `.wasm` files are
-// resolved by `resolveGrammarWasm` from one of several locations so the same
-// code works in dev (node_modules), packaged Tauri (copied into `grammars/`),
-// and the CLI bundle.
+// resolved by `resolveGrammarWasm`: from what a build staged (`resources.ts`),
+// else from beside the source or node_modules.
 //
 // Everything is lazy: `Parser.init()` and each grammar load happen on first use,
 // and a missing runtime/grammar surfaces as a structured Error (the caller
@@ -18,6 +17,7 @@ import { fileURLToPath } from "node:url"
 import type { Language, Parser } from "web-tree-sitter"
 
 import { GRAMMAR_KEYS, type TreeNode } from "./languages/index.ts"
+import { stagedResourceDir, standaloneResourceDir } from "./resources.ts"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 
@@ -40,12 +40,6 @@ export interface TreeSitterInitOptions {
   locateFile(file: string): string
 }
 
-/** The inputs `standaloneResourceDir` reads, injectable for tests. */
-export interface StandaloneRuntime {
-  bunStandalone: boolean
-  execPath: string
-}
-
 let initPromise: Promise<WebTreeSitter> | null = null
 /** grammar key → Language load promise */
 const grammarCache = new Map<string, Promise<Language>>()
@@ -58,32 +52,16 @@ const parserCache = new Map<string, Parser>()
  */
 export function grammarSearchDirs(
   baseDir: string = HERE,
-  resourceDir: string | null = standaloneResourceDir()
+  resourceDir: string | null = standaloneResourceDir() ?? stagedResourceDir()
 ): string[] {
   return [
-    // Bun standalone resources live beside process.execPath; import.meta.url
-    // points into /$bunfs and cannot reach files copied by the package builder.
+    // What a build staged for this bundle or executable.
     resourceDir ? path.join(resourceDir, "grammars") : null,
-    // (a) Copied alongside the sidecar source (packaged Tauri resource / CLI).
+    // Copied beside the source by `copy-codegraph-grammars.mjs`.
     path.join(baseDir, "grammars"),
-    // (b) Tauri resource layout: <resources>/sidecar/builtin-tools/code/grammars
-    //     resolved relative to the bundle root two levels up.
-    path.join(baseDir, "..", "..", "code", "grammars"),
-    // (c) Dev: the prebuilt wasms shipped by tree-sitter-wasms.
+    // Dev: the prebuilt wasms shipped by tree-sitter-wasms.
     nodeModulesGrammarDir(baseDir),
   ].filter((dir): dir is string => dir !== null)
-}
-
-/** Physical resource directory for a Bun standalone executable, if any. */
-export function standaloneResourceDir(
-  runtime: StandaloneRuntime = {
-    bunStandalone: Boolean(
-      (globalThis as { Bun?: { isStandaloneExecutable?: boolean } }).Bun?.isStandaloneExecutable
-    ),
-    execPath: process.execPath,
-  }
-): string | null {
-  return runtime.bunStandalone ? path.dirname(runtime.execPath) : null
 }
 
 /** web-tree-sitter init options that redirect its runtime out of /$bunfs. */

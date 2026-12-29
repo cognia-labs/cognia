@@ -8,25 +8,39 @@
  * both open it.
  */
 
+import fs from "node:fs"
+import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { setCodeSearchBackend, type CodeSearchBackend } from "@/lib/retrieval/code-search"
 import { isPackaged } from "./packaged"
 
-type CodeSearchModule = typeof import("../../../sidecar/src/services/code-graph/code-search.ts")
+type CodeSearchModule = typeof import("../../../sidecar/src/services/code-graph/index.ts")
 let loaded: CodeSearchModule | undefined
+
+/**
+ * The index's entry in the sidecar at `sidecarDir`: the staged one in a
+ * packaged sidecar, which carries no source, else the source itself.
+ */
+export function codeIndexEntry(
+  sidecarDir: string,
+  exists: (file: string) => boolean = fs.existsSync
+): string {
+  const staged = path.join(sidecarDir, "code-index", "index.mjs")
+  return exists(staged)
+    ? staged
+    : path.join(sidecarDir, "src", "services", "code-graph", "index.ts")
+}
 
 async function loadCodeSearch(): Promise<CodeSearchModule> {
   if (loaded) return loaded
   if (isPackaged()) {
-    loaded = await import("../../../sidecar/src/services/code-graph/code-search.ts")
+    loaded = await import("../../../sidecar/src/services/code-graph/index.ts")
   } else {
-    // Node runs the sidecar source. Keep its SQLite binding, schema, grammars
-    // and worker entrypoints relative to that installation after CLI splitting.
+    // Loaded from the sidecar's own directory, so its SQLite binding, grammars
+    // and writer resolve there however the CLI itself was bundled.
     const { resolveSidecarScript } = await import("./bootstrap")
-    const host = pathToFileURL(resolveSidecarScript())
-    loaded = (await import(
-      new URL("./src/services/code-graph/code-search.ts", host).href
-    )) as CodeSearchModule
+    const entry = codeIndexEntry(path.dirname(resolveSidecarScript()))
+    loaded = (await import(pathToFileURL(entry).href)) as CodeSearchModule
   }
   return loaded
 }

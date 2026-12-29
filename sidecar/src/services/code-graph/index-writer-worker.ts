@@ -4,27 +4,19 @@
 // role, it runs one writer and answers its port; imported anywhere else, its
 // top level does nothing and `spawnIndexWriterWorker` starts that worker.
 //
-// How the worker finds this module differs per host:
-//   - unbuilt under Node (the desktop sidecar) and in the esbuild CLI bundle,
-//     where this module is imported lazily and so lands in its own chunk,
-//     `import.meta.url` is this module, and the worker loads it;
-//   - in the compiled Bun executable every bundled module reports the
-//     executable itself as its URL, so the build adds this file as a second
-//     entrypoint (`scripts/build/build-cli-bun.mjs`) and the worker is started
-//     by its repository-relative path, which Bun maps to the embedded copy.
+// `writerWorkerEntry` (`resources.ts`) says what the worker loads: this module
+// from source, the staged `worker.mjs` in a bundle, the embedded entrypoint in
+// a compiled Bun executable (`scripts/build/build-cli-bun.mjs`).
 
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads"
 
 import { createIndexWriter } from "./index-writer.ts"
 import type { ExtractionEvent, IndexWriter, WriterFiles, WriterSyncReport } from "./index-writer.ts"
-import { standaloneResourceDir } from "./parser.ts"
+import { writerWorkerEntry } from "./resources.ts"
 import { CodeGraphUnavailableError } from "./store.ts"
 import type { CodeGraphUnavailableReason } from "./store.ts"
 
 const ROLE = "cognia-code-index-writer"
-
-/** Where the compiled executable embeds this module: its path from the repository root. */
-export const COMPILED_WORKER_ENTRY = "./sidecar/src/services/code-graph/index-writer-worker.ts"
 
 /** What a writer thread is started with. */
 export interface WriterWorkerData {
@@ -105,8 +97,7 @@ export interface WriterWorkerOptions {
 
 /** The worker this module runs as, on every host (see the header). */
 function defaultWorkerFactory(data: WriterWorkerData): Worker {
-  const entry = standaloneResourceDir() ? COMPILED_WORKER_ENTRY : new URL(import.meta.url)
-  return new Worker(entry, {
+  return new Worker(writerWorkerEntry(import.meta.url), {
     workerData: data,
     // Inheriting --eval/--test/preloads could start a host inside the worker.
     execArgv: [],

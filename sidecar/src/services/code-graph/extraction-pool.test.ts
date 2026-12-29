@@ -156,7 +156,6 @@ test(
       outExtension: { ".js": ".mjs" },
       logLevel: "silent",
     })
-    await fs.copyFile(new URL("./schema.sql", import.meta.url), path.join(built, "schema.sql"))
     await fs.symlink(path.resolve("sidecar/node_modules"), path.join(built, "node_modules"), "dir")
     await fs.rename(built, relocated)
     const root = path.join(base, "repo")

@@ -6,7 +6,12 @@ jest.mock("./bootstrap", () => ({
 }))
 
 import { setCodeSearchBackend, type CodeSearchResult } from "@/lib/retrieval/code-search"
-import { inProcessCodeSearch, installCodeSearchBackend } from "./code-search-backend"
+import path from "node:path"
+import {
+  codeIndexEntry,
+  inProcessCodeSearch,
+  installCodeSearchBackend,
+} from "./code-search-backend"
 
 const ok: CodeSearchResult = { status: "ok", root: "/repo", hits: [], generation: "g", pending: 0 }
 
@@ -14,6 +19,15 @@ describe("in-process code search", () => {
   it("resolves the Node sidecar installation before loading its database and workers", async () => {
     await expect(inProcessCodeSearch()({ cwd: "/repo", query: "x" })).rejects.toThrow(
       "missing Node sidecar"
+    )
+  })
+
+  it("loads the staged index of a packaged sidecar, and the source where there is none", () => {
+    const sidecar = path.join("/opt", "cognia", "sidecar")
+    const staged = path.join(sidecar, "code-index", "index.mjs")
+    expect(codeIndexEntry(sidecar, (file) => file === staged)).toBe(staged)
+    expect(codeIndexEntry(sidecar, () => false)).toBe(
+      path.join(sidecar, "src", "services", "code-graph", "index.ts")
     )
   })
 

@@ -12,7 +12,7 @@ import type { SqliteDatabase, SqliteDatabaseCtor } from "./store-sqlite.ts"
 
 const require = createRequire(import.meta.url)
 
-// The graph model the store persists (the columns of ./schema.sql).
+// The graph model the store persists (the columns of ./schema.ts).
 
 export interface GraphNode {
   id: string

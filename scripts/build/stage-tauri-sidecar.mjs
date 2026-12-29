@@ -34,6 +34,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import * as esbuild from "esbuild"
 
+import { CODE_INDEX_DEFINE, stageCodeIndex } from "./lib/bundle-sidecar.mjs"
 import { copyRuntimeClosure } from "./lib/copy-runtime-closure.mjs"
 import { sidecarVersionDefines } from "./lib/sidecar-version-info.mjs"
 import { stageClaudeRuntime } from "./lib/stage-claude-runtime.mjs"
@@ -58,9 +59,9 @@ const ASSET_LOADERS = {
 
 /**
  * Heavy/native runtime dependencies left external by esbuild.
- * Unlike `build-cli-binary.mjs`, `tree-sitter-wasms` (49 MB) is omitted here
- * because `copy-codegraph-grammars.mjs` already copies the exact ~5.8 MB
- * language subset into `grammars/` beside the bundled sidecar entry.
+ * `tree-sitter-wasms` (49 MB) is omitted here
+ * because `stageCodeIndex` copies the exact ~5.8 MB language subset into
+ * `code-index/grammars/`.
  */
 export const TAURI_SIDECAR_EXTERNALS = [
   "@anthropic-ai/claude-agent-sdk",
@@ -359,7 +360,7 @@ export async function stageTauriSidecar({
     // 2. Bundle ESM sidecar entries once; `agent-host.mjs` and `claude-host.mjs`
     //    share `agent-host-core.mjs` so the host bundle is not emitted twice.
     const webclonePlugin = createWebcloneBundlePlugin({ root })
-    const defines = sidecarVersionDefines(root)
+    const defines = { ...sidecarVersionDefines(root), ...CODE_INDEX_DEFINE }
 
     await esbuild.build({
       entryPoints: [path.join(sidecarRoot, "src/entry/agent-host.ts")],
@@ -451,28 +452,12 @@ export async function stageTauriSidecar({
     }
     fs.copyFileSync(sandboxChild, path.join(stagingDir, "sandbox-child.ts"))
 
-    const schemaSql = path.join(sidecarRoot, "src/services/code-graph/schema.sql")
-    if (!fs.existsSync(schemaSql)) {
-      throw new Error(`stage-tauri-sidecar: missing ${path.relative(root, schemaSql)}`)
-    }
-    fs.copyFileSync(schemaSql, path.join(stagingDir, "schema.sql"))
-    const stagedCodeGraphDir = path.join(stagingDir, "src/services/code-graph")
-    fs.mkdirSync(stagedCodeGraphDir, { recursive: true })
-    fs.copyFileSync(schemaSql, path.join(stagedCodeGraphDir, "schema.sql"))
-
-    // Copy the exact ~5.8 MB subset of tree-sitter grammars staged by
-    // `copy-codegraph-grammars.mjs` beside `agent-host-core.mjs` (`grammars/`),
-    // avoiding the 49 MB full `tree-sitter-wasms` package.
-    const grammarsSrc = path.join(sidecarRoot, "src/services/code-graph/grammars")
-    if (fs.existsSync(grammarsSrc)) {
-      const grammarsDest = path.join(stagingDir, "grammars")
-      fs.mkdirSync(grammarsDest, { recursive: true })
-      for (const file of fs.readdirSync(grammarsSrc)) {
-        if (file.endsWith(".wasm")) {
-          fs.copyFileSync(path.join(grammarsSrc, file), path.join(grammarsDest, file))
-        }
-      }
-    }
+    // The code index: its writer's thread, the search entry and the ~5.8 MB of
+    // grammars it uses, instead of the 49 MB `tree-sitter-wasms` package.
+    await stageCodeIndex({ root, outDir: stagingDir, external: TAURI_SIDECAR_EXTERNALS })
+    // `src/` satisfies the Rust completeness check (REQUIRED_SIDECAR_ENTRIES).
+    fs.mkdirSync(path.join(stagingDir, "src"), { recursive: true })
+    fs.writeFileSync(path.join(stagingDir, "src/README"), "Bundled into agent-host-core.mjs.\n")
 
     // 4. Auxiliary sidecar directories: codex-app-control, pi-extension,
     //    codeserver-agent-ext, ast-grep, native-agents (verified against SHA-256 pins).

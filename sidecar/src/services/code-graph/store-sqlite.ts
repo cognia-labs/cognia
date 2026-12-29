@@ -5,9 +5,8 @@
 // the rebuild-once recovery when the index file cannot be opened.
 
 import fs from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 
+import { SCHEMA_SQL } from "./schema.ts"
 import type {
   CodeGraphStore,
   DirtyName,
@@ -20,17 +19,15 @@ import type {
   WriteLease,
 } from "./store.ts"
 
-const HERE = path.dirname(fileURLToPath(import.meta.url))
-const SCHEMA_SQL = fs.readFileSync(path.join(HERE, "schema.sql"), "utf-8")
-
 /**
- * The version of the index: the layout `schema.sql` creates and what extraction
+ * The version of the index: the layout `schema.ts` creates and what extraction
  * puts in it. Unchanged files are never extracted again, so a change to either
  * needs a new version. A file at any other version (v0 kept no references, v1
- * resolved edges without their reference, v2 cut long Markdown sections short)
- * is deleted and built again from the repository: the index is a derived cache.
+ * resolved edges without their reference, v2 cut long Markdown sections short,
+ * v3 let definitions on one line overwrite each other) is deleted and built
+ * again from the repository: the index is a derived cache.
  */
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 /** Host parameters per batched IN list; a short batch is padded with nulls, which match nothing. */
 const IN_BATCH = 500
@@ -231,9 +228,15 @@ export function createSqliteStore(
     `),
     getFile: db.prepare("SELECT * FROM files WHERE path = ?"),
     allFiles: db.prepare("SELECT * FROM files"),
+    // Never INSERT OR REPLACE: it drops the old row without the delete trigger,
+    // which leaves its words in the full-text index.
     insertNode: db.prepare(`
-      INSERT OR REPLACE INTO nodes (${NODE_COLUMNS.join(", ")})
+      INSERT INTO nodes (${NODE_COLUMNS.join(", ")})
       VALUES (${NODE_COLUMNS.map((c) => "@" + c).join(", ")})
+      ON CONFLICT(id) DO UPDATE SET
+        ${NODE_COLUMNS.filter((c) => c !== "id")
+          .map((c) => `${c}=excluded.${c}`)
+          .join(", ")}
     `),
     insertEdge: db.prepare(`
       INSERT INTO edges (source, target, kind, metadata, line, col, provenance, ref_id)

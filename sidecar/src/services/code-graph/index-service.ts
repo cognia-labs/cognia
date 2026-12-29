@@ -76,6 +76,10 @@ export interface IndexStatus extends Omit<StoreStats, "binding"> {
   binding: string
   /** Why the code domain is unavailable (no SQLite binding, or an unopenable index). */
   unavailable?: string
+  /** Where the index is written, once the writer runs. */
+  writer?: WriterPlacement
+  /** Why the writer runs on this thread, where it holds up everything else, instead of its own. */
+  writerFallback?: string
   indexed: boolean
   root: string
   watching: boolean
@@ -167,6 +171,8 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
   let readerIno: number | null = null
   let writer: IndexWriter | null = null
   let writerStarting: Promise<IndexWriter> | null = null
+  let writerPlacement: WriterPlacement | undefined
+  let writerFallback: string | undefined
   /** Where the index lives, once decided: the file, or ":memory:" when it cannot be kept safely. */
   let cachePath: string | null = null
   // Set once opening the store has failed for good: every later query
@@ -245,6 +251,7 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
   }
 
   function observeWriter(placement: WriterPlacement | "fallback"): void {
+    writerPlacement = placement === "worker" ? "worker" : "thread"
     try {
       opts.onWriter?.(placement)
     } catch {
@@ -282,8 +289,11 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
         })
         observeWriter("worker")
         return spawned
-      } catch {
-        // A host where the thread cannot start writes in this one instead.
+      } catch (error) {
+        // A host where the thread cannot start writes in this one instead,
+        // and says so: a packaged host that lost its worker file still works,
+        // only slowly, which nobody would look for.
+        writerFallback = error instanceof Error ? error.message : String(error)
         observeWriter("fallback")
         return threadWriter()
       }
@@ -538,6 +548,8 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
         root,
         watching: !!watcher?.supported,
         pending: pendingPaths.size,
+        ...(writerPlacement ? { writer: writerPlacement } : {}),
+        ...(writerFallback ? { writerFallback } : {}),
         ...(unavailable ? { unavailable: unavailable.message } : {}),
         ...s,
       }

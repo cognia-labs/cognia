@@ -151,7 +151,13 @@ test("each worker entrypoint exists and names itself by the path the executable 
   const root = path.resolve(import.meta.dirname, "../..")
   assert.ok(CLI_WORKER_ENTRYPOINTS.length > 0)
   for (const file of CLI_WORKER_ENTRYPOINTS) {
-    const source = fs.readFileSync(path.join(root, file), "utf8")
+    // The module itself, or the resource lookup beside it, names the path.
+    const own = path.join(root, file)
+    const resources = path.join(path.dirname(own), "resources.ts")
+    const source = [own, resources]
+      .filter((candidate) => fs.existsSync(candidate))
+      .map((candidate) => fs.readFileSync(candidate, "utf8"))
+      .join("\n")
     assert.match(
       source,
       new RegExp(`COMPILED_WORKER_ENTRY = "\\./${file.replaceAll(".", "\\.")}"`),

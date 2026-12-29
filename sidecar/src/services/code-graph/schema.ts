@@ -1,9 +1,11 @@
--- Code-graph SQLite schema (ported from colbymchenry/codegraph).
--- Laid out at store init, in one transaction with the PRAGMA user_version that
--- marks it done (store-sqlite.ts sets the connection's journal mode first). The
--- index is a derived cache: a file at another SCHEMA_VERSION is deleted and
--- built again from the repository, never migrated.
+// The index's SQLite schema (ported from colbymchenry/codegraph, MIT).
+//
+// Laid out at store init, in one transaction with the PRAGMA user_version that
+// marks it done (store-sqlite.ts sets the connection's journal mode first). The
+// index is a derived cache: a file at another SCHEMA_VERSION is deleted and
+// built again from the repository, never migrated.
 
+export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS files (
   path          TEXT PRIMARY KEY,
   content_hash  TEXT,
@@ -81,7 +83,7 @@ CREATE TABLE IF NOT EXISTS resolved_ref_ids (id INTEGER PRIMARY KEY);
 
 -- Names whose references need linking again, written by the graph write that
 -- changed them, in its transaction: every reference with the name from
--- `from_id` on. A symbol's name or qualified name is dirty from 0 (each
+-- from_id on. A symbol's name or qualified name is dirty from 0 (each
 -- reference with it may link elsewhere now); a new reference's name from the
 -- new reference's id (reference ids only grow, so that names just the new
 -- ones). A resolution pass relinks a name's references a bounded batch at a
@@ -92,14 +94,14 @@ CREATE TABLE IF NOT EXISTS dirty_names (
   from_id INTEGER NOT NULL
 ) WITHOUT ROWID;
 
--- One row per graph-wide fact. `imports = 'stale'`: a file was added since
+-- One row per graph-wide fact. imports = 'stale': a file was added since
 -- the import references were last linked, so any of them may link elsewhere.
 CREATE TABLE IF NOT EXISTS graph_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 -- Who may write the index. Several processes open the same file (the desktop
 -- sidecar, a CLI, the tool bridge each agent engine starts), and only one of
 -- them indexes at a time: the writer takes this one row before it writes, renews
--- it while it works and deletes it when it is done. A row past `expires_at`
+-- it while it works and deletes it when it is done. A row past expires_at
 -- belongs to a writer that died, and the next one takes it over.
 CREATE TABLE IF NOT EXISTS write_lease (
   id         INTEGER PRIMARY KEY CHECK (id = 1),
@@ -133,3 +135,4 @@ CREATE TRIGGER IF NOT EXISTS nodes_au AFTER UPDATE ON nodes BEGIN
   INSERT INTO nodes_fts(rowid, name, qualified_name, docstring, signature)
   VALUES (new.rowid, new.name, new.qualified_name, new.docstring, new.signature);
 END;
+`

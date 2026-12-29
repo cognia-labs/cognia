@@ -17,12 +17,12 @@
 
 import type { CodeGraphSearchRequest } from "@cognia/agent-config-types"
 import { isTauri } from "@/lib/platform/detect"
-import type { CodeSearchResult } from "../../sidecar/src/services/code-graph/code-search.ts"
+import type { CodeSearchResult } from "../../sidecar/src/services/code-graph/index.ts"
 
 export type {
   CodeSearchHit,
   CodeSearchResult,
-} from "../../sidecar/src/services/code-graph/code-search.ts"
+} from "../../sidecar/src/services/code-graph/index.ts"
 
 export type CodeSearchBackend = (
   request: CodeGraphSearchRequest,

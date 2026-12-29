@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process"
 import { setTimeout as delay } from "node:timers/promises"
 
 import { createIndexService } from "./index-service.ts"
-import { createStore } from "./store.ts"
+import { createStore, loadSqliteBinding } from "./store.ts"
 
 test("explicit indexing workers are lazy, shared across sessions and preserve queries", async () => {
   const workers: Worker[] = []
@@ -618,3 +618,37 @@ function makeClock() {
     return t
   }
 }
+
+test("definitions that share a line and a name stay apart in the index and its full text", async () => {
+  const root = await tmpRepo({
+    "pair.ts":
+      "export class Pair { get value() { return 1 } set value(v: number) { this.v = v } v = 0 }\n",
+  })
+  const dbPath = path.join(root, ".cognia", "codegraph.db")
+  const index = createIndexService({ root, dbPath, writer: "thread" })
+  try {
+    await index.ensureIndexed()
+    const accessors = index.search("value").map((hit) => hit.node)
+    assert.equal(accessors.filter((node) => node.name === "value").length, 2)
+    assert.equal(new Set(accessors.map((node) => node.id)).size, accessors.length)
+    await fsp.writeFile(path.join(root, "pair.ts"), "export class Zebra { run() { return 1 } }\n")
+    await delay(1_600)
+    await index.syncStale()
+    assert.deepEqual(index.search("value"), [], "no row survives from the replaced file")
+    assert.deepEqual(
+      index.search("run").map((hit) => hit.node.qualified_name),
+      ["Zebra.run"]
+    )
+  } finally {
+    index.dispose()
+  }
+  const Database = loadSqliteBinding()!
+  const db = new Database(dbPath)
+  try {
+    // Fails with "database disk image is malformed" when the text and its rows disagree.
+    db.exec("INSERT INTO nodes_fts(nodes_fts, rank) VALUES ('integrity-check', 1)")
+  } finally {
+    db.close()
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})

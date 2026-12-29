@@ -54,7 +54,12 @@ import {
 } from "./lib/stage-builtin-plugin-assets.mjs"
 import { stageBuiltinHooks } from "./lib/stage-builtin-hooks.mjs"
 
-import { stageSandboxChild, stageWebcloneRunner } from "./lib/bundle-sidecar.mjs"
+import {
+  CODE_INDEX_DEFINE,
+  stageCodeIndex,
+  stageSandboxChild,
+  stageWebcloneRunner,
+} from "./lib/bundle-sidecar.mjs"
 import { sidecarVersionDefines } from "./lib/sidecar-version-info.mjs"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
@@ -97,13 +102,11 @@ const SIDECAR_EXTERNALS = [
   "@anthropic-ai/claude-agent-sdk",
   "node-pty",
   "pdfjs-dist",
-  // better-sqlite3 is a native addon; web-tree-sitter + tree-sitter-wasms load
-  // `.wasm` data files via dynamic require that esbuild can't inline. Keep them
-  // external so they're copied next to the binary; the code-graph subsystem
-  // degrades gracefully if any are absent.
+  // better-sqlite3 is a native addon; web-tree-sitter loads its `.wasm` runtime
+  // by path, which esbuild can't inline. The grammars are staged on their own
+  // (`stageCodeIndex`).
   "better-sqlite3",
   "web-tree-sitter",
-  "tree-sitter-wasms",
 ]
 
 const SIDECAR_COPIED_RUNTIME_DEPS = [
@@ -334,7 +337,7 @@ console.log(`build-cli-binary: built TUI + runtime node_modules → ${path.relat
 fs.mkdirSync(sidecarOutDir, { recursive: true })
 await esbuild.build({
   entryPoints: [sidecarEntry],
-  define: sidecarVersionDefines(root),
+  define: { ...sidecarVersionDefines(root), ...CODE_INDEX_DEFINE },
   outfile: path.join(sidecarOutDir, "claude-host.mjs"),
   bundle: true,
   platform: "node",
@@ -350,6 +353,7 @@ console.log(`build-cli-binary: wrote ${path.relative(root, path.join(sidecarOutD
 
 await esbuild.build({
   entryPoints: [toolBridgeEntry],
+  define: CODE_INDEX_DEFINE,
   outfile: path.join(sidecarOutDir, "cognia-tool-bridge.mjs"),
   bundle: true,
   platform: "node",
@@ -420,21 +424,10 @@ const mcpSidecarResult = await esbuild.build({
 writeCheckedMcpSidecarOutput(mcpSidecarResult, mcpSidecarBundle)
 console.log(`build-cli-binary: wrote ${path.relative(root, mcpSidecarBundle)}`)
 
-// 2b. Copy the sidecar's runtime-read data files next to the bundle. esbuild
-// inlines the JS but NOT files loaded via `fs.readFileSync(import.meta.url-
-// relative path)`; in the bundle `import.meta.url` resolves to claude-host.mjs,
-// so each such file must sit beside it. store-sqlite.ts reads `schema.sql` at
-// module load (a top-level read — it runs even before the sqlite store is
-// constructed), so a missing file crashes the sidecar before it emits `ready`.
-const SIDECAR_DATA_FILES = [path.join(root, "sidecar/src/services/code-graph/schema.sql")]
-for (const src of SIDECAR_DATA_FILES) {
-  if (!fs.existsSync(src)) {
-    console.error(`build-cli-binary: missing sidecar data file ${path.relative(root, src)}`)
-    process.exit(1)
-  }
-  fs.cpSync(src, path.join(sidecarOutDir, path.basename(src)))
-}
-console.log(`build-cli-binary: copied ${SIDECAR_DATA_FILES.length} sidecar data file(s) → ${path.relative(root, sidecarOutDir)}`)
+// 2b. The code index's writer thread, its search entry for the CLI process and
+// the grammars. They are read and started by path, so no bundle carries them.
+await stageCodeIndex({ root, outDir: sidecarOutDir, external: SIDECAR_EXTERNALS })
+console.log(`build-cli-binary: staged the code index → ${path.relative(root, sidecarOutDir)}/code-index`)
 
 // The two programs the host starts as children. No import names them, so the
 // bundle does not carry them and `run_code` and web clone would fail on use.
@@ -442,8 +435,7 @@ await stageSandboxChild({ root, outDir: sidecarOutDir })
 await stageWebcloneRunner({ root, outDir: sidecarOutDir })
 console.log(`build-cli-binary: staged the run_code child and the web clone runner → ${path.relative(root, sidecarOutDir)}`)
 
-// 2b-ii. Stage the bundled Pi extension. It cannot ride SIDECAR_DATA_FILES:
-// that loop flattens with `path.basename`, and the resolver looks for the
+// 2b-ii. Stage the bundled Pi extension. The resolver looks for the
 // exact relative path `sidecar/pi-extension/cognia-pi-extension.ts`, deriving
 // the manifest location by stripping the same suffix. Without it every Pi
 // session on a CLI/brain host refuses with PI_EXTENSION_REQUIRED — the

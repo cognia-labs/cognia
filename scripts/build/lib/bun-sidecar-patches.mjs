@@ -1,17 +1,13 @@
 // Source patches the compiled Bun CLI applies to sidecar modules at load time.
 //
-// A `bun build --compile` executable cannot read files that sit next to a
-// sidecar module (schema.sql) or dynamically
-// import the vscode-ext-host dist by computed path, so build-cli-bun.mjs
-// rewrites those few lines while bundling. Each rewrite anchors on exact source
+// A `bun build --compile` executable cannot dynamically import the
+// vscode-ext-host dist by computed path, so build-cli-bun.mjs rewrites those
+// few lines while bundling. Each rewrite anchors on exact source
 // text; the table lives here, as data, so a node --test suite can prove every
 // anchor still matches exactly once (scripts/build/lib/bun-sidecar-patches.test.mjs)
 // instead of the drift surfacing only when someone builds the CLI binary.
 //
-// Runs under both Node (the test) and Bun (the build), so it uses node:fs only.
-
-import fs from "node:fs"
-import path from "node:path"
+// Runs under both Node (the test) and Bun (the build).
 
 /**
  * Replace the single occurrence of `search` in `source`.
@@ -42,18 +38,6 @@ export function replaceExactly(source, search, replacement, label) {
 
 /** @type {SidecarPatch[]} */
 export const BUN_SIDECAR_PATCHES = [
-  {
-    file: "sidecar/src/services/code-graph/store-sqlite.ts",
-    loader: "ts",
-    edits: [
-      {
-        label: "codegraph schema inline",
-        search: 'const SCHEMA_SQL = fs.readFileSync(path.join(HERE, "schema.sql"), "utf-8")',
-        replace: ({ filePath }) =>
-          `const SCHEMA_SQL = ${JSON.stringify(fs.readFileSync(path.join(path.dirname(filePath), "schema.sql"), "utf8"))}`,
-      },
-    ],
-  },
   {
     file: "sidecar/src/services/lsp/service-loader.ts",
     loader: "ts",

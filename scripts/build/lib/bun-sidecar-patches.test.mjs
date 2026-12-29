@@ -26,15 +26,6 @@ test("the loader matches the patched module's language", () => {
   }
 })
 
-test("the codegraph patch inlines the sibling schema and drops the file read", () => {
-  const patch = BUN_SIDECAR_PATCHES.find((p) => p.file.endsWith("store-sqlite.ts"))
-  const filePath = path.join(root, patch.file)
-  const patched = applySidecarPatch(patch, fs.readFileSync(filePath, "utf8"), { root, filePath })
-  const schema = fs.readFileSync(path.join(path.dirname(filePath), "schema.sql"), "utf8")
-  assert.ok(patched.includes(`const SCHEMA_SQL = ${JSON.stringify(schema)}`))
-  assert.ok(!patched.includes('readFileSync(path.join(HERE, "schema.sql")'))
-})
-
 test("patchFilter matches the module under either path separator and nothing else", () => {
   const filter = patchFilter({ file: "sidecar/src/services/lsp/service-loader.ts" })
   assert.ok(filter.test("/repo/sidecar/src/services/lsp/service-loader.ts"))
