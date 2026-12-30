@@ -2180,7 +2180,7 @@ paths:
                     - credentialsRef
                     - trigger
                     - defaultMode
-                  additionalProperties: false
+                  additionalProperties: {}
                 patch:
                   type: object
                   additionalProperties: {}
@@ -5892,7 +5892,7 @@ paths:
                           type: string
                           minLength: 1
                           maxLength: 256
-                      additionalProperties: false
+                      additionalProperties: {}
                   additionalProperties: false
               additionalProperties: false
       responses:
@@ -6255,7 +6255,7 @@ paths:
               properties:
                 patch:
                   type: object
-                  additionalProperties: false
+                  additionalProperties: {}
                   description: Allowlisted AppSettings keys only.
                   properties:
                     a11y: {}
@@ -37690,14 +37690,14 @@ paths:
                       properties:
                         idempotencyKey:
                           type: string
-                      additionalProperties: false
+                      additionalProperties: {}
                     replyTo:
                       type: object
                       additionalProperties: {}
                       example: {}
                     threadId:
                       type: string
-                  additionalProperties: false
+                  additionalProperties: {}
               additionalProperties: false
       responses:
         "200":
@@ -40677,7 +40677,7 @@ paths:
                             - setPinned
                             - setArchived
                             - delete
-                      additionalProperties: false
+                      additionalProperties: {}
                   additionalProperties: false
       responses:
         "200":
@@ -50925,7 +50925,7 @@ paths:
                   properties:
                     operation:
                       type: string
-                  additionalProperties: false
+                  additionalProperties: {}
                 adminLease:
                   type: string
                   minLength: 1
@@ -51142,7 +51142,7 @@ paths:
                   properties:
                     operation:
                       type: string
-                  additionalProperties: false
+                  additionalProperties: {}
               additionalProperties: false
       responses:
         "200":
@@ -90116,7 +90116,7 @@ paths:
                         - removeLabel
                         - stage
                         - triage
-                  additionalProperties: false
+                  additionalProperties: {}
               additionalProperties: false
       responses:
         "200":
@@ -167016,7 +167016,7 @@ paths:
                   type: object
                   required:
                     - name
-                  additionalProperties: false
+                  additionalProperties: {}
                   properties:
                     name:
                       type: string
@@ -169601,7 +169601,7 @@ paths:
                   type: object
                   required:
                     - twinId
-                  additionalProperties: false
+                  additionalProperties: {}
                   properties:
                     twinId:
                       type: string

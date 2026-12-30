@@ -567,13 +567,12 @@ function prepareRequestSchema(value) {
     next.properties = Object.fromEntries(next.propertyNames.enum.map((name) => [name, {}]))
     delete next.propertyNames
   }
+  // `{}` admits what `true` admits, and keeps documentation tools from inventing
+  // `property1` members. Never close an open object here: the Host enforces this
+  // schema, so every member left out of `properties` would be a 422.
+  if (next.additionalProperties === true) next.additionalProperties = {}
   const hasNamedProperties = Object.keys(next.properties ?? {}).length > 0
-  if (next.additionalProperties === true && hasNamedProperties) {
-    next.additionalProperties = false
-  } else if (!hasNamedProperties && next.additionalProperties === true) {
-    next.additionalProperties = {}
-    next.example ??= {}
-  } else if (
+  if (
     !hasNamedProperties &&
     next.additionalProperties &&
     typeof next.additionalProperties === "object"

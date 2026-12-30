@@ -108,7 +108,7 @@
               "trigger",
               "defaultMode"
             ],
-            "additionalProperties": false
+            "additionalProperties": {}
           },
           "patch": {
             "type": "object",
@@ -4309,7 +4309,7 @@
                 "type": "string"
               }
             },
-            "additionalProperties": false
+            "additionalProperties": {}
           },
           "adminLease": {
             "type": "string",

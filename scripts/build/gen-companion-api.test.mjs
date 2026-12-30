@@ -766,6 +766,53 @@ test("declares required fields locally without weakening conditional request val
   assert.equal(validate({ kind: "container", spec: { image: "demo" } }), true)
 })
 
+test("an object the contract leaves open is open on the Host that validates it", () => {
+  const read = (file) => JSON.parse(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"))
+  const base = new Map(
+    read("crates/cognia-cli/assets/host-command-catalog.json").commands.map((entry) => [entry.name, entry]),
+  )
+  const device = read("crates/cognia-headless-contract/assets/device-plane-overrides.json").commands
+  const stamp = { configId: "config", revision: "r1", lifecycleGeneration: 1 }
+  const session = { stamp, chatSessionId: "chat", externalSessionId: "external", requestId: "request" }
+  // What a paired page sends. The Host's own parser decides which members an operation takes.
+  const requests = {
+    external_agent_session_query: {
+      ...session,
+      action: { operation: "watch", watchId: "request", purpose: "transcript" },
+    },
+    external_agent_session_mutate: { ...session, action: { operation: "steer", text: "go on" } },
+    issue_apply_action: { issueId: "issue", action: { kind: "status", status: "done" } },
+    twin_create: { twin: { name: "Ada", description: "notes" } },
+    twin_source_create: { source: { twinId: "twin", kind: "text", content: "notes" } },
+    conversation_overrides_update: {
+      mutation: { kind: "setStatus", conversationKey: "chat", status: "open" },
+    },
+    agent_tool_host_control: {
+      request: {
+        requestId: "request",
+        operation: "tool-host-start",
+        toolHost: { leaseId: "lease", ownerSessionId: "chat", tools: [] },
+      },
+    },
+  }
+  const commands = read("protocol/companion-commands.json").commands
+  for (const [name, request] of Object.entries(requests)) {
+    const interactive = commands.find((command) => command.name === name).approval === "interactive"
+    const planes = [
+      [base.get(name).inputSchema, request],
+      [
+        (device[name] ?? base.get(name)).inputSchema,
+        { ...request, ...(interactive ? { adminLease: "lease" } : {}) },
+      ],
+    ]
+    for (const [schema, sent] of planes) {
+      const validate = new Ajv2020({ strict: false }).compile(schema)
+      assert.ok(validate(sent), `${name}: ${JSON.stringify(validate.errors)}`)
+      assert.equal(validate({ ...sent, unknown: true }), false, `${name} stays closed at its root`)
+    }
+  }
+})
+
 test("gives the service plane its own request shape only where the planes differ", () => {
   const catalog = JSON.parse(
     readFileSync(new URL("../../protocol/companion-request-schemas.json", import.meta.url), "utf8"),
