@@ -127,11 +127,13 @@ TypeScript 拿到完整的 `BotRunContextV1`（`runId`、`installationId`、`bot
 
 ## `ctx.bots` 参考
 
-所有方法都门控在 `agent:control` 权限与 `requireOwnedBotRun` 上——handler 只能触碰自己的安装。「Live」列标记那些还要求运行正在本宿主执行的方法（对已落定或 companion 镜像的运行会失败）。
+所有方法都门控在 `agent:control` 权限上。除 `listInstallations` 与 `onInstallationsChange` 外，其余方法都要传运行 id，并同时门控在 `requireOwnedBotRun` 上——handler 只能触碰自己的安装。「Live」列标记那些还要求运行正在本宿主执行的方法（对已落定或 companion 镜像的运行会失败）。
 
 | 方法 | 用途 | Live run |
 | --- | --- | --- |
 | `getInstallation` | `BotInstallationSnapshot`：config、triggers、armed、槽位绑定布尔值（绝无凭据 id）、publications、webhookEnabled | 否 |
+| `listInstallations` | `BotInstallationAccess[]`：本插件在本宿主上安装的 Bot 的当前状态，不需要运行 | 否 |
+| `onInstallationsChange` | 先给出一次同样的列表，之后每次变化再给出；返回 disposer。仅 TypeScript | 否 |
 | `enqueue` | 经已声明的 `manual` 触发器入队子工作；返回 `deliveryId` | 否 |
 | `cancelResource` | 取消匹配某 resource 的非终态投递（及其运行） | 否 |
 | `recordMonitor` | 把 `lastSuccessAt`/`retryAt`/`lastError` 并入 `monitor` | 否 |
@@ -196,6 +198,28 @@ const answer = await run.step.waitForEvent("review", {
 | `onUninstall` | 调度移除之后、行删除之前 | 建议性——记日志，移除照常 |
 
 钩子在拥有该安装的宿主上、于管理性变更内部执行。远程调用方经 `mutateBotInstallationOnHost` 触达它们，恰好一次——绝不每个 peer 各一次。
+
+## Bot 空闲时的访问状态
+
+Bot 被停用或必需槽位被清空后，不会再有新的运行；换绑账号也没有对应的生命周期钩子。展示 Bot 读取内容的视图应改为订阅：
+
+```ts
+const stop = ctx.bots.onInstallationsChange((installations) => {
+  for (const shown of views) {
+    const bot = installations.find(({ id }) => id === shown.installationId)
+    const slot = bot?.credentialSlots.find(({ id }) => id === "github")
+    const mayShow =
+      bot?.status === "enabled" && slot?.usable && slot.revision === shown.revision
+    if (!mayShow) shown.hide()
+  }
+})
+```
+
+- 已卸载的 Bot 不在列表里。
+- 账号被删除、关闭、撤销授权或暂停后，`usable` 为 false，但槽位仍算 `bound`。
+- 槽位里还是同一个账号时 `revision` 不变，换成另一个账号后就不同。把它和 Bot 读到的内容一起保存。它不是凭据，也不指明是哪个账号。
+- 直接在服务方撤销的授权，要等宿主得知后才会反映出来：收到服务方的 webhook，或下一次请求失败。
+- `listInstallations` 只回答一次同样的问题，例如在视图打开时使用。
 
 ## 回环安全
 

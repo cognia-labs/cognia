@@ -5765,6 +5765,35 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
+                "id": "bots.listInstallations",
+                "name": "listInstallations",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "bots.onInstallationsChange",
+                "name": "onInstallationsChange",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": False,
+                "cancellable": False,
+                "takesCallback": True,
+                "resourceEffect": {
+                    "kind": "returned-disposer",
+                },
+            },
+            {
                 "id": "bots.enqueue",
                 "name": "enqueue",
                 "requiredPermissions": [

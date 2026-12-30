@@ -913,8 +913,10 @@ export function createFullPluginContext(
     integrations: createIntegrationsAPI(pluginId, (permission) =>
       permissionsAPI.hasPermission(permission as never)
     ),
-    bots: createBotsAPI(pluginId, (permission) =>
-      permissionsAPI.hasPermission(permission as never)
+    bots: createBotsAPI(
+      pluginId,
+      (permission) => permissionsAPI.hasPermission(permission as never),
+      plugin.manifest.bots
     ),
     share: createShareAPI(pluginId),
     backup: createBackupAPI(pluginId, plugin.manifest),

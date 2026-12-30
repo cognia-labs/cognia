@@ -11,10 +11,12 @@
 export { defineBot, defineBotHandler } from "../define/define-bot"
 export type {
   PluginBotsAPI,
+  BotCredentialSlotAccess,
   BotCredentialSlotSnapshot,
   BotDeliveryStatus,
   BotDeliverySummary,
   BotEnqueueInput,
+  BotInstallationAccess,
   BotInstallationSnapshot,
   BotInstallationStatus,
   BotMonitorState,

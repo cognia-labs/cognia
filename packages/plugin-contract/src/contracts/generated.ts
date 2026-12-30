@@ -457,6 +457,12 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.bots.getInstallation": {
     kind: "none",
   },
+  "ctx.bots.listInstallations": {
+    kind: "none",
+  },
+  "ctx.bots.onInstallationsChange": {
+    kind: "returned-disposer",
+  },
   "ctx.bots.enqueue": {
     kind: "none",
   },

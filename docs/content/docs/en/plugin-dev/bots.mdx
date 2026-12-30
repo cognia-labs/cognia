@@ -138,11 +138,13 @@ TypeScript gets the full `BotRunContextV1` (`runId`, `installationId`, `botId`, 
 
 ## `ctx.bots` reference
 
-All methods are gated on the `agent:control` permission and `requireOwnedBotRun` — a handler can only touch its own installation. The *live* column marks methods that additionally require the run to be executing on this host (they fail for a settled or companion-mirrored run).
+All methods are gated on the `agent:control` permission. All but `listInstallations` and `onInstallationsChange` take a run id and are gated on `requireOwnedBotRun` as well — a handler can only touch its own installation. The *live* column marks methods that additionally require the run to be executing on this host (they fail for a settled or companion-mirrored run).
 
 | Method | Purpose | Live run |
 | --- | --- | --- |
 | `getInstallation` | `BotInstallationSnapshot`: config, triggers, armed state, bound-slot booleans (never credential ids), publications, webhookEnabled | no |
+| `listInstallations` | `BotInstallationAccess[]`: this plugin's Bots on this Host as they stand now, with no run | no |
+| `onInstallationsChange` | The same list once, then again after every change to it; returns the disposer. TypeScript only | no |
 | `enqueue` | Child work through a declared `manual` trigger; returns `deliveryId` | no |
 | `cancelResource` | Cancel non-terminal deliveries (and their runs) matching a resource | no |
 | `recordMonitor` | Merge `lastSuccessAt`/`retryAt`/`lastError` into `monitor` | no |
@@ -207,6 +209,28 @@ Each hook receives `BotLifecycleContextV1`: `installation` (the same `BotInstall
 | `onUninstall` | After schedules are removed, before row deletion | Advisory — logged, removal proceeds |
 
 Hooks run inside the administrative mutation on the owning host. Remote callers reach them through `mutateBotInstallationOnHost`, exactly once — never once per peer.
+
+## Access while the Bot is idle
+
+A Bot that is switched off, or whose required slot is emptied, gets no further run, and no lifecycle hook reports a change of account. A view that shows what the Bot read subscribes instead:
+
+```ts
+const stop = ctx.bots.onInstallationsChange((installations) => {
+  for (const shown of views) {
+    const bot = installations.find(({ id }) => id === shown.installationId)
+    const slot = bot?.credentialSlots.find(({ id }) => id === "github")
+    const mayShow =
+      bot?.status === "enabled" && slot?.usable && slot.revision === shown.revision
+    if (!mayShow) shown.hide()
+  }
+})
+```
+
+- An uninstalled Bot is not in the list.
+- `usable` is false once the account is removed, switched off, revoked or suspended, though the slot still counts as `bound`.
+- `revision` is the same while the slot holds the same account and different once it holds another. Keep it with what the Bot read. It is no credential and names no account.
+- An access revoked at the service itself shows once the Host learns of it: from the service's webhook, or from the next request that fails.
+- `listInstallations` answers the same question once, for example when a view opens.
 
 ## Loop safety
 

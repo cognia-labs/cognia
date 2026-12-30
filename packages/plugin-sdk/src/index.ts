@@ -236,10 +236,12 @@ export {
 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 export type {
   PluginBotsAPI,
+  BotCredentialSlotAccess,
   BotCredentialSlotSnapshot,
   BotDeliveryStatus,
   BotDeliverySummary,
   BotEnqueueInput,
+  BotInstallationAccess,
   BotInstallationSnapshot,
   BotInstallationStatus,
   BotPublicationReference,

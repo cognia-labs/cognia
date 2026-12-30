@@ -97,6 +97,38 @@ export interface BotInstallationSnapshot {
   readiness?: BotInstallationReadiness
 }
 
+/** One credential slot as it stands now. Never says which account it holds. */
+export interface BotCredentialSlotAccess {
+  id: string
+  /** Somebody chose an account for the slot. */
+  bound: boolean
+  /** That account is still there, switched on and not revoked or suspended. */
+  usable: boolean
+  /**
+   * Stands in for the account: the same while the slot holds the same one,
+   * different once it holds another. Compare it, never read it. Absent while
+   * the slot is unbound.
+   */
+  revision?: string
+}
+
+/**
+ * One installed Bot of the calling plugin, readable with no run open.
+ *
+ * What a Bot read through a slot is still the person's to show while the
+ * installation is listed, `status` is `enabled`, and the slot is `usable` with
+ * the `revision` it had when the content was read. Otherwise the access that
+ * content came from is gone.
+ */
+export interface BotInstallationAccess extends Pick<
+  BotInstallationSnapshot,
+  "id" | "definitionId" | "status" | "scope" | "config"
+> {
+  /** Takes no new work until a person resumes it. Its access is unchanged. */
+  paused: boolean
+  credentialSlots: BotCredentialSlotAccess[]
+}
+
 /**
  * One delivery as a handler may see it: enough to answer "is there work for
  * resource X", never the payload — payloads are untrusted and unbounded, and
@@ -244,6 +276,20 @@ export interface BotPeerMessage {
 /** All calls are scoped by a live run owned by the calling plugin. */
 export interface PluginBotsAPI {
   getInstallation(runId: string): Promise<BotInstallationSnapshot>
+  /**
+   * This plugin's Bots installed on this Host as they stand now. Needs no run,
+   * so a view can ask while its Bot is idle or switched off.
+   */
+  listInstallations(): Promise<BotInstallationAccess[]>
+  /**
+   * Called with the current list once, then with the whole list after every
+   * change to it: a Bot switched off, reconfigured or uninstalled, an account
+   * switched, suspended, revoked or removed. An uninstalled Bot is no longer in
+   * the list. Returns the disposer.
+   */
+  onInstallationsChange(
+    handler: (installations: BotInstallationAccess[]) => void | Promise<void>
+  ): () => void
   enqueue(runId: string, input: BotEnqueueInput): Promise<{ deliveryId: string }>
   /**
    * Cancel this installation's unsettled deliveries about one resource.

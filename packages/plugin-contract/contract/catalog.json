@@ -3041,6 +3041,31 @@
           }
         },
         {
+          "id": "bots.listInstallations",
+          "name": "listInstallations",
+          "requiredPermissions": ["agent:control"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "bots.onInstallationsChange",
+          "name": "onInstallationsChange",
+          "requiredPermissions": ["agent:control"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": false,
+          "cancellable": false,
+          "takesCallback": true,
+          "resourceEffect": {
+            "kind": "returned-disposer"
+          }
+        },
+        {
           "id": "bots.enqueue",
           "name": "enqueue",
           "requiredPermissions": ["agent:control"],

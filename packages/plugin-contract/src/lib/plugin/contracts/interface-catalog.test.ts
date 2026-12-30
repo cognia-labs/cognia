@@ -163,6 +163,16 @@ describe("plugin interface catalog", () => {
         "workspace.publish",
       ].every((method) => getPluginApiMethodContract(method))
     ).toBe(true)
+    // Readable while no run is open, so an idle Bot's view learns of lost access.
+    expect(getPluginApiMethodContract("bots.listInstallations")).toMatchObject({
+      requiredPermissions: ["agent:control"],
+      idempotent: true,
+    })
+    expect(getPluginApiMethodContract("bots.onInstallationsChange")).toMatchObject({
+      requiredPermissions: ["agent:control"],
+      takesCallback: true,
+      resourceEffect: { kind: "returned-disposer" },
+    })
     expect(getPluginApiMethodContract("session.listSessions")).toMatchObject({
       name: "listSessions",
       namespace: { authorPath: "ctx.session" },

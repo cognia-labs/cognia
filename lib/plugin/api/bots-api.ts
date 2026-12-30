@@ -4,6 +4,7 @@ import type {
   PluginBotsAPI,
 } from "@cognia/plugin-contract/types/bot/api"
 import type { BotHandlerResultV1 } from "@cognia/plugin-contract/types/bot/run"
+import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import { requireOwnedBotRun } from "@/lib/bot/runtime/owned-run"
 import { dispatchBotEvent, dispatchManualBotRun } from "@/lib/bot/events/dispatch"
 import {
@@ -12,6 +13,10 @@ import {
   buildBotEventEnvelope,
 } from "@/lib/bot/events/envelope"
 import { provenanceForBotOutput } from "@/lib/bot/events/provenance"
+import {
+  listBotInstallationAccess,
+  watchBotInstallationAccess,
+} from "@/lib/bot/installation-access"
 import { projectBotInstallationSnapshot } from "@/lib/bot/installation-snapshot"
 import { resolveOwnedBotAuthority } from "@/lib/bot/policy/run-authority"
 import Dexie from "dexie"
@@ -46,6 +51,7 @@ import {
   recordPendingPark,
   requireLiveBotRunSignal,
 } from "@/lib/bot/runtime/host-step"
+import { bindPluginCallbacks } from "../core/invocation-identity"
 import { canonicalIntegrationValue } from "./bot-integration-binding"
 
 const BOT_LOG_LEVELS = new Set(["debug", "info", "warn", "error"])
@@ -97,10 +103,15 @@ export function mergeBotMonitor(
 
 export function createBotsAPI(
   pluginId: string,
-  hasPermission: (permission: string) => boolean
+  hasPermission: (permission: string) => boolean,
+  bots: readonly PluginBotDef[] = []
 ): PluginBotsAPI {
-  async function own(runId: string) {
+  function requireControl() {
     if (!hasPermission("agent:control")) throw new Error("ctx.bots requires agent:control")
+  }
+
+  async function own(runId: string) {
+    requireControl()
     return requireOwnedBotRun(pluginId, runId)
   }
 
@@ -132,6 +143,18 @@ export function createBotsAPI(
             : {}),
         },
       }
+    },
+    async listInstallations() {
+      requireControl()
+      return listBotInstallationAccess(pluginId, bots)
+    },
+    onInstallationsChange(handler) {
+      requireControl()
+      const call = bindPluginCallbacks(pluginId, handler)
+      return watchBotInstallationAccess(pluginId, bots, (installations) =>
+        // The grant can be taken back while the subscription lives.
+        hasPermission("agent:control") ? call(installations) : undefined
+      )
     },
     async enqueue(runId, input) {
       const { resolved } = await own(runId)

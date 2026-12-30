@@ -20,7 +20,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.auth` | 10 | `auth:provide`, `network:fetch`, `auth:consume` | frontend, hybrid | secret |
 | `ctx.automation` | 15 | `automation:read`, `automation:screenshot`, `automation:click`, `automation:type`, `automation:pointer`, `automation:window` | frontend, hybrid | internal |
 | `ctx.backup` | 7 | `backup:destination`, `backup:read`, `backup:write` | frontend, hybrid | internal |
-| `ctx.bots` | 22 | `agent:control` | frontend, hybrid, python | sensitive |
+| `ctx.bots` | 24 | `agent:control` | frontend, hybrid, python | sensitive |
 | `ctx.browser` | 14 | `agent:control`, `session:read` | frontend, hybrid | sensitive |
 | `ctx.canvas` | 32 | `canvas:write`, `canvas:collaborate`, `canvas:run`, `canvas:read` | frontend, hybrid | internal |
 | `ctx.capabilities` | 0 | None | frontend, hybrid | internal |
@@ -274,6 +274,8 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | Method | Permissions | Risk | Idempotent | Runtimes |
 | --- | --- | --- | --- | --- |
 | `bots.getInstallation` | `agent:control` | low | Yes | frontend, hybrid, python |
+| `bots.listInstallations` | `agent:control` | low | Yes | frontend, hybrid, python |
+| `bots.onInstallationsChange` | `agent:control` | low | No | frontend, hybrid |
 | `bots.enqueue` | `agent:control` | medium | Yes | frontend, hybrid, python |
 | `bots.cancelResource` | `agent:control` | medium | Yes | frontend, hybrid, python |
 | `bots.recordMonitor` | `agent:control` | low | Yes | frontend, hybrid, python |

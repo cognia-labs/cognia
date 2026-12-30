@@ -1090,3 +1090,49 @@ describe("working with other Bots and Squads", () => {
     })
   })
 })
+
+describe("installations without a run", () => {
+  const row = {
+    ...installation,
+    definitionId: "acme:digest",
+    definitionSource: "plugin",
+    pinnedVersion: "1.0.0",
+    scope: { kind: "account" },
+    status: "enabled",
+    updatedAt: 1,
+  }
+  const bots = [
+    { id: "digest", requires: { credentials: [{ id: "github", label: "GitHub" }] } },
+  ] as never
+
+  it("lists the plugin's own Bots and needs no run", async () => {
+    await getDb().botInstallations.put(row as never)
+    own.mockRejectedValue(new Error("no run"))
+    const listed = await createBotsAPI("acme", () => true, bots).listInstallations()
+    expect(listed).toMatchObject([
+      { id: "install", status: "enabled", credentialSlots: [{ id: "github", bound: true }] },
+    ])
+    expect(await createBotsAPI("other", () => true, bots).listInstallations()).toEqual([])
+  })
+
+  it("requires agent:control to list, to subscribe and to go on being told", async () => {
+    await getDb().botInstallations.put(row as never)
+    const denied = createBotsAPI("acme", () => false, bots)
+    await expect(denied.listInstallations()).rejects.toThrow("agent:control")
+    expect(() => denied.onInstallationsChange(() => undefined)).toThrow("agent:control")
+
+    let granted = true
+    const seen: string[] = []
+    const stop = createBotsAPI("acme", () => granted, bots).onInstallationsChange((rows) => {
+      seen.push(rows[0]?.status)
+    })
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 80))
+    await settle()
+    expect(seen).toEqual(["enabled"])
+    granted = false
+    await getDb().botInstallations.update("install", { status: "disabled" })
+    await settle()
+    expect(seen).toEqual(["enabled"])
+    stop()
+  })
+})
