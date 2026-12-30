@@ -5,12 +5,14 @@ import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { pathToFileURL } from "node:url"
 
 import { activation, FIXTURES, startHost } from "./host-harness.ts"
 
 const ID = "cognia.webview-extension"
 const PATH = join(FIXTURES, "webview-extension")
 const RESOURCE = "https://file+.vscode-resource.cognia.invalid"
+const resourceUri = (path: string) => `${RESOURCE}${pathToFileURL(path).pathname}`
 
 async function until(check: any, what: any) {
   for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -114,7 +116,7 @@ test("a panel: created with its options, then filled, titled, revealed, in order
   const { host, run, sent } = await startWebviews()
   try {
     const opened = await run("webviewFixture.panel")
-    assert.equal(opened.script, `${RESOURCE}${join(PATH, "media", "main.js")}`)
+    assert.equal(opened.script, resourceUri(join(PATH, "media", "main.js")))
     assert.equal(opened.cspSource, "'unsafe-inline' blob: data:")
     assert.equal(opened.viewColumn, 1)
     assert.deepEqual(opened.options, { retainContextWhenHidden: true })
@@ -133,7 +135,7 @@ test("a panel: created with its options, then filled, titled, revealed, in order
           enableScripts: true,
           enableForms: true,
           enableCommandUris: ["fixture.ok"],
-          localResourceRoots: [`file://${join(PATH, "media")}`],
+          localResourceRoots: [pathToFileURL(join(PATH, "media")).href],
           retainContextWhenHidden: true,
         },
       }
@@ -187,12 +189,12 @@ test("resources: files under the webview's roots, nothing outside them", async (
     const handle = sent("window:createWebviewPanel")[0].params.handle
     const file = await host.request("webview:resource", {
       handle,
-      uri: `${RESOURCE}${join(PATH, "media", "main.js")}`,
+      uri: resourceUri(join(PATH, "media", "main.js")),
     })
     assert.equal(Buffer.from(file.data, "base64").toString(), 'console.log("media")\n')
     assert.equal(file.mime, "text/javascript")
     await assert.rejects(
-      host.request("webview:resource", { handle, uri: `${RESOURCE}${join(PATH, "package.json")}` }),
+      host.request("webview:resource", { handle, uri: resourceUri(join(PATH, "package.json")) }),
       /outside the webview's localResourceRoots/
     )
     await assert.rejects(
@@ -206,7 +208,7 @@ test("resources: files under the webview's roots, nothing outside them", async (
     symlinkSync(join(outside, "secret.txt"), link)
     try {
       await assert.rejects(
-        host.request("webview:resource", { handle, uri: `${RESOURCE}${link}` }),
+        host.request("webview:resource", { handle, uri: resourceUri(link) }),
         /outside the webview's localResourceRoots/
       )
     } finally {

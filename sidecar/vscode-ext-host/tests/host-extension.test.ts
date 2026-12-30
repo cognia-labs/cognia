@@ -4,6 +4,7 @@
 import assert from "node:assert/strict"
 import { join } from "node:path"
 import { test } from "node:test"
+import { pathToFileURL } from "node:url"
 
 import { activation, FIXTURES, startHost } from "./host-harness.ts"
 
@@ -23,7 +24,7 @@ test("an extension gets a real context, a semver vscode, mementos that persist, 
     const { exportsSerializable: seen } = await host.request("extension:activate", params)
     assert.equal(seen.vscodeVersion, "1.91.0")
     assert.equal(seen.nestedVersion, "1.91.0")
-    assert.equal(seen.extensionUri, `file://${path.split("/").map(encodeURIComponent).join("/")}`)
+    assert.equal(seen.extensionUri, pathToFileURL(path).href)
     assert.equal(seen.extensionPath, path)
     assert.equal(seen.packageName, "context-extension")
     assert.equal(seen.globalStorage, params.globalStoragePath)

@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 
 import { activation, FIXTURES, startHost } from "./host-harness.ts"
+import { native } from "./native-path.ts"
 
 const ID = "cognia.terminal-extension"
 const PATH = join(FIXTURES, "terminal-extension")
@@ -151,7 +152,7 @@ test("a process terminal: created as asked, typed into in order, shown, hidden",
         name: "Build",
         shellPath: "/bin/sh",
         shellArgs: ["-l"],
-        cwd: "/tmp/work",
+        cwd: native("/tmp/work"),
         env: { A: "1" },
         unsetEnv: ["B"],
         color: "terminal.ansiRed",

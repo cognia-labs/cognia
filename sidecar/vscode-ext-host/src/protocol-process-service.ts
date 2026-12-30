@@ -6,6 +6,7 @@ import {
 import { connect as connectTcp } from "node:net"
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { randomBytes } from "node:crypto"
+import { isAbsolute } from "node:path"
 import { monitorProcessResources } from "./process-resource-monitor"
 import { killProcessTree } from "./process-tree"
 
@@ -435,7 +436,7 @@ export class ProtocolProcessService {
 
 function validateStart(input: ProtocolProcessStart): void {
   if (!["dap", "mcp"].includes(input.family)) throw new Error("IDE_PROTOCOL_FAMILY_INVALID")
-  if (!input.command.startsWith("/")) throw new Error("IDE_PROTOCOL_COMMAND_NOT_ABSOLUTE")
+  if (!isAbsolute(input.command)) throw new Error("IDE_PROTOCOL_COMMAND_NOT_ABSOLUTE")
   if (!["stdio", "socket", "http", "sse"].includes(input.transport)) {
     throw new Error("IDE_PROTOCOL_TRANSPORT_UNSUPPORTED")
   }

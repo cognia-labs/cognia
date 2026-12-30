@@ -9,6 +9,7 @@ const {
   setGrantedModules,
   uninstallRequireHook,
 } = await import("../dist/require-hook.js")
+const { native } = await import("./native-path.ts")
 
 function taggedParent(extensionId: any) {
   const parent = new Module(`/tmp/${extensionId}/extension.js`) as Module & {
@@ -61,15 +62,15 @@ test("pre-authorized sensitive modules load synchronously and remain extension-s
 
 test("requires are attributed by where the requiring module lives, failing closed", () => {
   const roots = new Map([
-    ["/data/vscode-extensions/acme.tools", "acme.tools"],
-    ["/data/vscode-extensions/acme.tools/vendor/inner", "acme.inner"],
+    [native("/data/vscode-extensions/acme.tools"), "acme.tools"],
+    [native("/data/vscode-extensions/acme.tools/vendor/inner"), "acme.inner"],
   ])
   const dedicated = createExtensionResolver({
-    hostRoot: "/app/sidecar/vscode-ext-host",
+    hostRoot: native("/app/sidecar/vscode-ext-host"),
     roots,
     dedicatedExtensionId: "acme.tools",
   })
-  const from = (filename: any) => ({ filename }) as NodeModule
+  const from = (filename: string) => ({ filename: native(filename) }) as NodeModule
   assert.equal(dedicated(from("/data/vscode-extensions/acme.tools/out/main.js")), "acme.tools")
   assert.equal(
     dedicated(from("/data/vscode-extensions/acme.tools/vendor/inner/x.js")),
@@ -88,7 +89,7 @@ test("requires are attributed by where the requiring module lives, failing close
   )
   assert.equal(dedicated(null), "acme.tools", "no parent at all fails closed to the extension")
   const shared = createExtensionResolver({
-    hostRoot: "/app/sidecar/vscode-ext-host",
+    hostRoot: native("/app/sidecar/vscode-ext-host"),
     roots,
     dedicatedExtensionId: null,
   })

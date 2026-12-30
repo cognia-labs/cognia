@@ -5,6 +5,7 @@ const { DocumentStore, TextDocument, VERSION_WAIT_MS } =
   await import("../dist/vscode-shim/documents.js")
 const { CancellationTokenSource, Position, Range, Selection } =
   await import("../dist/vscode-shim/types.js")
+const { native } = await import("./native-path.ts")
 
 const noSave = async () => false
 
@@ -16,7 +17,7 @@ test("a document maps offsets, lines and words like VS Code, CRLF included", () 
     "ab\r\ncd ef\nlast",
     noSave
   )
-  assert.equal(document.fileName, "/a b.txt")
+  assert.equal(document.fileName, native("/a b.txt"))
   assert.equal(document.lineCount, 3)
   assert.equal(document.eol, 2)
   assert.equal(document.offsetAt(new Position(1, 1)), 5)

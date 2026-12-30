@@ -4,8 +4,9 @@
 import assert from "node:assert/strict"
 import { mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve, sep } from "node:path"
 import { test } from "node:test"
+import { pathToFileURL } from "node:url"
 
 import { activation, FIXTURES, startHost } from "./host-harness.ts"
 
@@ -26,7 +27,7 @@ async function startWorkspace({ folder, granted = ["read", "write"] }: any) {
         if (!granted.includes(params.access)) {
           throw new Error(`requires permission filesystem:${params.access}`)
         }
-        if (!params.path.startsWith(`${folder}/`) && params.path !== folder) {
+        if (!params.path.startsWith(`${folder}${sep}`) && params.path !== folder) {
           throw new Error(`${params.path} is not inside an open workspace folder`)
         }
         return { root: folder }
@@ -46,7 +47,7 @@ async function startWorkspace({ folder, granted = ["read", "write"] }: any) {
     grantedModules: [],
   })
   await host.request("workspace:foldersChanged", {
-    folders: [{ uri: `file://${folder}`, name: "proj" }],
+    folders: [{ uri: pathToFileURL(folder).href, name: "proj" }],
   })
   await host.request("extension:activate", activation(ID, PATH))
   const run = (command: any, ...args: any[]) =>
@@ -71,7 +72,7 @@ test("folders: names, lookups, relative paths and change events", async () => {
     })
     await host.request("workspace:foldersChanged", {
       folders: [
-        { uri: `file://${folder}`, name: "proj" },
+        { uri: pathToFileURL(folder).href, name: "proj" },
         { uri: "file:///second", name: "second" },
       ],
     })
@@ -118,7 +119,8 @@ test("workspace.fs works on real files once the renderer allows it", async () =>
     const asked = requests.filter((entry: any) => entry.method === "fs:authorize")
     assert.ok(
       asked.every(
-        (entry: any) => entry.params.path.startsWith(folder) || entry.params.path === "/etc/hosts"
+        (entry: any) =>
+          entry.params.path.startsWith(folder) || entry.params.path === resolve("/etc/hosts")
       )
     )
   } finally {

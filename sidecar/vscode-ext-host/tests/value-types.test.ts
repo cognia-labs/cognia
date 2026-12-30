@@ -1,6 +1,7 @@
 // The value types of `value-types.ts`: constructors, defaults and validation
 // as `vscode.d.ts` and VS Code's implementation define them.
 import assert from "node:assert/strict"
+import { sep } from "node:path"
 import { test } from "node:test"
 
 import {
@@ -29,6 +30,13 @@ import {
 } from "../dist/vscode-shim/value-types.js"
 import { Location, TaskScope } from "../dist/vscode-shim/api-types.js"
 import { MarkdownString, Position, Uri } from "../dist/vscode-shim/types.js"
+
+test("Uri.fsPath is a path of this system, whatever the address looks like", () => {
+  assert.equal(Uri.parse("file:///d%3A/a%20b/c.ts").fsPath, ["d:", "a b", "c.ts"].join(sep))
+  assert.equal(Uri.file("/a/b.ts").fsPath, ["", "a", "b.ts"].join(sep))
+  assert.equal(Uri.parse("file://host/share/a").fsPath, ["", "", "host", "share", "a"].join(sep))
+  assert.equal(Uri.file("D:\\a\\b.ts").toString(), "file:///D:/a/b.ts")
+})
 
 test("Task takes both constructor forms and normalises its problem matchers", () => {
   const execution = new ShellExecution("make")

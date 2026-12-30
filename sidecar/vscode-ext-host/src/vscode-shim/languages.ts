@@ -80,7 +80,8 @@ function filtersOf(selector: DocumentSelector): Array<string | DocumentFilter> {
 
 function wirePattern(pattern: GlobPattern): string | { base: string; pattern: string } {
   if (typeof pattern === "string") return pattern
-  return { base: pattern.baseUri?.fsPath ?? pattern.base ?? "", pattern: pattern.pattern }
+  const base = (pattern.baseUri?.fsPath ?? pattern.base ?? "").replace(/\\/g, "/")
+  return { base, pattern: pattern.pattern }
 }
 
 /** A VS Code selector in the form Monaco accepts (it takes the same filters). */

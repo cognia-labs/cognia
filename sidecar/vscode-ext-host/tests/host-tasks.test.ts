@@ -93,7 +93,9 @@ test("a shell task runs in a dock terminal, and its end carries the exit code", 
     assert.equal(terminal.params.kind, "process")
     assert.equal(terminal.params.name, "fixture: build")
     assert.equal(terminal.params.cwd, "/tmp")
-    assert.deepEqual(terminal.params.shellArgs.slice(-1), ["make all 'two words'"])
+    assert.deepEqual(terminal.params.shellArgs.slice(-1), [
+      process.platform === "win32" ? 'make all "two words"' : "make all 'two words'",
+    ])
     // Revealed by default, without taking focus.
     const show = await until(
       () => requests.find((entry: any) => entry.method === "terminal:show"),

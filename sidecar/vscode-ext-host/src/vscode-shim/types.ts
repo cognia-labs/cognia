@@ -6,6 +6,8 @@
  * never import this module — extensions get the shim via `require("vscode")`.
  */
 
+import { sep } from "node:path"
+
 import { unsupportedReason } from "./unsupported"
 
 export class Position {
@@ -185,10 +187,13 @@ export class Uri {
   static isUri(value: unknown): value is Uri {
     return value instanceof Uri
   }
+  /** With the platform's separators, as in VS Code: extensions compare it with `path.join`. */
   get fsPath(): string {
-    if (this.authority && this.scheme === "file") return `//${this.authority}${this.path}`
-    if (/^\/[a-zA-Z]:/.test(this.path)) return this.path.slice(1)
-    return this.path
+    const path =
+      this.authority && this.scheme === "file"
+        ? `//${this.authority}${this.path}`
+        : this.path.replace(/^\/(?=[a-zA-Z]:)/, "")
+    return sep === "/" ? path : path.replaceAll("/", sep)
   }
   toString(skipEncoding = false): string {
     const encode = skipEncoding ? (text: string) => text : encodePath

@@ -21,6 +21,7 @@ import {
   TaskGroup,
 } from "../dist/vscode-shim/value-types.js"
 import { Uri } from "../dist/vscode-shim/types.js"
+import { native } from "./native-path.ts"
 
 const folder = { uri: Uri.file("/work/app"), name: "app", index: 0 }
 
@@ -53,7 +54,7 @@ test("the task variables are substituted, others left as written", () => {
       folder,
       env
     ),
-    "/work/app/out app /h |${file}"
+    `${native("/work/app")}/out app /h |\${file}`
   )
   assert.equal(substituteTaskVariables("${workspaceFolder}", undefined, env), "${workspaceFolder}")
 })
@@ -70,7 +71,7 @@ test("a shell execution runs its command line in the shell, in the workspace fol
     name: "x: build",
     shellPath: "/bin/bash",
     shellArgs: ["-c", "make app"],
-    cwd: "/work/app",
+    cwd: native("/work/app"),
   })
 })
 
@@ -91,7 +92,7 @@ test("a shell execution's own executable, shell arguments, cwd and env win", () 
     name: "x: test",
     shellPath: "pwsh",
     shellArgs: ["-Command", "npm test -- 'a b'"],
-    cwd: "/work/app/pkg",
+    cwd: `${native("/work/app")}/pkg`,
     env: { CI: "1" },
     hideFromUser: true,
   })
@@ -107,7 +108,7 @@ test("a process execution runs without a shell", () => {
   )
   const options = taskTerminalOptions(task, folder, "/bin/bash")
   assert.equal(options.shellPath, "eslint")
-  assert.deepEqual(options.shellArgs, ["/work/app"])
+  assert.deepEqual(options.shellArgs, [native("/work/app")])
 })
 
 test("tasks cross the renderer and come back as Tasks", () => {

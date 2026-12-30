@@ -26,6 +26,8 @@ export function startHost(extensionId: any, answer: any = () => null, { env = {}
     env: childEnv,
     stdio: ["pipe", "pipe", "pipe"],
   })
+  // An answer may still be on its way when the test stops the host.
+  child.stdin.on("error", () => undefined)
   const pending = new Map()
   const notifications: any[] = []
   const stderr: any[] = []

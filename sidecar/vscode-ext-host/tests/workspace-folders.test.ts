@@ -3,6 +3,7 @@ import { test } from "node:test"
 
 const { WorkspaceFolders } = await import("../dist/vscode-shim/workspace-folders.js")
 const { Uri } = await import("../dist/vscode-shim/types.js")
+const { native } = await import("./native-path.ts")
 
 test("folders keep their objects across reports and fire only real changes", () => {
   const folders = new WorkspaceFolders()
@@ -38,7 +39,7 @@ test("the innermost folder holds a URI; relative paths name the folder when seve
   assert.equal(folders.getWorkspaceFolder(Uri.parse("git:/repo/x.ts")), undefined)
   assert.equal(folders.asRelativePath("/repo/src/a.ts"), "repo/src/a.ts")
   assert.equal(folders.asRelativePath("/repo/src/a.ts", false), "src/a.ts")
-  assert.equal(folders.asRelativePath(Uri.file("/elsewhere/a.ts")), "/elsewhere/a.ts")
+  assert.equal(folders.asRelativePath(Uri.file("/elsewhere/a.ts")), native("/elsewhere/a.ts"))
   assert.equal(folders.asRelativePath("/repo"), "repo")
 })
 

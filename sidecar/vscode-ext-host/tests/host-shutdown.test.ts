@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
@@ -23,7 +24,7 @@ for (const [reason, stop] of [
   test(`a host ${reason} ends its protocol processes and exits`, async () => {
     const host = startHost("acme.shutdown")
     try {
-      const pidFile = join(process.env.TMPDIR ?? "/tmp", `cognia-host-shutdown-${process.pid}`)
+      const pidFile = join(tmpdir(), `cognia-host-shutdown-${process.pid}`)
       await host.request("protocol:start", {
         ownerId: "acme.shutdown",
         serverId: "stubborn",
