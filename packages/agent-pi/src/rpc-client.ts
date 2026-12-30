@@ -1949,6 +1949,10 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
           if (options[key] !== undefined) Object.assign(nextOptions, { [key]: options[key] })
         }
         if (options.workingDirectory !== undefined) nextOptions.cwd = options.workingDirectory
+        // The new process has to find the servers the turn names, not the ones
+        // the session was started with.
+        const servers = options.context?.custom?.mcpServers
+        if (Array.isArray(servers)) nextOptions.mcpServers = servers
         if (JSON.stringify(nextOptions) !== JSON.stringify(currentOptions)) {
           // Pi has no RPC system-prompt setter. Resume its persisted conversation
           // in a fresh process so the next turn receives current instructions,

@@ -1141,6 +1141,69 @@ describe("PiRpcClientAdapter — sessions", () => {
     await adapter.disconnect()
   })
 
+  // The new process took the servers its session was started with, which a
+  // Host may have closed since.
+  it("starts again with the servers the turn names, and only when they changed", async () => {
+    const host = createFakeHost()
+    const adapter = await connected(host)
+    const servers = (port: number) => [
+      { type: "http" as const, name: "cognia-tools", url: `http://127.0.0.1:${port}`, headers: [] },
+    ]
+    const context = (port: number) => ({ custom: { mcpServers: servers(port) } })
+    const session = await adapter.createSession({
+      cwd: "/w",
+      mcpServers: servers(4100),
+      context: context(4100),
+    })
+    const prompts = () =>
+      host.sent
+        .map(({ message }) => JSON.parse(message) as { id: string; type: string })
+        .filter((command) => command.type === "prompt")
+    const turn = async (port: number) => {
+      const sent = prompts().length
+      const iterator = adapter
+        .prompt(
+          session.id,
+          {
+            id: "next",
+            role: "user",
+            content: [{ type: "text", text: "next turn" }],
+            timestamp: new Date(),
+          },
+          { context: context(port) }
+        )
+        [Symbol.asyncIterator]()
+      const first = iterator.next()
+      for (let i = 0; i < 200 && prompts().length === sent; i++) await Promise.resolve()
+      const spawn = host.spawns.at(-1)!
+      host.emitStdout(
+        spawn.id,
+        JSON.stringify({
+          id: prompts().at(-1)!.id,
+          type: "response",
+          command: "prompt",
+          success: true,
+        }) + "\n"
+      )
+      host.emitStdout(spawn.id, JSON.stringify({ type: "agent_settled" }) + "\n")
+      await first
+      await iterator.return?.()
+      return spawn
+    }
+
+    const started = host.spawns.length
+
+    await turn(4100)
+    expect(host.spawns).toHaveLength(started)
+
+    const spawn = await turn(4200)
+    expect(host.spawns).toHaveLength(started + 1)
+    expect(spawn.args).toContain(session.id)
+    expect(JSON.stringify(spawn.env)).toContain("127.0.0.1:4200")
+    expect(JSON.stringify(spawn.env)).not.toContain("127.0.0.1:4100")
+    await adapter.disconnect()
+  })
+
   it("sends no prompt after a cancel while the process is being replaced", async () => {
     const host = createFakeHost()
     const adapter = await connected(host)
