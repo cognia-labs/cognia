@@ -78,6 +78,229 @@ describe("startHostLink", () => {
     link.stop()
   })
 
+  it("tracks a workspace-only Host by RPC and rechecks its grants when it answers again", async () => {
+    let restricted = true
+    const load = jest.fn(async () => {
+      restricted = false
+      return true
+    })
+    const { planes, states, catchUp, onOnline, link } = start(
+      { rpc: "unknown", events: "idle" },
+      { requiresEvents: false, isGrantScoped: () => restricted, loadManifest: load }
+    )
+    await flush()
+    expect(states).toEqual(["online"])
+    expect(catchUp).not.toHaveBeenCalled()
+    expect(onOnline).not.toHaveBeenCalled()
+    planes.set({ rpc: "ready" })
+    planes.set({ rpc: "unavailable" })
+    await jest.advanceTimersByTimeAsync(60000)
+    expect(states.at(-1)).toBe("connecting")
+    expect(load).not.toHaveBeenCalled()
+    planes.set({ rpc: "ready" })
+    await flush()
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(onOnline).toHaveBeenCalledWith({ first: true })
+    expect(catchUp).toHaveBeenCalledTimes(1)
+    link.stop()
+  })
+
+  it("remembers a restricted RPC outage across an intermediate unknown state", async () => {
+    const { planes, loadManifest, states, link } = start(READY, {
+      requiresEvents: false,
+      isGrantScoped: () => true,
+    })
+    await flush()
+    planes.set({ rpc: "incompatible" })
+    expect(states.at(-1)).toBe("offline")
+    planes.set({ rpc: "unknown" })
+    planes.set({ rpc: "ready" })
+    await flush()
+    expect(loadManifest).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)).toBe("online")
+    link.stop()
+  })
+
+  it("waits for replay after a restricted web device gains Host grants", async () => {
+    let restricted = true
+    const load = jest.fn(async () => {
+      restricted = false
+      return true
+    })
+    const { planes, states, catchUp, link } = start(
+      { rpc: "ready", events: "idle" },
+      { isGrantScoped: () => restricted, loadManifest: load }
+    )
+    planes.set({ rpc: "unavailable" })
+    planes.set({ rpc: "ready" })
+    await flush()
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)).toBe("connecting")
+    expect(catchUp).not.toHaveBeenCalled()
+    planes.set({ events: "ready" })
+    await flush()
+    expect(catchUp).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)).toBe("online")
+    link.stop()
+  })
+
+  it("does not resume mirror work after a restricted manifest", async () => {
+    let restricted = false
+    const load = jest.fn(async () => {
+      restricted = true
+      return true
+    })
+    const { planes, states, catchUp, onOnline, link } = start(READY, {
+      requiresEvents: false,
+      isGrantScoped: () => restricted,
+      loadManifest: load,
+    })
+    await flush()
+    planes.set({ events: "idle" })
+    await flush()
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)).toBe("online")
+    expect(catchUp).toHaveBeenCalledTimes(1)
+    expect(onOnline).toHaveBeenCalledTimes(1)
+    planes.set({ rpc: "incompatible" })
+    expect(states.at(-1)).toBe("offline")
+    link.stop()
+  })
+
+  it("checks for grant loss even when a web client can no longer open its stream", async () => {
+    let restricted = false
+    const load = jest.fn(async () => {
+      restricted = true
+      return true
+    })
+    const { planes, states, catchUp, link } = start(READY, {
+      isGrantScoped: () => restricted,
+      loadManifest: load,
+    })
+    await flush()
+    planes.set({ events: "idle" })
+    await flush()
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)).toBe("online")
+    expect(catchUp).toHaveBeenCalledTimes(1)
+    link.stop()
+  })
+
+  it.each(["idle", "replaying"] as const)(
+    "checks grants on RPC recovery before the first event replay (%s)",
+    async (events) => {
+      let restricted = false
+      const load = jest.fn(async () => {
+        restricted = true
+        return true
+      })
+      const { planes, states, catchUp, link } = start(
+        { rpc: "ready", events },
+        { isGrantScoped: () => restricted, loadManifest: load }
+      )
+      planes.set({ events: "connecting" })
+      await flush()
+      expect(load).not.toHaveBeenCalled()
+      planes.set({ rpc: "unavailable" })
+      planes.set({ rpc: "ready" })
+      await flush()
+      expect(load).toHaveBeenCalledTimes(1)
+      expect(states.at(-1)).toBe("online")
+      expect(catchUp).not.toHaveBeenCalled()
+      link.stop()
+    }
+  )
+
+  it("rechecks grants if the first web catch-up loses its stream", async () => {
+    const sync = deferred()
+    let restricted = false
+    const load = jest.fn(async () => {
+      restricted = true
+      return true
+    })
+    const { planes, states, onOnline, link } = start(READY, {
+      isGrantScoped: () => restricted,
+      loadManifest: load,
+      catchUp: () => sync.promise,
+    })
+    await flush()
+    planes.set({ events: "idle" })
+    await flush()
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)).toBe("online")
+    sync.resolve()
+    await flush()
+    expect(onOnline).not.toHaveBeenCalled()
+    link.stop()
+  })
+
+  it.each(["before", "after"] as const)(
+    "rechecks grants if RPC recovers %s a stale manifest read finishes",
+    async (timing) => {
+      const first = deferred<boolean>()
+      let restricted = false
+      const load = jest.fn(async () => {
+        restricted = true
+        return true
+      })
+      load.mockReturnValueOnce(first.promise)
+      const { planes, states, catchUp, link } = start(READY, {
+        isGrantScoped: () => restricted,
+        loadManifest: load,
+      })
+      await flush()
+      planes.set({ events: "idle" })
+      await flush()
+      planes.set({ rpc: "unavailable" })
+      if (timing === "before") planes.set({ rpc: "ready" })
+      first.resolve(true)
+      await flush()
+      expect(load).toHaveBeenCalledTimes(1)
+      expect(states.at(-1)).toBe("connecting")
+      if (timing === "after") planes.set({ rpc: "ready" })
+      await jest.advanceTimersByTimeAsync(250)
+      expect(load).toHaveBeenCalledTimes(2)
+      expect(states.at(-1)).toBe("online")
+      expect(catchUp).toHaveBeenCalledTimes(1)
+      link.stop()
+    }
+  )
+
+  it("checks grants when RPC was already unavailable before the first event replay", async () => {
+    const { planes, states, loadManifest, catchUp, link } = start(
+      { rpc: "unavailable", events: "idle" },
+      { isGrantScoped: () => false }
+    )
+    await flush()
+    expect(loadManifest).not.toHaveBeenCalled()
+    planes.set({ rpc: "ready" })
+    await flush()
+    expect(loadManifest).toHaveBeenCalledTimes(1)
+    expect(catchUp).not.toHaveBeenCalled()
+    expect(states).toEqual(["connecting"])
+    planes.set({ events: "ready" })
+    await flush()
+    expect(loadManifest).toHaveBeenCalledTimes(1)
+    expect(catchUp).toHaveBeenCalledTimes(1)
+    link.stop()
+  })
+
+  it("refreshes grants before the first recovery from an unauthenticated boot", async () => {
+    const { planes, states, loadManifest, catchUp, link } = start({
+      rpc: "unauthenticated",
+      events: "ready",
+    })
+    await flush()
+    expect(states.at(-1)).toBe("offline")
+    planes.set({ rpc: "ready" })
+    await flush()
+    expect(loadManifest).toHaveBeenCalledTimes(1)
+    expect(catchUp).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)).toBe("online")
+    link.stop()
+  })
+
   it("waits for the event stream when the client reads its snapshots behind it", async () => {
     const { planes, states, catchUp, link } = start({ rpc: "ready", events: "replaying" })
     await flush()
@@ -339,6 +562,22 @@ describe("onHostReachable", () => {
     const now = jest.fn()
     onHostReachable(makePlanes(READY).source, now)
     expect(now).toHaveBeenCalledTimes(1)
+    expect(handler.mock.calls).toEqual([["rpc"], ["events"], ["rpc"]])
+  })
+
+  it("reports the rebuilt event stream when RPC becomes ready after replay", () => {
+    const planes = makePlanes(READY)
+    const handler = jest.fn()
+    const stop = onHostReachable(planes.source, handler)
+    planes.set({ rpc: "unavailable", events: "replaying" })
+    planes.set({ events: "ready" })
+    expect(handler).toHaveBeenCalledTimes(1)
+    planes.set({ rpc: "ready" })
+    expect(handler).toHaveBeenLastCalledWith("events")
+    planes.set({ rpc: "unavailable" })
+    planes.set({ rpc: "ready" })
+    expect(handler).toHaveBeenLastCalledWith("rpc")
+    stop()
   })
 })
 

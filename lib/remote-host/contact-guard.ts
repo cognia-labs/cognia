@@ -19,6 +19,7 @@
  *     counts here. A late renewal cannot put an old window back on either side.
  */
 
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { withNamedLock } from "@/lib/locks/named-lock"
 import { isHostUnreachableError } from "@/lib/remote-host/host-unreachable"
 import {
@@ -56,8 +57,19 @@ export function contactGuardSafeAt(owner: ItemOwner | undefined): number | null 
   return sentAt + windowMs + CONTACT_GUARD_MARGIN_MS
 }
 
-async function scheduler() {
-  return (await import("@/lib/scheduler/task-scheduler")).getTaskScheduler()
+async function contactSession() {
+  const scope = captureDatabaseScope()
+  const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+  scope.assertActive()
+  const tasks = getTaskScheduler()
+  return {
+    tasks,
+    assertActive: scope.assertActive,
+    update(...args: Parameters<typeof tasks.updateContactGuard>) {
+      scope.assertActive()
+      return tasks.updateContactGuard(...args)
+    },
+  }
 }
 
 /**
@@ -65,7 +77,10 @@ async function scheduler() {
  * it opened, and every renewal since has moved the promise later.
  */
 export async function readContactGuardSafeAt(taskId: string): Promise<number | null> {
-  return contactGuardSafeAt((await (await scheduler()).getTask(taskId))?.owner)
+  const session = await contactSession()
+  const task = await session.tasks.getTask(taskId)
+  session.assertActive()
+  return contactGuardSafeAt(task?.owner)
 }
 
 /**
@@ -94,12 +109,14 @@ function nextStamp(guard: ItemContactGuard | undefined, onHost: number, now: num
  * about what the Host holds now, so it changes nothing.
  */
 async function send(
+  session: Awaited<ReturnType<typeof contactSession>>,
   transport: Pick<Transport, "call">,
   taskId: string,
   owner: ItemOwnerRemoteHost,
   windowMs: number | null,
   sentAt: number
 ): Promise<void> {
+  session.assertActive()
   const held = await transport.call<boolean>(COMMAND, {
     taskId: owner.remoteItemId,
     operationId: owner.operationId,
@@ -107,9 +124,7 @@ async function send(
     sentAt,
   })
   if (!held) throw new Error("item_not_on_host: the host no longer has this task")
-  await (
-    await scheduler()
-  ).updateContactGuard(taskId, owner.operationId, (guard) => {
+  await session.update(taskId, owner.operationId, (guard) => {
     if (!guard || guard.sentAt !== sentAt) return guard
     return windowMs === null ? undefined : { ...guard, windowMs, state: "active" }
   })
@@ -128,27 +143,31 @@ export async function setContactGuard(
   deps: ContactGuardDeps = {}
 ): Promise<void> {
   const now = deps.now ?? Date.now
-  const tasks = await scheduler()
-  const owner = (await tasks.getTask(taskId))?.owner
+  const session = await contactSession()
+  const owner = (await session.tasks.getTask(taskId))?.owner
+  session.assertActive()
   if (owner?.kind !== "remote-host") throw new Error(`item_not_moved: ${taskId} runs here`)
   await withManagementChannel(
     owner.hostId,
     ({ transport }) =>
       withGuardLock(taskId, async () => {
+        session.assertActive()
         const onHost = hostStamp(
           await transport.call("scheduled_task_get", { taskId: owner.remoteItemId })
         )
         let sentAt = 0
-        const written = await tasks.updateContactGuard(taskId, owner.operationId, (guard) => {
+        const written = await session.update(taskId, owner.operationId, (guard) => {
           sentAt = nextStamp(guard, onHost, now())
           return nextIntent(guard, windowMs, sentAt)
         })
         if (!written) throw new Error(`item_not_moved: ${taskId} runs here`)
         try {
-          await send(transport, taskId, owner, windowMs, sentAt)
+          await send(session, transport, taskId, owner, windowMs, sentAt)
         } catch (error) {
           if (isUnknownCommand(error)) {
-            await tasks.updateContactGuard(taskId, owner.operationId, () => undefined)
+            await session.update(taskId, owner.operationId, (guard) =>
+              guard?.sentAt === sentAt ? undefined : guard
+            )
             throw new Error("contact_guard_unsupported: update the host first")
           }
           throw error
@@ -183,9 +202,11 @@ function isUnknownCommand(error: unknown): boolean {
 /** Renew every guard this device holds. One unreachable Host stops only its own. */
 export async function renewContactGuards(deps: ContactGuardDeps = {}): Promise<void> {
   const now = deps.now ?? Date.now
-  const tasks = await scheduler()
+  const session = await contactSession()
+  const tasks = await session.tasks.getAllTasks()
+  session.assertActive()
   const byHost = new Map<string, { task: ScheduledTask; owner: ItemOwnerRemoteHost }[]>()
-  for (const task of await tasks.getAllTasks()) {
+  for (const task of tasks) {
     if (task.owner?.kind !== "remote-host" || !task.owner.contactGuard) continue
     const group = byHost.get(task.owner.hostId) ?? []
     group.push({ task, owner: task.owner })
@@ -198,6 +219,7 @@ export async function renewContactGuards(deps: ContactGuardDeps = {}): Promise<v
     taskId: string,
     owner: ItemOwnerRemoteHost
   ): Promise<boolean> => {
+    session.assertActive()
     let onHost = 0
     try {
       onHost = hostStamp(await transport.call("scheduled_task_get", { taskId: owner.remoteItemId }))
@@ -206,7 +228,7 @@ export async function renewContactGuards(deps: ContactGuardDeps = {}): Promise<v
       // The Host answered, only not about this task. That is contact enough for
       // its lease, and says nothing about the tasks after it.
     }
-    const current = await tasks.updateContactGuard(
+    const current = await session.update(
       taskId,
       owner.operationId,
       (guard) => guard && { ...guard, sentAt: nextStamp(guard, onHost, now()) }
@@ -214,7 +236,7 @@ export async function renewContactGuards(deps: ContactGuardDeps = {}): Promise<v
     const guard = current?.contactGuard
     if (guard) {
       const windowMs = guard.state === "clearing" ? null : guard.windowMs
-      await send(transport, taskId, owner, windowMs, guard.sentAt).catch(() => undefined)
+      await send(session, transport, taskId, owner, windowMs, guard.sentAt).catch(() => undefined)
     }
     return true
   }

@@ -1,10 +1,18 @@
+import type { MobileRuntimeMode } from "@/lib/runtime/standalone-mode"
+
+export interface MobileModeChange {
+  accountId: string | undefined
+  mode: MobileRuntimeMode
+}
+
 export interface MobileHostBindingController {
-  start(): Promise<void>
+  start(change?: MobileModeChange): Promise<void>
   stop(): Promise<void>
 }
 
 interface PendingRestart {
   controller: MobileHostBindingController
+  request: { started: boolean; change?: MobileModeChange }
   promise: Promise<void>
 }
 
@@ -30,21 +38,28 @@ export function registerMobileHostBindingController(
  * after the old one settles, so a provider remounted for another Host always
  * gets its own start instead of borrowing a promise whose start was skipped.
  */
-export function restartMobileHostBindings(): Promise<void> {
+export function restartMobileHostBindings(change?: MobileModeChange): Promise<void> {
   const controller = activeController
   if (!controller) return Promise.resolve()
-  if (pendingRestart?.controller === controller) return pendingRestart.promise
+  if (pendingRestart?.controller === controller && (!change || !pendingRestart.request.started)) {
+    if (change) pendingRestart.request.change = change
+    return pendingRestart.promise
+  }
 
+  const request = { started: false, change }
   const run = async () => {
     if (activeController !== controller) return
     await controller.stop()
-    if (activeController === controller) await controller.start()
+    if (activeController !== controller) return
+    request.started = true
+    await controller.start(request.change)
   }
   // Nothing in flight: tear down now. Another controller's restart in
   // flight: wait for it to settle (success or not) before taking over.
   const restart = pendingRestart ? pendingRestart.promise.catch(() => undefined).then(run) : run()
   const entry: PendingRestart = {
     controller,
+    request,
     promise: restart.finally(() => {
       if (pendingRestart === entry) pendingRestart = null
     }),

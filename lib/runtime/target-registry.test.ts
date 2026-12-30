@@ -71,6 +71,117 @@ it("keeps multiple targets while activating only one", async () => {
   })
 })
 
+it.each(["restore", "newer", "reselected"])(
+  "rolls a committed activation back only while it owns the pointer (%s)",
+  async (scenario) => {
+    const registry = new RuntimeTargetRegistry()
+    const secondWindow = new RuntimeTargetRegistry()
+    try {
+      const previous = await registry.ensureDefaultActiveTarget(ACCOUNT_ID, 5)
+      for (const id of ["host-one", "host-two"]) {
+        await registry.addTarget({
+          accountId: ACCOUNT_ID,
+          id,
+          kind: "companion",
+          hostKind: "cloud",
+          label: id,
+        })
+      }
+      let restore!: () => Promise<boolean>
+      await registry.activateTarget(ACCOUNT_ID, "host-one", 20, (undo) => {
+        restore = undo
+      })
+      if (scenario !== "restore") {
+        await secondWindow.activateTarget(ACCOUNT_ID, "host-two", 20)
+        if (scenario === "reselected") await secondWindow.activateTarget(ACCOUNT_ID, "host-one", 20)
+      }
+      expect(await restore()).toBe(scenario === "restore")
+      expect((await registry.getActiveTarget(ACCOUNT_ID))?.id).toBe(
+        scenario === "restore" ? previous.id : scenario === "newer" ? "host-two" : "host-one"
+      )
+      expect(await restore()).toBe(false)
+    } finally {
+      secondWindow.close()
+      registry.close()
+    }
+  }
+)
+
+it.each(["switch", "pair"])(
+  "keeps another window's same-millisecond rename when rolling back a %s",
+  async (operation) => {
+    const registry = new RuntimeTargetRegistry()
+    const secondWindow = new RuntimeTargetRegistry()
+    try {
+      const previous = await registry.ensureDefaultActiveTarget(ACCOUNT_ID, 5)
+      const host = {
+        accountId: ACCOUNT_ID,
+        id: "host-one",
+        label: "Original",
+        hostKind: "cloud" as const,
+        baseUrl: "https://cloud.example",
+        deviceId: "device",
+        serverVersion: "2.0.0",
+        credentialRef: "ref",
+        now: 20,
+      }
+      let restore!: () => Promise<boolean>
+      if (operation === "switch") {
+        await registry.upsertCompanionTarget({ ...host, now: 10 })
+        await registry.activateTarget(ACCOUNT_ID, host.id, host.now, (undo) => {
+          restore = undo
+        })
+      } else {
+        await registry.upsertAndActivateCompanionTarget(host, undefined, (undo) => {
+          restore = undo
+        })
+      }
+      const renamed = await secondWindow.upsertCompanionTarget({ ...host, label: "Studio" })
+      expect(await restore()).toBe(true)
+      expect(await registry.getActiveTarget(ACCOUNT_ID)).toEqual(previous)
+      expect(await registry.listTargets(ACCOUNT_ID)).toContainEqual(renamed)
+    } finally {
+      secondWindow.close()
+      registry.close()
+    }
+  }
+)
+
+it.each([true, false])(
+  "restores the durable selection after interrupted pairing (prior selection: %s)",
+  async (hasPrevious) => {
+    const registry = new RuntimeTargetRegistry()
+    try {
+      const previous = hasPrevious ? await registry.ensureDefaultActiveTarget(ACCOUNT_ID, 5) : null
+      let restore!: () => Promise<boolean>
+      await registry.upsertAndActivateCompanionTarget(
+        {
+          accountId: ACCOUNT_ID,
+          id: "host-one",
+          label: "Host",
+          hostKind: "cloud",
+          baseUrl: "https://cloud.example",
+          deviceId: "device",
+          serverVersion: "2.0.0",
+          credentialRef: "ref",
+          now: 20,
+        },
+        () => true,
+        (undo) => {
+          restore = undo
+        }
+      )
+      expect(await restore()).toBe(true)
+      expect(await registry.getActiveTarget(ACCOUNT_ID)).toEqual(previous)
+      expect((await registry.listTargets(ACCOUNT_ID)).map((row) => row.id)).toEqual(
+        hasPrevious ? [previous!.id] : []
+      )
+    } finally {
+      registry.close()
+    }
+  }
+)
+
 it("does not allow the active target to be deleted", async () => {
   const registry = new RuntimeTargetRegistry()
   await registry.ensureDefaultActiveTarget(ACCOUNT_ID)

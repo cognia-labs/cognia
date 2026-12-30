@@ -1,10 +1,12 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import Dexie from "dexie"
+import { __resetSearchIndexerForTesting, hasPendingIndexWork } from "@/lib/chat/search/indexer"
+import { searchProjectionStores } from "@/lib/db/chat-search-text"
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { SyncDelta } from "../types"
-import { syncSessions } from "./sessions"
+import { dropMirroredSessions, syncSessions } from "./sessions"
 import { resolveBuiltInSkillSessionBinding } from "@/lib/skills/built-in/context"
 
 function transportFor(rows: unknown[]): Transport {
@@ -14,6 +16,33 @@ function transportFor(rows: unknown[]): Transport {
     subscribe: jest.fn(() => () => {}) as unknown as Transport["subscribe"],
   }
 }
+
+it.each([true, false])(
+  "queues removals only after the outermost transaction commits (abort: %s)",
+  async (abort) => {
+    const db = getDb()
+    const tables = [db.sessions, db.messages, db.chatDrafts, ...searchProjectionStores(db)]
+    await db.sessions.put({ id: "nested", title: "Nested", createdAt: 1, updatedAt: 1 })
+    __resetSearchIndexerForTesting()
+    try {
+      const write = db.transaction("rw", tables, async () => {
+        await db.transaction("rw", tables, async () => {
+          await dropMirroredSessions(db, ["nested"])
+          expect(hasPendingIndexWork()).toBe(false)
+        })
+        expect(hasPendingIndexWork()).toBe(false)
+        if (abort) throw new Error("revoked")
+      })
+      if (abort) await expect(write).rejects.toThrow("revoked")
+      else await write
+      expect(Boolean(await db.sessions.get("nested"))).toBe(abort)
+      expect(hasPendingIndexWork()).toBe(!abort)
+    } finally {
+      __resetSearchIndexerForTesting()
+      await db.sessions.delete("nested")
+    }
+  }
+)
 
 describe("syncSessions managed workspace boundary", () => {
   beforeEach(async () => {

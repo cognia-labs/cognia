@@ -15,7 +15,15 @@ import { isJoinableRoom } from "@/lib/signaling/crypto"
 import { DEFAULT_SIGNALING_URL, DEFAULT_STUN_SERVERS } from "@/lib/signaling/types"
 import { isCapacitor, isTauri } from "@/lib/platform/detect"
 import { unlessAborted } from "@/lib/utils/abort"
-import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import {
+  holdAccountSwitchUntil,
+  registerPendingAccountWriteFlusher,
+} from "@/lib/accounts/pending-write-flush"
+import { getAccountEpoch, isCurrentAccountEpoch } from "@/lib/accounts/switch-barrier"
+import {
+  getActiveRuntimeTargetContext,
+  getRuntimeTargetContextRevision,
+} from "@/lib/runtime/runtime-target-context"
 import {
   beginOperation,
   isAbortLikeError,
@@ -118,6 +126,66 @@ function runConfigLifecycle<T>(operation: () => Promise<T>): Promise<T> {
   const next = configLifecycleTail.then(operation, operation)
   configLifecycleTail = next.catch(() => {})
   return next
+}
+
+// Capture before joining the queue. A later operation may return to the same
+// Host, but it must not inherit work submitted by the previous selection.
+function capturePairingScope() {
+  const account = getAccountEpoch()
+  let revision = getRuntimeTargetContextRevision()
+  const ownsAccount = () => isCurrentAccountEpoch(account)
+  const current = () => ownsAccount() && revision === getRuntimeTargetContextRevision()
+  const assert = (valid = current()) => {
+    if (!valid) {
+      throw new CompanionError({
+        code: "account_scope_changed",
+        message: "The active account or Host changed during pairing.",
+        retryable: false,
+      })
+    }
+  }
+  // Only our own successful registration or detach can advance queued work.
+  const follow = (targetId: string | undefined) => {
+    const selected = getActiveRuntimeTargetContext()
+    assert(current() || (ownsAccount() && (!selected || selected.targetId === targetId)))
+    revision = getRuntimeTargetContextRevision()
+  }
+  return { ownsAccount, current, assert, follow }
+}
+
+type PairingScope = ReturnType<typeof capturePairingScope>
+let pendingMutation: { scope: PairingScope; saves?: { generation: number } } | null = null
+let suspendedScope: PairingScope | undefined
+
+export function isCompanionTransportSuspended(): boolean {
+  return suspendedScope?.current() ?? false
+}
+
+function runPairingMutation(
+  kind: "save" | "clear",
+  operation: (scope: PairingScope, active: () => boolean) => Promise<void>
+): Promise<void> {
+  const previous = pendingMutation?.scope.current() ? pendingMutation : null
+  const scope = previous?.scope ?? capturePairingScope()
+  // Consecutive saves can publish in order. A clear, reload or suspension
+  // ends that sequence even when the queued operations share a route.
+  const activation =
+    kind === "save" && previous?.saves?.generation === configGeneration
+      ? previous.saves
+      : { generation: configGeneration }
+  activation.generation = ++configGeneration
+  const entry = { scope, saves: kind === "save" ? activation : undefined }
+  pendingMutation = entry
+  const active = () => scope.current() && activation.generation === configGeneration
+  return runConfigLifecycle(async () => {
+    try {
+      await metadataWriteTail.catch(() => {})
+      scope.assert()
+      await operation(scope, active)
+    } finally {
+      if (pendingMutation === entry) pendingMutation = null
+    }
+  })
 }
 
 /** Monotonic pairing activation epoch; endpoint metadata leaves it unchanged. */
@@ -331,18 +399,14 @@ export async function issueCompanionSocketTicket(
 
 /** Read storage and prime the cache. Call once at app boot. Idempotent. */
 export async function hydrateCompanionConfig(): Promise<CompanionConfig | null> {
+  if (isCompanionTransportSuspended()) return null
   const generation = configGeneration
-  const scope = getActiveRuntimeTargetContext()
-  const canAttach = () => {
-    const current = getActiveRuntimeTargetContext()
-    return (
-      generation === configGeneration &&
-      scope?.accountId === current?.accountId &&
-      scope?.targetId === current?.targetId
-    )
-  }
+  const scope = capturePairingScope()
+  const canAttach = () =>
+    generation === configGeneration && scope.current() && !isCompanionTransportSuspended()
   return runConfigLifecycle(async () => {
     await metadataWriteTail.catch(() => {})
+    if (!canAttach()) return cachedConfig
     const stored = await companionStorage().load()
     if (!canAttach()) return cachedConfig
     let next: CompanionConfig | null
@@ -356,7 +420,7 @@ export async function hydrateCompanionConfig(): Promise<CompanionConfig | null> 
       if (!canAttach()) return cachedConfig
       throw error
     }
-    if (generation !== configGeneration) return cachedConfig
+    if (generation !== configGeneration || !scope.ownsAccount()) return cachedConfig
     const changed = next ? !isSameCompanionTarget(next, cachedConfig) : cachedConfig !== null
     if (changed) configGeneration += 1
     cachedConfig = next
@@ -371,49 +435,70 @@ export async function hydrateCompanionConfig(): Promise<CompanionConfig | null> 
     // `suspendCompanionTransport`). Mid-session callers re-hydrate for their own
     // reasons and must not tear down a live transport on a transient null.
     const activatedGeneration = configGeneration
-    if (cachedConfig)
-      await ensureWebCompanionTransport(() => activatedGeneration === configGeneration)
-    if (changed && activatedGeneration === configGeneration) notifyCompanionConfigChanged()
+    const active = () => activatedGeneration === configGeneration && scope.ownsAccount()
+    if (cachedConfig) await ensureWebCompanionTransport(active)
+    if (changed && active()) notifyCompanionConfigChanged()
     return cachedConfig
   })
 }
 
 export async function saveCompanionConfig(config: CompanionConfig): Promise<void> {
-  const generation = ++configGeneration
-  return runConfigLifecycle(async () => {
-    await metadataWriteTail.catch(() => {})
+  return runPairingMutation("save", async (scope, active) => {
     const storage = companionStorage()
     const previousStored = isPlainBrowser() ? await storage.load() : null
-    const nextConfig = await attachWebRuntimeTarget(config, false, false)
-    await storage.save(nextConfig)
-    try {
-      await registerWebRuntimeTarget(nextConfig)
-    } catch (error) {
-      // Secure persistence and the runtime target registry live in different
-      // stores. Compensate the first write if the second cannot commit so a
-      // failed pair never appears as a target with unusable runtime state.
+    scope.assert()
+    const nextConfig = await attachWebRuntimeTarget(config, false, false, scope.current)
+    scope.assert()
+    // With no mounted target, registration can establish the captured account's
+    // first route. A lock invalidates it even if the same account reopens.
+    const canRegister = () =>
+      scope.current() || (scope.ownsAccount() && !getActiveRuntimeTargetContext())
+    let restore = async () => {
       if (storage.remove) await storage.remove(nextConfig)
+      if (!scope.current()) return
       if (previousStored) await storage.save(previousStored)
       else if (!storage.remove) await storage.clear()
-      throw error
     }
-    if (generation !== configGeneration) return
+    const saving = storage.save(nextConfig, (undo) => {
+      restore = undo
+    })
+    let restoring: Promise<void> | undefined
+    const rollback = () => (restoring ??= restore())
+    // Mount also drains pending writes. Only a lock revokes the account and
+    // needs to undo an unconfirmed pairing before the vault closes.
+    const unregister = registerPendingAccountWriteFlusher(async () => {
+      await saving
+      if (!scope.ownsAccount()) await rollback()
+    })
+    try {
+      await saving
+      try {
+        scope.assert(canRegister())
+        await registerWebRuntimeTarget(nextConfig, canRegister)
+        scope.follow(nextConfig.targetId)
+      } catch (error) {
+        await rollback()
+        throw error
+      }
+    } finally {
+      unregister()
+    }
+    if (!active()) return
+    suspendedScope = undefined
     cachedConfig = nextConfig
-    await activateWebCompanionTransport()
-    notifyCompanionConfigChanged()
+    await activateWebCompanionTransport(active)
+    if (active()) notifyCompanionConfigChanged()
   })
 }
 
 export async function clearCompanionConfig(): Promise<void> {
-  const generation = ++configGeneration
   const previous = cachedConfig
   cachedConfig = null
-  return runConfigLifecycle(async () => {
-    await metadataWriteTail.catch(() => {})
+  return runPairingMutation("clear", async (scope, active) => {
     try {
-      await companionStorage().clear()
+      await holdAccountSwitchUntil(companionStorage().clear())
     } catch (error) {
-      if (configGeneration === generation && cachedConfig === null) {
+      if (active() && cachedConfig === null) {
         cachedConfig = previous
       }
       throw error
@@ -425,10 +510,12 @@ export async function clearCompanionConfig(): Promise<void> {
           import("./transport-instance"),
           import("./transport-web"),
         ])
-      await detachActiveCompanionRuntimeTarget()
+      scope.assert()
+      const detached = await detachActiveCompanionRuntimeTarget()
+      scope.follow(detached?.id)
       setTransport(new WebStubTransport())
     }
-    notifyCompanionConfigChanged()
+    if (active()) notifyCompanionConfigChanged()
   })
 }
 
@@ -443,23 +530,28 @@ export async function reloadCompanionConfigForActiveTarget(options?: {
 }): Promise<CompanionConfig | null> {
   if (isTauri()) return loadCompanionConfig()
   const generation = ++configGeneration
+  const scope = capturePairingScope()
+  const active = () => generation === configGeneration && scope.current()
   return runConfigLifecycle(async () => {
     await metadataWriteTail.catch(() => {})
+    if (!active()) return cachedConfig
     const next = await companionStorage().load()
-    if (generation !== configGeneration) return cachedConfig
+    if (!active()) return cachedConfig
+    suspendedScope = undefined
     cachedConfig = next
     if (isPlainBrowser() || isCapacitor()) {
       if (cachedConfig) {
-        await activateWebCompanionTransport()
+        await activateWebCompanionTransport(active)
       } else {
         const [{ setTransport }, { WebStubTransport }] = await Promise.all([
           import("./transport-instance"),
           import("./transport-web"),
         ])
+        if (!active()) return cachedConfig
         setTransport(isCapacitor() ? new CompanionTransport() : new WebStubTransport())
       }
     }
-    if (options?.notify !== false) notifyCompanionConfigChanged()
+    if (active() && options?.notify !== false) notifyCompanionConfigChanged()
     return cachedConfig
   })
 }
@@ -470,6 +562,8 @@ export async function reloadCompanionConfigForActiveTarget(options?: {
  * later explicit activation succeeds.
  */
 export async function suspendCompanionTransport(): Promise<void> {
+  // A preceding registration may still finish mounting its selected Host.
+  suspendedScope = pendingMutation?.scope.current() ? pendingMutation.scope : capturePairingScope()
   configGeneration += 1
   cachedConfig = null
   return runConfigLifecycle(async () => {
@@ -486,6 +580,7 @@ export async function suspendCompanionTransport(): Promise<void> {
 
 /** Test-only — reset the cache between cases. */
 export function __resetCompanionConfigCacheForTests(): void {
+  suspendedScope = undefined
   configGeneration += 1
   cachedConfig = null
 }
@@ -538,9 +633,10 @@ async function registerWebRuntimeTarget(
   if (!registered && !isCurrent()) throw new Error("Companion hydration cancelled")
 }
 
-async function activateWebCompanionTransport(): Promise<void> {
+async function activateWebCompanionTransport(isCurrent: () => boolean): Promise<void> {
   if (isTauri()) return
   const { setTransport } = await import("./transport-instance")
+  if (!isCurrent()) return
   setTransport((cachedConfig && retainedRouteTransport(cachedConfig)) || new CompanionTransport())
 }
 

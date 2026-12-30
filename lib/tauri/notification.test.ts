@@ -6,6 +6,12 @@ import {
   onNotificationAction,
 } from "./notification"
 
+const mockLocalCall = jest.fn()
+jest.mock("./transport-instance", () => ({
+  ...jest.requireActual("./transport-instance"),
+  localTransport: { call: (...args: unknown[]) => mockLocalCall(...args) },
+}))
+
 const mockOnAction = jest.fn()
 jest.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: jest.fn(),
@@ -147,27 +153,49 @@ describe("lib/tauri/notification", () => {
   })
 
   describe("notify", () => {
-    it("is a no-op outside Tauri", async () => {
-      await notify("hi")
+    afterEach(() => {
       expect(mockedSend).not.toHaveBeenCalled()
     })
 
-    it("calls sendNotification with a string in Tauri", async () => {
+    it("is a no-op outside Tauri", async () => {
+      await notify("hi")
+      expect(mockLocalCall).not.toHaveBeenCalled()
+    })
+
+    it("submits a string as a notification title on the local device", async () => {
       setTauri(true)
       await notify("hello")
-      expect(mockedSend).toHaveBeenCalledWith("hello")
+      expect(mockLocalCall).toHaveBeenCalledWith("plugin:notification|notify", {
+        options: { title: "hello" },
+      })
     })
 
-    it("calls sendNotification with an Options object in Tauri", async () => {
+    it("preserves desktop notification options and the action route", async () => {
       setTauri(true)
-      const opts = { title: "T", body: "B" }
+      const opts = { title: "T", body: "B", sound: "", extra: { route: "/scheduler" } }
       await notify(opts)
-      expect(mockedSend).toHaveBeenCalledWith(opts)
+      expect(mockLocalCall).toHaveBeenCalledWith("plugin:notification|notify", { options: opts })
     })
 
-    it("logs and rethrows errors from sendNotification so deliveredVia stays honest (N06)", async () => {
+    it("waits for the host response and propagates a late rejection", async () => {
       setTauri(true)
-      mockedSend.mockImplementation(() => {
+      let rejectHost!: (error: Error) => void
+      mockLocalCall.mockImplementationOnce(
+        () =>
+          new Promise<void>((_, reject) => {
+            rejectHost = reject
+          })
+      )
+      const request = notify("notice")
+      expect(mockLocalCall).toHaveBeenCalledTimes(1)
+      const error = new Error("host rejected the notification")
+      rejectHost(error)
+      await expect(request).rejects.toBe(error)
+    })
+
+    it("logs and rethrows host errors so deliveredVia stays honest (N06)", async () => {
+      setTauri(true)
+      mockLocalCall.mockImplementationOnce(() => {
         throw new Error("notif boom")
       })
       await expect(notify("x")).rejects.toThrow("notif boom")

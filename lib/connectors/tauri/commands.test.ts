@@ -5,6 +5,11 @@
  * __mocks__/tauri-api.js, which exports `invoke: jest.fn()`.
  */
 import { invoke } from "@tauri-apps/api/core"
+import {
+  activeDatabaseName,
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+} from "@/lib/db/schema"
 import requestSchemas from "@/protocol/companion-request-schemas.json"
 import Ajv from "ajv"
 import { onCredentialsRotated } from "@/lib/connectors/credentials-events"
@@ -132,6 +137,10 @@ import {
   connectorsRuntimeLeaseRenew,
   connectorsRuntimeLeaseRelease,
   connectorsAttachmentFetch,
+  connectorsAttachmentList,
+  connectorsAttachmentDelete,
+  connectorsAttachmentEvictAdapter,
+  connectorsAttachmentEnforceBudget,
   connectorsAttachmentRead,
   connectorsMediaUpload,
   connectorsDiscordUpload,
@@ -590,6 +599,71 @@ describe("connectorsLarkCallbackRespond", () => {
 // Task 24 — attachment cache
 // ---------------------------------------------------------------------------
 
+it("partitions native attachment upkeep by the same account and runtime as the index", async () => {
+  const key = "a".repeat(64)
+  const blobs = new Map<string, Set<string>>()
+  const report = { deleted: [], failed: [], freedBytes: 0 }
+  mockInvoke.mockImplementation(async (command, args) => {
+    const scope = args?.cacheScope ?? "shared"
+    const files = blobs.get(scope) ?? new Set<string>()
+    blobs.set(scope, files)
+    switch (command) {
+      case "connectors_attachment_fetch":
+        files.add(key)
+        return { cacheKey: key }
+      case "connectors_attachment_read":
+        return files.has(key) ? "AQ==" : null
+      case "connectors_attachment_list":
+        return [...files].map((cacheKey) => ({ cacheKey, cacheScope: scope }))
+      case "connectors_attachment_delete":
+      case "connectors_attachment_evict_adapter":
+      case "connectors_attachment_enforce_budget":
+        files.clear()
+        return report
+      default:
+        throw new Error(command)
+    }
+  })
+  try {
+    activateAccountDatabase("owner-a", "desktop")
+    const first = activeDatabaseName()
+    await connectorsAttachmentFetch("shared-id", "ref", "https://example.com/file")
+    for (const [owner, runtime] of [
+      ["owner-b", "desktop"],
+      ["owner-a", "remote"],
+    ]) {
+      activateAccountDatabase(owner, runtime)
+      expect(activeDatabaseName()).not.toBe(first)
+      expect(await connectorsAttachmentList()).toEqual([])
+      expect(await connectorsAttachmentRead("shared-id", "ref", 1)).toBeNull()
+      await connectorsAttachmentDelete([key])
+      await connectorsAttachmentEvictAdapter("shared-id")
+      await connectorsAttachmentEnforceBudget(0)
+      expect(mockInvoke).toHaveBeenLastCalledWith("connectors_attachment_enforce_budget", {
+        maxTotalBytes: 0,
+        cacheScope: activeDatabaseName(),
+      })
+    }
+    activateAccountDatabase("owner-a", "desktop")
+    expect(await connectorsAttachmentRead("shared-id", "ref", 1)).toBe("AQ==")
+    expect(await connectorsAttachmentList()).toMatchObject([{ cacheKey: key }])
+  } finally {
+    mockInvoke.mockReset()
+    clearAccountDatabaseSelection()
+  }
+})
+
+it("excludes rows without a matching partition from automatic orphan cleanup", async () => {
+  mockInvoke.mockResolvedValueOnce([
+    { cacheKey: "legacy" },
+    { cacheKey: "foreign", cacheScope: "other" },
+    { cacheKey: "own", cacheScope: activeDatabaseName() },
+  ])
+  expect(await connectorsAttachmentList()).toEqual([
+    { cacheKey: "own", cacheScope: activeDatabaseName() },
+  ])
+})
+
 describe("connectorsAttachmentFetch", () => {
   it("invokes connectors_attachment_fetch and returns AttachmentRef", async () => {
     const expectedRef: AttachmentRef = {
@@ -609,6 +683,7 @@ describe("connectorsAttachmentFetch", () => {
     )
     expect(result).toEqual(expectedRef)
     expect(mockInvoke).toHaveBeenCalledWith("connectors_attachment_fetch", {
+      cacheScope: activeDatabaseName(),
       adapterId: "tg-personal",
       remoteRef: "file/BQACAgIA123",
       sourceUrl: "https://cdn.example.com/file.jpg",
@@ -635,6 +710,7 @@ describe("connectorsAttachmentFetch", () => {
       headers
     )
     expect(mockInvoke).toHaveBeenCalledWith("connectors_attachment_fetch", {
+      cacheScope: activeDatabaseName(),
       adapterId: "mx-1",
       remoteRef: "mxc://matrix.org/media",
       sourceUrl: "https://matrix.org/_matrix/client/v1/media/download/matrix.org/media",
@@ -649,6 +725,7 @@ describe("connectorsAttachmentRead", () => {
     const result = await connectorsAttachmentRead("mx-1", "mxc://matrix.org/media", 1024)
     expect(result).toBe("aGVsbG8=")
     expect(mockInvoke).toHaveBeenCalledWith("connectors_attachment_read", {
+      cacheScope: activeDatabaseName(),
       adapterId: "mx-1",
       remoteRef: "mxc://matrix.org/media",
       maxBytes: 1024,
@@ -857,6 +934,7 @@ describe("Matrix crypto command wrappers", () => {
       remoteRef: file.url,
     })
     expect(mockInvoke).toHaveBeenLastCalledWith("connectors_matrix_encrypted_media_fetch", {
+      cacheScope: activeDatabaseName(),
       req: fetch,
     })
   })

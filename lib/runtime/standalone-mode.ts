@@ -11,7 +11,8 @@
 import { detectPlatform } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { setRuntimeSnapshot } from "./runtime-snapshot-store"
+import { restartMobileHostBindings } from "@/lib/companion/mobile-host-binding-lifecycle"
+import { getActiveRuntimeTargetContext } from "./runtime-target-context"
 import { isStandaloneRuntimeTarget, resolveRuntimeTarget } from "./runtime-target"
 
 export type MobileRuntimeMode = "paired" | "standalone"
@@ -28,20 +29,17 @@ export function useMobileRuntimeMode(): MobileRuntimeMode | undefined {
 
 /** Persist the mobile runtime mode (onboarding chooser / settings toggle). */
 export async function setMobileRuntimeMode(mode: MobileRuntimeMode): Promise<void> {
+  const accountId = getActiveRuntimeTargetContext()?.accountId
   await useSettingsStore.getState().save({ mobileRuntimeMode: mode })
-  if (mode === "standalone") {
-    setRuntimeSnapshot({
-      target: { id: "mobile-standalone", kind: "standalone", platform: "mobile" },
-      vaultState: "unavailable",
-      connectionState: "offline",
-    })
-  }
+  if (accountId !== getActiveRuntimeTargetContext()?.accountId) return
+  const rebound = restartMobileHostBindings({ accountId, mode })
   // Which Host this phone works with follows from the mode. Whatever is bound to
   // one is bound at boot and binds again on this event; without it the choice
   // only took effect on the next launch.
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event("cognia:companion-config-changed"))
   }
+  await rebound
 }
 
 /**

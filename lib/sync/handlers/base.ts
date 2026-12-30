@@ -42,6 +42,11 @@ export interface SyncHandlerOptions<TRow extends { id: string }> {
    * Called once per slice, like {@link applyRows}.
    */
   applyDeletes?: (ids: string[], assertCurrent: () => void) => Promise<void>
+  afterApply?: (
+    rows: readonly TRow[],
+    removed: readonly string[],
+    assertCurrent: () => void
+  ) => Promise<void>
   /** The other stores {@link applyDeletes} writes, for the transaction a rebuild calls it in. */
   relatedTables?: readonly string[]
   /** Override the write slice size (tests). */
@@ -79,6 +84,10 @@ function rowTime(row: object): number | undefined {
   const time = updatedAt ?? importedAt ?? ts ?? createdAt
   return time === undefined ? undefined : new Date(time).getTime()
 }
+
+// Replaying a failed page recovers wire tombstones, but an eviction computed
+// during a rebuild vanishes from Dexie before the runtime can acknowledge it.
+const pendingEvictions = new WeakMap<Set<string>, { table: object; ids: string[] }>()
 
 /**
  * Free the unique values `rows` bring, where a copy of a row the Host no longer
@@ -291,6 +300,7 @@ export async function runSyncHandler<TRow extends { id: string }>(
         await deleteSlice(slice as string[], assertCurrent)
         assertCurrent()
       })
+      let removed = delta.deleted_ids
       if (rebuild) {
         const key = t.schema.primKey.keyPath as string
         const keyOf = (row: object) => String((row as Record<string, unknown>)[key])
@@ -301,20 +311,35 @@ export async function runSyncHandler<TRow extends { id: string }>(
           // made here, and one whose time moved was edited here. Check and
           // remove in one transaction so an edit cannot land in between.
           const stores = [t, ...(opts.relatedTables ?? []).map((name) => t.db.table(name))]
-          applied += await t.db.transaction("rw", stores, async () => {
+          const pending = pendingEvictions.get(rebuild)
+          const retry = pending?.table === t ? new Set(pending.ids) : undefined
+          const evicted = await t.db.transaction("rw", stores, async () => {
             assertCurrent()
             const stale = await t
               .filter((row) => {
+                retry?.delete(keyOf(row))
                 const stamp = (row as TRow & { syncedFromHostAt?: number }).syncedFromHostAt
                 return stamp !== undefined && stamp === rowTime(row) && !rebuild.has(keyOf(row))
               })
               .primaryKeys()
             if (stale.length) await deleteSlice(stale, assertCurrent)
             assertCurrent()
-            return stale.length
+            return stale
           })
+          applied += evicted.length
+          if (opts.afterApply && (evicted.length || retry?.size)) {
+            const ids = retry ? [...retry, ...evicted] : evicted
+            pendingEvictions.set(rebuild, { table: t, ids })
+            removed = [...new Set([...removed, ...ids])]
+          }
         }
       }
+      if (opts.afterApply && !deferred && (upserts.length || removed.length)) {
+        assertCurrent()
+        await opts.afterApply(upserts, removed, assertCurrent)
+        assertCurrent()
+      }
+      if (rebuild && !delta.has_more && !deferred) pendingEvictions.delete(rebuild)
     } catch (err: unknown) {
       try {
         assertCurrent()

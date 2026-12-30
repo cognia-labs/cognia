@@ -1,4 +1,5 @@
 /** @jest-environment jsdom */
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import type {
   ItemContactGuard,
   ItemOwnerRemoteHost,
@@ -76,6 +77,50 @@ beforeEach(() => {
   rows.clear()
   call.mockReset()
   host()
+})
+
+describe("T005 contact guard account ownership", () => {
+  afterEach(() => clearAccountDatabaseSelection())
+
+  it.each(["set", "renew"])("stops a %s while reading the old Host", async (action) => {
+    const original = { windowMs: HOUR, sentAt: 1, state: "active" as const }
+    seed("t", original)
+    call.mockImplementationOnce(async () => {
+      activateAccountDatabase("contact-guard-b")
+      seed("t", original)
+      return {}
+    })
+    if (action === "set")
+      await expect(setContactGuard("t", HOUR, { now })).rejects.toHaveProperty(
+        "code",
+        "database_scope_changed"
+      )
+    else await renewContactGuards({ now })
+    expect(leaseCalls()).toEqual([])
+    expect(guardOf()).toEqual(original)
+  })
+
+  it.each(["set", "unsupported", "renew"])(
+    "ignores the old Host's late %s answer for a matching task and stamp",
+    async (action) => {
+      const pending = { windowMs: HOUR, sentAt: NOW, state: "pending" as const }
+      seed("t", { ...pending, sentAt: 1 })
+      host(() => {
+        activateAccountDatabase("contact-guard-b")
+        seed("t", pending)
+        if (action === "unsupported") throw new Error("unknown command")
+        return true
+      })
+      if (action === "renew") await renewContactGuards({ now })
+      else
+        await expect(setContactGuard("t", HOUR, { now })).rejects.toHaveProperty(
+          "code",
+          "database_scope_changed"
+        )
+      expect(leaseCalls()).toHaveLength(1)
+      expect(guardOf()).toEqual(pending)
+    }
+  )
 })
 
 describe("setContactGuard", () => {

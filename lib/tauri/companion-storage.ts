@@ -112,7 +112,11 @@ export interface CompanionConfig {
 
 export interface CompanionConfigStorage {
   load(): Promise<CompanionConfig | null>
-  save(config: CompanionConfig): Promise<void>
+  /** The runtime registry can still reject a pairing after its storage write commits. */
+  save(
+    config: CompanionConfig,
+    captureRollback?: (restore: () => Promise<void>) => void
+  ): Promise<void>
   /** Change an existing public record without rewriting credentials or selecting it. */
   updateMetadata?(config: CompanionConfig, isCurrent: () => boolean): Promise<boolean>
   clear(): Promise<void>

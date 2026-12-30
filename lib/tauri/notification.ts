@@ -4,10 +4,10 @@ import * as tauriNotificationPlugin from "@tauri-apps/plugin-notification"
 import {
   isPermissionGranted,
   requestPermission,
-  sendNotification as sendNative,
   type Options,
 } from "@tauri-apps/plugin-notification"
 import { isTauri } from "@/lib/tauri"
+import { localTransport } from "./transport-instance"
 import { loggers } from "@cognia/logging"
 
 const tauriLog = loggers.native.child("tauri")
@@ -45,15 +45,13 @@ export async function ensureNotificationPermission(): Promise<"granted" | "denie
   }
 }
 
-/**
- * Send a native OS notification. Silently degrades to a no-op outside Tauri;
- * inside Tauri, logs and rethrows failures so callers (`notify()`'s
- * `deliveredVia` ledger) do not falsely record `"os"` as delivered (N06).
- */
+/** The plugin's JS helper returns void. Await its local command so the
+ * delivery receipt reflects host acknowledgement, not banner visibility. */
 export async function notify(opts: Options | string): Promise<void> {
   if (!isTauri()) return
   try {
-    await Promise.resolve(sendNative(opts))
+    const options = typeof opts === "string" ? { title: opts } : opts
+    await localTransport.call<void>("plugin:notification|notify", { options })
   } catch (err) {
     tauriLog.warn("notify failed", { error: err })
     throw err

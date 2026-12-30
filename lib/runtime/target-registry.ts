@@ -41,6 +41,9 @@ export interface ActiveRuntimeTargetRecord {
   updatedAt: number
 }
 
+export type RestoreRuntimeTargetSelection = () => Promise<boolean>
+type SelectionObserver = (restore: RestoreRuntimeTargetSelection) => void
+
 class RuntimeTargetRegistryDB extends Dexie {
   targets!: Table<RuntimeTargetRecord, [string, string]>
   activeTargets!: Table<ActiveRuntimeTargetRecord, string>
@@ -134,65 +137,95 @@ export class RuntimeTargetRegistry {
     const localAccountId = assertAccountId(input.accountId)
     const id = assertTargetId(input.id)
     const now = input.now ?? Date.now()
-    const existing = await this.db.targets.get([localAccountId, id])
-    const row: RuntimeTargetRecord = {
-      accountId: localAccountId,
-      id,
-      kind: "companion",
-      label: normalizeLabel(input.label),
-      hostKind: input.hostKind,
-      baseUrl: normalizeHttpsUrl(input.baseUrl),
-      deviceId: input.deviceId,
-      serverVersion: input.serverVersion,
-      serverFingerprint: input.serverFingerprint,
-      credentialRef: input.credentialRef,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-      lastUsedAt: existing?.lastUsedAt ?? now,
-    }
-    await this.db.targets.put(row)
-    return row
+    return this.db.transaction("rw", this.db.targets, async () => {
+      const existing = await this.db.targets.get([localAccountId, id])
+      const row = companionTargetRow(input, localAccountId, id, now, existing)
+      if (existing) {
+        row.updatedAt = Math.max(now, existing.updatedAt + 1)
+        row.lastUsedAt = existing.lastUsedAt
+      }
+      await this.db.targets.put(row)
+      return row
+    })
   }
 
   /** Atomically write and activate a Companion target for a completed pair. */
   async upsertAndActivateCompanionTarget(
     input: UpsertCompanionTargetInput,
-    isCurrent?: () => boolean
+    isCurrent?: () => boolean,
+    onCommitted?: SelectionObserver
   ): Promise<RuntimeTargetRecord> {
     const localAccountId = assertAccountId(input.accountId)
     const id = assertTargetId(input.id)
     const now = input.now ?? Date.now()
-    let activated: RuntimeTargetRecord | undefined
-    await this.db.transaction("rw", this.db.targets, this.db.activeTargets, async () => {
-      const existing = await this.db.targets.get([localAccountId, id])
-      if (isCurrent && !isCurrent()) throw new Error("Runtime target activation cancelled")
-      activated = companionTargetRow(input, localAccountId, id, now, existing)
-      await this.db.targets.put(activated)
-      await this.db.activeTargets.put({ accountId: localAccountId, targetId: id, updatedAt: now })
-      // Throwing within the transaction rolls both writes back together.
-      if (isCurrent && !isCurrent()) throw new Error("Runtime target activation cancelled")
-    })
-    return activated as RuntimeTargetRecord
+    const selection = await this.db.transaction(
+      "rw",
+      this.db.targets,
+      this.db.activeTargets,
+      async () => {
+        const existing = await this.db.targets.get([localAccountId, id])
+        if (isCurrent && !isCurrent()) throw new Error("Runtime target activation cancelled")
+        const activated = companionTargetRow(input, localAccountId, id, now, existing)
+        const result = await this.writeSelection(activated, existing)
+        // Throwing within the transaction rolls both writes back together.
+        if (isCurrent && !isCurrent()) throw new Error("Runtime target activation cancelled")
+        return result
+      }
+    )
+    onCommitted?.(selection.restore)
+    return selection.activated
   }
 
   async activateTarget(
     localAccountId: string,
     targetId: string,
-    now = Date.now()
+    now = Date.now(),
+    onCommitted?: SelectionObserver
   ): Promise<RuntimeTargetRecord> {
     assertAccountId(localAccountId)
     assertTargetId(targetId)
-    let activated: RuntimeTargetRecord | undefined
-    await this.db.transaction("rw", this.db.targets, this.db.activeTargets, async () => {
-      const target = await this.db.targets.get([localAccountId, targetId])
-      if (!target) {
-        throw new Error(`Runtime target ${targetId} does not exist for account ${localAccountId}.`)
+    const selection = await this.db.transaction(
+      "rw",
+      this.db.targets,
+      this.db.activeTargets,
+      async () => {
+        const target = await this.db.targets.get([localAccountId, targetId])
+        if (!target) {
+          throw new Error(
+            `Runtime target ${targetId} does not exist for account ${localAccountId}.`
+          )
+        }
+        return this.writeSelection({ ...target, updatedAt: now, lastUsedAt: now }, target)
       }
-      activated = { ...target, updatedAt: now, lastUsedAt: now }
-      await this.db.targets.put(activated)
-      await this.db.activeTargets.put({ accountId: localAccountId, targetId, updatedAt: now })
-    })
-    return activated as RuntimeTargetRecord
+    )
+    onCommitted?.(selection.restore)
+    return selection.activated
+  }
+
+  private async writeSelection(activated: RuntimeTargetRecord, before?: RuntimeTargetRecord) {
+    const { accountId, id } = activated
+    const previous = await this.db.activeTargets.get(accountId)
+    // Multiple windows may select A → B → A within the same millisecond.
+    const updatedAt = Math.max(activated.updatedAt, (previous?.updatedAt ?? -1) + 1)
+    await this.db.targets.put(activated)
+    await this.db.activeTargets.put({ accountId, targetId: id, updatedAt })
+    const restore = () =>
+      this.db.transaction("rw", this.db.targets, this.db.activeTargets, async () => {
+        const pointer = await this.db.activeTargets.get(accountId)
+        if (pointer?.targetId !== id || pointer.updatedAt !== updatedAt) return false
+        const row = await this.db.targets.get([accountId, id])
+        if (row?.updatedAt === activated.updatedAt) {
+          if (before) await this.db.targets.put(before)
+          else await this.db.targets.delete([accountId, id])
+        }
+        if (previous && (await this.db.targets.get([accountId, previous.targetId]))) {
+          await this.db.activeTargets.put({ ...previous, updatedAt: updatedAt + 1 })
+          return true
+        }
+        await this.db.activeTargets.delete(accountId)
+        return !previous
+      })
+    return { activated, restore }
   }
 
   async ensureDefaultActiveTarget(

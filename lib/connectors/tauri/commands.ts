@@ -15,6 +15,7 @@
  * three hosts.
  */
 import { invoke } from "@tauri-apps/api/core"
+import { activeDatabaseName } from "@/lib/db/schema"
 import { transport } from "@/lib/tauri/transport-instance"
 import {
   connectorCommandsNeedTransport,
@@ -146,6 +147,7 @@ export interface AttachmentRef {
 
 /** One envelope in a cache listing — the input to orphan sweeps. */
 export interface AttachmentEntry {
+  cacheScope: string
   cacheKey: string
   sizeBytes: number
   createdAt: number
@@ -650,6 +652,10 @@ export async function connectorsOnebotProbe(): Promise<OnebotLiveClient[]> {
 // Task 24 — attachment cache
 // ---------------------------------------------------------------------------
 
+function invokeAttachment<T>(command: string, args: Record<string, unknown>) {
+  return invoker<T>(command, { ...args, cacheScope: activeDatabaseName() })
+}
+
 /**
  * Fetch (or serve from cache) one attachment. Rust owns TTL enforcement: an
  * entry past `expiresAt` is re-fetched rather than served, so callers must not
@@ -665,7 +671,7 @@ export async function connectorsAttachmentFetch(
   headers?: Record<string, string>,
   ttlMs?: number
 ): Promise<AttachmentRef> {
-  return invoker<AttachmentRef>("connectors_attachment_fetch", {
+  return invokeAttachment<AttachmentRef>("connectors_attachment_fetch", {
     adapterId,
     remoteRef,
     sourceUrl,
@@ -676,28 +682,32 @@ export async function connectorsAttachmentFetch(
 
 /** List every readable cache envelope, for orphan reconciliation. */
 export async function connectorsAttachmentList(): Promise<AttachmentEntry[]> {
-  return invoker<AttachmentEntry[]>("connectors_attachment_list")
+  const cacheScope = activeDatabaseName()
+  const entries = await invoker<AttachmentEntry[]>("connectors_attachment_list", { cacheScope })
+  return entries.filter((entry) => entry.cacheScope === cacheScope)
 }
 
 /** Batch-delete cache entries by key. */
 export async function connectorsAttachmentDelete(
   cacheKeys: string[]
 ): Promise<AttachmentCleanupReport> {
-  return invoker<AttachmentCleanupReport>("connectors_attachment_delete", { cacheKeys })
+  return invokeAttachment<AttachmentCleanupReport>("connectors_attachment_delete", { cacheKeys })
 }
 
 /** Drop every cached attachment belonging to one adapter instance. */
 export async function connectorsAttachmentEvictAdapter(
   adapterId: string
 ): Promise<AttachmentCleanupReport> {
-  return invoker<AttachmentCleanupReport>("connectors_attachment_evict_adapter", { adapterId })
+  return invokeAttachment<AttachmentCleanupReport>("connectors_attachment_evict_adapter", {
+    adapterId,
+  })
 }
 
 /** Reap expired entries and enforce the total-bytes ceiling (LRU first). */
 export async function connectorsAttachmentEnforceBudget(
   maxTotalBytes: number
 ): Promise<AttachmentCleanupReport> {
-  return invoker<AttachmentCleanupReport>("connectors_attachment_enforce_budget", {
+  return invokeAttachment<AttachmentCleanupReport>("connectors_attachment_enforce_budget", {
     maxTotalBytes,
   })
 }
@@ -713,7 +723,7 @@ export async function connectorsAttachmentRead(
   remoteRef: string,
   maxBytes: number
 ): Promise<string | null> {
-  return invoker<string | null>("connectors_attachment_read", {
+  return invokeAttachment<string | null>("connectors_attachment_read", {
     adapterId,
     remoteRef,
     maxBytes,
@@ -910,7 +920,7 @@ export async function connectorsMatrixEncryptedMediaUpload(
 export async function connectorsMatrixEncryptedMediaFetch(
   req: MatrixEncryptedMediaFetchRequest
 ): Promise<AttachmentRef> {
-  return invoker<AttachmentRef>("connectors_matrix_encrypted_media_fetch", { req })
+  return invokeAttachment<AttachmentRef>("connectors_matrix_encrypted_media_fetch", { req })
 }
 
 // ---------------------------------------------------------------------------

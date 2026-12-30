@@ -3,6 +3,12 @@
  */
 
 import "fake-indexeddb/auto"
+import { waitFor } from "@testing-library/dom"
+
+jest.mock("@/lib/runtime/document-navigation", () => ({
+  __esModule: true,
+  ...jest.requireActual("@/lib/runtime/document-navigation"),
+}))
 
 /** Lets a test move the client onto a different host mid-run. */
 let companionConfig: { deviceId: string; targetId?: string; accountId?: string } | null = null
@@ -13,10 +19,24 @@ jest.mock("@/lib/tauri/transport-companion", () => ({
 }))
 
 import { createResyncNotice } from "@/lib/tauri/resync-coordinator"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type { TransportTier } from "@/lib/tauri/transport-companion"
 import type { Transport } from "@/lib/tauri/transport-types"
 
-import { getDb, whenSeeded } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  getDb,
+  whenSeeded,
+} from "@/lib/db/schema"
 import { enqueueOutbound } from "@/lib/db/outbound-jobs"
 
 import {
@@ -482,6 +502,22 @@ describe("runStagedSyncDown", () => {
       expect(run.memories).toHaveBeenCalledTimes(1)
     })
 
+    it("does not let a revoked recovery take over live background stages", async () => {
+      const { handlers, openMessages, run } = hostWithVersion()
+      const transport = makeTransport()
+      const current = runStagedSyncDown({ transport, handlers })
+      await current.critical
+      const expired = new AbortController()
+      expired.abort()
+      const late = runStagedSyncDown({ transport, handlers, signal: expired.signal })
+      openMessages()
+      await expect(late.critical).resolves.toMatchObject([{ ok: false }])
+      await expect(late.whenComplete).resolves.toHaveLength(1)
+      await expect(current.whenComplete).resolves.toHaveLength(3)
+      expect(run.sessions).toHaveBeenCalledTimes(1)
+      expect(run.memories).toHaveBeenCalledTimes(1)
+    })
+
     it("does not join critical tables still being read from before the gap", async () => {
       const { host, read, handlers, openMessages } = hostWithVersion()
       const transport = makeTransport()
@@ -541,6 +577,40 @@ describe("SYNC_HANDLER_TABLES registry", () => {
 })
 
 describe("runSyncDown", () => {
+  it("does not apply a late sync page from a retired document", async () => {
+    await whenSeeded()
+    const navigation = await import("@/lib/runtime/document-navigation")
+    const owner = new AbortController()
+    const current = jest.spyOn(navigation, "getDocumentNavigation").mockReturnValue({
+      signal: owner.signal,
+      wait: () => undefined,
+    })
+    const t = makeTransport()
+    const id = "retired-document-session"
+    ;(t.call as jest.Mock).mockImplementation(async () => {
+      owner.abort()
+      return {
+        rows: [{ id, title: "late", createdAt: 1, updatedAt: 1 }],
+        deleted_ids: [],
+        next_since: 1,
+      }
+    })
+    const run = () =>
+      runSyncDown({
+        transport: t,
+        handlers: [{ table: "sessions", run: syncSessions }],
+        only: ["sessions"],
+      })
+    try {
+      expect((await run())[0].ok).toBe(false)
+      expect(await getDb().sessions.get(id)).toBeUndefined()
+      expect((await run())[0].ok).toBe(false)
+      expect(t.call).toHaveBeenCalledTimes(1)
+    } finally {
+      current.mockRestore()
+    }
+  })
+
   it("fences a delayed real apply across A to B to A even when the database is unchanged", async () => {
     await whenSeeded()
     companionConfig = { deviceId: "identity-a", targetId: "host-a" }
@@ -1073,22 +1143,16 @@ describe("installForegroundSync", () => {
     const handlers = [{ table: "characters" as const, run: handler }]
 
     const teardown = installForegroundSync({ transport, handlers })
-
-    Object.defineProperty(document, "visibilityState", {
-      value: "visible",
-      configurable: true,
-    })
-    document.dispatchEvent(new Event("visibilitychange"))
-
-    // Drain microtasks so runSyncDown's body executes. `runSyncDown`
-    // chains `ensureHydrated → loadCursors → await getDb().toArray()`
-    // before invoking handlers, which spans several Promise hops — one
-    // macrotask is not always enough, especially on slower runners.
-    for (let i = 0; i < 5; i++) {
-      await new Promise((r) => setTimeout(r, 0))
+    try {
+      Object.defineProperty(document, "visibilityState", {
+        value: "visible",
+        configurable: true,
+      })
+      document.dispatchEvent(new Event("visibilitychange"))
+      await waitFor(() => expect(handler).toHaveBeenCalledTimes(1))
+    } finally {
+      teardown()
     }
-    expect(handler).toHaveBeenCalledTimes(1)
-    teardown()
   })
 
   // The defect: every return to the foreground started a full pull, one
@@ -1146,26 +1210,26 @@ describe("installForegroundSync", () => {
     })
 
     const teardown = installForegroundSync({ transport, handlers }, () => clock)
+    try {
+      clock += FOREGROUND_SYNC_MIN_AWAY_MS
+      show()
+      await waitFor(() => expect(handler).toHaveBeenCalledTimes(1))
 
-    clock += FOREGROUND_SYNC_MIN_AWAY_MS
-    show()
-    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
-    expect(handler).toHaveBeenCalledTimes(1)
+      // Away long enough again, but back inside the cooldown.
+      hide()
+      clock += FOREGROUND_SYNC_MIN_AWAY_MS
+      show()
+      for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
+      expect(handler).toHaveBeenCalledTimes(1)
 
-    // Away long enough again, but back inside the cooldown.
-    hide()
-    clock += FOREGROUND_SYNC_MIN_AWAY_MS
-    show()
-    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
-    expect(handler).toHaveBeenCalledTimes(1)
-
-    // Past the cooldown, a genuine return pulls again.
-    hide()
-    clock += FOREGROUND_SYNC_COOLDOWN_MS
-    show()
-    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
-    expect(handler).toHaveBeenCalledTimes(2)
-    teardown()
+      // Past the cooldown, a genuine return pulls again.
+      hide()
+      clock += FOREGROUND_SYNC_COOLDOWN_MS
+      show()
+      await waitFor(() => expect(handler).toHaveBeenCalledTimes(2))
+    } finally {
+      teardown()
+    }
   })
 
   it("holds the longer cooldown over the relay, and none against another Host (P02, P08)", async () => {
@@ -1174,31 +1238,34 @@ describe("installForegroundSync", () => {
     const handler = jest.fn().mockResolvedValue(makeOkOutcome("characters"))
     const handlers = [{ table: "characters" as const, run: handler }]
     let clock = 1_000_000
-    const visit = async (after: number) => {
+    const visit = (after: number) => {
       for (const value of ["hidden", "visible"]) {
         if (value === "visible") clock += after
         Object.defineProperty(document, "visibilityState", { value, configurable: true })
         document.dispatchEvent(new Event("visibilitychange"))
       }
-      await settle()
     }
     const teardown = installForegroundSync({ transport, handlers }, () => clock)
-    await visit(FOREGROUND_SYNC_MIN_AWAY_MS)
-    expect(handler).toHaveBeenCalledTimes(1)
-    await visit(45_000)
-    expect(handler).toHaveBeenCalledTimes(1)
-    // TURN is a peer connection of its own, not the signaling relay.
-    tier = "rtc-relay"
-    await visit(FOREGROUND_SYNC_MIN_AWAY_MS)
-    expect(handler).toHaveBeenCalledTimes(2)
-    tier = "relay"
-    await visit(FOREGROUND_SYNC_RELAY_COOLDOWN_MS)
-    expect(handler).toHaveBeenCalledTimes(3)
-    companionConfig = { deviceId: "device-b", targetId: "host-b", accountId: "acct" }
-    companionGeneration++
-    await visit(FOREGROUND_SYNC_MIN_AWAY_MS)
-    expect(handler).toHaveBeenCalledTimes(4)
-    teardown()
+    try {
+      visit(FOREGROUND_SYNC_MIN_AWAY_MS)
+      await waitFor(() => expect(handler).toHaveBeenCalledTimes(1))
+      visit(45_000)
+      await settle()
+      expect(handler).toHaveBeenCalledTimes(1)
+      // TURN is a peer connection of its own, not the signaling relay.
+      tier = "rtc-relay"
+      visit(FOREGROUND_SYNC_MIN_AWAY_MS)
+      await waitFor(() => expect(handler).toHaveBeenCalledTimes(2))
+      tier = "relay"
+      visit(FOREGROUND_SYNC_RELAY_COOLDOWN_MS)
+      await waitFor(() => expect(handler).toHaveBeenCalledTimes(3))
+      companionConfig = { deviceId: "device-b", targetId: "host-b", accountId: "acct" }
+      companionGeneration++
+      visit(FOREGROUND_SYNC_MIN_AWAY_MS)
+      await waitFor(() => expect(handler).toHaveBeenCalledTimes(4))
+    } finally {
+      teardown()
+    }
   })
 
   it("ignores hidden visibility changes", async () => {
@@ -1415,23 +1482,47 @@ describe("installNetworkSync", () => {
 })
 
 describe("installResumeSync", () => {
+  it.each([
+    ["document", installForegroundSync],
+    ["native", installResumeSync],
+  ] as const)("does not spend a new session's cooldown on a late %s event", async (_, install) => {
+    const grant = new AbortController()
+    const stale = jest.fn().mockResolvedValue(makeOkOutcome("characters"))
+    const active = jest.fn().mockResolvedValue(makeOkOutcome("characters"))
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" })
+    const stopOld = await install({
+      transport: makeTransport(),
+      signal: grant.signal,
+      handlers: [{ table: "characters", run: stale }],
+    })
+    grant.abort()
+    const stopNew = await install({
+      transport: makeTransport(),
+      handlers: [{ table: "characters", run: active }],
+    })
+    try {
+      document.dispatchEvent(new Event("visibilitychange"))
+      await waitForCall(active)
+      expect(active).toHaveBeenCalledTimes(1)
+      expect(stale).not.toHaveBeenCalled()
+    } finally {
+      stopOld()
+      stopNew()
+    }
+  })
+
   it("triggers runSyncDown on visibilitychange to visible (fallback path)", async () => {
     const handler = jest.fn().mockResolvedValue(makeOkOutcome("characters"))
     const handlers = [{ table: "characters" as const, run: handler }]
 
     const teardown = await installResumeSync({ transport: makeTransport(), handlers })
-
-    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" })
-    document.dispatchEvent(new Event("visibilitychange"))
-    // Drain multiple macrotasks: runSyncDown chains ensureHydrated +
-    // loadCursors + handler invocations, more than a single 10ms wait
-    // covers reliably on slower CI runners.
-    for (let i = 0; i < 5; i++) {
-      await new Promise((r) => setTimeout(r, 10))
+    try {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" })
+      document.dispatchEvent(new Event("visibilitychange"))
+      await waitFor(() => expect(handler).toHaveBeenCalled())
+    } finally {
+      teardown()
     }
-
-    expect(handler).toHaveBeenCalled()
-    teardown()
   })
 })
 
@@ -1643,25 +1734,97 @@ describe("installEventDrivenSync", () => {
 })
 
 describe("installWorkflowRunStatusSync", () => {
+  const run: WorkflowRunRow = {
+    id: "run-live",
+    workflowId: "workflow-1",
+    status: "pending",
+    triggerKind: "trigger.manual",
+    triggerPayload: {},
+    startedAt: 1,
+    workflowSnapshot: {
+      id: "workflow-1",
+      schemaVersion: 2,
+      name: "Live",
+      nodes: [],
+      edges: [],
+      settings: DEFAULT_WORKFLOW_SETTINGS,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  }
+
+  it.each([
+    ["switch", "present"],
+    ["switch back", "present"],
+    ["new pairing", "present"],
+    ["unsubscribe", "present"],
+    ["abort", "present"],
+    ["switch", "missing"],
+    ["switch back", "failed"],
+    ["unsubscribe", "missing"],
+  ])("drops a late read after %s when the row is %s", async (transition, outcome) => {
+    const table = getDb().workflowRuns
+    await table.put(run)
+    const gate = Promise.withResolvers<void>()
+    const stored = table.get(run.id)
+    await stored
+    const read = jest.spyOn(table, "get").mockReturnValueOnce(
+      stored.then(async (row) => {
+        await gate.promise
+        if (outcome === "failed") throw new Error("old database closed")
+        return outcome === "missing" ? undefined : row
+      })
+    )
+    const pull = jest.fn().mockResolvedValue(makeOkOutcome("workflowRuns"))
+    const abort = new AbortController()
+    let emit!: (frame: unknown) => void
+    const teardown = installWorkflowRunStatusSync({
+      signal: abort.signal,
+      transport: {
+        call: jest.fn(),
+        subscribe: (_channel, handler) => {
+          emit = handler as (frame: unknown) => void
+          return jest.fn()
+        },
+      },
+      handlers: [{ table: "workflowRuns", run: pull }],
+    })
+    try {
+      emit({ runId: run.id, workflowId: run.workflowId, status: "running" })
+      expect(read).toHaveBeenCalledWith(run.id)
+      if (transition === "unsubscribe") teardown()
+      if (transition === "abort") abort.abort()
+      if (transition === "new pairing") companionGeneration++
+      if (transition === "switch" || transition === "switch back") {
+        activateAccountDatabase("acct_two", "host-b")
+        if (transition === "switch back") clearAccountDatabaseSelection()
+        else {
+          activateAccountContentCipher(
+            await AccountContentCipher.createForTesting("acct_two", getDb().name)
+          )
+          await getDb().workflowRuns.put(run)
+        }
+      }
+      gate.resolve()
+      await settle()
+      await expect(getDb().workflowRuns.get(run.id)).resolves.toMatchObject({ status: "pending" })
+      expect(pull).not.toHaveBeenCalled()
+    } finally {
+      gate.resolve()
+      if (transition !== "unsubscribe") teardown()
+      read.mockRestore()
+      if (transition === "switch") {
+        await getDb().delete()
+        lockAccountContentCipher()
+        clearAccountDatabaseSelection()
+      }
+      await getDb().workflowRuns.delete(run.id)
+    }
+  })
+
   it("applies live status to an existing mirror and never regresses a terminal run", async () => {
     await getDb().workflowRuns.clear()
-    await getDb().workflowRuns.put({
-      id: "run-live",
-      workflowId: "workflow-1",
-      status: "pending",
-      triggerKind: "trigger.manual",
-      triggerPayload: {},
-      startedAt: 1,
-      workflowSnapshot: {
-        id: "workflow-1",
-        name: "Live",
-        nodes: [],
-        edges: [],
-        settings: { concurrency: 1 },
-        createdAt: 1,
-        updatedAt: 1,
-      },
-    } as never)
+    await getDb().workflowRuns.put(run)
     let subscriber: ((frame: unknown) => void) | undefined
     const unsubscribe = jest.fn()
     const liveTransport: Transport = {
@@ -2070,6 +2233,28 @@ describe("cursor namespace keying (ADR-0097 D13)", () => {
     expect(handler.mock.calls[0][1]).toMatchObject({ since: 0 })
   })
 
+  it("keeps viewer removals on re-pair, then drops them with a replaced Host mirror", async () => {
+    const { readMirroredPluginSnapshot, syncPlugins } = await import("./handlers/plugins")
+    const id = "cognia-anthropic-skills"
+    const transport = makeTransport()
+    const handlers = [{ table: "plugins" as const, run: syncPlugins }]
+    companionConfig = { deviceId: "dev-a", targetId: "host-a", accountId: "acct_one" }
+    jest.mocked(transport.call).mockResolvedValue({ rows: [], deleted_ids: [id], next_since: 7 })
+    await runSyncDown({ transport, handlers })
+    expect((await readMirroredPluginSnapshot()).removed).toEqual([id])
+    companionConfig = { ...companionConfig, deviceId: "dev-repaired" }
+    companionGeneration++
+    jest.mocked(transport.call).mockResolvedValue({ rows: [], deleted_ids: [], next_since: 8 })
+    await runSyncDown({ transport, handlers })
+    expect((await readMirroredPluginSnapshot()).removed).toEqual([id])
+    companionConfig = { deviceId: "dev-b", targetId: "host-b", accountId: "acct_one" }
+    companionGeneration++
+    expect((await readMirroredPluginSnapshot()).removed).toEqual([])
+    await runSyncDown({ transport, handlers })
+    expect(await getDb().hostSyncCursors.get(["acct_one:host-a", "plugins"])).toBeUndefined()
+    expect((await readMirroredPluginSnapshot()).removed).toEqual([])
+  })
+
   it("keeps both hosts' mirrors when each host has its own database", async () => {
     // ADR-0061 L3 — switching hosts activates that host's runtime-target
     // database (`activateAccountDatabase(accountId, targetId)`) instead of
@@ -2218,6 +2403,141 @@ describe("cursor namespace keying (ADR-0097 D13)", () => {
     expect(await db.chatSearchText.count()).toBe(0)
     // The new host's history is walked from its newest message again.
     expect(await db.chatSearchState.count()).toBe(0)
+  })
+
+  it.each(["before", "pending"] as const)(
+    "does not reset the mirror if the last grant ends %s hydration",
+    async (phase) => {
+      await seedCursor("__local__:host-a", 500)
+      const db = getDb()
+      await db.characters.put({ id: "first-host", name: "A" } as never)
+      companionConfig = { deviceId: "dev-b", targetId: "host-b" }
+      const grant = new AbortController()
+      const run = handlerFor(42)
+      if (phase === "before") grant.abort()
+      const pull = runSyncDown({
+        transport: makeTransport(),
+        signal: grant.signal,
+        handlers: [{ table: "characters", run }],
+      })
+      grant.abort()
+      expect(await pull).toMatchObject([{ ok: false, failure: { reason: "transport" } }])
+      expect(run).not.toHaveBeenCalled()
+      expect(await db.characters.get("first-host")).toBeDefined()
+      expect(await db.hostSyncCursors.get(["__local__:host-a", "characters"])).toMatchObject({
+        since: 500,
+      })
+      expect(await db.hostSyncCursors.get(["__local__:host-b", "settings"])).toBeUndefined()
+      expect(syncTablesBehind()).toEqual([])
+    }
+  )
+
+  it("rolls back an owner claim if the grant ends during the write", async () => {
+    await whenSeeded()
+    const db = getDb()
+    await db.hostSyncCursors.clear()
+    companionConfig = { deviceId: "dev-b", targetId: "host-b" }
+    const grant = new AbortController()
+    const put = db.hostSyncCursors.put.bind(db.hostSyncCursors)
+    const claim = jest.spyOn(db.hostSyncCursors, "put").mockImplementationOnce((row) => {
+      const write = put(row)
+      grant.abort()
+      return write
+    })
+    try {
+      const run = handlerFor(42)
+      const outcome = await runSyncDown({
+        transport: makeTransport(),
+        handlers: [{ table: "characters", run }],
+        signal: grant.signal,
+      })
+      expect(claim).toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+      expect(await db.hostSyncCursors.count()).toBe(0)
+      expect(syncTablesBehind()).toEqual([])
+      expect(outcome).toMatchObject([{ ok: false, failure: { reason: "transport" } }])
+    } finally {
+      claim.mockRestore()
+    }
+  })
+
+  it("keeps a concurrent live caller when the first hydration owner leaves", async () => {
+    await seedCursor("__local__:host-a", 500)
+    companionConfig = { deviceId: "dev-b", targetId: "host-b" }
+    const transport = makeTransport()
+    const grant = new AbortController()
+    const stale = handlerFor(42)
+    const active = handlerFor(12)
+    const a = runSyncDown({
+      signal: grant.signal,
+      transport,
+      handlers: [{ table: "characters", run: stale }],
+    })
+    const b = runSyncDown({
+      signal: new AbortController().signal,
+      transport,
+      handlers: [{ table: "characters", run: active }],
+    })
+    grant.abort()
+    expect(await a).toMatchObject([{ ok: false }])
+    expect(await b).toMatchObject([{ ok: true }])
+    expect(stale).not.toHaveBeenCalled()
+    expect(active).toHaveBeenCalledTimes(1)
+    expect(syncTablesBehind()).toEqual([])
+  })
+
+  it("keeps the usage ledger and queue if a later part of a mirror reset fails", async () => {
+    await seedCursor("__local__:host-a", 500)
+    const db = getDb()
+    const job = await enqueueOutbound({
+      adapterId: "host-reset",
+      conversationKey: "telegram:host-reset:1",
+      source: "manual",
+      request: {
+        conversationRef: { platform: "telegram", adapterId: "host-reset" },
+        segments: [{ type: "text", text: "before the switch" }],
+        metadata: { idempotencyKey: "restore-queued-job" },
+      },
+    })
+    const { commitUsageRow } = await import("@/lib/usage/usage-ledger")
+    await commitUsageRow({
+      at: Date.now(),
+      inputTokens: 1,
+      outputTokens: 1,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 0,
+      durationMs: 0,
+      messageId: "before-the-switch",
+      sessionId: "session-a",
+      providerId: "host-reset",
+      model: "m",
+      costUsd: 0.5,
+      costSource: "sdk",
+      costKnown: true,
+    })
+    companionConfig = { deviceId: "dev-b", targetId: "host-b" }
+    const run = handlerFor(2)
+    const clear = jest
+      .spyOn(db.table("chatGoals"), "clear")
+      .mockRejectedValueOnce(new Error("clear failed"))
+    try {
+      const outcome = await runSyncDown({
+        transport: makeTransport(),
+        handlers: [{ table: "characters", run }],
+      })
+      expect(outcome).toMatchObject([{ ok: false, failure: { message: "clear failed" } }])
+      expect(run).not.toHaveBeenCalled()
+      expect(await db.hostSyncCursors.get(["__local__:host-a", "characters"])).toBeDefined()
+      expect(await db.outboundQueue.get(job.id)).toBeDefined()
+      expect(await db.sessionUsage.get("before-the-switch")).toBeDefined()
+      const events = await db.executionRunEvents
+        .where("runId")
+        .equals(`execution:job:outbound:${job.id}`)
+        .toArray()
+      expect(events.map((event) => event.type)).not.toContain("run.cancelled")
+    } finally {
+      clear.mockRestore()
+    }
   })
 
   it("still wipes when the two hosts share one database", async () => {

@@ -15,7 +15,10 @@
  * Framework-free: callers inject what a round does and how a state is shown.
  */
 
-import type { RuntimeConnectionState } from "@/lib/runtime/operation-availability"
+import {
+  grantScopedConnectionState,
+  type RuntimeConnectionState,
+} from "@/lib/runtime/operation-availability"
 import type { CompanionPlaneHealth, CompanionTransport } from "@/lib/tauri/transport-companion"
 import {
   createWakeableSleep,
@@ -49,8 +52,10 @@ export interface HostLinkOptions {
    * Host it can only call, and stays usable over calls alone.
    */
   requiresEvents: boolean
+  /** A workspace-only client follows RPC without reading any mirrored tables. */
+  isGrantScoped?: () => boolean
   /** Read and publish the Host's manifest; `false` when it cannot serve this client. */
-  loadManifest: () => Promise<boolean>
+  loadManifest: (isCancelled: () => boolean) => Promise<boolean>
   /** Bring this client's state up to now. A rejection is retried. */
   catchUp: (round: HostLinkRound) => Promise<void>
   publish: (state: RuntimeConnectionState) => void
@@ -83,14 +88,14 @@ export function startHostLink(options: HostLinkOptions): HostLink {
   let completed = false
   /** Set by a refusal: only a link that comes back is worth asking again. */
   let halted = false
-  let manifestStale = false
+  let manifestStale = health.rpc !== "unknown" && health.rpc !== "ready"
   let round = 0
   let running: RunningRound | null = null
   /** Manifest reads install and re-cut the Host-state mirror, so they never overlap. */
   let manifestRead: Promise<unknown> = Promise.resolve()
 
-  const readManifest = (): Promise<boolean> => {
-    const read = manifestRead.then(loadManifest)
+  const readManifest = (isCancelled: () => boolean): Promise<boolean> => {
+    const read = manifestRead.then(() => !isCancelled() && loadManifest(isCancelled))
     manifestRead = read.catch(() => undefined)
     return read
   }
@@ -99,6 +104,13 @@ export function startHostLink(options: HostLinkOptions): HostLink {
     round++
     running?.sleep.dispose()
     running = null
+  }
+
+  const followRpc = () => {
+    const state = grantScopedConnectionState(health.rpc)
+    online = state === "online"
+    if (!online) manifestStale = true
+    publish(state)
   }
 
   const run = async (mine: number, current: RunningRound) => {
@@ -117,7 +129,10 @@ export function startHostLink(options: HostLinkOptions): HostLink {
       try {
         if (manifestStale) {
           const manifest = await waitForHostManifest({
-            load: readManifest,
+            load: () => {
+              current.interrupted = false
+              return readManifest(isOver)
+            },
             isCancelled: isOver,
             onRetry: ({ error, delayMs }) => onRetry(error, delayMs),
             sleep: wait,
@@ -131,8 +146,21 @@ export function startHostLink(options: HostLinkOptions): HostLink {
             if (manifest.kind === "refused") options.onRefused?.(manifest.refusal)
             return
           }
+          if (current.interrupted) {
+            throw new Error("The Host stopped answering while its manifest was being read")
+          }
           manifestStale = false
-          current.interrupted = false
+          if (options.isGrantScoped?.()) {
+            running = null
+            followRpc()
+            return
+          }
+          if (requiresEvents && health.events !== "ready") {
+            running = null
+            online = false
+            publish("connecting")
+            return
+          }
         }
         await catchUp(context)
         if (isOver()) return
@@ -184,13 +212,15 @@ export function startHostLink(options: HostLinkOptions): HostLink {
       return
     }
 
+    // Lost grants can make the event stream unavailable indefinitely. Read
+    // the manifest over RPC before deciding whether replay is still required.
+    const needsGrantCheck = () => options.isGrantScoped !== undefined && manifestStale
+    if (running && requiresEvents && next.events !== "ready" && !needsGrantCheck()) {
+      endRound()
+      manifestStale = true
+      publish("connecting")
+    }
     if (running) {
-      if (requiresEvents && next.events !== "ready") {
-        endRound()
-        if (completed) manifestStale = true
-        publish("connecting")
-        return
-      }
       if (next.rpc !== "ready") running.interrupted = true
       // Only between attempts: this round's own calls move the plane too, and
       // waking on them would retry with no wait at all.
@@ -198,16 +228,27 @@ export function startHostLink(options: HostLinkOptions): HostLink {
       return
     }
 
+    if (options.isGrantScoped?.() && !halted) {
+      followRpc()
+      if (manifestStale && next.rpc === "ready" && previous.rpc !== "ready") {
+        online = false
+        begin()
+      }
+      return
+    }
+
+    const lostRpc = previous.rpc === "ready" && next.rpc !== "ready"
+    const lostStream = previous.events === "ready" && next.events !== "ready"
+    if (lostRpc || lostStream) manifestStale = true
     if (online) {
-      const lost = next.rpc !== "ready" || (previous.events === "ready" && next.events !== "ready")
-      if (!lost) return
+      if (!lostRpc && !lostStream) return
       online = false
-      manifestStale = true
       publish("connecting")
     } else if (halted && !cameBack) {
       return
     }
-    if (requiresEvents && next.events !== "ready") return
+    if (requiresEvents && next.events !== "ready" && !(needsGrantCheck() && next.rpc === "ready"))
+      return
     publish("connecting")
     begin()
   }
@@ -218,7 +259,8 @@ export function startHostLink(options: HostLinkOptions): HostLink {
     if (health.rpc === "unauthenticated") {
       publish("offline")
       options.onUnauthenticated?.()
-    } else if (requiresEvents && health.events !== "ready") publish("connecting")
+    } else if (options.isGrantScoped?.()) followRpc()
+    else if (requiresEvents && health.events !== "ready") publish("connecting")
     else begin()
   }
 
@@ -239,14 +281,20 @@ export function startHostLink(options: HostLinkOptions): HostLink {
  * The socket's own `connected` says nothing on a phone whose Host is reached
  * over the relay or a peer connection, where it never opens.
  */
-export function onHostReachable(planes: PlaneHealthSource, handler: () => void): () => void {
+export function onHostReachable(
+  planes: PlaneHealthSource,
+  handler: (plane: "rpc" | "events") => void
+): () => void {
   let previous = planes.getPlaneHealth()
-  if (previous.rpc === "ready") handler()
+  let streamResumed = false
+  if (previous.rpc === "ready") handler("rpc")
   return planes.onPlaneHealthChange((next) => {
-    const answersAgain =
-      next.rpc === "ready" &&
-      (previous.rpc !== "ready" || (previous.events !== "ready" && next.events === "ready"))
+    streamResumed = next.events === "ready" && (streamResumed || previous.events !== "ready")
+    const answersAgain = next.rpc === "ready" && (previous.rpc !== "ready" || streamResumed)
     previous = next
-    if (answersAgain) handler()
+    if (!answersAgain) return
+    const plane = streamResumed ? "events" : "rpc"
+    streamResumed = false
+    handler(plane)
   })
 }

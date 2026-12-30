@@ -114,6 +114,20 @@ function registerVnc() {
   })
 }
 
+const mockBootProviders = jest.fn(async (_key: string) => {})
+const mockActivateProviders = jest.fn(async (_event: string) => {})
+const mockReleaseView = jest.fn()
+const mockRetainViews = jest.fn(() => mockReleaseView)
+jest.mock("@/lib/boot/capabilities", () => ({
+  ensureBootCapability: (key: string) => mockBootProviders(key),
+}))
+jest.mock("@/lib/plugin/core/manager", () => ({
+  getPluginManager: () => ({
+    handleActivationEvent: mockActivateProviders,
+    retainActivationViews: mockRetainViews,
+  }),
+}))
+
 const LOCAL = LOCAL_REMOTE_DESKTOP_HOST
 
 beforeEach(() => {
@@ -265,6 +279,28 @@ describe("RemoteDesktopSection", () => {
     expect(screen.queryByRole("button", { name: "View only" })).not.toBeInTheDocument()
   })
 
+  it("does not present the providers as missing while the first view is activating them", async () => {
+    const gate = Promise.withResolvers<void>()
+    mockActivateProviders.mockReturnValueOnce(gate.promise)
+    const { unmount } = render(
+      <RemoteDesktopSection host={LOCAL} deps={{ list: async () => [target()] }} />
+    )
+    await waitFor(() => expect(mockActivateProviders).toHaveBeenCalledWith("onView:remote-desktop"))
+    expect(mockRetainViews).toHaveBeenCalledWith("onView:remote-desktop")
+    expect(await screen.findByText("Loading remote desktop providers…")).toBeInTheDocument()
+    expect(screen.queryByText("Provider not installed")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /Add remote desktop/ })).toBeDisabled()
+    await act(async () => {
+      registerVnc()
+      gate.resolve()
+    })
+    expect(await screen.findByRole("button", { name: /^Open$/ })).toBeEnabled()
+    expect(mockRetainViews).toHaveBeenCalledTimes(1)
+    expect(mockReleaseView).not.toHaveBeenCalled()
+    unmount()
+    expect(mockReleaseView).toHaveBeenCalledTimes(1)
+  })
+
   it("disables opening when the provider is not installed", async () => {
     render(<RemoteDesktopSection host={LOCAL} deps={{ list: async () => [target()] }} />)
     expect(await screen.findByText("Provider not installed")).toBeInTheDocument()
@@ -334,6 +370,71 @@ describe("RemoteDesktopSection", () => {
         "Studio Mac cannot broker remote desktops yet. Update it to open them from here."
       )
     ).toBeInTheDocument()
+  })
+
+  it("disables each phone launch until the same target finishes", async () => {
+    registerRemoteDesktopProvider({
+      providerId: "cognia-remote-desktop-web-console.guacamole",
+      pluginId: "cognia-remote-desktop-web-console",
+      firstParty: true,
+      definition: {
+        id: "guacamole",
+        name: "Guacamole",
+        integrationMode: "web-console",
+        consoleProfile: "guacamole",
+      },
+    })
+    const list = async () =>
+      ["a", "b"].map((id) =>
+        target({
+          id,
+          name: id,
+          bindings: [
+            binding({
+              id: "gw",
+              providerId: "cognia-remote-desktop-web-console.guacamole",
+              access: "web-console",
+              adapter: "none",
+              viewOnly: false,
+              console: { url: `https://gw.lan/${id}`, profile: "guacamole" },
+            }),
+          ],
+        })
+      )
+    const finishes: (() => void)[] = []
+    const launch = jest.fn(
+      () =>
+        new Promise((resolve) =>
+          finishes.push(() =>
+            resolve({
+              kind: "web-console",
+              url: "https://gw.lan/",
+              profile: "guacamole",
+            })
+          )
+        )
+    )
+    const openInAppBrowser = jest.fn(async () => true)
+    render(
+      <RemoteDesktopSection
+        host={LOCAL}
+        deps={{ list }}
+        launchDeps={{ kind: "phone", launch: launch as never, openInAppBrowser }}
+      />
+    )
+    const [a, b] = await screen.findAllByRole("button", { name: "Open console" })
+    await userEvent.click(a)
+    expect(a).toBeDisabled()
+    expect(b).toBeEnabled()
+    await userEvent.click(b)
+    expect(a).toBeDisabled()
+    expect(b).toBeDisabled()
+    finishes[0]!()
+    await waitFor(() => expect(a).toBeEnabled())
+    expect(b).toBeDisabled()
+    finishes[1]!()
+    await waitFor(() => expect(b).toBeEnabled())
+    expect(openInAppBrowser).toHaveBeenCalledTimes(2)
   })
 
   it("opens web consoles and RustDesk as provider-managed bindings", async () => {

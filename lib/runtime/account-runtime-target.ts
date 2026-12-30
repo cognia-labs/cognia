@@ -1,38 +1,53 @@
 import Dexie from "dexie"
 
-import { settlePendingAccountWrites } from "@/lib/accounts/pending-write-flush"
+import { AccountScopeChangedError } from "@/lib/accounts/active-account-id"
+import {
+  flushPendingAccountWrites,
+  settlePendingAccountWrites,
+} from "@/lib/accounts/pending-write-flush"
+import { getAccountEpoch, isCurrentAccountEpoch } from "@/lib/accounts/switch-barrier"
 import { activateAccountContentCipher } from "@/lib/accounts/content-cipher"
 import { classifyWsHost } from "@/lib/connectivity/lan-classify"
-import { activateAccountDatabase } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  activeDatabaseEpoch,
+  activeDatabaseName,
+  clearAccountDatabaseSelection,
+} from "@/lib/db/schema"
 import { getExecutionBroker } from "@/lib/execution/broker"
 import { accountDatabaseName } from "./account-database-name"
 import { getActiveBrowserVault } from "./browser-vault"
-import { getRuntimeSnapshot } from "./runtime-snapshot-store"
+import { getRuntimeSnapshot, setRuntimeSnapshot } from "./runtime-snapshot-store"
 import {
   markTargetDatabaseMigrationCompleted,
   migrateAccountDatabaseToTarget,
 } from "./target-database-migration"
 import {
+  clearActiveRuntimeTargetContext,
   getActiveRuntimeTargetContext,
+  getRuntimeTargetContextRevision,
   setActiveRuntimeTargetContext,
   type RuntimeTargetScope,
 } from "./runtime-target-context"
 import {
+  runRuntimeTargetTransition,
   runRuntimeTargetTransitionPhase,
   stopRuntimeTargetSubscriptions,
+  type RuntimeTargetTransitionContext,
 } from "./runtime-target-lifecycle"
 import {
   RuntimeTargetRegistry,
   deleteRuntimeTargetDatabases,
   encryptedRuntimeTargetDatabaseName,
   runtimeTargetDatabaseName,
+  type RestoreRuntimeTargetSelection,
   type RuntimeTargetRecord,
 } from "./target-registry"
 
 interface AccountRuntimeTargetRegistry {
   getActiveTarget(localAccountId: string): Promise<RuntimeTargetRecord | null>
   ensureStandaloneTarget(localAccountId: string): Promise<RuntimeTargetRecord>
-  activateTarget(localAccountId: string, targetId: string): Promise<RuntimeTargetRecord>
+  activateTarget: RuntimeTargetRegistry["activateTarget"]
   listTargets(localAccountId: string): Promise<RuntimeTargetRecord[]>
   deleteTarget(localAccountId: string, targetId: string): Promise<void>
   deleteAccountTargets(localAccountId: string): Promise<void>
@@ -58,43 +73,118 @@ interface RemoveDependencies {
   databaseExists?(name: string): Promise<boolean>
 }
 
-interface SwitchDependencies {
-  registry: AccountRuntimeTargetRegistry
-  hasRunningStandaloneTurn(): boolean
+interface TargetMount {
   activateDatabase(localAccountId: string, targetId: string): void
   setContext(localAccountId: string, targetId: string): void
-  assertCredentialAvailable(target: RuntimeTargetRecord): Promise<void>
-  finalizeCaptures?(context: {
-    accountId: string
-    fromTargetId: string | null
-    toTargetId: string
-  }): Promise<void>
-  stopSubscriptions(): Promise<void>
-  reloadTransport(): Promise<unknown>
 }
 
-interface DetachDependencies {
+interface SwitchDependencies extends TargetMount {
   registry: AccountRuntimeTargetRegistry
-  activateDatabase(localAccountId: string, targetId: string): void
-  setContext(localAccountId: string, targetId: string): void
-  finalizeCaptures?(context: {
-    accountId: string
-    fromTargetId: string | null
-    toTargetId: string
-  }): Promise<void>
+  getContext?(): RuntimeTargetScope | null
+  hasRunningStandaloneTurn(): boolean
+  assertCredentialAvailable(target: RuntimeTargetRecord): Promise<void>
+  finalizeCaptures?(
+    context: RuntimeTargetTransitionContext,
+    assertCurrent: () => void
+  ): Promise<void>
+  stopSubscriptions(
+    context: RuntimeTargetTransitionContext,
+    assertCurrent: () => void
+  ): Promise<void>
+  reloadTransport(target: RuntimeTargetRecord, assertCurrent: () => void): Promise<void>
+}
+
+interface DetachDependencies extends TargetMount {
+  registry: AccountRuntimeTargetRegistry
+  finalizeCaptures?: SwitchDependencies["finalizeCaptures"]
   stopSubscriptions(): Promise<void>
   deleteDatabase(name: string): Promise<void>
   databaseExists?(name: string): Promise<boolean>
 }
 
-interface RegisterDependencies {
+interface RegisterDependencies extends TargetMount {
   registry: Pick<RuntimeTargetRegistry, "upsertAndActivateCompanionTarget">
   getContext(): RuntimeTargetScope | null
-  activateDatabase(localAccountId: string, targetId: string): void
-  setContext(localAccountId: string, targetId: string): void
 }
 
 const runtimeTargetRegistry = new RuntimeTargetRegistry()
+
+function isMounted(target: RuntimeTargetRecord, scope: RuntimeTargetScope | null) {
+  return (
+    scope?.accountId === target.accountId &&
+    scope.targetId === target.id &&
+    activeDatabaseName() === encryptedRuntimeTargetDatabaseName(target.accountId, target.id)
+  )
+}
+
+function runtimeTargetOwner(accountId: string) {
+  const accountEpoch = getAccountEpoch()
+  let databaseEpoch = activeDatabaseEpoch()
+  let revision = getRuntimeTargetContextRevision()
+  const current = () =>
+    isCurrentAccountEpoch(accountEpoch) &&
+    activeDatabaseEpoch() === databaseEpoch &&
+    getRuntimeTargetContextRevision() === revision &&
+    (getActiveRuntimeTargetContext()?.accountId ?? accountId) === accountId
+  const assertCurrent = () => {
+    if (!current()) throw new AccountScopeChangedError()
+  }
+  // Only this transition's synchronous database/context replacement advances its ownership.
+  const followMount = () => {
+    databaseEpoch = activeDatabaseEpoch()
+    revision = getRuntimeTargetContextRevision()
+  }
+  let restore: RestoreRuntimeTargetSelection | undefined
+  const captureSelection = (undo: RestoreRuntimeTargetSelection) => {
+    restore = undo
+  }
+  const restoreSelection = async (fallback?: () => Promise<RuntimeTargetRecord>) => {
+    if (
+      getRuntimeTargetContextRevision() !== revision &&
+      getActiveRuntimeTargetContext()?.accountId === accountId
+    )
+      throw new AccountScopeChangedError()
+    // A later window may own the saved selection while this window still needs its own route back.
+    if (restore) await restore()
+    else if (current()) await fallback?.()
+  }
+  const mount = async (targetId: string, dependencies: TargetMount, isCurrent?: () => boolean) => {
+    assertCurrent()
+    await settlePendingAccountWrites()
+    if (isCurrent && !isCurrent()) return false
+    assertCurrent()
+    dependencies.activateDatabase(accountId, targetId)
+    dependencies.setContext(accountId, targetId)
+    followMount()
+    return true
+  }
+  const offline = async (failures: unknown[]): Promise<never> => {
+    assertCurrent()
+    try {
+      await flushPendingAccountWrites()
+    } catch (error) {
+      failures.push(error)
+    }
+    const { suspendCompanionTransport } = await import("@/lib/tauri/transport-companion")
+    assertCurrent()
+    clearActiveRuntimeTargetContext()
+    clearAccountDatabaseSelection()
+    followMount()
+    try {
+      await suspendCompanionTransport()
+    } catch (error) {
+      failures.push(error)
+    }
+    assertCurrent()
+    setRuntimeSnapshot({ target: null, vaultState: "unavailable", connectionState: "offline" })
+    if (failures.length === 1) throw failures[0]
+    throw new AggregateError(
+      failures,
+      "Runtime target activation failed and rollback was incomplete."
+    )
+  }
+  return { current, assertCurrent, mount, captureSelection, restoreSelection, offline }
+}
 
 async function migrateEncryptedRuntimeTarget(input: {
   accountId: string
@@ -235,6 +325,26 @@ export async function deriveCompanionRuntimeTargetId(
   return `companion-${hex.slice(0, 24)}`
 }
 
+export async function releasePreviousRuntimeTarget(
+  accountId: string,
+  toTargetId: string,
+  scope = getActiveRuntimeTargetContext()
+): Promise<void> {
+  if (!scope || scope.accountId !== accountId || scope.targetId === toTargetId) return
+  const { assertCurrent } = runtimeTargetOwner(accountId)
+  assertCurrent()
+  await runRuntimeTargetTransitionPhase(
+    "release-subscriptions",
+    {
+      accountId,
+      fromTargetId: scope.targetId,
+      toTargetId,
+    },
+    assertCurrent
+  )
+  assertCurrent()
+}
+
 export async function registerCompanionRuntimeTarget(
   config: CompanionRuntimeConfigMetadata,
   dependencies: RegisterDependencies = {
@@ -248,8 +358,11 @@ export async function registerCompanionRuntimeTarget(
   const scope = dependencies.getContext()
   const localAccountId = config.accountId ?? scope?.accountId
   if (!localAccountId) return null
+  const owner = runtimeTargetOwner(localAccountId)
+  const canRegister = () => owner.current() && (isCurrent?.() ?? true)
   const targetId = config.targetId ?? (await deriveCompanionRuntimeTargetId(config))
   if (isCurrent && !isCurrent()) return null
+  owner.assertCurrent()
   const hostname = new URL(config.baseUrl).hostname
   const input = {
     accountId: localAccountId,
@@ -263,15 +376,27 @@ export async function registerCompanionRuntimeTarget(
     serverFingerprint: config.serverFingerprint,
     credentialRef: `companion-host:${encodeURIComponent(localAccountId)}:${encodeURIComponent(targetId)}:device-private-jwk`,
   }
-  const activated = isCurrent
-    ? await dependencies.registry.upsertAndActivateCompanionTarget(input, isCurrent)
-    : await dependencies.registry.upsertAndActivateCompanionTarget(input)
-  if (isCurrent && !isCurrent()) return null
-  await settlePendingAccountWrites()
-  if (isCurrent && !isCurrent()) return null
-  dependencies.activateDatabase(localAccountId, activated.id)
-  dependencies.setContext(localAccountId, activated.id)
-  return activated
+  const activate = async () => {
+    owner.assertCurrent()
+    await releasePreviousRuntimeTarget(localAccountId, targetId, scope)
+    if (isCurrent && !isCurrent()) return null
+    owner.assertCurrent()
+    const activated = await dependencies.registry.upsertAndActivateCompanionTarget(
+      input,
+      canRegister,
+      owner.captureSelection
+    )
+    if (canRegister()) {
+      if (isMounted(activated, dependencies.getContext())) return activated
+      if (await owner.mount(activated.id, dependencies, canRegister)) return activated
+    }
+    await owner.restoreSelection()
+    if (!isCurrent || isCurrent()) owner.assertCurrent()
+    return null
+  }
+  return scope?.accountId === localAccountId && scope.targetId !== targetId
+    ? runRuntimeTargetTransition(activate)
+    : activate()
 }
 
 export async function switchAccountRuntimeTarget(
@@ -279,6 +404,7 @@ export async function switchAccountRuntimeTarget(
   targetId: string,
   dependencies: SwitchDependencies = {
     registry: runtimeTargetRegistry,
+    getContext: getActiveRuntimeTargetContext,
     hasRunningStandaloneTurn: () =>
       getRuntimeSnapshot().target?.kind === "standalone" &&
       getExecutionBroker()
@@ -296,65 +422,93 @@ export async function switchAccountRuntimeTarget(
         throw new Error("Companion target credentials are unavailable.")
       }
     },
-    finalizeCaptures: (context) => runRuntimeTargetTransitionPhase("finalize-captures", context),
-    stopSubscriptions: async () => {
-      const scope = getActiveRuntimeTargetContext()
-      await runRuntimeTargetTransitionPhase("release-subscriptions", {
-        accountId: scope?.accountId ?? localAccountId,
-        fromTargetId: scope?.targetId ?? null,
-        // The destination is this call's `targetId`. `toTargetId` is the field
-        // name on `RuntimeTargetTransitionContext`, not a binding in scope —
-        // written as shorthand it was an undeclared identifier, so every switch
-        // that used the default dependencies (the menu's "This browser" row and
-        // `removeCompanionHost`) died with a ReferenceError before it could
-        // activate anything.
-        toTargetId: targetId,
-      })
-    },
-    reloadTransport: async () => {
+    finalizeCaptures: (context, assertCurrent) =>
+      runRuntimeTargetTransitionPhase("finalize-captures", context, assertCurrent),
+    stopSubscriptions: (context, assertCurrent) =>
+      runRuntimeTargetTransitionPhase("release-subscriptions", context, assertCurrent),
+    reloadTransport: async (target, assertCurrent) => {
       const { reloadCompanionConfigForActiveTarget } =
         await import("@/lib/tauri/transport-companion")
-      return reloadCompanionConfigForActiveTarget()
+      assertCurrent()
+      const config = await reloadCompanionConfigForActiveTarget()
+      if (target.kind === "companion" ? config?.targetId !== target.id : config) {
+        throw new Error(`Companion transport did not activate runtime target ${target.id}.`)
+      }
     },
   }
 ): Promise<RuntimeTargetRecord> {
+  const owner = runtimeTargetOwner(localAccountId)
+  owner.assertCurrent()
   if (dependencies.hasRunningStandaloneTurn()) {
     throw new Error("A standalone chat turn must stop or finish before switching runtime targets.")
   }
-  const previous = await dependencies.registry.getActiveTarget(localAccountId)
-  const target = (await dependencies.registry.listTargets(localAccountId)).find(
-    (candidate) => candidate.id === targetId
-  )
-  if (!target) {
-    throw new Error(`Runtime target ${targetId} does not exist for account ${localAccountId}.`)
+  const loadTarget = async (id: string) => {
+    owner.assertCurrent()
+    const targets = await dependencies.registry.listTargets(localAccountId)
+    const target = targets.find((candidate) => candidate.id === id)
+    if (!target) {
+      throw new Error(`Runtime target ${id} does not exist for account ${localAccountId}.`)
+    }
+    return target
   }
-  if (previous?.id === target.id) return target
+  const saved = await dependencies.registry.getActiveTarget(localAccountId)
+  const target = await loadTarget(targetId)
+  owner.assertCurrent()
+  const scope = dependencies.getContext?.()
+  if (saved?.id === target.id && isMounted(target, scope ?? null)) return target
+  const fromTargetId = scope === undefined ? (saved?.id ?? null) : (scope?.targetId ?? null)
   await dependencies.assertCredentialAvailable(target)
+  owner.assertCurrent()
 
   const transition = {
     accountId: localAccountId,
-    fromTargetId: previous?.id ?? null,
+    fromTargetId,
     toTargetId: target.id,
   }
-  await dependencies.finalizeCaptures?.(transition)
-  await dependencies.stopSubscriptions()
-  const activated = await dependencies.registry.activateTarget(localAccountId, target.id)
-  await settlePendingAccountWrites()
-  dependencies.activateDatabase(localAccountId, activated.id)
-  dependencies.setContext(localAccountId, activated.id)
-  try {
-    await dependencies.reloadTransport()
-    return activated
-  } catch (error) {
-    if (previous) {
-      await dependencies.registry.activateTarget(localAccountId, previous.id)
-      await settlePendingAccountWrites()
-      dependencies.activateDatabase(localAccountId, previous.id)
-      dependencies.setContext(localAccountId, previous.id)
-      await dependencies.reloadTransport().catch(() => {})
-    }
-    throw error
+  const bind = async (record: RuntimeTargetRecord) => {
+    await owner.mount(record.id, dependencies)
+    owner.assertCurrent()
+    await dependencies.reloadTransport(record, owner.assertCurrent)
+    owner.assertCurrent()
   }
+  await dependencies.finalizeCaptures?.(transition, owner.assertCurrent)
+  owner.assertCurrent()
+  return runRuntimeTargetTransition(async () => {
+    owner.assertCurrent()
+    await dependencies.stopSubscriptions(transition, owner.assertCurrent)
+    owner.assertCurrent()
+    const activated = await dependencies.registry.activateTarget(
+      localAccountId,
+      target.id,
+      undefined,
+      owner.captureSelection
+    )
+    try {
+      await bind(activated)
+      return activated
+    } catch (error) {
+      try {
+        if (owner.current() && fromTargetId) {
+          await dependencies.stopSubscriptions(
+            {
+              accountId: localAccountId,
+              fromTargetId: activated.id,
+              toTargetId: fromTargetId,
+            },
+            owner.assertCurrent
+          )
+        }
+        await owner.restoreSelection(
+          saved ? () => dependencies.registry.activateTarget(localAccountId, saved.id) : undefined
+        )
+        if (fromTargetId) await bind(await loadTarget(fromTargetId))
+      } catch (rollbackError) {
+        return owner.offline([error, rollbackError])
+      }
+      if (!fromTargetId) return owner.offline([error])
+      throw error
+    }
+  })
 }
 
 /**
@@ -367,36 +521,52 @@ export async function detachActiveCompanionRuntimeTarget(
     registry: runtimeTargetRegistry,
     activateDatabase: activateAccountDatabase,
     setContext: setActiveRuntimeTargetContext,
-    finalizeCaptures: (context) => runRuntimeTargetTransitionPhase("finalize-captures", context),
+    finalizeCaptures: (context, assertCurrent) =>
+      runRuntimeTargetTransitionPhase("finalize-captures", context, assertCurrent),
     stopSubscriptions: stopRuntimeTargetSubscriptions,
     deleteDatabase: (name) => Dexie.delete(name),
   }
 ): Promise<RuntimeTargetRecord | null> {
   const scope = getActiveRuntimeTargetContext()
   if (!scope) return null
-
+  const owner = runtimeTargetOwner(scope.accountId)
   const active = await dependencies.registry.getActiveTarget(scope.accountId)
+  owner.assertCurrent()
   if (!active || active.id !== scope.targetId || active.kind !== "companion") {
     return active
   }
 
   const standalone = await dependencies.registry.ensureStandaloneTarget(scope.accountId)
-  await dependencies.finalizeCaptures?.({
-    accountId: scope.accountId,
-    fromTargetId: active.id,
-    toTargetId: standalone.id,
+  owner.assertCurrent()
+  await dependencies.finalizeCaptures?.(
+    {
+      accountId: scope.accountId,
+      fromTargetId: active.id,
+      toTargetId: standalone.id,
+    },
+    owner.assertCurrent
+  )
+  owner.assertCurrent()
+  const activated = await runRuntimeTargetTransition(async () => {
+    owner.assertCurrent()
+    await dependencies.stopSubscriptions()
+    owner.assertCurrent()
+    const activated = await dependencies.registry.activateTarget(scope.accountId, standalone.id)
+    await owner.mount(activated.id, dependencies)
+    return activated
   })
-  await dependencies.stopSubscriptions()
-  const activated = await dependencies.registry.activateTarget(scope.accountId, standalone.id)
-  await settlePendingAccountWrites()
-  dependencies.activateDatabase(scope.accountId, activated.id)
-  dependencies.setContext(scope.accountId, activated.id)
+  owner.assertCurrent()
   await dependencies.registry.deleteTarget(scope.accountId, active.id)
+  owner.assertCurrent()
   // The detached target's encrypted database — the one this window ran against
   // — and its Router + Fusion ledger go with the plaintext name.
   await deleteRuntimeTargetDatabases(scope.accountId, active.id, {
-    deleteDatabase: dependencies.deleteDatabase,
+    deleteDatabase: (name) => {
+      owner.assertCurrent()
+      return dependencies.deleteDatabase(name)
+    },
     databaseExists: dependencies.databaseExists ?? ((name) => Dexie.exists(name)),
   })
+  owner.assertCurrent()
   return activated
 }

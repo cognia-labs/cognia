@@ -49,7 +49,9 @@ import {
   type TransportTier,
 } from "./transport-companion"
 import { testRoom } from "@/lib/signaling/testing/room"
-import { __setCompanionStorageForTests } from "./companion-storage"
+import { __setCompanionStorageForTests, companionStorage } from "./companion-storage"
+import { bumpAccountEpoch } from "@/lib/accounts/switch-barrier"
+import { flushPendingAccountWrites } from "@/lib/accounts/pending-write-flush"
 import { __resetCredentialBookForTests } from "@/lib/companion/credential-book"
 import {
   __resetHostContractsForTests,
@@ -354,6 +356,136 @@ describe("config helpers", () => {
     expect(clear).not.toHaveBeenCalled()
     expect(loadCompanionConfig()).toBeNull()
   })
+
+  it("restores the existing inactive Host when replacing it fails after the book commit", async () => {
+    const storage = companionStorage()
+    const active = { ...MOCK_CONFIG, targetId: "companion-first" }
+    const inactive = { ...MOCK_CONFIG, targetId: "companion-other", deviceId: "original" }
+    setActiveRuntimeTargetContext("acct_transport", active.targetId)
+    await storage.save(inactive)
+    await storage.save(active)
+    __setRuntimeTargetRegistrarForTests(async () => {
+      throw new Error("runtime registry failed")
+    })
+    await expect(saveCompanionConfig({ ...inactive, deviceId: "replacement" })).rejects.toThrow(
+      "runtime registry failed"
+    )
+    await expect(storage.load()).resolves.toMatchObject({ deviceId: active.deviceId })
+    setActiveRuntimeTargetContext("acct_transport", inactive.targetId)
+    await expect(storage.load()).resolves.toMatchObject({ deviceId: "original" })
+  })
+
+  it.each(["queued", "load", "save", "register"])(
+    "does not activate a pairing after lock during %s",
+    async (stage) => {
+      const loseAccount = () => {
+        bumpAccountEpoch()
+        clearActiveRuntimeTargetContext()
+      }
+      const register = jest.fn(async () => {
+        if (stage === "register") loseAccount()
+      })
+      const save = jest.fn(async () => {
+        if (stage === "save") loseAccount()
+      })
+      const remove = jest.fn(async () => undefined)
+      setActiveRuntimeTargetContext("acct_transport", "web-standalone")
+      __setRuntimeTargetRegistrarForTests(register)
+      __setCompanionStorageForTests({
+        load: async () => {
+          if (stage === "load") loseAccount()
+          return null
+        },
+        save,
+        clear: async () => undefined,
+        remove,
+      })
+      const saving = saveCompanionConfig({ ...MOCK_CONFIG, targetId: "companion-next" })
+      if (stage === "queued") loseAccount()
+      await expect(saving).rejects.toMatchObject({ code: "account_scope_changed" })
+      expect(save).toHaveBeenCalledTimes(stage === "queued" || stage === "load" ? 0 : 1)
+      expect(register).toHaveBeenCalledTimes(stage === "register" ? 1 : 0)
+      if (stage === "save" || stage === "register") {
+        expect(remove).toHaveBeenCalledWith(
+          expect.objectContaining({ accountId: "acct_transport", targetId: "companion-next" })
+        )
+      }
+      expect(loadCompanionConfig()).toBeNull()
+    }
+  )
+
+  it.each(["hydrate", "reload", "save", "clear"])(
+    "drops an obsolete %s even if another window returns the same target",
+    async (action) => {
+      const register = jest.fn(async () => undefined)
+      const save = jest.fn(async () => undefined)
+      const clear = jest.fn(async () => undefined)
+      const instance = await import("./transport-instance")
+      const rebound = jest.fn()
+      const unsubscribe = instance.onTransportChange(rebound)
+      const config = { ...MOCK_CONFIG, targetId: "host-start" }
+      setActiveRuntimeTargetContext("acct_transport", config.targetId)
+      __setRuntimeTargetRegistrarForTests(register)
+      __setCompanionStorageForTests({ load: async () => config, save, clear })
+      try {
+        const task =
+          action === "hydrate"
+            ? hydrateCompanionConfig()
+            : action === "reload"
+              ? reloadCompanionConfigForActiveTarget()
+              : action === "save"
+                ? saveCompanionConfig(config)
+                : clearCompanionConfig()
+        setActiveRuntimeTargetContext("acct_transport", "host-interim")
+        setActiveRuntimeTargetContext("acct_transport", config.targetId)
+        if (action === "save" || action === "clear") {
+          await expect(task).rejects.toMatchObject({ code: "account_scope_changed" })
+        } else {
+          await expect(task).resolves.toBeNull()
+        }
+        expect(register).not.toHaveBeenCalled()
+        expect(save).not.toHaveBeenCalled()
+        expect(clear).not.toHaveBeenCalled()
+        expect(rebound).not.toHaveBeenCalled()
+        expect(loadCompanionConfig()).toBeNull()
+      } finally {
+        unsubscribe()
+      }
+    }
+  )
+
+  it.each(["ok", "error"])(
+    "never detaches or restores a different target after an in-flight unpair (%s)",
+    async (outcome) => {
+      const instance = await import("./transport-instance")
+      const rebound = jest.fn()
+      const unsubscribe = instance.onTransportChange(rebound)
+      __setCompanionConfigCacheForTests(MOCK_CONFIG)
+      setActiveRuntimeTargetContext("acct_transport", "host-old")
+      __setCompanionStorageForTests({
+        load: async () => MOCK_CONFIG,
+        save: async () => undefined,
+        clear: async () => {
+          bumpAccountEpoch()
+          clearActiveRuntimeTargetContext()
+          if (outcome === "error") throw new Error("unpair failed")
+        },
+      })
+      try {
+        if (outcome === "error") {
+          await expect(clearCompanionConfig()).rejects.toThrow("unpair failed")
+        } else {
+          await expect(clearCompanionConfig()).rejects.toMatchObject({
+            code: "account_scope_changed",
+          })
+        }
+        expect(loadCompanionConfig()).toBeNull()
+        expect(rebound).not.toHaveBeenCalled()
+      } finally {
+        unsubscribe()
+      }
+    }
+  )
 
   it("registers with the account captured before persistence changes runtime context", async () => {
     const registrar = jest.fn(async (_config: CompanionConfig) => undefined)
@@ -814,6 +946,190 @@ describe("config helpers", () => {
       window.removeEventListener("cognia:companion-config-changed", changed)
     }
   })
+
+  it.each(["reload", "save", "route"])(
+    "holds a suspended selection offline until explicit recovery by %s",
+    async (action) => {
+      const config = { ...MOCK_CONFIG, targetId: "host-return", accountId: "acct_transport" }
+      const load = jest.fn(async () => config)
+      const save = jest.fn(async () => undefined)
+      __setCompanionStorageForTests({ load, save, clear: async () => undefined })
+      __setRuntimeTargetRegistrarForTests(async () => undefined)
+      await suspendCompanionTransport()
+      await expect(hydrateCompanionConfig()).resolves.toBeNull()
+      expect(load).not.toHaveBeenCalled()
+      if (action === "reload") await reloadCompanionConfigForActiveTarget()
+      if (action === "save") await saveCompanionConfig(config)
+      if (action === "route") {
+        setActiveRuntimeTargetContext("acct_transport", config.targetId)
+        await hydrateCompanionConfig()
+      }
+      expect(loadCompanionConfig()).toMatchObject({ targetId: "host-return" })
+      await expect(hydrateCompanionConfig()).resolves.toMatchObject({ targetId: "host-return" })
+    }
+  )
+
+  it("keeps a late registration suspended even if mounting it changed the route", async () => {
+    const load = jest.fn(async () => MOCK_CONFIG)
+    __setCompanionStorageForTests({
+      load,
+      save: async () => undefined,
+      clear: async () => undefined,
+    })
+    let finish!: () => void
+    let enter!: () => void
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve
+    })
+    const waiting = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    setActiveRuntimeTargetContext("acct_transport", "web-standalone")
+    __setRuntimeTargetRegistrarForTests(async (next) => {
+      enter()
+      await waiting
+      setActiveRuntimeTargetContext(next.accountId!, next.targetId!)
+    })
+    const saving = saveCompanionConfig({ ...MOCK_CONFIG, targetId: "host-late" })
+    await entered
+    const suspended = suspendCompanionTransport()
+    finish()
+    await Promise.all([saving, suspended])
+    expect(loadCompanionConfig()).toBeNull()
+    load.mockClear()
+    await expect(hydrateCompanionConfig()).resolves.toBeNull()
+    expect(load).not.toHaveBeenCalled()
+    await reloadCompanionConfigForActiveTarget()
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(loadCompanionConfig()).toMatchObject({ deviceId: MOCK_CONFIG.deviceId })
+  })
+
+  it("keeps hydration queued during a suspended mount from restoring the cache", async () => {
+    const next = { ...MOCK_CONFIG, accountId: "acct_transport", targetId: "host-late" }
+    const load = jest.fn(async () => next)
+    __setCompanionStorageForTests({
+      load,
+      save: async () => undefined,
+      clear: async () => undefined,
+    })
+    let suspended!: Promise<void>
+    let hydration!: Promise<CompanionConfig | null>
+    setActiveRuntimeTargetContext("acct_transport", "web-standalone")
+    __setRuntimeTargetRegistrarForTests(async () => {
+      __setRuntimeTargetRegistrarForTests(async () => undefined)
+      suspended = suspendCompanionTransport()
+      setActiveRuntimeTargetContext(next.accountId, next.targetId)
+      hydration = hydrateCompanionConfig()
+    })
+    await saveCompanionConfig(next)
+    await suspended
+    await expect(hydration).resolves.toBeNull()
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(loadCompanionConfig()).toBeNull()
+  })
+
+  it.each(["between saves", "before both saves", "never"])(
+    "keeps the right activation when a second save fails (suspended: %s)",
+    async (when) => {
+      let stored: CompanionConfig | null = null
+      __setCompanionStorageForTests({
+        load: async () => stored,
+        save: async (next) => {
+          if (next.targetId === "host-next") throw new Error("write refused")
+          stored = next
+        },
+        clear: async () => undefined,
+      })
+      let pause: Promise<void> | undefined
+      let retry!: Promise<void>
+      setActiveRuntimeTargetContext("acct_transport", "web-standalone")
+      __setRuntimeTargetRegistrarForTests(async (next) => {
+        if (when === "between saves") pause = suspendCompanionTransport()
+        retry = saveCompanionConfig({ ...MOCK_CONFIG, targetId: "host-next" })
+        setActiveRuntimeTargetContext(next.accountId!, next.targetId!)
+      })
+      if (when === "before both saves") await suspendCompanionTransport()
+      await saveCompanionConfig({ ...MOCK_CONFIG, targetId: "host-first" })
+      await pause
+      await expect(retry).rejects.toThrow("write refused")
+      expect(stored).toMatchObject({ targetId: "host-first" })
+      expect(loadCompanionConfig()).toEqual(when === "between saves" ? null : stored)
+      if (when === "between saves") await expect(hydrateCompanionConfig()).resolves.toBeNull()
+    }
+  )
+
+  it("honors the order of overlapping saves that both mount a new Host", async () => {
+    const selected: string[] = []
+    let stored: CompanionConfig | null = null
+    __setCompanionStorageForTests({
+      load: async () => stored,
+      save: async (next) => {
+        stored = next
+      },
+      clear: async () => {
+        stored = null
+      },
+    })
+    setActiveRuntimeTargetContext("acct_transport", "web-standalone")
+    __setRuntimeTargetRegistrarForTests(async (next) => {
+      setActiveRuntimeTargetContext(next.accountId!, next.targetId!)
+      selected.push(next.targetId!)
+    })
+    const save = (targetId: string) => saveCompanionConfig({ ...MOCK_CONFIG, targetId })
+    await Promise.all([save("host-first"), save("host-last")])
+    expect(selected).toEqual(["host-first", "host-last"])
+    expect(stored).toMatchObject({ targetId: "host-last" })
+    expect(loadCompanionConfig()).toEqual(stored)
+    expect((await import("./transport-instance")).transport).toBeInstanceOf(CompanionTransport)
+  })
+
+  it.each([true, false])(
+    "undoes the storage commit before the vault locks during registration (previous: %s)",
+    async (previous) => {
+      const before = previous ? { ...MOCK_CONFIG, targetId: "host-previous" } : null
+      let stored: CompanionConfig | null = before
+      let unlocked = true
+      const rollback = jest.fn(async () => {
+        if (!unlocked) throw new Error("vault already locked")
+        stored = before
+      })
+      __setCompanionStorageForTests({
+        load: async () => stored,
+        save: async (next, capture) => {
+          stored = next
+          capture?.(rollback)
+        },
+        clear: async () => undefined,
+      })
+      let enter!: () => void
+      const entered = new Promise<void>((resolve) => {
+        enter = resolve
+      })
+      let finish!: () => void
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      setActiveRuntimeTargetContext("acct_transport", "web-standalone")
+      __setRuntimeTargetRegistrarForTests(async () => {
+        // The ordinary pre-mount flush must not wait for its own registration.
+        await flushPendingAccountWrites()
+        enter()
+        await pending
+      })
+      const saving = saveCompanionConfig({ ...MOCK_CONFIG, targetId: "host-next" })
+      await entered
+      expect(stored).toMatchObject({ targetId: "host-next" })
+      bumpAccountEpoch()
+      await flushPendingAccountWrites()
+      unlocked = false
+      clearActiveRuntimeTargetContext()
+      finish()
+      await expect(saving).rejects.toMatchObject({ code: "account_scope_changed" })
+      expect(rollback).toHaveBeenCalledTimes(1)
+      expect(stored).toEqual(before)
+      expect(loadCompanionConfig()).toBeNull()
+    }
+  )
 
   it("fails closed by clearing the dispatch cache and notifying runtime bindings", async () => {
     const changed = jest.fn()

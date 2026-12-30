@@ -65,6 +65,29 @@ describe("pickCompanionStorage / companionStorage", () => {
   })
 })
 
+it("reverses a canceled pairing in the active vault", async () => {
+  __resetBrowserVaultForTesting()
+  __setBrowserVaultArgon2ParametersForTesting(32)
+  await Dexie.delete(BROWSER_VAULT_DB_NAME)
+  try {
+    await provisionBrowserVault("acct_storage_default", "password")
+    const storage = pickCompanionStorage()
+    let undo!: () => Promise<void>
+    await storage.save(MOCK)
+    await storage.save({ ...MOCK, deviceId: "replacement" }, (restore) => {
+      undo = restore
+    })
+    await undo()
+    await expect(storage.load()).resolves.toMatchObject({
+      deviceId: MOCK.deviceId,
+      devicePrivateKeyJwk: MOCK.devicePrivateKeyJwk,
+    })
+  } finally {
+    __resetBrowserVaultForTesting()
+    await Dexie.delete(BROWSER_VAULT_DB_NAME)
+  }
+})
+
 it("round-trips the default storage through the real active vault's local profile", async () => {
   __resetBrowserVaultForTesting()
   __setBrowserVaultArgon2ParametersForTesting(32)

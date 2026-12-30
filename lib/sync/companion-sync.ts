@@ -26,13 +26,13 @@
 
 import { subscribeResume } from "@/lib/capacitor/app"
 import { subscribe as subscribeNetwork } from "@/lib/capacitor/network"
-import { companionCursorNamespace } from "@/lib/companion/credential-book/adapter"
 import { SYNC_TABLE_SOURCES } from "@/lib/data-governance/table-catalog"
 import { invalidateResidentCorpus } from "@/lib/chat/search/engine"
 import { clearSearchProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { TOMBSTONE_RETENTION_MS } from "@/lib/db/tombstones"
-import { deleteOutboundJobs } from "@/lib/db/outbound-jobs"
+import { deleteOutboundJobs, outboundDeletionTables } from "@/lib/db/outbound-jobs"
+import { getDocumentNavigation } from "@/lib/runtime/document-navigation"
 import { transport } from "@/lib/tauri"
 import { isResyncNotice } from "@/lib/tauri/resync-coordinator"
 import {
@@ -43,7 +43,13 @@ import {
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 
-import { clearCursors, loadCursors, saveCursor } from "./cursor-store"
+import {
+  clearCursors,
+  currentHostCursorKey,
+  loadCursors,
+  mirrorOwnership,
+  saveCursor,
+} from "./cursor-store"
 import { sleep, whenIdle, yieldToMain } from "./scheduling"
 import { syncAdapterInstances } from "./handlers/adapter-instances"
 import { syncAgentTeamBoard } from "./handlers/agent-team-board"
@@ -635,28 +641,10 @@ function isWorthAskingAgain(failure: SyncFailure): boolean {
  * we never serve a stale `since: 0` to the server when v44+ cursors are
  * persisted in Dexie. Tests reset this via `__resetSyncStateForTests`.
  */
-let hydratePromise: Promise<void> | null = null
-
-/**
- * Which host these cursors belong to (ADR-0097).
- *
- * The key is the host's **cursor namespace** — `{accountNamespace}:{hostId}`
- * — not the device id it issued at pair time. Two things change with that:
- *
- *   • The same desktop reached from two local accounts no longer shares one
- *     watermark, so account A's pull cannot advance account B's cursor.
- *   • A *re-pair to the same host* keeps its watermark. `deviceId` is minted
- *     per pairing, so it used to read as a different host and forced a full
- *     re-pull of every table; `hostId` is stable across re-pairs.
- *
- * Unpaired clients get `""`, which is a real key: it keeps their (empty)
- * cursors from colliding with any host's, and the moment they pair, the key
- * changes and the reconciliation below runs.
- */
-function currentHostCursorKey(): string {
-  const config = loadCompanionConfig()
-  return config ? companionCursorNamespace(config) : ""
-}
+let hydration: {
+  promise: Promise<void>
+  owners?: Set<AbortSignal | undefined>
+} | null = null
 
 /** The host whose cursors `stateMap` currently holds. */
 let hydratedServerKey: string | null = null
@@ -667,18 +655,11 @@ let hydratedGeneration = -1
  * Load the paired host's watermarks and name it the owner of the mirror. Every
  * writer of host rows awaits this before its first write.
  */
-export async function ensureHydrated(): Promise<void> {
+export async function ensureHydrated(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
   const serverKey = currentHostCursorKey()
   const database = getDb()
   const generation = getCompanionConfigGeneration()
-  const assertCurrent = () => {
-    if (
-      getDb() !== database ||
-      getCompanionConfigGeneration() !== generation ||
-      currentHostCursorKey() !== serverKey
-    )
-      throw new Error("Sync scope changed")
-  }
   // The host changed under us — a re-pair, or a switch. Everything in memory
   // belongs to the previous one. The mirrored *rows* are reconciled below,
   // from the database rather than from this in-memory comparison.
@@ -688,11 +669,24 @@ export async function ensureHydrated(): Promise<void> {
       hydratedDatabase !== database ||
       hydratedGeneration !== generation)
   ) {
-    hydratePromise = null
+    hydration = null
     forgetMirrorState()
     notifySyncStates()
   }
-  if (hydratePromise) return hydratePromise
+  if (hydration) {
+    hydration.owners?.add(signal)
+    return hydration.promise
+  }
+  const owners = new Set([signal])
+  const assertCurrent = () => {
+    if (
+      [...owners].every((owner) => owner?.aborted) ||
+      getDb() !== database ||
+      getCompanionConfigGeneration() !== generation ||
+      currentHostCursorKey() !== serverKey
+    )
+      throw new Error("Sync scope changed")
+  }
   hydratedServerKey = serverKey
   hydratedDatabase = database
   hydratedGeneration = generation
@@ -720,11 +714,12 @@ export async function ensureHydrated(): Promise<void> {
       })
     }
   })()
-  hydratePromise = pending
+  hydration = { promise: pending, owners }
   try {
     await pending
+    if (hydration?.promise === pending) hydration.owners = undefined
   } catch (error) {
-    if (hydratePromise === pending) hydratePromise = null
+    if (hydration?.promise === pending) hydration = null
     throw error
   }
 }
@@ -753,23 +748,29 @@ async function resetMirrorsForHostChange(
 ): Promise<void> {
   assertCurrent()
   const db = getDb()
-  // Settle local deliveries before clearing summaries. Usage has its own
-  // ledger. Device settings keep fields the host never had.
-  await deleteOutboundJobs(db.outboundQueue.toCollection(), { tombstones: false })
-  assertCurrent()
-  await resetUsageMirror(db, assertCurrent)
-  assertCurrent()
+  const { retractUsageRows } = await import("@/lib/usage/usage-ledger")
   const mirrors = SYNC_HANDLER_TABLES.filter(
     (table) => table !== "settings" && table !== "outboundQueue" && table !== "sessionUsage"
   ).map((table) => db.table(SYNC_TABLE_SOURCES[table]))
-  const stores = [...mirrors, ...searchProjectionStores(db), db.hostSyncCursors]
+  const stores = [
+    ...mirrors,
+    ...searchProjectionStores(db),
+    ...outboundDeletionTables(db, false),
+    db.sessionUsage,
+    db.providerCostDaily,
+    db.hostSyncCursors,
+  ]
   await db.transaction("rw", stores, async () => {
     assertCurrent()
+    // Settle deliveries before clearing their execution summaries.
+    await deleteOutboundJobs(db.outboundQueue.toCollection(), { tombstones: false })
+    await resetUsageMirror(db, assertCurrent, retractUsageRows)
     await Promise.all(mirrors.map((store) => store.clear()))
     await clearSearchProjections(db)
     assertCurrent()
     await db.hostSyncCursors.clear()
     await db.hostSyncCursors.put(ownerRow(serverKey))
+    assertCurrent()
   })
   invalidateResidentCorpus()
 }
@@ -782,10 +783,10 @@ async function resetMirrorsForHostChange(
  * Host's, and stay with their source state.
  */
 async function resetUsageMirror(
-  db: ReturnType<typeof import("@/lib/db/schema").getDb>,
-  assertCurrent: () => void
+  db: ReturnType<typeof getDb>,
+  assertCurrent: () => void,
+  retractUsageRows: typeof import("@/lib/usage/usage-ledger").retractUsageRows
 ): Promise<void> {
-  const { retractUsageRows } = await import("@/lib/usage/usage-ledger")
   const mirrored = (await db.sessionUsage.filter((row) => !row.sourceId).primaryKeys()) as string[]
   await retractUsageRows(mirrored, { assertCurrent, expectDatabase: db.name })
 }
@@ -834,12 +835,15 @@ function ownerRow(serverKey: string): SyncCursorRow {
  */
 async function claimMirrorsForHost(serverKey: string, assertCurrent: () => void): Promise<void> {
   if (serverKey === "") return
-  const cursors = getDb().hostSyncCursors
-  const owners = new Set((await cursors.toArray()).map((row) => row.serverKey))
+  const db = getDb()
+  const ownership = await mirrorOwnership(db, serverKey)
   assertCurrent()
-  if (owners.size === 0) await cursors.put(ownerRow(serverKey))
-  else if (owners.size > 1 || !owners.has(serverKey))
-    await resetMirrorsForHostChange(serverKey, assertCurrent)
+  if (ownership === "unclaimed") {
+    await db.transaction("rw", db.hostSyncCursors, async () => {
+      await db.hostSyncCursors.put(ownerRow(serverKey))
+      assertCurrent()
+    })
+  } else if (ownership === "foreign") await resetMirrorsForHostChange(serverKey, assertCurrent)
 }
 
 function getState(table: SyncableTable): SyncState {
@@ -976,7 +980,7 @@ function scheduleTablePull(
     tablePulls.set(transport, scopes)
   }
   const previous = scopes.get(scope)
-  if (previous?.queued && !previous.signal?.aborted) return previous.promise
+  if (previous?.queued && previous.signal === signal) return previous.promise
   const promise = (previous ? previous.promise.catch(() => undefined) : Promise.resolve()).then(
     () => {
       entry.queued = false
@@ -1255,15 +1259,6 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
   const requestedHostKey = currentHostCursorKey()
   const requestedGeneration = getCompanionConfigGeneration()
   const requestedDatabase = getDb()
-  if (
-    inflight &&
-    !inflight.signal?.aborted &&
-    !isTargeted &&
-    inflight.host === requestedHostKey &&
-    inflight.generation === requestedGeneration &&
-    inflight.database === requestedDatabase
-  )
-    return inflight.promise
   let handlers: RegisteredHandler[] = opts.handlers
     ? opts.handlers.map((handler) => ({ stage: DEFAULT_HANDLER_STAGE, ...handler }))
     : DEFAULT_HANDLERS
@@ -1276,10 +1271,34 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
     handlers = handlers.filter((h) => onlySet.has(h.table))
   }
 
+  const page = getDocumentNavigation()
+  const scopeChanged = () =>
+    page?.signal.aborted ||
+    opts.signal?.aborted ||
+    getCompanionConfigGeneration() !== requestedGeneration ||
+    getDb() !== requestedDatabase ||
+    currentHostCursorKey() !== requestedHostKey
+  const stale = (table: SyncableTable): SyncOutcome => ({
+    ok: false,
+    failure: { table, reason: "transport", message: "Sync host changed" },
+  })
+  const cancelled = () => handlers.map(({ table }) => stale(table))
+  if (page?.signal.aborted || opts.signal?.aborted) return Promise.resolve(cancelled())
+  if (
+    inflight &&
+    inflight.signal === opts.signal &&
+    !isTargeted &&
+    inflight.host === requestedHostKey &&
+    inflight.generation === requestedGeneration &&
+    inflight.database === requestedDatabase
+  )
+    return inflight.promise
+
   const runPromise: Promise<SyncOutcome[]> = (async () => {
     try {
-      await ensureHydrated()
+      await ensureHydrated(opts.signal)
     } catch (error) {
+      if (scopeChanged()) return cancelled()
       const message = error instanceof Error ? error.message : String(error)
       for (const { table } of handlers) setBehind(table, true)
       notifySyncStates()
@@ -1288,6 +1307,7 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
         failure: { table, reason: "schema" as const, message },
       }))
     }
+    if (scopeChanged()) return cancelled()
     return runHandlerGraph(handlers, async (handler, startedBefore) => {
       const { table, run } = handler
       // Hand the thread back before every table but the first. A pull is
@@ -1298,16 +1318,8 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
       // the yield is what keeps their applies from fusing into a single job.
       if (startedBefore > 0) await yieldToMain()
       const pull = async (): Promise<SyncOutcome> => {
-        const hostChanged = () =>
-          opts.signal?.aborted ||
-          getCompanionConfigGeneration() !== requestedGeneration ||
-          getDb() !== requestedDatabase ||
-          currentHostCursorKey() !== requestedHostKey ||
-          hydratedServerKey !== requestedHostKey
-        const staleHost: SyncOutcome = {
-          ok: false,
-          failure: { table, reason: "transport", message: "Sync host changed" },
-        }
+        const hostChanged = () => scopeChanged() || hydratedServerKey !== requestedHostKey
+        const staleHost = stale(table)
         if (hostChanged()) return staleHost
         const state = getState(table)
         const rewindAtStart = rewindGenerations.get(table) ?? 0
@@ -1487,7 +1499,7 @@ let latestStagedRun: symbol | null = null
 
 export function runStagedSyncDown(opts: RunSyncDownOptions = {}): StagedSyncRun {
   const run = Symbol("staged sync")
-  latestStagedRun = run
+  if (!opts.signal?.aborted) latestStagedRun = run
   const scope = {
     host: currentHostCursorKey(),
     generation: getCompanionConfigGeneration(),
@@ -1700,9 +1712,10 @@ export function installForegroundSync(
   opts: RunSyncDownOptions = {},
   now: () => number = Date.now
 ): () => void {
-  if (typeof document === "undefined") return () => {}
+  if (typeof document === "undefined" || opts.signal?.aborted) return () => {}
   if (document.visibilityState === "hidden") foregroundHiddenSince ??= now()
   const handler = () => {
+    if (opts.signal?.aborted) return
     if (document.visibilityState !== "visible") {
       foregroundHiddenSince ??= now()
       return
@@ -1797,10 +1810,17 @@ interface WorkflowRunStatusFrame {
 /** Apply live Host run transitions to the paired client's existing mirror. */
 export function installWorkflowRunStatusSync(opts: RunSyncDownOptions = {}): () => void {
   const t = opts.transport ?? transport
+  const scope = captureDatabaseScope()
+  const pairing = getCompanionConfigGeneration()
   let disposed = false
+  const isCurrent = () =>
+    !disposed &&
+    !opts.signal?.aborted &&
+    scope.isActive() &&
+    pairing === getCompanionConfigGeneration()
   const unsubscribe = t.subscribe<WorkflowRunStatusFrame>(WORKFLOW_RUN_STATUS_CHANNEL, (frame) => {
     if (
-      disposed ||
+      !isCurrent() ||
       !frame ||
       typeof frame.runId !== "string" ||
       !frame.runId ||
@@ -1811,7 +1831,9 @@ export function installWorkflowRunStatusSync(opts: RunSyncDownOptions = {}): () 
       return
     }
     void (async () => {
-      const run = await getDb().workflowRuns.get(frame.runId)
+      const runs = getDb().workflowRuns
+      const run = await runs.get(frame.runId)
+      if (!isCurrent()) return
       if (!run) {
         await runSyncDown({ ...opts, only: ["workflowRuns"] })
         return
@@ -1823,14 +1845,14 @@ export function installWorkflowRunStatusSync(opts: RunSyncDownOptions = {}): () 
       ) {
         return
       }
-      await getDb().workflowRuns.update(frame.runId, {
+      await runs.update(frame.runId, {
         status: frame.status,
         ...(typeof frame.lastStepId === "string" && frame.lastStepId
           ? { lastCompletedStepId: frame.lastStepId }
           : {}),
       })
     })().catch(() => {
-      if (!disposed) void runSyncDown({ ...opts, only: ["workflowRuns"] })
+      if (isCurrent()) void runSyncDown({ ...opts, only: ["workflowRuns"] })
     })
   })
   return () => {
@@ -1871,6 +1893,7 @@ export function installResumeSync(
   now: () => number = Date.now
 ): Promise<() => void> {
   return subscribeResume(() => {
+    if (opts.signal?.aborted) return
     if (claimForegroundSync(now(), foregroundCooldownMs(opts.transport))) void runSyncDown(opts)
   })
 }
@@ -1886,7 +1909,7 @@ export function __resetSyncStateForTests(): void {
   tablePulls = new WeakMap()
   pullBudgets = new WeakMap()
   latestStagedRun = null
-  hydratePromise = null
+  hydration = null
   // Also forget which host we were hydrated for, or the next test's first
   // `ensureHydrated` would see a "host change" and wipe the tables it just
   // seeded.

@@ -4,6 +4,7 @@
  * Manages action batching, retry backoff, runtime dispatch via agent RPC,
  * session hydration, and installation of host-state sync listeners for targets.
  */
+import type { Table } from "dexie"
 import { personChatCapability } from "@/lib/headless/person-chat"
 import { archiveSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
 import { contextEnvironment } from "@/lib/db/project-environments"
@@ -63,6 +64,7 @@ import { sessionIndexChannel, sessionStateChannel } from "@cognia/agent-config-t
 import type { HostStateTitleGenerator } from "./host-state-title"
 import type { InterruptedHostStateTurn } from "@/lib/work-submission/host-adapter"
 import { isResyncNotice } from "@/lib/tauri/resync-coordinator"
+import { getCompanionConfigGeneration } from "@/lib/tauri/transport-companion"
 import type { Transport } from "@/lib/tauri/transport-types"
 import { loggers } from "@cognia/logging"
 import { createDiagnostic, type CogniaDiagnostic } from "@cognia/diagnostics"
@@ -72,7 +74,7 @@ import { isCanonicalSession } from "@cognia/agent-config-types/canonical-session
 import type { ChatSession, SendContent, StoredMessage } from "@cognia/agent-config-types"
 import type { SubmittedFile } from "@/lib/chat/attachments/dispatch"
 import { deviceLocalDraftFields, rejoinDraftAttachments } from "./chat-draft-projection"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import {
   hasBrowserWindow,
   hostLockManager,
@@ -112,8 +114,8 @@ import {
 import { subscribeTopic } from "@/lib/runtime/topics"
 import type {} from "@/types/account-sync/events"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
-import { removeMessageProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
-import { dropMirroredSessions } from "./handlers/sessions"
+import { removeMessageProjections } from "@/lib/db/chat-search-text"
+import { dropMirroredSessions, sessionCascadeStores } from "./handlers/sessions"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 import {
@@ -1285,18 +1287,28 @@ export async function hydrateHostStateSession(options: {
   check()
 }
 
+interface HostStateSyncTarget {
+  transport: Transport
+  accountId: string
+  runtimeTargetId: string
+  signal?: AbortSignal
+  onState?: (state: HostStateChannelState) => void
+}
+
+function captureHostStateScope(signal?: AbortSignal) {
+  const database = captureDatabaseScope()
+  const pairing = getCompanionConfigGeneration()
+  return () => !signal?.aborted && database.isActive() && pairing === getCompanionConfigGeneration()
+}
+
 /**
  * Existing-Transport client bootstrap. It subscribes before snapshotting,
  * buffers the shared carrier stream, then applies only events newer than the
  * per-channel snapshot cut.
  */
-export async function installHostStateSync(options: {
-  transport: Transport
-  accountId: string
-  runtimeTargetId: string
-  channels: () => Promise<string[]>
-  onState?: (state: HostStateChannelState) => void
-}): Promise<InstalledHostStateSync> {
+export async function installHostStateSync(
+  options: HostStateSyncTarget & { channels: () => Promise<string[]> }
+): Promise<InstalledHostStateSync> {
   /** The local profile every request of this sync is scoped to. */
   const localAccountId = options.accountId
   let stopped = false
@@ -1306,15 +1318,17 @@ export async function installHostStateSync(options: {
   let applying = Promise.resolve()
   const buffered: HostStateAppliedAction[] = []
   const cuts = new Map<string, number>()
-  const databaseName = getDb().name
+  const inScope = captureHostStateScope(options.signal)
+  const isCurrent = () => !stopped && inScope()
   const assertCurrent = () => {
-    if (stopped || getDb().name !== databaseName) throw new Error("host_state_sync_stopped")
+    if (!isCurrent()) throw new Error("host_state_sync_stopped")
   }
 
+  assertCurrent()
   const unsubscribe = options.transport.subscribe<unknown>(HOST_STATE_ACTION_TOPIC, (event) => {
     // The gap this announces was recovered through `resync()`, which the
     // caller registers with the resync coordinator.
-    if (stopped || isResyncNotice(event)) return
+    if (!isCurrent() || isResyncNotice(event)) return
     if (!isHostStateAppliedAction(event)) {
       applying = applying
         .then(() => Promise.reject(new Error("host_state_event_malformed")))
@@ -1375,10 +1389,9 @@ export async function installHostStateSync(options: {
       return
     }
     if (event.hostSeq <= cut) return
-    const { getDb } = await import("@/lib/db/schema")
     const current = await getDb().hostStateChannels.get(event.channel)
-    if (!current) throw new Error("host_state_channel_missing")
     assertCurrent()
+    if (!current) throw new Error("host_state_channel_missing")
     const state = reduceHostStateMutation(current.state, event.mutation)
     const visibleState = await persistConfirmedState(
       state,
@@ -1389,6 +1402,7 @@ export async function installHostStateSync(options: {
       "event",
       event.mutation.kind === "session.upserted" ? event.mutation.session.sessionId : undefined
     )
+    assertCurrent()
     cuts.set(event.channel, event.hostSeq)
     options.onState?.(visibleState)
     if (event.mutation.kind === "session.upserted" && !event.mutation.session.tombstone) {
@@ -1402,11 +1416,11 @@ export async function installHostStateSync(options: {
 
   const takeChannelSnapshot = async (channel: string): Promise<HostStateSnapshot> => {
     assertCurrent()
-    const snapshot = await options.transport.call<HostStateSnapshot>("host_state_snapshot", {
-      accountId: localAccountId,
-      runtimeTargetId: options.runtimeTargetId,
-      channel,
-    })
+    const snapshot = await options.transport.call<HostStateSnapshot>(
+      "host_state_snapshot",
+      { accountId: localAccountId, runtimeTargetId: options.runtimeTargetId, channel },
+      { signal: options.signal }
+    )
     assertCurrent()
     if (!isHostStateSnapshot(snapshot) || snapshot.channel !== channel) {
       throw new Error("host_state_snapshot_malformed")
@@ -1454,14 +1468,14 @@ export async function installHostStateSync(options: {
    * itself. A Host that refuses for good is not asked again.
    */
   function scheduleRetry(error: unknown): void {
-    if (stopped || retryTimer !== null || getDb().name !== databaseName) return
+    if (!isCurrent() || retryTimer !== null) return
     const refusal = hostRefusal(error)
     if (refusal && !refusal.retryable) return
     retryTimer = setTimeout(
       () => {
         retryTimer = null
         applying = applying.then(async () => {
-          if (stopped || ready) return
+          if (!isCurrent() || ready) return
           await recoverOrRetry()
         })
       },
@@ -1473,6 +1487,7 @@ export async function installHostStateSync(options: {
     try {
       await resyncNow()
     } catch (error) {
+      if (!isCurrent()) return
       ready = false
       hostStateLog.warn("recovery snapshot failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -1488,7 +1503,7 @@ export async function installHostStateSync(options: {
    * unless the caller's `resync()` gets there first.
    */
   async function recoverFromApplyFailure(error: unknown): Promise<void> {
-    if (stopped) return
+    if (!isCurrent()) return
     ready = false
     buffered.length = 0
     hostStateLog.warn("applying a broadcast event failed; re-snapshotting", {
@@ -1497,34 +1512,40 @@ export async function installHostStateSync(options: {
     await recoverOrRetry()
   }
 
-  try {
-    await resyncNow()
-  } catch (error) {
-    stopped = true
-    unsubscribe()
-    throw error
-  }
-
   const readStatus = async (): Promise<HostStateStatus> => {
-    const value = await options.transport.call<unknown>("host_state_status", {
-      accountId: localAccountId,
-      runtimeTargetId: options.runtimeTargetId,
-    })
+    assertCurrent()
+    const value = await options.transport.call<unknown>(
+      "host_state_status",
+      { accountId: localAccountId, runtimeTargetId: options.runtimeTargetId },
+      { signal: options.signal }
+    )
     if (!isHostStateStatus(value)) throw new Error("host_state_status_malformed")
     return value
   }
 
+  let published = false
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    options.signal?.removeEventListener("abort", stop)
+    clearRetry()
+    unsubscribe()
+    if (published) retractOfferedHostStateActions(options.runtimeTargetId)
+  }
+  options.signal?.addEventListener("abort", stop, { once: true })
   let status: HostStateStatus
   try {
+    await resyncNow()
     status = await readStatus()
+    assertCurrent()
   } catch (error) {
-    stopped = true
-    unsubscribe()
+    stop()
     throw error
   }
   // What this caller may submit here, for the composer and menus to offer
   // only that. Read again on every resync: a Host restarted with member
   // execution switched on or off answers differently.
+  published = true
   publishOfferedHostStateActions(options.runtimeTargetId, status.supportedActions)
 
   return {
@@ -1539,11 +1560,12 @@ export async function installHostStateSync(options: {
       void result
         .then(readStatus)
         .then((fresh) => {
-          if (stopped) return
+          if (!isCurrent()) return
           status = fresh
           refreshOfferedHostStateActions(options.runtimeTargetId, fresh.supportedActions)
         })
         .catch((error: unknown) => {
+          if (!isCurrent()) return
           // The last answer stands; the Host still refuses what it refuses.
           hostStateLog.warn("status re-read after resync failed", {
             error: error instanceof Error ? error.message : String(error),
@@ -1561,31 +1583,23 @@ export async function installHostStateSync(options: {
       applying = result.catch(recoverFromApplyFailure)
       return result
     },
-    stop() {
-      if (stopped) return
-      stopped = true
-      clearRetry()
-      unsubscribe()
-      retractOfferedHostStateActions(options.runtimeTargetId)
-    },
+    stop,
   }
 }
 
-export async function installHostStateSyncForTarget(options: {
-  transport: Transport
-  accountId: string
-  runtimeTargetId: string
-  onState?: (state: HostStateChannelState) => void
-}): Promise<InstalledHostStateSync> {
+export async function installHostStateSyncForTarget(
+  options: HostStateSyncTarget
+): Promise<InstalledHostStateSync> {
+  const inScope = captureHostStateScope(options.signal)
   const [{ useChatStore }, { ensureHydrated }] = await Promise.all([
     import("@/stores/chat/chat-store"),
     import("./companion-sync"),
   ])
-  await ensureHydrated()
-  const databaseName = getDb().name
-  let installed: InstalledHostStateSync | undefined
+  if (!inScope()) throw new Error("host_state_sync_stopped")
+  await ensureHydrated(options.signal)
+  if (!inScope()) throw new Error("host_state_sync_stopped")
   const openSessionIds = async (): Promise<string[]> => {
-    if (getDb().name !== databaseName) return []
+    if (!inScope()) return []
     const state = useChatStore.getState()
     const ids = [
       ...new Set(
@@ -1599,9 +1613,16 @@ export async function installHostStateSyncForTarget(options: {
     const rows = await getDb().sessions.bulkGet(ids)
     return ids.filter((_id, index) => rows[index] !== undefined)
   }
+  const sync = await installHostStateSync({
+    ...options,
+    channels: async () => [
+      sessionIndexChannel(options.runtimeTargetId),
+      ...(await openSessionIds()).map((id) => sessionStateChannel(options.runtimeTargetId, id)),
+    ],
+  })
   const hydrateOpenSessions = async () => {
     for (const sessionId of await openSessionIds()) {
-      await installed?.hydrateSession(sessionId)
+      await sync.hydrateSession(sessionId)
     }
   }
   const unsubscribe = useChatStore.subscribe((state, previous) => {
@@ -1612,20 +1633,20 @@ export async function installHostStateSyncForTarget(options: {
     )
       return
     void hydrateOpenSessions().catch((error) => {
+      if (!inScope()) return
       hostStateLog.warn("open session hydration failed", { error: String(error) })
     })
   })
+  const stop = () => {
+    options.signal?.removeEventListener("abort", stop)
+    unsubscribe()
+    sync.stop()
+  }
+  options.signal?.addEventListener("abort", stop, { once: true })
   try {
-    installed = await installHostStateSync({
-      ...options,
-      channels: async () => [
-        sessionIndexChannel(options.runtimeTargetId),
-        ...(await openSessionIds()).map((id) => sessionStateChannel(options.runtimeTargetId, id)),
-      ],
-    })
     // Covers a pane opened while the initial index request was in flight.
     await hydrateOpenSessions()
-    const sync = installed
+    if (!inScope()) throw new Error("host_state_sync_stopped")
     return {
       // A getter, not a spread: a resync replaces the status it re-read.
       get status() {
@@ -1633,14 +1654,10 @@ export async function installHostStateSyncForTarget(options: {
       },
       resync: () => sync.resync(),
       hydrateSession: (sessionId) => sync.hydrateSession(sessionId),
-      stop() {
-        unsubscribe()
-        sync.stop()
-      },
+      stop,
     }
   } catch (error) {
-    unsubscribe()
-    installed?.stop()
+    stop()
     throw error
   }
 }
@@ -1655,10 +1672,9 @@ async function persistConfirmedState(
   source: "snapshot" | "event",
   changedSessionId?: string
 ): Promise<HostStateChannelState> {
-  const { getDb } = await import("@/lib/db/schema")
   assertCurrent()
   const db = getDb()
-  await db.hostStateChannels.put({
+  const channelRow = {
     channel: state.channel,
     hostId,
     hostGeneration,
@@ -1667,7 +1683,18 @@ async function persistConfirmedState(
     digest: hostStateDigest(state),
     state,
     updatedAt: Date.now(),
-  })
+  }
+  const commit = async <T>(related: Table[], project: () => Promise<T>): Promise<T> => {
+    const tables = [db.hostStateChannels, db.sessions, ...related]
+    const projection = await db.transaction("rw", tables, async () => {
+      await db.hostStateChannels.put(channelRow)
+      const result = await project()
+      assertCurrent()
+      return result
+    })
+    assertCurrent()
+    return projection
+  }
   if (state.kind === "session-index") {
     const summaries = changedSessionId
       ? state.sessions.filter((summary) => summary.sessionId === changedSessionId)
@@ -1675,11 +1702,10 @@ async function persistConfirmedState(
     const deletedIds = summaries
       .filter((summary) => summary.tombstone)
       .map((summary) => summary.sessionId)
-    if (deletedIds.length > 0) {
-      await dropMirroredSessions(db, deletedIds)
-    }
     const live = summaries.filter((summary) => !summary.tombstone)
-    if (live.length > 0) {
+    await commit(deletedIds.length > 0 ? sessionCascadeStores(db) : [], async () => {
+      if (deletedIds.length > 0) await dropMirroredSessions(db, deletedIds)
+      if (live.length === 0) return
       const existingRows = await db.sessions.bulkGet(live.map((summary) => summary.sessionId))
       const now = Date.now()
       await db.sessions.bulkPut(
@@ -1704,16 +1730,15 @@ async function persistConfirmedState(
           }
         })
       )
-    }
+    })
     return state
   }
-  assertCurrent()
   if (state.tombstone) {
     // The Host deleted this conversation (`session.tombstoned`). Mirror the
     // index branch above — drop the local rows — and stop here: the draft
     // `put` below would otherwise re-create a draft for a conversation that no
     // longer exists anywhere.
-    await dropMirroredSessions(db, [state.sessionId])
+    await commit(sessionCascadeStores(db), () => dropMirroredSessions(db, [state.sessionId]))
     const { useChatStore } = await import("@/stores/chat/chat-store")
     assertCurrent()
     const chat = useChatStore.getState()
@@ -1721,39 +1746,44 @@ async function persistConfirmedState(
     if (chat.activeSessionId === state.sessionId) chat.setActiveSession(null)
     return state
   }
-  const optimisticState = await projectPendingHostStateActions(state, db)
-  const existingDraft = await db.chatDrafts.get(state.sessionId)
-  assertCurrent()
-  // Each file rejoins its own local bytes, one for one.
-  const attachments = rejoinDraftAttachments(
-    optimisticState.draft.attachments,
-    existingDraft?.attachments
+  const { optimisticState, dirty } = await commit(
+    [...sessionCascadeStores(db), db.mobileOutboundQueue],
+    async () => {
+      const optimisticState = await projectPendingHostStateActions(state, db)
+      const existingDraft = await db.chatDrafts.get(state.sessionId)
+      // Each file rejoins its own local bytes, one for one.
+      const attachments = rejoinDraftAttachments(
+        optimisticState.draft.attachments,
+        existingDraft?.attachments
+      )
+      const projectedAt = Date.now()
+      const projection: Partial<ChatSession> & { syncedFromHostAt: number } = {
+        ...(optimisticState.title ? { title: optimisticState.title } : {}),
+        archivedAt: optimisticState.conversation === "archived" ? projectedAt : undefined,
+        updatedAt: projectedAt,
+        syncedFromHostAt: projectedAt,
+      }
+      await Promise.all([
+        db.sessions.update(state.sessionId, projection),
+        db.chatDrafts.put({
+          sessionId: state.sessionId,
+          text: optimisticState.draft.text,
+          updatedAt: Date.now(),
+          revision: optimisticState.draft.revision,
+          attachmentRefs: optimisticState.draft.attachments,
+          ...(attachments.length > 0 ? { attachments } : {}),
+          // `put` replaces the whole row, and the wire format carries text and
+          // attachments only — so without this the arriving snapshot would silently
+          // erase what only THIS device holds: template values, folded link
+          // targets, pasted bodies and staged chips.
+          ...deviceLocalDraftFields(existingDraft, optimisticState.draft.text),
+        }),
+      ])
+      const dirty = await materializeOptimisticMessages(optimisticState, db)
+      return { optimisticState, dirty }
+    }
   )
-  const projectedAt = Date.now()
-  const projection: Partial<ChatSession> & { syncedFromHostAt: number } = {
-    ...(optimisticState.title ? { title: optimisticState.title } : {}),
-    archivedAt: optimisticState.conversation === "archived" ? projectedAt : undefined,
-    updatedAt: projectedAt,
-    syncedFromHostAt: projectedAt,
-  }
-  await Promise.all([
-    db.sessions.update(state.sessionId, projection),
-    db.chatDrafts.put({
-      sessionId: state.sessionId,
-      text: optimisticState.draft.text,
-      updatedAt: Date.now(),
-      revision: optimisticState.draft.revision,
-      attachmentRefs: optimisticState.draft.attachments,
-      ...(attachments.length > 0 ? { attachments } : {}),
-      // `put` replaces the whole row, and the wire format carries text and
-      // attachments only — so without this the arriving snapshot would silently
-      // erase what only THIS device holds: template values, folded link
-      // targets, pasted bodies and staged chips.
-      ...deviceLocalDraftFields(existingDraft, optimisticState.draft.text),
-    }),
-  ])
-  assertCurrent()
-  await materializeOptimisticMessages(optimisticState, db)
+  if (dirty) markSessionDirty(state.sessionId)
   const [{ useChatStore }, { chatTurnHostPhase, noteChatTurnOnHost }] = await Promise.all([
     import("@/stores/chat/chat-store"),
     import("@/lib/execution/chat-lease"),
@@ -1962,7 +1992,8 @@ async function projectPendingHostStateActions(
 async function materializeOptimisticMessages(
   state: Extract<HostStateChannelState, { kind: "session" }>,
   db: ReturnType<typeof getDb>
-): Promise<void> {
+): Promise<boolean> {
+  let inserted = false
   for (const queued of state.queue) {
     if (await db.messages.get(queued.messageId)) continue
     const session = await db.sessions.get(state.sessionId)
@@ -1991,7 +2022,7 @@ async function materializeOptimisticMessages(
       createdAt: Date.now(),
     }
     await db.messages.put(message)
-    markSessionDirty(message.sessionId)
+    inserted = true
   }
 
   // A failed operation still in `queue` is waiting for a dispatch retry.
@@ -2079,12 +2110,11 @@ async function materializeOptimisticMessages(
       { actionId?: unknown; optimistic?: unknown } | undefined
     if (metadata?.actionId === action.actionId && metadata.optimistic === true) {
       const messageId = action.action.messageId
-      await db.transaction("rw", [db.messages, ...searchProjectionStores(db)], async () => {
-        await db.messages.delete(messageId)
-        await removeMessageProjections(db, [messageId])
-      })
+      await db.messages.delete(messageId)
+      await removeMessageProjections(db, [messageId])
     }
   }
+  return inserted
 }
 
 export function createHostStateService(options: HostStateServiceOptions): HostStateService {

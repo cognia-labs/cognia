@@ -57,6 +57,9 @@ import { decodePairPayload } from "@/lib/qr/pair-payload"
 import { readClipboardText } from "@/lib/tauri/clipboard"
 import { saveCompanionConfig, type CompanionConfig } from "@/lib/tauri/transport-companion"
 import { cn } from "@/lib/utils"
+import { AccountScopeChangedError } from "@/lib/accounts/active-account-id"
+import { getAccountEpoch, isCurrentAccountEpoch } from "@/lib/accounts/switch-barrier"
+import { getRuntimeTargetContextRevision } from "@/lib/runtime/runtime-target-context"
 import { useAccountStore } from "@/stores/account/account-store"
 
 import { registerPairPayload } from "./pair-api"
@@ -243,6 +246,8 @@ export function PairStep({
         return
       }
 
+      const account = getAccountEpoch()
+      const route = getRuntimeTargetContextRevision()
       setPhase({ kind: "pairing" })
       const result = await registerPairPayload(canonicalPayload)
       if (result.kind === "invalid_payload") {
@@ -280,7 +285,14 @@ export function PairStep({
         return
       }
       try {
+        if (!isCurrentAccountEpoch(account) || route !== getRuntimeTargetContextRevision()) {
+          throw new AccountScopeChangedError(t("accountContextMissing"))
+        }
         await persistPairing(result.config)
+        // Persistence can select the new Host within the original account.
+        if (!isCurrentAccountEpoch(account)) {
+          throw new AccountScopeChangedError(t("accountContextMissing"))
+        }
       } catch (error) {
         // Reachable when the vault is locked *between* the pre-flight and the
         // write — an idle auto-lock mid-request, or a store this component does
@@ -328,7 +340,9 @@ export function PairStep({
   const scanControllerRef = useRef<AbortController | null>(null)
   useEffect(() => () => scanControllerRef.current?.abort(), [])
 
+  const invitationSpent = phase.kind === "error" && phase.failure.invitationSpent
   const onScanQr = useCallback(async () => {
+    if (invitationSpent) setPayload("")
     scanControllerRef.current?.abort()
     const controller = new AbortController()
     scanControllerRef.current = controller
@@ -368,7 +382,7 @@ export function PairStep({
           ? { label: t("scanError.openSettings"), onAction: () => void openAppSettings() }
           : undefined,
     })
-  }, [completePairing, t])
+  }, [completePairing, invitationSpent, t])
 
   const autoScanFiredRef = useRef(false)
   useEffect(() => {
@@ -434,6 +448,7 @@ export function PairStep({
   }, [])
 
   const onPastePayload = useCallback(async () => {
+    if (invitationSpent) setPayload("")
     let clipboard: string | null = null
     try {
       clipboard = (await readClipboardText()) ?? null
@@ -460,7 +475,7 @@ export function PairStep({
     }
     setPayload(clipboard.trim())
     setPhase({ kind: "idle" })
-  }, [t])
+  }, [invitationSpent, t])
 
   const busy = phase.kind === "pairing" || phase.kind === "scanning"
   const failure = phase.kind === "error" ? phase.failure : null
@@ -525,7 +540,7 @@ export function PairStep({
         className="flex min-w-0 flex-col gap-3"
         onSubmit={(event) => {
           event.preventDefault()
-          void onPair()
+          if (!invitationSpent) void onPair()
         }}
       >
         {scanOffered ? (
@@ -597,17 +612,19 @@ export function PairStep({
 
         {extraFields}
 
-        <Button
-          type="submit"
-          size="lg"
-          disabled={busy || !payload.trim()}
-          data-testid="pair-submit"
-        >
-          {phase.kind === "pairing" ? (
-            <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
-          ) : null}
-          {phase.kind === "pairing" ? t("submitInProgress") : t("submit")}
-        </Button>
+        {!invitationSpent ? (
+          <Button
+            type="submit"
+            size="lg"
+            disabled={busy || !payload.trim()}
+            data-testid="pair-submit"
+          >
+            {phase.kind === "pairing" ? (
+              <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
+            ) : null}
+            {phase.kind === "pairing" ? t("submitInProgress") : t("submit")}
+          </Button>
+        ) : null}
 
         {failure ? (
           <PairFailurePanel

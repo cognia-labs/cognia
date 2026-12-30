@@ -4,6 +4,11 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { StrictMode } from "react"
 import userEvent from "@testing-library/user-event"
 
+import { bumpAccountEpoch } from "@/lib/accounts/switch-barrier"
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
 import { encodePairPayload } from "@/lib/qr/pair-payload"
 import { scan as scanBarcode } from "@/lib/capacitor/barcode"
 import { saveCompanionConfig } from "@/lib/tauri/transport-companion"
@@ -145,6 +150,46 @@ it("accepts a pinned fingerprint that matches regardless of colons and case", as
   await waitFor(() => expect(onPaired).toHaveBeenCalled())
 })
 
+it.each(["lock", "switch", "saving"])(
+  "does not hand an old invitation response to a different runtime (%s)",
+  async (stage) => {
+    const onPaired = jest.fn()
+    setActiveRuntimeTargetContext("acct_pair", "host-first")
+    register.mockImplementationOnce(async () => {
+      if (stage === "lock") bumpAccountEpoch()
+      if (stage === "switch") setActiveRuntimeTargetContext("acct_pair", "host-second")
+      return { kind: "ok" as const, config, path: "direct" as const }
+    })
+    const persistPairing = jest.fn(async () => {
+      if (stage === "saving") bumpAccountEpoch()
+    })
+    try {
+      render(
+        <PairStep
+          isCredentialStoreReady={readyStore}
+          prefilledPairPayload={payload}
+          persistPairing={persistPairing}
+          onPaired={onPaired}
+        />
+      )
+      await userEvent.click(screen.getByTestId("pair-submit"))
+      expect(register).toHaveBeenCalledTimes(1)
+      expect(persistPairing).toHaveBeenCalledTimes(stage === "saving" ? 1 : 0)
+      expect(onPaired).not.toHaveBeenCalled()
+      expect(screen.getByTestId("pair-error-start-over")).toBeVisible()
+      expect(screen.queryByTestId("pair-submit")).not.toBeInTheDocument()
+      const field = screen.getByTestId("pair-payload")
+      fireEvent.submit(field.closest("form")!)
+      expect(register).toHaveBeenCalledTimes(1)
+      await userEvent.click(screen.getByTestId("pair-error-start-over"))
+      expect(screen.getByTestId("pair-payload")).toHaveValue("")
+      expect(screen.getByTestId("pair-submit")).toBeDisabled()
+    } finally {
+      clearActiveRuntimeTargetContext()
+    }
+  }
+)
+
 it("uses the caller's activation transaction when adding another Host", async () => {
   const persistPairing = jest.fn().mockResolvedValue(undefined)
   register.mockResolvedValue({ kind: "ok", config, path: "direct" })
@@ -229,6 +274,28 @@ it.each([
   await userEvent.click(screen.getByTestId("pair-scan-qr"))
   expect(await screen.findByTestId("pair-error")).toHaveTextContent(message)
 })
+
+it.each(["cancelled", "permission_denied"] as const)(
+  "does not revive a spent invitation when scanning ends with %s",
+  async (kind) => {
+    register.mockResolvedValue({ kind: "ok", config, path: "direct" })
+    save.mockRejectedValue(new Error("Vault write failed"))
+    scan.mockResolvedValue({ kind })
+    render(
+      <PairStep
+        isCredentialStoreReady={readyStore}
+        prefilledPairPayload={payload}
+        onPaired={jest.fn()}
+      />
+    )
+    await userEvent.click(screen.getByTestId("pair-submit"))
+    expect(await screen.findByTestId("pair-error-start-over")).toBeVisible()
+    await userEvent.click(screen.getByTestId("pair-scan-qr"))
+    expect(screen.getByTestId("pair-payload")).toHaveValue("")
+    expect(screen.getByTestId("pair-submit")).toBeDisabled()
+    expect(register).toHaveBeenCalledTimes(1)
+  }
+)
 
 it("returns to idle when scanning is cancelled", async () => {
   scan.mockResolvedValue({ kind: "cancelled" })

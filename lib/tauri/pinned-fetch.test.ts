@@ -87,6 +87,132 @@ describe("pinnedFetch", () => {
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0, 255, 128, 1]))
   })
 
+  describe.each(["web", "mobile"])("%s dispatch on document changes", (platform) => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, "window")
+    const url = "https://example.test/api/_rpc/sync_pull"
+    const web = jest.fn(async () => new Response("{}"))
+    const request = jest.fn(async () => ({ status: 200, headers: {}, data: "{}" }))
+    const sent = platform === "mobile" ? request : web
+    const newOwner = () =>
+      Object.assign(new EventTarget(), {
+        requestAnimationFrame: jest.fn((_frame: FrameRequestCallback) => 1),
+        cancelAnimationFrame: jest.fn(),
+      })
+    let owner: ReturnType<typeof newOwner>
+
+    beforeEach(async () => {
+      owner = newOwner()
+      Object.defineProperty(globalThis, "window", { configurable: true, value: owner })
+      sent.mockClear()
+      globalThis.fetch = web
+      if (platform === "mobile") {
+        ;(globalThis as unknown as { Capacitor: unknown }).Capacitor = {
+          isNativePlatform: () => true,
+          Plugins: { CapacitorHttp: { request } },
+        }
+      }
+      await pinnedFetch(url)
+      expect(sent).toHaveBeenCalledTimes(1)
+      owner.dispatchEvent(new Event("beforeunload"))
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+      if (original) Object.defineProperty(globalThis, "window", original)
+      else Reflect.deleteProperty(globalThis, "window")
+    })
+
+    it("skips dispatch after the calling document retires", async () => {
+      const pending = pinnedFetch(url)
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(sent).toHaveBeenCalledTimes(1)
+      owner.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: false }))
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+      await expect(pinnedFetch(url)).rejects.toMatchObject({ name: "AbortError" })
+      expect(sent).toHaveBeenCalledTimes(1)
+    })
+
+    it("expires during an unresolved navigation without sending on resume", async () => {
+      jest.useFakeTimers()
+      const expired = jest.fn()
+      const pending = pinnedFetch(url, { timeoutMs: 100 }).catch(expired)
+      await jest.advanceTimersByTimeAsync(100)
+      const expiredBeforeResume = expired.mock.calls.length
+      owner.requestAnimationFrame.mock.calls[0]![0](101)
+      await pending
+      expect(expiredBeforeResume).toBe(1)
+      expect(expired).toHaveBeenCalledWith(expect.objectContaining({ name: "TimeoutError" }))
+      expect(sent).toHaveBeenCalledTimes(1)
+      await pinnedFetch(url)
+      expect(sent).toHaveBeenCalledTimes(2)
+    })
+
+    function stallTransport() {
+      if (platform === "mobile") {
+        request.mockImplementationOnce(() => new Promise(() => {}))
+      } else {
+        globalThis.fetch = jest.fn(
+          (_url, init) =>
+            new Promise<Response>((_, reject) => {
+              const signal = init!.signal!
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+            })
+        )
+      }
+    }
+
+    it("skips a request that expires between wake and the dispatch microtask", async () => {
+      jest.useFakeTimers()
+      const clock = jest.spyOn(performance, "now").mockReturnValue(0)
+      try {
+        const pending = pinnedFetch(url, { timeoutMs: 100 })
+        await jest.advanceTimersByTimeAsync(0)
+        clock.mockReturnValue(99)
+        owner.requestAnimationFrame.mock.calls[0]![0](99)
+        clock.mockReturnValue(101)
+        await expect(pending).rejects.toMatchObject({ name: "TimeoutError" })
+        expect(sent).toHaveBeenCalledTimes(1)
+      } finally {
+        clock.mockRestore()
+      }
+    })
+
+    it("only spends the remaining budget on transport after a cancelled navigation", async () => {
+      jest.useFakeTimers()
+      stallTransport()
+      const expired = jest.fn()
+      const pending = pinnedFetch(url, { timeoutMs: 100 }).catch(expired)
+      await jest.advanceTimersByTimeAsync(60)
+      expect(sent).toHaveBeenCalledTimes(1)
+      owner.requestAnimationFrame.mock.calls[0]![0](60)
+      await jest.advanceTimersByTimeAsync(39)
+      expect(expired).not.toHaveBeenCalled()
+      if (platform === "mobile") {
+        expect(request).toHaveBeenLastCalledWith(
+          expect.objectContaining({ connectTimeout: 40, readTimeout: 40 })
+        )
+      } else expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(expired).toHaveBeenCalledWith(expect.objectContaining({ name: "TimeoutError" }))
+      await pending
+    })
+
+    it("dispatches a keepalive request during navigation with its own timeout", async () => {
+      jest.useFakeTimers()
+      stallTransport()
+      const outcome = pinnedFetch(url, { keepalive: true, timeoutMs: 100 }).catch((error) => error)
+      await jest.advanceTimersByTimeAsync(0)
+      if (platform === "mobile") expect(request).toHaveBeenCalledTimes(2)
+      else
+        expect(globalThis.fetch).toHaveBeenCalledWith(
+          url,
+          expect.objectContaining({ keepalive: true })
+        )
+      await jest.advanceTimersByTimeAsync(100)
+      await expect(outcome).resolves.toMatchObject({ name: "TimeoutError" })
+    })
+  })
+
   it("preserves native-parsed JSON error strings on binary requests", async () => {
     const request = jest.fn(async () => ({
       status: 403,

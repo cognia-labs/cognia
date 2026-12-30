@@ -5,11 +5,27 @@ import {
   getBootDiagnosticsSnapshot,
   getBootProfile,
   isBootCapabilityReady,
+  invalidateBootCapability,
   isBootCapabilityRequested,
   markBootCapabilityFailed,
   markBootCapabilityReady,
   resolveBootProfile,
 } from "./capabilities"
+
+it("retires readiness on target change while retaining demand and settling old waiters", async () => {
+  __resetBootCapabilitiesForTesting("main")
+  const first = ensureBootCapability("plugin-runtime")
+  invalidateBootCapability("plugin-runtime")
+  await expect(first).rejects.toThrow()
+  expect(isBootCapabilityRequested("plugin-runtime")).toBe(true)
+  const fresh = ensureBootCapability("plugin-runtime")
+  expect(isBootCapabilityReady("plugin-runtime")).toBe(false)
+  markBootCapabilityReady("plugin-runtime")
+  await fresh
+  expect(isBootCapabilityReady("plugin-runtime")).toBe(true)
+  invalidateBootCapability("plugin-runtime")
+  expect(isBootCapabilityReady("plugin-runtime")).toBe(false)
+})
 
 describe("resolveBootProfile", () => {
   it("allows main only in development", () => {

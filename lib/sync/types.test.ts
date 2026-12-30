@@ -1,4 +1,11 @@
-import type { SyncOutcome, SyncableTable } from "./types"
+import type { SyncOutcome, SyncableTable, SyncTombstoneRow } from "./types"
+
+it("can read both legacy project markers and a settled contents decision", () => {
+  const previous: SyncTombstoneRow = { table: "projects", id: "w", deletedAt: 100 }
+  const detached: SyncTombstoneRow = { ...previous, projectRemovalMode: "detach" }
+  expect(previous.projectRemovalMode).toBeUndefined()
+  expect(detached.projectRemovalMode).toBe("detach")
+})
 
 function appliedRows(outcome: SyncOutcome): number {
   return outcome.ok ? outcome.result.applied : 0
@@ -31,6 +38,15 @@ it("keeps cancellation local to a cursor without changing durable fields", () =>
     assertCurrent: () => {},
   }
   expect(JSON.parse(JSON.stringify(cursor))).toEqual({ since: 9, cursor: "opaque" })
+})
+
+it("keeps removed plugin IDs in target-local sync metadata outside outbound data and backups", async () => {
+  const { ACCOUNT_SYNC_TABLES, COMPANION_SYNC_TABLES, PORTABLE_BACKUP_TABLES, policyForTable } =
+    await import("@/lib/data-governance/table-catalog")
+  expect(policyForTable("hostSyncCursors")?.accountScope).toBe("runtime-target")
+  expect(ACCOUNT_SYNC_TABLES.has("hostSyncCursors")).toBe(false)
+  expect(COMPANION_SYNC_TABLES.has("hostSyncCursors")).toBe(false)
+  expect(PORTABLE_BACKUP_TABLES.has("hostSyncCursors")).toBe(false)
 })
 
 it("requests a paged baseline for tables with a revision cursor", async () => {

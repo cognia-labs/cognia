@@ -77,6 +77,48 @@ function harness(
 }
 
 it.each(["paired", "orphan"])(
+  "settles ownership when removal of a sole mobile %s stops after quiescing",
+  async (mode) => {
+    const { getSettledRuntimeTargetRevision } =
+      await import("@/lib/runtime/runtime-target-lifecycle")
+    const before = getSettledRuntimeTargetRevision()!
+    const { dependencies } = harness({
+      hosts: mode === "paired" ? ["host-a"] : [],
+      activeTargetId: "host-a",
+    })
+    const revisions: (number | null)[] = []
+    dependencies.deleteActiveRuntimeTarget = async () => {
+      revisions.push(getSettledRuntimeTargetRevision())
+      throw new Error("target removal failed")
+    }
+    await expect(
+      removeCompanionHost(
+        { localAccountId: accountId, hostId: "host-a", platform: "mobile" },
+        dependencies
+      )
+    ).rejects.toThrow("target removal failed")
+    expect(revisions).toEqual([null])
+    expect(getSettledRuntimeTargetRevision()).toBe(before + 1)
+    expect(dependencies.enterUnpaired).toHaveBeenCalledTimes(1)
+    expect(dependencies.deleteDatabase).not.toHaveBeenCalled()
+  }
+)
+
+it("leaves the revoked mobile target if a subscription fails to stop", async () => {
+  const { dependencies } = harness({ hosts: ["host-a"], activeTargetId: "host-a" })
+  dependencies.quiesceSoleMobile = jest.fn().mockRejectedValue(new Error("could not stop"))
+  await expect(
+    removeCompanionHost(
+      { localAccountId: accountId, hostId: "host-a", platform: "mobile" },
+      dependencies
+    )
+  ).rejects.toThrow("could not stop")
+  expect(dependencies.enterUnpaired).toHaveBeenCalledTimes(1)
+  expect(dependencies.deleteActiveRuntimeTarget).not.toHaveBeenCalled()
+  expect(dependencies.deleteDatabase).not.toHaveBeenCalled()
+})
+
+it.each(["paired", "orphan"])(
   "flushes before deleting and deactivating a sole Mobile %s",
   async (mode) => {
     const { dependencies } = harness({

@@ -384,19 +384,58 @@ export function installCompanionSignalingController(
       // `enableWebRtcTier`; nothing to do here.
     })
 
-  // ADR-0021 channel inventory. The pair payload carries ONE address, so the
-  // set of channels a device knows about is only ever refreshed here, over an
-  // authenticated connection. Runs whenever the Host answers again, which is
-  // exactly when a newly-started tunnel (or a fingerprint the tunnel pairing
-  // could not carry) needs to reach the phone. Not on the event socket's
-  // `connected`: a phone on the relay never gets there, and it is the one that
-  // most needs to learn a better address. Fire-and-forget: the refresher never
-  // throws, and nothing downstream waits on it.
-  const runEndpointRefresh = (): void => {
+  // A relay can answer RPCs without an event socket. The inventory RPC itself
+  // can drop reachability and a successful sync can restore it, so coalesce
+  // recovery signals per pairing at the LAN re-resolution cadence (ADR-0021).
+  let inventory:
+    | {
+        generation: number
+        completedAt?: number
+        replay?: "rpc" | "events"
+        deferred?: ReturnType<typeof setTimeout>
+      }
+    | undefined
+  const runEndpointRefresh = async (reason: "rpc" | "events" | "deferred"): Promise<void> => {
     if (disposed) return
-    void refreshEndpoints({ isCurrent: () => !disposed }).catch((err) => {
+    const generation = getCompanionConfigGeneration()
+    if (inventory?.generation === generation && reason !== "deferred") {
+      if (inventory.completedAt === undefined) {
+        if (inventory.replay !== "events") inventory.replay = reason
+        return
+      }
+      const delay = LAN_RERESOLVE_MIN_SPACING_MS - (now() - inventory.completedAt)
+      if (delay > 0) {
+        if (inventory.deferred === undefined) {
+          inventory.deferred = setTimeout(() => {
+            if (
+              disposed ||
+              generation !== getCompanionConfigGeneration() ||
+              tx.getPlaneHealth().rpc !== "ready"
+            )
+              return
+            void runEndpointRefresh("deferred")
+          }, delay)
+        }
+        return
+      }
+    }
+    clearTimeout(inventory?.deferred)
+    const current: NonNullable<typeof inventory> = { generation }
+    inventory = current
+    try {
+      await refreshEndpoints({ isCurrent: () => !disposed && inventory === current })
+    } catch (err) {
       signalingLog.warn("mobile-signaling-controller: endpoint refresh failed", { error: err })
-    })
+    } finally {
+      current.completedAt = now()
+      if (
+        current.replay &&
+        (reason !== "deferred" || current.replay === "events") &&
+        inventory === current &&
+        generation === getCompanionConfigGeneration()
+      )
+        void runEndpointRefresh(current.replay)
+    }
   }
   const detachHostReachable = onHostReachable(tx, runEndpointRefresh)
 
@@ -512,6 +551,7 @@ export function installCompanionSignalingController(
     resumeUnsub?.()
     appStateUnsub?.()
     detachHostReachable()
+    clearTimeout(inventory?.deferred)
     lanAbort?.abort()
     provisioner?.stop()
   }

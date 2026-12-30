@@ -120,7 +120,11 @@ function RemoteDesktopSectionForHost({
   const t = useTranslations("remoteDesktop")
   const tDevices = useTranslations("devices")
   const router = useRouter()
-  const providers = useRemoteDesktopProviders()
+  const {
+    providers,
+    loading: providersLoading,
+    failed: providersFailed,
+  } = useRemoteDesktopProviders()
   const { targets, loading, error, reload, saveTarget, deleteTarget } = useRemoteDesktopTargets(
     host,
     deps
@@ -208,7 +212,7 @@ function RemoteDesktopSectionForHost({
           </Empty>
         ) : null}
 
-        <ul className="flex flex-col divide-y" aria-busy={loading}>
+        <ul className="flex flex-col divide-y" aria-busy={loading || providersLoading}>
           {targets.map((target) => (
             <li
               key={target.id}
@@ -266,7 +270,11 @@ function RemoteDesktopSectionForHost({
                 const provider = providers.find((entry) => entry.providerId === binding.providerId)
                 const providerName = provider
                   ? provider.definition.name
-                  : t("section.providerMissing")
+                  : providersLoading
+                    ? t("section.loadingProviders")
+                    : providersFailed
+                      ? t("section.providersFailed")
+                      : t("section.providerMissing")
                 if (isLaunchable(binding)) {
                   const app = binding.access === "external-app"
                   const allowed = canLaunch(binding)
@@ -307,7 +315,7 @@ function RemoteDesktopSectionForHost({
                             !provider ||
                             !binding.enabled ||
                             !allowed ||
-                            launcher.pending === binding.id
+                            launcher.isPending(target, binding)
                           }
                           title={allowed ? undefined : t("console.needsControl")}
                           onClick={() => void launch(target, binding)}
@@ -406,7 +414,7 @@ function RemoteDesktopSectionForHost({
           <Button
             size="sm"
             variant="outline"
-            disabled={outdated}
+            disabled={outdated || providersLoading}
             onClick={() => setDialog({ kind: "add" })}
           >
             <PlusIcon className="size-3.5" />

@@ -97,7 +97,10 @@ import { replaceSessionTranscript } from "@/lib/db/messages"
 import { refusedHostMessageOf, refusedHostMessageId } from "@/lib/chat/refused-host-message"
 import { syncMessages } from "./handlers/messages"
 import { syncSessions } from "./handlers/sessions"
-import { __setCompanionConfigCacheForTests } from "@/lib/tauri/transport-companion"
+import {
+  __resetCompanionConfigCacheForTests,
+  __setCompanionConfigCacheForTests,
+} from "@/lib/tauri/transport-companion"
 import { publishTopic } from "@/lib/runtime/topics"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
@@ -3928,6 +3931,231 @@ describe("HostStateService", () => {
     } finally {
       __setCompanionConfigCacheForTests(null)
     }
+  })
+
+  it("leaves the previous mirror untouched when revoked before target hydration", async () => {
+    const db = getDb()
+    const owner = {
+      serverKey: "acct:other-host",
+      table: "sessions" as const,
+      since: 5,
+      lastSyncAt: 5,
+      lastError: null,
+    }
+    await db.hostSyncCursors.put(owner)
+    __setCompanionConfigCacheForTests({ accountId: "acct", targetId: "this-host" } as never)
+    const controller = new AbortController()
+    const transport: Transport = { subscribe: jest.fn(() => () => {}), call: jest.fn() }
+    try {
+      const pending = installHostStateSyncForTarget({
+        transport,
+        ...scope,
+        signal: controller.signal,
+      })
+      controller.abort()
+      const result = await pending.catch((error: unknown) => error)
+      expect(await db.hostSyncCursors.toArray()).toEqual([owner])
+      expect(await db.sessions.get("session-1")).toMatchObject({ title: "Before" })
+      expect(transport.subscribe).not.toHaveBeenCalled()
+      expect(transport.call).not.toHaveBeenCalled()
+      expect(result).toEqual(new Error("host_state_sync_stopped"))
+    } finally {
+      __setCompanionConfigCacheForTests(null)
+    }
+  })
+
+  it.each(["revocation", "target switch back", "pairing change"])(
+    "discards an initial target snapshot that arrives after %s",
+    async (reason) => {
+      const controller = new AbortController()
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const unsubscribe = jest.fn()
+      const onState = jest.fn()
+      const calls: string[] = []
+      const index = sessionIndexChannel(scope.runtimeTargetId)
+      const transport: Transport = {
+        subscribe: () => unsubscribe,
+        call: async (command) => {
+          calls.push(command)
+          if (command === "host_state_status") return writableStatus as never
+          started.resolve()
+          await release.promise
+          const state = {
+            kind: "session-index" as const,
+            channel: index,
+            revision: 0,
+            sessions: [],
+          }
+          return {
+            channel: index,
+            hostId,
+            hostGeneration: 4,
+            cutHostSeq: 8,
+            revision: 0,
+            digest: hostStateDigest(state),
+            state,
+          } as never
+        },
+      }
+      const pending = installHostStateSyncForTarget({
+        transport,
+        ...scope,
+        onState,
+        signal: controller.signal,
+      })
+      await started.promise
+      if (reason === "revocation") controller.abort()
+      else if (reason === "pairing change") __resetCompanionConfigCacheForTests()
+      else {
+        activateAccountDatabase(scope.accountId, "another-target")
+        activateAccountDatabase(scope.accountId, scope.runtimeTargetId)
+      }
+      const detached = unsubscribe.mock.calls.length
+      release.resolve()
+      const result = await pending.then(
+        (sync) => sync.stop(),
+        (error: unknown) => error
+      )
+      expect(await getDb().hostStateChannels.get(index)).toBeUndefined()
+      expect(onState).not.toHaveBeenCalled()
+      expect(calls).toEqual(["host_state_snapshot"])
+      if (reason === "revocation") expect(detached).toBe(1)
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+      expect(result).toEqual(new Error("host_state_sync_stopped"))
+    }
+  )
+
+  it.each(["channel", "draft", "session"])(
+    "rolls back an initial snapshot if the grant ends during the %s write",
+    async (writing) => {
+      const controller = new AbortController()
+      const revoke = () => controller.abort()
+      const state: HostStateChannelState =
+        writing === "session"
+          ? {
+              kind: "session-index",
+              channel: sessionIndexChannel(scope.runtimeTargetId),
+              revision: 0,
+              sessions: [
+                {
+                  sessionId: "session-2",
+                  title: "Late session",
+                  conversation: "present",
+                  turn: "idle",
+                  revision: 1,
+                  transcriptRevision: 0,
+                },
+              ],
+            }
+          : { ...createEmptyHostStateSession(channel, "session-1"), title: "Late update" }
+      const onState = jest.fn()
+      const transport: Transport = {
+        subscribe: () => () => {},
+        call: async () =>
+          ({
+            channel: state.channel,
+            hostId,
+            hostGeneration: 4,
+            cutHostSeq: 8,
+            revision: 0,
+            digest: hostStateDigest(state),
+            state,
+          }) as never,
+      }
+      const db = getDb()
+      const hook =
+        writing === "channel"
+          ? db.hostStateChannels.hook("creating")
+          : writing === "draft"
+            ? db.chatDrafts.hook("creating")
+            : db.sessions.hook("creating")
+      hook.subscribe(revoke)
+      try {
+        await expect(
+          installHostStateSync({
+            transport,
+            ...scope,
+            channels: async () => [state.channel],
+            onState,
+            signal: controller.signal,
+          })
+        ).rejects.toThrow("host_state_sync_stopped")
+        expect(onState).not.toHaveBeenCalled()
+        expect(await db.chatDrafts.get("session-1")).toBeUndefined()
+        expect(await db.sessions.get("session-1")).toMatchObject({ title: "Before" })
+        expect(await db.sessions.get("session-2")).toBeUndefined()
+        expect(await db.hostStateChannels.get(state.channel)).toBeUndefined()
+      } finally {
+        hook.unsubscribe(revoke)
+      }
+    }
+  )
+
+  it("keeps the new Host's actions when a revoked install returns its initial status late", async () => {
+    const controller = new AbortController()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const transport: Transport = {
+      subscribe: () => () => {},
+      call: async () => {
+        started.resolve()
+        await release.promise
+        return { ...writableStatus, supportedActions: ["turn.steer"] } as never
+      },
+    }
+    const options = { ...scope, channels: async () => [] }
+    const previous = installHostStateSync({ ...options, transport, signal: controller.signal })
+    await started.promise
+    controller.abort()
+    const current = await installHostStateSync({
+      ...options,
+      transport: {
+        ...transport,
+        call: async () => ({ ...writableStatus, supportedActions: ["session.rename"] }) as never,
+      },
+    })
+    try {
+      release.resolve()
+      const result = await previous.then(
+        (sync) => sync.stop(),
+        (error: unknown) => error
+      )
+      expect(hostStateActionOffered("turn.steer", scope.runtimeTargetId)).toBe(false)
+      expect(hostStateActionOffered("session.rename", scope.runtimeTargetId)).toBe(true)
+      expect(result).toEqual(new Error("host_state_sync_stopped"))
+    } finally {
+      current.stop()
+    }
+  })
+
+  it("does not retry a failed resync after the Host grant ends", async () => {
+    const controller = new AbortController()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const channels = jest.fn(async () => [] as string[])
+    const unsubscribe = jest.fn()
+    const sync = await installHostStateSync({
+      transport: { subscribe: () => unsubscribe, call: async () => writableStatus as never },
+      ...scope,
+      channels,
+      signal: controller.signal,
+    })
+    channels.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      throw new Error("offline")
+    })
+    const recovery = sync.resync()
+    await started.promise
+    controller.abort()
+    release.resolve()
+    await expect(recovery).rejects.toThrow("offline")
+    await flush()
+    expect(channels).toHaveBeenCalledTimes(2)
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    sync.stop()
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
   })
 
   it("records what the Host offers this caller, re-reads it on resync and forgets it on stop", async () => {

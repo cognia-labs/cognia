@@ -350,6 +350,128 @@ describe("CredentialBookCompanionStorage", () => {
     })
   })
 
+  it.each(["original", "newer"])(
+    "restores a replaced inactive Host without undoing a later selection (%s)",
+    async (selected) => {
+      let account = "acct_a"
+      const { book, storage } = harness(() => account)
+      const other = config({ targetId: "host-other", deviceId: "old" })
+      await storage.save(other)
+      await storage.save(config({ targetId: "host-first" }))
+      let undo!: () => Promise<void>
+      await storage.save({ ...other, deviceId: "replacement" }, (restore) => {
+        undo = restore
+      })
+      const key = { accountNamespace: account, hostId: "host-other" }
+      await expect(book.getActive("acct_a")).resolves.toMatchObject({ hostId: "host-other" })
+      if (selected === "newer") await storage.save(config({ targetId: "host-new" }))
+      account = "acct_b"
+      await storage.save(config({ targetId: "host-unrelated" }))
+      await undo()
+      await expect(book.get(key)).resolves.toMatchObject({ deviceId: "old" })
+      await expect(book.getActive("acct_a")).resolves.toMatchObject({
+        hostId: selected === "newer" ? "host-new" : "host-first",
+      })
+      await expect(book.getActive("acct_b")).resolves.toMatchObject({ hostId: "host-unrelated" })
+      await expect(book.loadCredential(key)).resolves.toMatchObject({
+        devicePrivateKeyJwk: DEVICE_KEY,
+      })
+    }
+  )
+
+  it.each([
+    { deviceId: "newer" },
+    { deviceKeyThumbprint: "thumbprint-b" },
+    { rendezvousId: "room-b" },
+  ])("preserves an intervening pairing of the same Host (%p)", async (newer) => {
+    const { book, storage } = harness(() => "acct_a")
+    const draft = config({ targetId: "host-first", deviceId: "first" })
+    let undo!: () => Promise<void>
+    await storage.save(draft, (restore) => {
+      undo = restore
+    })
+    await storage.save({ ...draft, ...newer })
+    await undo()
+    await expect(book.getActive("acct_a")).resolves.toMatchObject(newer)
+  })
+
+  it.each(["host-new", "host-a"])(
+    "restores an unselected multi-Host book after undoing a pairing of %s",
+    async (targetId) => {
+      const { book, storage } = harness()
+      await storage.save(config({ targetId: "host-a", deviceId: "a" }))
+      await storage.save(config({ targetId: "host-b", deviceId: "b" }))
+      await book.clearActive?.("acct_a", "host-b")
+      await expect(book.getActive("acct_a")).resolves.toBeNull()
+
+      let undo!: () => Promise<void>
+      await storage.save(config({ targetId, deviceId: "replacement" }), (restore) => {
+        undo = restore
+      })
+      await undo()
+
+      await expect(book.getActive("acct_a")).resolves.toBeNull()
+      expect((await book.list("acct_a")).map((record) => record.deviceId)).toEqual(["a", "b"])
+    }
+  )
+
+  it("restores the selected public Host when its original credential was absent", async () => {
+    const { book, storage } = harness()
+    const key = { hostId: "host-a", accountNamespace: "acct_a" }
+    await storage.save(config({ targetId: "host-b" }))
+    const original = config({ targetId: key.hostId, deviceId: "original" })
+    await book.upsert(companionHostDraftFromConfig(original, key.accountNamespace))
+    await book.setActive(key)
+
+    let undo!: () => Promise<void>
+    await storage.save({ ...original, deviceId: "replacement" }, (restore) => {
+      undo = restore
+    })
+    await undo()
+
+    await expect(book.getActive("acct_a")).resolves.toMatchObject({ deviceId: "original" })
+    await expect(book.loadCredential(key)).resolves.toBeNull()
+    await expect(storage.load()).resolves.toBeNull()
+  })
+
+  it("keeps a later rename and connection update while restoring the prior pairing", async () => {
+    let clock = 0
+    const book = createCredentialBook({
+      records: memoryRecords(),
+      credentials: memoryCredentials(),
+      now: () => ++clock,
+    })
+    const storage = new CredentialBookCompanionStorage({ book, accountNamespace: () => "acct_a" })
+    const key = { hostId: "host-a", accountNamespace: "acct_a" }
+    const original = config({ targetId: key.hostId, deviceId: "original" })
+    await storage.save(original)
+    await storage.save(config({ targetId: "host-b" }))
+    let undo!: () => Promise<void>
+    await storage.save(
+      {
+        ...original,
+        deviceId: "replacement",
+        devicePrivateKeyJwk: { ...DEVICE_KEY, d: "replacement" },
+      },
+      (restore) => {
+        undo = restore
+      }
+    )
+    await book.upsert({ ...(await book.get(key))!, label: "Renamed" })
+    const updated = await book.updateConnection(key, { status: "online" })
+    await undo()
+
+    await expect(book.get(key)).resolves.toMatchObject({
+      deviceId: "original",
+      label: "Renamed",
+      connection: updated.connection,
+    })
+    await expect(book.loadCredential(key)).resolves.toMatchObject({
+      devicePrivateKeyJwk: DEVICE_KEY,
+    })
+    await expect(book.getActive("acct_a")).resolves.toMatchObject({ hostId: "host-b" })
+  })
+
   it("reports no pairing when nothing is stored", async () => {
     expect(await harness().storage.load()).toBeNull()
   })
@@ -458,6 +580,7 @@ describe("book contract used by the adapter", () => {
       "remove",
       "getActive",
       "setActive",
+      "clearActive",
       "loadCredential",
       "saveCredential",
       "updateConnection",

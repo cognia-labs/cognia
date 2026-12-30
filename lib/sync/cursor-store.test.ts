@@ -81,6 +81,36 @@ describe("saveCursor", () => {
     await saveCursor(row)
     expect((await loadCursors("host-a")).get("messages")).toEqual(row)
   })
+  it("saves the plugin watermark without overwriting newer mirror removals or reviving old ones", async () => {
+    const cursors = getDb().hostSyncCursors
+    const row: SyncCursorRow = {
+      serverKey: "host-a",
+      table: "plugins",
+      since: 1,
+      lastSyncAt: 1,
+      lastError: null,
+      removedPluginIds: ["starter"],
+    }
+    await cursors.put(row)
+    await saveCursor({
+      serverKey: "host-a",
+      table: "plugins",
+      since: 2,
+      lastSyncAt: 2,
+      lastError: null,
+    })
+    expect(await cursors.get(["host-a", "plugins"])).toMatchObject({
+      since: 2,
+      removedPluginIds: ["starter"],
+    })
+    await cursors.update(["host-a", "plugins"], { removedPluginIds: [] })
+    await saveCursor({ ...row, since: 3 })
+    expect(await cursors.get(["host-a", "plugins"])).toMatchObject({
+      since: 3,
+      removedPluginIds: [],
+    })
+  })
+
   it("upserts a row by the [serverKey+table] primary key", async () => {
     await saveCursor({
       serverKey: "host-a",

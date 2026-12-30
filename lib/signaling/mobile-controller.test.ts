@@ -1254,6 +1254,131 @@ describe("installCompanionSignalingController — channel failover", () => {
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
+  it("coalesces endpoint recovery from overlapping RPC failures per Host activation", async () => {
+    await pairCompanion()
+    const tx = new FakeTransport()
+    let clock = 0
+    let finish!: () => void
+    const inFlight = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const refresh = jest
+      .fn(async () => null)
+      .mockImplementationOnce(async () => {
+        await inFlight
+        return null
+      })
+    const { uninstall } = install(tx, {
+      nowOverride: () => clock,
+      refreshEndpointsOverride: refresh,
+    })
+    const recover = () => {
+      tx.emitPlaneHealth({ rpc: "unavailable" })
+      tx.emitPlaneHealth({ rpc: "ready" })
+    }
+    try {
+      recover()
+      clock += LAN_RERESOLVE_MIN_SPACING_MS + 1
+      for (let i = 0; i < 100; i++) recover()
+      expect(refresh).toHaveBeenCalledTimes(1)
+      finish()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      recover()
+      expect(refresh).toHaveBeenCalledTimes(1)
+      clock += LAN_RERESOLVE_MIN_SPACING_MS
+      recover()
+      expect(refresh).toHaveBeenCalledTimes(2)
+      await saveCompanionConfig({ ...loadCompanionConfig()!, deviceId: "browser-2" })
+      recover()
+      expect(refresh).toHaveBeenCalledTimes(3)
+    } finally {
+      finish()
+      uninstall()
+    }
+  })
+
+  it.each(["ready", "switched", "offline", "uninstalled"] as const)(
+    "retains one final inventory refresh after a brief outage when %s",
+    async (state) => {
+      await pairCompanion()
+      jest.useFakeTimers()
+      const tx = new FakeTransport()
+      const recover = () => {
+        tx.emitPlaneHealth({ rpc: "unavailable" })
+        tx.emitPlaneHealth({ rpc: "ready" })
+      }
+      const refresh = jest
+        .fn(async () => null)
+        .mockImplementationOnce(async () => null)
+        .mockImplementationOnce(async () => {
+          recover()
+          return null
+        })
+      const { uninstall } = install(tx, {
+        nowOverride: Date.now,
+        refreshEndpointsOverride: refresh,
+      })
+      try {
+        recover()
+        await jest.advanceTimersByTimeAsync(1000)
+        recover()
+        recover()
+        expect(refresh).toHaveBeenCalledTimes(1)
+        if (state === "uninstalled") uninstall()
+        if (state === "switched")
+          await saveCompanionConfig({ ...loadCompanionConfig()!, deviceId: "replacement" })
+        if (state === "offline") tx.emitPlaneHealth({ rpc: "unavailable" })
+        await jest.advanceTimersByTimeAsync(3 * LAN_RERESOLVE_MIN_SPACING_MS)
+        expect(refresh).toHaveBeenCalledTimes(state === "ready" ? 2 : 1)
+      } finally {
+        if (state !== "uninstalled") uninstall()
+        jest.useRealTimers()
+      }
+    }
+  )
+
+  it("retains a rebuilt event stream during a delayed inventory request", async () => {
+    await pairCompanion()
+    jest.useFakeTimers()
+    const tx = new FakeTransport()
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const refresh = jest
+      .fn(async () => null)
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(async () => {
+        await pending
+        throw new Error("old inventory request failed")
+      })
+    const { uninstall } = install(tx, {
+      nowOverride: Date.now,
+      refreshEndpointsOverride: refresh,
+    })
+    try {
+      tx.emitPlaneHealth({ rpc: "ready", events: "ready" })
+      await jest.advanceTimersByTimeAsync(1000)
+      tx.emitPlaneHealth({ rpc: "unavailable" })
+      tx.emitPlaneHealth({ rpc: "ready" })
+      await jest.advanceTimersByTimeAsync(LAN_RERESOLVE_MIN_SPACING_MS)
+      expect(refresh).toHaveBeenCalledTimes(2)
+      tx.emitPlaneHealth({ events: "replaying" })
+      tx.emitPlaneHealth({ events: "ready" })
+      tx.emitPlaneHealth({ rpc: "unavailable" })
+      tx.emitPlaneHealth({ rpc: "ready" })
+      finish()
+      await jest.advanceTimersByTimeAsync(LAN_RERESOLVE_MIN_SPACING_MS - 1)
+      expect(refresh).toHaveBeenCalledTimes(2)
+      await jest.advanceTimersByTimeAsync(3 * LAN_RERESOLVE_MIN_SPACING_MS)
+      expect(refresh).toHaveBeenCalledTimes(3)
+    } finally {
+      finish()
+      uninstall()
+      jest.useRealTimers()
+    }
+  })
+
   it("survives a rejecting endpoint refresh", async () => {
     const tx = new FakeTransport()
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {})

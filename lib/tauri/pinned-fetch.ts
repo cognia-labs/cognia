@@ -43,6 +43,7 @@ import { isTauri } from "@/lib/platform/detect"
 // connectivity layer so the LAN scanner, healthz probe, and this fetch
 // wrapper all speak the same plugin shape.
 import {
+  combineAbortSignals,
   getCapacitorHttp,
   requestCapacitorHttp,
   requestBudget,
@@ -52,6 +53,7 @@ import {
   type CapacitorHttpPlugin,
   type CapacitorHttpRequest,
 } from "@/lib/connectivity/capacitor-http"
+import { getDocumentNavigation } from "@/lib/runtime/document-navigation"
 
 /** Error code for a pinned request the native HTTP stack cannot enforce. */
 export const NATIVE_SPKI_PINNING_UNAVAILABLE = "native_spki_pinning_unavailable"
@@ -401,6 +403,7 @@ async function desktopPinnedFetch(
 export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Promise<Response> {
   if (init.signal?.aborted)
     throw init.signal.reason ?? new DOMException("Request aborted", "AbortError")
+  const page = init.keepalive ? undefined : getDocumentNavigation()
   const trustMode = pickTrustMode(url, Boolean(init.serverFingerprint), {
     tunnelBaseUrl: init.tunnelBaseUrl,
   })
@@ -431,30 +434,24 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
     void _unused
     void _tunnelBaseUrl
     void _desktopInvoke
+    const remaining =
+      timeoutMs !== undefined && timeoutMs > 0 ? requestBudget(timeoutMs) : undefined
+    const pending = page?.wait(standard.signal ?? undefined, remaining)
+    if (pending) await pending
     const method = (standard.method ?? "GET").toUpperCase()
-    let controller: AbortController | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let fetchSignal = standard.signal ?? undefined
-    if (timeoutMs !== undefined && timeoutMs > 0) {
-      controller = new AbortController()
+    if (remaining) {
+      const budget = remaining()
+      if (!budget) throw new DOMException("Request timed out", "TimeoutError")
+      const controller = new AbortController()
+      fetchSignal = fetchSignal
+        ? combineAbortSignals(fetchSignal, controller.signal)
+        : controller.signal
       timer = setTimeout(
-        () => controller!.abort(new DOMException("Request timed out", "TimeoutError")),
-        timeoutMs
+        () => controller.abort(new DOMException("Request timed out", "TimeoutError")),
+        budget
       )
-      if (standard.signal) {
-        if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
-          fetchSignal = AbortSignal.any([standard.signal, controller.signal])
-        } else {
-          standard.signal.addEventListener(
-            "abort",
-            () => controller!.abort(standard.signal?.reason),
-            { once: true }
-          )
-          fetchSignal = controller.signal
-        }
-      } else {
-        fetchSignal = controller.signal
-      }
     }
     try {
       const response = await fetch(url, {
@@ -544,6 +541,8 @@ export async function pinnedFetch(url: string, init: PinnedFetchInit = {}): Prom
     }
   )
 
+  const pending = page?.wait(init.signal ?? undefined, remaining)
+  if (pending) await pending
   const disableRedirects = init.redirect === "manual" || init.redirect === "error"
   const timeoutMs = remaining()
   const resp = await requestCapacitorHttp(

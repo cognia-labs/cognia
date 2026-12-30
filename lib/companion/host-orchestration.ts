@@ -1,11 +1,20 @@
 "use client"
 
+import { AccountScopeChangedError } from "@/lib/accounts/active-account-id"
+import { getAccountEpoch, isCurrentAccountEpoch } from "@/lib/accounts/switch-barrier"
+import { useAccountStore } from "@/stores/account/account-store"
 import {
   flushPendingAccountWrites,
   settlePendingAccountWrites,
 } from "@/lib/accounts/pending-write-flush"
 import { classifyWsHost } from "@/lib/connectivity/lan-classify"
-import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  getDb,
+  withDbReadRetry,
+} from "@/lib/db/schema"
+import type { MobileRuntimeMode } from "@/lib/runtime/standalone-mode"
 import type { Platform } from "@/lib/platform/detect"
 import {
   runtimeHostSnapshotFromManifest,
@@ -16,8 +25,9 @@ import {
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import {
+  runRuntimeTargetTransition,
   runRuntimeTargetTransitionPhase,
-  type RuntimeTargetTransitionPhase,
+  stopRuntimeTargetSubscriptions,
 } from "@/lib/runtime/runtime-target-lifecycle"
 import {
   RuntimeTargetRegistry,
@@ -32,6 +42,7 @@ import {
   suspendCompanionTransport,
 } from "@/lib/tauri/transport-companion"
 import {
+  activeAccountNamespace,
   companionHostCredentialFromConfig,
   companionHostDraftFromConfig,
   companionCredentialBook,
@@ -40,8 +51,12 @@ import {
   type CompanionCredentialBook,
   type CompanionHostRecord,
 } from "./credential-book"
-import type { HostRuntimeSnapshot, RuntimeSnapshot } from "@/lib/runtime/operation-availability"
-import { restartMobileHostBindings } from "./mobile-host-binding-lifecycle"
+import {
+  hostSnapshotGrantsNothing,
+  type HostRuntimeSnapshot,
+  type RuntimeSnapshot,
+} from "@/lib/runtime/operation-availability"
+import { restartMobileHostBindings, type MobileModeChange } from "./mobile-host-binding-lifecycle"
 import { restartWebHostBindings } from "./web-host-binding-lifecycle"
 
 export type CompanionClientPlatform = Extract<Platform, "web" | "mobile">
@@ -58,20 +73,20 @@ interface HostRuntimeTargetRegistry {
 export interface HostOrchestrationDependencies {
   book: CompanionCredentialBook
   registry: HostRuntimeTargetRegistry
-  runPhase(
-    phase: RuntimeTargetTransitionPhase,
-    context: {
-      accountId: string
-      fromTargetId: string | null
-      toTargetId: string
-    }
-  ): Promise<void>
+  runPhase: typeof runRuntimeTargetTransitionPhase
   activateDatabase(localAccountId: string, targetId: string): void
   setContext(localAccountId: string, targetId: string): void
   reloadTransport(): Promise<CompanionConfig | null>
   negotiateHost(config: CompanionConfig, record: CompanionHostRecord): Promise<HostRuntimeSnapshot>
   authoritativeSync(): Promise<void>
-  rebindHostServices(record: CompanionHostRecord, platform: CompanionClientPlatform): Promise<void>
+  /** The binding owner publishes its negotiated grants and live connection state. */
+  rebindHostServices(
+    record: CompanionHostRecord,
+    platform: CompanionClientPlatform,
+    change?: MobileModeChange
+  ): Promise<void>
+  readMobileMode(): Promise<MobileRuntimeMode | undefined>
+  rebindHandoffs(accountId: string): Promise<void>
   publishSnapshot(snapshot: RuntimeSnapshot): void
   enterOffline(error: AggregateError): Promise<void>
 }
@@ -125,15 +140,64 @@ export interface PairAndActivateCompanionHostInput {
 
 let transitionTail: Promise<unknown> = Promise.resolve()
 
-export function switchCompanionHost(
-  input: SwitchCompanionHostInput,
-  dependencies?: HostOrchestrationDependencies
+async function readSelection(
+  { accountId, platform }: Pick<SwitchCompanionHostInput, "accountId" | "platform">,
+  deps: HostTransition
+) {
+  const [host, target, mode] = await Promise.all([
+    deps.book.getActive(accountId),
+    deps.registry.getActiveTarget(accountId),
+    platform === "mobile" ? deps.runtime().readMobileMode() : undefined,
+  ])
+  return { host, target, mode }
+}
+
+type HostStores = Pick<HostOrchestrationDependencies, "book" | "registry">
+
+// Stored pointers belong to a named account and can be restored after a lock.
+// The process-wide runtime is available only while its owner is still current.
+type HostTransition = HostStores & {
+  runtime(): Omit<HostOrchestrationDependencies, keyof HostStores>
+  assertCurrent(): void
+}
+
+function enqueueHostTransition(
+  { accountId }: Pick<SwitchCompanionHostInput, "accountId">,
+  dependencies: HostOrchestrationDependencies | undefined,
+  start: (deps: HostTransition) => Promise<CompanionHostRecord>
 ): Promise<CompanionHostRecord> {
+  // The account lifetime must survive the queue, but the database and target
+  // intentionally change within a successful switch.
+  const epoch = getAccountEpoch()
+  const revision = useAccountStore.getState().accountRevision
+  const assertCurrent = () => {
+    const account = useAccountStore.getState()
+    const owner = activeAccountNamespace()
+    if (
+      !isCurrentAccountEpoch(epoch) ||
+      account.accountRevision !== revision ||
+      account.locked ||
+      account.unlockedAccountId !== account.activeAccountId ||
+      (account.activeAccountId !== null && account.activeAccountId !== accountId) ||
+      (owner !== null && owner !== accountId)
+    ) {
+      throw new AccountScopeChangedError()
+    }
+  }
   const run = async () => {
+    assertCurrent()
     const ownedRegistry = dependencies ? null : new RuntimeTargetRegistry()
-    const deps = dependencies ?? productionDependencies(ownedRegistry!)
     try {
-      return await switchCompanionHostNow(input, deps)
+      const deps = dependencies ?? productionDependencies(ownedRegistry!, assertCurrent)
+      return await start({
+        book: deps.book,
+        registry: deps.registry,
+        assertCurrent,
+        runtime() {
+          assertCurrent()
+          return deps
+        },
+      })
     } finally {
       ownedRegistry?.close()
     }
@@ -141,6 +205,15 @@ export function switchCompanionHost(
   const next = transitionTail.then(run, run)
   transitionTail = next.catch(() => undefined)
   return next
+}
+
+export function switchCompanionHost(
+  input: SwitchCompanionHostInput,
+  dependencies?: HostOrchestrationDependencies
+): Promise<CompanionHostRecord> {
+  return enqueueHostTransition(input, dependencies, async (deps) =>
+    switchCompanionHostNow(input, deps, await readSelection(input, deps))
+  )
 }
 
 export interface RenameCompanionHostInput {
@@ -170,7 +243,7 @@ export function subscribeCompanionHostLabels(onChange: () => void): () => void {
  */
 export function renameCompanionHost(
   input: RenameCompanionHostInput,
-  dependencies?: Pick<HostOrchestrationDependencies, "book" | "registry">
+  dependencies?: HostStores
 ): Promise<CompanionHostRecord> {
   const run = async () => {
     const label = Array.from(input.label.replace(/\s+/g, " ").trim())
@@ -210,27 +283,45 @@ export function pairAndActivateCompanionHost(
   input: PairAndActivateCompanionHostInput,
   dependencies?: HostOrchestrationDependencies
 ): Promise<CompanionHostRecord> {
-  // Serialize pairing + rollback through `transitionTail` so it cannot race
-  // concurrent host switches or renames on the same credential book/registry.
-  const run = () => pairAndActivateCompanionHostNow(input, dependencies)
-  const next = transitionTail.then(run, run)
-  transitionTail = next.catch(() => undefined)
-  return next
+  return enqueueHostTransition(input, dependencies, (deps) =>
+    pairAndActivateCompanionHostNow(input, deps)
+  )
 }
 
 async function pairAndActivateCompanionHostNow(
   input: PairAndActivateCompanionHostInput,
-  dependencies?: HostOrchestrationDependencies
+  deps: HostTransition
 ): Promise<CompanionHostRecord> {
   if (!input.config.targetId) throw new Error("Pairing response is missing the stable Host id.")
-  const ownedRegistry = dependencies ? null : new RuntimeTargetRegistry()
-  const deps = dependencies ?? productionDependencies(ownedRegistry!)
   const key = { accountNamespace: input.accountId, hostId: input.config.targetId }
-  const [existing, existingCredential, previousHost] = await Promise.all([
+  const [existing, existingCredential, selection] = await Promise.all([
     deps.book.get(key),
     deps.book.loadCredential(key),
-    deps.book.getActive(input.accountId),
+    readSelection(input, deps),
   ])
+  deps.assertCurrent()
+  const previousHost = selection.host
+  const restorePairing = async () => {
+    if (existing) {
+      await deps.book.upsert(existing)
+      if (existingCredential) await deps.book.saveCredential(key, existingCredential)
+      await deps.registry.upsertCompanionTarget(runtimeTargetInput(existing))
+    } else {
+      await discardRuntimeTarget(input.accountId, key.hostId, deps)
+      await deps.book.remove(key)
+    }
+    return previousHost
+  }
+  // Standalone handoff selection falls back to a single stored record. Undo
+  // the pairing before reloading, even when there was no active pointer.
+  let restoredBySwitch = false
+  const restoreBeforeReload =
+    selection.mode === "standalone" || (existing && previousHost?.hostId === existing.hostId)
+      ? () => {
+          restoredBySwitch = true
+          return restorePairing()
+        }
+      : undefined
   try {
     // Tagged per leg so the caller can tell "the key was never stored" from
     // "the key is stored and the invitation is spent". See CompanionPairPhase.
@@ -254,57 +345,35 @@ async function pairAndActivateCompanionHostNow(
           platform: input.platform,
           force: true,
         },
-        deps
+        deps,
+        selection,
+        restoreBeforeReload
       )
     )
   } catch (error) {
-    // A re-pair replaces the same stable Host. Restore the previous record and
-    // secret so a failed activation never destroys the working identity.
-    if (existing) {
-      await deps.book.upsert(existing)
-      if (existingCredential) await deps.book.saveCredential(key, existingCredential)
-      // The credential leg also overwrote the runtime target with this
-      // attempt's endpoint, device and server version. Put the previous
-      // pairing's values back, or the Host picker advertises a Host the
-      // restored record can no longer reach.
-      await deps.registry.upsertCompanionTarget(runtimeTargetInput(existing))
-    } else {
-      // Drop the runtime target before the book record, the order
-      // `removeCompanionHost` already uses: the registry row is what the Host
-      // picker reads, so a rollback that itself fails half-way must leave an
-      // invisible record rather than a visible entry with nothing behind it.
-      // Skipping this is how a failed first pairing left a row that could
-      // neither be switched to nor removed — both guards answer
-      // "Companion Host <id> is not paired." and the only escape was devtools.
-      await discardRuntimeTarget(input.accountId, input.config.targetId, deps)
-      await deps.book.remove(key)
-    }
+    if (restoredBySwitch) throw error
+    await restorePairing()
     if (previousHost) await deps.book.setActive(hostKeyOf(previousHost))
-    if (existing && previousHost?.hostId === existing.hostId) {
+    deps.assertCurrent()
+    if (
+      existing &&
+      previousHost?.hostId === existing.hostId &&
+      selection.mode !== "standalone" &&
+      selection.target?.kind === "companion" &&
+      selection.target.id === existing.hostId
+    ) {
       try {
-        const restored = await deps.reloadTransport()
-        if (!restored || restored.targetId !== existing.hostId) {
-          throw new Error(
-            "The previous Host credential could not be reloaded after re-pair failure."
-          )
-        }
-        const host = await deps.negotiateHost(restored, existing)
-        if (!host.compatible) throw new Error("The previous Host is no longer compatible.")
-        await deps.authoritativeSync()
-        await deps.rebindHostServices(existing, input.platform)
-        deps.publishSnapshot(snapshotFor(existing, input.platform, "online", host))
+        await bindHost(existing, input.platform, deps)
       } catch (restoreError) {
         const aggregate = new AggregateError(
           [error, restoreError],
           "Companion re-pair failed and the previous Host could not be restored."
         )
-        await deps.enterOffline(aggregate)
+        await deps.runtime().enterOffline(aggregate)
         throw aggregate
       }
     }
     throw error
-  } finally {
-    ownedRegistry?.close()
   }
 }
 
@@ -321,7 +390,7 @@ async function pairAndActivateCompanionHostNow(
 async function discardRuntimeTarget(
   localAccountId: string,
   targetId: string,
-  deps: HostOrchestrationDependencies
+  deps: HostStores
 ): Promise<void> {
   const active = await deps.registry.getActiveTarget(localAccountId)
   if (active?.id === targetId) await deps.registry.deleteActiveTarget(localAccountId, targetId)
@@ -333,7 +402,7 @@ async function inPhase<T>(phase: CompanionPairPhase, run: () => Promise<T>): Pro
   try {
     return await run()
   } catch (error) {
-    throw error instanceof CompanionPairPhaseError
+    throw error instanceof CompanionPairPhaseError || error instanceof AccountScopeChangedError
       ? error
       : new CompanionPairPhaseError(phase, error)
   }
@@ -341,29 +410,60 @@ async function inPhase<T>(phase: CompanionPairPhase, run: () => Promise<T>): Pro
 
 async function switchCompanionHostNow(
   input: SwitchCompanionHostInput,
-  deps: HostOrchestrationDependencies
+  deps: HostTransition,
+  selection: Awaited<ReturnType<typeof readSelection>>,
+  restoreBeforeReload?: () => Promise<CompanionHostRecord | null>
 ): Promise<CompanionHostRecord> {
+  deps.assertCurrent()
   const key = { accountNamespace: input.accountId, hostId: input.hostId }
-  const [record, credential, previousHost, previousTarget] = await Promise.all([
+  const { host: previousHost, target: previousTarget, mode } = selection
+  const [record, credential] = await Promise.all([
     deps.book.get(key),
     deps.book.loadCredential(key),
-    deps.book.getActive(input.accountId),
-    deps.registry.getActiveTarget(input.accountId),
   ])
   if (!record) throw new Error(`Companion Host ${input.hostId} is not paired.`)
   if (!credential) throw new Error(`Companion Host ${input.hostId} credential is unavailable.`)
   await toCompanionConfig(record, credential)
+  deps.assertCurrent()
   if (
     !input.force &&
     previousHost?.hostId === record.hostId &&
-    previousTarget?.id === record.hostId
+    (mode === "standalone" || previousTarget?.id === record.hostId)
   ) {
     return record
   }
 
   const targets = await deps.registry.listTargets(input.accountId)
+  deps.assertCurrent()
   if (!targets.some((target) => target.id === record.hostId)) {
     await deps.registry.upsertCompanionTarget(runtimeTargetInput(record))
+  }
+
+  // A standalone phone keeps its database and execution target. The pairing
+  // only selects the source of incoming handoffs (ADR-0103).
+  if (mode === "standalone") {
+    deps.assertCurrent()
+    try {
+      await deps.book.setActive(key)
+      const config = await deps.runtime().reloadTransport()
+      if (config?.targetId !== record.hostId) throw new Error("Handoff Host did not activate.")
+      await deps.runtime().rebindHandoffs(input.accountId)
+      deps.assertCurrent()
+      return record
+    } catch (error) {
+      try {
+        const restored = restoreBeforeReload ? await restoreBeforeReload() : previousHost
+        if (restored) await deps.book.setActive(hostKeyOf(restored))
+        else await deps.book.clearActive?.(input.accountId, record.hostId)
+        await deps.runtime().reloadTransport()
+        await deps.runtime().rebindHandoffs(input.accountId)
+        deps.assertCurrent()
+      } catch (restoreError) {
+        if (restoreError instanceof AccountScopeChangedError) throw restoreError
+        throw new AggregateError([error, restoreError], "Handoff pairing restoration failed.")
+      }
+      throw error
+    }
   }
 
   const transition = {
@@ -371,92 +471,120 @@ async function switchCompanionHostNow(
     fromTargetId: previousTarget?.id ?? previousHost?.hostId ?? null,
     toTargetId: record.hostId,
   }
-  await deps.runPhase("finalize-captures", transition)
-  await deps.runPhase("release-subscriptions", transition)
-
-  try {
-    await activate(record, input.platform, deps)
-    return record
-  } catch (activationError) {
+  await deps.runtime().runPhase("finalize-captures", transition, deps.assertCurrent)
+  deps.assertCurrent()
+  return runRuntimeTargetTransition(async () => {
     try {
-      await rollback(previousHost, previousTarget, input.platform, deps)
-    } catch (rollbackError) {
-      const failures = [activationError, rollbackError]
+      await deps.runtime().runPhase("release-subscriptions", transition, deps.assertCurrent)
+      deps.assertCurrent()
+      await activate(record, input.platform, deps)
+      return record
+    } catch (activationError) {
       try {
-        await flushPendingAccountWrites()
-      } catch (error) {
-        failures.push(error)
+        const restored = restoreBeforeReload ? await restoreBeforeReload() : previousHost
+        await rollback(restored, previousTarget, input.platform, deps)
+      } catch (rollbackError) {
+        deps.assertCurrent()
+        const failures = [activationError, rollbackError]
+        try {
+          await flushPendingAccountWrites()
+        } catch (error) {
+          failures.push(error)
+        }
+        const aggregate = new AggregateError(
+          failures,
+          "Companion Host activation failed and rollback was incomplete."
+        )
+        await deps.runtime().enterOffline(aggregate)
+        throw aggregate
       }
-      const aggregate = new AggregateError(
-        failures,
-        "Companion Host activation failed and rollback was incomplete."
-      )
-      await deps.enterOffline(aggregate)
-      throw aggregate
+      throw activationError
     }
-    throw activationError
-  }
+  })
+}
+
+async function mountTarget(
+  accountId: string,
+  targetId: string,
+  deps: HostTransition
+): Promise<void> {
+  await deps.registry.activateTarget(accountId, targetId)
+  deps.assertCurrent()
+  await settlePendingAccountWrites()
+  const runtime = deps.runtime()
+  runtime.activateDatabase(accountId, targetId)
+  runtime.setContext(accountId, targetId)
 }
 
 async function activate(
   record: CompanionHostRecord,
   platform: CompanionClientPlatform,
-  deps: HostOrchestrationDependencies
+  deps: HostTransition
 ): Promise<void> {
   await deps.book.setActive(hostKeyOf(record))
-  await deps.registry.activateTarget(record.accountNamespace, record.hostId)
-  await settlePendingAccountWrites()
-  deps.activateDatabase(record.accountNamespace, record.hostId)
-  deps.setContext(record.accountNamespace, record.hostId)
-  deps.publishSnapshot(snapshotFor(record, platform, "connecting"))
+  deps.assertCurrent()
+  await mountTarget(record.accountNamespace, record.hostId, deps)
+  await bindHost(record, platform, deps)
+}
 
-  const config = await deps.reloadTransport()
+async function bindHost(
+  record: CompanionHostRecord,
+  platform: CompanionClientPlatform,
+  deps: HostTransition
+): Promise<void> {
+  deps.runtime().publishSnapshot(connectingSnapshot(record, platform))
+  const config = await deps.runtime().reloadTransport()
   if (!config || config.targetId !== record.hostId) {
     throw new Error(`Companion transport did not activate Host ${record.hostId}.`)
   }
-  const host = await deps.negotiateHost(config, record)
+  const host = await deps.runtime().negotiateHost(config, record)
   if (!host.compatible) throw new Error(`Companion Host ${record.hostId} is incompatible.`)
-  await deps.authoritativeSync()
-  await deps.rebindHostServices(record, platform)
-  deps.publishSnapshot(snapshotFor(record, platform, "online", host))
+  if (!hostSnapshotGrantsNothing(host)) await deps.runtime().authoritativeSync()
+  try {
+    await deps
+      .runtime()
+      .rebindHostServices(
+        record,
+        platform,
+        platform === "mobile" ? { accountId: record.accountNamespace, mode: "paired" } : undefined
+      )
+  } catch (error) {
+    deps.assertCurrent()
+    await stopRuntimeTargetSubscriptions()
+    throw error
+  }
+  deps.assertCurrent()
 }
 
 async function rollback(
   previousHost: CompanionHostRecord | null,
   previousTarget: RuntimeTargetRecord | null,
   platform: CompanionClientPlatform,
-  deps: HostOrchestrationDependencies
+  deps: HostTransition
 ): Promise<void> {
   if (previousHost) await deps.book.setActive(hostKeyOf(previousHost))
   else if (deps.book.clearActive)
     await deps.book.clearActive(previousTarget?.accountId ?? "", undefined)
 
   if (!previousTarget) throw new Error("No previous runtime target is available for rollback.")
-  await deps.registry.activateTarget(previousTarget.accountId, previousTarget.id)
-  await settlePendingAccountWrites()
-  deps.activateDatabase(previousTarget.accountId, previousTarget.id)
-  deps.setContext(previousTarget.accountId, previousTarget.id)
-
-  const config = await deps.reloadTransport()
+  await mountTarget(previousTarget.accountId, previousTarget.id, deps)
   if (previousTarget.kind === "companion") {
-    if (!previousHost || !config || config.targetId !== previousHost.hostId) {
-      throw new Error("Previous Companion Host could not be restored.")
-    }
-    const host = await deps.negotiateHost(config, previousHost)
-    if (!host.compatible) throw new Error("Previous Companion Host is no longer compatible.")
-    await deps.authoritativeSync()
-    await deps.rebindHostServices(previousHost, platform)
-    deps.publishSnapshot(snapshotFor(previousHost, platform, "online", host))
+    if (!previousHost) throw new Error("Previous Companion Host could not be restored.")
+    await bindHost(previousHost, platform, deps)
     return
   }
-  deps.publishSnapshot({
+  await deps.runtime().reloadTransport()
+  deps.runtime().publishSnapshot({
     target: { id: previousTarget.id, kind: previousTarget.kind, platform },
     vaultState: "unlocked",
     connectionState: "online",
   })
 }
 
-function productionDependencies(registry: RuntimeTargetRegistry): HostOrchestrationDependencies {
+function productionDependencies(
+  registry: RuntimeTargetRegistry,
+  assertCurrent: () => void
+): HostOrchestrationDependencies {
   return {
     book: companionCredentialBook(),
     registry,
@@ -474,11 +602,11 @@ function productionDependencies(registry: RuntimeTargetRegistry): HostOrchestrat
     authoritativeSync: async () => {
       await runSyncDown()
     },
-    // `reloadCompanionConfigForActiveTarget` synchronously emits the existing
-    // config-changed lifecycle event. Web/Mobile boot providers own the actual
-    // Host-bound installers and complete their teardown before this transition.
-    rebindHostServices: async (_record, platform) => {
-      if (platform === "mobile") await restartMobileHostBindings()
+    readMobileMode: async () =>
+      (await withDbReadRetry(() => getDb().settings.get("singleton")))?.mobileRuntimeMode,
+    rebindHandoffs: (accountId) => restartMobileHostBindings({ accountId, mode: "standalone" }),
+    rebindHostServices: async (_record, platform, change) => {
+      if (platform === "mobile") await restartMobileHostBindings(change)
       else await restartWebHostBindings()
     },
     publishSnapshot: setRuntimeSnapshot,
@@ -486,6 +614,7 @@ function productionDependencies(registry: RuntimeTargetRegistry): HostOrchestrat
       clearActiveRuntimeTargetContext()
       clearAccountDatabaseSelection()
       await suspendCompanionTransport()
+      assertCurrent()
       setRuntimeSnapshot({ target: null, vaultState: "unavailable", connectionState: "offline" })
     },
   }
@@ -505,11 +634,9 @@ function runtimeTargetInput(record: CompanionHostRecord): UpsertCompanionTargetI
   }
 }
 
-function snapshotFor(
+function connectingSnapshot(
   record: CompanionHostRecord,
-  platform: CompanionClientPlatform,
-  connectionState: "connecting" | "online",
-  host?: HostRuntimeSnapshot
+  platform: CompanionClientPlatform
 ): RuntimeSnapshot {
   return {
     target: {
@@ -519,7 +646,6 @@ function snapshotFor(
       hostKind: classifyWsHost(record.endpoints.baseUrl) === "ws-lan" ? "desktop" : "cloud",
     },
     vaultState: "unlocked",
-    connectionState,
-    host,
+    connectionState: "connecting",
   }
 }

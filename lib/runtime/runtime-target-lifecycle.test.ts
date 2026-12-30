@@ -1,10 +1,72 @@
 import {
+  getSettledRuntimeTargetRevision,
+  runRuntimeTargetTransition,
+  subscribeRuntimeTargetTransitions,
   registerRuntimeTargetCleanup,
   registerRuntimeTargetTransitionParticipant,
   registerRuntimeTargetSubscriptionStopper,
   runRuntimeTargetTransitionPhase,
   stopRuntimeTargetSubscriptions,
 } from "./runtime-target-lifecycle"
+
+it("publishes only the final owner when rebind and rollback overlap", async () => {
+  const start = getSettledRuntimeTargetRevision()!
+  const owners: (number | null)[] = []
+  const dispose = subscribeRuntimeTargetTransitions(() =>
+    owners.push(getSettledRuntimeTargetRevision())
+  )
+  const gate = Promise.withResolvers<void>()
+  try {
+    const transition = runRuntimeTargetTransition(async () => {
+      await runRuntimeTargetTransition(async () => {
+        expect(getSettledRuntimeTargetRevision()).toBeNull()
+      })
+      await gate.promise
+      return "active"
+    })
+    const failure = new Error("could not bind")
+    await expect(
+      runRuntimeTargetTransition(async () => {
+        throw failure
+      })
+    ).rejects.toBe(failure)
+    expect(owners).toEqual([null])
+    gate.resolve()
+    await expect(transition).resolves.toBe("active")
+    expect(owners).toEqual([null, start + 1])
+  } finally {
+    gate.resolve()
+    dispose()
+  }
+})
+
+it("tracks direct changes and hides intermediate routes during a transition", async () => {
+  const { setActiveRuntimeTargetContext, clearActiveRuntimeTargetContext } =
+    await import("./runtime-target-context")
+  const revisions: (number | null)[] = []
+  const dispose = subscribeRuntimeTargetTransitions(() =>
+    revisions.push(getSettledRuntimeTargetRevision())
+  )
+  try {
+    const start = getSettledRuntimeTargetRevision()!
+    setActiveRuntimeTargetContext("acct_first", "host-a")
+    const first = getSettledRuntimeTargetRevision()!
+    expect(first).toBeGreaterThan(start)
+    await runRuntimeTargetTransition(async () => {
+      setActiveRuntimeTargetContext("acct_first", "host-b")
+      setActiveRuntimeTargetContext("acct_first", "host-a")
+    })
+    const rebound = getSettledRuntimeTargetRevision()!
+    expect(rebound).toBeGreaterThan(first)
+    expect(revisions).toEqual([first, null, rebound])
+    dispose()
+    clearActiveRuntimeTargetContext()
+    expect(revisions).toHaveLength(3)
+  } finally {
+    dispose()
+    clearActiveRuntimeTargetContext()
+  }
+})
 
 it("releases independent runtime owners alongside the Companion subscription slot", async () => {
   const evalCleanup = jest.fn()
@@ -74,6 +136,44 @@ it("does not let an old unregister callback remove a newer stopper", async () =>
 
   expect(stopOld).not.toHaveBeenCalled()
   expect(stopCurrent).toHaveBeenCalledTimes(1)
+})
+
+it("leaves the next owner's subscriptions alone if the account changes between participants", async () => {
+  const stop = jest.fn()
+  const next = jest.fn()
+  let valid = true
+  const detach = registerRuntimeTargetSubscriptionStopper(stop)
+  const disposeFirst = registerRuntimeTargetTransitionParticipant({
+    id: "first-owner",
+    phase: "release-subscriptions",
+    priority: 1,
+    run: async () => {
+      valid = false
+    },
+  })
+  const disposeNext = registerRuntimeTargetTransitionParticipant({
+    id: "next-owner",
+    phase: "release-subscriptions",
+    priority: 2,
+    run: next,
+  })
+  try {
+    await expect(
+      runRuntimeTargetTransitionPhase(
+        "release-subscriptions",
+        { accountId: "account-a", fromTargetId: "target-a", toTargetId: "target-b" },
+        () => {
+          if (!valid) throw new Error("profile changed")
+        }
+      )
+    ).rejects.toThrow("profile changed")
+    expect(next).not.toHaveBeenCalled()
+    expect(stop).not.toHaveBeenCalled()
+  } finally {
+    disposeFirst()
+    disposeNext()
+    detach()
+  }
 })
 
 it("runs composable participants in phase and priority order exactly once", async () => {

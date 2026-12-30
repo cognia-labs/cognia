@@ -11,6 +11,7 @@ import {
   COMPANION_SYNC_PROTOCOL_TABLE_NAMES,
   type CompanionSyncProtocolTableName,
 } from "@/lib/data-governance/table-catalog"
+import type { ProjectRemovalMode } from "@/lib/db/project-scope"
 import type { Transport } from "@/lib/tauri/transport-types"
 
 /** The catalog is the single TypeScript authority for companion sync tables. */
@@ -203,6 +204,8 @@ export interface SyncCursorRow {
   serverKey: string
   /** Part of the compound primary key — the SyncableTable name. */
   table: SyncableTable
+  /** Local built-ins explicitly removed by this Host. An upsert releases its own ID. */
+  removedPluginIds?: string[]
   /** Last successful `next_since` cursor returned by the server. */
   since: number
   cursor?: string
@@ -229,6 +232,8 @@ export interface SyncCursorRow {
  * tables; pruned after a retention window by `pruneTombstones`.
  */
 export interface SyncTombstoneRow {
+  /** Local decision for writes that outlive the workspace row. Omitted on older deletions. */
+  projectRemovalMode?: ProjectRemovalMode
   /** Which syncable table the deleted row belonged to. */
   table: SyncableTable
   /** The deleted row's primary key. */

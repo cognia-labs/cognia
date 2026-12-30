@@ -29,6 +29,35 @@ it("coalesces concurrent restarts into one ordered stop/start", async () => {
   unregister()
 })
 
+it("coalesces queued mode changes without losing the latest selection during startup", async () => {
+  const release = Promise.withResolvers<void>()
+  const firstStarted = Promise.withResolvers<void>()
+  const start = jest.fn(async () => {
+    firstStarted.resolve()
+    await release.promise
+  })
+  const stop = jest.fn(async () => undefined)
+  const unsubscribe = registerMobileHostBindingController({ start, stop })
+  try {
+    const initial = restartMobileHostBindings()
+    await firstStarted.promise
+    const accountId = "acct_phone"
+    const next = restartMobileHostBindings({ accountId, mode: "paired" })
+    const latest = restartMobileHostBindings({ accountId, mode: "standalone" })
+    expect(next).toBe(latest)
+    expect(next).not.toBe(initial)
+    expect(restartMobileHostBindings()).toBe(latest)
+    release.resolve()
+    await Promise.all([initial, latest])
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(stop).toHaveBeenCalledTimes(2)
+    expect(start).toHaveBeenLastCalledWith({ accountId, mode: "standalone" })
+  } finally {
+    release.resolve()
+    unsubscribe()
+  }
+})
+
 it("does not start a controller that was unregistered during teardown", async () => {
   let releaseStop: (() => void) | undefined
   const start = jest.fn().mockResolvedValue(undefined)

@@ -1,3 +1,43 @@
+import {
+  getRuntimeTargetContextRevision,
+  subscribeRuntimeTargetContext,
+} from "./runtime-target-context"
+
+let transitionDepth = 0
+let settledRevision = 0
+const transitionListeners = new Set<() => void>()
+
+export function getSettledRuntimeTargetRevision(): number | null {
+  return transitionDepth === 0 ? settledRevision + getRuntimeTargetContextRevision() : null
+}
+
+export function subscribeRuntimeTargetTransitions(listener: () => void): () => void {
+  transitionListeners.add(listener)
+  const unsubscribe = subscribeRuntimeTargetContext(() => {
+    if (transitionDepth === 0) listener()
+  })
+  return () => {
+    unsubscribe()
+    transitionListeners.delete(listener)
+  }
+}
+
+export async function runRuntimeTargetTransition<T>(run: () => Promise<T>): Promise<T> {
+  transitionDepth++
+  try {
+    if (transitionDepth === 1) {
+      for (const listener of [...transitionListeners]) listener()
+    }
+    return await run()
+  } finally {
+    transitionDepth--
+    if (transitionDepth === 0) {
+      settledRevision++
+      for (const listener of [...transitionListeners]) listener()
+    }
+  }
+}
+
 export type RuntimeTargetSubscriptionStopper = () => void | Promise<void>
 
 export type RuntimeTargetTransitionPhase = "finalize-captures" | "release-subscriptions"
@@ -77,11 +117,15 @@ export function registerRuntimeTargetTransitionParticipant(
 
 export async function runRuntimeTargetTransitionPhase(
   phase: RuntimeTargetTransitionPhase,
-  context: RuntimeTargetTransitionContext
+  context: RuntimeTargetTransitionContext,
+  assertCurrent?: () => void
 ): Promise<void> {
   const ordered = [...participants.values()]
     .filter((participant) => participant.phase === phase)
     .sort((left, right) => left.priority - right.priority || left.id.localeCompare(right.id))
-  for (const participant of ordered) await participant.run(context)
+  for (const participant of ordered) {
+    await participant.run(context)
+    assertCurrent?.()
+  }
   if (phase === "release-subscriptions") await stopRuntimeTargetSubscriptions()
 }

@@ -131,6 +131,14 @@ export function markBootCapabilityReady(capability: BootCapability): void {
   pending.get(capability)?.resolveMounted()
 }
 
+export function invalidateBootCapability(capability: BootCapability): void {
+  const previous = pending.get(capability)
+  if (!ready.delete(capability) && !previous) return
+  pending.delete(capability)
+  previous?.reject(new DOMException(`${capability} owner changed`, "AbortError"))
+  emitChange()
+}
+
 export function markBootCapabilityFailed(capability: BootCapability, error: unknown): void {
   ready.delete(capability)
   requested.delete(capability)

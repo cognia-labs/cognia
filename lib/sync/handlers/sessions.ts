@@ -1,4 +1,5 @@
 import type { ChatSession } from "@cognia/agent-config-types"
+import Dexie from "dexie"
 import { markSessionRemoved } from "@/lib/chat/search/indexer"
 import { removeSessionProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
 import { sessionsAwaitingHostIntent } from "@/lib/db/mobile-outbound-queue"
@@ -10,7 +11,7 @@ import { runSyncHandler } from "./base"
 import { mergePortableManagedContext } from "@/lib/task-workspace/managed-workspace"
 
 /** The stores {@link dropMirroredSessions} writes besides `sessions`. */
-function sessionCascadeStores(db: ReturnType<typeof getDb>) {
+export function sessionCascadeStores(db: ReturnType<typeof getDb>) {
   return [db.messages, db.chatDrafts, ...searchProjectionStores(db)]
 }
 
@@ -25,7 +26,13 @@ export async function dropMirroredSessions(
     await db.chatDrafts.bulkDelete(sessionIds)
     await removeSessionProjections(db, sessionIds)
   })
-  for (const sessionId of sessionIds) markSessionRemoved(sessionId)
+  const publish = () => {
+    for (const sessionId of sessionIds) markSessionRemoved(sessionId)
+  }
+  let transaction = Dexie.currentTransaction
+  if (!transaction) return publish()
+  while (transaction.parent) transaction = transaction.parent
+  transaction.on("complete", () => Dexie.ignoreTransaction(publish))
 }
 
 export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<SyncOutcome> {

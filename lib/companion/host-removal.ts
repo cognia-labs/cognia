@@ -6,7 +6,10 @@ import { settlePendingAccountWrites } from "@/lib/accounts/pending-write-flush"
 import { removeRecentServer } from "@/lib/connectivity/recent-servers"
 import { clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { clearActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
-import { runRuntimeTargetTransitionPhase } from "@/lib/runtime/runtime-target-lifecycle"
+import {
+  runRuntimeTargetTransition,
+  runRuntimeTargetTransitionPhase,
+} from "@/lib/runtime/runtime-target-lifecycle"
 import { switchAccountRuntimeTarget } from "@/lib/runtime/account-runtime-target"
 import {
   DEFAULT_STANDALONE_TARGET_ID,
@@ -20,6 +23,7 @@ import {
   hostKeyOf,
   toCompanionConfig,
   type CompanionCredentialBook,
+  type CompanionHostRecord,
 } from "./credential-book"
 import { deleteDatabaseAndSecrets } from "@/lib/settings/provider-secret-store"
 import { revokeCompanionDevice } from "./device-revocation"
@@ -110,26 +114,13 @@ export async function removeCompanionHost(
     // revoke with — reaches this point. Target DB deletion removes mirrors,
     // cursors, pending/sending/retry/dead-letter queue rows together.
     if (removingActive && input.platform === "mobile" && alternatives.length === 0) {
-      // Releasing the runner and subscriptions is irreversible for this mount.
-      // Keep the still-paired Host live if the remote removal was refused.
-      await deps.quiesceSoleMobile(input.localAccountId, input.hostId)
-      await deps.book.clearActive?.(input.localAccountId, input.hostId)
-      await deps.deleteActiveRuntimeTarget(input.localAccountId, input.hostId)
-    } else {
-      await deps.deleteRuntimeTarget(input.localAccountId, input.hostId)
+      await removeSoleMobileTarget(input, deps, record)
+      return
     }
-    if (removingActive && input.platform === "mobile" && alternatives.length === 0) {
-      // Revocation and registry updates may yield while edits continue. Commit
-      // just before deletion; enterUnpaired clears the selection afterwards.
-      await settlePendingAccountWrites()
-    }
+    await deps.deleteRuntimeTarget(input.localAccountId, input.hostId)
     await deleteHostDatabases(input, deps)
     await deps.book.remove(hostKeyOf(record))
     deps.removeRecentAlias(record.endpoints.baseUrl)
-
-    if (removingActive && input.platform === "mobile" && alternatives.length === 0) {
-      await deps.enterUnpaired()
-    }
   } finally {
     registry?.close()
   }
@@ -149,18 +140,38 @@ async function forgetRuntimeTargetOnly(
   deps: HostRemovalDependencies
 ): Promise<void> {
   const wasActive = (await deps.activeRuntimeTargetId(input.localAccountId)) === input.hostId
-  if (wasActive && input.platform === "web") {
-    await deps.switchWebStandalone(input.localAccountId)
-    await deps.deleteRuntimeTarget(input.localAccountId, input.hostId)
-  } else if (wasActive) {
-    await deps.quiesceSoleMobile(input.localAccountId, input.hostId)
-    await deps.deleteActiveRuntimeTarget(input.localAccountId, input.hostId)
-  } else {
-    await deps.deleteRuntimeTarget(input.localAccountId, input.hostId)
+  if (wasActive && input.platform === "mobile") {
+    await removeSoleMobileTarget(input, deps)
+    return
   }
-  if (wasActive && input.platform !== "web") await settlePendingAccountWrites()
+  if (wasActive) await deps.switchWebStandalone(input.localAccountId)
+  await deps.deleteRuntimeTarget(input.localAccountId, input.hostId)
   await deleteHostDatabases(input, deps)
-  if (wasActive && input.platform !== "web") await deps.enterUnpaired()
+}
+
+async function removeSoleMobileTarget(
+  input: RemoveCompanionHostInput,
+  deps: HostRemovalDependencies,
+  record?: CompanionHostRecord
+): Promise<void> {
+  await runRuntimeTargetTransition(async () => {
+    try {
+      try {
+        await deps.quiesceSoleMobile(input.localAccountId, input.hostId)
+        if (record) await deps.book.clearActive?.(input.localAccountId, input.hostId)
+        await deps.deleteActiveRuntimeTarget(input.localAccountId, input.hostId)
+      } finally {
+        await settlePendingAccountWrites()
+      }
+      await deleteHostDatabases(input, deps)
+      if (record) {
+        await deps.book.remove(hostKeyOf(record))
+        deps.removeRecentAlias(record.endpoints.baseUrl)
+      }
+    } finally {
+      await deps.enterUnpaired()
+    }
+  })
 }
 
 /**

@@ -207,7 +207,10 @@ export class CredentialBookCompanionStorage implements CompanionConfigStorage {
     )
   }
 
-  async save(config: CompanionConfig): Promise<void> {
+  async save(
+    config: CompanionConfig,
+    captureRollback?: (restore: () => Promise<void>) => void
+  ): Promise<void> {
     // Matches the storage this replaced: outside a browser there is nowhere to
     // persist, and the in-memory config cache stays authoritative for the
     // process. Throwing here would break SSR and static-export prerender.
@@ -222,24 +225,55 @@ export class CredentialBookCompanionStorage implements CompanionConfigStorage {
       this.opts.book.getActive(accountNamespace),
     ])
     const previousCredential = existing ? await this.opts.book.loadCredential(key) : null
-    // Secrets land first. If the secure write fails, the public target book is
-    // untouched; this prevents a half-paired target whose key is unavailable.
+    let written: CompanionHostRecord | undefined
+    const restore = async () => {
+      const [latest, selected] = await Promise.all([
+        this.opts.book.get(key),
+        this.opts.book.getActive(accountNamespace),
+      ])
+      if (
+        written &&
+        (latest?.deviceId !== written.deviceId ||
+          latest.deviceKeyThumbprint !== written.deviceKeyThumbprint ||
+          latest.rendezvousId !== written.rendezvousId)
+      ) {
+        return
+      }
+      const ownsSelection = selected?.hostId === hostId
+      const unselected = !selected || (ownsSelection && !previousActive)
+      if (previousCredential) {
+        await this.opts.book.saveCredential(key, previousCredential)
+      } else {
+        if (ownsSelection && !previousActive)
+          await this.opts.book.clearActive?.(accountNamespace, hostId)
+        await this.opts.book.remove(key)
+      }
+      if (existing) {
+        await this.opts.book.upsert({
+          ...existing,
+          label: latest?.label ?? existing.label,
+          connection: latest?.connection ?? existing.connection,
+        })
+        if (unselected) await this.opts.book.clearActive?.(accountNamespace, hostId)
+      }
+      if (
+        ownsSelection &&
+        previousActive &&
+        (!previousCredential || previousActive.hostId !== hostId)
+      ) {
+        await this.opts.book.setActive(hostKeyOf(previousActive))
+      }
+    }
     try {
       await this.opts.book.saveCredential(key, credential)
-      await this.opts.book.upsert(companionHostDraftFromConfig(config, accountNamespace, existing))
+      written = await this.opts.book.upsert(
+        companionHostDraftFromConfig(config, accountNamespace, existing)
+      )
       await this.opts.book.setActive(key)
+      captureRollback?.(restore)
     } catch (error) {
       try {
-        // Remove both halves first. `book.remove()` deliberately also deletes
-        // a credential when no public record exists, covering failed upserts.
-        await this.opts.book.remove(key)
-        if (existing) {
-          await this.opts.book.upsert(existing)
-          if (previousCredential) {
-            await this.opts.book.saveCredential(key, previousCredential)
-          }
-        }
-        if (previousActive) await this.opts.book.setActive(hostKeyOf(previousActive))
+        await restore()
       } catch (rollbackError) {
         throw new Error(
           `Companion pairing persistence failed and rollback was incomplete: ${errorMessage(rollbackError)}`,

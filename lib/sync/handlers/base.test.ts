@@ -41,6 +41,27 @@ function makeTransport(response: SyncDelta<FakeRow> | Error): Transport {
 }
 
 describe("runSyncHandler", () => {
+  it("publishes a committed page once and retains the cursor on projection failure", async () => {
+    const { table, store } = makeFakeTable()
+    const rows = [
+      { id: "a", name: "first" },
+      { id: "b", name: "second" },
+    ]
+    const afterApply = jest.fn(async () => {
+      expect([...store.keys()]).toEqual(["a", "b"])
+      throw new Error("projection failed")
+    })
+    const out = await runSyncHandler(
+      { table: "plugins", getTable: () => table, applySliceSize: 1, afterApply },
+      makeTransport({ rows, deleted_ids: ["a-stale"], next_since: 4 }),
+      { since: 2 }
+    )
+    expect(afterApply).toHaveBeenCalledTimes(1)
+    expect(afterApply).toHaveBeenCalledWith(rows, ["a-stale"], expect.any(Function))
+    expect(out).toMatchObject({ ok: false, failure: { message: "projection failed" } })
+    if (!out.ok) expect(out.failure.progress).toBeUndefined()
+  })
+
   it("tags the rows of a table it can rebuild with the host version", async () => {
     const { table, store } = makeFakeTable()
     await runSyncHandler(

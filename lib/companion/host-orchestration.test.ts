@@ -1,7 +1,23 @@
 /** @jest-environment jsdom */
 
-import type { CompanionCredentialBook, CompanionHostRecord } from "./credential-book"
+import { AccountScopeChangedError } from "@/lib/accounts/active-account-id"
+import { bumpAccountEpoch } from "@/lib/accounts/switch-barrier"
+import { useAccountStore } from "@/stores/account/account-store"
+import {
+  createCredentialBook,
+  emptyHostBook,
+  type CompanionHostCredential,
+  type CompanionCredentialBook,
+  type CompanionHostRecord,
+} from "./credential-book"
 import type { RuntimeTargetRecord } from "@/lib/runtime/target-registry"
+import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
+import {
+  registerRuntimeTargetTransitionParticipant,
+  registerRuntimeTargetCleanup,
+  registerRuntimeTargetSubscriptionStopper,
+  runRuntimeTargetTransitionPhase,
+} from "@/lib/runtime/runtime-target-lifecycle"
 import {
   ACCOUNT_WRITE_FLUSH_TIMEOUT_MS,
   registerPendingAccountWriteFlusher,
@@ -118,6 +134,10 @@ function harness(options: { failReload?: boolean; failRollback?: boolean } = {})
     runPhase: async (phase) => {
       order.push(`phase:${phase}`)
     },
+    readMobileMode: async () => "paired",
+    rebindHandoffs: async (id) => {
+      order.push(`handoffs:${id}`)
+    },
     activateDatabase: (_accountId, hostId) => order.push(`database:${hostId}`),
     setContext: (_accountId, hostId) => order.push(`context:${hostId}`),
     reloadTransport: async () => {
@@ -142,8 +162,13 @@ function harness(options: { failReload?: boolean; failRollback?: boolean } = {})
     authoritativeSync: async () => {
       order.push(`sync:${activeTarget.id}`)
     },
-    rebindHostServices: async (record) => {
+    rebindHostServices: async (record, platform) => {
       order.push(`rebind:${record.hostId}`)
+      dependencies.publishSnapshot({
+        target: { id: record.hostId, platform, kind: "companion", hostKind: "desktop" },
+        vaultState: "unlocked",
+        connectionState: "online",
+      })
     },
     publishSnapshot: (snapshot) =>
       order.push(`snapshot:${snapshot.target?.id}:${snapshot.connectionState}`),
@@ -153,6 +178,190 @@ function harness(options: { failReload?: boolean; failRollback?: boolean } = {})
   }
   return { dependencies, order, targets, activeTargetId: () => activeTarget.id }
 }
+
+function firstPairInput() {
+  const record = host("host-c")
+  return {
+    accountId,
+    platform: "mobile" as const,
+    config: {
+      targetId: record.hostId,
+      accountId,
+      baseUrl: record.endpoints.baseUrl,
+      deviceId: record.deviceId,
+      devicePrivateKeyJwk: { kty: "EC", d: "device-c" },
+      deviceKeyThumbprint: record.deviceKeyThumbprint,
+      serverVersion: record.serverVersion,
+    },
+  }
+}
+
+function emptyBook() {
+  let records = emptyHostBook()
+  let stored: CompanionHostCredential | null = null
+  return createCredentialBook({
+    records: {
+      read: async () => records,
+      write: async (next) => {
+        records = next
+      },
+    },
+    credentials: {
+      load: async () => stored,
+      save: async (_, value) => {
+        stored = value
+      },
+      remove: async () => {
+        stored = null
+      },
+    },
+  })
+}
+
+it.each(["pair", "switch"])(
+  "rejects a queued %s before reading the reopened profile",
+  async (operation) => {
+    const { dependencies, order } = harness()
+    const readMode = jest.fn(dependencies.readMobileMode)
+    dependencies.readMobileMode = readMode
+    dependencies.book = emptyBook()
+    const request =
+      operation === "pair"
+        ? pairAndActivateCompanionHost(firstPairInput(), dependencies)
+        : switchCompanionHost({ accountId, hostId: "host-b", platform: "mobile" }, dependencies)
+    bumpAccountEpoch()
+    await expect(request).rejects.toBeInstanceOf(AccountScopeChangedError)
+    expect(readMode).not.toHaveBeenCalled()
+    expect(await dependencies.book.list(accountId)).toEqual([])
+    expect(order).toEqual([])
+  }
+)
+
+it("rejects an old account id even when the request was queued after the switch", async () => {
+  const { dependencies, order } = harness()
+  const original = useAccountStore.getState()
+  try {
+    useAccountStore.setState({ activeAccountId: "other", unlockedAccountId: "other" })
+    await expect(
+      switchCompanionHost({ accountId, hostId: "host-b", platform: "web" }, dependencies)
+    ).rejects.toBeInstanceOf(AccountScopeChangedError)
+    expect(order).toEqual([])
+  } finally {
+    useAccountStore.setState(original)
+  }
+})
+
+it("does not stop the next profile when a release participant outlives the switch", async () => {
+  const { dependencies, order } = harness()
+  const stop = jest.fn()
+  const detach = registerRuntimeTargetSubscriptionStopper(stop)
+  const dispose = registerRuntimeTargetTransitionParticipant({
+    id: "late-host-release",
+    phase: "release-subscriptions",
+    priority: 1,
+    run: async () => {
+      bumpAccountEpoch()
+    },
+  })
+  dependencies.runPhase = runRuntimeTargetTransitionPhase
+  try {
+    await expect(
+      switchCompanionHost({ accountId, hostId: "host-b", platform: "mobile" }, dependencies)
+    ).rejects.toBeInstanceOf(AccountScopeChangedError)
+    expect(stop).not.toHaveBeenCalled()
+    expect(order.some((event) => event.startsWith("database:"))).toBe(false)
+  } finally {
+    dispose()
+    detach()
+  }
+})
+
+it("does not release the new account's subscriptions on a late target list", async () => {
+  const { dependencies, order } = harness()
+  const list = dependencies.registry.listTargets
+  dependencies.registry.listTargets = async (id) => {
+    const rows = await list(id)
+    bumpAccountEpoch()
+    return rows
+  }
+  await expect(
+    switchCompanionHost({ accountId, hostId: "host-b", platform: "web" }, dependencies)
+  ).rejects.toBeInstanceOf(AccountScopeChangedError)
+  expect(order).toEqual(["credential:host-b"])
+})
+
+it.each(["target", "negotiation", "bind", "rollback"])(
+  "keeps late %s work out of the new profile, including offline and cleanup",
+  async (phase) => {
+    const { dependencies, order, activeTargetId } = harness({ failReload: phase === "rollback" })
+    const stop = jest.fn()
+    const detach = registerRuntimeTargetSubscriptionStopper(stop)
+    const activate = dependencies.registry.activateTarget
+    dependencies.registry.activateTarget = async (id, targetId) => {
+      const row = await activate(id, targetId)
+      if (
+        (phase === "target" && targetId === "host-b") ||
+        (phase === "rollback" && targetId === "host-a")
+      ) {
+        bumpAccountEpoch()
+        order.push("locked")
+      }
+      return row
+    }
+    if (phase === "negotiation")
+      dependencies.negotiateHost = async () => {
+        bumpAccountEpoch()
+        order.push("locked")
+        return { compatible: true, operations: ["agent_send"], grants: ["claude.chat"] }
+      }
+    if (phase === "bind")
+      dependencies.rebindHostServices = async () => {
+        bumpAccountEpoch()
+        order.push("locked")
+        throw new Error("binding was interrupted")
+      }
+    try {
+      await expect(
+        switchCompanionHost({ accountId, hostId: "host-b", platform: "mobile" }, dependencies)
+      ).rejects.toBeInstanceOf(AccountScopeChangedError)
+      expect(stop).not.toHaveBeenCalled()
+      expect(order).toContain("locked")
+      expect(
+        order.slice(order.indexOf("locked") + 1).filter((e) => !/^(book|registry):/.test(e))
+      ).toEqual([])
+      expect(activeTargetId()).toBe("host-a")
+      expect(await dependencies.book.getActive(accountId)).toEqual(host("host-a"))
+    } finally {
+      detach()
+    }
+  }
+)
+
+it("removes the sole failed standalone pairing before restoring the handoff listener", async () => {
+  const { dependencies, targets } = harness()
+  const book = emptyBook()
+  dependencies.book = book
+  dependencies.readMobileMode = async () => "standalone"
+  const reloaded: (string | null)[] = []
+  const receivers: (string | null)[] = []
+  const input = firstPairInput()
+  dependencies.reloadTransport = async () => {
+    const selected = await book.getActive(accountId)
+    reloaded.push(selected?.hostId ?? null)
+    return selected ? input.config : null
+  }
+  dependencies.rebindHandoffs = async () => {
+    receivers.push(reloaded[reloaded.length - 1])
+    if (receivers.length === 1) throw new Error("handoff unavailable")
+  }
+  await expect(pairAndActivateCompanionHost(input, dependencies)).rejects.toThrow(
+    "handoff unavailable"
+  )
+  expect(reloaded).toEqual(["host-c", null])
+  expect(receivers).toEqual(["host-c", null])
+  expect(await book.getActive(accountId)).toBeNull()
+  expect(targets.has("host-c")).toBe(false)
+})
 
 it.each(["activate", "rollback", "offline"])(
   "flushes before database teardown during %s",
@@ -227,6 +436,268 @@ it.each(["throws", "hangs"])(
     }
   }
 )
+
+it.each(["force", "rollback"])("keeps the Host unpublished until %s settles", async (mode) => {
+  const { getSettledRuntimeTargetRevision } = await import("@/lib/runtime/runtime-target-lifecycle")
+  const { dependencies } = harness({ failReload: mode === "rollback" })
+  const before = getSettledRuntimeTargetRevision()!
+  const changes: [string, number | null][] = []
+  dependencies.setContext = (_, id) => changes.push([id, getSettledRuntimeTargetRevision()])
+  const switching = switchCompanionHost(
+    { accountId, hostId: mode === "force" ? "host-a" : "host-b", force: true, platform: "mobile" },
+    dependencies
+  )
+  if (mode === "force") await switching
+  else await expect(switching).rejects.toThrow("reload failed")
+  expect(changes).toEqual(
+    mode === "force"
+      ? [["host-a", null]]
+      : [
+          ["host-b", null],
+          ["host-a", null],
+        ]
+  )
+  expect(getSettledRuntimeTargetRevision()).toBe(before + 1)
+})
+
+it.each(["activate", "rollback", "restore"])(
+  "binds a workspace-only Host without reading its mirrors during %s",
+  async (path) => {
+    const { dependencies, order } = harness({ failReload: path === "rollback" })
+    dependencies.negotiateHost = async () => ({ compatible: true, operations: [], grants: [] })
+    if (path === "restore") {
+      const previous = host("host-a")
+      dependencies.book = {
+        ...dependencies.book,
+        upsert: async () => previous,
+        saveCredential: jest.fn().mockRejectedValueOnce(new Error("save failed")),
+      }
+      await expect(
+        pairAndActivateCompanionHost(
+          {
+            accountId,
+            platform: "mobile",
+            config: {
+              targetId: previous.hostId,
+              accountId,
+              baseUrl: previous.endpoints.baseUrl,
+              deviceId: "new-device",
+              devicePrivateKeyJwk: { kty: "EC", d: "new-secret" },
+              deviceKeyThumbprint: "new-thumb",
+              serverVersion: previous.serverVersion,
+            },
+          },
+          dependencies
+        )
+      ).rejects.toThrow("save failed")
+    } else {
+      const switching = switchCompanionHost(
+        { accountId, hostId: "host-b", platform: "web" },
+        dependencies
+      )
+      if (path === "rollback") await expect(switching).rejects.toThrow("reload failed")
+      else await switching
+    }
+    const id = path === "activate" ? "host-b" : "host-a"
+    expect(order).toContain(`rebind:${id}`)
+    expect(order.filter((event) => event.startsWith("sync:"))).toEqual([])
+    expect(order).not.toContain("offline")
+  }
+)
+
+it.each([
+  ["web", "online", "activate"],
+  ["mobile", "offline", "activate"],
+  ["mobile", "connecting", "rollback"],
+] as const)(
+  "keeps the %s provider's newer %s snapshot during %s",
+  async (platform, state, path) => {
+    const { dependencies, order } = harness({ failReload: path === "rollback" })
+    const published: RuntimeSnapshot[] = []
+    const live: RuntimeSnapshot = {
+      target: {
+        id: path === "activate" ? "host-b" : "host-a",
+        kind: "companion",
+        hostKind: "desktop",
+        platform,
+      },
+      vaultState: "unlocked",
+      connectionState: state,
+      host:
+        state === "connecting"
+          ? undefined
+          : { compatible: state === "online", operations: [], grants: [] },
+    }
+    dependencies.publishSnapshot = (snapshot) => published.push(snapshot)
+    dependencies.rebindHostServices = async (record) => {
+      expect(order.at(-1)).toBe(`sync:${record.hostId}`)
+      dependencies.publishSnapshot(live)
+    }
+    const switching = switchCompanionHost({ accountId, hostId: "host-b", platform }, dependencies)
+    if (path === "rollback") await expect(switching).rejects.toThrow("reload failed")
+    else await switching
+    expect(published.at(-2)).toMatchObject({ target: live.target, connectionState: "connecting" })
+    expect(published.at(-1)).toBe(live)
+  }
+)
+
+it.each(["companion", "standalone"] as const)(
+  "retires a failed Web binding before restoring the previous %s database",
+  async (kind) => {
+    const { dependencies, order, targets } = harness()
+    if (kind === "standalone") {
+      const local = { ...target("web-standalone"), kind }
+      targets.set(local.id, local)
+      dependencies.registry.getActiveTarget = async () => local
+      const reload = dependencies.reloadTransport
+      dependencies.reloadTransport = async () =>
+        order.includes("database:web-standalone") ? null : reload()
+    }
+    dependencies.runPhase = runRuntimeTargetTransitionPhase
+    const bind = dependencies.rebindHostServices
+    let detach = () => {}
+    dependencies.rebindHostServices = async (record, platform) => {
+      if (record.hostId === "host-a") return bind(record, platform)
+      detach = registerRuntimeTargetSubscriptionStopper(async () => {
+        await Promise.resolve()
+        order.push("stop:host-b")
+      })
+      throw new Error("restart timed out")
+    }
+    try {
+      await expect(
+        switchCompanionHost({ accountId, hostId: "host-b", platform: "web" }, dependencies)
+      ).rejects.toThrow("restart timed out")
+      const prior = kind === "standalone" ? "web-standalone" : "host-a"
+      expect(order.filter((step) => step === "stop:host-b")).toHaveLength(1)
+      expect(order.indexOf("stop:host-b")).toBeLessThan(order.indexOf(`database:${prior}`))
+      expect(order.at(-1)).toBe(`snapshot:${prior}:online`)
+    } finally {
+      detach()
+    }
+  }
+)
+
+it("restores the active Host if another owner fails while releasing subscriptions", async () => {
+  const { dependencies, order } = harness()
+  dependencies.runPhase = runRuntimeTargetTransitionPhase
+  const stop = jest.fn()
+  const unregister = registerRuntimeTargetSubscriptionStopper(stop)
+  const dispose = registerRuntimeTargetCleanup(() => {
+    throw new Error("other cleanup failed")
+  })
+  try {
+    await expect(
+      switchCompanionHost({ accountId, hostId: "host-b", platform: "web" }, dependencies)
+    ).rejects.toThrow("other cleanup failed")
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(order).not.toContain("database:host-b")
+    expect(order.filter((event) => event === "rebind:host-a")).toHaveLength(1)
+    expect(order.at(-1)).toBe("snapshot:host-a:online")
+  } finally {
+    unregister()
+    dispose()
+  }
+})
+
+it.each(["web", "mobile"] as const)(
+  "preserves the standalone %s target after a retained pairing fails before activation",
+  async (platform) => {
+    const { dependencies, order } = harness()
+    const previous = host("host-a")
+    if (platform === "mobile") dependencies.readMobileMode = async () => "standalone"
+    else
+      dependencies.registry.getActiveTarget = async () => ({
+        ...target("web-standalone"),
+        kind: "standalone",
+      })
+    dependencies.book = {
+      ...dependencies.book,
+      upsert: async () => previous,
+      saveCredential: jest.fn().mockRejectedValueOnce(new Error("save failed")),
+    }
+    dependencies.reloadTransport = jest.fn(async () => null)
+    await expect(
+      pairAndActivateCompanionHost(
+        {
+          accountId,
+          platform,
+          config: {
+            targetId: previous.hostId,
+            accountId,
+            baseUrl: previous.endpoints.baseUrl,
+            deviceId: "new-device",
+            devicePrivateKeyJwk: { kty: "EC", d: "new-secret" },
+            deviceKeyThumbprint: "new-thumb",
+            serverVersion: previous.serverVersion,
+          },
+        },
+        dependencies
+      )
+    ).rejects.toThrow("save failed")
+    expect(dependencies.reloadTransport).not.toHaveBeenCalled()
+    expect(order).not.toContain("offline")
+    expect(order.filter((event) => /^(snapshot|rebind|sync|database):/.test(event))).toEqual([])
+  }
+)
+
+it.each([true, false])(
+  "changes only the standalone phone's handoff pairing (success %s)",
+  async (ok) => {
+    const { dependencies, order, activeTargetId } = harness()
+    dependencies.readMobileMode = async () => "standalone"
+    dependencies.reloadTransport = async () => {
+      const current = (await dependencies.book.getActive(accountId))!
+      if (!ok && current.hostId === "host-b") throw new Error("unreachable")
+      return {
+        targetId: current.hostId,
+        accountId,
+        deviceId: current.deviceId,
+        baseUrl: current.endpoints.baseUrl,
+        devicePrivateKeyJwk: { kty: "EC", d: "fixture" },
+        deviceKeyThumbprint: current.deviceKeyThumbprint,
+        serverVersion: current.serverVersion,
+      }
+    }
+    const switching = switchCompanionHost(
+      { accountId, hostId: "host-b", platform: "mobile" },
+      dependencies
+    )
+    if (ok) await switching
+    else await expect(switching).rejects.toThrow("unreachable")
+    expect((await dependencies.book.getActive(accountId))?.hostId).toBe(ok ? "host-b" : "host-a")
+    expect(order.filter((event) => event.startsWith("handoffs:"))).toEqual([
+      `handoffs:${accountId}`,
+    ])
+    expect(activeTargetId()).toBe("host-a")
+    expect(
+      order.filter((event) =>
+        /^(database|registry|snapshot|sync|rebind|context|phase):/.test(event)
+      )
+    ).toEqual([])
+  }
+)
+
+it("carries the source phone's paired mode into the new binding", async () => {
+  const { dependencies } = harness()
+  const rebind = jest.fn(dependencies.rebindHostServices)
+  dependencies.rebindHostServices = rebind
+  await switchCompanionHost({ accountId, hostId: "host-b", platform: "mobile" }, dependencies)
+  expect(rebind).toHaveBeenCalledWith(expect.objectContaining({ hostId: "host-b" }), "mobile", {
+    accountId,
+    mode: "paired",
+  })
+})
+
+it("keeps the pre-replay sync when a legacy Host omits grants", async () => {
+  const { dependencies, order } = harness()
+  dependencies.negotiateHost = async () => ({ compatible: true, operations: [] })
+  await switchCompanionHost({ accountId, hostId: "host-b", platform: "web" }, dependencies)
+  expect(order.filter((event) => /^(sync|rebind):/.test(event))).toEqual([
+    "sync:host-b",
+    "rebind:host-b",
+  ])
+})
 
 it("switches in the required quiesce, teardown, activation, sync, bind, publish order", async () => {
   const { dependencies, order } = harness()
@@ -480,6 +951,47 @@ it("clears the active pointer with the target when the pairing rollback also fai
   // pointer-aware path the row would survive its own cleanup.
   expect(order).toContain("registry:delete-active:host-c")
   expect(targets.has("host-c")).toBe(false)
+})
+
+it("restores an active pairing before rolling back its bindings", async () => {
+  const { dependencies, order } = harness()
+  const initial = host("host-a")
+  let active = initial
+  dependencies.book = {
+    ...dependencies.book,
+    get: async () => active,
+    getActive: async () => active,
+    upsert: async (record) => (active = { ...active, ...record }),
+    saveCredential: jest.fn(),
+  }
+  const reload = dependencies.reloadTransport
+  dependencies.reloadTransport = async () => {
+    if (active.deviceId !== initial.deviceId) throw new Error("new pairing unavailable")
+    return reload()
+  }
+  dependencies.negotiateHost = async () => ({ compatible: true, operations: [], grants: [] })
+  await expect(
+    pairAndActivateCompanionHost(
+      {
+        accountId,
+        platform: "mobile",
+        config: {
+          targetId: initial.hostId,
+          accountId,
+          baseUrl: initial.endpoints.baseUrl,
+          deviceId: "replacement",
+          devicePrivateKeyJwk: { kty: "EC", d: "new-secret" },
+          deviceKeyThumbprint: "replacement-thumb",
+          serverVersion: initial.serverVersion,
+        },
+      },
+      dependencies
+    )
+  ).rejects.toThrow("new pairing unavailable")
+  expect(active.deviceId).toBe(initial.deviceId)
+  expect(order).not.toContain("offline")
+  expect(order).not.toContain("sync:host-a")
+  expect(order.filter((event) => event === "rebind:host-a")).toHaveLength(1)
 })
 
 it("restores the previous runtime target when a re-pair of the same Host fails", async () => {

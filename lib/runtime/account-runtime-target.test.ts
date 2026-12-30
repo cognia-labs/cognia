@@ -1,6 +1,24 @@
+import "fake-indexeddb/auto"
 import Dexie from "dexie"
 import type { RuntimeTargetRecord } from "./target-registry"
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
+import { AccountScopeChangedError } from "@/lib/accounts/active-account-id"
+import { bumpAccountEpoch } from "@/lib/accounts/switch-barrier"
+import {
+  activateAccountDatabase,
+  activeDatabaseName,
+  clearAccountDatabaseSelection,
+} from "@/lib/db/schema"
+import {
+  clearActiveRuntimeTargetContext,
+  getActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+  UNNAMED_PHONE_TARGET_ID,
+} from "./runtime-target-context"
+import {
+  registerRuntimeTargetCleanup,
+  registerRuntimeTargetTransitionParticipant,
+} from "./runtime-target-lifecycle"
 
 // The suite below always injects `dependencies`, so the DEFAULT dependency
 // object — the one every production caller actually uses — was never executed.
@@ -39,6 +57,7 @@ const mockMigrate = jest.fn(async (_input: unknown) => ({ stage: "verified" as c
 const mockMarkCompleted = jest.fn(async () => undefined)
 const mockActivateCipher = jest.fn()
 let mockRuntimeKind = "companion"
+const mockSetSnapshot = jest.fn()
 let mockExecutionLegs: Array<{ resource: string; state: string }> = []
 jest.mock("./browser-vault", () => ({
   ...jest.requireActual("./browser-vault"),
@@ -56,15 +75,18 @@ jest.mock("./target-database-migration", () => ({
 jest.mock("./runtime-snapshot-store", () => ({
   ...jest.requireActual("./runtime-snapshot-store"),
   getRuntimeSnapshot: () => ({ target: { kind: mockRuntimeKind } }),
+  setRuntimeSnapshot: (...args: unknown[]) => mockSetSnapshot(...args),
 }))
 jest.mock("@/lib/execution/broker", () => ({
   ...jest.requireActual("@/lib/execution/broker"),
   getExecutionBroker: () => ({ list: () => mockExecutionLegs }),
 }))
 
-const mockReloadCompanionConfig = jest.fn(async () => undefined)
+const mockReloadCompanionConfig = jest.fn(async (): Promise<unknown> => null)
+const mockSuspendCompanionTransport = jest.fn(async () => undefined)
 jest.mock("@/lib/tauri/transport-companion", () => ({
   reloadCompanionConfigForActiveTarget: () => mockReloadCompanionConfig(),
+  suspendCompanionTransport: () => mockSuspendCompanionTransport(),
 }))
 import {
   detachActiveCompanionRuntimeTarget,
@@ -86,6 +108,46 @@ const standalone: RuntimeTargetRecord = {
 }
 
 describe("pending writes during runtime target transitions", () => {
+  it.each([true, false])(
+    "refreshes Companion metadata and mounts only a missing database (already mounted: %s)",
+    async (mounted) => {
+      const { activateAccountDatabase, clearAccountDatabaseSelection } =
+        await import("@/lib/db/schema")
+      const target = { ...standalone, id: "companion-existing", kind: "companion" as const }
+      const accountId = target.accountId
+      activateAccountDatabase(accountId, mounted ? target.id : "other-target")
+      const upsert = jest.fn(async () => target)
+      const activate = jest.fn()
+      const setContext = jest.fn()
+      const flush = jest.fn(async () => {})
+      const unregister = registerPendingAccountWriteFlusher(flush)
+      try {
+        const registered = await registerCompanionRuntimeTarget(
+          {
+            targetId: target.id,
+            baseUrl: "https://desktop.local:27890",
+            deviceId: "device-current",
+            serverVersion: "2.0.0",
+          },
+          {
+            registry: { upsertAndActivateCompanionTarget: upsert },
+            getContext: () => ({ accountId, targetId: target.id, routingGeneration: 4 }),
+            activateDatabase: activate,
+            setContext,
+          }
+        )
+        expect(registered).toEqual(target)
+        expect(upsert).toHaveBeenCalledTimes(1)
+        expect(flush).toHaveBeenCalledTimes(mounted ? 0 : 1)
+        expect(activate).toHaveBeenCalledTimes(mounted ? 0 : 1)
+        expect(setContext).toHaveBeenCalledTimes(mounted ? 0 : 1)
+      } finally {
+        unregister()
+        clearAccountDatabaseSelection()
+      }
+    }
+  )
+
   it.each(["register", "switch", "rollback", "detach"])(
     "awaits writes before each database replacement during %s",
     async (operation) => {
@@ -544,7 +606,9 @@ it("uses the account captured by pairing when the live context is unavailable", 
   ).resolves.toEqual(companion)
 
   expect(upsertAndActivateCompanionTarget).toHaveBeenCalledWith(
-    expect.objectContaining({ accountId: "acct_runtime", id: companion.id })
+    expect.objectContaining({ accountId: "acct_runtime", id: companion.id }),
+    expect.any(Function),
+    expect.any(Function)
   )
   expect(activateDatabase).toHaveBeenCalledWith("acct_runtime", companion.id)
   expect(setContext).toHaveBeenCalledWith("acct_runtime", companion.id)
@@ -649,6 +713,7 @@ it("blocks a target switch during a local turn and rolls back a failed transport
     "companion-studio",
     "web-standalone",
   ])
+  expect(base.stopSubscriptions).toHaveBeenCalledTimes(2)
   expect(base.activateDatabase).toHaveBeenLastCalledWith("acct_runtime", "web-standalone")
 })
 
@@ -756,7 +821,12 @@ it("completes a switch that relies on the default dependencies", async () => {
     clearActiveRuntimeTargetContext()
   }
 
-  expect(mockRegistry.activateTarget).toHaveBeenCalledWith("acct_runtime", standalone.id)
+  expect(mockRegistry.activateTarget).toHaveBeenCalledWith(
+    "acct_runtime",
+    standalone.id,
+    undefined,
+    expect.any(Function)
+  )
   expect(mockReloadCompanionConfig).toHaveBeenCalledTimes(1)
   // The destination the participants are told about is the target being
   // switched TO, not the one being left.
@@ -822,7 +892,12 @@ describe("default runtime lifecycle boundaries", () => {
     mockMigrate.mockClear()
     mockMarkCompleted.mockClear()
     mockActivateCipher.mockClear()
-    mockReloadCompanionConfig.mockReset().mockResolvedValue(undefined)
+    mockReloadCompanionConfig.mockReset().mockImplementation(async () => {
+      const targetId = getActiveRuntimeTargetContext()?.targetId
+      return targetId === standalone.id ? null : { targetId }
+    })
+    mockSuspendCompanionTransport.mockReset().mockResolvedValue(undefined)
+    mockSetSnapshot.mockClear()
     mockRuntimeKind = "companion"
     mockExecutionLegs = []
     mockRegistry = {
@@ -845,6 +920,441 @@ describe("default runtime lifecycle boundaries", () => {
     mockExecutionLegs = []
     const { clearActiveRuntimeTargetContext } = await import("./runtime-target-context")
     clearActiveRuntimeTargetContext()
+    clearAccountDatabaseSelection()
+  })
+
+  it.each(["registry", "flush", "reload", "reload failure", "rollback", "restore"])(
+    "does not remount a locked account after a pending %s",
+    async (phase) => {
+      const entered = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const wait = async () => {
+        entered.resolve()
+        await resume.promise
+      }
+      let active = companion
+      mockRegistry.getActiveTarget.mockImplementation(async () => active)
+      mockRegistry.activateTarget.mockImplementation(async (_account, id, _now, capture) => {
+        active = id === standalone.id ? standalone : companion
+        if (phase === "registry") await wait()
+        capture(async () => {
+          active = companion
+          if (phase === "rollback") await wait()
+          return true
+        })
+        return active
+      })
+      const failure = new Error("reload failed")
+      if (phase === "reload" || phase === "reload failure") {
+        mockReloadCompanionConfig.mockImplementationOnce(async () => {
+          await wait()
+          if (phase === "reload failure") throw failure
+        })
+      } else if (phase === "rollback" || phase === "restore") {
+        mockReloadCompanionConfig.mockRejectedValueOnce(failure)
+        if (phase === "restore") mockReloadCompanionConfig.mockImplementationOnce(wait)
+      }
+      const flush = jest.fn(async () => {})
+      if (phase === "flush") flush.mockImplementationOnce(wait)
+      const unregister = registerPendingAccountWriteFlusher(flush)
+      setActiveRuntimeTargetContext(standalone.accountId, companion.id)
+      const switching = switchAccountRuntimeTarget(standalone.accountId, standalone.id)
+      await entered.promise
+      bumpAccountEpoch()
+      clearActiveRuntimeTargetContext()
+      clearAccountDatabaseSelection()
+      const lockedDatabase = activeDatabaseName()
+      const nextCleanup = jest.fn()
+      const remove = registerRuntimeTargetCleanup(nextCleanup)
+      flush.mockClear()
+      mockReloadCompanionConfig.mockClear()
+      try {
+        resume.resolve()
+        const result = await switching.catch((error: unknown) => error)
+        expect(getActiveRuntimeTargetContext()).toBeNull()
+        expect(activeDatabaseName()).toBe(lockedDatabase)
+        expect(nextCleanup).not.toHaveBeenCalled()
+        expect(mockReloadCompanionConfig).not.toHaveBeenCalled()
+        expect(flush).not.toHaveBeenCalled()
+        expect(mockSuspendCompanionTransport).not.toHaveBeenCalled()
+        expect(mockSetSnapshot).not.toHaveBeenCalled()
+        expect(result).toBeInstanceOf(AccountScopeChangedError)
+        expect(active.id).toBe(companion.id)
+      } finally {
+        unregister()
+        remove()
+      }
+    }
+  )
+
+  it("does not undo a newer Host selection when an old reload fails", async () => {
+    const other = { ...companion, id: "host-new" }
+    let active = companion
+    mockRegistry.getActiveTarget.mockImplementation(async () => active)
+    mockRegistry.activateTarget.mockImplementation(async (_account, id) => {
+      active = id === standalone.id ? standalone : companion
+      return active
+    })
+    setActiveRuntimeTargetContext(companion.accountId, companion.id)
+    mockReloadCompanionConfig.mockImplementationOnce(async () => {
+      active = other
+      setActiveRuntimeTargetContext(other.accountId, other.id)
+      throw new Error("old reload failed")
+    })
+    const result = await switchAccountRuntimeTarget(standalone.accountId, standalone.id).catch(
+      (error: unknown) => error
+    )
+    expect(getActiveRuntimeTargetContext()?.targetId).toBe(other.id)
+    expect(active.id).toBe(other.id)
+    expect(result).toBeInstanceOf(AccountScopeChangedError)
+    expect(mockReloadCompanionConfig).toHaveBeenCalledTimes(1)
+    expect(mockSuspendCompanionTransport).not.toHaveBeenCalled()
+  })
+
+  it("leaves new subscriptions alone when a release participant loses account ownership", async () => {
+    mockRegistry.getActiveTarget.mockResolvedValue(companion)
+    setActiveRuntimeTargetContext(companion.accountId, companion.id)
+    const cleanup = jest.fn()
+    let remove: () => void
+    const unregister = registerRuntimeTargetTransitionParticipant({
+      id: "lock-before-release",
+      phase: "release-subscriptions",
+      priority: 0,
+      run: () => {
+        bumpAccountEpoch()
+        remove = registerRuntimeTargetCleanup(cleanup)
+      },
+    })
+    try {
+      await expect(
+        switchAccountRuntimeTarget(standalone.accountId, standalone.id)
+      ).rejects.toBeInstanceOf(AccountScopeChangedError)
+      expect(cleanup).not.toHaveBeenCalled()
+      expect(mockRegistry.activateTarget).not.toHaveBeenCalled()
+    } finally {
+      unregister()
+      remove!()
+    }
+  })
+
+  it.each([null, { targetId: "wrong-host" }])(
+    "reports an incomplete rollback when the restored transport resolves to %j",
+    async (config) => {
+      const failure = new Error("failed to activate standalone")
+      mockRegistry.getActiveTarget.mockResolvedValue(companion)
+      setActiveRuntimeTargetContext(companion.accountId, companion.id)
+      mockReloadCompanionConfig.mockRejectedValueOnce(failure).mockResolvedValueOnce(config)
+      const result = await switchAccountRuntimeTarget(standalone.accountId, standalone.id).catch(
+        (error: unknown) => error
+      )
+      expect(result).toBeInstanceOf(AggregateError)
+      expect((result as AggregateError).errors).toEqual([failure, expect.any(Error)])
+      expect(getActiveRuntimeTargetContext()).toBeNull()
+      expect(mockSuspendCompanionTransport).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("refuses a standalone activation still bound to a remote Host", async () => {
+    mockRegistry.getActiveTarget.mockResolvedValue(companion)
+    setActiveRuntimeTargetContext(companion.accountId, companion.id)
+    mockReloadCompanionConfig.mockResolvedValueOnce({ targetId: companion.id })
+    await expect(switchAccountRuntimeTarget(standalone.accountId, standalone.id)).rejects.toThrow(
+      /transport/
+    )
+    expect(getActiveRuntimeTargetContext()?.targetId).toBe(companion.id)
+    expect(mockReloadCompanionConfig).toHaveBeenCalledTimes(2)
+    expect(mockSuspendCompanionTransport).not.toHaveBeenCalled()
+  })
+
+  it.each(["switch", "register", "detach"])(
+    "does not replace or delete a database when the account changes during %s",
+    async (operation) => {
+      const previous = operation === "register" ? standalone : companion
+      mockRegistry.getActiveTarget.mockResolvedValue(previous)
+      setActiveRuntimeTargetContext(previous.accountId, previous.id)
+      const unregister = registerPendingAccountWriteFlusher(async () => {
+        bumpAccountEpoch()
+        setActiveRuntimeTargetContext("acct_other", "other-target")
+      })
+      const database = activeDatabaseName()
+      try {
+        const run =
+          operation === "register"
+            ? registerCompanionRuntimeTarget({
+                targetId: companion.id,
+                baseUrl: "https://cloud.example",
+                deviceId: "device",
+                serverVersion: "2.0.0",
+              })
+            : operation === "detach"
+              ? detachActiveCompanionRuntimeTarget()
+              : switchAccountRuntimeTarget(standalone.accountId, standalone.id)
+        const result = await run.catch((error: unknown) => error)
+        expect(getActiveRuntimeTargetContext()?.accountId).toBe("acct_other")
+        expect(activeDatabaseName()).toBe(database)
+        expect(mockRegistry.deleteTarget).not.toHaveBeenCalled()
+        expect(deleteDatabase).not.toHaveBeenCalled()
+        expect(mockReloadCompanionConfig).not.toHaveBeenCalled()
+        expect(result).toBeInstanceOf(AccountScopeChangedError)
+      } finally {
+        unregister()
+      }
+    }
+  )
+
+  it.each(["switch", "register"])(
+    "restores the saved selection when lock starts before the old context is cleared during %s",
+    async (operation) => {
+      const previous = operation === "register" ? standalone : companion
+      let active = previous
+      mockRegistry.getActiveTarget.mockImplementation(async () => active)
+      const select = (capture: (undo: () => Promise<boolean>) => void) => {
+        active = operation === "register" ? companion : standalone
+        capture(async () => {
+          active = previous
+          return true
+        })
+        return active
+      }
+      mockRegistry.activateTarget.mockImplementation(async (_account, _id, _now, capture) =>
+        select(capture)
+      )
+      mockRegistry.upsertAndActivateCompanionTarget.mockImplementation(
+        async (_input, _check, capture) => select(capture)
+      )
+      setActiveRuntimeTargetContext(previous.accountId, previous.id)
+      const unregister = registerPendingAccountWriteFlusher(async () => {
+        bumpAccountEpoch()
+      })
+      try {
+        const run =
+          operation === "register"
+            ? registerCompanionRuntimeTarget(
+                {
+                  targetId: companion.id,
+                  baseUrl: "https://cloud.example",
+                  deviceId: "device",
+                  serverVersion: "2.0.0",
+                },
+                undefined,
+                () => true
+              )
+            : switchAccountRuntimeTarget(standalone.accountId, standalone.id)
+        await expect(run).rejects.toBeInstanceOf(AccountScopeChangedError)
+        expect(getActiveRuntimeTargetContext()?.targetId).toBe(previous.id)
+        expect(active.id).toBe(previous.id)
+        expect(mockReloadCompanionConfig).not.toHaveBeenCalled()
+      } finally {
+        unregister()
+      }
+    }
+  )
+
+  it.each([null, UNNAMED_PHONE_TARGET_ID, standalone.id])(
+    "rolls back an interrupted pairing using the stored selection with initial context %s",
+    async (initial) => {
+      const { RuntimeTargetRegistry } =
+        jest.requireActual<typeof import("./target-registry")>("./target-registry")
+      const registry = new RuntimeTargetRegistry()
+      const accountId = standalone.accountId
+      const previous =
+        initial === standalone.id ? await registry.ensureDefaultActiveTarget(accountId) : null
+      if (initial) setActiveRuntimeTargetContext(accountId, initial)
+      mockRegistry.upsertAndActivateCompanionTarget.mockImplementation(
+        registry.upsertAndActivateCompanionTarget.bind(registry)
+      )
+      const unregister = registerPendingAccountWriteFlusher(async () => {
+        bumpAccountEpoch()
+        clearActiveRuntimeTargetContext()
+      })
+      try {
+        await expect(
+          registerCompanionRuntimeTarget({
+            accountId,
+            targetId: companion.id,
+            baseUrl: "https://cloud.example",
+            deviceId: "device",
+            serverVersion: "2.0.0",
+          })
+        ).rejects.toBeInstanceOf(AccountScopeChangedError)
+        expect(await registry.getActiveTarget(accountId)).toEqual(previous)
+        expect(await registry.listTargets(accountId)).toEqual(previous ? [previous] : [])
+        expect(getActiveRuntimeTargetContext()).toBeNull()
+      } finally {
+        unregister()
+        await registry.deleteAccountTargets(accountId)
+        registry.close()
+      }
+    }
+  )
+
+  it("rolls the actual registry back and rebinds the original Host after transport refusal", async () => {
+    const { RuntimeTargetRegistry } =
+      jest.requireActual<typeof import("./target-registry")>("./target-registry")
+    const registry = new RuntimeTargetRegistry()
+    const accountId = standalone.accountId
+    const failure = new Error("standalone unavailable")
+    try {
+      await registry.ensureStandaloneTarget(accountId)
+      const previous = await registry.upsertAndActivateCompanionTarget({
+        accountId,
+        id: companion.id,
+        label: "Original",
+        hostKind: "cloud",
+        baseUrl: "https://cloud.example",
+        deviceId: "device",
+        serverVersion: "2.0.0",
+        credentialRef: "ref",
+      })
+      setActiveRuntimeTargetContext(accountId, previous.id)
+      mockRegistry.getActiveTarget.mockImplementation(registry.getActiveTarget.bind(registry))
+      mockRegistry.listTargets.mockImplementation(registry.listTargets.bind(registry))
+      mockRegistry.activateTarget.mockImplementation(registry.activateTarget.bind(registry))
+      mockReloadCompanionConfig.mockRejectedValueOnce(failure)
+      await expect(switchAccountRuntimeTarget(accountId, standalone.id)).rejects.toBe(failure)
+      expect(await registry.getActiveTarget(accountId)).toEqual(previous)
+      expect(getActiveRuntimeTargetContext()?.targetId).toBe(previous.id)
+      expect(mockReloadCompanionConfig).toHaveBeenCalledTimes(2)
+      expect(mockSuspendCompanionTransport).not.toHaveBeenCalled()
+    } finally {
+      await registry.deleteAccountTargets(accountId)
+      registry.close()
+    }
+  })
+
+  it.each([
+    { local: "web-standalone", db: "web-standalone", saved: "web-standalone", result: "no-op" },
+    { local: "web-standalone", db: "host-default", saved: "web-standalone", result: "mounted" },
+    { local: null, db: null, saved: "web-standalone", result: "mounted" },
+    { local: "host-default", db: "host-default", saved: "web-standalone", result: "mounted" },
+    { local: "host-default", db: "host-default", saved: "web-standalone", result: "refused" },
+    { local: "host-default", db: "host-default", saved: "host-other", result: "refused" },
+    { local: "host-default", db: "host-default", saved: "host-default", result: "superseded" },
+    { local: "host-default", db: "host-default", saved: "host-default", result: "removed" },
+    { local: "host-default", db: "host-default", saved: "host-other", result: "removed" },
+  ])(
+    "switches this window from $local ($db) with another window's saved $saved ($result)",
+    async ({ local, db, saved, result }) => {
+      const { RuntimeTargetRegistry, encryptedRuntimeTargetDatabaseName } =
+        jest.requireActual<typeof import("./target-registry")>("./target-registry")
+      const registry = new RuntimeTargetRegistry()
+      const other = new RuntimeTargetRegistry()
+      const accountId = standalone.accountId
+      const failure = new Error("standalone unavailable")
+      const releases = jest.fn()
+      const unregister = registerRuntimeTargetTransitionParticipant({
+        id: "multi-window-switch",
+        phase: "release-subscriptions",
+        priority: 0,
+        run: releases,
+      })
+      try {
+        await registry.ensureStandaloneTarget(accountId)
+        for (const id of [companion.id, "host-other"]) {
+          await registry.addTarget({
+            accountId,
+            id,
+            kind: "companion",
+            hostKind: "cloud",
+            label: id,
+          })
+        }
+        if (local) setActiveRuntimeTargetContext(accountId, local)
+        if (db) activateAccountDatabase(accountId, db)
+        await other.activateTarget(accountId, saved)
+        mockRegistry.getActiveTarget.mockImplementation(registry.getActiveTarget.bind(registry))
+        mockRegistry.listTargets.mockImplementation(registry.listTargets.bind(registry))
+        mockRegistry.activateTarget.mockImplementation(registry.activateTarget.bind(registry))
+        const refused = result === "refused" || result === "superseded" || result === "removed"
+        if (refused) {
+          mockReloadCompanionConfig.mockImplementationOnce(async () => {
+            if (result === "superseded") await other.activateTarget(accountId, "host-other")
+            if (result === "removed") await other.deleteTarget(accountId, companion.id)
+            throw failure
+          })
+        }
+        const switching = switchAccountRuntimeTarget(accountId, standalone.id)
+        if (result === "removed") {
+          await expect(switching).rejects.toMatchObject({ errors: [failure, expect.any(Error)] })
+          expect(getActiveRuntimeTargetContext()).toBeNull()
+          expect(mockReloadCompanionConfig).toHaveBeenCalledTimes(1)
+          expect(mockSuspendCompanionTransport).toHaveBeenCalledTimes(1)
+          expect((await registry.getActiveTarget(accountId))?.id).toBe(
+            saved === companion.id ? undefined : saved
+          )
+          return
+        }
+        if (refused) await expect(switching).rejects.toBe(failure)
+        else await expect(switching).resolves.toMatchObject({ id: standalone.id })
+        if (result === "no-op") {
+          expect(releases).not.toHaveBeenCalled()
+          expect(mockRegistry.activateTarget).not.toHaveBeenCalled()
+        } else {
+          expect(releases).toHaveBeenNthCalledWith(1, {
+            accountId,
+            fromTargetId: local,
+            toTargetId: standalone.id,
+          })
+        }
+        const mounted = refused ? companion.id : standalone.id
+        expect(getActiveRuntimeTargetContext()?.targetId).toBe(mounted)
+        expect(activeDatabaseName()).toBe(encryptedRuntimeTargetDatabaseName(accountId, mounted))
+        expect((await registry.getActiveTarget(accountId))?.id).toBe(
+          result === "superseded" ? "host-other" : saved
+        )
+        expect(mockReloadCompanionConfig).toHaveBeenCalledTimes(
+          refused ? 2 : result === "no-op" ? 0 : 1
+        )
+        expect(mockSuspendCompanionTransport).not.toHaveBeenCalled()
+      } finally {
+        unregister()
+        await registry.deleteAccountTargets(accountId)
+        other.close()
+        registry.close()
+      }
+    }
+  )
+
+  it.each(["registry", "transport"])(
+    "publishes offline and reports both errors when rollback fails in the %s",
+    async (phase) => {
+      const failure = new Error("reload failed")
+      const restore = new Error("could not restore")
+      mockRegistry.getActiveTarget.mockResolvedValue(companion)
+      mockReloadCompanionConfig.mockRejectedValueOnce(failure)
+      if (phase === "registry") {
+        mockRegistry.activateTarget.mockResolvedValueOnce(standalone).mockRejectedValueOnce(restore)
+      } else mockReloadCompanionConfig.mockRejectedValueOnce(restore)
+      setActiveRuntimeTargetContext(companion.accountId, companion.id)
+      const result = await switchAccountRuntimeTarget(standalone.accountId, standalone.id).catch(
+        (error: unknown) => error
+      )
+      expect(result).toBeInstanceOf(AggregateError)
+      expect((result as AggregateError).errors).toEqual([failure, restore])
+      expect(getActiveRuntimeTargetContext()).toBeNull()
+      expect(mockSuspendCompanionTransport).toHaveBeenCalledTimes(1)
+      expect(mockSetSnapshot).toHaveBeenCalledWith({
+        target: null,
+        vaultState: "unavailable",
+        connectionState: "offline",
+      })
+    }
+  )
+
+  it("does not publish a failed rollback over another account while suspending the transport", async () => {
+    mockRegistry.getActiveTarget.mockResolvedValue(companion)
+    setActiveRuntimeTargetContext(companion.accountId, companion.id)
+    mockReloadCompanionConfig.mockRejectedValue(new Error("unavailable"))
+    mockSuspendCompanionTransport.mockImplementationOnce(async () => {
+      bumpAccountEpoch()
+      setActiveRuntimeTargetContext("acct_other", "new-host")
+      return undefined
+    })
+    await expect(
+      switchAccountRuntimeTarget(standalone.accountId, standalone.id)
+    ).rejects.toBeInstanceOf(AccountScopeChangedError)
+    expect(getActiveRuntimeTargetContext()?.accountId).toBe("acct_other")
+    expect(mockSetSnapshot).not.toHaveBeenCalled()
   })
 
   it("flushes before migration replaces the content cipher", async () => {
@@ -992,6 +1502,36 @@ describe("default runtime lifecycle boundaries", () => {
     expect(mockRegistry.upsertAndActivateCompanionTarget).not.toHaveBeenCalled()
     expect(await registerCompanionRuntimeTarget(config, undefined, () => true)).toEqual(companion)
     expect(getActiveRuntimeTargetContext()?.targetId).toBe(companion.id)
+  })
+
+  it("releases a previous target before registration and keeps a repeated pairing live", async () => {
+    const { setActiveRuntimeTargetContext } = await import("./runtime-target-context")
+    const { registerRuntimeTargetCleanup } = await import("./runtime-target-lifecycle")
+    setActiveRuntimeTargetContext("acct_runtime", standalone.id)
+    const config = {
+      baseUrl: "https://cloud.example",
+      deviceId: "device",
+      serverVersion: "2.0.0",
+      targetId: companion.id,
+    }
+    const cleanup = jest.fn()
+    const unregister = registerRuntimeTargetCleanup(cleanup)
+    try {
+      await registerCompanionRuntimeTarget(config)
+      expect(cleanup).toHaveBeenCalledTimes(1)
+      expect(cleanup.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRegistry.upsertAndActivateCompanionTarget.mock.invocationCallOrder[0]
+      )
+      const again = registerRuntimeTargetCleanup(cleanup)
+      try {
+        await registerCompanionRuntimeTarget(config)
+        expect(cleanup).toHaveBeenCalledTimes(1)
+      } finally {
+        again()
+      }
+    } finally {
+      unregister()
+    }
   })
 
   it("detaches a default Companion after releasing its runtime subscriptions", async () => {
