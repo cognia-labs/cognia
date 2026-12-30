@@ -838,11 +838,15 @@ pub(crate) fn spawn_session_with_resolved_identity(
         .take_writer()
         .map_err(|e| format!("take_writer: {e}"))?;
     let killer = child.clone_killer();
+    #[cfg(windows)]
+    let killer: Box<dyn ChildKiller + Send + Sync> = Box::new(UnreportedKiller(killer));
     // Capture the OS PID before the child is moved into the waiter thread, so
     // the managed-process registry can attribute + join it in the perf panel.
     let pid = child.process_id();
     let id = session_id;
     let write_tx = spawn_writer_thread(&id, writer);
+    #[cfg(windows)]
+    let reader: Box<dyn Read + Send> = Box::new(CursorQueryReader::new(reader, write_tx.clone()));
 
     let reader_sink = sink.clone();
     let reader_replay = replay.clone();
@@ -905,6 +909,104 @@ pub(crate) fn spawn_session_with_resolved_identity(
         channel_slot,
         flow,
     })
+}
+
+/// `portable-pty` 0.9 reads the result of `TerminateProcess` the wrong way
+/// round: ending the child is an error, and failing to end it is not. Nothing
+/// can be concluded from it, so what proves the end is
+/// [`PtySession::wait_for_exit`].
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+struct UnreportedKiller(Box<dyn ChildKiller + Send + Sync>);
+
+#[cfg(any(windows, test))]
+impl ChildKiller for UnreportedKiller {
+    fn kill(&mut self) -> std::io::Result<()> {
+        let _ = self.0.kill();
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(Self(self.0.clone_killer()))
+    }
+}
+
+/// Answers the question a Windows pseudoconsole starts with, and takes it out
+/// of the output.
+///
+/// `portable-pty` opens the console with `PSEUDOCONSOLE_INHERIT_CURSOR`. It then
+/// asks where the cursor is and shows nothing until it has been told. That
+/// cannot be left to the renderer: a headless run has none, a session may start
+/// before one is attached, and one that replays the question would answer it a
+/// second time, as input to the shell.
+#[cfg(any(windows, test))]
+struct CursorQueryReader<R> {
+    reader: R,
+    /// `None` once the question is answered or no longer expected.
+    answer: Option<SyncSender<Vec<u8>>>,
+    /// The end of the last read, if it may be the start of the question.
+    held: Vec<u8>,
+    /// How much more output may come before the question.
+    expected_within: usize,
+}
+
+#[cfg(any(windows, test))]
+impl<R: Read> CursorQueryReader<R> {
+    const QUERY: &'static [u8] = b"\x1b[6n";
+    /// Every session starts on an empty screen.
+    const AT_ORIGIN: &'static [u8] = b"\x1b[1;1R";
+
+    fn new(reader: R, answer: SyncSender<Vec<u8>>) -> Self {
+        Self {
+            reader,
+            answer: Some(answer),
+            held: Vec::new(),
+            expected_within: 1024,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<R: Read> Read for CursorQueryReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while let Some(answer) = &self.answer {
+            let held = self.held.len();
+            if buf.len() <= held {
+                break;
+            }
+            let read = self.reader.read(&mut buf[held..])?;
+            buf[..held].copy_from_slice(&self.held);
+            self.held.clear();
+            let len = held + read;
+            if let Some(at) = buf[..len]
+                .windows(Self::QUERY.len())
+                .position(|window| window == Self::QUERY)
+            {
+                let _ = answer.try_send(Self::AT_ORIGIN.to_vec());
+                self.answer = None;
+                let end = at + Self::QUERY.len();
+                buf.copy_within(end..len, at);
+                if len > Self::QUERY.len() {
+                    return Ok(len - Self::QUERY.len());
+                }
+                break;
+            }
+            if read == 0 || len > self.expected_within {
+                self.answer = None;
+                return Ok(len);
+            }
+            let kept = (1..Self::QUERY.len())
+                .rev()
+                .find(|&count| buf[..len].ends_with(&Self::QUERY[..count]))
+                .unwrap_or(0);
+            self.held.extend_from_slice(&buf[len - kept..len]);
+            self.expected_within -= len - kept;
+            if len > kept {
+                return Ok(len - kept);
+            }
+        }
+        self.reader.read(buf)
+    }
 }
 
 /// Bound on the per-session stdin queue (number of pending write chunks).
@@ -1916,6 +2018,83 @@ mod tests {
         // Kill on a reaped session must not signal the (possibly reused) PID.
         assert!(session.kill().is_ok());
         assert!(session.wait_for_exit(std::time::Duration::from_secs(1)));
+    }
+
+    /// One read per chunk, then the end.
+    struct Chunks(std::collections::VecDeque<&'static [u8]>);
+    impl Read for Chunks {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(chunk) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            buf[..chunk.len()].copy_from_slice(chunk);
+            Ok(chunk.len())
+        }
+    }
+
+    /// What arrives, one entry per read, and what was answered.
+    fn read_with_cursor_reply(chunks: &[&'static [u8]]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let (tx, rx) = sync_channel(4);
+        let mut reader = CursorQueryReader::new(Chunks(chunks.iter().copied().collect()), tx);
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf).unwrap() {
+                0 => break,
+                read => seen.push(buf[..read].to_vec()),
+            }
+        }
+        (seen, rx.try_iter().collect())
+    }
+
+    #[test]
+    fn the_startup_cursor_query_is_answered_and_never_shown() {
+        let at_origin = vec![b"\x1b[1;1R".to_vec()];
+        // Alone in the first read, as Windows sends it. An empty read would be
+        // taken for the end of the output.
+        let (seen, answers) = read_with_cursor_reply(&[b"\x1b[6n", b"hello"]);
+        assert_eq!(
+            (seen, answers),
+            (vec![b"hello".to_vec()], at_origin.clone())
+        );
+        // Between other output, and cut in two.
+        let (seen, answers) = read_with_cursor_reply(&[b"\x1b[1tab\x1b[", b"6nhello", b"!"]);
+        assert_eq!(seen.concat(), b"\x1b[1tabhello!");
+        assert_eq!(answers, at_origin);
+    }
+
+    #[test]
+    fn only_the_startup_cursor_query_is_answered() {
+        // A second one belongs to the terminal that shows the session.
+        let (seen, answers) = read_with_cursor_reply(&[b"\x1b[6n", b"a\x1b[6n"]);
+        assert_eq!(seen.concat(), b"a\x1b[6n");
+        assert_eq!(answers.len(), 1);
+        // One after a lot of output was not asked at the start.
+        static OUTPUT: [u8; 2048] = [b'x'; 2048];
+        let (seen, answers) = read_with_cursor_reply(&[&OUTPUT, b"\x1b[6n"]);
+        assert_eq!(seen.concat().len(), OUTPUT.len() + 4);
+        assert!(answers.is_empty());
+        // What only looked like the start of one is not lost.
+        let (seen, answers) = read_with_cursor_reply(&[b"end\x1b["]);
+        assert_eq!(seen.concat(), b"end\x1b[");
+        assert!(answers.is_empty());
+    }
+
+    #[test]
+    fn a_kill_is_not_judged_by_what_the_windows_killer_reports() {
+        #[derive(Debug)]
+        struct Reversed;
+        impl ChildKiller for Reversed {
+            fn kill(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::from_raw_os_error(0))
+            }
+            fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+                Box::new(Self)
+            }
+        }
+        let mut killer = UnreportedKiller(Box::new(Reversed));
+        assert!(killer.kill().is_ok());
+        assert!(killer.clone_killer().kill().is_ok());
     }
 
     /// A `Write` that blocks forever on first write — models a child that

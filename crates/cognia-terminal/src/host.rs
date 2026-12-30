@@ -5110,6 +5110,8 @@ mod tests {
         let owner = host.connect(ClientIdentity::local("desktop")).unwrap();
         let mut req = profile_request();
         req.shell = String::new();
+        // Windows has no sandbox to start a shell in.
+        req.sandboxed = !cfg!(windows);
         let session = host
             .spawn_local(&owner.connection_id, "default".into(), req, Path::new("."))
             .expect("empty shell must inherit platform default");
