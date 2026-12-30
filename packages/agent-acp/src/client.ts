@@ -50,6 +50,7 @@ import {
 } from "@cognia/agent-runtime-kit/elicitation"
 import { parseSemver, satisfiesRange } from "@cognia/agent-runtime-kit/lifecycle/runtime-version"
 import { spawnReclaimingOrphan } from "@cognia/agent-runtime-kit/spawn-reclaim"
+import { isAbsoluteWorkspacePath } from "@cognia/agent-runtime-kit/workspace-path"
 import {
   resolveAcpFeatureProfile,
   type AcpFeatureProfile,
@@ -144,10 +145,6 @@ interface AcpTurn {
 
 type CachedAcpToolCall = Extract<AcpSessionUpdate, { sessionUpdate: "tool_call_update" }> & {
   _meta?: Record<string, unknown> | null
-}
-
-function isAbsoluteWorkspacePath(path: string): boolean {
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\")
 }
 
 function normalizeMcpServers(servers?: AcpMcpServerConfig[]): AcpMcpServerConfig[] {

@@ -28,6 +28,10 @@ import {
   turnInstructions,
 } from "@cognia/agent-runtime-kit/session-instructions"
 import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
+import {
+  isAbsoluteWorkspacePath,
+  resolveWorkspacePath,
+} from "@cognia/agent-runtime-kit/workspace-path"
 import { AIDER_CLI_EXECUTION_SEMANTICS, AIDER_CLI_PROTOCOL } from "./manifest"
 
 const SESSION_ID = /^aider-[0-9a-f-]{36}$/
@@ -278,10 +282,11 @@ export class AiderCliClientAdapter extends BaseProtocolAdapter {
     const cwd = this.workspace(options?.cwd)
     const records = new Map<string, SessionRecord>()
     for (const file of await this.files.listFiles(cwd, [cwd])) {
-      const name = file.slice(cwd.length + 1)
+      // The Host answers in its own spelling, with `\` on Windows.
+      const name = file.split(/[\\/]/).at(-1)!
       const id =
         name.startsWith(".aider.cognia-") && name.endsWith(".json") ? name.slice(14, -5) : ""
-      if (!SESSION_ID.test(id) || file !== stateFiles(cwd, id).manifest) continue
+      if (!SESSION_ID.test(id)) continue
       try {
         const record: unknown = JSON.parse(await this.files.readText(file, [cwd]))
         if (isSessionRecord(this.files, record, this._config!.id, cwd, id)) records.set(id, record)
@@ -697,9 +702,11 @@ export class AiderCliClientAdapter extends BaseProtocolAdapter {
 
   private workspace(cwd?: string): string {
     const root = cwd ?? this._config?.process?.cwd
-    if (!root || !root.startsWith("/") || root.includes("\0"))
+    if (!root || !isAbsoluteWorkspacePath(root) || root.includes("\0"))
       throw new Error("Aider requires an absolute workspace directory")
-    return root.replace(/\/+$/, "") || "/"
+    const trimmed = root.replace(/[\\/]+$/, "")
+    // `C:` alone names the current folder of that drive, not its root.
+    return /^(?:[A-Za-z]:)?$/.test(trimmed) ? root.slice(0, trimmed.length + 1) : trimmed
   }
 
   private assertConnected(): void {
@@ -789,7 +796,7 @@ function permissionMode(mode?: AcpPermissionMode): "plan" | "bypassPermissions" 
 }
 
 function workspaceFile(files: AgentFileHost, file: string, cwd: string): string {
-  const absolute = file.startsWith("/") ? file : `${cwd}/${file}`
+  const absolute = resolveWorkspacePath(file, cwd)
   if (file.includes("\0") || !files.isWithinRoot(absolute, cwd))
     throw new Error("Aider file is outside the session workspace")
   return absolute

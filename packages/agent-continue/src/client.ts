@@ -26,6 +26,10 @@ import {
   composeInstructions,
   turnInstructions,
 } from "@cognia/agent-runtime-kit/session-instructions"
+import {
+  isAbsoluteWorkspacePath,
+  resolveWorkspacePath,
+} from "@cognia/agent-runtime-kit/workspace-path"
 import { CONTINUE_EXECUTION_SEMANTICS, CONTINUE_PROTOCOL } from "./manifest"
 import { parseContinueOutput } from "./output"
 
@@ -113,7 +117,7 @@ export class ContinueAdapter extends BaseProtocolAdapter {
     if (!this.isConnected() || !this._config) throw new Error("Continue is not connected")
     validateOptions(options)
     const cwd = options.cwd ?? this._config.process?.cwd
-    if (!cwd || !/^(?:\/|[A-Za-z]:[\\/])/.test(cwd) || cwd.includes("\0"))
+    if (!cwd || !isAbsoluteWorkspacePath(cwd) || cwd.includes("\0"))
       throw new Error("Continue requires an absolute workspace")
     const preamble = composeInstructions(options)
     const context = taskContext(options.context)
@@ -407,15 +411,12 @@ export class ContinueAdapter extends BaseProtocolAdapter {
     for (const part of message.content) {
       if (part.type === "text") parts.push(part.text)
       else if (part.type === "file" && part.encoding !== "base64") {
-        const absolute =
-          part.path.startsWith("/") || /^[A-Za-z]:/.test(part.path)
-            ? part.path
-            : `${cwd}/${part.path}`
+        const absolute = resolveWorkspacePath(part.path, cwd)
         parts.push(`File context (${part.path}):\n${await read(absolute, part.content)}`)
       } else throw new Error(`Continue headless adapter does not support ${part.type} content`)
     }
     for (const file of options.files ?? []) {
-      const absolute = file.path.startsWith("/") ? file.path : `${cwd}/${file.path}`
+      const absolute = resolveWorkspacePath(file.path, cwd)
       parts.push(`File context (${file.path}):\n${await read(absolute, file.content)}`)
     }
     return parts.join("\n\n")

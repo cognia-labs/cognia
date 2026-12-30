@@ -185,6 +185,28 @@ describe("Continue headless lifecycle", () => {
   })
 })
 
+describe("Continue file context", () => {
+  it("reads a file by its Windows path, and a relative one below the workspace", async () => {
+    const s = setup()
+    await s.adapter.connect(s.config)
+    const session = await s.adapter.createSession({ cwd: "C:\\work" })
+    s.disk.set("C:\\work/src\\a.ts", "absolute text")
+    s.disk.set("C:\\work/b.ts", "relative text")
+    const events = await collect(
+      s.adapter.prompt(session.id, message, {
+        files: [{ path: "C:\\work/src\\a.ts" }, { path: "b.ts" }],
+      })
+    )
+    expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+    const prompt = jest
+      .mocked(s.fileHost.writeText)
+      .mock.calls.find(([path]) => path.endsWith(".prompt.md"))![1]
+    expect(prompt).toContain("absolute text")
+    expect(prompt).toContain("relative text")
+    await s.adapter.disconnect()
+  })
+})
+
 describe("Continue turn ownership", () => {
   const terminals = (events: ExternalAgentEvent[]) =>
     events.filter((event) => event.type === "done" || event.type === "session_end")

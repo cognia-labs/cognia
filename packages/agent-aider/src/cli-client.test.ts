@@ -246,6 +246,60 @@ it("reads workspace images as binary and leaves user files in place", async () =
   expect(mockFiles.has(`${cwd}/photo.png`)).toBe(true)
 })
 
+describe("a workspace on a Windows Host", () => {
+  const windowsCwd = "C:\\work\\app"
+  const windowsConfig = {
+    ...config,
+    process: { command: "aider", args: ["--model", "openai/test"], cwd: `${windowsCwd}\\` },
+  }
+
+  it("runs a turn there with its own files and absolute ones", async () => {
+    const adapter = await connected(windowsConfig)
+    const session = await adapter.createSession()
+    mockFiles.set(`${windowsCwd}/notes.txt`, "Notes")
+    mockFiles.set("C:\\work\\app/deep\\more.txt", "More")
+    const result = await adapter.execute(session.id, message(), {
+      files: [{ path: "notes.txt" }, { path: "C:\\work\\app/deep\\more.txt" }],
+    })
+    expect(result.success).toBe(true)
+    expect(mockSpawned[0].cwd).toBe(windowsCwd)
+    expect(mockSpawned[0].args).toEqual(
+      expect.arrayContaining([`${windowsCwd}/notes.txt`, "C:\\work\\app/deep\\more.txt"])
+    )
+  })
+
+  it("finds its sessions in the Host's spelling of the paths", async () => {
+    const adapter = await connected(windowsConfig)
+    const session = await adapter.createSession()
+    await adapter.closeSession(session.id)
+    await adapter.disconnect()
+    const listed = [...mockFiles.keys()].map((file) => file.replaceAll("/", "\\"))
+    for (const [file, text] of [...mockFiles]) mockFiles.set(file.replaceAll("/", "\\"), text)
+    fileHost.listFiles.mockResolvedValueOnce(listed)
+    const fresh = await connected(windowsConfig)
+    expect(await fresh.listSessions()).toEqual([
+      expect.objectContaining({ sessionId: session.id, cwd: windowsCwd }),
+    ])
+  })
+
+  it.each([
+    ["C:\\", "C:\\"],
+    ["C:/", "C:/"],
+    ["/", "/"],
+    ["/work//", "/work"],
+  ])("keeps the root of a drive: %s", async (given, expected) => {
+    const adapter = await connected()
+    await expect(adapter.createSession({ cwd: given })).resolves.toMatchObject({
+      metadata: { cwd: expected },
+    })
+  })
+
+  it.each(["work", "C:work", "..\\work"])("refuses the relative folder %s", async (given) => {
+    const adapter = await connected()
+    await expect(adapter.createSession({ cwd: given })).rejects.toThrow(/absolute workspace/)
+  })
+})
+
 it.each([0, 1])("materializes an inline image and removes it after CLI exit %s", async (code) => {
   const adapter = await connected()
   const session = await adapter.createSession()
