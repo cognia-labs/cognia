@@ -17,6 +17,7 @@ import type {
 } from "@cognia/plugin-contract/types/agent/external-agent"
 import { z } from "zod"
 
+import { visibleThread } from "@/lib/chat/branch-visibility"
 import {
   attachRunMetadataToLastAssistant,
   attachUsageToLastAssistant,
@@ -25,6 +26,12 @@ import {
 } from "@/lib/chat/message-run-metadata"
 import { closeOpenToolParts } from "@/lib/chat/phantom-run"
 import { markTurnAdmission } from "@/lib/chat/turn-admission"
+import {
+  externalAgentHandoffText,
+  externalLaneMemory,
+  unseenForeignTurns,
+  withForeignTurnsContext,
+} from "@/lib/chat/turn-route/history"
 import {
   commitMessageDelta,
   listMessages,
@@ -383,6 +390,64 @@ export async function openRunTranscript(input: RunTranscriptInput): Promise<RunT
       }
     },
   }
+}
+
+/**
+ * The prompt behind what the agent has not seen of the conversation: the turns
+ * other agents answered since its last one, or everything when its session is
+ * new. The page cannot decide it. A session it names may not have survived a
+ * restart of this Host, which shows only when the turn runs.
+ */
+export async function promptWithHistory(
+  prompt: string,
+  input: {
+    chatSessionId: string
+    agentId: string
+    cogniaModel?: ExternalAgentCogniaModelBinding | null
+    externalSessionId?: string
+    record: RunRecord
+    /** The agent's session holds what it has seen of the conversation. */
+    continued: boolean
+    executionRunId: string
+    signal?: AbortSignal
+  }
+): Promise<string> {
+  const { chatSessionId, record, continued } = input
+  const session = await getDb().sessions.get(chatSessionId)
+  const stored = await listMessages(chatSessionId)
+  // A Host that does not hold the conversation got all of it with the turn.
+  const kept = stored.some((row) => row.id === record.questionId)
+  const shown = visibleThread(
+    kept ? stored : (record.messages as UIMessage[]),
+    (kept ? session?.activeBranchByGroup : record.activeBranches) ?? {}
+  )
+  const before = shown.slice(
+    0,
+    shown.findIndex((row) => row.id === record.questionId)
+  )
+  const history = await externalAgentHandoffText(
+    continued
+      ? unseenForeignTurns(
+          before,
+          externalLaneMemory(
+            input.agentId,
+            externalAgentRouteKey({
+              sessionId: input.externalSessionId,
+              cogniaModel: input.cogniaModel,
+            })
+          )
+        )
+      : before,
+    {
+      session,
+      appSettings: await getSettings(),
+      sessionId: chatSessionId,
+      executionRunId: input.executionRunId,
+      whole: !continued,
+      ...(input.signal ? { signal: input.signal } : {}),
+    }
+  )
+  return withForeignTurnsContext(history, prompt)
 }
 
 /**

@@ -29,6 +29,13 @@ export interface PermissionBoundExternalExecutionOptions extends ExternalAgentEx
    * that is left.
    */
   maxBudgetUsd?: number
+  /**
+   * Finishes the prompt once the turn has its session, so a caller can tell the
+   * agent what it has not seen of the conversation. `continued` is false for a
+   * session in which the agent has taken no prompt yet. The session the caller
+   * named may be gone, and only the manager knows which one runs the turn.
+   */
+  completePrompt?: (prompt: string, session: { continued: boolean }) => Promise<string>
 }
 
 export function hasUnsupportedExternalPermissionDimensions(

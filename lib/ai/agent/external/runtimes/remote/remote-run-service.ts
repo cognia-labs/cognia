@@ -83,10 +83,12 @@ import {
   type ExternalAgentModelSurface,
   type ExternalAgentThinkingSurface,
 } from "../../session/session-models"
+import type { ConversationTools } from "./conversation-tools"
 import type { RunRecord } from "./run-record"
 import type {
   openAgentTurnKeeper,
   openRunTranscript,
+  promptWithHistory,
   RunTranscript,
   RunTranscriptFailure,
 } from "./run-transcript"
@@ -208,7 +210,11 @@ export interface RemoteRunRequest {
    * service, and there the caller's word for its own work is taken.
    */
   origin?: ExecutionOrigin
-  /** Lets this Host keep the turn in its own copy of the conversation. */
+  /**
+   * Lets this Host keep the turn in its own copy of the conversation. The
+   * `prompt` of such a turn is only what the person sends now: this Host tells
+   * the agent what it has not seen, once it knows which session answers.
+   */
   record?: RunRecord
 }
 
@@ -694,7 +700,9 @@ export interface RemoteRunDeps {
   }) => Promise<{
     mcpServers: AcpMcpServerConfig[]
     sandboxToolHostLeaseId?: string
-    close: () => Promise<void>
+    /** The agent's session was not started with these tools. */
+    changed?: boolean
+    release: () => Promise<void>
   } | null>
   /** Host-local capture authority, independent of a renderer's selected remote Host. */
   openWorkspace: (input: {
@@ -750,6 +758,7 @@ export interface RemoteRunDeps {
     runId: string
   ) => Promise<RecordedRunOutcome | null>
   openTranscript: typeof openRunTranscript
+  promptWithHistory: typeof promptWithHistory
   openAgentTurnKeeper: (
     input: Parameters<typeof openAgentTurnKeeper>[0]
   ) => Promise<ReturnType<typeof openAgentTurnKeeper>>
@@ -813,6 +822,7 @@ export interface ExternalRunManager extends Partial<
       context?: {
         custom: { chatSessionId: string; deliveryOriginRunRef?: string; callerDeviceId?: string }
       }
+      completePrompt?: (prompt: string, session: { continued: boolean }) => Promise<string>
       onEvent?: (event: ExternalAgentEvent) => void
       signal?: AbortSignal
     },
@@ -865,24 +875,20 @@ async function defaultStartHostToolHost(input: {
     request: import("@cognia/agent-config-types").PermissionRequestEvent,
     signal: AbortSignal
   ) => Promise<import("@/lib/ai/agent/execution/capture-types").CapturePermissionDecision>
-}): Promise<{
-  mcpServers: AcpMcpServerConfig[]
-  sandboxToolHostLeaseId?: string
-  close: () => Promise<void>
-} | null> {
+}): Promise<ConversationTools | null> {
   const { isTauri } = await import("@/lib/tauri")
   if (!isHeadlessHost() && !isTauri()) return null
   const [
     { buildDeclaredCapabilityProfile },
     { deduplicateExternalBridgeBuiltins },
-    { createRendererToolHost },
+    { startConversationTools },
     { getSession },
     { getSettings },
     { resolveSendOptions },
   ] = await Promise.all([
     import("../../capability/capability-profile"),
     import("../../capability/bridge-dedup"),
-    import("../../session/renderer-tool-host"),
+    import("./conversation-tools"),
     import("@/lib/db/sessions"),
     import("@/lib/db/settings"),
     import("@/lib/claude/build-options"),
@@ -915,26 +921,13 @@ async function defaultStartHostToolHost(input: {
       appSettings?.externalAgentBridgeFullBuiltins === true
     ),
   }
-  const host = createRendererToolHost(input.run.chatSessionId)
-  try {
-    const started = await host.start({
-      agentId: input.agentId,
-      deferSandbox: true,
-      sendOptions: bridgedSendOptions,
-      signal: input.signal,
-      onPermissionRequest: input.askPermission,
-    })
-    return {
-      mcpServers: [...started.mcpServers, ...(started.proxiedMcpServers ?? [])],
-      ...(started.sandboxToolHostLeaseId
-        ? { sandboxToolHostLeaseId: started.sandboxToolHostLeaseId }
-        : {}),
-      close: () => host.close(),
-    }
-  } catch (error) {
-    await host.close().catch(() => undefined)
-    throw error
-  }
+  return startConversationTools(input.run.chatSessionId, {
+    agentId: input.agentId,
+    deferSandbox: true,
+    sendOptions: bridgedSendOptions,
+    signal: input.signal,
+    onPermissionRequest: input.askPermission,
+  })
 }
 
 const defaultDeps: RemoteRunDeps = {
@@ -999,6 +992,8 @@ const defaultDeps: RemoteRunDeps = {
   persistRunOutcome: defaultPersistRunOutcome,
   loadPersistedRunOutcome: defaultLoadPersistedRunOutcome,
   openTranscript: async (input) => (await import("./run-transcript")).openRunTranscript(input),
+  promptWithHistory: async (prompt, input) =>
+    (await import("./run-transcript")).promptWithHistory(prompt, input),
   openAgentTurnKeeper: async (input) =>
     (await import("./run-transcript")).openAgentTurnKeeper(input),
 }
@@ -2593,11 +2588,7 @@ async function acceptRemoteExternalRun(
       controller.signal.throwIfAborted()
       const images =
         staged.length > 0 ? await deliverableRunImages(run, manager, request, staged) : []
-      let hostToolLease: {
-        mcpServers: AcpMcpServerConfig[]
-        sandboxToolHostLeaseId?: string
-        close: () => Promise<void>
-      } | null = null
+      let hostToolLease: Awaited<ReturnType<NonNullable<typeof deps.startHostToolHost>>> = null
       if (deps.startHostToolHost) {
         const askPermission = (
           permissionEvent: import("@cognia/agent-config-types").PermissionRequestEvent,
@@ -2662,11 +2653,32 @@ async function acceptRemoteExternalRun(
             signal: controller.signal,
             askPermission,
           })
-        } catch {
+        } catch (error) {
           controller.signal.throwIfAborted()
           // The agent can still answer with its own tools, so the turn goes on
           // and the client is told what it runs without.
+          loggers.agent.warn("external run: Cognia's tools did not start", {
+            runId: run.runId,
+            agentId,
+            error: String(error),
+          })
           void emit(run, carrierEvent(), { toolsUnavailable: true })
+        }
+      }
+      if (hostToolLease?.changed) {
+        // An agent takes the address of its tools with its session. One that
+        // was started with another address would call tools that are gone.
+        try {
+          const native =
+            request.externalSessionId && !isGatewayTaskSessionId(request.externalSessionId)
+              ? request.externalSessionId
+              : manager.resolveConversationSessionId(agentId, request.chatSessionId)
+          if (native && manager.getSession?.(agentId, native)) {
+            await manager.closeSession(agentId, native)
+          }
+        } catch (error) {
+          await hostToolLease.release().catch(() => undefined)
+          throw error
         }
       }
       // R2-P1 #3: initialize `executorStop` only right before dispatching the
@@ -2708,6 +2720,25 @@ async function acceptRemoteExternalRun(
               ...(request.systemPrompt !== undefined ? { systemPrompt: request.systemPrompt } : {}),
               ...(request.allowedTools !== undefined ? { allowedTools: request.allowedTools } : {}),
               ...(request.cogniaModel !== undefined ? { cogniaModel: request.cogniaModel } : {}),
+              ...(request.record
+                ? {
+                    completePrompt: (prompt, { continued }) =>
+                      deps.promptWithHistory(prompt, {
+                        chatSessionId: request.chatSessionId,
+                        agentId,
+                        record: request.record!,
+                        continued,
+                        ...(request.cogniaModel !== undefined
+                          ? { cogniaModel: request.cogniaModel }
+                          : {}),
+                        ...(request.externalSessionId
+                          ? { externalSessionId: request.externalSessionId }
+                          : {}),
+                        executionRunId: run.executionRunId!,
+                        signal: controller.signal,
+                      }),
+                  }
+                : {}),
               context: {
                 custom: {
                   chatSessionId: request.chatSessionId,
@@ -2745,7 +2776,7 @@ async function acceptRemoteExternalRun(
         )
       } finally {
         run.executorReturned = true
-        await hostToolLease?.close().catch(() => undefined)
+        await hostToolLease?.release().catch(() => undefined)
       }
       const completedSessionId = result?.sessionId
       if (completedSessionId) {

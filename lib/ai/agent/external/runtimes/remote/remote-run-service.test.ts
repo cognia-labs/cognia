@@ -1153,6 +1153,46 @@ describe("the Host's copy of the turn", () => {
     )
   })
 
+  it("tells the agent what it has not seen, once the turn has its session", async () => {
+    keep()
+    const promptWithHistory = jest.fn(async (prompt: string) => `history\n${prompt}`)
+    __setRemoteRunDepsForTests({
+      promptWithHistory,
+      loadSessionOwner: async (agentId, sessionId, chatSessionId) => ({
+        agentId,
+        sessionId,
+        chatSessionId,
+        deviceId: "phone",
+        revision: STAMP.revision,
+      }),
+    })
+    await startRemoteExternalRun({ ...asked, externalSessionId: "native-1", record: turn })
+    await flush()
+
+    const { completePrompt } = h.manager.executed[0] as {
+      completePrompt: (prompt: string, session: { continued: boolean }) => Promise<string>
+    }
+    expect(promptWithHistory).not.toHaveBeenCalled()
+    await expect(completePrompt("next", { continued: false })).resolves.toBe("history\nnext")
+    expect(promptWithHistory).toHaveBeenCalledWith("next", {
+      chatSessionId: "chat-1",
+      agentId: "eac_1",
+      record: turn,
+      continued: false,
+      externalSessionId: "native-1",
+      executionRunId: "personal-run",
+      signal: expect.any(AbortSignal),
+    })
+  })
+
+  // Such a page put the history into the prompt itself.
+  it("leaves the prompt of a turn without a record as it is", async () => {
+    await startRemoteExternalRun(asked)
+    await flush()
+
+    expect(h.manager.executed[0]).not.toHaveProperty("completePrompt")
+  })
+
   it("holds the reply before the caller hears that the turn ended", async () => {
     const { calls, transcript } = keep()
     await startRemoteExternalRun({ ...asked, record: turn })
@@ -4369,6 +4409,72 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
     expect(JSON.stringify(h.frames)).not.toContain("EADDRINUSE")
   })
 
+  describe("a session that was started with other tools", () => {
+    const release = jest.fn(async () => undefined)
+    const run = async (changed: boolean, externalSessionId?: string) => {
+      const order: string[] = []
+      setup({ startHostToolHost: async () => ({ mcpServers: [], changed, release }) })
+      const execute = h.manager.execute.bind(h.manager)
+      h.manager.execute = ((...args: Parameters<typeof execute>) => {
+        order.push("execute")
+        return execute(...args)
+      }) as typeof execute
+      h.manager.resolveConversationSessionId = () => "native-1"
+      h.manager.getSession = ((_agent: string, id: string) =>
+        id === "gone" ? undefined : { id }) as never
+      h.manager.closeSession = (async (_agent: string, id: string) => {
+        order.push(`close ${id}`)
+      }) as never
+      __setRemoteRunDepsForTests({
+        loadSessionOwner: async (agentId, sessionId, chatSessionId) => ({
+          agentId,
+          sessionId,
+          chatSessionId,
+          revision: STAMP.revision,
+        }),
+      })
+      await startRemoteExternalRun({
+        runId: "run-1",
+        chatSessionId: "chat-1",
+        stamp: STAMP,
+        prompt: "hi",
+        ...(externalSessionId ? { externalSessionId } : {}),
+      })
+      await flush()
+      return order
+    }
+
+    it("ends before the turn, so the agent takes the address that answers", async () => {
+      await expect(run(true)).resolves.toEqual(["close native-1", "execute"])
+      await expect(run(true, "native-2")).resolves.toEqual(["close native-2", "execute"])
+      await expect(run(true, "gone")).resolves.toEqual(["execute"])
+    })
+
+    it("stays while the tools are the same", async () => {
+      await expect(run(false)).resolves.toEqual(["execute"])
+    })
+
+    it("fails the turn and gives the tools back when it does not end", async () => {
+      release.mockClear()
+      setup({ startHostToolHost: async () => ({ mcpServers: [], changed: true, release }) })
+      h.manager.resolveConversationSessionId = () => "native-1"
+      h.manager.getSession = (() => ({})) as never
+      h.manager.closeSession = async () => {
+        throw new Error("close failed")
+      }
+      await startRemoteExternalRun({
+        runId: "run-1",
+        chatSessionId: "chat-1",
+        stamp: STAMP,
+        prompt: "hi",
+      })
+      await flush()
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(h.manager.executed).toEqual([])
+      expect(h.frames.at(-1)).toMatchObject({ terminal: "failed", error: "close failed" })
+    })
+  })
+
   it("does not start the agent when the run was stopped while its Tool Host was starting", async () => {
     let failStart!: (error: Error) => void
     setup({
@@ -4390,7 +4496,7 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
     expect(h.frames).toMatchObject([{ terminal: "cancelled" }])
   })
 
-  it("mounts Host-local MCP Tool Host servers onto manager.execute, routes permission asks, and closes on settle", async () => {
+  it("mounts Host-local MCP Tool Host servers onto manager.execute, routes permission asks, and releases them on settle", async () => {
     const closeToolHost = jest.fn(async () => undefined)
     let askHostPermission:
       | ((
@@ -4416,7 +4522,7 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
               headers: [{ name: "Authorization", value: "Bearer host-tok" }],
             },
           ],
-          close: closeToolHost,
+          release: closeToolHost,
         }
       },
     })

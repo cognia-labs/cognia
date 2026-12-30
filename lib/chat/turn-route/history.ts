@@ -27,7 +27,7 @@
  */
 
 import type { UIMessage } from "ai"
-import type { SendContent } from "@cognia/agent-config-types"
+import type { AppSettings, ChatSession, SendContent } from "@cognia/agent-config-types"
 import { runMetadataOf } from "@/lib/chat/message-run-metadata"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
@@ -256,6 +256,51 @@ export async function foreignTurnsHandoffText(
     if (!isExcerptFallback(error)) throw error
     return projected.text
   }
+}
+
+/** {@link foreignTurnsHandoffText} for an external agent, summarized by the app's own model. */
+export async function externalAgentHandoffText(
+  messages: readonly UIMessage[],
+  options: {
+    session: ChatSession | null | undefined
+    appSettings: AppSettings | null | undefined
+    sessionId: string
+    executionRunId?: string
+    signal?: AbortSignal
+    /** The history is handed over whole, with the state the conversation was imported with. */
+    whole: boolean
+  }
+): Promise<string> {
+  const { session, appSettings, sessionId, executionRunId, signal } = options
+  const imported = options.whole ? session?.importCanonicalState : undefined
+  return foreignTurnsHandoffText(messages, {
+    sessionId,
+    ...(executionRunId ? { executionRunId } : {}),
+    ...(imported
+      ? {
+          state: {
+            tasks: imported.tasks,
+            plans: imported.plans,
+            goals: imported.goals,
+            checkpoints: imported.checkpoints,
+            interAgentMessages: imported.interAgentMessages,
+          },
+        }
+      : {}),
+    // A shell with no model of its own hands over the marked excerpt instead
+    // of failing the turn with `no-client`.
+    client: async () => {
+      const { buildAgentBackedLlmClient } = await import("@/lib/ai/generation/agent-backed-client")
+      return buildAgentBackedLlmClient({
+        session,
+        appSettings,
+        featureId: "handoff",
+        label: "Summarize task handoff",
+        waitingSessionId: sessionId,
+      })
+    },
+    ...(signal ? { signal } : {}),
+  })
 }
 
 /** How `prepareHandoffContext` names an unavailable summary: this, then the reason. */

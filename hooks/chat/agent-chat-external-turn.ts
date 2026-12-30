@@ -12,6 +12,7 @@ import type React from "react"
 import type { EngineMode } from "@cognia/agent-contracts/engine-mode"
 import { drainSteerVia, tryAutoModeDecision } from "./agent-chat-events"
 import { maybeDrainBackgroundResults } from "./background-result-runtime"
+import type { RunRecord } from "@/lib/ai/agent/external/runtimes/remote/run-record"
 import { registerPairedExternalRunStop } from "@/lib/ai/agent/external/runtimes/remote/paired-run-stops"
 import { assertPersonalContextReaders } from "./agent-chat-send-options"
 import { behaviorTurnStartedAt, finishBehaviorTurn } from "./agent-chat-tool-hooks"
@@ -84,9 +85,10 @@ import {
 } from "@/lib/chat/transcript/revision-events"
 import { markTurnAdmission, turnMessageId } from "@/lib/chat/turn-admission"
 import {
+  externalAgentHandoffText,
   externalLaneMemory,
-  foreignTurnsHandoffText,
   unseenForeignTurns,
+  withForeignTurnsContext,
 } from "@/lib/chat/turn-route/history"
 import { gateWorkbenchProviderPayload } from "@/lib/context-workbench/provider-payload"
 import { captureDatabaseScope } from "@/lib/db/schema"
@@ -1671,82 +1673,92 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       extAgentId,
       externalAgentRouteKey({ sessionId: modelSelection.gatewayLink, cogniaModel })
     )
-    if (
+    /** What the reply says about its turn from the start; how the turn went is added at its end. */
+    const plannedRun = (): MessageRunMetadata => {
+      const externalAgentName =
+        useExternalAgentStore.getState().agents[extAgentId]?.name ??
+        (turnRuntimeRef?.kind === "host" ? turnRuntimeRef.name : undefined)
+      const externalRunModelId = externalModel ?? cogniaModel?.modelId
+      const routing = buildRoutingRunMetadata(sendOptions)
+      return {
+        // Keep `providerId: "external"` — load-bearing for `laneMemoryOf` and
+        // `getLatestRunProviderId` (external-agent compaction & handoff gates).
+        providerId: "external",
+        ...(externalRunModelId ? { modelId: externalRunModelId } : {}),
+        ...(externalStartedAt !== undefined ? { startedAt: externalStartedAt } : {}),
+        ...(routing ? { routing } : {}),
+        // The agent that answered, not the conversation's agent mode: the
+        // reply header named every Kimi Code turn "Standard".
+        agent: externalAgentName
+          ? { ...turnAgentStamp(sendOptions.execution), name: externalAgentName }
+          : turnAgentStamp(sendOptions.execution),
+        ...(routeStamp ? { route: routeStamp } : {}),
+      }
+    }
+    /** The turn as the Host keeps it in its own copy of the conversation, where it keeps one. */
+    let handedHistoryOver = false
+    const recordForHost = async (): Promise<RunRecord | undefined> => {
+      const questionId = turnMessageId(next, skipAppend ? null : userMsg.id)
+      if (!questionId) return undefined
+      const { prepareRunRecord } =
+        await import("@/lib/ai/agent/external/runtimes/remote/run-record")
+      const edited = callOptions?.branchTag?.edit?.messageId
+      try {
+        const prepared = await prepareRunRecord({
+          chatSessionId: sessionId,
+          questionId,
+          ...(callOptions?.regenerateBranch
+            ? { branch: { kind: "regenerate" as const } }
+            : edited
+              ? { branch: { kind: "edit" as const, editsMessageId: edited } }
+              : {}),
+          activeBranches: store.getState().sessions[sessionId]?.activeBranchByGroup,
+          reply: {
+            messageId: assistantId,
+            metadata: { ...(delegatedMeta ?? {}), run: plannedRun() },
+          },
+        })
+        handedHistoryOver = prepared?.wholeHistory ?? false
+        return prepared?.record
+      } catch (error) {
+        // The turn goes on without it and stays on this device alone.
+        chatLog.warn("the Host cannot keep this turn", { error })
+        return undefined
+      }
+    }
+    // A Host that keeps the turn holds the conversation, and it alone learns
+    // whether the agent's session goes on. It tells the agent what is missing.
+    const hostRecord = hostSelection ? await recordForHost() : undefined
+    const startsAnew =
       resetExternalSession ||
       externalContinuationContext !== undefined ||
       !hasMatchingExternalSession
-    ) {
-      const history = externalHistoryMessages
-      const imported = session?.importCanonicalState
-      const state = imported
-        ? {
-            tasks: imported.tasks,
-            plans: imported.plans,
-            goals: imported.goals,
-            checkpoints: imported.checkpoints,
-            interAgentMessages: imported.interAgentMessages,
-          }
-        : undefined
-      // Same projection, summary and fallback as the unseen-turns handoff
-      // below. A shell with no model of its own (a phone driving its
-      // Host's agent) hands over the marked excerpt instead of failing
-      // the first turn on the new route with `no-client`.
+    if (!hostRecord && (startsAnew || !verifiedNativeResume)) {
       externalContinuationContext =
-        (await foreignTurnsHandoffText(history, {
-          sessionId,
-          executionRunId,
-          ...(state ? { state } : {}),
-          client: async () => {
-            const { buildAgentBackedLlmClient } =
-              await import("@/lib/ai/generation/agent-backed-client")
-            return buildAgentBackedLlmClient({
-              session,
-              appSettings,
-              featureId: "handoff",
-              label: "Summarize task handoff",
-              waitingSessionId: sessionId,
-            })
-          },
-          ...(gatewayController ? { signal: gatewayController.signal } : {}),
-        })) || undefined
-    } else if (!verifiedNativeResume) {
-      // The agent resumes a session on this route, which never saw what
-      // any other memory answered since it last did — an `@claude` turn,
-      // a stretch on the conversation's own lane between two `@codex`
-      // turns, or this same agent on its other route (its own models vs
-      // a Cognia task). Only that part of the thread is handed over.
-      const unseen = unseenForeignTurns(
-        selectVisibleMessages(
-          externalHistoryMessages,
-          store.getState().sessions[sessionId]?.activeBranchByGroup ?? {}
-        ),
-        externalLane
-      )
-      if (unseen.length > 0) {
-        externalContinuationContext =
-          (await foreignTurnsHandoffText(unseen, {
+        (await externalAgentHandoffText(
+          // An agent that resumes a session on this route never saw what any
+          // other memory answered since it last did: an `@claude` turn, a
+          // stretch on the conversation's own lane between two `@codex`
+          // turns, or this same agent on its other route.
+          startsAnew
+            ? externalHistoryMessages
+            : unseenForeignTurns(externalHistoryMessages, externalLane),
+          {
+            session,
+            appSettings,
             sessionId,
             executionRunId,
-            client: async () => {
-              const { buildAgentBackedLlmClient } =
-                await import("@/lib/ai/generation/agent-backed-client")
-              return buildAgentBackedLlmClient({
-                session,
-                appSettings,
-                featureId: "handoff",
-                label: "Summarize task handoff",
-                waitingSessionId: sessionId,
-              })
-            },
+            whole: startsAnew,
             ...(gatewayController ? { signal: gatewayController.signal } : {}),
-          })) || undefined
-      }
+          }
+        )) || undefined
     }
     // All adapters consume prompt text. The custom context field alone
     // is only understood by some runtimes and cannot carry the handoff.
-    const assembledExternalPrompt = externalContinuationContext
-      ? `${externalContinuationContext}\n\nCurrent user request:\n${externalSendText}`
-      : externalSendText
+    const assembledExternalPrompt = withForeignTurnsContext(
+      externalContinuationContext ?? "",
+      externalSendText
+    )
     const externalExecutionPrompt = gateWorkbenchProviderPayload({
       content: assembledExternalPrompt,
       messages: [],
@@ -1894,59 +1906,6 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         at: Date.now(),
       }).catch((error) => chatLog.warn("recordExternalAgentUsage failed", { error }))
     }
-    /** What the reply says about its turn from the start; how the turn went is added at its end. */
-    const plannedRun = (): MessageRunMetadata => {
-      const externalAgentName =
-        useExternalAgentStore.getState().agents[extAgentId]?.name ??
-        (turnRuntimeRef?.kind === "host" ? turnRuntimeRef.name : undefined)
-      const externalRunModelId = externalModel ?? cogniaModel?.modelId
-      const routing = buildRoutingRunMetadata(sendOptions)
-      return {
-        // Keep `providerId: "external"` — load-bearing for `laneMemoryOf` and
-        // `getLatestRunProviderId` (external-agent compaction & handoff gates).
-        providerId: "external",
-        ...(externalRunModelId ? { modelId: externalRunModelId } : {}),
-        ...(externalStartedAt !== undefined ? { startedAt: externalStartedAt } : {}),
-        ...(routing ? { routing } : {}),
-        // The agent that answered, not the conversation's agent mode: the
-        // reply header named every Kimi Code turn "Standard".
-        agent: externalAgentName
-          ? { ...turnAgentStamp(sendOptions.execution), name: externalAgentName }
-          : turnAgentStamp(sendOptions.execution),
-        ...(routeStamp ? { route: routeStamp } : {}),
-      }
-    }
-    /** The turn as the Host keeps it in its own copy of the conversation, where it keeps one. */
-    let handedHistoryOver = false
-    const recordForHost = async () => {
-      const questionId = turnMessageId(next, skipAppend ? null : userMsg.id)
-      if (!questionId) return undefined
-      const { prepareRunRecord } =
-        await import("@/lib/ai/agent/external/runtimes/remote/run-record")
-      const edited = callOptions?.branchTag?.edit?.messageId
-      try {
-        const prepared = await prepareRunRecord({
-          chatSessionId: sessionId,
-          questionId,
-          ...(callOptions?.regenerateBranch
-            ? { branch: { kind: "regenerate" as const } }
-            : edited
-              ? { branch: { kind: "edit" as const, editsMessageId: edited } }
-              : {}),
-          activeBranches: store.getState().sessions[sessionId]?.activeBranchByGroup,
-          reply: {
-            messageId: assistantId,
-            metadata: { ...(delegatedMeta ?? {}), run: plannedRun() },
-          },
-        })
-        handedHistoryOver = prepared?.wholeHistory ?? false
-        return prepared?.record
-      } catch (error) {
-        // The turn goes on without it and stays on this device alone.
-        chatLog.warn("the Host cannot keep this turn", { error })
-        return undefined
-      }
-    }
     sealReply = async ({ result, failure }) => {
       sealCoalescer()
       // Persist this session's final list. The slice already holds the
@@ -2066,7 +2025,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
               // The Host holds the conversation now: read it from there.
               if (handedHistoryOver) invalidateSessionHistory(sessionId)
             },
-            record: recordForHost,
+            ...(hostRecord ? { record: hostRecord } : {}),
             workspaceCapture: {
               runId: chatRunId,
               assistantMessageId: assistantId,

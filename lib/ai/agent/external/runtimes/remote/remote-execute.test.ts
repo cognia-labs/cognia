@@ -1206,8 +1206,8 @@ describe("the Host's copy of the turn", () => {
       ...options,
     })
 
-  it("reads the record right before the turn is sent", async () => {
-    const turn = run({ record: async () => record })
+  it("goes with the turn", async () => {
+    const turn = run({ record })
     await flushRunDispatch()
     handlers?.onTerminal("completed")
     await turn
@@ -1215,26 +1215,11 @@ describe("the Host's copy of the turn", () => {
   })
 
   it("sends the turn without one when there is none to keep", async () => {
-    const turn = run({ record: async () => undefined })
+    const turn = run({})
     await flushRunDispatch()
     handlers?.onTerminal("completed")
     await turn
     expect(started[0]).not.toHaveProperty("record")
-  })
-
-  it("sends nothing when the turn was stopped while the record was read", async () => {
-    let cancel!: () => Promise<void>
-    let read!: (value: typeof record) => void
-    const turn = run({
-      record: () => new Promise((resolve) => (read = resolve)),
-      onCancelHandle: (fn: () => Promise<void>) => (cancel = fn),
-    })
-    await flushRunDispatch()
-    void cancel().catch(() => undefined)
-    handlers?.onTerminal("cancelled")
-    read(record)
-    await turn
-    expect(started).toEqual([])
   })
 })
 

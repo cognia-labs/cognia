@@ -767,7 +767,7 @@ it("holds the turn's run on the agent while the turn runs", async () => {
 /** What a turn on the Host lane hands to the Host, with `read` run right before it is sent. */
 async function hostTurn<T>(
   overrides: Partial<ExternalAgentTurnContext>,
-  read: (options: Parameters<typeof executeOnRemoteHostAgent>[1]) => T | Promise<T>,
+  read: (options: Parameters<typeof executeOnRemoteHostAgent>[1], prompt: string) => T | Promise<T>,
   accepted: () => void = () => {}
 ): Promise<T> {
   ensureExternalAgentReady.mockResolvedValue({ ok: true })
@@ -775,8 +775,8 @@ async function hostTurn<T>(
   executeOnRemoteHostAgentMock.mockReset()
   let seen!: T
   executeOnRemoteHostAgentMock.mockImplementationOnce(
-    async (_prompt: string, options: Parameters<typeof executeOnRemoteHostAgent>[1]) => {
-      seen = await read(options)
+    async (prompt: string, options: Parameters<typeof executeOnRemoteHostAgent>[1]) => {
+      seen = await read(options, prompt)
       options.onDispatching?.({ kind: "local" })
       options.onStarted?.()
       accepted()
@@ -842,7 +842,7 @@ describe("the copy a Host keeps of the page's turn", () => {
   })
 
   it("names the question and says whose reply this will be", async () => {
-    await expect(hostTurn({}, (options) => options.record?.())).resolves.toBe(record)
+    await expect(hostTurn({}, (options) => options.record)).resolves.toBe(record)
     const [asked] = prepareRunRecordMock.mock.calls[0]
     expect(asked).toMatchObject({
       chatSessionId: "chat",
@@ -860,15 +860,14 @@ describe("the copy a Host keeps of the page's turn", () => {
   ])("says what the turn replaces (%j)", async (callOptions, branch) => {
     await hostTurn(
       { callOptions: callOptions as unknown as ExternalAgentTurnContext["callOptions"] },
-      (options) => options.record?.()
+      (options) => options.record
     )
     expect(prepareRunRecordMock.mock.calls[0][0]).toHaveProperty("branch", branch)
   })
 
   it("reads the conversation from the Host once the Host took all of it", async () => {
     prepareRunRecordMock.mockResolvedValue({ record, wholeHistory: true })
-    await hostTurn({}, async (options) => {
-      await options.record?.()
+    await hostTurn({}, () => {
       expect(invalidateSessionHistoryMock).not.toHaveBeenCalled()
     })
     expect(invalidateSessionHistoryMock.mock.calls).toEqual([["chat"]])
@@ -876,10 +875,31 @@ describe("the copy a Host keeps of the page's turn", () => {
 
   it("goes on reading its own copy where the Host kept nothing", async () => {
     prepareRunRecordMock.mockResolvedValue(null)
-    await expect(hostTurn({}, (options) => options.record?.())).resolves.toBeUndefined()
+    await expect(hostTurn({}, (options) => options.record)).resolves.toBeUndefined()
     prepareRunRecordMock.mockRejectedValue(new Error("offline"))
-    await expect(hostTurn({}, (options) => options.record?.())).resolves.toBeUndefined()
+    await expect(hostTurn({}, (options) => options.record)).resolves.toBeUndefined()
     expect(invalidateSessionHistoryMock).not.toHaveBeenCalled()
+  })
+
+  // Every message used to hand the agent the whole conversation again.
+  it("leaves it to that Host to tell the agent what it has not seen", async () => {
+    const { listMessages } = jest.requireMock("@/lib/db/messages") as { listMessages: jest.Mock }
+    listMessages.mockResolvedValue([
+      { id: "user-0", role: "user", parts: [{ type: "text", text: "earlier question" }] },
+      { id: "assistant-0", role: "assistant", parts: [{ type: "text", text: "earlier answer" }] },
+      userRow,
+    ])
+    const prompt = () => hostTurn({}, (_options, sent) => sent)
+    try {
+      await expect(prompt()).resolves.toBe("hello")
+
+      prepareRunRecordMock.mockResolvedValue(null)
+      const alone = await prompt()
+      expect(alone).toContain("earlier answer")
+      expect(alone).toMatch(/Current user request:\nhello$/)
+    } finally {
+      listMessages.mockResolvedValue([])
+    }
   })
 })
 

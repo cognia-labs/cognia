@@ -63,7 +63,7 @@ it("sends the whole conversation, once, when the Host holds nothing of it", asyn
   })
 })
 
-it("leaves the choice of variants to a Host that holds the conversation", async () => {
+it("names the variants the question continues, also to a Host that holds them all", async () => {
   const prepared = await prepare({
     activeBranches: { q1: "a1" },
     branch: { kind: "regenerate" },
@@ -71,9 +71,8 @@ it("leaves the choice of variants to a Host that holds the conversation", async 
 
   expect(prepared).toMatchObject({
     wholeHistory: false,
-    record: { branch: { kind: "regenerate" } },
+    record: { branch: { kind: "regenerate" }, activeBranches: { q1: "a1" } },
   })
-  expect(prepared?.record).not.toHaveProperty("activeBranches")
 })
 
 it("sends pictures inline, and a message whose picture is gone as it is", async () => {

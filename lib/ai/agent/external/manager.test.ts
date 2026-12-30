@@ -238,6 +238,7 @@ class MockAdapter {
   sessions = new Map<string, ExternalAgentSession>()
   events: ExternalAgentEvent[] = []
   executeImpl: jest.Mock<Promise<ExternalAgentResult>, []> | null = null
+  lastPromptOptions: ExternalAgentExecutionOptions | undefined
   connectImpl: jest.Mock<Promise<void>, []> = jest.fn(async () => {
     this._connectionStatus = "connected"
   })
@@ -340,9 +341,10 @@ class MockAdapter {
   async execute(
     sessionId: string,
     message: ExternalAgentMessage,
-    _options?: ExternalAgentExecutionOptions
+    options?: ExternalAgentExecutionOptions
   ): Promise<ExternalAgentResult> {
     this.lastMessage = message
+    this.lastPromptOptions = options
     if (this.executeImpl) return this.executeImpl()
     return {
       success: true,
@@ -3398,6 +3400,91 @@ describe("session compaction and provider undo routing", () => {
 })
 
 describe("execute / cancel", () => {
+  describe("what a turn tells the agent", () => {
+    const sent = () => (currentMock.lastMessage?.content[0] as { text: string }).text
+    const completePrompt = async (prompt: string, { continued }: { continued: boolean }) =>
+      `${continued ? "goes on" : "new"}: ${prompt}`
+    const ask = async (
+      manager: ReturnType<typeof freshManager>,
+      stream: boolean,
+      options: Parameters<typeof manager.execute>[2] = {}
+    ) => {
+      const turn = { completePrompt, context: { custom: { chatSessionId: "chat" } }, ...options }
+      if (!stream) return void (await manager.execute("agent-1", "hi", turn).catch(() => undefined))
+      try {
+        for await (const _event of manager.executeStreaming("agent-1", "hi", turn)) {
+          // drain
+        }
+      } catch {
+        // a failed turn
+      }
+    }
+
+    it.each([false, true])(
+      "lets the caller finish the prompt once the session is known (stream=%s)",
+      async (stream) => {
+        const manager = freshManager()
+        await manager.addAgent(buildBaseConfig())
+        currentMock.events = [
+          { type: "done", success: true, stopReason: "end_turn", timestamp: new Date() } as never,
+        ]
+
+        await ask(manager, stream)
+        expect(sent()).toBe("new: hi")
+        await ask(manager, stream)
+        expect(sent()).toBe("goes on: hi")
+        // The session it names is gone.
+        await ask(manager, stream, { sessionId: "s_gone" })
+        expect(sent()).toBe("new: hi")
+      }
+    )
+
+    it("still calls a session new whose first turn the agent did not take", async () => {
+      const manager = freshManager()
+      await manager.addAgent(buildBaseConfig())
+      const executed: string[] = []
+      currentMock.executeImpl = jest.fn(async () => {
+        executed.push(sent())
+        if (executed.length === 1) throw new Error("the process died")
+        return {
+          success: true,
+          sessionId: "s_1",
+          finalResponse: "ok",
+          messages: [],
+          steps: [],
+          toolCalls: [],
+          duration: 1,
+        } as ExternalAgentResult
+      })
+
+      await ask(manager, false)
+      await ask(manager, false)
+      await ask(manager, false)
+
+      expect(executed).toEqual(["new: hi", "new: hi", "goes on: hi"])
+    })
+
+    // Adapters write the context into the agent's instructions.
+    it("keeps the Host's own fields and the environment out of it", async () => {
+      const manager = freshManager()
+      await manager.addAgent(buildBaseConfig())
+
+      await manager.execute("agent-1", "hi", {
+        context: {
+          custom: {
+            chatSessionId: "chat",
+            callerDeviceId: "phone",
+            deliveryOriginRunRef: "run-1",
+            project: "alpha",
+          },
+        },
+      })
+
+      expect(currentMock.lastPromptOptions?.context).toEqual({ custom: { project: "alpha" } })
+      expect(currentMock.lastSessionOptions?.context).toEqual({ custom: { project: "alpha" } })
+    })
+  })
+
   describe("external account and tool replay protection", () => {
     const retryConfig = {
       maxRetries: 2,
@@ -5512,10 +5599,9 @@ describe("Cognia gateway task lifecycle", () => {
         })
         expect(second.success).toBe(true)
         expect(children).toHaveLength(3)
-        expect(children[2].lastSessionOptions?.context).toMatchObject({
+        expect(children[2].lastSessionOptions?.context).toEqual({
           custom: {
             conversationHistory: "User: Remember the release plan\n\nAssistant: ok",
-            sessionId: undefined,
           },
         })
         expect(parseGatewaySessionId(second.sessionId)?.taskId).toBe(
@@ -5537,6 +5623,41 @@ describe("Cognia gateway task lifecycle", () => {
       }
     }
   )
+
+  // Such a task opens a session per turn and lives from its stored history.
+  it("lets the caller finish the prompt of an SDK gateway task, and remembers it", async () => {
+    const { manager, restorePlane } = prepare()
+    const children: MockAdapter[] = []
+    protocolAdapterRegistry.register("dsh-sdk", () => {
+      const adapter = new MockAdapter()
+      children.push(adapter)
+      return adapter as never
+    })
+    const completePrompt = jest.fn(
+      async (prompt: string, { continued }: { continued: boolean }) =>
+        `${continued ? "goes on" : "new"}: ${prompt}`
+    )
+    const sent = () => (children.at(-1)!.lastMessage!.content[0] as { text: string }).text
+    try {
+      await manager.addAgent({
+        ...managedConfig(),
+        protocol: "dsh-sdk",
+        process: { command: "", cwd: "/workspace" },
+        metadata: { preset: "deepseek-harness-readonly", dshProfileId: "cognia-sdk-readonly" },
+      })
+      const first = await manager.execute("managed", "one", { completePrompt })
+      expect(sent()).toBe("new: one")
+
+      await manager.execute("managed", "two", { sessionId: first.sessionId, completePrompt })
+      expect(sent()).toBe("goes on: two")
+      expect(children.at(-1)!.lastSessionOptions?.context).toMatchObject({
+        custom: { conversationHistory: expect.stringContaining("User: new: one") },
+      })
+      expect(completePrompt).toHaveBeenCalledTimes(2)
+    } finally {
+      restorePlane()
+    }
+  })
 
   it("awaits the same teardown when abort and task cleanup race", async () => {
     const { manager, children, restorePlane } = prepare()
@@ -6155,10 +6276,9 @@ describe("Cognia gateway task lifecycle", () => {
       const second = await manager.execute("aider", "Refine it", { sessionId: first.sessionId })
       expect(second.success).toBe(true)
       const last = children.at(-1)!
-      expect(last.lastSessionOptions?.context).toMatchObject({
+      expect(last.lastSessionOptions?.context).toEqual({
         custom: {
           conversationHistory: "User: Write the plan\n\nAssistant: ok",
-          sessionId: undefined,
         },
       })
       expect(parseGatewaySessionId(second.sessionId)?.taskId).toBe(

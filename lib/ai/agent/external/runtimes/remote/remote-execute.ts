@@ -152,10 +152,10 @@ export interface RemoteExecuteOptions {
   /** The Host could not offer Cognia's own tools, so the turn runs without them. */
   onToolsUnavailable?: () => void
   /**
-   * Lets the Host keep this turn (`prepareRunRecord`). Read right before the
-   * turn is sent, so it holds what the page has stored by then.
+   * Lets the Host keep this turn (`prepareRunRecord`). The prompt then carries
+   * nothing of the conversation: the Host tells the agent what it has not seen.
    */
-  record?: () => Promise<RunRecord | undefined>
+  record?: RunRecord
   /** Injected in tests. */
   newRunId?: () => string
   /** Immutable turn identity allocated by the caller before the remote stream starts. */
@@ -652,8 +652,6 @@ export async function executeOnRemoteHostAgent(
       finished.then(() => false),
     ])
     if (!ready || ended) return await finished
-    const record = await options.record?.()
-    if (ended) return await finished
     // Only a chat turn has a transcript to recover into later.
     if (options.workspaceCapture) {
       recordPendingRemoteRun({
@@ -696,7 +694,7 @@ export async function executeOnRemoteHostAgent(
           : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(options.executionOrigin ? { executionOrigin: options.executionOrigin } : {}),
-        ...(record ? { record } : {}),
+        ...(options.record ? { record: options.record } : {}),
       })
       started = await Promise.race([startRpcPromise, abandoned.then(() => undefined)])
     } catch (error) {

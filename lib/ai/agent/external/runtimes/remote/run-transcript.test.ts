@@ -11,6 +11,7 @@ import {
   openAgentTurnKeeper,
   openRunTranscript,
   parseRunRecord,
+  promptWithHistory,
   type RunTranscript,
   type RunTranscriptEnd,
 } from "./run-transcript"
@@ -435,5 +436,87 @@ describe("a turn the agent starts by itself", () => {
       [ID, { text: "one" }],
       [`external-turn:native-1:${NOW + 60_000}`, { text: "two" }],
     ])
+  })
+})
+
+describe("what the Host tells the agent before the question", () => {
+  const answered = (id: string, value: string, at: number, agentId = "eac_1", more = {}) =>
+    said(id, "assistant", value, at, {
+      run: { providerId: "external", externalAgent: { agentId, route: "native" } },
+      ...more,
+    })
+  const prompt = (
+    continued: boolean,
+    over: Partial<Parameters<typeof promptWithHistory>[1]> = {}
+  ) =>
+    promptWithHistory("What changed?", {
+      chatSessionId: "s1",
+      agentId: "eac_1",
+      record: record(),
+      continued,
+      executionRunId: "run-1",
+      ...over,
+    })
+
+  it("is nothing where the agent answered every earlier turn in this session", async () => {
+    await persistMessages("s1", [said("q1", "user", "first", 10), answered("a1", "one", 11)])
+    await open()
+
+    await expect(prompt(true)).resolves.toBe("What changed?")
+  })
+
+  it("is the whole conversation, without the question, for a new session", async () => {
+    await persistMessages("s1", [said("q1", "user", "first", 10), answered("a1", "one", 11)])
+    await open()
+
+    const told = await prompt(false)
+
+    expect(told).toContain("first")
+    expect(told).toContain("one")
+    expect(told).toMatch(/Current user request:\nWhat changed\?$/)
+    expect(told.match(/What changed\?/g)).toHaveLength(1)
+  })
+
+  it("is what others answered since, for a session that goes on", async () => {
+    await persistMessages("s1", [
+      said("q1", "user", "first", 10),
+      answered("a1", "one", 11),
+      said("q2", "user", "second", 12),
+      answered("a2", "two", 13, "eac_other"),
+    ])
+    await open()
+
+    const told = await prompt(true)
+
+    expect(told).toContain("second")
+    expect(told).toContain("two")
+    expect(told).not.toContain("first")
+  })
+
+  it("follows the variants the page shows, and leaves out the reply being replaced", async () => {
+    await persistMessages("s1", [
+      said("q1", "user", "first", 10),
+      answered("a1", "older answer", 11, "eac_1", { branchGroupId: "q1", branchIndex: 0 }),
+      answered("a2", "newer answer", 12, "eac_1", { branchGroupId: "q1", branchIndex: 1 }),
+      said("q-new", "user", "What changed?", 13),
+      answered("a3", "replaced answer", 14),
+    ])
+    const again = { branch: { kind: "regenerate" as const }, activeBranches: { q1: "a1" } }
+    await open(again)
+
+    const told = await prompt(false, { record: record(again) })
+
+    expect(told).toContain("older answer")
+    expect(told).not.toContain("newer answer")
+    expect(told).not.toContain("replaced answer")
+  })
+
+  it("comes from the turn itself where the Host does not hold the conversation", async () => {
+    const told = await prompt(false, {
+      record: record({ messages: [said("q1", "user", "first", 10), ...record().messages] }),
+    })
+
+    expect(told).toContain("first")
+    expect(told).toMatch(/Current user request:\nWhat changed\?$/)
   })
 })

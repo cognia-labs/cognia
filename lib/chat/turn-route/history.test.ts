@@ -10,6 +10,7 @@ jest.mock("@/lib/execution/personal-visibility", () => ({
   })),
 }))
 import {
+  externalAgentHandoffText,
   externalLaneMemory,
   foreignTurnsHandoffText,
   laneMemoryOf,
@@ -223,6 +224,7 @@ const handoff = {
 jest.mock("@/lib/chat/handoff-context", () => ({
   HANDOFF_NOTICE: "NOTICE",
   buildHandoffContext: (...args: unknown[]) => handoff.build(...args),
+  openPlanForHandoff: async () => undefined,
   prepareHandoffContext: (...args: unknown[]) => handoff.prepare(...args),
 }))
 
@@ -335,6 +337,26 @@ describe("foreignTurnsHandoffText", () => {
     await expect(
       foreignTurnsHandoffText([user("u")], { client: async () => ({}) as never })
     ).rejects.toThrow("upstream 500")
+  })
+})
+
+describe("externalAgentHandoffText", () => {
+  // The state belongs to the history the conversation was imported with, which
+  // an agent that goes on has already been told.
+  it.each([
+    [true, { state: expect.objectContaining({ tasks: [{ id: "t1" }] }) }],
+    [false, {}],
+  ])("tells the imported state only with the whole history (whole=%s)", async (whole, given) => {
+    handoff.build.mockReset().mockReturnValue({ text: "TOLD", losses: [], omittedMessageIds: [] })
+    await expect(
+      externalAgentHandoffText([user("u")], {
+        session: { importCanonicalState: { tasks: [{ id: "t1" }] } } as never,
+        appSettings: null,
+        sessionId: "chat",
+        whole,
+      })
+    ).resolves.toBe("TOLD")
+    expect(handoff.build).toHaveBeenCalledWith([user("u")], given)
   })
 })
 

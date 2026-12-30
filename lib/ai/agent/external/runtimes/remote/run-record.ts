@@ -5,7 +5,8 @@
  * The page writes the question and the reply into its own database, and no
  * other device reads that one. The Host runs the agent and sees the whole
  * reply, also when the page closes before the end, so with this record it
- * stores both (`run-transcript.ts`). A Host without
+ * stores both (`run-transcript.ts`) and tells the agent what that agent has not
+ * seen of the conversation. The page then sends the question alone. A Host without
  * `external_agent_run_turn_record` gets none, and the turn stays with the page.
  */
 import type { UIMessage } from "ai"
@@ -31,7 +32,7 @@ export interface RunRecord {
   questionId: string
   /** The turn replaces an earlier one, which stays as a variant. */
   branch?: HostStateMessageBranch
-  /** The variant shown per branch group, sent with a whole history. */
+  /** The variant shown per branch group: the thread the question continues. */
   activeBranches?: Record<string, string>
   reply: RunRecordReply
 }
@@ -114,7 +115,7 @@ export async function prepareRunRecord(input: {
     messages: messages.map(toRunRecordMessage),
     questionId: input.questionId,
     ...(input.branch ? { branch: input.branch } : {}),
-    ...(wholeHistory && Object.keys(picks).length > 0 ? { activeBranches: picks } : {}),
+    ...(Object.keys(picks).length > 0 ? { activeBranches: picks } : {}),
     reply: input.reply,
   }
   return new Blob([JSON.stringify(record)]).size > RUN_RECORD_MAX_BYTES

@@ -19,6 +19,7 @@ import {
   assertPersonalEgress,
   type PersonalEgressContext,
 } from "@/lib/execution/personal-egress"
+import { agentContext } from "./policy/agent-context"
 import { assertExternalAgentContentSafety } from "./policy/outbound-prompt-pii"
 import type {
   AcpMcpServerConfig,
@@ -656,6 +657,8 @@ export class ExternalAgentManager {
     { parentId: string; chatSessionId?: string; executions: number; retired: boolean }
   >()
   private isolatedPreparing = new Map<string, Promise<void>>()
+  /** Sessions a turn opened in which the agent has not taken a prompt yet. */
+  private readonly untoldSessions = new WeakMap<ExternalAgentInstance, Set<string>>()
   /**
    * Pooled per-`(agentId, workspaceRoot, placementDigest)` instances
    * (`<agentId>:pool:<hash>`, fixing F04 / EXT01). Single-process runtimes
@@ -1306,7 +1309,13 @@ export class ExternalAgentManager {
         : typeof storedHistory === "string"
           ? storedHistory
           : ""
-    if (transcript && previous && !continuationHistory.trim()) {
+    if (transcript && prompt !== undefined && options?.completePrompt) {
+      // Asked here and not with the session: this task opens one per turn, and
+      // its stored history has to hold what the prompt carries.
+      prompt = await options.completePrompt(prompt, {
+        continued: Boolean(previous && continuationHistory.trim()),
+      })
+    } else if (transcript && previous && !continuationHistory.trim()) {
       throw new Error(
         "Continuing this Cognia task requires the preserved Cognia conversation transcript"
       )
@@ -1622,6 +1631,8 @@ export class ExternalAgentManager {
         taskId,
         binding,
         mapEvent,
+        /** What the task's own turn is asked. */
+        prompt,
         recordResult: (response: string) => {
           turnResponse = response
           hasTurnResponse = true
@@ -1636,6 +1647,7 @@ export class ExternalAgentManager {
           cogniaModel: null,
           resetExternalSession: undefined,
           rebind: undefined,
+          ...(transcript ? { completePrompt: undefined } : {}),
           sessionId: transcript ? undefined : previous?.nativeSessionId,
           // `undefined` also drops a native model the caller named: the task
           // route alone selects the model.
@@ -4604,7 +4616,7 @@ export class ExternalAgentManager {
     return {
       cwd: cwdCandidate,
       systemPrompt,
-      context: options?.context as Record<string, unknown> | undefined,
+      context: agentContext(options?.context) as Record<string, unknown> | undefined,
       instructionEnvelope: options?.instructionEnvelope,
       permissionMode: this.resolveEffectivePermissionMode(instance, options?.permissionMode),
       allowedTools: options?.allowedTools,
@@ -4860,6 +4872,8 @@ export class ExternalAgentManager {
       try {
         session = await adapter.createSession(sessionOptions)
         instance.sessions.set(session.id, session)
+        const untold = this.untoldSessions.get(instance) ?? new Set()
+        this.untoldSessions.set(instance, untold.add(session.id))
       } finally {
         releaseCapacity()
       }
@@ -5698,7 +5712,7 @@ export class ExternalAgentManager {
           // The outer call's hold already covers the gateway's inner agent.
           for await (const event of this.executeStreamingUnbudgeted(
             gateway.agentId,
-            prompt,
+            gateway.prompt ?? prompt,
             bindPersonalEgressOptions(
               {
                 ...gateway.options,
@@ -5794,10 +5808,15 @@ export class ExternalAgentManager {
           throw new Error("External agent cannot apply the permission ceiling to this session")
         }
       }
-      const promptOptions = protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
-        .passEffectivePermissionMode
-        ? { ...options, permissionMode }
-        : options
+      const promptOptions = {
+        ...options,
+        ...(options?.context ? { context: agentContext(options.context) } : {}),
+        ...(protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
+          .passEffectivePermissionMode
+          ? { permissionMode }
+          : {}),
+      }
+      if (personalSource) bindPersonalEgressOptions(promptOptions, personalSource)
       return { adapter, instance, options, promptOptions, personalSource, run, session }
     } catch (error) {
       this.recordExecutionFailure(run, error)
@@ -5818,6 +5837,12 @@ export class ExternalAgentManager {
     >
   ) {
     const { instance, options, personalSource, session } = turn
+    if (options?.completePrompt) {
+      prompt = await options.completePrompt(prompt, {
+        continued: !this.untoldSessions.get(instance)?.has(session.id),
+      })
+      assertExternalAgentContentSafety(prompt, options)
+    }
     const hookCtx: AgentHookContext = {
       credentialContext: personalSource,
       agentId,
@@ -5960,6 +5985,7 @@ export class ExternalAgentManager {
         }
 
         const event = nextResult.value
+        if (provesPromptAccepted(event)) this.untoldSessions.get(instance)?.delete(session.id)
         turn.observe(event)
         await authoritySteps.observe(event)
         await record(event)
@@ -6435,7 +6461,7 @@ export class ExternalAgentManager {
         try {
           const result = await this.executeUnbudgeted(
             gateway.agentId,
-            prompt,
+            gateway.prompt ?? prompt,
             bindPersonalEgressOptions(gateway.options ?? {}, personalContext),
             executor
           )
@@ -6596,7 +6622,10 @@ export class ExternalAgentManager {
                   agentEndedTurn = true
                 }
               }
-              if (provesPromptAccepted(event)) promptAccepted = true
+              if (provesPromptAccepted(event)) {
+                promptAccepted = true
+                this.untoldSessions.get(instance)?.delete(session.id)
+              }
               // A permission request reaches the consumer only after the
               // blocking PreToolUse hook has decided, exactly as on the
               // streaming path: shown first, it could be approved natively
@@ -6704,6 +6733,7 @@ export class ExternalAgentManager {
               throw timeoutError
             })
             .finally(() => abortSignal?.removeEventListener("abort", stopAgent))
+          if (attemptResult.success) this.untoldSessions.get(instance)?.delete(session.id)
           // Hand the consumer every event of this attempt before its result.
           // The answer is in, so a consumer that hangs past the deadline loses
           // the rest of the events and not the answer.
