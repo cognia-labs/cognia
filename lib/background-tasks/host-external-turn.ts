@@ -75,10 +75,14 @@ export interface HostExternalTurnDeps {
     context: { cwd?: string; projectId?: string; externalDispatch: FrozenExternalDispatchContext }
   }) => Promise<unknown>
   markStarted: (runId: string) => Promise<unknown>
-  settleTurn: (
-    sessionId: string,
-    input: { outcome: "completed" | "failed" | "cancelled"; errorCode?: string }
-  ) => Promise<unknown>
+  /** Seal this turn's own submission; `false` when it was sealed already or could not be. */
+  settleTurn: (input: {
+    runId: string
+    outcome: "completed" | "failed" | "cancelled"
+    errorCode?: string
+    /** Runs in the same transaction as the seal. */
+    writeTranscript?: () => Promise<void>
+  }) => Promise<boolean>
   admitHostConfig: (input: {
     runId: string
     stamp: { configId: string; revision: string; lifecycleGeneration: number }
@@ -103,7 +107,7 @@ export interface HostExternalTurnDeps {
     agentId: string,
     workingDirectory: string | undefined,
     context?: import("@/lib/sandbox/host-agent-placement").DispatchedAgentContext
-  ) => Promise<void>
+  ) => Promise<unknown>
   executeExternal: (
     agentId: string,
     prompt: string,
@@ -124,6 +128,8 @@ export interface HostExternalTurnDeps {
     sessionId: string
     messageId: string
     usage: ExternalAgentTokenUsage
+    /** The session the turn ran in: a gateway task link says who paid. */
+    externalSessionId?: string
     model?: string
     agentId: string
     projectId?: string
@@ -146,7 +152,7 @@ async function defaultDeps(): Promise<HostExternalTurnDeps> {
     { updateEngineSession },
     { externalLinks, withExternalConversation },
     { recordExternalAgentUsage },
-    { externalAgentProviderId, rememberGatewaySession },
+    { externalAgentProviderId, isGatewaySessionLink, rememberGatewaySession },
     { getSettings },
     { getDb },
   ] = await Promise.all([
@@ -167,7 +173,7 @@ async function defaultDeps(): Promise<HostExternalTurnDeps> {
   return {
     bindContext: (input) => chatAdapter.bindChatTurnContext(input),
     markStarted: (runId) => chatAdapter.markChatTurnStarted(runId),
-    settleTurn: (sessionId, input) => chatAdapter.settleChatTurnForSession(sessionId, input),
+    settleTurn: (input) => chatAdapter.settleChatTurn(input),
     admitHostConfig: ({ runId, stamp }) => admitExternalAgentRun(runId, stamp),
     releaseHostConfig: (runId) => releaseExternalAgentRun(runId),
     mountHostConfig: (configId, revision, config) =>
@@ -214,7 +220,7 @@ async function defaultDeps(): Promise<HostExternalTurnDeps> {
         messageId: input.messageId,
         usage: input.usage,
         ...(input.model ? { model: input.model } : {}),
-        payer: "agent",
+        payer: isGatewaySessionLink(input.externalSessionId) ? "cognia" : "agent",
         providerId: externalAgentProviderId(input.agentId),
         ...(input.projectId ? { projectId: input.projectId } : {}),
         ...(input.durationMs !== undefined ? { durationMs: input.durationMs } : {}),
@@ -264,8 +270,10 @@ export async function runHostExternalAutomatedTurn(
   let leasedHostRun = false
   let settled = false
   let park: UnattendedPark | undefined
-  let finalStatus: "completed" | "failed" | "cancelled" = "failed"
-  let finalErrorCode: string | undefined = "external_turn_failed"
+  let ending: Pick<Parameters<HostExternalTurnDeps["settleTurn"]>[0], "outcome" | "errorCode"> = {
+    outcome: "failed",
+    errorCode: "external_turn_failed",
+  }
   let parkSummary: string | undefined
 
   try {
@@ -281,7 +289,7 @@ export async function runHostExternalAutomatedTurn(
         },
       })
       if (!admitted.ok) {
-        finalErrorCode = "host_config_admission_refused"
+        ending = { outcome: "failed", errorCode: "host_config_admission_refused" }
         throw new Error(`host external config ${target.configId} refused admission`)
       }
       leasedHostRun = true
@@ -402,38 +410,38 @@ export async function runHostExternalAutomatedTurn(
     )
 
     const completedAt = deps.now()
-    const replyText = result.finalResponse?.trim() ?? ""
     const assistantId = deps.newMessageId()
-    if (replyText) {
-      const assistantRow: UIMessage = {
-        id: assistantId,
-        role: "assistant",
-        parts: [
-          { type: "text", text: result.finalResponse ?? "", state: "done" },
-        ] as UIMessage["parts"],
-        metadata: {
-          run: {
-            providerId: "external",
-            startedAt,
-            completedAt,
-            ...(options.model ? { modelId: options.model } : {}),
-            ...(responder.needsApproval() ? { finishReason: NEEDS_APPROVAL_STATUS } : {}),
+    const assistantRow: UIMessage | undefined = result.finalResponse?.trim()
+      ? {
+          id: assistantId,
+          role: "assistant",
+          parts: [
+            { type: "text", text: result.finalResponse, state: "done" },
+          ] as UIMessage["parts"],
+          metadata: {
+            run: {
+              providerId: "external",
+              startedAt,
+              completedAt,
+              ...(options.model ? { modelId: options.model } : {}),
+              ...(responder.needsApproval() ? { finishReason: NEEDS_APPROVAL_STATUS } : {}),
+            },
+            externalAgent: { agentId },
           },
-          externalAgent: { agentId },
-        },
-      }
-      await deps.writeAssistantRow(session.id, assistantRow)
-    }
-
+        }
+      : undefined
     const nextSessionId = result.sessionId ?? target.externalSessionId
-    if (nextSessionId) {
-      await deps.updateExternalLink(
-        session.id,
-        target.kind === "host" ? target.configId : agentId,
-        nextSessionId,
-        hostRevision,
-        target.externalSessionId
-      )
+    const writeTranscript = async () => {
+      if (assistantRow) await deps.writeAssistantRow(session.id, assistantRow)
+      if (nextSessionId) {
+        await deps.updateExternalLink(
+          session.id,
+          target.kind === "host" ? target.configId : agentId,
+          nextSessionId,
+          hostRevision,
+          target.externalSessionId
+        )
+      }
     }
     if (result.tokenUsage) {
       await deps
@@ -441,6 +449,7 @@ export async function runHostExternalAutomatedTurn(
           sessionId: session.id,
           messageId: assistantId,
           usage: result.tokenUsage,
+          ...(nextSessionId ? { externalSessionId: nextSessionId } : {}),
           ...(options.model ? { model: options.model } : {}),
           agentId,
           ...(session.projectId ? { projectId: session.projectId } : {}),
@@ -451,32 +460,31 @@ export async function runHostExternalAutomatedTurn(
     }
 
     if (!result.success) {
-      finalStatus = "failed"
-      finalErrorCode = responder.needsApproval() ? NEEDS_APPROVAL_STATUS : "external_turn_failed"
       parkSummary = result.error ?? "External background wake failed"
     } else if (responder.needsApproval()) {
-      finalStatus = "completed"
-      finalErrorCode = undefined
       parkSummary = `${NEEDS_APPROVAL_STATUS}: ${responder.deniedToolNames().join(", ")}`
-    } else {
-      finalStatus = "completed"
-      finalErrorCode = undefined
     }
-    await deps.settleTurn(session.id, {
-      outcome: finalStatus,
-      ...(finalErrorCode ? { errorCode: finalErrorCode } : {}),
-    })
+    const ended: typeof ending = result.success
+      ? { outcome: "completed" }
+      : {
+          outcome: "failed",
+          errorCode: responder.needsApproval()
+            ? NEEDS_APPROVAL_STATUS
+            : (result.errorCode ?? "external_turn_failed"),
+        }
+    if (!(await deps.settleTurn({ runId: receipt.runId, ...ended, writeTranscript }))) {
+      // Someone else ended this submission meanwhile (a Stop, a restart's
+      // recovery), and that outcome stands. What the agent did is still kept.
+      await writeTranscript()
+      await deps.settleTurn({ runId: receipt.runId, ...ended })
+    }
+    ending = ended
     settled = true
   } finally {
     if (!settled) {
-      await deps
-        .settleTurn(session.id, {
-          outcome: finalStatus,
-          ...(finalErrorCode ? { errorCode: finalErrorCode } : {}),
-        })
-        .catch(() => undefined)
+      await deps.settleTurn({ runId: receipt.runId, ...ending }).catch(() => undefined)
     }
-    await park?.finish(finalStatus, parkSummary).catch(() => undefined)
+    await park?.finish(ending.outcome, parkSummary).catch(() => undefined)
     if (leasedHostRun) {
       await deps.releaseHostConfig(receipt.runId).catch(() => undefined)
     }

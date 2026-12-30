@@ -389,7 +389,7 @@ describe("respondAcpFleetPermission", () => {
         },
       })
     )
-    return "external-agent:agent-1:r1"
+    return "external-agent:agent-1:s1:r1:t1"
   }
 
   it("exposes the ask on the row and routes the answer through the bridge", async () => {
@@ -506,7 +506,7 @@ describe("respondAcpFleetQuestion / rejectAcpFleetQuestion", () => {
         },
       })
     )
-    return "external-elicitation:agent-1:e1"
+    return "external-elicitation:agent-1:s1:e1"
   }
 
   it("maps a schema-bound elicitation into the options-only question model", async () => {
@@ -524,21 +524,22 @@ describe("respondAcpFleetQuestion / rejectAcpFleetQuestion", () => {
   it("answers an elicitation with content keyed by the schema property", async () => {
     const requestId = await attachWithForm()
     expect(await respondAcpFleetQuestion(requestId, [[1]])).toBe(true)
-    expect(managerMock.respondToElicitation).toHaveBeenCalledWith(AGENT, {
-      requestId: "e1",
-      action: "accept",
-      content: { lane: "safe" },
-    })
+    expect(managerMock.respondToElicitation).toHaveBeenCalledWith(
+      AGENT,
+      { requestId: "e1", action: "accept", content: { lane: "safe" } },
+      "s1"
+    )
     expect(acpFleetProjection.getSnapshot().get("devin:s1")?.status).not.toBe("waiting-input")
   })
 
   it("declines an elicitation on the question-reject path", async () => {
     const requestId = await attachWithForm()
     expect(await rejectAcpFleetQuestion(requestId)).toBe(true)
-    expect(managerMock.respondToElicitation).toHaveBeenCalledWith(AGENT, {
-      requestId: "e1",
-      action: "decline",
-    })
+    expect(managerMock.respondToElicitation).toHaveBeenCalledWith(
+      AGENT,
+      { requestId: "e1", action: "decline" },
+      "s1"
+    )
   })
 
   it("refuses an answer that skips a required property", async () => {
@@ -576,7 +577,7 @@ describe("respondAcpFleetQuestion / rejectAcpFleetQuestion", () => {
         questions: [{ id: "q1", title: "Which?", options: ["x", "y"] }],
       })
     )
-    const requestId = "external-agent:agent-1:aq1"
+    const requestId = "external-agent:agent-1:s1:aq1"
     const row = acpFleetProjection.getSnapshot().get("devin:s1")
     expect(row?.pendingQuestionRequest?.requestId).toBe(requestId)
     // Async questions ride the turn instead of blocking it.
@@ -632,6 +633,7 @@ describe("respondAcpFleetQuestion / rejectAcpFleetQuestion", () => {
         {
           chatSessionId: "chat-9",
           agentId: AGENT,
+          externalSessionId: "s1",
           request: {
             id: "e1",
             mode: "form",
@@ -684,7 +686,7 @@ describe("respondAcpFleetQuestion / rejectAcpFleetQuestion", () => {
         },
       })
     )
-    const requestId = "external-agent:agent-1:u1"
+    const requestId = "external-agent:agent-1:s1:u1"
     const row = acpFleetProjection.getSnapshot().get("devin:s1")
     expect(row?.status).toBe("waiting-input")
     expect(row?.pendingPermission).toBeNull()
@@ -712,7 +714,7 @@ describe("respondAcpFleetQuestion / rejectAcpFleetQuestion", () => {
         questions: [{ id: "q1", title: "Which?", options: ["x", "y"] }],
       })
     )
-    const requestId = "external-agent:agent-1:aq1"
+    const requestId = "external-agent:agent-1:s1:aq1"
     expect(
       acpFleetProjection.getSnapshot().get("devin:s1")?.pendingQuestionRequest?.requestId
     ).toBe(requestId)

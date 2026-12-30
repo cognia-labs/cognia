@@ -6,6 +6,8 @@ jest.mock("./pi-subagents", () => {
   return { ...actual, resolvePiSubagents: jest.fn(actual.resolvePiSubagents) }
 })
 
+import { waitFor } from "@testing-library/react"
+
 import { hostConfigOriginAgentId } from "@/lib/ai/agent/runtime-catalog/pairing"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
@@ -500,6 +502,52 @@ describe("update", () => {
   })
 
   // JSON cannot carry `undefined`, so `null` is how an editor clears a limit.
+  // EA05: the address stayed beside the new launch, and the adapter prefers it.
+  it("replaces the connection and forgets its login when the agent moves here", async () => {
+    const created = await createHostExternalAgentConfig(
+      {
+        config: config({
+          protocol: "opencode",
+          transport: "sse",
+          network: { endpoint: "https://remote.example", apiKey: "sk-remote" },
+          metadata: { autoSpawnServer: false, serverPassword: "remote-pw" },
+        }),
+      },
+      ready
+    )
+    expect(keyring.entries.get(`${created.configId}:serverPassword`)).toBe("remote-pw")
+
+    const moved = await updateHostExternalAgentConfig(
+      {
+        configId: created.configId,
+        expectedRevision: created.revision,
+        patch: {
+          process: { command: "opencode", args: [] },
+          metadata: { autoSpawnServer: true },
+        },
+      },
+      ready
+    )
+    expect(moved.config.network).toBeUndefined()
+    expect(moved.config.process).toMatchObject({ command: "opencode" })
+    expect(moved.config.credentialRefs).toEqual({})
+    expect([...keyring.entries.keys()]).toEqual([])
+
+    const back = await updateHostExternalAgentConfig(
+      {
+        configId: created.configId,
+        expectedRevision: moved.revision,
+        patch: {
+          network: { endpoint: "https://other.example" },
+          metadata: { autoSpawnServer: false },
+        },
+      },
+      ready
+    )
+    expect(back.config.process).toBeUndefined()
+    expect(back.config.network).toEqual({ endpoint: "https://other.example" })
+  })
+
   it("clears an optional limit sent as null", async () => {
     const created = await createHostExternalAgentConfig(
       { config: config({ maxConcurrentSessions: 2, description: "d" }) },
@@ -581,7 +629,13 @@ describe("update", () => {
 
   it("serializes concurrent secret updates with the same expectedRevision so the CAS loser never overwrites the winner's secret (A11)", async () => {
     const created = await createHostExternalAgentConfig(
-      { config: config({ network: { endpoint: "https://x.invalid", apiKey: "initial" } }) },
+      {
+        config: config({
+          protocol: "a2a",
+          transport: "http",
+          network: { endpoint: "https://x.invalid", apiKey: "initial" },
+        }),
+      },
       ready
     )
     let releaseFirstAssess!: () => void
@@ -629,7 +683,13 @@ describe("update", () => {
 
   it("restores previous keyring secrets if readiness assessment or DB commit fails after keyring write (A11)", async () => {
     const created = await createHostExternalAgentConfig(
-      { config: config({ network: { endpoint: "https://x.invalid", apiKey: "original-key" } }) },
+      {
+        config: config({
+          protocol: "a2a",
+          transport: "http",
+          network: { endpoint: "https://x.invalid", apiKey: "original-key" },
+        }),
+      },
       ready
     )
     await expect(
@@ -655,6 +715,8 @@ describe("update", () => {
     const created = await createHostExternalAgentConfig(
       {
         config: config({
+          protocol: "a2a",
+          transport: "http",
           network: { endpoint: "https://x.invalid", apiKey: "old-api", bearerToken: "old-bearer" },
         }),
       },
@@ -871,6 +933,87 @@ describe("delete", () => {
     expect(removedStateRoots).not.toContain(created2.configId)
     await releaseExternalAgentRun("run-stuck-1")
   })
+
+  it.each(["delete", "revoke"] as const)(
+    "stops a paired device's run on %s and keeps its files until the agent is gone",
+    async (how) => {
+      const { admitExternalAgentRun } = await import("../policy/run-admission")
+      const runs = await import("../runtimes/remote/remote-run-service")
+      const created = await createHostExternalAgentConfig(
+        { config: config({ network: { endpoint: "https://x.invalid", apiKey: "k-device" } }) },
+        ready
+      )
+      let signal: AbortSignal | undefined
+      let exit!: () => void
+      const exited = new Promise<void>((resolve) => (exit = resolve))
+      const restore = runs.__setRemoteRunDepsForTests({
+        admit: (runId, stamp) =>
+          admitExternalAgentRun(runId, stamp, { assessReadiness: ready.assessReadiness }),
+        publish: async () => {},
+        getManager: async () =>
+          ({
+            getAgent: () => undefined,
+            addAgent: async () => undefined,
+            removeAgent: async () => undefined,
+            execute: async (_id: string, _prompt: string, options: { signal: AbortSignal }) => {
+              signal = options.signal
+              await exited
+              return { success: false, error: "stopped" }
+            },
+          }) as never,
+        placeRun: async () => ({}),
+        prepareExecution: async () => ({ captureAvailable: false }),
+        startHostToolHost: async () => null,
+      })
+      try {
+        await runs.startRemoteExternalRun({
+          runId: "run-of-device",
+          chatSessionId: "chat-of-device",
+          stamp: {
+            configId: created.configId,
+            revision: created.revision,
+            lifecycleGeneration: created.lifecycleGeneration,
+          },
+          prompt: "hi",
+          callerDeviceId: "device-A",
+        })
+        await waitFor(() => expect(signal).toBeDefined())
+        if (how === "delete") {
+          const deleted = await deleteHostExternalAgentConfig(created.configId, {
+            ...deleteDeps,
+            expectedRevision: created.revision,
+            activeRuns: "cancel",
+            cancelWaitTimeoutMs: 30,
+          })
+          expect(deleted.cleanupStatus).toBe("deferred")
+          expect(keyring.entries.get(`${created.configId}:apiKey`)).toBe("k-device")
+        } else {
+          await updateHostExternalAgentConfig(
+            {
+              configId: created.configId,
+              expectedRevision: created.revision,
+              patch: { timeout: 1234 },
+            },
+            {
+              ...ready,
+              assessReadiness: async () =>
+                ({ status: "blocked", reasonCode: "untrusted" }) as never,
+            }
+          )
+        }
+        expect(signal?.aborted).toBe(true)
+        exit()
+        await waitFor(() => expect(runs.activeRemoteExternalRuns()).toEqual([]))
+        if (how === "delete") {
+          await waitFor(() => expect(removedStateRoots).toContain(created.configId))
+        }
+      } finally {
+        exit()
+        restore()
+        runs.__resetRemoteRunStateForTests()
+      }
+    }
+  )
 
   it("does not deadlock when cancelActiveRuns synchronously awaits releaseExternalAgentRun (A40)", async () => {
     const { admitExternalAgentRun, releaseExternalAgentRun } =

@@ -140,6 +140,8 @@ export class RunAndCaptureError extends Error {
   readonly timedOut?: boolean
   /** With `timedOut`: the turn had written text or called a tool by then. */
   readonly started?: boolean
+  /** The external agent runtime's own code for the failure (`isDeliveryUncertain` reads it). */
+  readonly errorCode?: string
 
   constructor(
     message: string,
@@ -157,6 +159,7 @@ export class RunAndCaptureError extends Error {
       partial?: RunAndCapturePartial
       timedOut?: boolean
       started?: boolean
+      errorCode?: string
     }
   ) {
     super(message)
@@ -166,6 +169,7 @@ export class RunAndCaptureError extends Error {
     if (meta?.partial) this.partial = meta.partial
     if (meta?.timedOut) this.timedOut = true
     if (meta?.started) this.started = true
+    if (meta?.errorCode) this.errorCode = meta.errorCode
   }
 }
 

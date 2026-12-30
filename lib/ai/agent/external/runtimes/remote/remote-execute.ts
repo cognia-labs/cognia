@@ -16,12 +16,12 @@
  *   - **Subscribe before starting.** The host begins streaming the moment it
  *     accepts, so a subscription opened after the RPC returns would miss the
  *     opening frames.
- *   - **Assemble `finalResponse`.** The local manager accumulates it while it
- *     drives the adapter; here the only evidence is the event stream, so the
- *     text deltas are collected as they pass through.
+ *   - **Assemble the result.** The local manager settles it while it drives the
+ *     adapter; here the terminal frame carries what the Host settled, and the
+ *     same reading of the event stream fills in for a Host that sends none.
  */
 
-import { createTurnUsageTracker } from "@cognia/agent-runtime-kit/base-adapter"
+import { createTurnAccumulator } from "@cognia/agent-runtime-kit/turn-accumulator"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { assertExternalAgentContentSafety } from "../../policy/outbound-prompt-pii"
 import {
@@ -43,11 +43,12 @@ import type { ExternalAgentConfigStamp } from "@/types/agent/external-agent-conf
 import type { ExecutionOrigin } from "@/types/execution/origin"
 
 import {
+  RemoteRunStopUnconfirmedError,
   cancelRemoteExternalTurn,
   clearPendingRemoteRun,
   markPendingRemoteRunUnknown,
+  queryRemoteExternalRunStatus,
   recordPendingRemoteRun,
-  remoteExternalRunOrigin,
   stageRemoteRunAttachments,
   startRemoteExternalTurn,
   subscribeRemoteExternalRun,
@@ -119,7 +120,9 @@ export interface RemoteExecuteOptions {
   /**
    * Registers the run's pinned cancel function once subscribed so Stop /
    * closeSession can await cancellation on the live pinned target without
-   * double-sending or firing before dispatch (R-09, P2-5).
+   * double-sending or firing before dispatch (R-09, P2-5). It resolves when
+   * the run was never dispatched, was told to stop or is over, and rejects
+   * when the Host could not be reached or cannot say.
    */
   onCancelHandle?: (cancel: () => Promise<void>) => void
   /** The model this conversation picked, replayed onto the host's session. */
@@ -145,6 +148,8 @@ export interface RemoteExecuteOptions {
    * still runs, on its text.
    */
   onAttachmentsWithheld?: (withheld: RemoteAttachmentsWithheld) => void
+  /** The Host could not offer Cognia's own tools, so the turn runs without them. */
+  onToolsUnavailable?: () => void
   /** Injected in tests. */
   newRunId?: () => string
   /** Immutable turn identity allocated by the caller before the remote stream starts. */
@@ -182,24 +187,6 @@ export type RemoteExternalAgentResult = ExternalAgentResult & {
 export function remoteApprovalDecisionId(runId: string, responseRequestId: string): string {
   return remoteDecisionId(runId, responseRequestId)
 }
-
-/**
- * Text a message/content delta carries, in the two shapes adapters use.
- *
- * Deliberately narrow: anything that is not plainly a text delta is left to
- * `applyExternalAgentEventToParts`, which is the thing that actually renders
- * the turn. This accumulation exists only for the `finalResponse` fallback the
- * controller uses when an agent emitted no text track at all.
- */
-function deltaText(event: ExternalAgentEvent): string {
-  const candidate = event as { delta?: unknown; text?: unknown }
-  if (typeof candidate.text === "string") return candidate.text
-  if (typeof candidate.delta === "string") return candidate.delta
-  const delta = candidate.delta as { text?: unknown } | undefined
-  return typeof delta?.text === "string" ? delta.text : ""
-}
-
-const TEXT_EVENTS = new Set(["message_delta", "content_block_delta"])
 
 /** Gateway task sessions (`gatewaySessionId` in `config/gateway-task`). */
 const GATEWAY_SESSION_PREFIX = "cognia-gateway:"
@@ -330,6 +317,17 @@ async function recordUnavailableWorkspaceTurn(
   )
 }
 
+/** The answer the Host settled a run with, or `undefined` when it cannot be read. */
+export async function readSettledAnswer(
+  run: Pick<RemoteExecuteOptions, "chatSessionId" | "stamp"> & {
+    runId: string
+    origin?: TaskWorkspaceOrigin
+  }
+): Promise<string | undefined> {
+  const inspection = await queryRemoteExternalRunStatus(run).catch(() => undefined)
+  return inspection?.run?.finalResponse
+}
+
 /**
  * Run one turn on the host and resolve when it ends.
  *
@@ -374,15 +372,14 @@ export async function executeOnRemoteHostAgent(
   const runId = options.newRunId?.() ?? `rer_${crypto.randomUUID()}`
   const hostTakesAttachments = hostSupportsAttachmentTurns()
   let attachments: RemoteRunAttachment[] = []
-  let text = ""
   let externalSessionId = options.externalSessionId ?? ""
   let workspace: RemoteRunWorkspace | undefined
   let workspaceUnavailable: RemoteRunFrame["workspaceUnavailable"]
-  // The same reading of usage events the local manager settles a turn with;
-  // the Host's own settled figure on the terminal frame wins when present.
-  const usage = createTurnUsageTracker()
-  let settledUsage: RemoteRunFrame["tokenUsage"]
-  let refusedPlace: RefusedRunPlace | undefined
+  // What the events said. The terminal frame carries what the Host settled the
+  // turn with, which wins: some agents report their answer, or its usage, only
+  // as the result of the turn.
+  const reply = createTurnAccumulator()
+  let ending: RemoteRunFrame | undefined
   let missingFrames = 0
 
   const startedAt = Date.now()
@@ -398,6 +395,7 @@ export async function executeOnRemoteHostAgent(
   let stop = () => {}
   let dispatchedOnWire = false
   let abortedByOwner = false
+  let endedOnHost = false
   let startRpcPromise: Promise<Awaited<ReturnType<typeof startRemoteExternalTurn>>> | undefined
   let pendingCancelDelivery: Promise<void> | undefined
 
@@ -416,13 +414,14 @@ export async function executeOnRemoteHostAgent(
     if (!dispatchedOnWire) return Promise.resolve()
     if (pendingCancelDelivery) return pendingCancelDelivery
     pendingCancelDelivery = (async () => {
-      const cancelled = await cancelRemoteExternalTurn(runId, workspaceOrigin)
-      if (!cancelled && startRpcPromise) {
-        const res = await startRpcPromise.catch(() => undefined)
-        if (res?.started) {
-          await cancelRemoteExternalTurn(runId, workspaceOrigin)
-        }
+      let outcome = await cancelRemoteExternalTurn(runId, workspaceOrigin)
+      if (outcome === "unconfirmed" && startRpcPromise) {
+        // The stop overtook the start, so ask again once the Host has the run.
+        const started = await startRpcPromise.catch(() => undefined)
+        if (started && !started.started) return
+        if (started) outcome = await cancelRemoteExternalTurn(runId, workspaceOrigin)
       }
+      if (outcome === "unconfirmed" && !endedOnHost) throw new RemoteRunStopUnconfirmedError(runId)
     })()
     return pendingCancelDelivery
   }
@@ -448,7 +447,7 @@ export async function executeOnRemoteHostAgent(
         runId,
         success: false,
         sessionId: externalSessionId,
-        finalResponse: text,
+        finalResponse: reply.text,
         messages: [],
         steps: [],
         toolCalls: [],
@@ -493,16 +492,14 @@ export async function executeOnRemoteHostAgent(
       onEvent: (event, frame) => {
         if (ended) return
         if (frame?.terminal) {
+          ending = frame
           workspace = frame.workspace
           workspaceUnavailable = frame.workspaceUnavailable
-          settledUsage = frame.tokenUsage
-          refusedPlace = frame.refusedPlace
         }
-        usage.observe(event)
-        if (event.type === "session_start" && (event as { sessionId?: string }).sessionId) {
-          externalSessionId = (event as { sessionId: string }).sessionId
+        reply.observe(event)
+        if ((event.type === "session_start" || frame?.terminal) && event.sessionId) {
+          externalSessionId = event.sessionId
         }
-        if (TEXT_EVENTS.has(event.type)) text += deltaText(event)
         recordHostModelReport(options, event, externalSessionId)
         options.onEvent?.(event)
       },
@@ -519,21 +516,24 @@ export async function executeOnRemoteHostAgent(
           reason: withheld.reason,
           ...(withheld.model ? { model: withheld.model } : {}),
         }),
+      onToolsUnavailable: options.onToolsUnavailable,
       onTerminal: (terminal, error) => {
+        endedOnHost = true
         if (ended) return
         ended = true
         controlLoss.dispose()
         clearPendingRemoteRun(options.chatSessionId, runId)
-        // A completed turn with frames missing is not a success: the reply on
-        // screen is not the one the agent gave (audit F1).
-        const incomplete = terminal === "completed" && missingFrames > 0
-        const tokenUsage = settledUsage ?? usage.current()
-        const finish = () =>
+        const tokenUsage = ending?.tokenUsage ?? reply.usage()
+        const settleWith = (answer: string | undefined) => {
+          // A completed turn with frames missing is not a success: the reply on
+          // screen is not the one the agent gave (audit F1). Neither is one
+          // whose answer only the Host has.
+          const incomplete = terminal === "completed" && (missingFrames > 0 || answer === undefined)
           settle({
             runId,
             success: terminal === "completed" && !incomplete,
             sessionId: externalSessionId,
-            finalResponse: text,
+            finalResponse: answer ?? "",
             // Empty rather than reconstructed: the host already rendered the turn
             // into parts through the event stream, and these three fields exist for
             // callers that consume a completed transcript. Rebuilding them from the
@@ -549,13 +549,32 @@ export async function executeOnRemoteHostAgent(
             ...(incomplete
               ? {
                   failureReason: "incomplete" as const,
-                  error: `incomplete: ${missingFrames} update(s) of this turn never arrived from the Host`,
+                  error:
+                    missingFrames > 0
+                      ? `incomplete: ${missingFrames} update(s) of this turn never arrived from the Host`
+                      : "incomplete: the answer is on the Host and could not be read",
                 }
               : terminal === "completed"
                 ? {}
                 : { error: error ?? terminal }),
-            ...(refusedPlace ? { refused: { place: refusedPlace } } : {}),
+            ...(ending?.errorCode ? { errorCode: ending.errorCode } : {}),
+            ...(ending?.refusedPlace ? { refused: { place: ending.refusedPlace } } : {}),
           })
+        }
+        const finish = () => {
+          // Too long for the frame. What streamed is the same answer, unless
+          // the agent never streamed it or part of it was lost.
+          if (!ending?.finalResponseOmitted || (reply.text && missingFrames === 0)) {
+            settleWith(ending?.finalResponse ?? reply.text)
+            return
+          }
+          void readSettledAnswer({
+            chatSessionId: options.chatSessionId,
+            stamp: options.stamp,
+            runId,
+            origin: workspaceOrigin,
+          }).then((answer) => settleWith(answer ?? (reply.text || undefined)))
+        }
         if (workspaceOrigin && databaseScope) {
           const record = async () => {
             if (!isCodeAdoptionDatabaseScopeCurrent(databaseScope)) return
@@ -627,21 +646,24 @@ export async function executeOnRemoteHostAgent(
       finished.then(() => false),
     ])
     if (!ready || ended) return await finished
-    recordPendingRemoteRun({
-      runId,
-      chatSessionId: options.chatSessionId,
-      agentId: options.stamp.configId,
-      stamp: options.stamp,
-      origin: workspaceOrigin,
-      ...(options.workspaceCapture?.userMessageId
-        ? {
-            userMessageId: options.workspaceCapture.userMessageId,
-            assistantMessageId: options.workspaceCapture.assistantMessageId,
-          }
-        : {}),
-      ...(options.externalSessionId ? { externalSessionId: options.externalSessionId } : {}),
-      startedAt,
-    })
+    // Only a chat turn has a transcript to recover into later.
+    if (options.workspaceCapture) {
+      recordPendingRemoteRun({
+        runId,
+        chatSessionId: options.chatSessionId,
+        agentId: options.stamp.configId,
+        stamp: options.stamp,
+        origin: workspaceOrigin,
+        ...(options.workspaceCapture.userMessageId
+          ? {
+              userMessageId: options.workspaceCapture.userMessageId,
+              assistantMessageId: options.workspaceCapture.assistantMessageId,
+            }
+          : {}),
+        ...(options.externalSessionId ? { externalSessionId: options.externalSessionId } : {}),
+        startedAt,
+      })
+    }
     options.onDispatching?.(workspaceOrigin)
     dispatchedOnWire = true
     let started: Awaited<ReturnType<typeof startRemoteExternalTurn>> | undefined
@@ -719,14 +741,4 @@ export async function executeOnRemoteHostAgent(
       releaseSubscriptionOnce()
     }
   }
-}
-
-/**
- * Stop a remote turn.
- *
- * A delivery failure is not proof that the original Host stopped. Propagate it
- * so callers can distinguish a successful stop from an unreachable executor.
- */
-export async function interruptRemoteHostAgent(runId: string): Promise<void> {
-  await cancelRemoteExternalTurn(runId, remoteExternalRunOrigin(runId))
 }

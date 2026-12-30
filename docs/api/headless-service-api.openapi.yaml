@@ -62999,6 +62999,13 @@ paths:
                 properties:
                   cancelled:
                     type: boolean
+                  outcome:
+                    enum:
+                      - requested
+                      - finished
+                      - unconfirmed
+                    description: "What the Host could do: it told the run to stop, the run had already ended, or it has no such run for this
+                      device. Absent from a Host that only reports `cancelled`."
                 additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.

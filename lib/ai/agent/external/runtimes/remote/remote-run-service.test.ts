@@ -25,9 +25,12 @@ import {
   remoteRunAttachmentScope,
   REMOTE_RUN_MAX_ATTACHMENTS,
   EXTERNAL_RUN_EVENT_TOPIC,
+  MAX_QUEUED_FRAMES,
   MODEL_REPORT_TIMEOUT_MS,
+  TERMINAL_RESPONSE_CHARS,
   activeRemoteExternalRuns,
   cancelRemoteExternalRun,
+  cancelRemoteExternalRunsOfConfig,
   countActiveRemoteExternalRuns,
   defaultForgetPersistedSessionOwner,
   defaultLoadPersistedRunOutcome,
@@ -202,6 +205,7 @@ function setup(
     persistSessionOwner: async () => undefined,
     loadSessionOwner: async () => null,
     persistRunOutcome: async () => undefined,
+    loadPersistedRunOutcome: async () => null,
     forgetPersistedSessionOwner: async () => undefined,
   })
 
@@ -777,12 +781,12 @@ describe("Host-owned workspace capture", () => {
         prompt: "edit",
       })
       await flush()
-      const cancelled = cancelRemoteExternalRun("run-1")
+      await expect(cancelRemoteExternalRun("run-1")).resolves.toBe("requested")
       await flush()
       expect(workspace.settle).not.toHaveBeenCalled()
       expect(h.frames.some((frame) => frame.terminal)).toBe(false)
       h.finish({ success: false })
-      await cancelled
+      await flush()
       expect(workspace.settle).toHaveBeenCalledTimes(1)
       expect(workspace.settle).toHaveBeenCalledWith("cancelled", expect.any(Promise))
       // R2-P0 #1: onExecutorStopped is passed as the 4th positional argument to
@@ -818,11 +822,73 @@ describe("Host-owned workspace capture", () => {
         prompt: "edit",
       })
       await flush()
-      const cancelled = cancelRemoteExternalRun("run-1")
+      await cancelRemoteExternalRun("run-1")
       acquired(workspace)
-      await cancelled
+      await flush()
       expect(h.manager.executed).toEqual([])
       expect(workspace.settle).toHaveBeenCalledWith("cancelled")
+    } finally {
+      undo()
+    }
+  })
+
+  // The Host sees a result, not a process: a tool the agent left running would
+  // still be writing while the workspace is unlocked for a rollback.
+  it.each([
+    ["completed", { success: true }],
+    ["failed", { success: false, error: "agent failed" }],
+  ])(
+    "leaves the executor's stop unproven after a %s result until the manager confirms it",
+    async (_name, result) => {
+      const workspace = capture()
+      const undo = __setRemoteRunDepsForTests({
+        placeRun: async () => ({ workingDirectory: "/repo" }),
+        openWorkspace: async () => workspace,
+      })
+      try {
+        await startRemoteExternalRun({
+          runId: "run-1",
+          chatSessionId: "chat-1",
+          stamp: STAMP,
+          prompt: "edit",
+        })
+        await flush()
+        h.finish(result)
+        await flush()
+        const [, stopped] = (workspace.settle.mock.calls as unknown[][])[0] as [
+          string,
+          Promise<void>,
+        ]
+        const proof = () =>
+          Promise.race([stopped.then(() => "confirmed"), flush().then(() => "unproven")])
+        await expect(proof()).resolves.toBe("unproven")
+        h.manager.stopCallbacks[0]?.()
+        await expect(proof()).resolves.toBe("confirmed")
+      } finally {
+        undo()
+      }
+    }
+  )
+
+  it("claims no executor for a turn that was never dispatched", async () => {
+    const workspace = capture()
+    const undo = __setRemoteRunDepsForTests({
+      placeRun: async () => ({ workingDirectory: "/repo" }),
+      openWorkspace: async () => workspace,
+      prepareExecution: async () => {
+        throw new Error("the environment is not ready")
+      },
+    })
+    try {
+      await startRemoteExternalRun({
+        runId: "run-1",
+        chatSessionId: "chat-1",
+        stamp: STAMP,
+        prompt: "edit",
+      })
+      await flush()
+      expect(h.manager.executed).toEqual([])
+      expect(workspace.settle).toHaveBeenCalledWith("failed")
     } finally {
       undo()
     }
@@ -1218,6 +1284,41 @@ describe("delivery", () => {
     }
   })
 
+  it("carries the settled answer and the agent's session on the terminal frame", async () => {
+    await start()
+    h.finish({ success: true, finalResponse: "only here", sessionId: "native-1" })
+    await flush()
+    expect(h.frames).toMatchObject([
+      {
+        terminal: "completed",
+        finalResponse: "only here",
+        event: { type: "session_end", sessionId: "native-1" },
+      },
+    ])
+  })
+
+  it("points to the Host's record for an answer too long to repeat", async () => {
+    await start()
+    const answer = "x".repeat(TERMINAL_RESPONSE_CHARS + 1)
+    h.finish({ success: true, finalResponse: answer })
+    await flush()
+    const terminal = h.frames.find((f) => f.terminal)
+    expect(terminal).toMatchObject({ terminal: "completed", finalResponseOmitted: true })
+    expect(terminal).not.toHaveProperty("finalResponse")
+    expect(
+      inspectRemoteExternalRuns({ chatSessionId: "chat-1", runId: "run-1" }).run?.finalResponse
+    ).toBe(answer)
+  })
+
+  it("settles the usage from the turn's events when the executor failed without a figure", async () => {
+    await start()
+    const tokenUsage = { promptTokens: 5, completionTokens: 3, totalTokens: 8 }
+    h.emit(evt({ type: "message_end", messageId: "m1", tokenUsage } as never))
+    h.fail("connection lost")
+    await flush()
+    expect(h.frames.find((f) => f.terminal)).toMatchObject({ terminal: "failed", tokenUsage })
+  })
+
   // Audit F9: a client that lost the `done` frame still books what the turn cost.
   it("carries the manager's settled usage on the terminal frame", async () => {
     await start()
@@ -1228,6 +1329,156 @@ describe("delivery", () => {
       tokenUsage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 },
     })
     expect(h.frames.filter((f) => !f.terminal && f.tokenUsage)).toEqual([])
+  })
+})
+
+describe("delivery while the bus is down", () => {
+  const text = (value: string) =>
+    evt({ type: "message_delta", messageId: "m1", delta: { type: "text", text: value } } as never)
+  const permission = (requestId: string) =>
+    ({
+      type: "permission_request",
+      sessionId: "s1",
+      timestamp: new Date(0),
+      request: { requestId, id: requestId, title: "Run it", options: [] },
+    }) as unknown as ExternalAgentEvent
+  let down: boolean
+  let waited: number
+  let wakeSleepers: Array<() => void>
+
+  /** Waits are only counted; `wake` lets the publish loop go on to its next attempt. */
+  async function start(holdSleeps = false) {
+    down = true
+    waited = 0
+    wakeSleepers = []
+    __setRemoteRunDepsForTests({
+      sleep: async (ms) => {
+        waited += ms
+        if (holdSleeps) await new Promise<void>((resolve) => wakeSleepers.push(resolve))
+      },
+      publish: async (_topic, payload) => {
+        if (down) throw new Error("bridge down")
+        h.frames.push(payload as RemoteRunFrame)
+      },
+    })
+    await startRemoteExternalRun({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+    })
+  }
+
+  it("spends the retry ladder once per outage, however many deltas are lost", async () => {
+    await start()
+    for (let index = 0; index < 18; index++) {
+      h.emit(evt({ type: "tool_use_start", toolUseId: `t${index}`, toolName: "read" } as never))
+      await flush()
+    }
+    h.finish({ success: true })
+    await flush()
+    expect(waited).toBe(FRAME_PUBLISH_RETRY_DELAYS_MS.reduce((sum, ms) => sum + ms, 0))
+    expect(h.released).toEqual(["run-1"])
+  })
+
+  it("releases the run while its terminal frame is still waiting for the bus", async () => {
+    await start(true)
+    h.emit(text("one"))
+    h.finish({ success: true })
+    await flush()
+    expect(h.frames).toEqual([])
+    expect(h.released).toEqual(["run-1"])
+    expect(activeRemoteExternalRuns()).toEqual([])
+    down = false
+    for (const wake of wakeSleepers.splice(0)) wake()
+    await flush()
+    expect(h.frames.map((frame) => [frame.seq, frame.terminal])).toEqual([
+      [1, undefined],
+      [2, "completed"],
+    ])
+  })
+
+  it("folds the text that piles up into one frame, and keeps everything in order", async () => {
+    await start(true)
+    for (const piece of ["a", "b", "c", "d"]) h.emit(text(piece))
+    await flush()
+    h.emit(text("e"))
+    h.emit(evt({ type: "thinking", thinking: "hm" } as never))
+    h.emit(text("f"))
+    down = false
+    for (const wake of wakeSleepers.splice(0)) wake()
+    await flush()
+    // "a" was already on the wire when the bus refused it, so it stays as it was.
+    expect(
+      h.frames.map(({ seq, event }) => [
+        seq,
+        event.type === "message_delta" ? event.delta.text : event.type,
+      ])
+    ).toEqual([
+      [1, "a"],
+      [2, "b"],
+      [3, "c"],
+      [4, "de"],
+      [5, "thinking"],
+      [6, "f"],
+    ])
+  })
+
+  it("asks a question again, under a new seq, when its frame never arrived", async () => {
+    await start()
+    h.emit(permission("p1"))
+    h.emit(permission("p2"))
+    await flush()
+    expect(h.frames).toEqual([])
+    await resolveRemoteDecision({
+      decisionId: remoteDecisionId("run-1", "p2"),
+      decision: "deny",
+    })
+    down = false
+    h.emit(text("still here"))
+    await flush()
+    // p2 was answered on another surface meanwhile, so only p1 is still a question.
+    expect(h.frames.map(({ seq, event }) => [seq, event.type])).toEqual([
+      [3, "message_delta"],
+      [4, "permission_request"],
+    ])
+    await expect(
+      resolveRemoteDecision({ decisionId: remoteDecisionId("run-1", "p1"), decision: "allow" })
+    ).resolves.toEqual({ resolved: true })
+  })
+
+  it("asks it again from the heartbeat when the agent says nothing else", async () => {
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
+    try {
+      await start()
+      h.emit(permission("p1"))
+      await jest.advanceTimersByTimeAsync(0)
+      down = false
+      await jest.advanceTimersByTimeAsync(REMOTE_RUN_HEARTBEAT_MS)
+      expect(h.frames.filter((frame) => frame.event.type === "permission_request")).toHaveLength(1)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("keeps a bounded queue, dropping what a snapshot can restore and never a question", async () => {
+    await start(true)
+    h.emit(permission("p1"))
+    for (let index = 0; index < MAX_QUEUED_FRAMES + 40; index++) {
+      h.emit(evt({ type: "tool_use_start", toolUseId: `t${index}`, toolName: "read" } as never))
+    }
+    h.finish({ success: true })
+    await flush()
+    down = false
+    for (const wake of wakeSleepers.splice(0)) wake()
+    await flush()
+    expect(h.frames).toHaveLength(MAX_QUEUED_FRAMES)
+    expect(h.frames[0].event.type).toBe("permission_request")
+    expect(h.frames.at(-1)?.terminal).toBe("completed")
+    const seqs = h.frames.map((frame) => frame.seq)
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
+    // The unused numbers are the gap the client reacts to.
+    expect(seqs[1]).toBeGreaterThan(2)
   })
 })
 
@@ -1281,6 +1532,16 @@ describe("streaming", () => {
     expect(terminal).toHaveLength(1)
     expect(terminal[0]).toMatchObject({ terminal: "failed", error: "Kimi Code is not connected" })
     expect(h.released).toEqual(["run-1"])
+  })
+
+  it("passes on the code that forbids sending the turn again", async () => {
+    h.finish({ success: false, error: "The agent stopped", errorCode: "turn_incomplete" })
+    await flush()
+    const ending = { errorCode: "turn_incomplete", error: "The agent stopped" }
+    expect(h.frames.at(-1)).toMatchObject({ terminal: "failed", ...ending })
+    expect(
+      inspectRemoteExternalRuns({ chatSessionId: "chat-1", runId: "run-1" }).run
+    ).toMatchObject({ state: "failed", ...ending })
   })
 
   it("names a failed turn by its code, or generically, when the agent gave no message", async () => {
@@ -1501,13 +1762,96 @@ describe("cancelling", () => {
       stamp: STAMP,
       prompt: "hi",
     })
-    await expect(cancelRemoteExternalRun("run-1")).resolves.toBe(true)
+    await expect(cancelRemoteExternalRun("run-1")).resolves.toBe("requested")
+    h.finish({ success: false })
+    await flush()
     expect(h.frames.filter((f) => f.terminal)).toMatchObject([{ terminal: "cancelled" }])
   })
 
-  // "I cancelled it" and "it had already finished" are different answers: the
-  // first means a terminal frame is coming because of this call.
-  it("answers false for a run that already finished", async () => {
+  it("keeps the run, its lease and its usage until the executor has returned", async () => {
+    await startRemoteExternalRun({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+    })
+    await expect(cancelRemoteExternalRun("run-1")).resolves.toBe("requested")
+    await expect(cancelRemoteExternalRun("run-1")).resolves.toBe("requested")
+    await flush()
+    expect(h.manager.executed[0].signal).toHaveProperty("aborted", true)
+    expect(activeRemoteExternalRuns()).toHaveLength(1)
+    expect(h.released).toEqual([])
+    expect(h.frames.some((frame) => frame.terminal)).toBe(false)
+
+    const tokenUsage = { promptTokens: 7, completionTokens: 3, totalTokens: 10 }
+    h.finish({ success: false, tokenUsage })
+    await flush()
+    expect(h.frames.filter((f) => f.terminal)).toMatchObject([
+      { terminal: "cancelled", tokenUsage },
+    ])
+    expect(h.released).toEqual(["run-1"])
+  })
+
+  it("asks nothing more once the run was told to stop", async () => {
+    await startRemoteExternalRun({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+    })
+    await cancelRemoteExternalRun("run-1")
+    h.emit({
+      type: "permission_request",
+      sessionId: "s1",
+      timestamp: new Date(0),
+      request: { requestId: "p1", id: "p1", title: "Run it", options: [] },
+    } as unknown as ExternalAgentEvent)
+    await flush()
+    expect(h.frames).toEqual([])
+    expect(inspectRemoteExternalRuns({ chatSessionId: "chat-1" }).pendingDecisions).toEqual([])
+  })
+
+  it("reports a turn that finished before the stop reached it as finished", async () => {
+    await startRemoteExternalRun({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+    })
+    await cancelRemoteExternalRun("run-1")
+    h.finish({ success: true, finalResponse: "done" })
+    await flush()
+    expect(h.frames.at(-1)).toMatchObject({ terminal: "completed", finalResponse: "done" })
+  })
+
+  it("answers finished while the workspace of an ended turn is still being captured", async () => {
+    let captured!: () => void
+    __setRemoteRunDepsForTests({
+      placeRun: async () => ({ workingDirectory: "/repo" }),
+      openWorkspace: async () => ({
+        workingDirectory: "/repo",
+        runs: [],
+        settle: () => new Promise((resolve) => (captured = () => resolve([]))),
+      }),
+    })
+    await startRemoteExternalRun({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+    })
+    await flush()
+    h.finish({ success: true })
+    await flush()
+    await expect(cancelRemoteExternalRun("run-1")).resolves.toBe("finished")
+    captured()
+    await flush()
+    expect(h.frames.filter((f) => f.terminal)).toMatchObject([{ terminal: "completed" }])
+  })
+
+  // "It had already finished" is not "I cannot tell": after the first the
+  // terminal frame stands, after the second the run may still be going.
+  it("tells a finished run from one it does not know", async () => {
     await startRemoteExternalRun({
       runId: "run-1",
       chatSessionId: "chat-1",
@@ -1516,7 +1860,8 @@ describe("cancelling", () => {
     })
     h.finish()
     await flush()
-    await expect(cancelRemoteExternalRun("run-1")).resolves.toBe(false)
+    await expect(cancelRemoteExternalRun("run-1")).resolves.toBe("finished")
+    await expect(cancelRemoteExternalRun("run-2")).resolves.toBe("unconfirmed")
   })
 
   it("refuses a device that did not start the run", async () => {
@@ -1527,8 +1872,50 @@ describe("cancelling", () => {
       prompt: "hi",
       callerDeviceId: "device-a",
     })
-    await expect(cancelRemoteExternalRun("run-1", "device-b")).resolves.toBe(false)
+    await expect(cancelRemoteExternalRun("run-1", "device-b")).resolves.toBe("unconfirmed")
+    expect(h.manager.executed[0].signal).toHaveProperty("aborted", false)
     expect(activeRemoteExternalRuns()).toHaveLength(1)
+  })
+
+  it("stops every run of a configuration for the Host's owner, whichever device started it", async () => {
+    const run = (runId: string, over: Record<string, unknown> = {}) => ({
+      runId,
+      chatSessionId: `chat-${runId}`,
+      stamp: STAMP,
+      prompt: "hi",
+      ...over,
+    })
+    const admitted = (runId: string, configId: string) =>
+      ({
+        ok: true,
+        run: { runId, record: record({ configId }), config: record().config },
+      }) as never
+    __setRemoteRunDepsForTests({
+      admit: async (runId, stamp) => admitted(runId, stamp.configId),
+    })
+    await startRemoteExternalRun(run("of-the-host"))
+    await startRemoteExternalRun(run("of-a-phone", { callerDeviceId: "phone" }))
+    await startRemoteExternalRun(
+      run("elsewhere", { stamp: { ...STAMP, configId: "eac_2" }, callerDeviceId: "phone" })
+    )
+    let admit!: () => void
+    __setRemoteRunDepsForTests({
+      admit: async (runId) => {
+        await new Promise<void>((resolve) => (admit = resolve))
+        return admitted(runId, "eac_1")
+      },
+    })
+    const starting = startRemoteExternalRunImpl(run("starting", { callerDeviceId: "phone" }))
+    await flush()
+
+    await cancelRemoteExternalRunsOfConfig("eac_1")
+    admit()
+    await expect(starting).resolves.toMatchObject({ started: false })
+    expect(
+      h.manager.executed.map((options) => (options.signal as AbortSignal | undefined)?.aborted)
+    ).toEqual([true, true, false])
+    // Told to stop, not gone: the leases go when the executors return.
+    expect(h.released).toEqual(["starting"])
   })
 })
 
@@ -2891,6 +3278,24 @@ describe("approval push, reopen runStatus query, and Host restart ownership reco
           (await defaultLoadSessionOwner("eac_1", "native-survives", "chat-restart"))?.revision
         ).toBe("eacr_2")
 
+        // The migration holds for what follows the turn too: the next session
+        // operation is checked against the revision the turn ran on.
+        h.manager.getSession = jest.fn(() => ({ id: "native-survives" })) as never
+        const snapshot = (stamp: typeof STAMP) =>
+          executeRemoteSessionOperation(
+            {
+              stamp,
+              chatSessionId: "chat-restart",
+              externalSessionId: "native-survives",
+              requestId: "snapshot",
+              callerDeviceId: "phone",
+              action: { operation: "snapshot" },
+            },
+            true
+          )
+        await expect(snapshot(nextStamp)).resolves.toEqual({ value: { id: "native-survives" } })
+        await expect(snapshot(STAMP)).rejects.toThrow(/different configuration revision/)
+
         // A different device is STILL rejected even after Host restart.
         await startRemoteExternalRun({
           runId: "run-hijack",
@@ -2915,6 +3320,59 @@ describe("approval push, reopen runStatus query, and Host restart ownership reco
       } finally {
         undo2()
       }
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it("wakes the session of the last turn after switching back to an earlier one", async () => {
+    const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    let clock = 1_000
+    __setRemoteRunDepsForTests({
+      now: () => clock,
+      persistSessionOwner: defaultPersistSessionOwner,
+      loadSessionOwner: defaultLoadSessionOwner,
+    })
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      const { resolveHostSessionRuntime } =
+        await import("@/lib/background-tasks/host-session-runtime")
+      await getDb().sessions.put({ id: "chat-1", title: "Chat", createdAt: 1, updatedAt: 1 })
+      const settled = () => new Promise((resolve) => setTimeout(resolve, 20))
+      const turn = async (sessionId: string, resume: boolean) => {
+        clock += 1_000
+        await startRemoteExternalRun({
+          runId: `run-${clock}`,
+          chatSessionId: "chat-1",
+          stamp: STAMP,
+          prompt: "go",
+          callerDeviceId: "phone",
+          ...(resume ? { externalSessionId: sessionId } : {}),
+        })
+        await settled()
+        h.emit(evt({ type: "session_start", sessionId }))
+        h.finish({ success: true, sessionId })
+        await settled()
+      }
+      const woken = async () =>
+        resolveHostSessionRuntime((await getDb().sessions.get("chat-1"))! as never, {
+          sessionRuntimeRef: () => ({ kind: "builtin", engine: "claude-agent-sdk" }),
+          hasLocalExternalAgent: () => false,
+          getHostConfig: async (id) => ({ id, revision: "eacr_1", lifecycleGeneration: 1 }),
+          latestBuiltinAssistantTimestamp: async () => undefined,
+        })
+
+      await turn("native-a", false)
+      await turn("native-b", false)
+      await expect(woken()).resolves.toMatchObject({ externalSessionId: "native-b" })
+      await turn("native-a", true)
+      await expect(woken()).resolves.toMatchObject({ externalSessionId: "native-a" })
+
+      // The same after a restart, when the owner comes back from the row.
+      __resetRemoteRunStateForTests()
+      await turn("native-b", true)
+      await expect(woken()).resolves.toMatchObject({ externalSessionId: "native-b" })
     } finally {
       await fixture.dispose()
     }
@@ -3143,7 +3601,7 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
           stamp: STAMP,
           prompt: "second",
         })
-      ).rejects.toThrow(/already active/)
+      ).rejects.toThrow(/already active with a different request/)
 
       const rec = record()
       resolveAdmit({
@@ -3163,6 +3621,106 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
     } finally {
       undo()
     }
+  })
+
+  describe("one runId, one execution", () => {
+    const request = {
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "deploy",
+      callerDeviceId: "phone",
+    }
+    const receipt = { started: true, runId: "run-1", agentId: "eac_1" }
+
+    it("answers the same request with the receipt it already gave, live or ended", async () => {
+      const [first, second] = await Promise.all([
+        startRemoteExternalRun(request),
+        startRemoteExternalRun(request),
+      ])
+      expect([first, second]).toEqual([receipt, receipt])
+      await expect(startRemoteExternalRun(request)).resolves.toEqual(receipt)
+      h.emit(evt({ type: "message_delta", delta: { type: "text", text: "ok" } } as never))
+      h.finish({ success: true, finalResponse: "deployed" })
+      await flush()
+      const ending = h.frames.at(-1)
+      expect(ending).toMatchObject({ terminal: "completed", finalResponse: "deployed" })
+
+      await expect(startRemoteExternalRun(request)).resolves.toEqual(receipt)
+      // Its sender may have lost the ending, so it is sent again unchanged.
+      expect(h.frames.at(-1)).toEqual(ending)
+      expect(h.frames.filter((frame) => frame.terminal)).toHaveLength(2)
+      expect(h.manager.executed).toHaveLength(1)
+    })
+
+    it("refuses the id with any other request, also once the run has ended", async () => {
+      await startRemoteExternalRun(request)
+      h.fail("quota exceeded")
+      await flush()
+      const sent = h.frames.length
+      for (const other of [
+        { ...request, prompt: "deploy again" },
+        { ...request, callerDeviceId: "tablet" },
+        { ...request, cogniaModel: null },
+      ]) {
+        await expect(startRemoteExternalRun(other)).rejects.toThrow(
+          /already ran with a different request/
+        )
+      }
+      expect(h.manager.executed).toHaveLength(1)
+      expect(h.frames).toHaveLength(sent)
+    })
+
+    it("lets a request that never started be sent again under its id", async () => {
+      const undo = __setRemoteRunDepsForTests({
+        admit: async () => ({ ok: false, refusal: { kind: "missing" } }) as never,
+      })
+      await expect(startRemoteExternalRun(request)).resolves.toMatchObject({ started: false })
+      undo()
+      await expect(startRemoteExternalRun(request)).resolves.toEqual(receipt)
+      expect(h.manager.executed).toHaveLength(1)
+    })
+
+    it("remembers both across a Host restart", async () => {
+      const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+      await fixture.initialize()
+      __setRemoteRunDepsForTests({
+        persistRunOutcome: defaultPersistRunOutcome,
+        loadPersistedRunOutcome: defaultLoadPersistedRunOutcome,
+      })
+      try {
+        const { getDb } = await import("@/lib/db/schema")
+        await getDb().sessions.put({ id: "chat-1", title: "Chat", createdAt: 1, updatedAt: 1 })
+        await startRemoteExternalRun(request)
+        await flush()
+        expect(h.manager.executed).toHaveLength(1)
+        __resetRemoteRunStateForTests()
+        const interrupted = h.frames.length
+        // Cut off mid-run: what it did is unknown, so it is neither run again
+        // nor given an ending. The client's status query says so.
+        await expect(startRemoteExternalRun(request)).resolves.toEqual(receipt)
+        expect(h.frames).toHaveLength(interrupted)
+
+        const ended = { ...request, runId: "run-2" }
+        await startRemoteExternalRun(ended)
+        await flush()
+        h.finish({ success: true, finalResponse: "deployed", sessionId: "native-1" })
+        // The database decides how many ticks the settlement takes.
+        for (let tick = 0; tick < 200 && !h.frames.at(-1)?.terminal; tick += 1) await flush()
+        const ending = h.frames.at(-1)
+        expect(ending).toMatchObject({ runId: "run-2", terminal: "completed" })
+        __resetRemoteRunStateForTests()
+        h.frames.length = 0
+        await expect(startRemoteExternalRun(ended)).resolves.toEqual({ ...receipt, runId: "run-2" })
+        expect(h.frames).toEqual([ending])
+        await expect(startRemoteExternalRun({ ...ended, prompt: "other" })).rejects.toThrow(
+          /already ran with a different request/
+        )
+        expect(h.manager.executed).toHaveLength(2)
+      } finally {
+        await fixture.dispose()
+      }
+    })
   })
 
   it("A8: releases the admitted config revision lease if getManager rejects before mount", async () => {
@@ -3426,10 +3984,12 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
 
       // Foreign device cannot cancel it.
       await expect(cancelRemoteExternalRun("r08-starting-cancel", "other-phone")).resolves.toBe(
-        false
+        "unconfirmed"
       )
       // Owning device cancels while still in `startingRuns`.
-      await expect(cancelRemoteExternalRun("r08-starting-cancel", "phone-r08")).resolves.toBe(true)
+      await expect(cancelRemoteExternalRun("r08-starting-cancel", "phone-r08")).resolves.toBe(
+        "requested"
+      )
 
       const rec = record()
       resolveAdmit({
@@ -3473,7 +4033,7 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
         delta: { type: "text", text: "x".repeat(20 * 65_536) },
       })
       if (runId === "cancelled") await cancelRemoteExternalRun(runId, request.callerDeviceId)
-      h.finish({ finalResponse: "settled" })
+      h.finish(runId === "cancelled" ? undefined : { finalResponse: "settled" })
       await flush()
       const { run } = inspectRemoteExternalRuns({ ...request, runId })
       expect(run?.state).toBe(runId)
@@ -3525,6 +4085,61 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
       state: "failed",
       finalResponse: "partial answer",
     })
+  })
+
+  it("starts the Tool Host under the Host's execution run, not the client's id", async () => {
+    const startHostToolHost = jest.fn(async () => null)
+    setup({ startHostToolHost })
+    await startRemoteExternalRun({
+      runId: "client-run",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+    })
+    expect(startHostToolHost).toHaveBeenCalledWith(
+      expect.objectContaining({ executionRunId: "personal-run" })
+    )
+    // No bridge for this agent is not a failure, so nothing is reported.
+    expect(h.frames).toEqual([])
+  })
+
+  it("says so when the turn runs without Cognia's tools because the Tool Host failed", async () => {
+    setup({
+      startHostToolHost: async () => {
+        throw new Error("EADDRINUSE 127.0.0.1:4100")
+      },
+    })
+    await startRemoteExternalRun({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+    })
+    await flush()
+    expect(h.manager.executed).toHaveLength(1)
+    expect(h.frames).toMatchObject([{ seq: 1, toolsUnavailable: true }])
+    expect(JSON.stringify(h.frames)).not.toContain("EADDRINUSE")
+  })
+
+  it("does not start the agent when the run was stopped while its Tool Host was starting", async () => {
+    let failStart!: (error: Error) => void
+    setup({
+      startHostToolHost: () =>
+        new Promise((_resolve, reject) => {
+          failStart = reject
+        }),
+    })
+    await startRemoteExternalRun({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp: STAMP,
+      prompt: "hi",
+    })
+    await cancelRemoteExternalRun("run-1")
+    failStart(new Error("aborted"))
+    await flush()
+    expect(h.manager.executed).toEqual([])
+    expect(h.frames).toMatchObject([{ terminal: "cancelled" }])
   })
 
   it("mounts Host-local MCP Tool Host servers onto manager.execute, routes permission asks, and closes on settle", async () => {

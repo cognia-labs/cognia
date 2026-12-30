@@ -19,9 +19,7 @@ let mockAgents: Record<string, { name: string }>
 let mockDraft: string
 const mockSetCommitDraft = jest.fn()
 const mockExecuteExternal = jest.fn()
-const mockCancelExternal = jest.fn().mockResolvedValue(undefined)
 const mockExecuteHost = jest.fn()
-const mockInterruptHost = jest.fn().mockResolvedValue(undefined)
 const mockGitDiffStagedAll = jest.fn<Promise<string>, [string]>()
 const mockComplete = jest.fn().mockResolvedValue("feat: add thing")
 const mockBuildClient = jest.fn((_arg?: unknown) => mockClient)
@@ -84,11 +82,9 @@ jest.mock("@/stores/agent/external-agent-store", () => ({
 }))
 jest.mock("@/lib/ai/agent/external/manager", () => ({
   executeOnExternalAgent: (...args: unknown[]) => mockExecuteExternal(...args),
-  getExternalAgentManager: () => ({ cancel: mockCancelExternal }),
 }))
 jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-execute", () => ({
   executeOnRemoteHostAgent: (...args: unknown[]) => mockExecuteHost(...args),
-  interruptRemoteHostAgent: (...args: unknown[]) => mockInterruptHost(...args),
 }))
 
 function agentResult(finalResponse: string, success = true) {
@@ -470,13 +466,15 @@ describe("useAiCommitMessage", () => {
         lifecycleGeneration: 1,
         name: "Host",
       }
-      mockExecuteHost.mockImplementation(() => new Promise(() => {}))
       let failCancel!: (error: Error) => void
       const cancellation = new Promise<void>((_resolve, reject) => {
         failCancel = reject
       })
-      void cancellation.catch(() => undefined)
-      mockInterruptHost.mockReturnValueOnce(cancellation)
+      const stopOnHost = jest.fn(() => cancellation)
+      mockExecuteHost.mockImplementation((_prompt, options) => {
+        options.onCancelHandle(stopOnHost)
+        return new Promise(() => {})
+      })
       const { result } = renderHook(() => useAiCommitMessage("/repo"))
       let pending!: Promise<string | null>
       await act(async () => {
@@ -487,7 +485,8 @@ describe("useAiCommitMessage", () => {
         result.current.cancel()
       })
       expect(result.current.generating).toBe(true)
-      expect(mockInterruptHost).toHaveBeenCalledTimes(1)
+      expect(mockExecuteHost.mock.calls[0][1].signal.aborted).toBe(true)
+      expect(stopOnHost).toHaveBeenCalledTimes(1)
       const error = Object.assign(new Error("offline"), { reason: "host-unreachable" })
       await act(async () => {
         failCancel(error)

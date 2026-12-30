@@ -3,6 +3,10 @@ import type { ExternalAgentEvent } from "@cognia/plugin-contract/types/agent/ext
 const started: Array<Record<string, unknown>> = []
 const cancelled: string[] = []
 let cancelError: Error | undefined
+/** What the Host answers to each cancel in turn; the last one repeats. */
+let cancelOutcomes = ["requested"]
+let waitForStart: Promise<void> | undefined
+let settledAnswer: { finalResponse?: string } | Error = {}
 const stop = jest.fn()
 let handlers:
   | {
@@ -12,6 +16,7 @@ let handlers:
       onTerminal: (t: string, e?: string) => void
       onGap?: (expected: number, received: number) => void
       onAttachmentsWithheld?: (withheld: { reason: string; count: number; model?: string }) => void
+      onToolsUnavailable?: () => void
       awaitsHeartbeat?: boolean
     }
   | undefined
@@ -27,6 +32,13 @@ const pendingUnknown: Array<{ chatSessionId: string; runId: string }> = []
 const pendingCleared: Array<{ chatSessionId: string; runId?: string }> = []
 let waitForChannel: Promise<void> | undefined
 jest.mock("./remote-run-client", () => ({
+  RemoteRunStopUnconfirmedError: class RemoteRunStopUnconfirmedError extends Error {
+    readonly name = "RemoteRunStopUnconfirmedError"
+  },
+  queryRemoteExternalRunStatus: async () => {
+    if (settledAnswer instanceof Error) throw settledAnswer
+    return { run: settledAnswer, activeRuns: [], pendingDecisions: [] }
+  },
   recordPendingRemoteRun: (entry: Record<string, unknown>) => {
     pendingRecorded.push(entry)
   },
@@ -47,14 +59,14 @@ jest.mock("./remote-run-client", () => ({
   },
   startRemoteExternalTurn: async (input: Record<string, unknown>) => {
     started.push(input)
+    if (waitForStart) await waitForStart
     return startReply
   },
   cancelRemoteExternalTurn: async (runId: string) => {
     cancelled.push(runId)
     if (cancelError) throw cancelError
-    return true
+    return cancelOutcomes.length > 1 ? cancelOutcomes.shift() : cancelOutcomes[0]
   },
-  remoteExternalRunOrigin: () => mockWorkspaceOrigin,
   stageRemoteRunAttachments: async (runId: string, images: unknown[]) => {
     stagedFor.push({ runId, count: images.length })
     if (waitForUpload) await waitForUpload
@@ -114,11 +126,7 @@ jest.mock("./remote-host-configs", () => {
 })
 let hostTakesImages = true
 
-import {
-  executeOnRemoteHostAgent,
-  interruptRemoteHostAgent,
-  REMOTE_RUN_CONTROL_LOST_TIMEOUT_MS,
-} from "./remote-execute"
+import { executeOnRemoteHostAgent, REMOTE_RUN_CONTROL_LOST_TIMEOUT_MS } from "./remote-execute"
 
 const STAMP = { configId: "eac_1", revision: "eacr_1", lifecycleGeneration: 1 }
 
@@ -207,6 +215,9 @@ beforeEach(() => {
   started.length = 0
   cancelled.length = 0
   cancelError = undefined
+  cancelOutcomes = ["requested"]
+  waitForStart = undefined
+  settledAnswer = {}
   handlers = undefined
   subscribedRunId = undefined
   startReply = { started: true, runId: "run-1" }
@@ -275,6 +286,21 @@ it("asks the subscription to watch the Host's heartbeat", async () => {
   expect(handlers?.awaitsHeartbeat).toBe(true)
   handlers?.onTerminal("completed")
   await run
+})
+
+function spoken(...pieces: string[]): ExternalAgentEvent[] {
+  return pieces.map((text) =>
+    evt({ type: "message_delta", delta: { type: "text", text } } as never)
+  )
+}
+
+it("remembers no run to recover for a turn that belongs to no chat", async () => {
+  pendingRecorded.length = 0
+  const run = executeOnRemoteHostAgent("go", { stamp: STAMP, chatSessionId: "source-control:1" })
+  await flushRunDispatch()
+  handlers?.onTerminal("completed")
+  await run
+  expect(pendingRecorded).toEqual([])
 })
 
 describe("usage (audit F9)", () => {
@@ -359,13 +385,19 @@ describe("missing frames (audit F1)", () => {
     const onGap = jest.fn()
     const run = executeOnRemoteHostAgent("go", { stamp: STAMP, chatSessionId: "chat-1", onGap })
     await flushRunDispatch()
-    handlers?.onEvent(evt({ type: "message_delta", delta: { text: "Hello" } } as never), {
-      seq: 1,
-    })
+    handlers?.onEvent(
+      evt({ type: "message_delta", delta: { type: "text", text: "Hello" } } as never),
+      {
+        seq: 1,
+      }
+    )
     handlers?.onGap?.(2, 4)
-    handlers?.onEvent(evt({ type: "message_delta", delta: { text: " world" } } as never), {
-      seq: 4,
-    })
+    handlers?.onEvent(
+      evt({ type: "message_delta", delta: { type: "text", text: " world" } } as never),
+      {
+        seq: 4,
+      }
+    )
     handlers?.onTerminal("completed")
     const result = await run
     expect(onGap).toHaveBeenCalledWith(2, 4)
@@ -858,36 +890,96 @@ describe("executeOnRemoteHostAgent", () => {
       chatSessionId: "c",
       newRunId: () => "run-1",
     })
-    handlers?.onEvent(evt({ type: "message_delta", delta: { text: "Hel" } } as never), {})
-    handlers?.onEvent(evt({ type: "content_block_delta", text: "lo" } as never), {})
+    for (const event of spoken("Hel", "lo")) handlers?.onEvent(event, {})
     await flushRunDispatch()
     handlers?.onTerminal("completed")
     const result = await run
     expect(result).toMatchObject({ success: true, finalResponse: "Hello", runId: "run-1" })
   })
 
-  it("reads a delta given as a bare string", async () => {
-    const run = executeOnRemoteHostAgent("hi", {
-      stamp: STAMP,
-      chatSessionId: "c",
-      newRunId: () => "run-1",
-    })
-    handlers?.onEvent(evt({ type: "message_delta", delta: "raw" } as never), {})
+  it("answers with what the assistant said, not the echoed prompt or its reasoning", async () => {
+    const run = executeOnRemoteHostAgent("hi", { stamp: STAMP, chatSessionId: "c" })
+    const text = (value: string) => ({ type: "text", text: value })
+    for (const event of [
+      evt({ type: "message_delta", role: "user", delta: text("hi") } as never),
+      evt({ type: "content_block_delta", role: "user", block: text("hi") } as never),
+      evt({ type: "message_delta", delta: { type: "thinking", text: "hmm" } } as never),
+      evt({ type: "content_block_delta", channel: "thought", block: text("hmm") } as never),
+      evt({ type: "content_block_delta", role: "assistant", block: text("Hello") } as never),
+    ])
+      handlers?.onEvent(event, {})
     await flushRunDispatch()
     handlers?.onTerminal("completed")
-    expect((await run)?.finalResponse).toBe("raw")
+    expect((await run).finalResponse).toBe("Hello")
   })
 
-  it("ignores a delta with no text rather than appending undefined", async () => {
+  describe("what the Host settled the turn with", () => {
+    async function endWith(frame: Record<string, unknown>, events: ExternalAgentEvent[] = []) {
+      const run = executeOnRemoteHostAgent("hi", { stamp: STAMP, chatSessionId: "c" })
+      await flushRunDispatch()
+      for (const event of events) handlers?.onEvent(event, {})
+      const terminal = (frame.terminal as string | undefined) ?? "completed"
+      handlers?.onEvent(evt({ type: "session_end", sessionId: "native-1" } as never), {
+        terminal,
+        ...frame,
+      })
+      handlers?.onTerminal(terminal, frame.error as string | undefined)
+      return run
+    }
+
+    it.each([
+      ["only on the terminal frame", { finalResponse: "Hello" }, []],
+      ["only as events, from an older Host", {}, ["Hel", "lo"]],
+      ["both", { finalResponse: "Hello" }, ["Hel", "lo"]],
+    ])("yields one answer and the session when they come %s", async (_name, frame, pieces) => {
+      await expect(endWith(frame, spoken(...pieces))).resolves.toMatchObject({
+        success: true,
+        finalResponse: "Hello",
+        sessionId: "native-1",
+      })
+    })
+
+    it("reads an answer too long for the frame from the Host's record", async () => {
+      settledAnswer = { finalResponse: "a long answer" }
+      await expect(endWith({ finalResponseOmitted: true })).resolves.toMatchObject({
+        success: true,
+        finalResponse: "a long answer",
+      })
+      // What streamed is that answer, so nothing has to be read.
+      settledAnswer = new Error("offline")
+      await expect(
+        endWith({ finalResponseOmitted: true }, spoken("a long ", "answer"))
+      ).resolves.toMatchObject({ success: true, finalResponse: "a long answer" })
+    })
+
+    it("does not call a turn a success whose answer only the Host has", async () => {
+      settledAnswer = new Error("offline")
+      await expect(endWith({ finalResponseOmitted: true })).resolves.toMatchObject({
+        success: false,
+        failureReason: "incomplete",
+        finalResponse: "",
+      })
+    })
+
+    it("keeps the code that forbids sending the turn again", async () => {
+      await expect(
+        endWith({ terminal: "failed", error: "stopped", errorCode: "turn_incomplete" })
+      ).resolves.toMatchObject({ success: false, error: "stopped", errorCode: "turn_incomplete" })
+    })
+  })
+
+  it("says when the Host could not offer Cognia's tools", async () => {
+    const onToolsUnavailable = jest.fn()
     const run = executeOnRemoteHostAgent("hi", {
       stamp: STAMP,
       chatSessionId: "c",
-      newRunId: () => "run-1",
+      onToolsUnavailable,
     })
-    handlers?.onEvent(evt({ type: "message_delta", delta: { blocks: [] } } as never), {})
     await flushRunDispatch()
+    handlers?.onToolsUnavailable?.()
     handlers?.onTerminal("completed")
-    expect((await run)?.finalResponse).toBe("")
+    await run
+    expect(onToolsUnavailable).toHaveBeenCalledTimes(1)
   })
 
   it("captures the agent's own session id for a later resume", async () => {
@@ -911,7 +1003,10 @@ describe("executeOnRemoteHostAgent", () => {
       onEvent: (e) => seen.push(e.type),
     })
     handlers?.onEvent(evt({ type: "permission_request" }), {})
-    handlers?.onEvent(evt({ type: "message_delta", delta: { text: "x" } } as never), {})
+    handlers?.onEvent(
+      evt({ type: "message_delta", delta: { type: "text", text: "x" } } as never),
+      {}
+    )
     await flushRunDispatch()
     handlers?.onTerminal("completed")
     await run
@@ -1101,14 +1196,83 @@ describe("the turn's origin on the Host lane", () => {
   })
 })
 
-describe("interruptRemoteHostAgent", () => {
-  it("cancels the run", async () => {
-    await interruptRemoteHostAgent("run-1")
+describe("stopping the turn", () => {
+  async function dispatched() {
+    let cancel!: () => Promise<void>
+    const run = executeOnRemoteHostAgent("go", {
+      stamp: STAMP,
+      chatSessionId: "chat-1",
+      newRunId: () => "run-1",
+      onCancelHandle: (fn) => {
+        cancel = fn
+      },
+    })
+    await flushRunDispatch()
+    return { run, cancel: () => cancel() }
+  }
+
+  it("shares one request between repeated stops", async () => {
+    const { run, cancel } = await dispatched()
+    await Promise.all([cancel(), cancel()])
     expect(cancelled).toEqual(["run-1"])
+    handlers?.onTerminal("cancelled")
+    await run
   })
-  it("propagates a typed cancellation failure to its caller", async () => {
+
+  it("asks again when the stop reached the Host before the turn did", async () => {
+    cancelOutcomes = ["unconfirmed", "requested"]
+    let accept!: () => void
+    waitForStart = new Promise((resolve) => {
+      accept = resolve
+    })
+    const { run, cancel } = await dispatched()
+    const stopped = cancel()
+    await flushRunDispatch()
+    expect(cancelled).toEqual(["run-1"])
+    accept()
+    await expect(stopped).resolves.toBeUndefined()
+    expect(cancelled).toEqual(["run-1", "run-1"])
+    handlers?.onTerminal("cancelled")
+    await run
+  })
+
+  it("has nothing to stop when the Host refused the turn", async () => {
+    cancelOutcomes = ["unconfirmed"]
+    startReply = { started: false, refusal: { kind: "config", reason: "unknown-config" } }
+    let accept!: () => void
+    waitForStart = new Promise((resolve) => {
+      accept = resolve
+    })
+    const { run, cancel } = await dispatched()
+    const stopped = cancel()
+    accept()
+    await expect(stopped).resolves.toBeUndefined()
+    await run
+  })
+
+  it("rejects when the Host cannot say that the run is stopping or over", async () => {
+    cancelOutcomes = ["unconfirmed"]
+    const { run, cancel } = await dispatched()
+    await expect(cancel()).rejects.toMatchObject({ name: "RemoteRunStopUnconfirmedError" })
+    handlers?.onTerminal("completed")
+    await run
+  })
+
+  it("takes the turn's own ending over an older Host's plain no", async () => {
+    cancelOutcomes = ["unconfirmed"]
+    const { run, cancel } = await dispatched()
+    const stopped = cancel()
+    handlers?.onTerminal("completed")
+    await expect(stopped).resolves.toBeUndefined()
+    await run
+  })
+
+  it("propagates a typed delivery failure", async () => {
     cancelError = Object.assign(new Error("offline"), { reason: "host-unreachable" })
-    await expect(interruptRemoteHostAgent("run-1")).rejects.toBe(cancelError)
+    const { run, cancel } = await dispatched()
+    await expect(cancel()).rejects.toBe(cancelError)
+    handlers?.onTerminal("completed")
+    await run
   })
 })
 
@@ -1205,12 +1369,18 @@ describe("the turn's images", () => {
       stamp: STAMP,
       chatSessionId: "chat-track",
       newRunId: () => "run-track-1",
+      workspaceCapture: { runId: 1, assistantMessageId: "a1", userMessageId: "u1" },
       onDispatching,
     })
     await flushRunDispatch()
     expect(onDispatching).toHaveBeenCalledTimes(1)
     expect(pendingRecorded).toEqual([
-      expect.objectContaining({ runId: "run-track-1", chatSessionId: "chat-track" }),
+      expect.objectContaining({
+        runId: "run-track-1",
+        chatSessionId: "chat-track",
+        userMessageId: "u1",
+        assistantMessageId: "a1",
+      }),
     ])
     handlers?.onTerminal("completed")
     await okRun

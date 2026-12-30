@@ -102,6 +102,7 @@ import {
   EXTERNAL_RUN_EVENT_TOPIC,
   REMOTE_RUN_COMMANDS,
   cancelRemoteExternalTurn,
+  RemoteRunStopUnconfirmedError,
   clearPendingRemoteRun,
   getPendingRemoteRun,
   markPendingRemoteRunUnknown,
@@ -117,12 +118,14 @@ import {
   takePendingExternalDecisionLink,
   stageRemoteRunAttachments,
   startRemoteExternalTurn,
+  stopRemoteExternalTurn,
   subscribeRemoteExternalRun,
   whenRemoteRunChannelSubscribed,
   REMOTE_RUN_GAP_GRACE_MS,
   REMOTE_RUN_SILENCE_MS,
   type RemoteRunFrame,
 } from "./remote-run-client"
+import { pairedExternalRunStopOf } from "./paired-run-stops"
 
 function frame(over: Partial<RemoteRunFrame> = {}): RemoteRunFrame {
   return {
@@ -1449,6 +1452,19 @@ describe("the turn's images", () => {
     expect(calls[0].payload).not.toHaveProperty("attachments")
   })
 
+  it("hands the report that Cognia's tools are missing to its own handler", () => {
+    const events: unknown[] = []
+    const onToolsUnavailable = jest.fn()
+    subscribeRemoteExternalRun("run-1", {
+      onEvent: (event) => events.push(event),
+      onToolsUnavailable,
+      onTerminal: () => {},
+    })
+    subscriber?.(frame({ toolsUnavailable: true }))
+    expect(onToolsUnavailable).toHaveBeenCalledTimes(1)
+    expect(events).toEqual([])
+  })
+
   it("hands the Host's withheld report to its own handler, not to onEvent", () => {
     const events: unknown[] = []
     const withheld: unknown[] = []
@@ -1475,7 +1491,7 @@ describe("control", () => {
     })
     try {
       reply = { cancelled: true }
-      await expect(cancelRemoteExternalTurn("local-run", local)).resolves.toBe(true)
+      await expect(cancelRemoteExternalTurn("local-run", local)).resolves.toBe("requested")
       reply = { resolved: true }
       await expect(resolveRemotePermission("local-run:p", "allow", local)).resolves.toEqual({
         resolved: true,
@@ -1524,7 +1540,7 @@ describe("control", () => {
       captureOrigin: () => ({ kind: "remote", hostId: "host-B" }),
     })
     try {
-      await expect(cancelRemoteExternalTurn("run-1", origin)).resolves.toBe(true)
+      await expect(cancelRemoteExternalTurn("run-1", origin)).resolves.toBe("requested")
       await expect(resolveRemotePermission("run-1:req", "allow", origin)).resolves.toEqual({
         resolved: true,
       })
@@ -1609,7 +1625,7 @@ describe("control", () => {
         })
       )
       active = { kind: "remote", hostId: "host-B" }
-      await expect(cancelRemoteExternalTurn("capture:1")).resolves.toBe(true)
+      await expect(cancelRemoteExternalTurn("capture:1")).resolves.toBe("requested")
       await expect(resolveRemotePermission("capture:1:req:x", "allow")).resolves.toEqual({
         resolved: true,
       })
@@ -1686,11 +1702,20 @@ describe("control", () => {
     expect(calls).toEqual([])
   })
 
-  it("reports whether the cancel is what ended the run", async () => {
-    reply = { cancelled: true }
-    await expect(cancelRemoteExternalTurn("run-1", local)).resolves.toBe(true)
-    reply = { cancelled: false }
-    await expect(cancelRemoteExternalTurn("run-1", local)).resolves.toBe(false)
+  it.each([
+    [{ cancelled: true, outcome: "requested" }, "requested"],
+    [{ cancelled: false, outcome: "finished" }, "finished"],
+    [{ cancelled: false, outcome: "unconfirmed" }, "unconfirmed"],
+    // A Host that only knows yes and no: its "no" may be a run it lost.
+    [{ cancelled: true }, "requested"],
+    [{ cancelled: false }, "unconfirmed"],
+  ])("reads the answer %j to a cancel as %s", async (answer, outcome) => {
+    reply = answer
+    await expect(cancelRemoteExternalTurn("run-1", local)).resolves.toBe(outcome)
+    const stopped = stopRemoteExternalTurn("run-1", local)
+    if (outcome === "unconfirmed")
+      await expect(stopped).rejects.toBeInstanceOf(RemoteRunStopUnconfirmedError)
+    else await expect(stopped).resolves.toBeUndefined()
   })
 
   it("answers a permission", async () => {
@@ -2387,5 +2412,314 @@ describe("cold-start run recovery and reopened pending decisions (F3, F8, F9)", 
       restore()
       jest.useRealTimers()
     }
+  })
+})
+
+describe("a run taken over after a cold start", () => {
+  const local: TaskWorkspaceOrigin = { kind: "local" }
+  const stamp = { configId: "eac_1", revision: "r1", lifecycleGeneration: 1 }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+  const pending = (chatSessionId: string, over: Record<string, unknown> = {}) =>
+    recordPendingRemoteRun({
+      runId: "run-cold",
+      chatSessionId,
+      agentId: "eac_1",
+      stamp,
+      origin: local,
+      startedAt: 100,
+      userMessageId: "ask",
+      assistantMessageId: "answer",
+      ...over,
+    })
+  const hostSays = (run: Record<string, unknown>, pendingDecisions: unknown[] = []) => {
+    reply = {
+      value: {
+        run: { runId: "run-cold", chatSessionId: "chat", agentId: "eac_1", seq: 4, ...run },
+        activeRuns: [],
+        pendingDecisions,
+      },
+    }
+  }
+
+  it("lets the chat stop the run on its Host until the run is over", async () => {
+    const stop = () => pairedExternalRunStopOf("chat-stop")!()
+    const { useChatStore } = await import("@/stores/chat")
+    useChatStore
+      .getState()
+      .replaceSessionMessages("chat-stop", [{ id: "ask", role: "user", parts: [] }])
+    pending("chat-stop")
+    hostSays({ state: "running", finalResponse: "so far" })
+    const recovered = await recoverRemoteExternalRun("chat-stop")
+    await settle()
+    expect(useChatStore.getState().sessions["chat-stop"]).toMatchObject({ status: "streaming" })
+
+    reply = { cancelled: true, outcome: "requested" }
+    useChatStore.getState().setSessionStatus("chat-stop", "idle")
+    await stop()
+    expect(localCalls.at(-1)).toEqual({
+      command: REMOTE_RUN_COMMANDS.cancel,
+      payload: { runId: "run-cold" },
+    })
+    // What it still says while it winds down does not read as a running turn.
+    subscriber?.(
+      frame({
+        runId: "run-cold",
+        seq: 5,
+        event: {
+          type: "message_delta",
+          timestamp: new Date(0),
+          messageId: "m",
+          delta: { type: "text", text: " and more" },
+        } as ExternalAgentEvent,
+      })
+    )
+    await settle()
+    expect(useChatStore.getState().sessions["chat-stop"].status).toBe("idle")
+
+    reply = { cancelled: false, outcome: "unconfirmed" }
+    await expect(stop()).rejects.toBeInstanceOf(RemoteRunStopUnconfirmedError)
+
+    recovered.stop?.()
+    expect(pairedExternalRunStopOf("chat-stop")).toBeUndefined()
+    useChatStore.getState().replaceSessionMessages("chat-stop", [])
+  })
+
+  describe("the questions it restores", () => {
+    const origin: TaskWorkspaceOrigin = { kind: "remote", hostId: "host-A" }
+    let open: number
+    let answer: () => unknown
+
+    beforeEach(() => {
+      open = 0
+      jest.mocked(acquireManagementChannel).mockImplementation(async () => {
+        open += 1
+        return {
+          host: {
+            id: "host-A",
+            featureManifest: {
+              schemaVersion: 1,
+              features: {
+                "external-agent.host-configs": {
+                  version: 1,
+                  operations: [
+                    ...Object.values(REMOTE_RUN_COMMANDS),
+                    "external_agent_session_query",
+                  ],
+                },
+              },
+            },
+          },
+          transport: {
+            call: async (command: string) =>
+              command === "external_agent_session_query"
+                ? {
+                    value: {
+                      activeRuns: [],
+                      pendingDecisions: [{ decisionId: "run-cold:p1", runId: "run-cold" }],
+                    },
+                  }
+                : answer(),
+          },
+          release: () => {
+            open -= 1
+          },
+        } as never
+      })
+    })
+    const restored = () =>
+      queryRemoteExternalRunStatus({ chatSessionId: "chat", stamp, runId: "run-cold", origin })
+
+    it("hold no connection while they wait", async () => {
+      await restored()
+      expect(remoteExternalDecisionOrigin("run-cold:p1")).toEqual(origin)
+      expect(open).toBe(0)
+    })
+
+    it.each([
+      ["answered", { resolved: true }, { resolved: true }],
+      ["expired", { resolved: false, reason: "unknown" }, { resolved: false, reason: "unknown" }],
+    ])("let go of everything once %s", async (_name, hostAnswer, outcome) => {
+      await restored()
+      answer = () => {
+        expect(open).toBe(1)
+        return hostAnswer
+      }
+      await expect(resolveRemotePermission("run-cold:p1", "allow")).resolves.toEqual(outcome)
+      expect(open).toBe(0)
+      expect(() => remoteExternalDecisionOrigin("run-cold:p1")).toThrow()
+    })
+
+    it("stay answerable when the Host was out of reach or another device may answer", async () => {
+      await restored()
+      answer = () => {
+        throw new Error("socket closed")
+      }
+      await expect(resolveRemotePermission("run-cold:p1", "allow")).rejects.toMatchObject({
+        reason: "host-unreachable",
+      })
+      expect(open).toBe(0)
+      answer = () => ({ resolved: false, reason: "wrong-device" })
+      await expect(resolveRemotePermission("run-cold:p1", "allow")).resolves.toEqual({
+        resolved: false,
+        reason: "wrong-device",
+      })
+      answer = () => ({ resolved: true })
+      await expect(resolveRemotePermission("run-cold:p1", "allow")).resolves.toEqual({
+        resolved: true,
+      })
+      expect(open).toBe(0)
+    })
+  })
+
+  describe("the transcript it writes", () => {
+    const usage = { promptTokens: 5, completionTokens: 3, totalTokens: 8 }
+    let fixture: import("@/lib/db/test-fixture").DbTestFixture
+
+    beforeEach(async () => {
+      fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+      await fixture.initialize()
+      const { getDb } = await import("@/lib/db/schema")
+      await getDb().sessions.put({ id: "chat", title: "Chat", createdAt: 1, updatedAt: 1 })
+      const { persistMessages } = await import("@/lib/db/messages")
+      await persistMessages("chat", [
+        { id: "ask", role: "user", parts: [{ type: "text", text: "deploy" }] },
+      ])
+      pending("chat")
+    })
+    afterEach(async () => {
+      clearPendingRemoteRun("chat")
+      await fixture.dispose()
+    })
+    const rows = async () => (await import("@/lib/db/messages")).listMessages("chat")
+    const booked = async () => (await import("@/lib/db/schema")).getDb().sessionUsage.toArray()
+
+    it.each(["failed", "cancelled"])(
+      "keeps what a %s turn had said and spent, once, however often it recovers",
+      async (state) => {
+        hostSays({
+          state,
+          finalResponse: "half an answer",
+          tokenUsage: usage,
+          externalSessionId: "native-1",
+          settledAt: 900,
+          ...(state === "failed" ? { error: "quota exceeded" } : {}),
+        })
+        for (let round = 0; round < 2; round++) {
+          pending("chat")
+          await expect(recoverRemoteExternalRun("chat")).resolves.toMatchObject({ status: state })
+          expect(getPendingRemoteRun("chat")).toBeNull()
+          expect(await rows()).toMatchObject([
+            {
+              id: "ask",
+              metadata: {
+                turnAdmission: {
+                  state: "failed",
+                  detail: state === "failed" ? "quota exceeded" : state,
+                },
+              },
+            },
+            {
+              id: "answer",
+              parts: [{ type: "text", text: "half an answer" }],
+              metadata: {
+                usage: { inputTokens: 5, outputTokens: 3 },
+                run: {
+                  providerId: "external",
+                  startedAt: 100,
+                  completedAt: 900,
+                  externalAgent: { agentId: "eac_1", route: "native" },
+                },
+              },
+            },
+          ])
+          expect(await booked()).toMatchObject([
+            { messageId: "answer", inputTokens: 5, outputTokens: 3, at: 900, imported: true },
+          ])
+        }
+      }
+    )
+
+    it("books what a turn without an answer spent, and adds no empty reply", async () => {
+      hostSays({ state: "failed", error: "quota exceeded", tokenUsage: usage, settledAt: 900 })
+      await recoverRemoteExternalRun("chat")
+      expect((await rows()).map((row) => row.id)).toEqual(["ask"])
+      expect(await booked()).toMatchObject([{ messageId: "answer", inputTokens: 5 }])
+    })
+
+    it("books nothing for a gateway task, whose requests the gateway already booked", async () => {
+      hostSays({
+        state: "completed",
+        finalResponse: "done",
+        tokenUsage: usage,
+        externalSessionId: "cognia-gateway:task-1",
+        settledAt: 900,
+      })
+      await recoverRemoteExternalRun("chat")
+      expect(await booked()).toEqual([])
+      expect((await rows())[1].metadata).toMatchObject({ usage: { inputTokens: 5 } })
+    })
+
+    it("does not shorten a stopped reply this device had seen more of", async () => {
+      const { commitMessageDelta } = await import("@/lib/db/messages")
+      await commitMessageDelta("chat", {
+        upserts: [
+          {
+            id: "answer",
+            role: "assistant",
+            parts: [{ type: "text", text: "half an answer, here" }],
+          },
+        ],
+      })
+      hostSays({ state: "cancelled", finalResponse: "half an answer", settledAt: 900 })
+      await recoverRemoteExternalRun("chat")
+      expect((await rows())[1].parts).toMatchObject([{ text: "half an answer, here" }])
+    })
+
+    it("stays pending until the reply is saved", async () => {
+      const { getDb } = await import("@/lib/db/schema")
+      hostSays({ state: "failed", finalResponse: "half", settledAt: 900 })
+      const session = await getDb().sessions.get("chat")
+      await getDb().sessions.delete("chat")
+      await expect(recoverRemoteExternalRun("chat")).rejects.toThrow()
+      expect(getPendingRemoteRun("chat")?.runId).toBe("run-cold")
+      await getDb().sessions.put(session!)
+      await recoverRemoteExternalRun("chat")
+      expect((await rows())[1].parts).toMatchObject([{ text: "half" }])
+      expect(getPendingRemoteRun("chat")).toBeNull()
+    })
+
+    it("leaves the conversation on the Host's agent for the next background wake", async () => {
+      const { getDb } = await import("@/lib/db/schema")
+      const { resolveHostSessionRuntime } =
+        await import("@/lib/background-tasks/host-session-runtime")
+      await getDb().sessions.update("chat", {
+        remoteExternalOwners: { "eac_1:native-1": { revision: "r1", updatedAt: 500 } },
+      } as never)
+      const woken = async () =>
+        resolveHostSessionRuntime((await getDb().sessions.get("chat"))!, {
+          sessionRuntimeRef: () => ({ kind: "builtin", engine: "claude-agent-sdk" }),
+          getHostConfig: async (id) => ({ id, revision: "r1", lifecycleGeneration: 1 }),
+        })
+      await expect(woken()).resolves.toMatchObject({ kind: "host" })
+      hostSays({ state: "completed", finalResponse: "done", settledAt: 900 })
+      await recoverRemoteExternalRun("chat")
+      await expect(woken()).resolves.toMatchObject({
+        kind: "host",
+        externalSessionId: "native-1",
+      })
+      // A reply of the built-in engine is the user's own switch, and wins.
+      const { commitMessageDelta } = await import("@/lib/db/messages")
+      await commitMessageDelta("chat", {
+        upserts: [
+          {
+            id: "builtin",
+            role: "assistant",
+            parts: [],
+            metadata: { run: { providerId: "anthropic", completedAt: 1_000 } },
+          },
+        ],
+      })
+      await expect(woken()).resolves.toEqual({ kind: "builtin" })
+    })
   })
 })

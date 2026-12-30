@@ -86,10 +86,7 @@ async function loadAgentDeps(): Promise<CommitAgentDeps> {
   ])
   return {
     executeExternal: (prompt, options) => manager.executeOnExternalAgent(prompt, options),
-    cancelExternal: (agentId, sessionId) =>
-      manager.getExternalAgentManager().cancel(agentId, sessionId),
     executeHost: (prompt, options) => remote.executeOnRemoteHostAgent(prompt, options),
-    interruptHost: (runId) => remote.interruptRemoteHostAgent(runId),
     newId: () => crypto.randomUUID(),
   }
 }

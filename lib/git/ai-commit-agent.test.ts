@@ -39,15 +39,37 @@ function deps(overrides: Partial<CommitAgentDeps> = {}): CommitAgentDeps {
   let n = 0
   return {
     executeExternal: jest.fn().mockResolvedValue(result()),
-    cancelExternal: jest.fn().mockResolvedValue(undefined),
     executeHost: jest.fn().mockResolvedValue(result()),
-    interruptHost: jest.fn().mockResolvedValue(undefined),
     newId: () => `id${++n}`,
     ...overrides,
   }
 }
 
 const input = { prompt: "P", systemPrompt: "S" }
+const host = {
+  kind: "host",
+  stamp: { configId: "c", revision: "r", lifecycleGeneration: 1 },
+} as const
+
+/** A Host run in flight, as `executeOnRemoteHostAgent` presents one. */
+function hostRun(stop: () => Promise<void>) {
+  let finish!: (value: ExternalAgentResult) => void
+  let signal: AbortSignal | undefined
+  const cancel = jest.fn(stop)
+  const executeHost: CommitAgentDeps["executeHost"] = (_prompt, options) => {
+    signal = options.signal
+    options.onCancelHandle?.(cancel)
+    return new Promise((resolve) => {
+      finish = resolve
+    })
+  }
+  return {
+    executeHost,
+    cancel,
+    finish: (value: ExternalAgentResult) => finish(value),
+    signal: () => signal,
+  }
+}
 
 describe("commitMessageTarget", () => {
   it("routes a local external agent to the external lane", () => {
@@ -165,17 +187,12 @@ describe("runCommitMessageAgent", () => {
     expect(out).toBe("feat: y")
   })
 
-  it("runs a host configuration on its own chat id and run id", async () => {
+  it("runs a host configuration on a chat id of its own", async () => {
     const d = deps()
-    await runCommitMessageAgent(
-      { kind: "host", stamp: { configId: "c", revision: "r", lifecycleGeneration: 1 } },
-      input,
-      d
-    )
+    await runCommitMessageAgent(host, input, d)
     const [, options] = (d.executeHost as jest.Mock).mock.calls[0]
     expect(options.stamp).toEqual({ configId: "c", revision: "r", lifecycleGeneration: 1 })
     expect(options.chatSessionId).toMatch(/^source-control:commit:/)
-    expect(options.newRunId()).toMatch(/^rer_/)
   })
 
   it("fails when the agent is unavailable", async () => {
@@ -194,11 +211,12 @@ describe("runCommitMessageAgent", () => {
     ).rejects.toThrow("auth")
   })
 
-  it("cancels a local agent's session at once", async () => {
+  it("cancels a local agent at once, also before it has opened a session", async () => {
     const controller = new AbortController()
+    let signal: AbortSignal | undefined
     const d = deps({
       executeExternal: jest.fn((_prompt, options) => {
-        options.onEvent?.(delta("partial", "sess-9"))
+        signal = options.signal
         return new Promise<ExternalAgentResult>(() => {})
       }),
     })
@@ -209,26 +227,23 @@ describe("runCommitMessageAgent", () => {
     )
     controller.abort()
     await expect(run).rejects.toBeInstanceOf(CommitAgentAbortedError)
-    expect(d.cancelExternal).toHaveBeenCalledWith("codex", "sess-9")
+    expect(signal?.aborted).toBe(true)
   })
 
-  it("interrupts a host run by its run id", async () => {
+  // The executor drops a run whose signal fires before it was handed over, so
+  // without the signal a cancelled request still reached the Host.
+  it("gives the Host run its signal and stops it through its own handle", async () => {
     const controller = new AbortController()
-    let runId = ""
-    const d = deps({
-      executeHost: jest.fn((_prompt, options) => {
-        runId = options.newRunId?.() ?? ""
-        return new Promise<ExternalAgentResult>(() => {})
-      }),
-    })
+    const running = hostRun(async () => undefined)
     const run = runCommitMessageAgent(
-      { kind: "host", stamp: { configId: "c", revision: "r", lifecycleGeneration: 1 } },
+      host,
       { ...input, signal: controller.signal },
-      d
+      deps({ executeHost: running.executeHost })
     )
     controller.abort()
     await expect(run).rejects.toBeInstanceOf(CommitAgentAbortedError)
-    expect(d.interruptHost).toHaveBeenCalledWith(runId)
+    expect(running.signal()?.aborted).toBe(true)
+    expect(running.cancel).toHaveBeenCalledTimes(1)
   })
 
   it.each([false, true])(
@@ -236,24 +251,15 @@ describe("runCommitMessageAgent", () => {
     async (settles) => {
       const controller = new AbortController()
       let failCancel!: (error: Error) => void
-      let finishRun!: (value: ExternalAgentResult) => void
       const cancellation = new Promise<void>((_resolve, reject) => {
         failCancel = reject
       })
-      // The old fire-and-forget implementation would otherwise leak this rejection.
-      void cancellation.catch(() => undefined)
-      const d = deps({
-        executeHost: () =>
-          new Promise((resolve) => {
-            finishRun = resolve
-          }),
-        interruptHost: jest.fn(() => cancellation),
-      })
+      const running = hostRun(() => cancellation)
       let settled = false
       const run = runCommitMessageAgent(
-        { kind: "host", stamp: { configId: "c", revision: "r", lifecycleGeneration: 1 } },
+        host,
         { ...input, signal: controller.signal },
-        d
+        deps({ executeHost: running.executeHost })
       )
       void run.then(
         () => {
@@ -267,7 +273,7 @@ describe("runCommitMessageAgent", () => {
       const failure = expect(run).rejects.toBe(error)
       void failure.catch(() => undefined)
       controller.abort()
-      if (settles) finishRun(result({ success: false, error: "cancelled" }))
+      if (settles) running.finish(result({ success: false, error: "cancelled" }))
       await new Promise((resolve) => setImmediate(resolve))
       expect(settled).toBe(false)
       failCancel(error)
@@ -278,21 +284,16 @@ describe("runCommitMessageAgent", () => {
   it("reports cancellation only after a successful interrupt acknowledgement", async () => {
     const controller = new AbortController()
     let confirm!: () => void
-    let finishRun!: (value: ExternalAgentResult) => void
-    const d = deps({
-      executeHost: () =>
-        new Promise((resolve) => {
-          finishRun = resolve
-        }),
-      interruptHost: () =>
+    const running = hostRun(
+      () =>
         new Promise<void>((resolve) => {
           confirm = resolve
-        }),
-    })
+        })
+    )
     const run = runCommitMessageAgent(
-      { kind: "host", stamp: { configId: "c", revision: "r", lifecycleGeneration: 1 } },
+      host,
       { ...input, signal: controller.signal },
-      d
+      deps({ executeHost: running.executeHost })
     )
     let settled = false
     void run.then(
@@ -305,7 +306,7 @@ describe("runCommitMessageAgent", () => {
     )
     const cancelled = expect(run).rejects.toBeInstanceOf(CommitAgentAbortedError)
     controller.abort()
-    finishRun(result())
+    running.finish(result())
     await new Promise((resolve) => setImmediate(resolve))
     expect(settled).toBe(false)
     confirm()
@@ -314,15 +315,17 @@ describe("runCommitMessageAgent", () => {
 
   it("does not issue a stop after a Host run has already finished", async () => {
     const controller = new AbortController()
-    const d = deps()
-    await runCommitMessageAgent(
-      { kind: "host", stamp: { configId: "c", revision: "r", lifecycleGeneration: 1 } },
+    const running = hostRun(async () => undefined)
+    const run = runCommitMessageAgent(
+      host,
       { ...input, signal: controller.signal },
-      d
+      deps({ executeHost: running.executeHost })
     )
+    running.finish(result())
+    await run
     controller.abort()
     await Promise.resolve()
-    expect(d.interruptHost).not.toHaveBeenCalled()
+    expect(running.cancel).not.toHaveBeenCalled()
   })
 
   it("refuses to start when already cancelled", async () => {

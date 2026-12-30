@@ -167,8 +167,8 @@ export async function placeDispatchedAgent(
   cwd: string | undefined,
   manager: HostAgentManager,
   context?: DispatchedAgentContext
-): Promise<void> {
-  if (!isHeadlessHost() && !isTauri()) return
+): Promise<HostAgentPlacement> {
+  if (!isHeadlessHost() && !isTauri()) return { kind: "not-a-host" }
   const input: HostAgentRunInput = {
     agentId,
     ...(cwd ? { cwd } : {}),
@@ -178,7 +178,7 @@ export async function placeDispatchedAgent(
   }
   // A refusal or failed placement must stop dispatch before the caller starts
   // an agent.
-  await ensureHostAgentPlacement(input, manager, {
+  return ensureHostAgentPlacement(input, manager, {
     ...defaultHostAgentPlacementSources(),
     isHost: () => true,
   })

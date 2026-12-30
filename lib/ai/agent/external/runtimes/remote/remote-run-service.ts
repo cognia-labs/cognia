@@ -33,12 +33,21 @@ import {
   type PersonalEgressContext,
 } from "@/lib/execution/personal-egress"
 import { z } from "zod"
+import { sha256Hex } from "@cognia/agent-contracts/session-operations"
+import {
+  TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
+  createTurnAccumulator,
+  isDeliveryUncertain,
+  type TurnAccumulator,
+} from "@cognia/agent-runtime-kit/turn-accumulator"
+import { stableJson } from "@/lib/utils/stable-json"
 import type { ExternalAgentManager } from "../../manager"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { publishHostEventStrict } from "@/lib/companion/host-event-publisher"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import type {
   AcpConfigOption,
+  AcpContentBlock,
   AcpElicitationResponse,
   AcpMcpServerConfig,
   AcpPermissionOption,
@@ -98,11 +107,32 @@ export const DECISION_TIMEOUT_MS = 120_000
 export const REMOTE_RUN_HEARTBEAT_MS = 10_000
 
 /**
- * Waits between attempts to publish one frame. A frame that still fails is
- * given up and becomes a gap the client can see; the frames behind it wait for
- * the attempts, so the order on the bus holds.
+ * Waits between attempts while the bus refuses a run's frames. One ladder per
+ * outage, not per frame: once it is spent, the frame is given up and becomes a
+ * gap the client can see, and every frame behind it gets a single attempt until
+ * one arrives. Otherwise each lost delta would add the whole ladder to the wait
+ * of the decision or the terminal frame queued behind it.
  */
 export const FRAME_PUBLISH_RETRY_DELAYS_MS: readonly number[] = [250, 1_000, 4_000]
+
+/**
+ * How many frames may wait behind a stalled bus before the queue folds text
+ * deltas into the last waiting one, as it does whenever an attempt has failed.
+ */
+const COALESCE_BACKLOG_FRAMES = 64
+
+/**
+ * Most frames one run queues. Past it the oldest waiting frame that is not a
+ * question, an answer to a request or the end of the run is dropped; its `seq`
+ * stays unused, which is how the client learns that something is missing.
+ */
+export const MAX_QUEUED_FRAMES = 512
+
+/**
+ * Longest answer the terminal frame repeats. A longer one stays on the Host,
+ * whose `runStatus` returns it in full.
+ */
+export const TERMINAL_RESPONSE_CHARS = 65_536
 
 /**
  * When the terminal frame is published again after the run settled. Same
@@ -288,6 +318,11 @@ export interface RemoteRunFrame {
   /** Present on `failed`. Never carries a stack or a host path. */
   error?: string
   /**
+   * Beside `error`, the failure's stable code when it has one. A client must
+   * not send a `turn_incomplete` or `turn_delivery_uncertain` turn again.
+   */
+  errorCode?: string
+  /**
    * Set on the one frame that reports which of the run's images the agent was
    * not handed. Like `operationResult`, its `event` is only a carrier.
    */
@@ -301,6 +336,18 @@ export interface RemoteRunFrame {
   heartbeat?: { seq: number }
   /** On the terminal frame: the turn's token usage as the Host's manager settled it. */
   tokenUsage?: ExternalAgentTokenUsage
+  /**
+   * On the terminal frame: the assistant's answer as the Host settled it, also
+   * for an agent that reports it only as its result. Absent when there was none.
+   */
+  finalResponse?: string
+  /** The answer is longer than a frame repeats; `runStatus` has it. */
+  finalResponseOmitted?: true
+  /**
+   * Set on the one frame that says this turn runs without Cognia's own tools
+   * because the Host could not offer them. Its `event` is only a carrier.
+   */
+  toolsUnavailable?: true
   /** Bounded ledger identities only. File metadata and bodies remain on the owning Host. */
   workspace?: RemoteRunWorkspace
   workspaceUnavailable?:
@@ -335,6 +382,17 @@ interface RemoteRunWorkspaceLease extends RemoteRunWorkspace {
 export type RemoteRunStart =
   | { started: true; runId: string; agentId: string }
   | { started: false; refusal: RunAdmissionRefusal }
+
+/**
+ * What a stop request achieved.
+ *
+ * - `requested`: the run was live and was told to stop. How it ended is on its
+ *   terminal frame, not in this answer.
+ * - `finished`: the run had already ended; its terminal frame stands.
+ * - `unconfirmed`: this Host cannot speak for the run. It does not know it, a
+ *   restart lost it, or it belongs to another device.
+ */
+export type RemoteRunCancelOutcome = "requested" | "finished" | "unconfirmed"
 
 // ---------------------------------------------------------------------------
 // Run + decision state
@@ -376,6 +434,7 @@ export interface RemoteExternalRunOutcomeSnapshot {
   state: "running" | "completed" | "failed" | "cancelled" | "unknown"
   seq: number
   error?: string
+  errorCode?: string
   finalResponse?: string
   finalResponseTruncated?: true
   tokenUsage?: ExternalAgentTokenUsage
@@ -420,11 +479,14 @@ interface RecordedRunOutcome {
   state: "completed" | "failed" | "cancelled" | "unknown"
   seq: number
   error?: string
+  errorCode?: string
   finalResponse?: string
   finalResponseTruncated?: true
   tokenUsage?: ExternalAgentTokenUsage
   settledAt: number
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
+  /** What the run was asked to do ({@link requestDigest}), so a resend is told from a reuse. */
+  requestDigest?: string
 }
 
 const MAX_PERSISTED_OUTCOMES_PER_SESSION = 20
@@ -432,15 +494,24 @@ const MAX_PERSISTED_OUTCOMES_PER_SESSION = 20
 // answer can be recovered in full when the other recent turns are small.
 const SESSION_RESPONSE_CHARS = 65_536 * MAX_PERSISTED_OUTCOMES_PER_SESSION
 
-const recentRunOutcomes = new Map<string, RecordedRunOutcome>()
+interface RecentRun {
+  outcome: RecordedRunOutcome
+  /** What the start request was answered with, for an identical resend. */
+  receipt: RemoteRunStart
+  /** Published again for an identical resend, whose sender may have lost it. */
+  terminalFrame?: RemoteRunFrame
+}
 
-function recordSettledOutcome(entry: RecordedRunOutcome): void {
-  const cutoff = entry.settledAt - RECENT_OUTCOME_TTL_MS
+const recentRunOutcomes = new Map<string, RecentRun>()
+
+function recordSettledOutcome(entry: RecentRun): void {
+  const { runId, settledAt } = entry.outcome
+  const cutoff = settledAt - RECENT_OUTCOME_TTL_MS
   for (const [id, existing] of recentRunOutcomes) {
-    if (existing.settledAt < cutoff) recentRunOutcomes.delete(id)
+    if (existing.outcome.settledAt < cutoff) recentRunOutcomes.delete(id)
   }
-  recentRunOutcomes.delete(entry.runId)
-  recentRunOutcomes.set(entry.runId, entry)
+  recentRunOutcomes.delete(runId)
+  recentRunOutcomes.set(runId, entry)
   while (recentRunOutcomes.size > RECENT_OUTCOME_MAX) {
     const oldest = recentRunOutcomes.keys().next().value
     if (!oldest) break
@@ -454,6 +525,12 @@ export interface PersistedSessionOwnerRecord {
   chatSessionId: string
   deviceId?: string
   revision: string
+  /**
+   * When a turn last ran on this session. A background wake continues the
+   * session with the newest one, so only a turn sets it: owning a session, or
+   * forking one, is not using it.
+   */
+  usedAt?: number
 }
 
 interface ActiveRun {
@@ -465,8 +542,11 @@ interface ActiveRun {
   seq: number
   /** The highest `seq` whose publish has finished, delivered or given up. */
   sentSeq?: number
-  /** Liveness for the client while the run is active. */
+  delivery: RunDelivery
+  /** Liveness for the client until the terminal frame is on its way. */
   heartbeat?: ReturnType<typeof setInterval>
+  /** {@link RecordedRunOutcome.requestDigest}; absent on a session watch. */
+  requestDigest?: string
   /** The usage the manager settled the turn with, for the terminal frame. */
   tokenUsage?: ExternalAgentTokenUsage
   /** Set by whichever path ends the run first; the fence for the rest. */
@@ -475,19 +555,14 @@ interface ActiveRun {
   /** The turn was asked to run on a Cognia model (a gateway task). */
   cogniaBound: boolean
   cancel?: () => void
-  /**
-   * The tail of this run's publish chain. Frames are appended to it rather
-   * than published concurrently, because two in-flight publishes can reach the
-   * bus in either order and the client drops any frame whose `seq` it has
-   * already passed — so an overtaken frame would be lost, not reordered.
-   */
-  publishing: Promise<void>
+  /** The executor has returned, so a stop request can no longer reach it. */
+  executorReturned?: boolean
   workspace?: RemoteRunWorkspaceLease
-  workspacePending?: boolean
-  execution?: Promise<void>
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
-  finalResponse?: string
-  finalResponseTruncated?: true
+  /** What the turn's events said: its answer and usage when no result settles them. */
+  reply: TurnAccumulator
+  /** The manager's own final answer, which wins over the streamed text. */
+  settledResponse?: string
   refusedPlace?: RefusedRunPlace
   finalOutcome?: "completed" | "failed" | "cancelled"
   executorStop?: Promise<void>
@@ -506,6 +581,9 @@ interface StartingRunEntry {
   agentId: string
   deviceId?: string
   cancelled: boolean
+  requestDigest: string
+  /** Shared by an identical resend that arrives before the run is accepted. */
+  receipt: Promise<RemoteRunStart>
 }
 const startingRuns = new Map<string, StartingRunEntry>()
 const decisions = new Map<string, PendingDecision>()
@@ -585,6 +663,12 @@ export interface RemoteRunDeps {
    */
   startHostToolHost?: (input: {
     run: ActiveRun
+    /**
+     * The Host execution run issued for this turn. Its authority, history
+     * readers and tool journal are keyed by it; `run.runId` is only the
+     * client's correlation id and names no run on this Host.
+     */
+    executionRunId: string
     agentId: string
     config: ExternalAgentConfig
     workingDirectory?: string
@@ -721,7 +805,11 @@ export interface ExternalRunManager extends Partial<
     sessionId: string,
     response: AcpPermissionResponse
   ): Promise<void>
-  respondToElicitation(agentId: string, response: AcpElicitationResponse): Promise<void>
+  respondToElicitation(
+    agentId: string,
+    response: AcpElicitationResponse,
+    sessionId?: string
+  ): Promise<void>
   /**
    * What the session's agent offers on its model and thinking axes. Optional
    * so a manager without it simply reports nothing, which the client renders
@@ -750,6 +838,7 @@ export interface ExternalRunManager extends Partial<
 
 async function defaultStartHostToolHost(input: {
   run: ActiveRun
+  executionRunId: string
   agentId: string
   config: ExternalAgentConfig
   workingDirectory?: string
@@ -794,7 +883,7 @@ async function defaultStartHostToolHost(input: {
     externalRuntimeId: input.agentId,
     personalCredentialContext: {
       sessionId: input.run.chatSessionId,
-      executionRunId: input.run.runId,
+      executionRunId: input.executionRunId,
       externalEngine: true,
     },
     ...(input.workingDirectory ? { cwdOverride: input.workingDirectory } : {}),
@@ -824,9 +913,9 @@ async function defaultStartHostToolHost(input: {
         : {}),
       close: () => host.close(),
     }
-  } catch {
+  } catch (error) {
     await host.close().catch(() => undefined)
-    return null
+    throw error
   }
 }
 
@@ -963,7 +1052,7 @@ export async function defaultPersistSessionOwner(
         [key]: {
           ...(record.deviceId ? { deviceId: record.deviceId } : {}),
           revision: record.revision,
-          updatedAt: deps.now(),
+          updatedAt: record.usedAt ?? current[key]?.updatedAt ?? 0,
         },
       }
     })
@@ -1297,107 +1386,233 @@ export function __resetRemoteRunStateForTests(): void {
 // ---------------------------------------------------------------------------
 
 /**
- * Publish one frame, in `seq` order.
+ * Queue one frame for the bus, in `seq` order.
  *
- * The sequence is assigned synchronously, but the publish itself is appended
- * to the run's chain rather than started immediately: the bus is reached over
- * a transport that does not promise to deliver two concurrent sends in the
- * order they were made, so the order has to hold on this side.
+ * Frames go out one at a time: the bus is reached over a transport that does
+ * not promise to deliver two concurrent sends in the order they were made, and
+ * the client drops a frame whose `seq` it has already passed.
  *
- * A failed publish is retried ({@link FRAME_PUBLISH_RETRY_DELAYS_MS}) before
- * the chain moves on: the bus only replays what reached it, and a frame lost
- * here is a hole in the reply, or, for the terminal frame, a turn that never
- * ends on the client.
+ * The bus only replays what reached it, so a refused publish is retried
+ * ({@link FRAME_PUBLISH_RETRY_DELAYS_MS}). While it is refusing, text deltas
+ * join the last waiting frame instead of queueing behind it.
  *
- * Returns the promise for THIS frame; a rejection (every attempt failed) is
- * the caller's to handle. The chain itself absorbs the failure so one
- * unpublishable frame does not poison every later one, including the terminal
- * frame.
+ * Returns the promise for THIS frame; it rejects when the frame was given up,
+ * and may be ignored by a caller that has nothing to do about that.
  */
 function emit(
   run: ActiveRun,
   event: ExternalAgentEvent,
-  terminal?: RemoteRunFrame["terminal"],
-  error?: string,
-  operationResult?: RemoteRunFrame["operationResult"],
-  attachmentsWithheld?: RemoteRunFrame["attachmentsWithheld"]
+  extra: Pick<RemoteRunFrame, "operationResult" | "attachmentsWithheld" | "toolsUnavailable"> = {}
 ): Promise<void> {
-  return publishInOrder(
-    run,
-    nextFrame(run, event, terminal, error, operationResult, attachmentsWithheld)
-  )
-}
-
-function nextFrame(
-  run: ActiveRun,
-  event: ExternalAgentEvent,
-  terminal?: RemoteRunFrame["terminal"],
-  error?: string,
-  operationResult?: RemoteRunFrame["operationResult"],
-  attachmentsWithheld?: RemoteRunFrame["attachmentsWithheld"]
-): RemoteRunFrame {
+  const { queue, failures } = run.delivery
+  const last = queue.at(-1)
+  if (
+    last &&
+    !last.attempted &&
+    (failures > 0 || queue.length > COALESCE_BACKLOG_FRAMES) &&
+    Object.keys(extra).length === 0 &&
+    isPlainFrame(last.frame)
+  ) {
+    const merged = mergeDeltas(last.frame.event, event)
+    if (merged) {
+      last.frame = { ...last.frame, event: merged }
+      return last.delivered
+    }
+  }
   run.seq += 1
-  return {
+  return enqueueFrame(run, {
     runId: run.runId,
     chatSessionId: run.chatSessionId,
     seq: run.seq,
     event,
-    ...(terminal ? { terminal } : {}),
-    ...(error ? { error } : {}),
-    ...(operationResult ? { operationResult } : {}),
-    ...(attachmentsWithheld ? { attachmentsWithheld } : {}),
-    ...(terminal && run.tokenUsage ? { tokenUsage: run.tokenUsage } : {}),
-    ...(terminal && run.workspace && !run.workspaceUnavailable
-      ? {
-          workspace: {
-            ...(run.workspace.bundleTurnId ? { bundleTurnId: run.workspace.bundleTurnId } : {}),
-            runs: run.workspace.runs,
-          },
+    ...extra,
+  })
+}
+
+/** The event of a frame whose meaning is in its other fields. */
+function carrierEvent(): Extract<ExternalAgentEvent, { type: "progress" }> {
+  return { type: "progress", timestamp: new Date(deps.now()), message: "", progress: 0 }
+}
+
+interface QueuedFrame {
+  frame: RemoteRunFrame
+  /** Sent at least once. It may have arrived, so its content is fixed. */
+  attempted: boolean
+  delivered: Promise<void>
+  resolve: () => void
+  reject: (error: unknown) => void
+}
+
+interface RunDelivery {
+  queue: QueuedFrame[]
+  pumping: boolean
+  /** Refused attempts since the bus last took something, whichever frame they were for. */
+  failures: number
+  /** Questions whose frame was given up, asked again once the bus answers. */
+  lostDecisions: Set<string>
+}
+
+function newRunDelivery(): RunDelivery {
+  return { queue: [], pumping: false, failures: 0, lostDecisions: new Set() }
+}
+
+/** A frame that is only its event, so another event of the same text may join it. */
+function isPlainFrame(frame: RemoteRunFrame): boolean {
+  return !(
+    frame.terminal ||
+    frame.operationResult ||
+    frame.attachmentsWithheld ||
+    frame.toolsUnavailable
+  )
+}
+
+/** A text block that says nothing beside its text, such as annotations. */
+function isBareText(block: AcpContentBlock): block is Extract<AcpContentBlock, { type: "text" }> {
+  return (
+    block.type === "text" && Object.keys(block).every((key) => key === "type" || key === "text")
+  )
+}
+
+/** Two successive pieces of one text as a single event, or `null` when they are not that. */
+function mergeDeltas(
+  held: ExternalAgentEvent,
+  next: ExternalAgentEvent
+): ExternalAgentEvent | null {
+  if (held.sessionId !== next.sessionId || held.delivery !== next.delivery) return null
+  const timestamp = next.timestamp
+  if (held.type === "message_delta" && next.type === "message_delta") {
+    return held.delta.type === next.delta.type &&
+      held.messageId === next.messageId &&
+      held.role === next.role &&
+      !held.content &&
+      !next.content
+      ? { ...held, timestamp, delta: { ...held.delta, text: held.delta.text + next.delta.text } }
+      : null
+  }
+  if (held.type === "thinking" && next.type === "thinking") {
+    return held.messageId === next.messageId && !held.content && !next.content
+      ? { ...held, timestamp, thinking: held.thinking + next.thinking }
+      : null
+  }
+  if (held.type === "commentary_delta" && next.type === "commentary_delta") {
+    return held.messageId === next.messageId && held.source === next.source && !held.done
+      ? { ...held, ...next, text: held.text + next.text }
+      : null
+  }
+  if (held.type === "content_block_delta" && next.type === "content_block_delta") {
+    return held.messageId === next.messageId &&
+      held.role === next.role &&
+      held.channel === next.channel &&
+      isBareText(held.block) &&
+      isBareText(next.block)
+      ? { ...held, timestamp, block: { type: "text", text: held.block.text + next.block.text } }
+      : null
+  }
+  if (held.type === "tool_use_delta" && next.type === "tool_use_delta") {
+    return held.toolUseId === next.toolUseId
+      ? { ...held, timestamp, delta: held.delta + next.delta }
+      : null
+  }
+  return null
+}
+
+/** The question a frame asks, for a frame that asks one. */
+function decisionIdOf(runId: string, event: ExternalAgentEvent): string | undefined {
+  if (!asksForDecision(event)) return undefined
+  const requestId = decisionRequestId(event)
+  return requestId ? remoteDecisionId(runId, requestId) : undefined
+}
+
+function enqueueFrame(run: ActiveRun, frame: RemoteRunFrame): Promise<void> {
+  const { queue } = run.delivery
+  if (queue.length >= MAX_QUEUED_FRAMES) {
+    const oldest = queue.findIndex(
+      (entry) =>
+        !entry.attempted && isPlainFrame(entry.frame) && !decisionIdOf(run.runId, entry.frame.event)
+    )
+    if (oldest >= 0) {
+      const [dropped] = queue.splice(oldest, 1)
+      dropped.reject(new Error("The frame was dropped because the event bus is not taking frames"))
+    }
+  }
+  let resolve!: () => void
+  let reject!: (error: unknown) => void
+  const delivered = new Promise<void>((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  // An unhandled rejection ends a headless Host.
+  void delivered.catch(() => undefined)
+  queue.push({ frame, attempted: false, delivered, resolve, reject })
+  if (!run.delivery.pumping) void pumpFrames(run)
+  return delivered
+}
+
+async function pumpFrames(run: ActiveRun): Promise<void> {
+  const { delivery } = run
+  delivery.pumping = true
+  try {
+    for (let head = delivery.queue[0]; head; head = delivery.queue[0]) {
+      head.attempted = true
+      let refused: unknown
+      let arrived = false
+      try {
+        await deps.publish(EXTERNAL_RUN_EVENT_TOPIC, head.frame)
+        arrived = true
+      } catch (error) {
+        refused = error
+      }
+      if (!arrived) {
+        const delay = FRAME_PUBLISH_RETRY_DELAYS_MS[delivery.failures]
+        delivery.failures += 1
+        if (delay !== undefined) {
+          await deps.sleep(delay)
+          continue
         }
-      : {}),
-    ...(terminal && run.workspaceUnavailable
-      ? { workspaceUnavailable: run.workspaceUnavailable }
-      : {}),
-    ...(terminal === "failed" && run.refusedPlace ? { refusedPlace: run.refusedPlace } : {}),
+      }
+      delivery.queue.shift()
+      run.sentSeq = Math.max(run.sentSeq ?? 0, head.frame.seq)
+      if (arrived) {
+        delivery.failures = 0
+        head.resolve()
+        askLostDecisionsAgain(run)
+      } else {
+        const lost = decisionIdOf(run.runId, head.frame.event)
+        if (lost) delivery.lostDecisions.add(lost)
+        head.reject(refused)
+      }
+    }
+  } finally {
+    delivery.pumping = false
   }
 }
 
-function publishInOrder(run: ActiveRun, frame: RemoteRunFrame): Promise<void> {
-  const published = run.publishing.then(() =>
-    publishFrame(frame).finally(() => {
-      run.sentSeq = Math.max(run.sentSeq ?? 0, frame.seq)
-    })
-  )
-  run.publishing = published.catch(() => undefined)
-  return published
-}
-
-async function publishFrame(frame: RemoteRunFrame): Promise<void> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await deps.publish(EXTERNAL_RUN_EVENT_TOPIC, frame)
-      return
-    } catch (error) {
-      const delay = FRAME_PUBLISH_RETRY_DELAYS_MS[attempt]
-      if (delay === undefined) throw error
-      await deps.sleep(delay)
-    }
+/**
+ * Ask the questions whose frames never reached the bus again, under a new
+ * `seq`: the agent is waiting on them, and by now the client may have passed
+ * the old one. One that was answered or expired meanwhile is not asked.
+ */
+function askLostDecisionsAgain(run: ActiveRun): void {
+  const lost = [...run.delivery.lostDecisions]
+  run.delivery.lostDecisions.clear()
+  for (const id of lost) {
+    const decision = decisions.get(id)
+    if (decision) void emit(run, decision.event)
   }
 }
 
 /**
  * Tell the client, every {@link REMOTE_RUN_HEARTBEAT_MS}, that this run is
- * still active and how far its frames have gone. Outside the publish chain on
+ * still active and how far its frames have gone. Outside the frame queue on
  * purpose: a heartbeat is about the publish path being alive, and one stuck
  * behind a retrying frame would say nothing new. One in flight at a time.
+ *
+ * It goes on while the workspace of a finished turn is being captured, which
+ * can take longer than the silence a client reads as a lost Host.
  */
 function startHeartbeat(run: ActiveRun): void {
   let inFlight = false
   const timer = setInterval(() => {
-    if (run.settled) {
-      clearInterval(timer)
-      return
-    }
     if (inFlight) return
     inFlight = true
     const frame: RemoteRunFrame = {
@@ -1405,11 +1620,20 @@ function startHeartbeat(run: ActiveRun): void {
       chatSessionId: run.chatSessionId,
       seq: 0,
       heartbeat: { seq: run.sentSeq ?? 0 },
-      event: { type: "progress", timestamp: new Date(deps.now()), message: "", progress: 0 },
+      event: carrierEvent(),
     }
     void deps
       .publish(EXTERNAL_RUN_EVENT_TOPIC, frame)
-      .catch(() => undefined)
+      .then(
+        () => {
+          // An agent blocked on a lost question sends nothing else, so this is
+          // where the Host learns that the bus takes frames again.
+          if (run.delivery.pumping) return
+          run.delivery.failures = 0
+          askLostDecisionsAgain(run)
+        },
+        () => undefined
+      )
       .finally(() => {
         inFlight = false
       })
@@ -1476,7 +1700,9 @@ async function reportSessionModels(run: ActiveRun, manager: ExternalRunManager):
       surface.data
     )
     if (configOptions.length === 0) return
-    await emit(run, {
+    // Not awaited: the queue keeps it ahead of the terminal frame, and the end
+    // of the turn does not wait for a bus that is down.
+    void emit(run, {
       type: "config_options_update",
       sessionId,
       timestamp: new Date(deps.now()),
@@ -1511,23 +1737,25 @@ const TERMINAL_REASON = {
  * for one run. The lease is released here and only here.
  *
  * The release is in a `finally` because it is the only thing that can undo it:
- * the run is already out of `runs`, so a throw from the terminal publish would
- * leave the revision leased by a run nobody can reach, and
- * `collectExternalAgentConfigRevisions` never collects a leased revision.
+ * the run is already out of `runs`, so a throw would leave the revision leased
+ * by a run nobody can reach, and `collectExternalAgentConfigRevisions` never
+ * collects a leased revision. The terminal frame is queued after it, so a bus
+ * that takes nothing holds up neither the lease nor the end of the run.
  */
 async function settle(
   run: ActiveRun,
   terminal: Exclude<RemoteRunFrame["terminal"], undefined>,
-  error?: string
+  error?: string,
+  errorCode?: string
 ): Promise<"completed" | "failed" | "cancelled"> {
   if (run.settled) return run.finalOutcome ?? terminal
   run.settled = true
-  if (run.heartbeat) clearInterval(run.heartbeat)
-  releaseDecisionsForRun(run.runId, "abandoned")
+  releaseDecisionsForRun(run.runId)
   // Keep `run` in `runs` while `workspace.settle(...)` runs so `runStatus`
   // queries never observe a transient `"unknown"` window that unlocks blind Retry.
   // `run.settled = true` already fences duplicate settles and late frames.
   let finalTerminal: "completed" | "failed" | "cancelled" = terminal
+  let frame: RemoteRunFrame | undefined
   try {
     let finalError = error
     if (run.workspace) {
@@ -1544,55 +1772,105 @@ async function settle(
       }
     }
     run.finalOutcome = finalTerminal
-    // A synthesized `session_end` rather than whatever the adapter last said.
-    // The adapter emits one only on the paths it knows about — a thrown
-    // execute, an abort and a dropped connection all end the turn without it —
-    // so the client would otherwise have to infer the ending from silence.
-    const frame = nextFrame(
-      run,
-      {
-        type: "session_end",
-        sessionId: run.externalSessionId,
-        timestamp: new Date(deps.now()),
-        reason: TERMINAL_REASON[finalTerminal],
-        ...(finalError ? { error: finalError } : {}),
-      },
-      finalTerminal,
-      finalError
-    )
-    const outcomeRecord: RecordedRunOutcome = {
+    run.seq += 1
+    const tokenUsage = run.tokenUsage ?? run.reply.usage()
+    const outcome: RecordedRunOutcome = {
       runId: run.runId,
       chatSessionId: run.chatSessionId,
       agentId: run.agentId,
       ...(run.deviceId ? { deviceId: run.deviceId } : {}),
       ...(run.externalSessionId ? { externalSessionId: run.externalSessionId } : {}),
       state: finalTerminal,
-      seq: frame.seq,
+      seq: run.seq,
       ...(finalError ? { error: finalError } : {}),
-      ...(run.finalResponseTruncated ? { finalResponseTruncated: true as const } : {}),
-      ...(run.finalResponse !== undefined ? { finalResponse: run.finalResponse } : {}),
-      ...(run.tokenUsage ? { tokenUsage: run.tokenUsage } : {}),
+      ...(errorCode ? { errorCode } : {}),
+      ...boundedResponse(run),
+      ...(tokenUsage ? { tokenUsage } : {}),
       settledAt: deps.now(),
       ...(run.workspaceUnavailable ? { workspaceUnavailable: run.workspaceUnavailable } : {}),
+      ...(run.requestDigest ? { requestDigest: run.requestDigest } : {}),
     }
-    recordSettledOutcome(outcomeRecord)
+    frame = {
+      ...terminalFrameOf(outcome, finalTerminal),
+      ...(run.workspace && !run.workspaceUnavailable
+        ? {
+            workspace: {
+              ...(run.workspace.bundleTurnId ? { bundleTurnId: run.workspace.bundleTurnId } : {}),
+              runs: run.workspace.runs,
+            },
+          }
+        : {}),
+      ...(finalTerminal === "failed" && run.refusedPlace ? { refusedPlace: run.refusedPlace } : {}),
+    }
+    recordSettledOutcome({
+      outcome,
+      receipt: { started: true, runId: run.runId, agentId: run.agentId },
+      terminalFrame: frame,
+    })
     if (runs.get(run.runId) === run) {
       runs.delete(run.runId)
     }
-    await deps.persistRunOutcome(outcomeRecord).catch(() => undefined)
-    const published = publishInOrder(run, frame)
-    // After the first attempt has finished, so a copy never overtakes the
-    // frames queued ahead of the original.
-    void published.catch(() => undefined).finally(() => retransmitTerminal(frame))
-    await published
+    await deps.persistRunOutcome(outcome).catch(() => undefined)
   } finally {
+    if (run.heartbeat) clearInterval(run.heartbeat)
     if (runs.get(run.runId) === run) {
       runs.delete(run.runId)
     }
     await deps.release(run.runId)
     emitHostExternalTurnEnded(run.chatSessionId)
   }
+  const terminalFrame = frame
+  // After the first attempt has finished, so a copy never overtakes the frames
+  // queued ahead of the original.
+  void enqueueFrame(run, terminalFrame)
+    .catch(() => undefined)
+    .finally(() => retransmitTerminal(terminalFrame))
   return finalTerminal
+}
+
+/** What the run answered so far, within what one session keeps for its runs. */
+function boundedResponse(
+  run: ActiveRun
+): Pick<RecordedRunOutcome, "finalResponse" | "finalResponseTruncated"> {
+  const text = run.settledResponse ?? run.reply.text
+  if (!text) return {}
+  return text.length > SESSION_RESPONSE_CHARS
+    ? { finalResponse: text.slice(0, SESSION_RESPONSE_CHARS), finalResponseTruncated: true }
+    : { finalResponse: text }
+}
+
+/**
+ * The frame that ends a run, from the record its outcome is kept in.
+ *
+ * Its `session_end` is synthesized rather than whatever the adapter last said.
+ * The adapter emits one only on the paths it knows about, and a thrown execute,
+ * an abort and a dropped connection all end the turn without it.
+ */
+function terminalFrameOf(
+  outcome: RecordedRunOutcome,
+  terminal: NonNullable<RemoteRunFrame["terminal"]>
+): RemoteRunFrame {
+  const answer = outcome.finalResponse
+  const repeats = answer !== undefined && answer.length <= TERMINAL_RESPONSE_CHARS
+  return {
+    runId: outcome.runId,
+    chatSessionId: outcome.chatSessionId,
+    seq: Math.max(outcome.seq, 1),
+    event: {
+      type: "session_end",
+      sessionId: outcome.externalSessionId,
+      timestamp: new Date(outcome.settledAt),
+      reason: TERMINAL_REASON[terminal],
+      ...(outcome.error ? { error: outcome.error } : {}),
+    },
+    terminal,
+    ...(outcome.error ? { error: outcome.error } : {}),
+    ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
+    ...(outcome.tokenUsage ? { tokenUsage: outcome.tokenUsage } : {}),
+    ...(outcome.workspaceUnavailable ? { workspaceUnavailable: outcome.workspaceUnavailable } : {}),
+    ...(repeats ? { finalResponse: answer } : {}),
+    ...(answer !== undefined && !repeats ? { finalResponseOmitted: true as const } : {}),
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1604,6 +1882,31 @@ export function remoteDecisionId(runId: string, responseRequestId: string): stri
   return `${runId}:${responseRequestId}`
 }
 
+/** Whether the event asks something the client has to answer. */
+function asksForDecision(event: ExternalAgentEvent): boolean {
+  return (
+    event.type === "permission_request" ||
+    event.type === "elicitation_request" ||
+    (event.type === "async_questions" && Boolean(event.requestId))
+  )
+}
+
+/** The id the adapter waits on for a question {@link asksForDecision} names. */
+function decisionRequestId(event: ExternalAgentEvent): string {
+  if (event.type === "async_questions") return event.requestId ?? ""
+  const request = (event as { request?: { requestId?: string; id?: string } }).request
+  return (event.type === "permission_request" && request?.requestId) || request?.id || ""
+}
+
+/** Hold a question the event asks, or drop the one it says was answered. */
+function trackDecision(run: ActiveRun, event: ExternalAgentEvent): void {
+  if (asksForDecision(event)) registerDecision(run, event)
+  else if (event.type === "permission_response" && event.response?.requestId)
+    forget(remoteDecisionId(run.runId, event.response.requestId))
+  else if (event.type === "elicitation_complete" && event.elicitationId)
+    forget(remoteDecisionId(run.runId, event.elicitationId))
+}
+
 function registerDecision(run: ActiveRun, event: ExternalAgentEvent): void {
   const kind: PendingDecision["kind"] =
     event.type === "permission_request"
@@ -1612,12 +1915,7 @@ function registerDecision(run: ActiveRun, event: ExternalAgentEvent): void {
         ? "question"
         : "elicitation"
   const request = (event as { request?: Record<string, unknown> }).request
-  const responseRequestId =
-    kind === "permission"
-      ? (request?.requestId as string) || (request?.id as string) || ""
-      : kind === "question"
-        ? ((event as { requestId?: string }).requestId ?? "")
-        : (request?.id as string) || ""
+  const responseRequestId = decisionRequestId(event)
   if (!responseRequestId) return
 
   const externalSessionId =
@@ -1676,7 +1974,7 @@ function forget(id: string): PendingDecision | undefined {
   return decision
 }
 
-function releaseDecisionsForRun(runId: string, _reason: "abandoned"): void {
+function releaseDecisionsForRun(runId: string): void {
   for (const [id, decision] of decisions) {
     if (decision.runId !== runId) continue
     if (decision.timer) clearTimeout(decision.timer)
@@ -1720,10 +2018,11 @@ async function expireDecision(id: string): Promise<void> {
         granted: false,
       })
     } else {
-      await manager.respondToElicitation(decision.agentId, {
-        requestId: decision.responseRequestId,
-        action: "cancel",
-      })
+      await manager.respondToElicitation(
+        decision.agentId,
+        { requestId: decision.responseRequestId, action: "cancel" },
+        decision.externalSessionId || undefined
+      )
     }
   } catch {
     // The agent is usually already gone — that is often WHY nobody answered.
@@ -1817,10 +2116,11 @@ async function deliverDecision(
     if (held.reply) held.reply(response)
     else await manager.respondToPermission(held.agentId, held.externalSessionId, response)
   } else {
-    await manager.respondToElicitation(held.agentId, {
-      ...(input.elicitation ?? { action: "cancel" }),
-      requestId: held.responseRequestId,
-    })
+    await manager.respondToElicitation(
+      held.agentId,
+      { ...(input.elicitation ?? { action: "cancel" }), requestId: held.responseRequestId },
+      held.externalSessionId || undefined
+    )
   }
 }
 
@@ -1828,17 +2128,6 @@ async function deliverDecision(
 // The run
 // ---------------------------------------------------------------------------
 
-/**
- * Admit, mount and start a turn. Resolves as soon as the run is *accepted* —
- * the turn itself streams over the event topic, because a client that had to
- * hold an RPC open for the whole turn would lose it to any reconnect.
- *
- * A `runId` already streaming is refused rather than replaced. The id is the
- * client's only handle on the turn, and both runs would share it: the first to
- * settle would delete the other's entry from `runs` and release the lease it
- * is still executing under, after which its cancel answers "nothing to stop"
- * and its revision is collectable out from under it.
- */
 /**
  * The run's staged images this Host's agent can see, after telling the client
  * about the rest.
@@ -1855,18 +2144,11 @@ async function deliverableRunImages(
   staged: readonly RemoteRunAttachment[]
 ): Promise<ExternalAgentImageContent[]> {
   if (staged.length === 0) return []
-  const withheld = (frame: RemoteAttachmentsWithheldFrame) =>
-    emit(
-      run,
-      { type: "progress", timestamp: new Date(deps.now()), message: "", progress: 0 },
-      undefined,
-      undefined,
-      undefined,
-      frame
-    ).catch(() => undefined)
+  const withheld = (attachmentsWithheld: RemoteAttachmentsWithheldFrame) =>
+    void emit(run, carrierEvent(), { attachmentsWithheld })
   const images = await deps.loadAttachments(request.runId, staged, request.callerDeviceId)
   if (!images) {
-    await withheld({ reason: "upload", count: staged.length })
+    withheld({ reason: "upload", count: staged.length })
     return []
   }
   if (!manager.resolvePromptAttachments) return images
@@ -1878,23 +2160,86 @@ async function deliverableRunImages(
     ...(request.model ? { model: request.model } : {}),
     ...(request.cogniaModel !== undefined ? { cogniaModel: request.cogniaModel } : {}),
   })
-  if (verdict.withheld) await withheld(verdict.withheld)
+  if (verdict.withheld) withheld(verdict.withheld)
   return verdict.delivered
 }
 
+/** Everything a start request asks for, except the id it is asked under. */
+function requestDigest(request: RemoteRunRequest): string {
+  const { runId: _runId, ...asked } = request
+  return sha256Hex(stableJson(asked))
+}
+
+/**
+ * Admit, mount and start a turn. Resolves as soon as the run is *accepted* —
+ * the turn itself streams over the event topic, because a client that had to
+ * hold an RPC open for the whole turn would lose it to any reconnect.
+ *
+ * One `runId` executes at most once. The same request sent again, by a client
+ * that lost the answer, gets the receipt of the run it already started, and
+ * the terminal frame once more if that run has ended. The id with any other
+ * request is refused: both runs would share it, so the first to settle would
+ * release the lease the other executes under, and a late frame of the one
+ * would end the other. A new attempt needs a new id.
+ */
 export async function startRemoteExternalRun(request: RemoteRunRequest): Promise<RemoteRunStart> {
-  // Synchronously reserve `runId` before any await so concurrent submissions
-  // cannot pass admission together and clobber each other's run/lease.
-  if (runs.has(request.runId) || startingRuns.has(request.runId)) {
-    throw new Error(`external agent run ${request.runId} is already active`)
+  const { runId } = request
+  const digest = requestDigest(request)
+  const live = runs.get(runId) ?? startingRuns.get(runId)
+  if (live) {
+    if (live.requestDigest !== digest) {
+      throw new Error(`external agent run ${runId} is already active with a different request`)
+    }
+    return "receipt" in live ? live.receipt : { started: true, runId, agentId: live.agentId }
   }
-  const startingEntry: StartingRunEntry = {
+  const ended = recentRunOutcomes.get(runId)
+  if (ended) return answerResend(ended, digest)
+  const starting = {
     chatSessionId: request.chatSessionId,
     agentId: request.stamp.configId,
     ...(request.callerDeviceId ? { deviceId: request.callerDeviceId } : {}),
     cancelled: false,
+    requestDigest: digest,
   }
-  startingRuns.set(request.runId, startingEntry)
+  const receipt = acceptRemoteExternalRun(request, starting)
+  // Reserved in the same tick as the call above, which awaits before it does
+  // anything, so two submissions cannot both pass admission.
+  startingRuns.set(runId, Object.assign(starting, { receipt }))
+  return receipt
+}
+
+/** Answer a request whose run has ended, or refuse one that only reuses its id. */
+function answerResend(ended: RecentRun, digest: string): RemoteRunStart {
+  if (ended.outcome.requestDigest !== digest) {
+    throw new Error(
+      `external agent run ${ended.outcome.runId} already ran with a different request`
+    )
+  }
+  if (ended.terminalFrame) {
+    void deps.publish(EXTERNAL_RUN_EVENT_TOPIC, ended.terminalFrame).catch(() => undefined)
+  }
+  return ended.receipt
+}
+
+/**
+ * A run this process did not start but the chat session remembers. One a
+ * restart cut off has no ending to repeat, so its resend gets the receipt
+ * alone and the client asks for the run's status.
+ */
+function recentRunFrom(outcome: RecordedRunOutcome): RecentRun {
+  return {
+    outcome,
+    receipt: { started: true, runId: outcome.runId, agentId: outcome.agentId },
+    ...(outcome.state === "unknown"
+      ? {}
+      : { terminalFrame: terminalFrameOf(outcome, outcome.state) }),
+  }
+}
+
+async function acceptRemoteExternalRun(
+  request: RemoteRunRequest,
+  startingEntry: Omit<StartingRunEntry, "receipt">
+): Promise<RemoteRunStart> {
   // ADR-0269 §4: a person waiting on this turn holds its agent, mounted under
   // the configuration's id, so the sandbox the mount or a respawn starts
   // queues as theirs. Released when the run settles, or below if it never
@@ -1908,59 +2253,45 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
   let agentId: string
   let controller: AbortController
   let run: ActiveRun
+  const outcomeBase = {
+    runId: request.runId,
+    chatSessionId: request.chatSessionId,
+    agentId: request.stamp.configId,
+    ...(request.callerDeviceId ? { deviceId: request.callerDeviceId } : {}),
+    seq: 0,
+    requestDigest: startingEntry.requestDigest,
+  }
+  const blocked = (reason: string, current: ExternalAgentConfigRecord): RemoteRunStart => ({
+    started: false,
+    refusal: { kind: "readiness", status: "blocked", reason, current },
+  })
+  const cancelledBeforeStart = async (
+    current: ExternalAgentConfigRecord
+  ): Promise<RemoteRunStart> => {
+    const outcome: RecordedRunOutcome = {
+      ...outcomeBase,
+      state: "cancelled",
+      error: "Cancelled before start",
+      settledAt: deps.now(),
+    }
+    const receipt = blocked("Cancelled before start", current)
+    recordSettledOutcome({ outcome, receipt })
+    await deps.persistRunOutcome(outcome).catch(() => undefined)
+    return receipt
+  }
   try {
+    const remembered = await deps
+      .loadPersistedRunOutcome(request.chatSessionId, request.runId)
+      .catch(() => null)
+    if (remembered) return answerResend(recentRunFrom(remembered), startingEntry.requestDigest)
     const admission = await deps.admit(request.runId, request.stamp)
     if (!admission.ok) return { started: false, refusal: admission.refusal }
     admittedLease = true
-    if (startingEntry.cancelled) {
-      const cancelledOutcome: RecordedRunOutcome = {
-        runId: request.runId,
-        chatSessionId: request.chatSessionId,
-        agentId: admission.run.record.configId,
-        ...(request.callerDeviceId ? { deviceId: request.callerDeviceId } : {}),
-        state: "cancelled",
-        seq: 0,
-        error: "Cancelled before start",
-        settledAt: deps.now(),
-      }
-      recordSettledOutcome(cancelledOutcome)
-      await deps.persistRunOutcome(cancelledOutcome).catch(() => undefined)
-      return {
-        started: false,
-        refusal: {
-          kind: "readiness",
-          status: "blocked",
-          reason: "Cancelled before start",
-          current: admission.run.record,
-        },
-      }
-    }
+    record = admission.run.record
+    if (startingEntry.cancelled) return await cancelledBeforeStart(record)
 
     manager = await deps.getManager()
-    record = admission.run.record
-    if (startingEntry.cancelled) {
-      const cancelledOutcome: RecordedRunOutcome = {
-        runId: request.runId,
-        chatSessionId: request.chatSessionId,
-        agentId: record.configId,
-        ...(request.callerDeviceId ? { deviceId: request.callerDeviceId } : {}),
-        state: "cancelled",
-        seq: 0,
-        error: "Cancelled before start",
-        settledAt: deps.now(),
-      }
-      recordSettledOutcome(cancelledOutcome)
-      await deps.persistRunOutcome(cancelledOutcome).catch(() => undefined)
-      return {
-        started: false,
-        refusal: {
-          kind: "readiness",
-          status: "blocked",
-          reason: "Cancelled before start",
-          current: record,
-        },
-      }
-    }
+    if (startingEntry.cancelled) return await cancelledBeforeStart(record)
     try {
       agentId = await mountHostConfigAgent(
         manager,
@@ -1969,15 +2300,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
         admission.run.config as unknown as ExternalAgentConfig
       )
     } catch (cause) {
-      return {
-        started: false,
-        refusal: {
-          kind: "readiness",
-          status: "blocked",
-          reason: cause instanceof Error ? cause.message : String(cause),
-          current: record,
-        },
-      }
+      return blocked(cause instanceof Error ? cause.message : String(cause), record)
     }
 
     // A live run always wins over its durable marker. If the Host disappears
@@ -1985,40 +2308,15 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
     // process without claiming its side effects stopped or reissuing it.
     await deps
       .persistRunOutcome({
-        runId: request.runId,
-        chatSessionId: request.chatSessionId,
+        ...outcomeBase,
         agentId,
-        ...(request.callerDeviceId ? { deviceId: request.callerDeviceId } : {}),
         state: "unknown",
         error: "external_agent_run_interrupted",
-        seq: 0,
         settledAt: deps.now(),
       })
       .catch(() => undefined)
 
-    if (startingEntry.cancelled) {
-      const cancelledOutcome: RecordedRunOutcome = {
-        runId: request.runId,
-        chatSessionId: request.chatSessionId,
-        agentId,
-        ...(request.callerDeviceId ? { deviceId: request.callerDeviceId } : {}),
-        state: "cancelled",
-        seq: 0,
-        error: "Cancelled before start",
-        settledAt: deps.now(),
-      }
-      recordSettledOutcome(cancelledOutcome)
-      await deps.persistRunOutcome(cancelledOutcome).catch(() => undefined)
-      return {
-        started: false,
-        refusal: {
-          kind: "readiness",
-          status: "blocked",
-          reason: "Cancelled before start",
-          current: record,
-        },
-      }
-    }
+    if (startingEntry.cancelled) return await cancelledBeforeStart(record)
 
     controller = new AbortController()
     run = {
@@ -2032,8 +2330,9 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       externalSessionId: request.resetExternalSession ? undefined : request.externalSessionId,
       cogniaBound: !!request.cogniaModel,
       cancel: () => controller.abort(),
-      publishing: Promise.resolve(),
-      workspacePending: true,
+      delivery: newRunDelivery(),
+      reply: createTurnAccumulator(),
+      requestDigest: startingEntry.requestDigest,
     }
     runs.set(run.runId, run)
     leaseOwnedByRun = true
@@ -2049,13 +2348,8 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
   }
 
   // Not awaited: the RPC answers "accepted" and the turn streams.
-  //
-  // Every floating promise below carries its own `.catch`. This runs on hosts
-  // where an unhandled rejection is fatal (Node's default is to throw), so a
-  // bus that rejects one frame mid-turn would take the whole brain down
-  // instead of costing that frame.
   const staged = request.attachments ?? []
-  run.execution = (async () => {
+  void (async () => {
     let personalRun: Awaited<ReturnType<typeof beginRemotePersonalRun>> | undefined
     try {
       personalRun = await deps.beginPersonalRun(request.chatSessionId)
@@ -2071,20 +2365,13 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
           request.callerDeviceId,
           manager
         )
-        // Refresh persisted revision when a rightful owner resumes after a Host
-        // configuration edit so subsequent `executeRemoteSessionOperation` calls
-        // do not fail with stale revision drift.
+        // The rightful owner resumes under the configuration as it is now, so
+        // that is the revision its later session operations are checked against.
         if (owner.revision !== request.stamp.revision) {
-          owner.revision = request.stamp.revision
-          void deps
-            .persistSessionOwner({
-              agentId,
-              sessionId: request.externalSessionId,
-              chatSessionId: request.chatSessionId,
-              ...(owner.deviceId ? { deviceId: owner.deviceId } : {}),
-              revision: request.stamp.revision,
-            })
-            .catch(() => undefined)
+          bindSessionOwner(manager, agentId, request.externalSessionId, {
+            ...owner,
+            revision: request.stamp.revision,
+          })
         }
       }
       // Placed before anything starts: a refused environment fails the turn
@@ -2105,7 +2392,6 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
             ...(placed.worktreeName ? { worktreeName: placed.worktreeName } : {}),
           })) ?? undefined
       }
-      run.workspacePending = false
       if (!run.workspace) run.workspaceUnavailable = placed.captureUnavailable ?? "no-workspace"
       controller.signal.throwIfAborted()
       // Always run `prepareExecution` — even when `!projectId && !workingDirectory`
@@ -2221,20 +2507,24 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
                   : { decision: "deny", message: response.reason ?? "Permission denied" }
               )
             }
-            void emit(run, extEvent).catch(() => {
-              void expireDecision(decId)
-            })
+            void emit(run, extEvent)
           })
-        hostToolLease = await deps
-          .startHostToolHost({
+        try {
+          hostToolLease = await deps.startHostToolHost({
             run,
+            executionRunId: personalRun.executionRunId,
             agentId,
             config: record.config as unknown as ExternalAgentConfig,
             workingDirectory: run.workspace?.workingDirectory ?? placed.workingDirectory,
             signal: controller.signal,
             askPermission,
           })
-          .catch(() => null)
+        } catch {
+          controller.signal.throwIfAborted()
+          // The agent can still answer with its own tools, so the turn goes on
+          // and the client is told what it runs without.
+          void emit(run, carrierEvent(), { toolsUnavailable: true })
+        }
       }
       // R2-P1 #3: initialize `executorStop` only right before dispatching the
       // executor so pre-dispatch throws/aborts do not stall or mark StopUnproven.
@@ -2242,7 +2532,21 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       run.executorStop = new Promise<void>((resolve) => {
         confirmExecutorStop = resolve
       })
-      run.confirmExecutorStop = confirmExecutorStop
+      const usedSessions = new Set<string>()
+      const adoptSession = (sessionId: string) => {
+        usedSessions.add(sessionId)
+        bindSessionOwner(
+          manager,
+          agentId,
+          sessionId,
+          {
+            chatSessionId: request.chatSessionId,
+            deviceId: request.callerDeviceId,
+            revision: request.stamp.revision,
+          },
+          deps.now()
+        )
+      }
       let result: ExternalAgentResult
       try {
         result = await manager.execute(
@@ -2277,60 +2581,33 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
               signal: controller.signal,
               onEvent: (event) => {
                 if (run.settled) return
-                if (event.sessionId) {
+                if (event.sessionId && event.sessionId !== run.externalSessionId) {
                   run.externalSessionId = event.sessionId
-                  bindSessionOwner(manager, agentId, event.sessionId, {
-                    chatSessionId: request.chatSessionId,
-                    deviceId: request.callerDeviceId,
-                    revision: request.stamp.revision,
-                  })
                 }
-                if (
-                  event.type === "permission_request" ||
-                  event.type === "elicitation_request" ||
-                  (event.type === "async_questions" && Boolean(event.requestId))
-                ) {
-                  registerDecision(run, event)
-                } else if (event.type === "permission_response" && event.response?.requestId) {
-                  forget(remoteDecisionId(run.runId, event.response.requestId))
-                } else if (event.type === "elicitation_complete" && event.elicitationId) {
-                  forget(remoteDecisionId(run.runId, event.elicitationId))
+                if (event.sessionId && !usedSessions.has(event.sessionId)) {
+                  adoptSession(event.sessionId)
                 }
-                let chunk: string | undefined
-                if (event.type === "message_delta" && event.delta.type === "text") {
-                  chunk = event.delta.text
-                } else if (
-                  (event.type === "content_block_start" || event.type === "content_block_delta") &&
-                  event.role !== "user" &&
-                  event.channel !== "thought" &&
-                  event.block.type === "text"
-                ) {
-                  chunk = event.block.text
-                }
-                if (chunk) {
-                  const previous = run.finalResponse ?? ""
-                  const remaining = SESSION_RESPONSE_CHARS - previous.length
-                  if (chunk.length > remaining) run.finalResponseTruncated = true
-                  if (remaining > 0) run.finalResponse = previous + chunk.slice(0, remaining)
-                }
-                void emit(run, event).catch(() => undefined)
+                run.reply.observe(event)
+                // Nobody is asked anything about a turn that was told to stop.
+                if (controller.signal.aborted && asksForDecision(event)) return
+                trackDecision(run, event)
+                void emit(run, event)
               },
             },
             personalRun.context
           ),
-          () => run.confirmExecutorStop?.()
+          confirmExecutorStop
         )
       } finally {
+        run.executorReturned = true
         await hostToolLease?.close().catch(() => undefined)
       }
       const completedSessionId = result?.sessionId
       if (completedSessionId) {
         run.externalSessionId = completedSessionId
-        bindSessionOwner(manager, agentId, completedSessionId, {
-          chatSessionId: request.chatSessionId,
-          deviceId: request.callerDeviceId,
-          revision: request.stamp.revision,
-        })
+        // Again, so the turn's own session is newer than any child session
+        // whose events it carried.
+        adoptSession(completedSessionId)
       }
       // The manager's settled figure rides the terminal frame, so a client that
       // lost a usage frame still books what the turn cost.
@@ -2338,24 +2615,23 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       if (settledUsage) run.tokenUsage = settledUsage
       const settledFinalResponse = result?.finalResponse
       if (typeof settledFinalResponse === "string" && settledFinalResponse.length > 0) {
-        run.finalResponse = settledFinalResponse.slice(0, SESSION_RESPONSE_CHARS)
-        if (settledFinalResponse.length > SESSION_RESPONSE_CHARS) run.finalResponseTruncated = true
-        else delete run.finalResponseTruncated
+        run.settledResponse = settledFinalResponse
       }
       await reportSessionModels(run, manager)
-      // The manager reports a turn the agent could not run (not connected,
-      // refused, crashed mid-turn) as a result, not a throw. Settling that as
-      // completed handed the client an empty reply and no error at all.
-      if (controller.signal.aborted) {
+      // A turn that finished before the stop request reached it did finish.
+      if (controller.signal.aborted && !(result?.success && result.stopReason !== "cancelled")) {
         await settle(run, "cancelled")
         return
       }
-      run.confirmExecutorStop?.()
+      // The manager reports a turn the agent could not run (not connected,
+      // refused, crashed mid-turn) as a result, not a throw. Settling that as
+      // completed handed the client an empty reply and no error at all.
       if (result?.success === false) {
         await settle(
           run,
           "failed",
-          result.error?.trim() || result.errorCode || "The agent could not run this turn."
+          result.error?.trim() || result.errorCode || "The agent could not run this turn.",
+          result.errorCode
         )
         return
       }
@@ -2369,7 +2645,18 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       if (cause instanceof RunEnvironmentRefusedError) {
         run.refusedPlace = { code: cause.code, ...(cause.detail ? { detail: cause.detail } : {}) }
       }
-      await settle(run, controller.signal.aborted ? "cancelled" : "failed", message)
+      const code = (cause as { errorCode?: unknown; code?: unknown } | null) ?? {}
+      const errorCode = code.errorCode ?? code.code
+      await settle(
+        run,
+        controller.signal.aborted ? "cancelled" : "failed",
+        message,
+        typeof errorCode === "string"
+          ? errorCode
+          : isDeliveryUncertain(cause)
+            ? TURN_DELIVERY_UNCERTAIN_ERROR_CODE
+            : undefined
+      )
     } finally {
       releasePersonHold?.()
       // Spent whether the turn ran, failed or was refused: the bytes were
@@ -2384,41 +2671,62 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       )
     }
   })().catch(() => {
-    // `settle` itself can reject through the terminal publish. It has already
-    // released the lease by then (its `finally`), so there is nothing left to
-    // undo — and rethrowing here is the crash this catch exists to prevent.
+    // `settle` itself can reject when the lease release or the durable outcome
+    // fails. Its `finally` has run by then, so there is nothing left to undo —
+    // and rethrowing here is the crash this catch exists to prevent.
   })
 
   return { started: true, runId: run.runId, agentId }
 }
 
 /**
- * Stop a run.
+ * Ask a run to stop, on behalf of the device that asked for it.
  *
- * Answers `true` only when a run was actually stopped, so a client can tell
- * "I cancelled it" from "it had already finished" — which matters because the
- * second means a terminal frame is already on its way and the first means the
- * cancel produced one.
+ * Answers what was done about the request, not how the run ended: the executor
+ * may take a while to stop, and until it has returned the run keeps its lease,
+ * its workspace and its place in `runs`. The usage it reports on the way out is
+ * the turn's, and only the terminal frame says how it ended.
  */
 export async function cancelRemoteExternalRun(
   runId: string,
   callerDeviceId?: string
-): Promise<boolean> {
-  const run = runs.get(runId)
-  if (!run) {
-    // Honour cancellation while `startRemoteExternalRun` is still in
-    // admission/mount so an early Stop cannot be silently dropped.
-    const starting = startingRuns.get(runId)
-    if (!starting) return false
-    if (starting.deviceId && callerDeviceId !== starting.deviceId) return false
+): Promise<RemoteRunCancelOutcome> {
+  const known = runs.get(runId) ?? startingRuns.get(runId) ?? recentRunOutcomes.get(runId)?.outcome
+  if (!known || (known.deviceId && callerDeviceId !== known.deviceId)) return "unconfirmed"
+  return stopRun(runId)
+}
+
+/** Stop a run this process knows, whoever started it. */
+function stopRun(runId: string): Exclude<RemoteRunCancelOutcome, "unconfirmed"> {
+  const starting = startingRuns.get(runId)
+  if (starting) {
+    // Read between the steps of `acceptRemoteExternalRun`, so an early Stop is
+    // not silently dropped.
     starting.cancelled = true
-    return true
+    return "requested"
   }
-  if (run.deviceId && callerDeviceId !== run.deviceId) return false
+  const run = runs.get(runId)
+  if (!run || run.settled || run.executorReturned) return "finished"
   run.cancel?.()
-  if (run.workspace || run.workspacePending) await run.execution
-  else await settle(run, "cancelled")
-  return true
+  releaseDecisionsForRun(runId)
+  return "requested"
+}
+
+/**
+ * Stop everything that runs on one configuration, on the Host owner's
+ * authority: the configuration is being deleted or lost its approval, and that
+ * holds for the turns every device started on it, for turns still being
+ * accepted and for session watches. Each keeps its lease until it has ended.
+ */
+export async function cancelRemoteExternalRunsOfConfig(configId: string): Promise<void> {
+  for (const [runId, held] of [...runs, ...startingRuns]) {
+    if (held.agentId === configId) stopRun(runId)
+  }
+  await Promise.all(
+    [...sessionWatches]
+      .filter(([, watch]) => watch.run.agentId === configId)
+      .map(([watchId]) => closeSessionWatch(watchId))
+  )
 }
 
 /** Runs currently streaming, for status surfaces and tests. */
@@ -2449,6 +2757,12 @@ export function isRemoteExternalRunActive(runId: string): boolean {
 /** All run/watch IDs currently holding config-revision leases in this Host process. */
 export function listActiveExternalAgentLeaseRunIds(): string[] {
   return [...new Set([...runs.keys(), ...startingRuns.keys(), ...sessionWatches.keys()])]
+}
+
+/** What a client is told about a run that is no longer active. */
+function outcomeSnapshot(outcome: RecordedRunOutcome): RemoteExternalRunOutcomeSnapshot {
+  const { deviceId: _deviceId, requestDigest: _requestDigest, settledAt, ...snapshot } = outcome
+  return { ...snapshot, ...(outcome.state === "unknown" ? {} : { settledAt }) }
 }
 
 /**
@@ -2506,32 +2820,16 @@ export function inspectRemoteExternalRuns(input: {
         ...(active.externalSessionId ? { externalSessionId: active.externalSessionId } : {}),
         state: "running",
         seq: active.seq,
-        ...(active.finalResponseTruncated ? { finalResponseTruncated: true as const } : {}),
-        ...(active.finalResponse !== undefined ? { finalResponse: active.finalResponse } : {}),
+        ...boundedResponse(active),
       }
     } else {
-      const settled = recentRunOutcomes.get(input.runId)
+      const settled = recentRunOutcomes.get(input.runId)?.outcome
       if (
         settled &&
         settled.chatSessionId === input.chatSessionId &&
         belongsToCaller(settled.deviceId)
       ) {
-        runSnapshot = {
-          runId: settled.runId,
-          chatSessionId: settled.chatSessionId,
-          agentId: settled.agentId,
-          ...(settled.externalSessionId ? { externalSessionId: settled.externalSessionId } : {}),
-          state: settled.state,
-          seq: settled.seq,
-          ...(settled.error ? { error: settled.error } : {}),
-          ...(settled.finalResponseTruncated ? { finalResponseTruncated: true as const } : {}),
-          ...(settled.finalResponse !== undefined ? { finalResponse: settled.finalResponse } : {}),
-          ...(settled.tokenUsage ? { tokenUsage: settled.tokenUsage } : {}),
-          settledAt: settled.settledAt,
-          ...(settled.workspaceUnavailable
-            ? { workspaceUnavailable: settled.workspaceUnavailable }
-            : {}),
-        }
+        runSnapshot = outcomeSnapshot(settled)
       } else {
         runSnapshot = {
           runId: input.runId,
@@ -2562,15 +2860,46 @@ interface SessionOwner {
   timer?: ReturnType<typeof setTimeout>
 }
 const sessionOwners = new Map<string, SessionOwner>()
+
+/**
+ * Give a native session to a conversation, in this process and on its row.
+ *
+ * The one writer of both, so they cannot disagree about the revision. A session
+ * that already belongs to another conversation or device keeps its owner.
+ * `usedAt` marks a turn on it; see {@link PersistedSessionOwnerRecord.usedAt}.
+ */
 function bindSessionOwner(
   manager: ExternalRunManager,
   agentId: string,
   sessionId: string,
-  identity: SessionOwner
-) {
+  identity: Pick<SessionOwner, "chatSessionId" | "deviceId" | "revision">,
+  usedAt?: number
+): void {
+  const owner = holdSessionOwner(manager, agentId, sessionId, identity)
+  if (owner.chatSessionId !== identity.chatSessionId || owner.deviceId !== identity.deviceId) return
+  owner.revision = identity.revision
+  void deps
+    .persistSessionOwner({
+      agentId,
+      sessionId,
+      chatSessionId: owner.chatSessionId,
+      ...(owner.deviceId ? { deviceId: owner.deviceId } : {}),
+      revision: owner.revision,
+      ...(usedAt === undefined ? {} : { usedAt }),
+    })
+    .catch(() => undefined)
+}
+
+/** The owner this process holds for a session, holding `identity` when it has none. */
+function holdSessionOwner(
+  manager: ExternalRunManager | undefined,
+  agentId: string,
+  sessionId: string,
+  identity: Pick<SessionOwner, "chatSessionId" | "deviceId" | "revision">
+): SessionOwner {
   const key = `${agentId}:${sessionId}`
   const existing = sessionOwners.get(key)
-  if (existing) return
+  if (existing) return existing
   const owner: SessionOwner = {
     chatSessionId: identity.chatSessionId,
     deviceId: identity.deviceId,
@@ -2578,15 +2907,7 @@ function bindSessionOwner(
     pending: [],
   }
   sessionOwners.set(key, owner)
-  void deps
-    .persistSessionOwner({
-      agentId,
-      sessionId,
-      chatSessionId: identity.chatSessionId,
-      ...(identity.deviceId ? { deviceId: identity.deviceId } : {}),
-      revision: identity.revision,
-    })
-    .catch(() => undefined)
+  if (!manager) return owner
   // Bridge the brief native-session creation -> browser watch admission gap.
   // Once attached, the existing companion event bus owns replay and ordering.
   owner.unsubscribe = manager.addEventListener?.(agentId, (event) => {
@@ -2623,6 +2944,7 @@ function bindSessionOwner(
     owner.pending = []
   }, SESSION_WATCH_TTL_MS)
   ;(owner.timer as { unref?: () => void }).unref?.()
+  return owner
 }
 const sessionWatches = new Map<
   string,
@@ -2791,8 +3113,7 @@ async function assertSessionOwnerAsync(
   callerDeviceId?: string,
   manager?: ExternalRunManager
 ): Promise<SessionOwner> {
-  const key = `${agentId}:${sessionId}`
-  let owner = sessionOwners.get(key)
+  let owner = sessionOwners.get(`${agentId}:${sessionId}`)
   if (!owner) {
     const persisted = await deps
       .loadSessionOwner(agentId, sessionId, chatSessionId)
@@ -2802,14 +3123,7 @@ async function assertSessionOwnerAsync(
       persisted.chatSessionId === chatSessionId &&
       persisted.deviceId === callerDeviceId
     ) {
-      owner = {
-        chatSessionId: persisted.chatSessionId,
-        deviceId: persisted.deviceId,
-        revision: persisted.revision,
-        pending: [],
-      }
-      if (manager) bindSessionOwner(manager, agentId, sessionId, owner)
-      else sessionOwners.set(key, owner)
+      owner = holdSessionOwner(manager, agentId, sessionId, persisted)
     }
   }
   if (!owner || owner.chatSessionId !== chatSessionId || owner.deviceId !== callerDeviceId)
@@ -2858,26 +3172,7 @@ export async function executeRemoteSessionOperation(
         persisted.chatSessionId === request.chatSessionId &&
         persisted.deviceId === request.callerDeviceId
       ) {
-        inspection.run = {
-          runId: persisted.runId,
-          chatSessionId: persisted.chatSessionId,
-          agentId: persisted.agentId,
-          ...(persisted.externalSessionId
-            ? { externalSessionId: persisted.externalSessionId }
-            : {}),
-          state: persisted.state,
-          seq: persisted.seq,
-          ...(persisted.error ? { error: persisted.error } : {}),
-          ...(persisted.finalResponseTruncated ? { finalResponseTruncated: true as const } : {}),
-          ...(persisted.finalResponse !== undefined
-            ? { finalResponse: persisted.finalResponse }
-            : {}),
-          ...(persisted.tokenUsage ? { tokenUsage: persisted.tokenUsage } : {}),
-          ...(persisted.state !== "unknown" ? { settledAt: persisted.settledAt } : {}),
-          ...(persisted.workspaceUnavailable
-            ? { workspaceUnavailable: persisted.workspaceUnavailable }
-            : {}),
-        }
+        inspection.run = outcomeSnapshot(persisted)
       }
     }
     return { value: inspection }
@@ -3041,7 +3336,8 @@ export async function executeRemoteSessionOperation(
             settled: false,
             externalSessionId: sid,
             cogniaBound: false,
-            publishing: Promise.resolve(),
+            delivery: newRunDelivery(),
+            reply: createTurnAccumulator(),
           }
           const purpose = action.purpose ?? "transcript"
           const unsubscribe = manager.addEventListener(id, (event) => {
@@ -3065,17 +3361,8 @@ export async function executeRemoteSessionOperation(
               )
             )
               return
-            if (
-              event.type === "permission_request" ||
-              event.type === "elicitation_request" ||
-              (event.type === "async_questions" && Boolean(event.requestId))
-            )
-              registerDecision(run, event)
-            else if (event.type === "permission_response" && event.response?.requestId)
-              forget(remoteDecisionId(run.runId, event.response.requestId))
-            else if (event.type === "elicitation_complete" && event.elicitationId)
-              forget(remoteDecisionId(run.runId, event.elicitationId))
-            void emit(run, event).catch(() => undefined)
+            trackDecision(run, event)
+            void emit(run, event)
           })
           const timer = setTimeout(() => {
             void closeSessionWatch(action.watchId).catch(() => undefined)
@@ -3084,16 +3371,7 @@ export async function executeRemoteSessionOperation(
           sessionWatches.set(action.watchId, { run, unsubscribe, timer, purpose })
           retainLease = true
           for (const event of purpose === "transcript" ? (owner.pending?.splice(0) ?? []) : []) {
-            if (
-              event.type === "permission_request" ||
-              event.type === "elicitation_request" ||
-              (event.type === "async_questions" && Boolean(event.requestId))
-            )
-              registerDecision(run, event)
-            else if (event.type === "permission_response" && event.response?.requestId)
-              forget(remoteDecisionId(run.runId, event.response.requestId))
-            else if (event.type === "elicitation_complete" && event.elicitationId)
-              forget(remoteDecisionId(run.runId, event.elicitationId))
+            trackDecision(run, event)
             await emit(run, event)
           }
         }
@@ -3145,37 +3423,15 @@ export async function executeRemoteSessionOperation(
         }
         void execution
           .then(
-            (result) =>
-              emit(
-                watch.run,
-                {
-                  type: "progress",
-                  timestamp: new Date(deps.now()),
-                  sessionId: sid,
-                  message: "",
-                  progress: 100,
-                },
-                undefined,
-                undefined,
-                { requestId: request.requestId, value: result }
-              ),
-            (error) =>
-              emit(
-                watch.run,
-                {
-                  type: "progress",
-                  timestamp: new Date(deps.now()),
-                  sessionId: sid,
-                  message: "",
-                  progress: 100,
-                },
-                undefined,
-                undefined,
-                {
-                  requestId: request.requestId,
-                  error: error instanceof Error ? error.message : String(error),
-                }
-              )
+            (value) => ({ value }),
+            (error) => ({ error: error instanceof Error ? error.message : String(error) })
+          )
+          .then((outcome) =>
+            emit(
+              watch.run,
+              { ...carrierEvent(), sessionId: sid, progress: 100 },
+              { operationResult: { requestId: request.requestId, ...outcome } }
+            )
           )
           .catch(() => undefined)
           .finally(async () => {

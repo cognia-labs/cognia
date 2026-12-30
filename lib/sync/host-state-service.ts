@@ -929,8 +929,9 @@ export function createAgentRpcHostStateDispatcher(
           if (partition.chat === "tool-less" || partition.execution === "sandboxed") {
             const { personChatFailure } = await import("@/lib/gateway/person-model-ticket")
             const failure = personChatFailure(error)
-            const { settleChatTurnForSession } = await import("@/lib/work-submission/chat-adapter")
-            await settleChatTurnForSession(sessionId, {
+            const { settleChatTurn } = await import("@/lib/work-submission/chat-adapter")
+            await settleChatTurn({
+              runId: workSubmissionAdapter.hostStateRunId(action.actionId),
               outcome: failure.code === TURN_STOPPED ? "cancelled" : "failed",
               errorCode: failure.code,
               resetAt: failure.resetAt,

@@ -101,7 +101,18 @@ export function canonicalEventFromExternalEvent(event: unknown): CanonicalAgentE
     case "text":
     case "text_delta":
       return { kind: "text-delta", delta: String(record.text ?? record.delta ?? "") }
+    case "content_block_start":
+    case "content_block_delta": {
+      const block = record.block as { type?: unknown; text?: unknown } | undefined
+      if (record.role === "user" || block?.type !== "text") break
+      return {
+        kind: record.channel === "thought" ? "thinking-delta" : "text-delta",
+        delta: String(block.text ?? ""),
+      }
+    }
     case "message_delta": {
+      // An agent that repeats the user's message has not answered anything.
+      if (record.role === "user") break
       const delta =
         record.delta && typeof record.delta === "object"
           ? (record.delta as Record<string, unknown>)
@@ -157,9 +168,8 @@ export function canonicalEventFromExternalEvent(event: unknown): CanonicalAgentE
         code: String(record.code ?? "external_error"),
         message: String(record.message ?? "external agent error"),
       }
-    default:
-      return { kind: "diagnostic", runtime: "external", payload: record }
   }
+  return { kind: "diagnostic", runtime: "external", payload: record }
 }
 
 /** Map the legacy capture union into the canonical log without re-parsing wire events. */

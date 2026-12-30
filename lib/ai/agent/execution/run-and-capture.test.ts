@@ -4428,7 +4428,10 @@ jest.mock("@/lib/remote-host/management-channel", () => ({
 }))
 const getRemoteConfigMock = jest.fn()
 const startExternalTurnMock = jest.fn()
-const cancelExternalTurnMock = jest.fn<Promise<boolean>, unknown[]>(async () => true)
+const cancelExternalTurnMock = jest.fn<Promise<string>, unknown[]>(async () => "requested")
+const queryExternalStatusMock = jest.fn()
+let externalChannelReady: Promise<void> = Promise.resolve()
+const startedExternalRunId = () => String(startExternalTurnMock.mock.calls.at(-1)?.[0]?.runId)
 const resolveExternalPermissionMock = jest.fn<Promise<{ resolved: boolean }>, unknown[]>(
   async () => ({ resolved: true })
 )
@@ -4456,6 +4459,13 @@ jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-client", () => ({
     }
     return stopExternalMock
   },
+  whenRemoteRunChannelSubscribed: (runId: string) =>
+    usePinnedExternalSubscription
+      ? jest
+          .requireActual("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
+          .whenRemoteRunChannelSubscribed(runId)
+      : externalChannelReady,
+  queryRemoteExternalRunStatus: (...args: unknown[]) => queryExternalStatusMock(...args),
   startRemoteExternalTurn: (...args: unknown[]) => startExternalTurnMock(...args),
   cancelRemoteExternalTurn: (...args: unknown[]) => cancelExternalTurnMock(...args),
   resolveRemotePermission: (...args: unknown[]) => resolveExternalPermissionMock(...args),
@@ -4470,6 +4480,8 @@ describe("host-owned external agent capture", () => {
     usePinnedExternalSubscription = false
     beforePinnedExternalSubscribe = undefined
     externalHandlers = undefined
+    externalChannelReady = Promise.resolve()
+    queryExternalStatusMock.mockReset()
     getRemoteConfigMock.mockResolvedValue({
       configId: "pi-1",
       revision: "rev-1",
@@ -4518,13 +4530,13 @@ describe("host-owned external agent capture", () => {
     const failed = expect(capture).rejects.toMatchObject({ code: "control_lost" })
     await waitForCapturePhase(admission, capture)
     try {
-      await client.whenRemoteRunChannelSubscribed("capture-control-loss")
+      const runId = startedExternalRunId()
       connected = false
       await jest.advanceTimersByTimeAsync(61_000)
       await failed
       expect(unsubscribe).toHaveBeenCalledTimes(1)
       expect(release).toHaveBeenCalledTimes(1)
-      expect(() => client.remoteExternalRunOrigin("capture-control-loss")).toThrow()
+      expect(() => client.remoteExternalRunOrigin(runId)).toThrow()
       expect(cancelExternalTurnMock).not.toHaveBeenCalled()
       const polls = transport.hasSubscribedChannels.mock.calls.length
       await jest.advanceTimersByTimeAsync(60_000)
@@ -4601,7 +4613,7 @@ describe("host-owned external agent capture", () => {
       typeof import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
     >("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
     const release = jest.fn()
-    const call = jest.fn(async () => ({ cancelled: true }))
+    const call = jest.fn(async () => ({ cancelled: true, outcome: "requested" }))
     const transport = {
       call,
       subscribe: jest.fn(() => jest.fn()),
@@ -4649,21 +4661,19 @@ describe("host-owned external agent capture", () => {
     const failed = expect(capture).rejects.toMatchObject({ code: "aborted" })
     await waitForCapturePhase(admission, capture)
     try {
-      await client.whenRemoteRunChannelSubscribed("capture-late-admission")
+      const runId = startedExternalRunId()
       owner.abort()
-      expect(client.remoteExternalRunOrigin("capture-late-admission")).toEqual({
+      await failed
+      expect(client.remoteExternalRunOrigin(runId)).toEqual({
         kind: "remote",
         hostId: "capture-host",
       })
       expect(release).not.toHaveBeenCalled()
       answer({ started: true })
-      await failed
-      await cancelExternalTurnMock.mock.results[0].value
-      expect(call).toHaveBeenCalledWith("external_agent_cancel_run", {
-        runId: "capture-late-admission",
-      })
+      await flushMicrotasks(50)
       expect(release).toHaveBeenCalledTimes(1)
-      expect(() => client.remoteExternalRunOrigin("capture-late-admission")).toThrow()
+      expect(call).toHaveBeenCalledWith("external_agent_cancel_run", { runId })
+      expect(() => client.remoteExternalRunOrigin(runId)).toThrow()
     } finally {
       client.__resetRemoteRunOriginsForTests()
       usePinnedExternalSubscription = false
@@ -4757,15 +4767,15 @@ describe("host-owned external agent capture", () => {
       { provider: "cognia:external-agent:pi-1" },
       { execution: { skip: true }, signal: owner.signal, timeoutMs: 0, idleTimeoutMs: 0 }
     )
-    const failed = expect(capture).rejects.toMatchObject({ code: "control_lost" })
+    const failed = expect(capture).rejects.toMatchObject({ code: "aborted" })
     await waitForCapturePhase(admission, capture)
     jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       owner.abort()
+      await failed
       expect(stopExternalMock).not.toHaveBeenCalled()
       externalHandlers!.onControlLost?.()
       await jest.advanceTimersByTimeAsync(60_000)
-      await failed
       expect(stopExternalMock).toHaveBeenCalledTimes(1)
       answer({ started: true })
       await Promise.resolve()
@@ -4999,6 +5009,214 @@ describe("host-owned external agent capture", () => {
       )
     ).rejects.toThrow("timed out")
     expect(cancelExternalTurnMock).toHaveBeenCalledTimes(1)
+  })
+
+  const external = { provider: "cognia:external-agent:pi-1" }
+  const emit = (event: unknown, frame: unknown = {}) =>
+    externalHandlers!.onEvent(event as never, frame as never)
+  /** Admit the run, then play what its Host sends. */
+  const hostPlays = (play: () => void) =>
+    startExternalTurnMock.mockImplementation(async () => {
+      play()
+      return { started: true }
+    })
+
+  it("answers within the caller's budget while the Host has not answered the start", async () => {
+    let answer!: (result: { started: boolean }) => void
+    startExternalTurnMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve
+        })
+    )
+    await expect(
+      runAndCaptureAssistantReply(SESSION, "hello", external, {
+        execution: { skip: true },
+        timeoutMs: 20,
+      })
+    ).rejects.toMatchObject({ code: "session_error", timedOut: true })
+    expect(cancelExternalTurnMock).not.toHaveBeenCalled()
+    expect(stopExternalMock).not.toHaveBeenCalled()
+    answer({ started: true })
+    await flushMicrotasks(50)
+    expect(stopExternalMock).toHaveBeenCalledTimes(1)
+    expect(cancelExternalTurnMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("starts nothing once its budget ended before the run could be watched", async () => {
+    let ready!: () => void
+    externalChannelReady = new Promise((resolve) => {
+      ready = resolve
+    })
+    await expect(
+      runAndCaptureAssistantReply(SESSION, "hello", external, {
+        execution: { skip: true },
+        timeoutMs: 20,
+      })
+    ).rejects.toMatchObject({ timedOut: true })
+    ready()
+    await flushMicrotasks(50)
+    expect(stopExternalMock).toHaveBeenCalledTimes(1)
+    expect(startExternalTurnMock).not.toHaveBeenCalled()
+    expect(cancelExternalTurnMock).not.toHaveBeenCalled()
+  })
+
+  it("stops a run whose receipt was lost and reports that it may have run", async () => {
+    const { isDeliveryUncertain } = await import("@cognia/agent-runtime-kit/turn-accumulator")
+    const { CompanionError } = await import("@/lib/tauri/transport-companion")
+    startExternalTurnMock.mockRejectedValue(
+      new CompanionError({ code: "network", message: "socket closed", retryable: true })
+    )
+    const error = await runAndCaptureAssistantReply(SESSION, "hello", external, {
+      execution: { skip: true },
+    }).catch((cause: unknown) => cause)
+    expect(error).toMatchObject({ code: "control_lost", message: "socket closed" })
+    expect(isDeliveryUncertain(error)).toBe(true)
+    expect(cancelExternalTurnMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("passes on a start the Host itself refused", async () => {
+    const refusal = new Error("external agent run already ran with a different request")
+    startExternalTurnMock.mockRejectedValue(refusal)
+    await expect(
+      runAndCaptureAssistantReply(SESSION, "hello", external, { execution: { skip: true } })
+    ).rejects.toBe(refusal)
+    expect(cancelExternalTurnMock).not.toHaveBeenCalled()
+  })
+
+  it("gives every attempt at one turn a run of its own", async () => {
+    hostPlays(() => {
+      emit({ type: "message_delta", delta: { type: "text", text: "answer" } })
+      externalHandlers!.onTerminal("completed", undefined)
+    })
+    const attempt = () =>
+      runAndCaptureAssistantReply(
+        SESSION,
+        "hello",
+        { ...external, turnId: "inbound-1" },
+        { execution: { skip: true } }
+      )
+    const replies = [await attempt(), await attempt()]
+    const runIds = startExternalTurnMock.mock.calls.map(([request]) => request.runId as string)
+    expect(new Set(runIds).size).toBe(2)
+    expect(runIds.every((id) => id.startsWith("inbound-1:"))).toBe(true)
+    expect(replies.map((reply) => reply.messageId)).toEqual(runIds)
+  })
+
+  it("answers with the assistant's text alone, however the agent sent it", async () => {
+    hostPlays(() => {
+      emit({ type: "message_delta", role: "user", delta: { type: "text", text: "hello" } })
+      emit({ type: "message_delta", delta: { type: "thinking", text: "hm" } })
+      emit({
+        type: "content_block_delta",
+        role: "assistant",
+        channel: "thought",
+        block: { type: "text", text: "considering" },
+      })
+      emit({
+        type: "content_block_delta",
+        role: "assistant",
+        channel: "message",
+        block: { type: "text", text: "Hi " },
+      })
+      emit({ type: "message_delta", role: "assistant", delta: { type: "text", text: "there" } })
+      externalHandlers!.onTerminal("completed", undefined)
+    })
+    const onPartial = jest.fn()
+    const onEvent = jest.fn()
+    const result = await runAndCaptureAssistantReply(SESSION, "hello", external, {
+      execution: { skip: true },
+      onPartial,
+      onEvent,
+    })
+    expect(result.text).toBe("Hi there")
+    expect(onPartial.mock.calls).toEqual([["Hi "], ["Hi there"]])
+    expect(onEvent.mock.calls.map(([event]) => event)).toEqual([
+      { type: "thinking-delta", delta: "hm" },
+      { type: "thinking-delta", delta: "considering" },
+      { type: "text-delta", delta: "Hi " },
+      { type: "text-delta", delta: "there" },
+    ])
+  })
+
+  it.each([
+    [
+      "message_end and done",
+      () => {
+        const tokenUsage = { promptTokens: 5, completionTokens: 3, totalTokens: 8 }
+        emit({ type: "message_end", tokenUsage })
+        emit({ type: "done", success: true, tokenUsage })
+      },
+    ],
+    [
+      "the terminal frame alone",
+      () =>
+        emit(
+          { type: "session_info_update" },
+          {
+            terminal: "completed",
+            tokenUsage: { promptTokens: 5, completionTokens: 3, totalTokens: 8 },
+          }
+        ),
+    ],
+  ])("counts the turn's usage once when it comes with %s", async (_source, report) => {
+    hostPlays(() => {
+      emit({ type: "message_delta", delta: { type: "text", text: "ok" } })
+      report()
+      externalHandlers!.onTerminal("completed", undefined)
+    })
+    const result = await runAndCaptureAssistantReply(SESSION, "hello", external, {
+      execution: { skip: true },
+    })
+    expect(result.usage).toMatchObject({ inputTokens: 5, outputTokens: 3 })
+  })
+
+  it("answers with what the Host settled when the agent streamed nothing", async () => {
+    hostPlays(() => {
+      emit(
+        { type: "session_info_update", sessionId: "native-1" },
+        { terminal: "completed", finalResponse: "settled answer" }
+      )
+      externalHandlers!.onTerminal("completed", undefined)
+    })
+    await expect(
+      runAndCaptureAssistantReply(SESSION, "hello", external, { execution: { skip: true } })
+    ).resolves.toMatchObject({ text: "settled answer", sdkSessionId: "native-1" })
+  })
+
+  it("reads an answer too long for the terminal frame from the Host", async () => {
+    hostPlays(() => {
+      emit({ type: "session_info_update" }, { terminal: "completed", finalResponseOmitted: true })
+      externalHandlers!.onTerminal("completed", undefined)
+    })
+    const ask = () =>
+      runAndCaptureAssistantReply(SESSION, "hello", external, { execution: { skip: true } })
+    queryExternalStatusMock.mockResolvedValueOnce({ run: { finalResponse: "a long answer" } })
+    await expect(ask()).resolves.toMatchObject({ text: "a long answer" })
+    expect(queryExternalStatusMock).toHaveBeenCalledWith(
+      expect.objectContaining({ chatSessionId: SESSION, runId: startedExternalRunId() })
+    )
+    queryExternalStatusMock.mockRejectedValueOnce(new Error("offline"))
+    await expect(ask()).rejects.toThrow("could not be read")
+  })
+
+  it("does not pass a run it gave up on for one that stopped", async () => {
+    hostPlays(() => externalHandlers!.onGap?.(2, 4))
+    await expect(
+      runAndCaptureAssistantReply(SESSION, "hello", external, { execution: { skip: true } })
+    ).rejects.toMatchObject({ code: "control_lost", errorCode: "turn_delivery_uncertain" })
+    expect(cancelExternalTurnMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("carries the Host's code for a failed turn and cancels nothing that has ended", async () => {
+    hostPlays(() => {
+      emit({ type: "session_info_update" }, { terminal: "failed", errorCode: "turn_incomplete" })
+      externalHandlers!.onTerminal("failed", "stopped sending updates")
+    })
+    await expect(
+      runAndCaptureAssistantReply(SESSION, "hello", external, { execution: { skip: true } })
+    ).rejects.toMatchObject({ code: "session_error", errorCode: "turn_incomplete" })
+    expect(cancelExternalTurnMock).not.toHaveBeenCalled()
   })
 
   it("routes permission requests through the capture responder", async () => {

@@ -2,6 +2,17 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { createExternalAgentConfig } from "@/lib/db/external-agent-configs"
+import { getWorkSubmission } from "@/lib/db/work-submissions"
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
+import {
+  acceptChatTurn,
+  chatSubmissionId,
+  markChatTurnStarted,
+  settleChatTurn,
+} from "@/lib/work-submission/chat-adapter"
 import { gatewaySessionId } from "@/lib/ai/agent/external/config/gateway-task"
 import { defaultLoadSessionOwner } from "@/lib/ai/agent/external/runtimes/remote/remote-run-service"
 import type { ChatSession, SendOptions } from "@cognia/agent-config-types"
@@ -52,7 +63,10 @@ function makeDeps(patch: Partial<HostExternalTurnDeps> = {}) {
   const deps: HostExternalTurnDeps = {
     bindContext: jest.fn(async () => undefined),
     markStarted: jest.fn(async () => true),
-    settleTurn: jest.fn(async () => true),
+    settleTurn: jest.fn(async ({ writeTranscript }) => {
+      await writeTranscript?.()
+      return true
+    }),
     admitHostConfig: jest.fn(async () => ({
       ok: true as const,
       run: {
@@ -182,6 +196,131 @@ describe("runHostExternalAutomatedTurn", () => {
     )
   })
 
+  describe("the turn's own submission", () => {
+    beforeEach(setupDbTestFixture({ seeded: false }))
+    beforeEach(() => setActiveRuntimeTargetContext("account-1", "target-1"))
+    afterEach(clearActiveRuntimeTargetContext)
+
+    const submit = async (runId: string, now: number) => {
+      const receipt = await acceptChatTurn(
+        {
+          sessionId: SESSION.id,
+          runId,
+          messageId: runId,
+          content: "task done",
+          visibleMessageIds: [runId],
+          now,
+        },
+        {
+          resolveScope: () => ({ accountId: "account-1", runtimeTargetId: "target-1" }),
+          loadKey: async () => new Uint8Array(32).fill(11),
+        }
+      )
+      await markChatTurnStarted(runId)
+      return receipt!
+    }
+    const states = async (...runIds: string[]) =>
+      Promise.all(
+        runIds.map(async (runId) => {
+          const row = await getWorkSubmission(chatSubmissionId(runId))
+          return [row?.dispatchState, row?.terminalOutcome, row?.errorCode]
+        })
+      )
+    const wake = (receipt: WorkReceiptV1, patch: Partial<HostExternalTurnDeps> = {}) => {
+      const { settleTurn: _settle, writeAssistantRow: _write, ...deps } = makeDeps().deps
+      return runHostExternalAutomatedTurn(
+        {
+          session: SESSION,
+          target: { kind: "external", agentId: "codex-local" },
+          text: "task done",
+          messageId: receipt.runId,
+          receipt,
+          options: {} as SendOptions,
+        },
+        { ...deps, ...patch }
+      )
+    }
+    const reply = () => getDb().messages.get("assistant-1")
+
+    beforeEach(() => getDb().sessions.put({ ...SESSION, createdAt: 1, updatedAt: 1 }))
+
+    it("is the one it settles, not a newer request in the same chat", async () => {
+      const receipt = await submit("wake-1", 1_000)
+      await submit("person-1", 2_000)
+      await wake(receipt)
+      expect(await states("wake-1", "person-1")).toEqual([
+        ["settled", "completed", undefined],
+        ["dispatched", undefined, undefined],
+      ])
+      expect(await reply()).toMatchObject({ sessionId: SESSION.id })
+    })
+
+    it("keeps the outcome someone else gave it, and still keeps the reply", async () => {
+      const receipt = await submit("wake-1", 1_000)
+      const { deps } = makeDeps()
+      await wake(receipt, {
+        executeExternal: async (...args) => {
+          await settleChatTurn({ runId: "wake-1", outcome: "cancelled" })
+          return deps.executeExternal(...args)
+        },
+      })
+      expect(await states("wake-1")).toEqual([["settled", "cancelled", undefined]])
+      expect(await reply()).toMatchObject({ sessionId: SESSION.id })
+    })
+
+    it("ends failed when its reply cannot be saved", async () => {
+      const receipt = await submit("wake-1", 1_000)
+      await expect(
+        wake(receipt, {
+          writeAssistantRow: async () => {
+            throw new Error("disk full")
+          },
+        })
+      ).rejects.toThrow("disk full")
+      expect(await states("wake-1")).toEqual([["settled", "failed", "external_turn_failed"]])
+    })
+
+    it("records why the agent's turn may have run although it failed", async () => {
+      const receipt = await submit("wake-1", 1_000)
+      const { deps } = makeDeps()
+      await wake(receipt, {
+        executeExternal: async (...args) => ({
+          ...(await deps.executeExternal(...args)),
+          success: false,
+          error: "no terminal frame",
+          errorCode: "turn_incomplete",
+        }),
+      })
+      expect(await states("wake-1")).toEqual([["settled", "failed", "turn_incomplete"]])
+    })
+
+    it.each([
+      ["the agent's own account", "native-thread", 1],
+      ["a Cognia model", gatewaySessionId("task-1", "native-thread"), 0],
+    ])("books what it spent on %s where it was paid", async (_payer, sessionId, rows) => {
+      const receipt = await submit("wake-1", 1_000)
+      const { recordUsage: _record, ...deps } = makeDeps().deps
+      await runHostExternalAutomatedTurn(
+        {
+          session: SESSION,
+          target: { kind: "external", agentId: "codex-local" },
+          text: "task done",
+          messageId: "wake-1",
+          receipt,
+          options: {} as SendOptions,
+        },
+        {
+          ...deps,
+          executeExternal: async (...args) => ({
+            ...(await deps.executeExternal(...args)),
+            sessionId,
+          }),
+        }
+      )
+      expect(await getDb().sessionUsage.count()).toBe(rows)
+    })
+  })
+
   it("runs a host-owned external wake, persists assistant reply, updates owner link, settles and emits turn-end", async () => {
     const { deps, assistantRows, parkFinish } = makeDeps()
 
@@ -244,7 +383,10 @@ describe("runHostExternalAutomatedTurn", () => {
       "ext-thread-1"
     )
     expect(deps.recordUsage).toHaveBeenCalledTimes(1)
-    expect(deps.settleTurn).toHaveBeenCalledWith("chat-ext-1", { outcome: "completed" })
+    expect(deps.settleTurn).toHaveBeenCalledTimes(1)
+    expect(deps.settleTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: RECEIPT.runId, outcome: "completed" })
+    )
     expect(deps.releaseHostConfig).toHaveBeenCalledWith(RECEIPT.runId)
     expect(parkFinish).toHaveBeenCalledWith("completed", undefined)
     expect(deps.emitTurnEnded).toHaveBeenCalledWith("chat-ext-1")
@@ -311,7 +453,10 @@ describe("runHostExternalAutomatedTurn", () => {
     )
 
     expect(parkWait).toHaveBeenCalledTimes(1)
-    expect(deps.settleTurn).toHaveBeenCalledWith("chat-ext-1", { outcome: "completed" })
+    expect(deps.settleTurn).toHaveBeenCalledTimes(1)
+    expect(deps.settleTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: RECEIPT.runId, outcome: "completed" })
+    )
     expect(deps.emitTurnEnded).toHaveBeenCalledWith("chat-ext-1")
   })
 
@@ -339,7 +484,8 @@ describe("runHostExternalAutomatedTurn", () => {
       )
     ).rejects.toThrow("refused admission")
 
-    expect(deps.settleTurn).toHaveBeenCalledWith("chat-ext-1", {
+    expect(deps.settleTurn).toHaveBeenCalledWith({
+      runId: RECEIPT.runId,
       outcome: "failed",
       errorCode: "host_config_admission_refused",
     })

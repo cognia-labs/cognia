@@ -745,6 +745,71 @@ describe("startDispatchRun — retry loop", () => {
     expect(release).toHaveBeenCalledTimes(1)
   })
 
+  describe("a template's own time limit (EA81)", () => {
+    const start = 1_000_000
+    beforeEach(() => {
+      jest.useFakeTimers({ now: start })
+      mockGetDef.mockReturnValue({
+        id: "template:timed",
+        name: "timed",
+        description: "d",
+        prompt: "p",
+        timeoutMs: 1_000,
+      })
+    })
+    afterEach(() => jest.useRealTimers())
+
+    const dispatch = (extra: Partial<Parameters<typeof startDispatchRun>[0]> = {}) =>
+      startDispatchRun({
+        subagentId: "template:timed",
+        prompt: "p",
+        toolsEnabled: false,
+        background: false,
+        parentSessionId: "chat-1",
+        caller: caller(),
+        ...extra,
+      })
+
+    it.each([
+      ["no limit of the parent's", undefined, 1_000],
+      ["a parent with more time", 30_000, 1_000],
+      ["a parent with less time", 500, 500],
+    ])("under %s", async (_name, parentLeft, expected) => {
+      await dispatch({
+        caller: caller(parentLeft === undefined ? {} : { deadlineMs: start + parentLeft }),
+      })
+      expect(mockDispatch.mock.calls[0][2]).toMatchObject({ _deadlineMs: start + expected })
+    })
+
+    it("is not replaced by the later deadline of the run tree", async () => {
+      jest
+        .mocked(readRunBudget)
+        .mockResolvedValueOnce({ spent: { tokens: 0, costUsd: 0 }, deadlineAt: start + 60_000 })
+      await dispatch()
+      expect(mockDispatch.mock.calls[0][2]).toMatchObject({ _deadlineMs: start + 1_000 })
+    })
+
+    it("does not start over with a retry", async () => {
+      mockGetDef.mockReturnValue({
+        id: "template:timed",
+        name: "timed",
+        description: "d",
+        prompt: "p",
+        timeoutMs: 600_000,
+      })
+      nesting({ dispatchMaxRetries: 1 })
+      mockDispatch.mockRejectedValueOnce(new Error("429 rate limit"))
+      const running = dispatch()
+      await jest.runAllTimersAsync()
+      await running
+      expect(mockDispatch).toHaveBeenCalledTimes(2)
+      expect(mockDispatch.mock.calls.map((call) => call[2]?._deadlineMs)).toEqual([
+        start + 600_000,
+        start + 600_000,
+      ])
+    })
+  })
+
   it("gives a person's re-run a ledger of its own under the same parent", async () => {
     nesting({ tokenBudget: 500 })
     await startDispatchRun({

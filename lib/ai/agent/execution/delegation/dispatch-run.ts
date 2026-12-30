@@ -445,6 +445,19 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
       prompt: resolvePluginSubagentPrompt(registered.pluginId, registered.entry),
     }
   }
+  // The template's own time limit, as the moment this run has to be over: its
+  // retries and a recovery after a restart draw on the same one. A recovered
+  // run brings the moment it was given.
+  const ownDeadlineMs = p.recovery
+    ? p.recovery.caller.deadlineMs
+    : resolved?.timeoutMs
+      ? Date.now() + resolved.timeoutMs
+      : undefined
+  const bindDeadline = (treeDeadlineMs: number | undefined) => {
+    const bounds = [treeDeadlineMs, ownDeadlineMs].filter((at) => at !== undefined)
+    if (bounds.length > 0) effectiveCaller.deadlineMs = Math.min(...bounds)
+  }
+  bindDeadline(effectiveCaller.deadlineMs)
   // Resolved now, while the parent's own route (if it is a subagent) is live.
   const explicitSkillIds = p.skillIds ?? resolved?.skillIds ?? resolved?.skills
   let target = resolved
@@ -764,7 +777,7 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
       })
     }
     const deadlineAt = (await readRunBudget(childExecutionRunId))?.deadlineAt
-    if (deadlineAt !== undefined) effectiveCaller.deadlineMs = deadlineAt
+    bindDeadline(deadlineAt ?? effectiveCaller.deadlineMs)
     return release
   }
 

@@ -28,6 +28,7 @@ import type {
   ExternalAgentExecutionOptions,
   ExternalAgentResult,
 } from "@cognia/plugin-contract/types/agent/external-agent"
+import type { RemoteExecuteOptions } from "@/lib/ai/agent/external/runtimes/remote/remote-execute"
 import type { ExternalAgentConfigStamp } from "@/types/agent/external-agent-config-store"
 import type { GitCommitAiSource } from "@cognia/plugin-contract/types/git/index"
 
@@ -97,18 +98,13 @@ export interface CommitAgentDeps {
     prompt: string,
     options: ExternalAgentExecutionOptions & { agentId: string }
   ) => Promise<ExternalAgentResult | null>
-  cancelExternal: (agentId: string, sessionId: string) => Promise<void>
   executeHost: (
     prompt: string,
-    options: {
-      stamp: ExternalAgentConfigStamp
-      chatSessionId: string
-      systemPrompt?: string
-      onEvent?: (event: ExternalAgentEvent) => void
-      newRunId?: () => string
-    }
+    options: Pick<
+      RemoteExecuteOptions,
+      "stamp" | "chatSessionId" | "systemPrompt" | "onEvent" | "signal" | "onCancelHandle"
+    >
   ) => Promise<ExternalAgentResult>
-  interruptHost: (runId: string) => Promise<void>
   newId: () => string
 }
 
@@ -155,16 +151,17 @@ export async function runCommitMessageAgent(
   if (input.signal?.aborted) throw new CommitAgentAbortedError()
 
   let streamed = ""
-  let sessionId: string | undefined
   const onEvent = (event: ExternalAgentEvent) => {
-    if (event.sessionId) sessionId = event.sessionId
     const delta = textDelta(event)
     if (!delta) return
     streamed += delta
     input.onText?.(streamed)
   }
 
-  let cancel: () => void | Promise<void>
+  // Both executors take the signal, so a run cancelled before it was handed
+  // over is never sent. A Host run also says whether the Host was told to stop.
+  const signal = input.signal ? { signal: input.signal } : {}
+  let stopOnHost: (() => Promise<void>) | undefined
   let run: Promise<ExternalAgentResult | null>
   if (target.kind === "external") {
     run = deps.executeExternal(input.prompt, {
@@ -178,12 +175,9 @@ export async function runCommitMessageAgent(
       ...(input.workingDirectory ? { workingDirectory: input.workingDirectory } : {}),
       onEvent,
       onPermissionRequest: async (request) => decideCommitAgentPermission(request),
+      ...signal,
     })
-    cancel = () => {
-      if (sessionId) void deps.cancelExternal(target.agentId, sessionId).catch(() => undefined)
-    }
   } else {
-    const runId = `rer_${deps.newId()}`
     run = deps.executeHost(input.prompt, {
       stamp: target.stamp,
       // Frames are addressed to a chat session; this run belongs to none, so
@@ -191,9 +185,11 @@ export async function runCommitMessageAgent(
       chatSessionId: `source-control:commit:${deps.newId()}`,
       systemPrompt: input.systemPrompt,
       onEvent,
-      newRunId: () => runId,
+      onCancelHandle: (cancel) => {
+        stopOnHost = cancel
+      },
+      ...signal,
     })
-    cancel = () => deps.interruptHost(runId)
   }
 
   // Wait for Host stop delivery before reporting cancellation. A terminal event
@@ -207,7 +203,7 @@ export async function runCommitMessageAgent(
     if (aborting) return
     aborting = true
     void Promise.resolve()
-      .then(cancel)
+      .then(() => stopOnHost?.())
       .then(() => rejectAbort(new CommitAgentAbortedError()), rejectAbort)
   }
   input.signal?.addEventListener("abort", abort, { once: true })

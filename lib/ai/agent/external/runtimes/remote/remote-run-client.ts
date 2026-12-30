@@ -30,6 +30,12 @@ import {
   openTaskWorkspaceOrigin,
   taskWorkspaceHostTransport,
 } from "@/lib/task-workspace/origin"
+import {
+  attachRunMetadataToLastAssistant,
+  attachUsageToLastAssistant,
+  buildCompletedRunMetadata,
+  runMetadataOf,
+} from "@/lib/chat/message-run-metadata"
 import { supportsHostFeatureOperation } from "@/lib/platform/host-feature-manifest"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { TaskWorkspaceOrigin } from "@/lib/task-workspace/types"
@@ -54,6 +60,7 @@ import {
   type RemoteExternalPendingDecisionSnapshot,
   type RemoteExternalRunInspection,
   type RemoteRunAttachment,
+  type RemoteRunCancelOutcome,
   type RemoteRunFrame,
 } from "./remote-run-service"
 import {
@@ -76,6 +83,7 @@ import {
   callHostConfigCommand,
   callHostConfigCommandAtOrigin,
 } from "./remote-host-configs"
+import { registerPairedExternalRunStop } from "./paired-run-stops"
 
 export { EXTERNAL_RUN_EVENT_TOPIC }
 export type {
@@ -83,6 +91,7 @@ export type {
   RemoteExternalPendingDecisionSnapshot,
   RemoteExternalRunInspection,
   RemoteRunAttachment,
+  RemoteRunCancelOutcome,
   RemoteRunFrame,
 }
 
@@ -106,7 +115,15 @@ interface RunOriginPin {
   stops: Set<() => void>
 }
 const runOrigins = new Map<string, RunOriginPin>()
-const decisionOrigins = new Map<string, RunOriginPin>()
+/**
+ * Where each open question is answered. A question of a watched run is answered
+ * over that run's connection; one restored from a snapshot has no `target` and
+ * holds no connection, because nothing would say when to let go of it.
+ */
+const decisionOrigins = new Map<
+  string,
+  Pick<RunOriginPin, "origin" | "decisionAnswersSupported"> & Partial<Pick<RunOriginPin, "target">>
+>()
 
 export function remoteExternalRunOrigin(runId: string): TaskWorkspaceOrigin {
   const origin = runOrigins.get(runId)?.origin
@@ -281,52 +298,24 @@ export function onPendingExternalDecisionLink(listener: (sessionId: string) => v
   }
 }
 
-/**
- * Pin a standalone decision origin retrieved via `queryRemoteExternalRunStatus`
- * after cold start / reopen so `resolveRemotePermission` / `resolveRemoteAnswers`
- * / `resolveRemoteElicitation` can route straight back to the owning Host.
- */
-function pinRecoveredDecisionOrigin(
-  decisionId: string,
-  origin: TaskWorkspaceOrigin,
-  decisionAnswersSupported = hostSupportsDecisionAnswers()
-): void {
-  if (decisionOrigins.has(decisionId)) return
-  const pin: RunOriginPin = {
-    origin: { ...origin },
-    refs: 1,
-    decisions: new Set([decisionId]),
-    stops: new Set(),
-    target: Promise.resolve(
-      origin.kind === "local"
-        ? {
-            origin,
-            transport: taskWorkspaceHostTransport(),
-            assertCurrent() {},
-            close() {},
-          }
-        : openTaskWorkspaceOrigin(origin, { retainedRun: true })
-    ).then((authority) => ({
-      ...authority,
-      assertCurrent() {
-        authority.assertCurrent()
-      },
-      assertSupports(operation: HostConfigCommand) {
-        if (origin.kind === "local") return
-        const manifest = "host" in authority ? authority.host?.featureManifest : undefined
-        if (manifest && !supportsHostFeatureOperation(manifest, HOST_CONFIGS_FEATURE, operation)) {
-          throw new HostConfigsUnsupportedError("unsupported", operation)
-        }
-      },
-    })),
-    ready: Promise.resolve(),
-    sessionResetSupported: hostSupportsSessionResetTurns(),
-    heartbeatSupported: hostSupportsRunHeartbeat(),
-    decisionAnswersSupported: origin.kind === "local" ? true : decisionAnswersSupported,
-    started: new Set(),
+/** The run plane's own Host, reached without a management channel. */
+function localRunAuthority(origin: TaskWorkspaceOrigin): RunAuthority {
+  return { origin, transport: taskWorkspaceHostTransport(), assertCurrent() {}, close() {} }
+}
+
+/** One connection to the Host that asked a question restored from a snapshot. */
+async function openDecisionTarget(origin: TaskWorkspaceOrigin): Promise<HostConfigTarget> {
+  if (origin.kind === "local") return localRunAuthority(origin)
+  const authority = await openTaskWorkspaceOrigin(origin, { retainedRun: true })
+  return {
+    ...authority,
+    assertSupports(operation) {
+      const manifest = authority.host?.featureManifest
+      if (manifest && !supportsHostFeatureOperation(manifest, HOST_CONFIGS_FEATURE, operation)) {
+        throw new HostConfigsUnsupportedError("unsupported", operation)
+      }
+    },
   }
-  void pin.target.catch(() => undefined)
-  decisionOrigins.set(decisionId, pin)
 }
 
 /**
@@ -374,8 +363,12 @@ export async function queryRemoteExternalRunStatus(input: {
     }
   )
   const inspection = result?.value ?? { activeRuns: [], pendingDecisions: [] }
-  for (const pending of inspection.pendingDecisions ?? []) {
-    pinRecoveredDecisionOrigin(pending.decisionId, origin)
+  for (const { decisionId } of inspection.pendingDecisions ?? []) {
+    if (decisionOrigins.has(decisionId)) continue
+    decisionOrigins.set(decisionId, {
+      origin: { ...origin },
+      decisionAnswersSupported: origin.kind === "local" || hostSupportsDecisionAnswers(),
+    })
   }
   return inspection
 }
@@ -476,6 +469,7 @@ async function ensureRecoveredAsyncQuestionsCard(
     id: `assistant-recovered-${event.requestId ?? Date.now()}`,
     role: "assistant" as const,
     parts,
+    metadata: { run: { providerId: "external" } },
   }
   useChatStore
     .getState()
@@ -532,12 +526,7 @@ export async function rehydrateRemotePendingDecisions(input: {
       if (form.remoteDecisionId && stale(form.remoteDecisionId))
         forms.remove(input.chatSessionId, form.request.id)
     }
-    for (const [id, pin] of decisionOrigins) {
-      if (!stale(id)) continue
-      decisionOrigins.delete(id)
-      if (!runOrigins.has(checkedRun))
-        void pin.target.then((target) => target.close()).catch(() => undefined)
-    }
+    for (const id of decisionOrigins.keys()) if (stale(id)) decisionOrigins.delete(id)
     const rows = chat.sessions[input.chatSessionId]?.messages
     const owner = getPendingRemoteRun(input.chatSessionId)
     const assistantId = owner?.runId === checkedRun ? owner.assistantMessageId : undefined
@@ -668,6 +657,7 @@ function attachRecoveredRunningStream(input: {
 
   let disposed = false
   let terminated = false
+  let stopRequested = false
   const recoveredAssistantId = input.assistantMessageId ?? `assistant-recovered-${runId}`
   const isStale = () => disposed || terminated || !input.isActive()
   let chain: Promise<void> = Promise.resolve()
@@ -697,10 +687,21 @@ function attachRecoveredRunningStream(input: {
     const previous = prior?.parts ?? []
     const parts = update(previous)
     if (parts === previous) return
-    const assistant = { ...prior, id: recoveredAssistantId, role: "assistant" as const, parts }
+    const assistant = {
+      ...prior,
+      id: recoveredAssistantId,
+      role: "assistant" as const,
+      parts,
+      // Whoever saves this list later must not take the reply for the built-in
+      // engine's: a background wake reads the engine off the last reply.
+      metadata: {
+        ...(prior?.metadata as Record<string, unknown> | undefined),
+        run: { ...(prior && runMetadataOf(prior)), providerId: "external" },
+      },
+    }
     const next = prior ? current.map((m) => (m === prior ? assistant : m)) : [...current, assistant]
     store.replaceSessionMessages(chatSessionId, next)
-    store.setSessionStatus(chatSessionId, "streaming")
+    if (!stopRequested) store.setSessionStatus(chatSessionId, "streaming")
   }
   const prefix = input.initialText
   if (prefix) enqueue(() => publish((parts) => withRecoveredText(parts, prefix)))
@@ -725,7 +726,7 @@ function attachRecoveredRunningStream(input: {
           if (isStale()) return
           const [
             {
-              externalApprovalRequestId,
+              forgetSettledExternalApprovals,
               hasStructuredUserInput,
               registerExternalApproval,
               registerExternalElicitation,
@@ -785,12 +786,8 @@ function attachRecoveredRunningStream(input: {
           }
           if (event.type === "permission_response" && event.response?.requestId) {
             useExternalElicitationStore.getState().remove(chatSessionId, event.response.requestId)
-            useChatStore
-              .getState()
-              .clearApproval(
-                externalApprovalRequestId(agentId, event.response.requestId),
-                chatSessionId
-              )
+            for (const requestId of forgetSettledExternalApprovals(chatSessionId, agentId, event))
+              useChatStore.getState().clearApproval(requestId, chatSessionId)
           }
 
           let questionRequestId: string | undefined
@@ -818,6 +815,7 @@ function attachRecoveredRunningStream(input: {
         })
       },
       onTerminal: () => {
+        unregisterStop()
         unsubscribe()
         enqueue(async () => {
           const { useChatStore } = await import("@/stores/chat")
@@ -840,8 +838,20 @@ function attachRecoveredRunningStream(input: {
     origin
   )
 
+  // Without it Stop would look for a turn of this app's own sidecar.
+  const unregisterStop = registerPairedExternalRunStop(chatSessionId, async () => {
+    stopRequested = true
+    try {
+      await stopRemoteExternalTurn(runId, origin)
+    } catch (error) {
+      stopRequested = false
+      throw error
+    }
+  })
+
   return () => {
     disposed = true
+    unregisterStop()
     unsubscribe()
   }
 }
@@ -869,6 +879,8 @@ export async function applyRecoveredRemoteRunOutcome(
         tokenUsage?: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentTokenUsage
         error?: string
         settledAt?: number
+        agentId?: string
+        externalSessionId?: string
       }
     | undefined
 ): Promise<boolean> {
@@ -884,10 +896,18 @@ export async function applyRecoveredRemoteRunOutcome(
     { useChatStore },
     { commitMessageDelta, listMessages, rowToUIMessage },
     { turnAdmissionMetaOf, withTurnAdmission },
+    { externalTokenUsageToUsageInfo },
+    { recordExternalAgentUsage },
+    { externalAgentRouteKey, isGatewaySessionLink },
+    { externalAgentProviderId },
   ] = await Promise.all([
     import("@/stores/chat"),
     import("@/lib/db/messages"),
     import("@/lib/chat/turn-admission"),
+    import("@/lib/usage/usage-info"),
+    import("@/lib/db/session-usage"),
+    import("../../session/session-models"),
+    import("../../session/agent-provider-id"),
   ])
   scope.assertActive()
   const current = useChatStore.getState().sessions[chatSessionId]?.messages ?? []
@@ -958,17 +978,64 @@ export async function applyRecoveredRemoteRunOutcome(
       return data.responseRequestId ? { ...part, data: { ...data, closed: true } } : part
     }),
   }
-  if (completed && !incomplete && run.finalResponse?.trim()) {
+  const hostText = run.finalResponse?.trim() ? run.finalResponse : ""
+  const localText = (reply?.parts ?? [])
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("")
+  // A settled answer replaces what this device saw of it. What a turn had said
+  // when it failed or was stopped counts too, unless the device saw more. A
+  // clipped or interrupted record is only better than nothing.
+  const takesHostText = incomplete
+    ? hostText !== "" && !localText.trim()
+    : completed
+      ? hostText !== ""
+      : hostText.length > localText.length
+  if (takesHostText) {
     const base = reply ?? { id: answerId, role: "assistant" as const, parts: [] }
-    reply = { ...base, parts: withRecoveredText(base.parts, run.finalResponse) }
+    reply = { ...base, parts: withRecoveredText(base.parts, hostText) }
+  }
+  const externalSessionId = run.externalSessionId ?? owner?.externalSessionId
+  const agentId =
+    run.agentId ||
+    owner?.agentId ||
+    (existingMeta?.state === "outcome_unknown" ? existingMeta.configId : undefined)
+  if (reply) {
+    const startedAt = owner?.startedAt
+    const externalAgent = agentId
+      ? { agentId, route: externalAgentRouteKey({ sessionId: externalSessionId }) }
+      : undefined
+    ;[reply] = attachRunMetadataToLastAssistant(
+      [reply],
+      run.settledAt === undefined
+        ? { providerId: "external", startedAt, externalAgent }
+        : buildCompletedRunMetadata({
+            providerId: "external",
+            startedAt,
+            completedAt: run.settledAt,
+            externalAgent,
+          })
+    )
     if (run.tokenUsage) {
-      const [{ attachUsageToLastAssistant }, { externalTokenUsageToUsageInfo }] = await Promise.all(
-        [import("@/lib/chat/message-run-metadata"), import("@/lib/usage/usage-info")]
-      )
-      reply = attachUsageToLastAssistant([reply], {
+      ;[reply] = attachUsageToLastAssistant([reply], {
         ...externalTokenUsageToUsageInfo(run.tokenUsage),
-      })[0]
+      })
     }
+  }
+  if (run.tokenUsage && agentId) {
+    // The turn spent this however it ended, also when it said nothing. Keyed by
+    // the reply, so recovering twice books it once; a failure here leaves the
+    // run pending, like a failed transcript write.
+    const projectId = (await getDb().sessions.get(chatSessionId))?.projectId
+    await recordExternalAgentUsage({
+      sessionId: chatSessionId,
+      messageId: reply?.id ?? answerId,
+      usage: run.tokenUsage,
+      payer: isGatewaySessionLink(externalSessionId) ? "cognia" : "agent",
+      providerId: externalAgentProviderId(agentId),
+      ...(projectId ? { projectId } : {}),
+      ...(run.settledAt === undefined ? {} : { at: run.settledAt }),
+    })
+    scope.assertActive()
   }
   const upserts = [...(resolvedUser !== user ? [resolvedUser] : []), ...(reply ? [reply] : [])]
   if (upserts.length) {
@@ -1148,6 +1215,8 @@ export interface RemoteRunSubscription {
   onOperationResult?: (result: NonNullable<RemoteRunFrame["operationResult"]>) => void
   /** Which of the run's images the Host's agent was not handed, and why. */
   onAttachmentsWithheld?: (withheld: RemoteAttachmentsWithheldFrame) => void
+  /** The turn runs without Cognia's own tools: the Host could not offer them. */
+  onToolsUnavailable?: () => void
   /** Called once, with how the run ended. */
   onTerminal: (terminal: NonNullable<RemoteRunFrame["terminal"]>, error: string | undefined) => void
   /**
@@ -1201,14 +1270,7 @@ export function subscribeRemoteExternalRun(
     Object.values(HOST_CONFIG_COMMANDS).map((op) => [op, hostConfigsAvailability(op)])
   )
   const local: RunAuthority | undefined =
-    !existing && origin.kind === "local"
-      ? {
-          origin,
-          transport: taskWorkspaceHostTransport(),
-          assertCurrent() {},
-          close() {},
-        }
-      : undefined
+    !existing && origin.kind === "local" ? localRunAuthority(origin) : undefined
   const pin: RunOriginPin = existing ?? {
     origin: { ...origin },
     refs: 0,
@@ -1330,6 +1392,7 @@ export function subscribeRemoteExternalRun(
 
     if (frame.operationResult) handlers.onOperationResult?.(frame.operationResult)
     else if (frame.attachmentsWithheld) handlers.onAttachmentsWithheld?.(frame.attachmentsWithheld)
+    else if (frame.toolsUnavailable) handlers.onToolsUnavailable?.()
     else handlers.onEvent(frame.event, frame)
     if (frame.terminal) {
       // A terminal frame is authoritative and singular. Anything after it is
@@ -1705,23 +1768,43 @@ export async function startRemoteExternalTurn(input: {
 }
 
 /**
- * Ask the host to stop a run.
+ * Ask the Host to stop a run, and say what the Host could do about it.
  *
- * `true` means this call ended it — a terminal frame is on its way *because of
- * it*. `false` means the host had nothing to stop, which is the ordinary answer
- * when the turn finished a moment earlier.
+ * A Host older than {@link RemoteRunCancelOutcome} answers only whether it had
+ * something to stop. Its "no" covers a run that had finished and one it does
+ * not know, so it is read as unconfirmed.
  */
 export async function cancelRemoteExternalTurn(
   runId: string,
   origin: TaskWorkspaceOrigin = remoteExternalRunOrigin(runId)
-): Promise<boolean> {
-  const result = await callHostConfigCommandAtOrigin<{ cancelled: boolean }>(
+): Promise<RemoteRunCancelOutcome> {
+  const result = await callHostConfigCommandAtOrigin<{
+    cancelled: boolean
+    outcome?: RemoteRunCancelOutcome
+  }>(
     origin,
     REMOTE_RUN_COMMANDS.cancel,
     { runId },
     await pinnedTarget(runOrigins.get(runId), origin)
   )
-  return result.cancelled === true
+  return result.outcome ?? (result.cancelled ? "requested" : "unconfirmed")
+}
+
+/** The Host was reached and could not say that the run is stopping or over. */
+export class RemoteRunStopUnconfirmedError extends Error {
+  constructor(readonly runId: string) {
+    super("The Host could not confirm that the run stopped")
+    this.name = "RemoteRunStopUnconfirmedError"
+  }
+}
+
+/** {@link cancelRemoteExternalTurn} for a caller that reports a failed stop. */
+export async function stopRemoteExternalTurn(
+  runId: string,
+  origin?: TaskWorkspaceOrigin
+): Promise<void> {
+  if ((await cancelRemoteExternalTurn(runId, origin)) === "unconfirmed")
+    throw new RemoteRunStopUnconfirmedError(runId)
 }
 
 export type RemoteDecisionOutcome =
@@ -1767,7 +1850,10 @@ export async function resolveRemoteAnswers(
   return resolve(origin, { decisionId, decision, answers })
 }
 
-async function pinnedTarget(pin: RunOriginPin | undefined, origin: TaskWorkspaceOrigin) {
+async function pinnedTarget(
+  pin: { origin: TaskWorkspaceOrigin; target?: RunOriginPin["target"] } | undefined,
+  origin: TaskWorkspaceOrigin
+) {
   if (!pin) return undefined
   if (!sameTaskWorkspaceOrigin(pin.origin, origin))
     throw new HostConfigTargetError("host-changed", origin)
@@ -1778,16 +1864,25 @@ async function resolve(
   origin: TaskWorkspaceOrigin,
   payload: Record<string, unknown>
 ): Promise<RemoteDecisionOutcome> {
-  const result = await callHostConfigCommandAtOrigin<{ resolved: boolean; reason?: string }>(
-    origin,
-    REMOTE_RUN_COMMANDS.resolve,
-    payload,
-    await pinnedTarget(decisionOrigins.get(String(payload.decisionId)), origin)
-  )
-  if (result.resolved) return { resolved: true }
-  return {
-    resolved: false,
-    reason: result.reason === "wrong-device" ? "wrong-device" : "unknown",
+  const decisionId = String(payload.decisionId)
+  const held = decisionOrigins.get(decisionId)
+  const recovered = held !== undefined && !held.target
+  const target = (await pinnedTarget(held, origin)) ?? (held && (await openDecisionTarget(origin)))
+  try {
+    const result = await callHostConfigCommandAtOrigin<{ resolved: boolean; reason?: string }>(
+      origin,
+      REMOTE_RUN_COMMANDS.resolve,
+      payload,
+      target
+    )
+    const wrongDevice = !result.resolved && result.reason === "wrong-device"
+    // Answered, or no longer asked. Another device may still answer the first.
+    if (recovered && !wrongDevice && decisionOrigins.get(decisionId) === held)
+      decisionOrigins.delete(decisionId)
+    if (result.resolved) return { resolved: true }
+    return { resolved: false, reason: wrongDevice ? "wrong-device" : "unknown" }
+  } finally {
+    if (recovered) target?.close()
   }
 }
 

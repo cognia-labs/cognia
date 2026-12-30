@@ -38,6 +38,11 @@
  * chain decision, and it belongs to an operator.
  */
 
+import {
+  abandonedCredentialSlots,
+  connectionSideAfter,
+  exclusiveConnection,
+} from "@cognia/agent-runtime-kit/lifecycle/connection"
 import { resolvePiSubagents } from "./pi-subagents"
 import {
   normalizeAgentModelRoleOverrides,
@@ -73,6 +78,7 @@ import {
 import type {
   ExternalAgentConfig,
   ExternalAgentStateIsolation,
+  UpdateExternalAgentInput,
 } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { SubscriptionProviderDefinition } from "@cognia/plugin-contract/types/subscription/provider-definition"
@@ -89,6 +95,7 @@ import {
   clearCredentials,
   credentialsRequiredByImport,
   extractInlineCredentials,
+  mergeSecrets,
   occupiedSlots,
   persistCredentials,
   resolveCredentials,
@@ -213,23 +220,6 @@ export function assertOwnCredentialRefs(
 const ownRefs = ownCredentialRefs
 
 /**
- * Layer `next` over `base`. The two map slots (secret headers, secret env
- * values) merge by name, so adding one env secret does not drop the others the
- * keyring already holds; every other slot is replaced.
- */
-function mergeSecrets(
-  base: ExternalAgentSecrets,
-  next: ExternalAgentSecrets
-): ExternalAgentSecrets {
-  const merged: ExternalAgentSecrets = { ...base, ...next }
-  if (base.headers || next.headers) merged.headers = { ...base.headers, ...next.headers }
-  if (base.processEnv || next.processEnv) {
-    merged.processEnv = { ...base.processEnv, ...next.processEnv }
-  }
-  return merged
-}
-
-/**
  * The secrets this configuration's own slots hold, best effort: a slot whose
  * entry is gone is skipped rather than failing an edit that is about to write
  * the slots again anyway.
@@ -332,7 +322,9 @@ async function prepare(
   config: StoredExternalAgentConfig,
   deps: HostConfigServiceDeps
 ): Promise<StoredExternalAgentConfig> {
-  const scrubbed = scrubInlineCredentials(config as unknown as LifecycleAgentConfig)
+  const scrubbed = scrubInlineCredentials(
+    exclusiveConnection(config) as unknown as LifecycleAgentConfig
+  )
   const assessed = await deps.assessReadiness(scrubbed)
   const verdict =
     assessed.status === "ready"
@@ -742,21 +734,30 @@ export async function updateHostExternalAgentConfig(
                 : {}),
           }
         : (patch.process ?? current.config.process)
-    const raw = await normalizeHostModelRoles({
+    const overlaid = {
       ...current.config,
       ...patch,
       ...(mergedProcess !== undefined ? { process: mergedProcess } : {}),
       modelRoles: patch.modelRoles === undefined ? current.config.modelRoles : patch.modelRoles,
       id: input.configId,
-    })
+    }
+    const raw = await normalizeHostModelRoles(
+      exclusiveConnection(
+        overlaid,
+        connectionSideAfter(overlaid, patch as UpdateExternalAgentInput)
+      )
+    )
     for (const field of CLEARABLE_FIELDS) {
       if ((raw as unknown as Record<string, unknown>)[field] === null) delete raw[field]
     }
 
     const inline = extractInlineCredentials(raw as unknown as ExternalAgentConfig)
-    const clearSlots = (input.clearCredentialSlots ?? []).filter(
-      (slot) => inline[slot] === undefined
-    )
+    const clearSlots = [
+      ...(input.clearCredentialSlots ?? []),
+      ...abandonedCredentialSlots(current.config, raw).filter(
+        (slot) => current.config.credentialRefs?.[slot]
+      ),
+    ].filter((slot) => inline[slot] === undefined)
     const hasSecretChange = occupiedSlots(inline).length > 0 || clearSlots.length > 0
     let wroteKeyring = false
     let previousSecrets: ExternalAgentSecrets = {}
@@ -838,19 +839,7 @@ async function applyRevocation(
       // Best-effort teardown when no local manager is active in this runtime.
     }
   }
-  if (effect !== "cancel") return
-  try {
-    const { activeRemoteExternalRuns, cancelRemoteExternalRun } =
-      await import("../runtimes/remote/remote-run-service")
-    // The manager's agent id IS the configuration id, so this is every run
-    // currently streaming against the configuration that just changed.
-    for (const run of activeRemoteExternalRuns()) {
-      if (run.agentId === after.configId) await cancelRemoteExternalRun(run.runId)
-    }
-  } catch {
-    // No run plane on this host, or it failed to stop a run that had already
-    // ended. Either way the configuration change itself stands.
-  }
+  if (effect === "cancel") await defaultCancelActiveRuns(after.configId)
 }
 
 /** The default state-root removal: the host command behind `state-root.ts`. */
@@ -861,13 +850,12 @@ async function defaultRemoveStateRoot(configId: string): Promise<void> {
 
 async function defaultCancelActiveRuns(configId: string): Promise<void> {
   try {
-    const { activeRemoteExternalRuns, cancelRemoteExternalRun } =
+    const { cancelRemoteExternalRunsOfConfig } =
       await import("../runtimes/remote/remote-run-service")
-    for (const run of activeRemoteExternalRuns()) {
-      if (run.agentId === configId) await cancelRemoteExternalRun(run.runId)
-    }
+    await cancelRemoteExternalRunsOfConfig(configId)
   } catch {
-    // No run plane on this host, or the run already finished.
+    // No run plane on this host, or it could not close a watch. The
+    // configuration change stands, and cleanup waits for the leases.
   }
 }
 

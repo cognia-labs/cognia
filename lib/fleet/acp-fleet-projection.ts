@@ -79,11 +79,22 @@ import type {
 /** Prefix for the island-side request id of an ACP elicitation. */
 const ELICITATION_REQUEST_PREFIX = "external-elicitation:"
 
+/** The session is part of the id: two of one agent may ask the same number. */
 export function acpElicitationFleetRequestId(
   agentId: string,
+  sessionId: string | undefined,
   elicitationRequestId: string
 ): string {
-  return `${ELICITATION_REQUEST_PREFIX}${agentId}:${elicitationRequestId}`
+  return `${ELICITATION_REQUEST_PREFIX}${agentId}:${sessionId ?? ""}:${elicitationRequestId}`
+}
+
+/** One question of one agent session, as the chat store and the rows both name it. */
+function elicitationIdentity(
+  agentId: string,
+  sessionId: string | null | undefined,
+  id: string
+): string {
+  return JSON.stringify([agentId, sessionId ?? "", id])
 }
 
 /** How long a "send" may wait for the agent to accept the prompt. */
@@ -492,7 +503,12 @@ function onPermissionRequest(agentId: string, event: ExternalAgentPermissionRequ
   const responseRequestId = event.request.requestId || event.request.id
   if (!responseRequestId) return
   const row = ensureRow(agentId, sessionId)
-  const requestId = externalApprovalRequestId(agentId, responseRequestId)
+  const requestId = externalApprovalRequestId({
+    agentId,
+    externalSessionId: sessionId,
+    responseRequestId,
+    toolCallId: event.request.toolCallId,
+  })
 
   const hasUserInput = Array.isArray(
     (event.request.metadata?.codexUserInput as { questions?: unknown } | undefined)?.questions
@@ -509,7 +525,7 @@ function onPermissionRequest(agentId: string, event: ExternalAgentPermissionRequ
       showUnanswerableQuestion(
         row,
         event.request.title || userInput?.[0]?.prompt || "Input requested",
-        requestId
+        responseRequestId
       )
       return
     }
@@ -554,10 +570,8 @@ function onPermissionResponse(agentId: string, event: ExternalAgentPermissionRes
   const sessionId = event.sessionId
   if (!sessionId) return
   const row = rows.get(rowKey(agentId, sessionId))
-  const responseRequestId = event.response.requestId
-  const requestId = responseRequestId
-    ? externalApprovalRequestId(agentId, responseRequestId)
-    : undefined
+  const responseRequestId = event.response.requestId || undefined
+  const settled = new Set<string>()
   // The same response event settles every kind of ask the session had —
   // approvals, async questions and blocking user input all funnel through
   // `respondToPermission` on the adapter.
@@ -566,24 +580,28 @@ function onPermissionResponse(agentId: string, event: ExternalAgentPermissionRes
       (decision.kind === "permission" || decision.kind === "questions") &&
       decision.agentId === agentId &&
       decision.sessionId === sessionId &&
-      (requestId === undefined || key === requestId)
+      (responseRequestId === undefined || decision.responseRequestId === responseRequestId)
     ) {
+      settled.add(key)
       pendingDecisions.delete(key)
     }
   })
   if (row) {
-    const settlesAll = requestId === undefined
-    if (settlesAll || row.pendingPermission?.requestId === requestId) {
+    const settlesAll = responseRequestId === undefined
+    if (settlesAll || (row.pendingPermission && settled.has(row.pendingPermission.requestId))) {
       row.pendingPermission = null
     }
-    if (settlesAll || row.pendingQuestionRequest?.requestId === requestId) {
+    if (
+      settlesAll ||
+      (row.pendingQuestionRequest && settled.has(row.pendingQuestionRequest.requestId))
+    ) {
       row.pendingQuestions = []
       row.pendingQuestionRequest = null
       row.questionBlocking = false
     }
     const settledUnanswerable = settlesAll
       ? row.unanswerableRequestIds.size > 0
-      : requestId !== undefined && row.unanswerableRequestIds.delete(requestId)
+      : row.unanswerableRequestIds.delete(responseRequestId)
     if (settlesAll) row.unanswerableRequestIds.clear()
     if (settledUnanswerable && row.questionBlocking && !row.pendingQuestionRequest) {
       row.pendingQuestions = []
@@ -680,7 +698,7 @@ function onElicitationRequest(agentId: string, event: ExternalAgentElicitationRe
     if (row) showUnanswerableQuestion(row, request.message || "Input requested")
     return
   }
-  const requestId = acpElicitationFleetRequestId(agentId, request.id)
+  const requestId = acpElicitationFleetRequestId(agentId, sessionId, request.id)
   pendingDecisions.set(requestId, {
     kind: "elicitation",
     agentId,
@@ -734,7 +752,11 @@ function onAsyncQuestions(agentId: string, event: ExternalAgentAsyncQuestionsEve
   )
   if (answerable.length === 0) return
   const sessionId = event.sessionId
-  const requestId = externalApprovalRequestId(agentId, event.requestId)
+  const requestId = externalApprovalRequestId({
+    agentId,
+    externalSessionId: sessionId ?? "",
+    responseRequestId: event.requestId,
+  })
   pendingDecisions.set(requestId, {
     kind: "questions",
     agentId,
@@ -983,8 +1005,8 @@ function syncElicitationStore(): void {
   const present = new Set<string>()
   for (const entries of Object.values(bySession)) {
     for (const entry of entries) {
-      present.add(entry.request.id)
-      if (entry.request.elicitationId) present.add(entry.request.elicitationId)
+      for (const id of [entry.request.id, entry.request.elicitationId])
+        if (id) present.add(elicitationIdentity(entry.agentId, entry.externalSessionId, id))
     }
   }
   const vanished = new Set([...seenStoreElicitations].filter((id) => !present.has(id)))
@@ -994,16 +1016,21 @@ function syncElicitationStore(): void {
   for (const [requestId, decision] of pendingDecisions) {
     if (
       decision.kind === "elicitation" &&
-      (vanished.has(decision.request.id) ||
-        (decision.request.elicitationId !== undefined &&
-          vanished.has(decision.request.elicitationId)))
+      [decision.request.id, decision.request.elicitationId].some(
+        (id) => id && vanished.has(elicitationIdentity(decision.agentId, decision.sessionId, id))
+      )
     ) {
       pendingDecisions.delete(requestId)
     }
   }
   for (const row of rows.values()) {
     if (!row.questionBlocking) continue
-    if (![...row.elicitationIds].some((id) => vanished.has(id))) continue
+    if (
+      ![...row.elicitationIds].some((id) =>
+        vanished.has(elicitationIdentity(row.agentId, row.sessionId, id))
+      )
+    )
+      continue
     clearElicitationOnRow(row)
     changed = true
   }
@@ -1103,11 +1130,15 @@ function findChatApproval(requestId: string): PendingApproval | undefined {
   )
 }
 
-function findElicitationEntry(requestId: string) {
+function findElicitationEntry(pending: Extract<AcpPendingDecision, { kind: "elicitation" }>) {
+  const requestId = pending.request.id
   const bySession = useExternalElicitationStore.getState().bySession
   for (const [chatSessionId, entries] of Object.entries(bySession)) {
     const found = entries.find(
-      (entry) => entry.request.id === requestId || entry.request.elicitationId === requestId
+      (entry) =>
+        entry.agentId === pending.agentId &&
+        (entry.externalSessionId ?? "") === (pending.sessionId ?? "") &&
+        (entry.request.id === requestId || entry.request.elicitationId === requestId)
     )
     if (found) return { ...found, chatSessionId }
   }
@@ -1232,13 +1263,14 @@ export async function respondAcpFleetQuestion(
         action: "accept",
         content,
       }
-      const storeEntry = findElicitationEntry(pending.request.id)
+      const storeEntry = findElicitationEntry(pending)
       applied = await deliverExternalElicitation(
         storeEntry ?? {
           agentId: pending.agentId,
           chatSessionId: pending.sessionId
             ? (rows.get(rowKey(pending.agentId, pending.sessionId))?.chatSessionId ?? "")
             : "",
+          ...(pending.sessionId ? { externalSessionId: pending.sessionId } : {}),
           request: pending.request,
         },
         response,
@@ -1296,13 +1328,14 @@ export async function rejectAcpFleetQuestion(requestId: string): Promise<boolean
   let applied = true
   try {
     if (pending.kind === "elicitation") {
-      const storeEntry = findElicitationEntry(pending.request.id)
+      const storeEntry = findElicitationEntry(pending)
       applied = await deliverExternalElicitation(
         storeEntry ?? {
           agentId: pending.agentId,
           chatSessionId: pending.sessionId
             ? (rows.get(rowKey(pending.agentId, pending.sessionId))?.chatSessionId ?? "")
             : "",
+          ...(pending.sessionId ? { externalSessionId: pending.sessionId } : {}),
           request: pending.request,
         },
         { requestId: pending.request.id, action: "decline" },

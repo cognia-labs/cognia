@@ -80,6 +80,7 @@ import { getReadinessRemedy } from "@/lib/ai/agent/external/readiness-remedy"
 import {
   buildDraftUpdate,
   draftFromAgent,
+  editsLaunch,
   type ConnectionDraft,
   type DraftErrors,
 } from "@/components/settings/agent/inspector-draft"
@@ -287,7 +288,7 @@ function HostEditorContent({
   const siblings = siblingsOf(record, host.configs)
   const preset = presetOf(record)
   const ready = record.lifecycleStatus === "ready"
-  const spawns = config.transport === "stdio" || config.metadata?.autoSpawnServer === true
+  const spawns = editsLaunch(config)
   const open = (item: Editor) => setEditing({ item, opened: record })
   const enabled = async (value: boolean) => {
     const ok = await host.update(record, { enabled: value })

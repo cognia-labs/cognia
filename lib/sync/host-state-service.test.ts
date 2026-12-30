@@ -6846,6 +6846,26 @@ describe("HostState Agent RPC dispatcher", () => {
       expect(settleChatTurnMock).not.toHaveBeenCalled()
     })
 
+    it("settles the failed send's own turn, not the newest one in the chat", async () => {
+      const gateway = await import("@/lib/gateway/person-model-ticket")
+      jest
+        .mocked(gateway.mintPersonModelTicket)
+        .mockRejectedValue({ code: "member_usage_cap_reached", resetAt: 123 })
+      await expect(dispatcher(enqueue("action-1", "m-1", "first"))).rejects.toThrow(
+        "member_usage_cap_reached"
+      )
+      expect(settleChatTurnMock.mock.calls).toEqual([
+        [
+          {
+            runId: "hoststate:action-1",
+            outcome: "failed",
+            errorCode: "member_usage_cap_reached",
+            resetAt: 123,
+          },
+        ],
+      ])
+    })
+
     it("drops a queued message whose send fails, with the reason, and settles its turn", async () => {
       const gateway = await import("@/lib/gateway/person-model-ticket")
       await dispatcher(enqueue("action-1", "m-1", "first"))

@@ -118,6 +118,20 @@ describe("canonicalEventFromExternalEvent", () => {
         delta: { type: "thinking", text: "considering" },
       })
     ).toEqual({ kind: "thinking-delta", delta: "considering" })
+    const block = { type: "text", text: "in a block" }
+    expect(
+      canonicalEventFromExternalEvent({ type: "content_block_delta", channel: "message", block })
+    ).toEqual({ kind: "text-delta", delta: "in a block" })
+    expect(
+      canonicalEventFromExternalEvent({ type: "content_block_start", channel: "thought", block })
+    ).toEqual({ kind: "thinking-delta", delta: "in a block" })
+    for (const echo of [
+      { type: "message_delta", role: "user", delta: { type: "text", text: "my question" } },
+      { type: "content_block_delta", role: "user", channel: "message", block },
+      { type: "content_block_delta", role: "assistant", block: { type: "image", data: "" } },
+    ]) {
+      expect(canonicalEventFromExternalEvent(echo)).toMatchObject({ kind: "diagnostic" })
+    }
     expect(
       canonicalEventFromExternalEvent({
         type: "tool_call",

@@ -521,9 +521,9 @@ describe("HostAgentEditor: one-item saves", () => {
       config: {
         protocol: "opencode",
         transport: "http",
-        process: undefined,
+        process: { command: "opencode", args: [] },
         metadata: { preset: "opencode", autoSpawnServer: true },
-        network: { endpoint: "http://127.0.0.1:4096" },
+        network: undefined,
       },
     })
     setHost({ configs: [row] })

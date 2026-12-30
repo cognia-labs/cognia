@@ -57,9 +57,10 @@ import type {
 import { isAgentTraceSpanEvent } from "@cognia/agent-config-types"
 import { modelCallFromSidecarEvent } from "@/lib/ai/agent/execution/model-call-frame"
 import { applyExternalAgentEventToParts } from "@/lib/ai/agent/external/session/event-to-parts"
+import type { RemoteRunFrame } from "@/lib/ai/agent/external/runtimes/remote/remote-run-client"
 import type { CanonicalAgentEvent } from "@cognia/agent-config-types/agent-execution"
 import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
-import { extractUsage, sdkMediaPart, type UsageInfo } from "@/lib/chat/sdk-message-adapter"
+import { extractUsage, sdkMediaPart } from "@/lib/chat/sdk-message-adapter"
 import { mainChainEntryOf, type EngineEntry } from "@/lib/chat/native-rewind"
 import { runChatMiddlewareChain } from "@/lib/plugin/messaging/chat-middleware/runner"
 import { hasInterceptors } from "@/lib/plugin/interceptors"
@@ -2044,6 +2045,7 @@ async function captureBoundHostExternalReply(
   cap: RunAndCaptureOptions | undefined,
   personalContext: { sessionId: string; executionRunId: string }
 ): Promise<RunAndCaptureResult> {
+  const enteredAt = Date.now()
   const { assertPersonalEgress, bindPersonalEgressSession } =
     await import("@/lib/execution/personal-egress")
   await assertPersonalEgress(personalContext)
@@ -2056,13 +2058,18 @@ async function captureBoundHostExternalReply(
     subscribeRemoteExternalRun,
     cancelRemoteExternalTurn,
     resolveRemotePermission,
+    whenRemoteRunChannelSubscribed,
   } = await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
-  const { createRemoteRunControlLossGuard } =
+  const { createRemoteRunControlLossGuard, readSettledAnswer } =
     await import("@/lib/ai/agent/external/runtimes/remote/remote-execute")
   const { remoteDecisionId } =
     await import("@/lib/ai/agent/external/runtimes/remote/remote-run-service")
   const { canonicalEventFromExternalEvent, captureEventFromCanonical } =
     await import("@/lib/ai/agent/execution/event-envelope")
+  const { createTurnAccumulator, TURN_DELIVERY_UNCERTAIN_ERROR_CODE } =
+    await import("@cognia/agent-runtime-kit/turn-accumulator")
+  const { externalTokenUsageToUsageInfo } = await import("@/lib/usage/usage-info")
+  const { isHostUnreachableError } = await import("@/lib/remote-host/host-unreachable")
   const configId = externalAgentIdFromProviderId(options?.provider)
   if (!configId)
     throw new RunAndCaptureError("External agent selection has no configuration id", "send_failed")
@@ -2078,23 +2085,33 @@ async function captureBoundHostExternalReply(
       "Selected external agent configuration no longer exists",
       "send_failed"
     )
-  const runId = options?.turnId ?? `capture_${crypto.randomUUID()}`
+  // The Host runs one id once. A turn id is not enough: a connector answers the
+  // same message again under the same turn when the first attempt failed.
+  const runId = `${options?.turnId ?? "capture"}:${crypto.randomUUID()}`
+  const stamp = {
+    configId,
+    revision: config.revision,
+    lifecycleGeneration: config.lifecycleGeneration,
+  }
   const textPrompt =
     typeof prompt === "string" ? prompt : prompt.map((b) => ("text" in b ? b.text : "")).join("\n")
   const timeoutMs = cap?.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const surfaceAcc: SurfaceAccumulator = { surfaces: new Map(), order: [] }
   const artifactMediaIds = new Set<string>()
   let hasAssistantMediaBlock = false
-  let usage: UsageInfo | undefined
   const toolCalls = new Map<string, { name: string; input: Record<string, unknown> }>()
-  let text = ""
+  const reply = createTurnAccumulator()
+  let ending: RemoteRunFrame | undefined
   let sdkSessionId: string | undefined
   let errorDetail: string | undefined
   let settled = false
+  let dispatched = false
   let started = false
+  let endedOnHost = false
   let shouldCancel = false
   let timer: ReturnType<typeof setTimeout> | undefined
-  let timerRemainingMs = timeoutMs
+  // The caller's budget covers everything since it asked, the admission too.
+  let timerRemainingMs = timeoutMs - (Date.now() - enteredAt)
   let timerStartedAt: number | undefined
   let permissionPauseCount = 0
   let idle: ReturnType<typeof setTimeout> | undefined
@@ -2102,8 +2119,9 @@ async function captureBoundHostExternalReply(
     clearTimeout(timer)
     timer = undefined
     if (timeoutMs <= 0 || settled || permissionPauseCount > 0) return
+    if (timerRemainingMs <= 0) return timeOut("External agent turn timed out")
     timerStartedAt = Date.now()
-    timer = setTimeout(() => fail("External agent turn timed out"), Math.max(1, timerRemainingMs))
+    timer = setTimeout(() => timeOut("External agent turn timed out"), timerRemainingMs)
   }
   const pauseExternalWallClock = () => {
     if (!cap?.pauseTimeoutWhileAwaitingPermission || timeoutMs <= 0) return
@@ -2145,30 +2163,80 @@ async function captureBoundHostExternalReply(
     giveUpAdmission = no
   })
   void controlLostCleanup.catch(() => undefined)
+  let cancelling: Promise<void> | undefined
+  const cancelRun = () =>
+    (cancelling ??= cancelRemoteExternalTurn(runId).then(
+      () => undefined,
+      () => undefined
+    ))
   const fail = (
     message: string,
-    code: "session_error" | "aborted" | "send_failed" | "control_lost" = "session_error"
+    code: RunAndCaptureError["code"] = "session_error",
+    meta?: Pick<RunAndCaptureError, "timedOut" | "started" | "errorCode">
   ) => {
     if (settled) return
     settled = true
-    shouldCancel = code !== "control_lost"
-    if (started && shouldCancel) void cancelRemoteExternalTurn(runId).catch(() => undefined)
-    reject(new RunAndCaptureError(message, code))
+    shouldCancel = !endedOnHost
+    if (started && shouldCancel) void cancelRun()
+    reject(new RunAndCaptureError(message, code, meta))
   }
+  const timeOut = (message: string) =>
+    fail(message, "session_error", {
+      timedOut: true,
+      started: reply.text !== "" || toolCalls.size > 0,
+    })
+  // The agent did not end this turn, so nobody may take it for stopped or send
+  // it again on their own.
+  const uncertain = () =>
+    dispatched ? { errorCode: TURN_DELIVERY_UNCERTAIN_ERROR_CODE } : undefined
+  const giveUp = (message: string) => fail(message, "control_lost", uncertain())
   const controlLoss = createRemoteRunControlLossGuard({
     onGiveUp: () => {
-      const message = "control_lost: control is unavailable; the remote run may still be running"
-      fail(message, "control_lost")
+      const lost = new RunAndCaptureError(
+        "control_lost: control is unavailable; the remote run may still be running",
+        "control_lost",
+        uncertain()
+      )
+      settled = true
       // An earlier abort/timeout may already have settled `finished` while
       // admission is still pending. Its ownership must still have a bound.
       shouldCancel = false
-      giveUpAdmission(new RunAndCaptureError(message, "control_lost"))
+      reject(lost)
+      giveUpAdmission(lost)
     },
   })
+  const answerWith = (text: string) => {
+    if (settled) return
+    if (
+      !text.trim() &&
+      toolCalls.size === 0 &&
+      surfaceAcc.surfaces.size === 0 &&
+      artifactMediaIds.size === 0 &&
+      !hasAssistantMediaBlock
+    ) {
+      fail(errorDetail ?? "External agent returned no assistant text")
+      return
+    }
+    settled = true
+    const spent = ending?.tokenUsage ?? reply.usage()
+    resolve(
+      bindPersonalEgressOptions(
+        {
+          text,
+          messageId: runId,
+          sdkSessionId,
+          usage: spent && externalTokenUsageToUsageInfo(spent),
+          a2uiSurfaces: Object.fromEntries(surfaceAcc.surfaces),
+          a2uiSurfaceOrder: surfaceAcc.order,
+        },
+        personalContext
+      )
+    )
+  }
   const armIdle = () => {
     clearTimeout(idle)
     if (cap?.idleTimeoutMs && busy.size === 0 && !settled) {
-      idle = setTimeout(() => fail("External agent stream timed out"), cap.idleTimeoutMs)
+      idle = setTimeout(() => timeOut("External agent stream timed out"), cap.idleTimeoutMs)
     }
   }
   const abort = () => fail("External agent turn aborted", "aborted")
@@ -2178,9 +2246,10 @@ async function captureBoundHostExternalReply(
     // A Host that heartbeats and then falls silent has lost this run's frames
     // or its connection; either way the capture cannot wait forever.
     awaitsHeartbeat: true,
-    onGap: () => fail("External agent stream has missing events"),
-    onEvent: (event) => {
+    onGap: () => giveUp("External agent stream has missing events"),
+    onEvent: (event, frame) => {
       if (settled) return
+      if (frame.terminal) ending = frame
       observe(cap?.onExternalEvent ? () => cap.onExternalEvent!(event) : undefined)
       if (event.type === "artifact_update") {
         const parts = applyExternalAgentEventToParts([], event)
@@ -2203,10 +2272,8 @@ async function captureBoundHostExternalReply(
         if (
           parts.some(
             (part) =>
-              (part.type === "file" &&
-                sdkMediaPart({ type: "file", url: part.url, media_type: part.mediaType }) !==
-                  null) ||
-              (part.type === "text" && part.text.trim().length > 0)
+              part.type === "file" &&
+              sdkMediaPart({ type: "file", url: part.url, media_type: part.mediaType }) !== null
           )
         ) {
           hasAssistantMediaBlock = true
@@ -2219,14 +2286,14 @@ async function captureBoundHostExternalReply(
         observe(cap?.onSdkSessionId ? () => cap.onSdkSessionId!(event.sessionId!) : undefined)
       }
       if (event.type === "elicitation_request") {
-        fail("External agent requested interactive input unavailable on this capture surface")
+        giveUp("External agent requested interactive input unavailable on this capture surface")
         return
       }
       if (event.type === "permission_request") {
         const request = event.request
         const requestId = request.requestId || request.id
         if (!requestId) {
-          fail("External agent permission request has no id")
+          giveUp("External agent permission request has no id")
           return
         }
         busy.add(requestId)
@@ -2272,9 +2339,9 @@ async function captureBoundHostExternalReply(
               remoteDecisionId(runId, requestId),
               decision.updatedInput === undefined ? decision.decision : "deny"
             )
-            if (!outcome.resolved) fail("External agent permission is no longer pending")
+            if (!outcome.resolved) giveUp("External agent permission is no longer pending")
           } catch {
-            fail("Could not resolve external agent permission")
+            giveUp("Could not resolve external agent permission")
           } finally {
             busy.delete(requestId)
             resumeExternalWallClock()
@@ -2282,16 +2349,6 @@ async function captureBoundHostExternalReply(
           }
         })()
         return
-      }
-      if ((event.type === "message_end" || event.type === "done") && event.tokenUsage) {
-        const tokens = event.tokenUsage
-        usage = {
-          inputTokens: (usage?.inputTokens ?? 0) + tokens.promptTokens,
-          outputTokens: (usage?.outputTokens ?? 0) + tokens.completionTokens,
-          cacheReadInputTokens: (usage?.cacheReadInputTokens ?? 0) + (tokens.cacheReadTokens ?? 0),
-          cacheCreationInputTokens:
-            (usage?.cacheCreationInputTokens ?? 0) + (tokens.cacheWriteTokens ?? 0),
-        }
       }
       if (event.type === "tool_use_start") {
         toolCalls.set(event.toolUseId, { name: event.toolName, input: event.rawInput ?? {} })
@@ -2319,9 +2376,10 @@ async function captureBoundHostExternalReply(
               })
             : canonicalEventFromExternalEvent(event)
       const capture = captureEventFromCanonical(canonical)
-      if (capture?.type === "text-delta") {
-        text += capture.delta
-        observe(cap?.onPartial ? () => cap.onPartial!(text) : undefined)
+      const told = reply.text
+      reply.observe(event)
+      if (reply.text !== told) {
+        observe(cap?.onPartial ? () => cap.onPartial!(reply.text) : undefined)
       }
       if (capture?.type === "tool-call") {
         busy.add(capture.id ?? capture.toolName)
@@ -2347,59 +2405,46 @@ async function captureBoundHostExternalReply(
       else if (capture) observe(() => cap?.onEvent?.(capture))
     },
     onTerminal: (terminal, error) => {
+      endedOnHost = true
       if (settled) return
       if (terminal !== "completed") {
-        fail(error ?? errorDetail ?? terminal)
+        fail(error ?? errorDetail ?? terminal, "session_error", { errorCode: ending?.errorCode })
         return
       }
-      if (
-        !text.trim() &&
-        toolCalls.size === 0 &&
-        surfaceAcc.surfaces.size === 0 &&
-        artifactMediaIds.size === 0 &&
-        !hasAssistantMediaBlock
-      ) {
-        fail(errorDetail ?? "External agent returned no assistant text")
+      if (reply.text || !ending?.finalResponseOmitted) {
+        answerWith(ending?.finalResponse ?? reply.text)
         return
       }
-      settled = true
-      resolve(
-        bindPersonalEgressOptions(
-          {
-            text,
-            messageId: runId,
-            sdkSessionId,
-            usage,
-            a2uiSurfaces: Object.fromEntries(surfaceAcc.surfaces),
-            a2uiSurfaceOrder: surfaceAcc.order,
-          },
-          personalContext
-        )
-      )
+      // Too long for the terminal frame, and the agent never streamed it.
+      void readSettledAnswer({ chatSessionId: sessionId, stamp, runId }).then((answer) => {
+        if (answer) answerWith(answer)
+        else fail("The agent's answer is on the Host and could not be read")
+      })
     },
   })
   const releasePersonalEgress = bindPersonalEgressSession(personalContext)
   cap?.signal?.addEventListener("abort", abort, { once: true })
+  let admitting: Promise<void> | undefined
+  const release = () => {
+    controlLoss.dispose()
+    stop()
+  }
   try {
     if (cap?.signal?.aborted) abort()
     if (timeoutMs > 0) armExternalWallClock()
     if (!settled) {
-      const dispatch = (prepared = options) => {
+      const dispatch = async (prepared = options) => {
+        await Promise.race([whenRemoteRunChannelSubscribed(runId), finished])
         if (settled)
-          return Promise.reject(
-            new RunAndCaptureError(
-              "Capture ownership ended before dispatch",
-              shouldCancel ? "aborted" : "control_lost"
-            )
+          throw new RunAndCaptureError(
+            "Capture ownership ended before dispatch",
+            shouldCancel ? "aborted" : "control_lost"
           )
+        dispatched = true
         return startRemoteExternalTurn({
           runId,
           chatSessionId: sessionId,
-          stamp: {
-            configId,
-            revision: config.revision,
-            lifecycleGeneration: config.lifecycleGeneration,
-          },
+          stamp,
           prompt: [prepared?.systemPrompt, prepared?.appendSystemPrompt, textPrompt]
             .filter(Boolean)
             .join("\n\n"),
@@ -2435,24 +2480,44 @@ async function captureBoundHostExternalReply(
               }
             )
           : dispatch()
-      const dispatching = admission.then(async (result) => {
-        started = result.started
-        if (started && shouldCancel) await cancelRemoteExternalTurn(runId).catch(() => undefined)
-        if (!result.started)
-          fail(`External agent admission refused: ${JSON.stringify(result.refusal)}`, "send_failed")
+      const dispatching = admission.then(
+        async (result) => {
+          started = result.started
+          if (started && shouldCancel) await cancelRun()
+          if (!result.started) {
+            fail(
+              `External agent admission refused: ${JSON.stringify(result.refusal)}`,
+              "send_failed"
+            )
+          }
+        },
+        async (error: unknown) => {
+          // The receipt was lost, not the request: the Host may be running it.
+          if (!dispatched || !isHostUnreachableError(error)) throw error
+          giveUp(error instanceof Error ? error.message : String(error))
+          await cancelRun()
+        }
+      )
+      admitting = dispatching.finally(() => {
+        admitting = undefined
       })
-      // Keep the pin for late cancellation after abort/timeout, until admission
-      // answers or the independent control-loss bound gives up ownership.
-      await Promise.race([dispatching, controlLostCleanup])
+      void admitting.catch(() => undefined)
+      await Promise.race([dispatching, finished])
     }
     return await finished
   } finally {
-    controlLoss.dispose()
     clearTimeout(timer)
     clearTimeout(idle)
     releasePersonalEgress()
     cap?.signal?.removeEventListener("abort", abort)
-    stop()
+    // The caller has its answer in time. The run keeps its pinned connection
+    // until a late admission or a cancel has gone through it, or control is lost.
+    const held = admitting ?? cancelling
+    if (held) {
+      void Promise.race([held, controlLostCleanup])
+        .catch(() => undefined)
+        .finally(release)
+    } else release()
     releaseSkillLoadContext(sessionId)
   }
 }
