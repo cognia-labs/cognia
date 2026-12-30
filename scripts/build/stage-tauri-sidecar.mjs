@@ -37,6 +37,7 @@ import * as esbuild from "esbuild"
 import { CODE_INDEX_DEFINE, stageCodeIndex } from "./lib/bundle-sidecar.mjs"
 import { copyRuntimeClosure } from "./lib/copy-runtime-closure.mjs"
 import { sidecarVersionDefines } from "./lib/sidecar-version-info.mjs"
+import { stageAstGrep } from "./lib/stage-ast-grep.mjs"
 import { stageClaudeRuntime } from "./lib/stage-claude-runtime.mjs"
 import { stagePiExtension } from "./lib/stage-pi-extension.mjs"
 import { stageNativeAgentBridges } from "./lib/stage-native-agent-bridges.mjs"
@@ -479,14 +480,8 @@ export async function stageTauriSidecar({
       }
     }
 
-    const astGrepSrc = npmBinaryPath(targetPlatform, targetArch)
-    if (astGrepSrc && fs.existsSync(astGrepSrc)) {
-      const astGrepDest = path.join(
-        stagingDir,
-        targetPlatform === "win32" ? "ast-grep.exe" : "ast-grep"
-      )
-      fs.copyFileSync(astGrepSrc, astGrepDest)
-      if (targetPlatform !== "win32") fs.chmodSync(astGrepDest, 0o755)
+    if (npmBinaryPath(targetPlatform, targetArch)) {
+      stageAstGrep({ sidecarOutDir: stagingDir, platform: targetPlatform, arch: targetArch })
     }
 
     stageNativeAgentBridges({ root, sidecarOutDir: stagingDir, platform: targetPlatform, arch: targetArch })

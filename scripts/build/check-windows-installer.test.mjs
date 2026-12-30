@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 
+import { windowsProgram } from "./fixtures/windows-program.mjs"
 import {
   checkWindowsInstaller,
   installerInputs,
@@ -44,15 +45,14 @@ function fixture(t) {
 
 test("counts the program, its sidecars and every resource once", (t) => {
   const { root, outDir } = fixture(t)
-  assert.deepEqual(
-    installerInputs(root, TARGET).map((file) => path.relative(root, file).split(path.sep).join("/")).sort(),
-    [
-      "hooks/builtin/guard.mjs",
-      `src-tauri/binaries/cognia-server-${TARGET}.exe`,
-      "src-tauri/resources/sidecar/agent-host.mjs",
-      "src-tauri/resources/sidecar/node_modules/a/index.js",
-    ]
-  )
+  const { resources, sidecars } = installerInputs(root, TARGET)
+  const names = (files) => files.map((file) => path.relative(root, file).split(path.sep).join("/")).sort()
+  assert.deepEqual(names(sidecars), [`src-tauri/binaries/cognia-server-${TARGET}.exe`])
+  assert.deepEqual(names(resources), [
+    "hooks/builtin/guard.mjs",
+    "src-tauri/resources/sidecar/agent-host.mjs",
+    "src-tauri/resources/sidecar/node_modules/a/index.js",
+  ])
   assert.deepEqual(checkWindowsInstaller({ root, target: TARGET, outDir }), {
     files: 5,
     bytes: 20,
@@ -76,6 +76,20 @@ test("reports a DLL that the NSIS installer would leave behind (B10)", (t) => {
   assert.deepEqual(checkWindowsInstaller({ root, target: TARGET, outDir }).problems, [
     `pdfium.dll is beside the program, but ${NSIS_HOOKS} does not install it`,
   ])
+})
+
+test("reports a bundled program without the Visual C++ runtime beside it", (t) => {
+  const { root, write, outDir } = fixture(t)
+  const runtimeBound = windowsProgram({ imports: ["VCRUNTIME140.dll"] })
+  // `bundleVCRuntime` serves the main program and the sidecars, which share a directory.
+  write(`src-tauri/binaries/cognia-server-${TARGET}.exe`, runtimeBound)
+  assert.deepEqual(checkWindowsInstaller({ root, target: TARGET, outDir }).problems, [])
+  write("src-tauri/resources/sidecar/ast-grep.exe", runtimeBound)
+  assert.deepEqual(checkWindowsInstaller({ root, target: TARGET, outDir }).problems, [
+    "src-tauri/resources/sidecar/ast-grep.exe needs VCRUNTIME140.dll, which is not beside it",
+  ])
+  write("src-tauri/resources/sidecar/vcruntime140.dll", windowsProgram())
+  assert.deepEqual(checkWindowsInstaller({ root, target: TARGET, outDir }).problems, [])
 })
 
 test("reads the program the build wrote last, with or without --target", (t) => {

@@ -1,3 +1,4 @@
+import { listPackagedFiles } from "./verify-agent-host-package.mjs"
 import { stageAstGrep } from "./lib/stage-ast-grep.mjs"
 import { createWebcloneBundlePlugin } from "./lib/webclone-bundle-plugin.mjs"
 // Build the standalone Cognia CLI release executable with Bun 1.4.
@@ -29,7 +30,7 @@ import { stageBuiltinPluginAssets, prepareBuiltinPluginAssets } from "./lib/stag
 import { stageBuiltinHooks } from "./lib/stage-builtin-hooks.mjs"
 import { BUN_SIDECAR_PATCHES, applySidecarPatch, patchFilter } from "./lib/bun-sidecar-patches.mjs"
 import { archiveLayout } from "./lib/archive-layout.mjs"
-import { visualCppRuntimeLibraries } from "./lib/windows-imports.mjs"
+import { programsWithoutRuntime } from "./lib/windows-imports.mjs"
 import { stubScreenOnlyComponentsPlugin, stubUnavailablePackagesPlugin } from "./esbuild-shared.mjs"
 
 import { sidecarVersionDefines } from "./lib/sidecar-version-info.mjs"
@@ -76,17 +77,6 @@ for (const helper of missingNativeHosts(nativeHosts, (source) =>
   throw new Error(
     `build-cli-bun: missing native helper ${path.relative(root, helper.source)}, run ${helper.hint}`
   )
-}
-// The npm package and the agent host packages take their Windows helpers from this layout.
-if (target.name === "win32-x64") {
-  for (const helper of nativeHosts) {
-    const libraries = visualCppRuntimeLibraries(fs.readFileSync(helper.source))
-    if (libraries.length === 0) continue
-    throw new Error(
-      `build-cli-bun: ${path.relative(root, helper.source)} needs ${libraries.join(", ")}, ` +
-        `which a clean Windows does not have. Its crate's build.rs links the Visual C++ runtime in; run ${helper.hint}`
-    )
-  }
 }
 
 function resolveSourcePath(candidate) {
@@ -392,7 +382,7 @@ for (const variant of variants) {
   // The generated built-in plugin chunks. Their catalog URLs are
   // root-relative, so the Node reader resolves them against this layout
   // directory; without the tree all five refuse to enable on this host.
-  const astGrep = stageAstGrep({ outDir: layoutRoot, platform: target.name.split("-")[0], arch: target.name.split("-")[1] })
+  const astGrep = stageAstGrep({ sidecarOutDir: path.join(layoutRoot, "sidecar"), platform: target.name.split("-")[0], arch: target.name.split("-")[1] })
   stageBuiltinPluginAssets({ root, outDir: layoutRoot, artifactSha256: pluginArtifacts.artifactSha256 })
   // The built-in hook scripts, which the binary resolves only from beside its
   // own executable and runs with `--cognia-builtin-hook`.
@@ -413,6 +403,18 @@ for (const variant of variants) {
     packagedClaude = path.join(layoutRoot, target.claudeBinary)
     copyRequired(claudeBinary, packagedClaude, { executable: true })
     nativeArtifacts.push(packagedClaude)
+  }
+
+  // The npm package and the agent host packages take their Windows programs from this layout.
+  const incomplete = programsWithoutRuntime(
+    listPackagedFiles(layoutRoot).map((file) => path.join(layoutRoot, file))
+  )
+  if (incomplete.length > 0) {
+    throw new Error(
+      `build-cli-bun: a clean Windows cannot start ${incomplete
+        .map(({ file, libraries }) => `${path.relative(layoutRoot, file)} (needs ${libraries.join(", ")})`)
+        .join(", ")}: link the Visual C++ runtime statically or stage it beside the program`
+    )
   }
 
   signingMode = signCliArtifacts({
@@ -441,7 +443,7 @@ for (const variant of variants) {
   // Classify separately shipped dependencies by their final bytes. The
   // application includes the Bun executable and all project-owned assets.
   const sharedRuntimeBytes =
-    fs.statSync(astGrep).size +
+    astGrep.reduce((bytes, file) => bytes + fs.statSync(file).size, 0) +
     fs.statSync(path.join(layoutRoot, "tree-sitter.wasm")).size +
     directoryBytes(path.join(layoutRoot, "grammars")) +
     directoryBytes(path.join(layoutRoot, "sidecar/native-agents/node_modules"))

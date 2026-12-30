@@ -418,7 +418,7 @@ console.log(
 // layouts copy them next to cli.mjs. Their catalog URLs are root-relative, so
 // the Node reader resolves them against the layout directory; without the tree
 // all five refuse to enable on a CLI or brain host.
-stageAstGrep({ outDir: binDir })
+stageAstGrep({ sidecarOutDir })
 const stagedBuiltinPlugins = stageBuiltinPluginAssets({ root, outDir: binDir, artifactSha256: pluginArtifacts.artifactSha256 })
 console.log(
   `build-cli-binary: staged ${stagedBuiltinPlugins.pluginIds.length} built-in plugin chunk(s) → ${path.relative(root, stagedBuiltinPlugins.dir)}`
@@ -614,7 +614,7 @@ for (const t of TARGETS) {
       platform: targetPlatform,
       arch: targetArch,
     })
-    stageAstGrep({ outDir: distDir, platform: t.pkg.includes("win") ? "win32" : t.pkg.includes("macos") ? "darwin" : "linux", arch: t.pkg.endsWith("arm64") ? "arm64" : "x64" })
+    stageAstGrep({ sidecarOutDir: path.join(distDir, "sidecar"), platform: t.pkg.includes("win") ? "win32" : t.pkg.includes("macos") ? "darwin" : "linux", arch: t.pkg.endsWith("arm64") ? "arm64" : "x64" })
     fs.cpSync(stagedBuiltinPlugins.dir, path.join(distDir, BUILTIN_PLUGIN_ASSET_DIR), {
       recursive: true,
       dereference: true,

@@ -11,13 +11,17 @@
 // - WiX puts the input in one cabinet, which holds at most 65,535 files. Past
 //   that light.exe stops with LGHT0306.
 //
-// The third check is for a DLL beside the program that the NSIS hooks do not
-// install: the program would start here and not on the user's machine.
+// The other checks are for programs that would start here and not on the user's
+// machine: a DLL beside the main program that the NSIS hooks do not install, and a
+// bundled program without the Visual C++ runtime it imports. `bundleVCRuntime`
+// installs that beside the main program and its sidecars, where a program in a
+// resource directory does not look.
 
 import fs from "node:fs"
 import path from "node:path"
 
 import { directoryBudgetProblem } from "./lib/directory-budget.mjs"
+import { programsWithoutRuntime } from "./lib/windows-imports.mjs"
 
 export const NSIS_HOOKS = "src-tauri/windows/installer-hooks.nsh"
 
@@ -31,13 +35,13 @@ export const WINDOWS_INSTALLER_LIMITS = Object.freeze({
 export function installerInputs(root, target) {
   const tauriDir = path.join(root, "src-tauri")
   const { bundle } = JSON.parse(fs.readFileSync(path.join(tauriDir, "tauri.conf.json"), "utf8"))
-  const files = new Set()
+  const resources = new Set()
   for (const pattern of bundle.resources) {
     for (const entry of fs.globSync(pattern, { cwd: tauriDir, withFileTypes: true }))
-      if (!entry.isDirectory()) files.add(path.join(entry.parentPath, entry.name))
+      if (!entry.isDirectory()) resources.add(path.join(entry.parentPath, entry.name))
   }
-  for (const binary of bundle.externalBin) files.add(path.join(tauriDir, `${binary}-${target}.exe`))
-  return [...files]
+  const sidecars = bundle.externalBin.map((binary) => path.join(tauriDir, `${binary}-${target}.exe`))
+  return { resources: [...resources], sidecars }
 }
 
 /** DLLs beside the program that no `File` line in the NSIS hooks installs. */
@@ -53,7 +57,8 @@ export function uninstalledLibraries(root, outDir) {
 
 export function checkWindowsInstaller({ root, target, outDir, limits = WINDOWS_INSTALLER_LIMITS }) {
   const program = path.join(outDir, "cognia-next.exe")
-  const files = [program, ...installerInputs(root, target)]
+  const { resources, sidecars } = installerInputs(root, target)
+  const files = [program, ...sidecars, ...resources]
   const size = { files: files.length, bytes: files.reduce((sum, file) => sum + fs.statSync(file).size, 0) }
   const problems = []
   const overBudget = directoryBudgetProblem(size, limits)
@@ -62,6 +67,11 @@ export function checkWindowsInstaller({ root, target, outDir, limits = WINDOWS_I
   }
   for (const name of uninstalledLibraries(root, outDir)) {
     problems.push(`${name} is beside the program, but ${NSIS_HOOKS} does not install it`)
+  }
+  for (const { file, libraries } of programsWithoutRuntime(resources)) {
+    problems.push(
+      `${path.relative(root, file).split(path.sep).join("/")} needs ${libraries.join(", ")}, which is not beside it`
+    )
   }
   return { ...size, problems }
 }

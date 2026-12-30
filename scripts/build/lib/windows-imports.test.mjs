@@ -1,42 +1,11 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import test from "node:test"
 
-import { importedLibraries, visualCppRuntimeLibraries } from "./windows-imports.mjs"
-
-/** A PE file with headers, one section and nothing in it but the two import tables. */
-function windowsProgram({ imports = [], delayed = [], wide = true }) {
-  const pe = 0x80
-  const optionalHeader = pe + 24
-  const directories = optionalHeader + (wide ? 112 : 96)
-  const sections = directories + 16 * 8
-  const raw = 0x400
-  const address = 0x2000
-  const program = Buffer.alloc(0x1000)
-  program.write("MZ", 0, "latin1")
-  program.writeUInt32LE(pe, 0x3c)
-  program.write("PE\0\0", pe, "latin1")
-  program.writeUInt16LE(1, pe + 6)
-  program.writeUInt16LE(sections - optionalHeader, pe + 20)
-  program.writeUInt16LE(wide ? 0x20b : 0x10b, optionalHeader)
-  program.writeUInt32LE(16, directories - 4)
-  program.writeUInt32LE(address, sections + 12)
-  program.writeUInt32LE(0xc00, sections + 16)
-  program.writeUInt32LE(raw, sections + 20)
-
-  // Behind an entry that is all zero, which ends each table.
-  let next = raw + 0x400
-  const table = (directory, start, entrySize, nameOffset, names) => {
-    if (names.length === 0) return
-    program.writeUInt32LE(start - raw + address, directories + directory * 8)
-    names.forEach((name, index) => {
-      program.writeUInt32LE(next - raw + address, start + index * entrySize + nameOffset)
-      next += program.write(`${name}\0`, next, "latin1")
-    })
-  }
-  table(1, raw, 20, 12, imports)
-  table(13, raw + 0x200, 32, 4, delayed)
-  return program
-}
+import { windowsProgram } from "../fixtures/windows-program.mjs"
+import { importedLibraries, programsWithoutRuntime, visualCppRuntimeLibraries } from "./windows-imports.mjs"
 
 test("reads the DLLs loaded at startup and the ones loaded at the first call", () => {
   for (const wide of [true, false]) {
@@ -63,4 +32,33 @@ test("refuses a file that is not a Windows program", () => {
   for (const bytes of [Buffer.alloc(0), Buffer.from("MZ"), Buffer.from("\x7fELF".padEnd(200, "\0")), Buffer.alloc(200)]) {
     assert.throws(() => importedLibraries(bytes), /not a Windows program/)
   }
+})
+
+test("finds the programs whose runtime is not in their own directory", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "windows-imports-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const write = (name, bytes) => {
+    const file = path.join(root, name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, bytes)
+    return file
+  }
+  const runtimeBound = windowsProgram({ imports: ["VCRUNTIME140.dll", "MSVCP140.dll"] })
+  const files = [
+    write("vcruntime140.dll", windowsProgram({ imports: ["ntdll.dll"] })),
+    write("msvcp140.dll", windowsProgram({ imports: ["VCRUNTIME140.dll"] })),
+    write("complete.exe", runtimeBound),
+    write("static.exe", windowsProgram({ imports: ["ntdll.dll"] })),
+    // The loader does not look in the parent directory.
+    write("sidecar/search.exe", runtimeBound),
+    write("addon/vcruntime140.dll", windowsProgram({})),
+    write("addon/addon.node", runtimeBound),
+    // An addon for another platform, and a file that only mentions the name.
+    write("addon/darwin.node", "\xcf\xfa\xed\xfe"),
+    write("notes.txt", runtimeBound),
+  ]
+  assert.deepEqual(programsWithoutRuntime(files), [
+    { file: path.join(root, "sidecar/search.exe"), libraries: ["VCRUNTIME140.dll", "MSVCP140.dll"] },
+    { file: path.join(root, "addon/addon.node"), libraries: ["MSVCP140.dll"] },
+  ])
 })

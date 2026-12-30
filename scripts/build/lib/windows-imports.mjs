@@ -1,6 +1,9 @@
 // Which DLLs a Windows program asks the loader for, read from the file itself, so
 // a build on any platform can check a program made on another one.
 
+import fs from "node:fs"
+import path from "node:path"
+
 /** Index of each import table in the optional header, and where its entries name the DLL. */
 const IMPORT_TABLES = [
   { directory: 1, entrySize: 20, nameOffset: 12 },
@@ -11,12 +14,15 @@ const IMPORT_TABLES = [
 /** The Visual C++ runtime, which Windows does not include. The Universal CRT is not part of it. */
 const VISUAL_CPP_RUNTIME = /^(?:vcruntime|msvcp|vccorlib|concrt|vcomp)\d/i
 
+function isWindowsProgram(program) {
+  const pe = program.length > 0x40 ? program.readUInt32LE(0x3c) : 0
+  return program.toString("latin1", 0, 2) === "MZ" && program.toString("latin1", pe, pe + 4) === "PE\0\0"
+}
+
 /** DLL names in the import tables of a PE file, in file order. */
 export function importedLibraries(program) {
-  const pe = program.length > 0x40 ? program.readUInt32LE(0x3c) : 0
-  if (program.toString("latin1", 0, 2) !== "MZ" || program.toString("latin1", pe, pe + 4) !== "PE\0\0") {
-    throw new Error("not a Windows program")
-  }
+  if (!isWindowsProgram(program)) throw new Error("not a Windows program")
+  const pe = program.readUInt32LE(0x3c)
   const sectionCount = program.readUInt16LE(pe + 6)
   const optionalHeader = pe + 24
   const sections = optionalHeader + program.readUInt16LE(pe + 20)
@@ -53,4 +59,23 @@ export function importedLibraries(program) {
 /** The DLLs a program needs that only the Visual C++ Redistributable installs. */
 export function visualCppRuntimeLibraries(program) {
   return importedLibraries(program).filter((name) => VISUAL_CPP_RUNTIME.test(name))
+}
+
+/**
+ * The Windows programs among `files` that need a Visual C++ runtime DLL which is not
+ * in their own directory, with the names of those DLLs. Everything else the loader
+ * searches belongs to the user's machine.
+ */
+export function programsWithoutRuntime(files) {
+  const present = new Set(files.map((file) => file.toLowerCase()))
+  return files.flatMap((file) => {
+    if (!/\.(?:exe|dll|node)$/i.test(file)) return []
+    const program = fs.readFileSync(file)
+    // Packages carry addons for other platforms under the same `.node` name.
+    if (!isWindowsProgram(program)) return []
+    const libraries = visualCppRuntimeLibraries(program).filter(
+      (name) => !present.has(path.join(path.dirname(file), name).toLowerCase())
+    )
+    return libraries.length > 0 ? [{ file, libraries }] : []
+  })
 }

@@ -1011,8 +1011,16 @@ with C++" workload includes.
 The CLI archives, the npm package and the agent host packages carry no runtime DLLs, so
 `cognia-external-agent-launcher`, `cognia-sandbox-exec` and `cognia-task-workspace-worker`
 link it statically (`build.rs` in `crates/cognia-exec-sandbox` and
-`crates/cognia-task-workspace`). `scripts/build/build-cli-bun.mjs` refuses a Windows helper
-that still imports it.
+`crates/cognia-task-workspace`).
+
+`ast-grep.exe` comes prebuilt and imports the runtime. It sits in a `sidecar` directory,
+where the loader does not find the copy beside the main program, so
+`scripts/build/lib/stage-vc-runtime.mjs` puts the DLLs it needs beside it, for the desktop
+app and the CLI. It looks for them as Tauri does. When packaging for Windows on another
+platform, set `VCTOOLS_REDIST_DIR` to a copy of Visual Studio's `VC/Redist/MSVC` directory.
+
+`check-windows-installer.mjs` and `scripts/build/build-cli-bun.mjs` stop a build with a
+Windows program that needs the runtime and does not have it in its own directory.
 
 ### macOS code signing and notarization
 
