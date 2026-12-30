@@ -1292,6 +1292,23 @@ test("plugin sources that differ from the pinned release's are reported, and the
   )
 })
 
+test("comparing the plugin sources leaves this process's module loader alone", (t) => {
+  const root = tempDir(t, "host-digest-")
+  execFileSync("git", ["init", "--quiet", root])
+  const plugins = path.join(root, "plugins")
+  fs.mkdirSync(path.join(plugins, "alpha"), { recursive: true })
+  fs.writeFileSync(path.join(plugins, "alpha/plugin.json"), JSON.stringify(ALPHA))
+  // In a process of its own: this file loads the producer itself.
+  const script = `import Module from "node:module"
+const { isolatedPluginSourceTree } = await import(${JSON.stringify(new URL("./stage-plugin-artifacts.mjs", import.meta.url).href)})
+const hooks = () => [Module._resolveFilename, Module._extensions[".ts"], Module._extensions[".js"]]
+const before = hooks()
+const tree = isolatedPluginSourceTree(${JSON.stringify(plugins)})
+console.log(JSON.stringify({ tree, untouched: hooks().every((hook, index) => hook === before[index]) }))`
+  const output = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" })
+  assert.deepEqual(JSON.parse(output), { tree: pluginSourceTreeSha256(plugins), untouched: true })
+})
+
 // The four regressions of docs/plans/2026-10-30-plugins-repository-extraction.md
 // §9, through the pin: the catalog esbuild compiles in, the receipt and every
 // chunk in the final layout must be the pinned set's.

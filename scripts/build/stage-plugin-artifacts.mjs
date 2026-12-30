@@ -33,6 +33,7 @@
 // Every file is verified against the set's manifest before anything is
 // written, so a truncated or tampered set changes nothing in the host tree.
 
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
@@ -187,6 +188,19 @@ async function producePluginArtifactSet({ root, cachedOnly, produce }) {
 }
 
 /**
+ * The producer's `pluginSourceTreeSha256`, computed in a process of its own.
+ * Loading the producer installs a TypeScript loader in the whole process, and
+ * under Bun 1.4.0, which builds the CLI, `createRequire` then finds nothing
+ * outside the working directory's packages.
+ */
+export function isolatedPluginSourceTree(pluginsRoot) {
+  const producer = new URL("../plugin/artifacts/produce.mjs", import.meta.url).href
+  const script = `import(${JSON.stringify(producer)}).then((producer) =>
+    process.stdout.write(producer.pluginSourceTreeSha256(${JSON.stringify(pluginsRoot)})))`
+  return execFileSync(process.execPath, ["-e", script], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+}
+
+/**
  * Until plugin sources leave this repository (P5), `plugins/` is a frozen
  * copy of the pinned release's sources. When it is not, the build still uses
  * the release; say so, because edits there do not reach it.
@@ -196,7 +210,7 @@ async function warnOnDivergentPluginSources(root, pin, log) {
   if (!fs.existsSync(pluginsRoot)) return
   let tree
   try {
-    tree = (await import("../plugin/artifacts/produce.mjs")).pluginSourceTreeSha256(pluginsRoot)
+    tree = isolatedPluginSourceTree(pluginsRoot)
   } catch (error) {
     log(`could not compare plugins/ with the sources of ${pin.repository}@${pin.tag}: ${error.message}`)
     return

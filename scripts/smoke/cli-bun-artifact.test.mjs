@@ -190,7 +190,7 @@ test("a release archive is unpacked elsewhere and held to its own manifest", asy
 
   assert.throws(
     unpack,
-    /missing Bun CLI archive: cli\/dist\/bin\/cognia-agent-linux-x64-slim\.tar\.gz/
+    /missing Bun CLI archive: cli[\\/]dist[\\/]bin[\\/]cognia-agent-linux-x64-slim\.tar\.gz/
   )
 
   await pack()

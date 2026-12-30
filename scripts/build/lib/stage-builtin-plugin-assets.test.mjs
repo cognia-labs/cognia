@@ -78,7 +78,7 @@ test("only copies a prepared set: it never builds one and refuses another stagin
   ])
     assert.throws(
       () => stageBuiltinPluginAssets({ root, outDir, artifactSha256: ARTIFACT }),
-      /the staged set has no public\/_cognia\/builtin-plugins/
+      /the staged set has no public[\\/]_cognia[\\/]builtin-plugins/
     )
   assert.equal(existsSync(join(outDir, BUILTIN_PLUGIN_ASSET_DIR)), false)
 })

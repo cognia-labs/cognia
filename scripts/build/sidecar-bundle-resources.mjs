@@ -20,7 +20,7 @@
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import { isBuiltin } from "node:module"
-import path from "node:path"
+import path, { posix } from "node:path"
 import ts from "typescript"
 
 /** Entry points Tauri stages and the Rust host (or Pi) loads by path. */
@@ -123,16 +123,16 @@ function knownFiles(root) {
 
 /** The package.json that owns `rel` (nearest ancestor, not above the repo root). */
 function owningManifest(root, rel, cache) {
-  let dir = path.dirname(rel)
+  let dir = posix.dirname(rel)
   while (dir && dir !== ".") {
-    const candidate = path.join(dir, "package.json")
+    const candidate = posix.join(dir, "package.json")
     if (!cache.has(candidate)) {
       const abs = path.join(root, candidate)
       cache.set(candidate, fs.existsSync(abs) ? JSON.parse(fs.readFileSync(abs, "utf8")) : null)
     }
     const manifest = cache.get(candidate)
     if (manifest) return { file: candidate, manifest }
-    dir = path.dirname(dir)
+    dir = posix.dirname(dir)
   }
   return null
 }
@@ -177,7 +177,7 @@ export function analyzeSidecarClosure(root, entryPoints = SIDECAR_ENTRY_POINTS) 
     const { imports, fileUrls } = runtimeReferences(rel, fs.readFileSync(path.join(root, rel), "utf8"))
     for (const specifier of imports) {
       if (specifier.startsWith(".")) {
-        walk(path.normalize(path.join(path.dirname(rel), specifier)), rel)
+        walk(posix.join(posix.dirname(rel), specifier), rel)
       } else if (specifier.startsWith("/") || /^[a-z]+:/i.test(specifier)) {
         if (!isBuiltin(specifier)) problems.push(`${rel} imports ${specifier} by absolute path or URL`)
       } else if (!isBuiltin(specifier)) {
@@ -193,7 +193,7 @@ export function analyzeSidecarClosure(root, entryPoints = SIDECAR_ENTRY_POINTS) 
       }
     }
     for (const url of fileUrls) {
-      const target = path.normalize(path.join(path.dirname(rel), url))
+      const target = posix.join(posix.dirname(rel), url)
       if (known.has(target) || isGenerated(target)) walk(target, rel)
     }
   }
@@ -214,7 +214,7 @@ export function computeSidecarClosure(root, entryPoints = SIDECAR_ENTRY_POINTS) 
  * rather than pulling in a glob dependency.
  */
 export function resourceMatcher(entry) {
-  const rel = path.normalize(path.join("src-tauri", entry))
+  const rel = posix.join("src-tauri", entry)
   const escaped = rel.replace(/[.+^${}()|[\]\\]/g, "\\$&")
   const pattern = escaped
     .replace(/\*\*\/\*/g, " ")
