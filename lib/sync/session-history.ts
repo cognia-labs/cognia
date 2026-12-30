@@ -48,9 +48,10 @@ interface SessionHistoryPage {
  * Who holds this conversation's history, decided once per session.
  *
  * - `timeline`: the host projects it as bounded pages (ADR-0027).
- * - `local`: the host has never seen this session. A paired browser runs the
- *   full app and creates its own conversations, so this is the ordinary case
- *   for anything started in the browser rather than synced down from the host.
+ * - `local`: the host holds none of it. A paired browser runs the full app and
+ *   creates its own conversations, so this is the ordinary case for anything
+ *   started in the browser rather than synced down from the host, and for a
+ *   conversation the host registered but whose turns this page runs itself.
  */
 export interface SessionHistoryHydration {
   applied: number
@@ -292,9 +293,10 @@ async function negotiateTimelineOwnership(
   sessionId: string,
   assertCurrent: () => void
 ): Promise<SessionHistoryHydration> {
+  let page: { revision?: unknown }
   try {
     assertCurrent()
-    await transport.call(
+    page = await transport.call<{ revision?: unknown }>(
       "session_timeline",
       {
         session_id: sessionId,
@@ -309,7 +311,19 @@ async function negotiateTimelineOwnership(
     return { applied: 0, total: 0, mode: "local" }
   }
   assertCurrent()
-  return { applied: 0, total: 0, mode: "timeline" }
+  // Every message the host stores moves the revision, so at 0 it has stored none.
+  const mode = page.revision === 0 && (await runsOnThisPage(sessionId)) ? "local" : "timeline"
+  assertCurrent()
+  return { applied: 0, total: 0, mode }
+}
+
+/** An external agent's turns are driven and stored by the page that sends them. */
+async function runsOnThisPage(sessionId: string): Promise<boolean> {
+  const [{ getSession }, { sessionRuntimeRef }] = await Promise.all([
+    import("@/lib/db/sessions"),
+    import("@/lib/agent/session-runtime-choice"),
+  ])
+  return sessionRuntimeRef(await getSession(sessionId)).kind !== "builtin"
 }
 
 /** An explicit export: complete host rows, without mutating the local timeline mirror. */

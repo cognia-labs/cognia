@@ -387,6 +387,42 @@ describe("hydrateSessionHistory", () => {
     expect(hostCall).toHaveBeenCalledTimes(1)
   })
 
+  // `session.create` registers a conversation with the Host before its first
+  // turn, so "the Host has never seen it" stopped being the only sign that it
+  // holds nothing. An external agent's turns are run and stored by this page:
+  // each reply was drawn while it streamed and gone the moment it ended.
+  describe("a conversation the Host registered and stored nothing of", () => {
+    const answer = (revision: number) =>
+      createTransport(jest.fn(async () => ({ items: [], revision, hasMore: false })))
+    const store = (runtimeRef: unknown) =>
+      getDb().sessions.put({
+        id: "s1",
+        title: "",
+        createdAt: 1,
+        updatedAt: 1,
+        runtimeRef,
+      } as never)
+    const mode = async (transport: Transport) => (await hydrateSessionHistory(transport, "s1")).mode
+
+    beforeEach(() => getDb().sessions.clear())
+
+    it("is read from this page when the page runs its agent", async () => {
+      await store({ kind: "host", configId: "pi" })
+      await expect(mode(answer(0))).resolves.toBe("local")
+      expect(getSessionHistoryMode("s1")).toBe("local")
+    })
+
+    it("stays with a Host that has stored a message of it", async () => {
+      await store({ kind: "host", configId: "pi" })
+      await expect(mode(answer(3))).resolves.toBe("timeline")
+    })
+
+    it("stays with the Host when the Host runs its turns", async () => {
+      await store({ kind: "builtin", engine: "claude-agent-sdk" })
+      await expect(mode(answer(0))).resolves.toBe("timeline")
+    })
+  })
+
   it("leaves any other timeline refusal visible rather than guessing an owner", async () => {
     const hostCall = jest.fn(async () => {
       throw Object.assign(new Error("INVALID_PARAMS"), { code: "INVALID_PARAMS" })
