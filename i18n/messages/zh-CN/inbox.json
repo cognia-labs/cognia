@@ -974,7 +974,7 @@
   },
   "needsMe": {
     "title": "待我处理",
-    "subtitle": "汇总待审批请求、外发草稿、送达未知的消息、超时回复、受阻委托与雷达建议。",
+    "subtitle": "汇总待审批请求、待验收的结果、外发草稿、送达未知的消息、超时回复、受阻委托与雷达建议。",
     "loading": "正在加载待处理事项…",
     "filterAria": "筛选待处理事项",
     "slaOverdueDetail": "回复时限已超时 {minutes} 分钟",
@@ -986,7 +986,8 @@
       "outbound_draft": "草稿",
       "blocked_commitment": "受阻任务",
       "radar_suggestion": "雷达建议",
-      "delivery_unknown": "送达未知"
+      "delivery_unknown": "送达未知",
+      "result_verdict": "待验收"
     },
     "kinds": {
       "hitl_approval": "待审批",
@@ -994,7 +995,8 @@
       "outbound_draft": "外发草稿",
       "blocked_commitment": "受阻任务",
       "radar_suggestion": "雷达建议",
-      "delivery_unknown": "送达未知"
+      "delivery_unknown": "送达未知",
+      "result_verdict": "待验收"
     },
     "actions": {
       "approve": "批准",
@@ -1005,7 +1007,8 @@
       "markResolved": "标为已解决",
       "openGoal": "查看目标",
       "openTask": "查看任务",
-      "openForm": "填写表单"
+      "openForm": "填写表单",
+      "reviewResult": "查看并验收"
     },
     "toasts": {
       "approved": "已批准请求",
@@ -1014,6 +1017,8 @@
       "gone": "该审批请求已处理或已过期",
       "refused": "宿主未能应用该决策，正在刷新列表。"
     },
+    "waitsForCancelled": "它等待的任务“{title}”已取消。请移除这个依赖，或取消此任务。",
+    "waitsForDeleted": "它等待的任务已不存在。请移除这个依赖，或取消此任务。",
     "detailTruncated": "提案内容过长，无法在此预览；请在宿主设备上查看详情。",
     "hostUnavailable": "连接宿主设备后才可审批请求或更新对话状态。",
     "risk": {
@@ -1058,7 +1063,9 @@
         "workflowApprovals": "工作流审批",
         "workflowForms": "工作流表单",
         "unknownDeliveries": "送达未知的消息",
-        "followUps": "没有完成的审批"
+        "followUps": "没有完成的审批",
+        "results": "待验收的结果",
+        "stuckTasks": "被阻塞的看板任务"
       }
     },
     "briefing": {

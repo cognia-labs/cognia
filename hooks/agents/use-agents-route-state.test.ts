@@ -26,6 +26,24 @@ beforeEach(() => {
   mockParams = new URLSearchParams()
 })
 
+it("opens a board on the task a link names, and leaves the task behind with the board", () => {
+  expect(render("id=char_1&mode=tasks&task=t1").view).toEqual({
+    kind: "detail",
+    id: "char_1",
+    mode: "tasks",
+    taskId: "t1",
+  })
+  expect(render("id=char_1&task=t1").view).toEqual({
+    kind: "detail",
+    id: "char_1",
+    mode: "overview",
+  })
+  render("id=char_1&mode=tasks&task=t1").setMode("overview")
+  expect(mockRouter.push).toHaveBeenLastCalledWith("/agents?id=char_1", { scroll: false })
+  render("id=char_1&mode=tasks&task=t1").openList()
+  expect(mockRouter.push).toHaveBeenLastCalledWith("/agents", { scroll: false })
+})
+
 describe("constants", () => {
   it("lists the source tabs and sorts the table offers", () => {
     expect(AGENT_SOURCE_FILTERS).toEqual(["all", "user", "builtin", "plugin"])

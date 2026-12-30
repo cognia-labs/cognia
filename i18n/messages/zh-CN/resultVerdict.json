@@ -1,0 +1,42 @@
+{
+  "accept": "通过",
+  "back": "返回",
+  "confirmEnd": "驳回并结束",
+  "decided": {
+    "accepted": "{at} 已通过",
+    "ended": "{at} 已驳回并结束"
+  },
+  "description": "Agent 交回的结果。",
+  "elsewhere": "请在保存这个议题的电脑上验收。",
+  "end": "驳回并结束…",
+  "endHint": "工作到此结束，理由会和这次结果一起保留。",
+  "excerpt": "这里只有结果的开头。",
+  "judged": {
+    "accepted": "结果已通过。",
+    "ended": "结果已驳回，工作已结束。"
+  },
+  "loading": "正在读取结果…",
+  "noText": "Agent 没有留下文字。",
+  "noTextOpen": "Agent 没有留下文字，请打开对话查看它做了什么。",
+  "openConversation": "打开对话",
+  "reasonLabel": "哪里不符合要求？",
+  "refused": {
+    "delivery-owned": "这个结果会随它所属的交付一起验收。",
+    "expired": "已有更新的结果，或者这次结果已经处理过，请重新查看。",
+    "not-found": "这次运行已不存在。",
+    "person-required": "只有人可以验收结果。",
+    "reason-required": "请说明结果哪里不符合要求。"
+  },
+  "result": "结果",
+  "review": "查看并验收",
+  "view": "查看结果",
+  "wait": {
+    "merge": "已通过，拉取请求合并后，议题会自动完成。",
+    "merge-unknown": "已通过，但读不到拉取请求的状态，请在合并后手动完成议题。",
+    "pull-request-closed": "已通过，但拉取请求没有合并就关闭了，请决定接下来怎么做。",
+    "sub-issues": "已通过，子议题全部结束后，议题会自动完成。"
+  },
+  "waiting": "有一个结果等你决定。",
+  "failed": "决定没有保存，请重试。",
+  "checkingPullRequest": "已通过，接下来会读取拉取请求的状态。"
+}

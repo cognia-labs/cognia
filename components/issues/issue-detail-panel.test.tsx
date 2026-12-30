@@ -81,6 +81,10 @@ jest.mock("./publish-issue-dialog", () => ({
     </div>
   ),
 }))
+const runResultMock = jest.fn((_props: unknown) => <div data-testid="run-result-stub" />)
+jest.mock("./runs/issue-run-result", () => ({
+  IssueRunResult: (props: unknown) => runResultMock(props),
+}))
 jest.mock("./github-comments-section", () => ({
   GithubCommentsSection: (props: { target: { repoFullName: string; number: number } }) => (
     <div data-testid="github-comments-stub">
@@ -342,6 +346,7 @@ describe("IssueDetailPanel", () => {
     // Only the active run is offered for steering.
     expect(await screen.findByTestId("issue-run-steer")).toBeInTheDocument()
     expect(mockRunSessionIds).toHaveBeenCalledWith(expect.objectContaining({ id: "run-2" }))
+    mockCancelIssueRun.mockResolvedValueOnce({ id: "run-2", status: "cancelled" })
     fireEvent.click(screen.getByTestId("issue-run-cancel"))
     await waitFor(() => expect(mockCancelIssueRun).toHaveBeenCalledWith("run-2"))
     expect(mockToastSuccess).toHaveBeenCalledWith("run.cancelled")
@@ -1151,6 +1156,24 @@ describe("publishing and the GitHub conversation", () => {
     render(<IssueDetailPanel item={item()} />)
     await user.click(screen.getByTestId("issue-detail-publish"))
     expect(await screen.findByTestId("publish-dialog-stub")).toHaveTextContent("i1:1")
+  })
+
+  it("shows what the latest run handed back, with the stored issue and every run", () => {
+    localIssueValue = { id: "i1", title: "Ship the board", externalRefs: [] }
+    runsValue = [
+      {
+        id: "run-1",
+        issueId: "i1",
+        adapterId: "agent-task",
+        kind: "agent-task",
+        status: "succeeded",
+        artifacts: [],
+      },
+    ]
+    render(<IssueDetailPanel item={item({ status: "in_review", statusCategory: "started" })} />)
+    expect(screen.getByTestId("run-result-stub")).toBeInTheDocument()
+    expect(runResultMock).toHaveBeenCalledWith({ issue: localIssueValue, runs: runsValue })
+    runsValue = []
   })
 
   it("hides publishing with no target", () => {

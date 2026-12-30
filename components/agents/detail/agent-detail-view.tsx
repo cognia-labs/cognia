@@ -44,6 +44,8 @@ export interface AgentDetailViewProps {
   agents: readonly Character[]
   catalogs: AgentCatalogs
   mode: AgentDetailMode
+  /** The task a link opened the board on. */
+  focusTaskId?: string
   onModeChange: (mode: AgentDetailMode) => void
   onOpenAgent: (id: string, mode?: "edit") => void
   onDeleted: () => void
@@ -60,6 +62,7 @@ export function AgentDetailView({
   agents,
   catalogs,
   mode,
+  focusTaskId,
   onModeChange,
   onOpenAgent,
   onDeleted,
@@ -238,6 +241,7 @@ export function AgentDetailView({
           <AgentTaskBoard
             agentId={agent.id}
             showCreateForm={false}
+            {...(focusTaskId ? { focusTaskId } : {})}
             className="flex-1"
             emptyState={<AgentSectionEmpty>{t("tasksEmpty")}</AgentSectionEmpty>}
           />

@@ -9,7 +9,9 @@
  *    and what workflows wait on
  *  - Overdue SLA conversations (`conversationOverrides`)
  *  - Messages nobody knows the fate of (`outboundQueue`)
- *  - Blocked commitments (stalled inbound jobs, paused/limited Goals, failed tasks)
+ *  - Results of issues and board tasks to accept or reject
+ *  - Blocked commitments (stalled inbound jobs, paused/limited Goals, failed
+ *    tasks, board tasks whose dependency can no longer finish)
  *  - Undecided Attention Radar suggestions (`radarReports`)
  *
  * It says "all caught up" only when every queue answered. `?report=` names the
@@ -25,6 +27,7 @@ import {
   CheckCircle2Icon,
   ClockIcon,
   ExternalLinkIcon,
+  FileCheckIcon,
   FileTextIcon,
   HelpCircleIcon,
   InboxIcon,
@@ -45,6 +48,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Surface } from "@/components/surface/surface"
 import type { ResponsibilityGap, ResponsibilityList } from "@/hooks/inbox/responsibility-feed"
 import type { PersonalResponsibilityItem, ResponsibilityKind } from "@/lib/inbox/responsibilities"
+import { agentTaskBoardHref } from "@/lib/agents/routes"
 import type { InboundRecoveryJob } from "@/lib/connectors/inbound-recovery"
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
 import { INBOX_WRITE_COMMANDS, type InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
@@ -53,6 +57,7 @@ import { isRunApprovalType } from "@/lib/execution/run-approval-push"
 import { respondRunApproval, type RunApprovalRespondOutcome } from "@/lib/execution/run-approvals"
 import { isAwaitingAcceptance } from "@/lib/goal/overview-filter"
 import { inboxConversationHref, inboxSessionHref } from "@/lib/inbox/conversation-href"
+import { issueHref } from "@/lib/issues/hrefs"
 import { BRIEFING_REPORT_PARAM } from "@/lib/radar/briefing-link"
 import { setPreferredSchedulerHostTarget } from "@/lib/scheduler/scheduler-host-target"
 import { transport } from "@/lib/tauri/transport-instance"
@@ -78,6 +83,7 @@ const FILTER_ORDER: readonly FilterKind[] = [
   "hitl_approval",
   "sla_overdue",
   "outbound_draft",
+  "result_verdict",
   "delivery_unknown",
   "blocked_commitment",
   "radar_suggestion",
@@ -617,7 +623,11 @@ function ResponsibilityCard({
           ? t("followUpUnfinished")
           : blocked?.kind === "inbound_recovery"
             ? describeRecovery(blocked.job)
-            : item.subtitle
+            : blocked?.kind === "agent_task"
+              ? blocked.task.waitsFor
+                ? t("waitsForCancelled", { title: blocked.task.waitsFor.title })
+                : t("waitsForDeleted")
+              : item.subtitle
 
   return (
     <Surface radius="panel" className="border p-3" data-testid={`needs-me-item-${item.id}`}>
@@ -633,6 +643,9 @@ function ResponsibilityCard({
               )}
               {item.kind === "blocked_commitment" && (
                 <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden />
+              )}
+              {item.kind === "result_verdict" && (
+                <FileCheckIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
               )}
               <Badge
                 variant={item.priority === "urgent" ? "destructive" : "outline"}
@@ -845,6 +858,35 @@ function ResponsibilityCard({
                 }}
               >
                 {t("actions.openTask")}
+              </Button>
+            )}
+            {blocked?.kind === "agent_task" && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2.5 text-xs"
+                onClick={() =>
+                  onNavigate(agentTaskBoardHref(blocked.task.agentId, blocked.task.id))
+                }
+              >
+                {t("actions.openTask")}
+              </Button>
+            )}
+            {item.kind === "result_verdict" && (
+              <Button
+                type="button"
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                onClick={() =>
+                  onNavigate(
+                    item.result.kind === "issue"
+                      ? issueHref(item.result.issueId)
+                      : agentTaskBoardHref(item.result.agentId, item.result.taskId)
+                  )
+                }
+              >
+                {t("actions.reviewResult")}
               </Button>
             )}
           </ItemActions>

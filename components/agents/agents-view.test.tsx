@@ -240,6 +240,13 @@ describe("AgentsView detail", () => {
 
   it("shows the agent's detail with the model's state", () => {
     const m = model()
+    const linked = { kind: "detail", id: "alpha", mode: "tasks", taskId: "task-1" } as const
+    const view = render(
+      <AgentsView route={route({ view: linked })} model={model()} compact={false} />
+    )
+    expect(detailProps).toMatchObject({ mode: "tasks", focusTaskId: "task-1" })
+    view.unmount()
+
     const r = route({ view: { kind: "detail", id: "alpha", mode: "edit" } })
     render(<AgentsView route={r} model={m} compact={false} />)
     expect(screen.getByTestId("detail-view")).toBeInTheDocument()

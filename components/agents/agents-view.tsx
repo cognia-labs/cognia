@@ -133,6 +133,7 @@ export function AgentsView({
         agents={agents}
         catalogs={model.catalogs}
         mode={view.mode}
+        {...(view.taskId ? { focusTaskId: view.taskId } : {})}
         compact={compact}
         onModeChange={route.setMode}
         onOpenAgent={route.openAgent}

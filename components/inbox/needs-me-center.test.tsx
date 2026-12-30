@@ -165,6 +165,7 @@ function show(
     sla_overdue: 0,
     blocked_commitment: 0,
     delivery_unknown: 0,
+    result_verdict: 0,
     radar_suggestion: 0,
   }
   for (const item of items) countsByKind[item.kind] += 1
@@ -518,6 +519,54 @@ it("lets nothing be decided while no Host is reachable (A6.1)", () => {
   expect(screen.getByTestId("needs-me-approve-hitl:u")).toBeDisabled()
   expect(screen.getByTestId("needs-me-deny-hitl:u")).toBeDisabled()
   expect(screen.getByTestId("needs-me-resolve-sla-sla:a")).toBeDisabled()
+})
+
+describe("results and stuck board tasks (U03)", () => {
+  const result = (
+    over: Extract<PersonalResponsibilityItem, { kind: "result_verdict" }>["result"]
+  ): PersonalResponsibilityItem => ({
+    id: "result:x",
+    kind: "result_verdict",
+    priority: "high",
+    title: over.title,
+    subtitle: "Fixed the login",
+    createdAt: 5,
+    result: over,
+  })
+
+  it.each([
+    [
+      "the issue",
+      { kind: "issue", issueId: "i 1", runId: "r", title: "MERC-1: Login", since: 5 } as const,
+      "/issues?id=i%201",
+    ],
+    [
+      "the card",
+      { kind: "agent_task", taskId: "t1", agentId: "a", title: "Notes", since: 5 } as const,
+      "/agents?id=a&mode=tasks&task=t1",
+    ],
+  ])("opens the result on %s, and decides nothing here", (_name, waiting, href) => {
+    show([result(waiting)])
+    expect(screen.getByText("Fixed the login")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Review result" }))
+    expect(mockPush).toHaveBeenCalledWith(href)
+  })
+
+  it.each([
+    [{ title: "Set up the server" }, /Waits for “Set up the server”, which was cancelled/],
+    [null, /Waits for a task that no longer exists/],
+  ])("says what a stuck task waits for and opens its card", (waitsFor, text) => {
+    show([
+      blocked({
+        kind: "agent_task",
+        task: { id: "t1", agentId: "a", title: "Ship", updatedAt: 5, waitsFor },
+      }),
+    ])
+    expect(screen.getByText(text)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Open task" }))
+    expect(mockPush).toHaveBeenCalledWith("/agents?id=a&mode=tasks&task=t1")
+  })
 })
 
 describe("blocked work (N02)", () => {

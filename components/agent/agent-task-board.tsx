@@ -7,22 +7,29 @@
  * states come from the shared `components/board/kanban-board.tsx`; what a
  * drop means comes from `lib/agent-tasks/board-model.ts` (the shared reducer
  * bound to `AGENT_TASK_MOVE_RULES`). Every move a person makes, by drag or by
- * a card button, goes through `applyAgentTaskMove`, so stopping or resuming
- * work pauses, deletes or resumes the Scheduler task with it.
+ * a card button, goes through `useAgentTaskGesture`, which carries it out on
+ * the computer that runs the task, Scheduler included.
+ *
+ * A result is accepted only where it is shown, in the panel beside the board
+ * (ADR-0288). A card carries the start of it and the way in, so 150 folded
+ * cards read no attempts.
  */
 
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { useSortable } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import {
   CalendarClockIcon,
+  ChevronDownIcon,
+  FileCheckIcon,
   HistoryIcon,
   LinkIcon,
   ListTodoIcon,
   MessageSquareIcon,
   PlayIcon,
+  TriangleAlertIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Surface } from "@/components/surface/surface"
@@ -44,38 +51,43 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { SkillSuggestionCard } from "@/components/chat/skill-suggestion-card"
 import { IssuePriorityIcon, IssueStatusIcon } from "@/components/issues/issue-glyphs"
 import {
-  addAgentTaskComment,
+  useAgentTaskGesture,
+  type AgentTaskGestureControls,
+} from "@/hooks/agents/use-agent-task-gesture"
+import {
+  useAgentTaskPlacement,
+  type AgentTaskPlacement,
+} from "@/hooks/agents/use-agent-task-placement"
+import {
   createAgentTask,
   listAgentTaskAttempts,
   listAgentTasks,
+  newAgentTaskId,
+  removeAgentTaskDependency,
   reorderAgentTasks,
 } from "@/lib/db/agent-tasks"
-import {
-  AgentTaskMoveDeniedError,
-  applyAgentTaskMove,
-  cancelAgentTask,
-  ensureAgentTaskSchedule,
-  pauseAgentTask,
-  resumeAgentTask,
-  runAgentTaskNow,
-} from "@/lib/agent-tasks/runtime"
+import { ensureAgentTaskSchedule } from "@/lib/agent-tasks/runtime"
 import {
   buildAgentTaskColumns,
   reorderAgentTaskColumn,
   resolveAgentTaskDrop,
   resolveAgentTaskDropPreview,
 } from "@/lib/agent-tasks/board-model"
-import { allowedAgentTaskMoves } from "@/lib/agent-tasks/state-machine"
+import { allowedAgentTaskMoves, isAgentTaskVerdictMove } from "@/lib/agent-tasks/state-machine"
 import { columnDropId } from "@/lib/board/dnd"
 import {
   agentTaskPriorityToIssuePriority,
   agentTaskStatusToIssueStatus,
 } from "@/lib/issues/sources/agent-status-map"
 import { cn } from "@/lib/utils"
+import { acceptsWorkspaceMove } from "@/lib/workspace/workspace-removal"
+import { useProjectStore } from "@/stores/project/project-store"
 import type { AgentTask, AgentTaskPriority, AgentTaskStatus } from "@/types/agent/agent-task"
+import { AgentTaskNotes } from "./agent-task-notes"
+import { AgentTaskResultPanel } from "./agent-task-result-panel"
+import { VerdictLine } from "./result-panel"
 
 type TaskColumnModel = KanbanColumnModel<AgentTaskStatus, AgentTask>
 type TaskDrag = KanbanDragState<AgentTask>
@@ -85,15 +97,14 @@ const taskId = (task: AgentTask) => task.id
 const taskLabel = (task: AgentTask) => task.title
 const columnClassName = () => "rounded-lg bg-muted/40"
 
-/** A toast for a move that failed: the guard's own reason when it refused. */
-function useMoveErrorToast() {
+/** Radix refuses an empty item value, and "no workspace" is a real choice. */
+const NO_WORKSPACE = "__none__"
+
+/** A toast for a local step that failed. A gesture says its own refusals. */
+function useBoardErrorToast() {
   const t = useTranslations("agentTaskBoard")
   return useCallback(
     (error: unknown) => {
-      if (error instanceof AgentTaskMoveDeniedError) {
-        toast.error(t(`denied.${error.reason}`))
-        return
-      }
       toast.error(t("error", { message: error instanceof Error ? error.message : String(error) }))
     },
     [t]
@@ -117,36 +128,93 @@ function TaskCardPreview({ task }: { task: AgentTask }) {
   )
 }
 
-function TaskCard({ task }: { task: AgentTask }) {
+const cardElementId = (taskId: string) => `agent-task-card-${taskId}`
+
+interface TaskCardProps {
+  task: AgentTask
+  controls: AgentTaskGestureControls
+  placement: AgentTaskPlacement
+  workspaceName: (projectId: string) => string | undefined
+  /** The unfinished tasks a blocked one waits for. `undefined`: that task is gone. */
+  waitsFor: readonly { id: string; task: AgentTask | undefined }[]
+  /** A link named this task: bring it into view. */
+  focused: boolean
+  onOpenResult: (attemptId?: string) => void
+}
+
+function TaskCard({
+  task,
+  controls,
+  placement,
+  workspaceName,
+  waitsFor,
+  focused,
+  onOpenResult,
+}: TaskCardProps) {
   const t = useTranslations("agentTaskBoard")
-  const [comment, setComment] = useState("")
+  const { send, remote } = controls
   const [expanded, setExpanded] = useState(false)
-  const attempts = useLiveQuery(() => listAgentTaskAttempts(task.id), [task.id]) ?? []
-  // Sortable under the task id; only the title button carries the drag
-  // listeners, so the action buttons and the comment box stay clickable.
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: task.id,
-  })
-  const showMoveError = useMoveErrorToast()
+  // The revision a gesture was made on. The task moving on ends the wait, so a
+  // run that takes an hour does not keep its card's buttons disabled.
+  const [sentAt, setSentAt] = useState<number | null>(null)
+  const busy = sentAt === task.revision
+  const showError = useBoardErrorToast()
   const run = async (operation: () => Promise<unknown>) => {
+    if (busy) return
+    setSentAt(task.revision)
     try {
       await operation()
     } catch (error) {
-      showMoveError(error)
+      showError(error)
+    } finally {
+      setSentAt(null)
     }
   }
+  const move = (to: AgentTaskStatus) => void run(() => send(task, { kind: "move", to }))
+
+  // Sortable under the task id; only the title button carries the drag
+  // listeners, so the action buttons and the note box stay clickable.
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: task.id,
+  })
+  const element = useRef<HTMLDivElement | null>(null)
+  const setElement = useCallback(
+    (node: HTMLDivElement | null) => {
+      element.current = node
+      setNodeRef(node)
+    },
+    [setNodeRef]
+  )
+  useEffect(() => {
+    if (focused) element.current?.scrollIntoView({ block: "center", inline: "center" })
+  }, [focused])
 
   const actionClass = "h-6 px-2 text-[11px]"
+  const start = () => send(task, { kind: "start" })
+  const startable = task.status === "pending" || task.status === "failed"
+  const unscheduled =
+    task.scheduledFor !== undefined &&
+    !task.scheduledTaskId &&
+    (task.status === "pending" || task.status === "blocked")
+  const counters = t("details", {
+    attempts: task.latestAttemptNo,
+    comments: task.comments.length,
+  })
 
   return (
     <Card
-      ref={setNodeRef}
-      className={cn("gap-2 p-2.5 shadow-none", isDragging && "opacity-50")}
+      ref={setElement}
+      className={cn(
+        "gap-2 p-2.5 shadow-none",
+        isDragging && "opacity-50",
+        focused && "ring-2 ring-ring"
+      )}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       data-testid={`agent-task-${task.id}`}
     >
       <button
         type="button"
+        id={cardElementId(task.id)}
         className="flex w-full cursor-grab items-start gap-1.5 text-left active:cursor-grabbing"
         aria-label={task.title}
         {...listeners}
@@ -180,22 +248,69 @@ function TaskCard({ task }: { task: AgentTask }) {
           )}
         </div>
       )}
-      <div className="flex items-center gap-1">
-        {(["pending", "failed"] as AgentTaskStatus[]).includes(task.status) && (
-          <Button
-            size="sm"
-            className={actionClass}
-            onClick={() => void run(() => runAgentTaskNow(task.id))}
-          >
+      {unscheduled && (
+        <div
+          className="flex flex-wrap items-center gap-1 pl-5 text-[11px] text-destructive"
+          data-testid="agent-task-unscheduled"
+        >
+          <TriangleAlertIcon className="size-3 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1">{t("notScheduled")}</span>
+          {!remote && (
+            <Button
+              size="sm"
+              variant="outline"
+              className={actionClass}
+              disabled={busy}
+              onClick={() => void run(() => ensureAgentTaskSchedule(task.id))}
+            >
+              {t("scheduleAgain")}
+            </Button>
+          )}
+        </div>
+      )}
+      {task.status === "blocked" && waitsFor.length > 0 && (
+        <ul className="space-y-1 pl-5 text-[11px]" data-testid="agent-task-waits-for">
+          {waitsFor.map(({ id, task: dependency }) => (
+            <li key={id} className="flex flex-wrap items-center gap-1 text-muted-foreground">
+              <span className="min-w-0 flex-1 basis-36 break-words">
+                {dependency
+                  ? t("waitsFor", {
+                      title: dependency.title,
+                      status: t(`status.${dependency.status}`),
+                    })
+                  : t("waitsForGone")}
+              </span>
+              {(!dependency || dependency.status === "cancelled") && !remote && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className={actionClass}
+                  disabled={busy}
+                  onClick={() => void run(() => removeAgentTaskDependency(task.id, id))}
+                >
+                  {t("removeDependency")}
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {task.resultPreview && task.latestAttemptNo > 0 && (
+        <p
+          className="line-clamp-3 rounded bg-muted px-2 py-1 text-xs break-words"
+          data-testid="agent-task-result-preview"
+        >
+          {task.resultPreview}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-1">
+        {startable && (
+          <Button size="sm" className={actionClass} disabled={busy} onClick={() => void run(start)}>
             <PlayIcon className="size-3" /> {task.status === "failed" ? t("retry") : t("start")}
           </Button>
         )}
         {task.status === "paused" && (
-          <Button
-            size="sm"
-            className={actionClass}
-            onClick={() => void run(() => resumeAgentTask(task.id))}
-          >
+          <Button size="sm" className={actionClass} disabled={busy} onClick={() => move("pending")}>
             {t("resume")}
           </Button>
         )}
@@ -204,36 +319,24 @@ function TaskCard({ task }: { task: AgentTask }) {
             size="sm"
             variant="outline"
             className={actionClass}
-            onClick={() => void run(() => pauseAgentTask(task.id))}
+            disabled={busy}
+            onClick={() => move("paused")}
           >
             {t("pause")}
           </Button>
         )}
         {task.status === "review" && (
-          <>
-            <Button
-              size="sm"
-              className={actionClass}
-              onClick={() => void run(() => applyAgentTaskMove(task.id, "completed"))}
-            >
-              {t("approve")}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className={actionClass}
-              onClick={() => void run(() => applyAgentTaskMove(task.id, "failed"))}
-            >
-              {t("reject")}
-            </Button>
-          </>
+          <Button size="sm" className={actionClass} onClick={() => onOpenResult()}>
+            <FileCheckIcon className="size-3" /> {t("reviewResult")}
+          </Button>
         )}
         {allowedAgentTaskMoves(task.status).includes("cancelled") && (
           <Button
             size="sm"
             variant="ghost"
             className={cn(actionClass, "text-muted-foreground")}
-            onClick={() => void run(() => cancelAgentTask(task.id))}
+            disabled={busy}
+            onClick={() => move("cancelled")}
           >
             {t("cancel")}
           </Button>
@@ -242,86 +345,127 @@ function TaskCard({ task }: { task: AgentTask }) {
           size="sm"
           variant="ghost"
           className="ml-auto h-6 gap-1 px-1.5 text-[11px] text-muted-foreground tabular-nums"
-          aria-label={t("details", { attempts: attempts.length, comments: task.comments.length })}
+          aria-label={counters}
           aria-expanded={expanded}
-          title={t("details", { attempts: attempts.length, comments: task.comments.length })}
+          title={counters}
           onClick={() => setExpanded((value) => !value)}
         >
           <HistoryIcon className="size-3" aria-hidden />
-          {attempts.length}
+          {task.latestAttemptNo}
           <MessageSquareIcon className="ml-1 size-3" aria-hidden />
           {task.comments.length}
         </Button>
       </div>
+      {startable && (
+        <TaskPlacement task={task} placement={placement} workspaceName={workspaceName} />
+      )}
       {expanded && (
         <div className="space-y-2 border-t pt-2">
-          {attempts.map((attempt) => (
-            <div key={attempt.id} className="space-y-1">
-              <p className="text-[10px] text-muted-foreground">
-                {t("attempt", {
-                  number: attempt.attemptNo,
-                  status: t(`attemptStatus.${attempt.status}`),
-                })}
-              </p>
-              <SkillSuggestionCard
-                source={{
-                  kind: "run",
-                  runId: attempt.id,
-                  ...(attempt.sessionId ? { sessionId: attempt.sessionId } : {}),
-                }}
-                outcome={{
-                  completed: attempt.status === "completed" || attempt.status === "review",
-                  turns: attempt.result?.trim() ? 2 : 0,
-                  errorCount: 0,
-                  denialCount: 0,
-                  toolCallTotal: attempt.result?.trim() ? 2 : 0,
-                  passedTests: 0,
-                  failedTests: 0,
-                  commitCount: 0,
-                }}
-              />
-            </div>
-          ))}
-          {task.comments.map((entry) => (
-            <p key={entry.id} className="rounded bg-muted px-2 py-1 text-[10px]">
-              {entry.text}
-            </p>
-          ))}
-          <div className="flex gap-1">
-            <Input
-              value={comment}
-              onChange={(event) => setComment(event.target.value)}
-              placeholder={t("commentPlaceholder")}
-              className="h-7 text-[11px]"
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7"
-              disabled={!comment.trim()}
-              onClick={() =>
-                void run(async () => {
-                  await addAgentTaskComment(task.id, {
-                    id: crypto.randomUUID(),
-                    author: "user",
-                    text: comment,
-                  })
-                  setComment("")
-                })
-              }
-            >
-              {t("comment")}
-            </Button>
-          </div>
+          <TaskAttempts taskId={task.id} onOpenResult={onOpenResult} />
+          <AgentTaskNotes task={task} send={send} />
         </div>
       )}
     </Card>
   )
 }
 
+/** Where a start would run, folded to one line, with what decides each part. */
+function TaskPlacement({
+  task,
+  placement,
+  workspaceName,
+}: Pick<TaskCardProps, "task" | "placement" | "workspaceName">) {
+  const t = useTranslations("agentTaskBoard.placement")
+  const projectId = task.projectId ?? task.executionContext?.projectId
+  const workspace = projectId
+    ? (workspaceName(projectId) ?? t("unknownWorkspace"))
+    : t("noWorkspace")
+  const parts = [
+    { key: "device", value: placement.device, why: t("why.device") },
+    {
+      key: "workspace",
+      value: workspace,
+      why: t(
+        task.executionContext
+          ? "why.workspaceDelivery"
+          : projectId
+            ? "why.workspace"
+            : "why.noWorkspace"
+      ),
+    },
+    { key: "model", value: placement.model, why: t(`why.model.${placement.modelSource}`) },
+  ] as const
+  const summary = parts.map((part) => part.value).join(" · ")
+  return (
+    <details className="group text-[11px] text-muted-foreground" data-testid="agent-task-placement">
+      <summary
+        className="flex cursor-pointer list-none items-center gap-1 rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [&::-webkit-details-marker]:hidden"
+        title={summary}
+      >
+        <span className="sr-only">{t("label")}</span>
+        <span className="min-w-0 truncate">{summary}</span>
+        <ChevronDownIcon
+          className="size-3 shrink-0 transition-transform group-open:rotate-180"
+          aria-hidden
+        />
+      </summary>
+      <dl className="mt-1 space-y-1">
+        {parts.map((part) => (
+          <div key={part.key}>
+            <dt className="inline font-medium">{t(part.key)}</dt>{" "}
+            <dd className="inline break-words">
+              {part.value}
+              <span className="block">{part.why}</span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  )
+}
+
+/** The attempts of an unfolded card, newest first. */
+function TaskAttempts({
+  taskId,
+  onOpenResult,
+}: {
+  taskId: string
+  onOpenResult: (attemptId: string) => void
+}) {
+  const t = useTranslations("agentTaskBoard")
+  const attempts = useLiveQuery(() => listAgentTaskAttempts(taskId), [taskId])
+  if (!attempts?.length) return null
+  return (
+    <ol className="space-y-1.5">
+      {[...attempts].reverse().map((attempt) => (
+        <li key={attempt.id} className="space-y-0.5">
+          <div className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground">
+            {t("attempt", {
+              number: attempt.attemptNo,
+              status: t(`attemptStatus.${attempt.status}`),
+            })}
+            {(attempt.result || attempt.sessionId || attempt.errorMessage) && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 px-1.5 text-[11px]"
+                aria-label={t("viewResultOf", { number: attempt.attemptNo })}
+                onClick={() => onOpenResult(attempt.id)}
+              >
+                {t("viewResult")}
+              </Button>
+            )}
+          </div>
+          {attempt.verdict ? <VerdictLine verdict={attempt.verdict} /> : null}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
 /**
  * The durable-task form for one agent: title, priority, description, approval
- * policy, schedule and dependencies. Shared by the board below and by the
+ * policy, workspace, schedule and dependencies. Shared by the board below and by the
  * agents console's "Assign work" dialog (ADR-0220), so both create a task the
  * same way, scheduling included.
  */
@@ -342,19 +486,45 @@ export function AgentTaskCreateForm({
   const [approvalPolicy, setApprovalPolicy] = useState<AgentTask["approvalPolicy"]>("on-risk")
   const [scheduledFor, setScheduledFor] = useState("")
   const [dependencies, setDependencies] = useState<string[]>([])
+  // Taken before the first press, so pressing again finds the same task.
+  const [newTaskId, setNewTaskId] = useState(newAgentTaskId)
+  const [creating, setCreating] = useState(false)
+  const { remote, hostName } = useAgentTaskGesture()
+  const projects = useProjectStore((state) => state.projects)
+  const activeProjectId = useProjectStore((state) => state.activeProjectId)
+  const workspaces = useMemo(() => projects.filter(acceptsWorkspaceMove), [projects])
+  // Follows the current workspace until the person picks one, or none.
+  const [pickedWorkspace, setPickedWorkspace] = useState<string | null>()
+  const workspace = pickedWorkspace === undefined ? activeProjectId : pickedWorkspace
+  const projectId = workspaces.some((row) => row.id === workspace) ? workspace : null
+  // A cancelled task never finishes, so nothing can wait for it.
+  const candidates = useMemo(() => tasks.filter((task) => task.status !== "cancelled"), [tasks])
 
   const create = async () => {
+    if (creating) return
+    setCreating(true)
     try {
       const task = await createAgentTask({
+        id: newTaskId,
         agentId,
+        ...(projectId ? { projectId } : {}),
         title,
         description,
         priority,
         approvalPolicy,
-        dependencies,
+        dependencies: dependencies.filter((id) => candidates.some((row) => row.id === id)),
         scheduledFor: scheduledFor ? new Date(scheduledFor).getTime() : undefined,
       })
-      if (task.scheduledFor) await ensureAgentTaskSchedule(task.id)
+      if (task.scheduledFor) {
+        try {
+          await ensureAgentTaskSchedule(task.id)
+        } catch {
+          // The task exists. Its card says the time is not set and offers to
+          // set it again, which a second task from this form would not.
+          toast.error(t("createdNotScheduled", { title: task.title }))
+        }
+      }
+      setNewTaskId(newAgentTaskId())
       setTitle("")
       setDescription("")
       setScheduledFor("")
@@ -362,7 +532,22 @@ export function AgentTaskCreateForm({
       onCreated?.(task)
     } catch (error) {
       toast.error(t("error", { message: error instanceof Error ? error.message : String(error) }))
+    } finally {
+      setCreating(false)
     }
+  }
+
+  // The Host has no command that adds a task, and one written here would live
+  // in this device's copy alone.
+  if (remote) {
+    return (
+      <p
+        className={cn("rounded-lg bg-muted/50 p-3 text-sm text-muted-foreground", className)}
+        data-testid="agent-task-create-elsewhere"
+      >
+        {t("createElsewhere", { host: hostName })}
+      </p>
+    )
   }
 
   return (
@@ -423,6 +608,25 @@ export function AgentTaskCreateForm({
         </Select>
       </div>
       <div className="space-y-1">
+        <Label htmlFor={`agent-task-workspace-${agentId}`}>{t("workspaceLabel")}</Label>
+        <Select
+          value={projectId ?? NO_WORKSPACE}
+          onValueChange={(value) => setPickedWorkspace(value === NO_WORKSPACE ? null : value)}
+        >
+          <SelectTrigger id={`agent-task-workspace-${agentId}`} className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NO_WORKSPACE}>{t("placement.noWorkspace")}</SelectItem>
+            {workspaces.map((row) => (
+              <SelectItem key={row.id} value={row.id}>
+                {row.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="space-y-1">
         <Label htmlFor={`agent-task-schedule-${agentId}`}>{t("scheduleLabel")}</Label>
         <Input
           id={`agent-task-schedule-${agentId}`}
@@ -431,11 +635,11 @@ export function AgentTaskCreateForm({
           onChange={(event) => setScheduledFor(event.target.value)}
         />
       </div>
-      {tasks.length > 0 && (
+      {candidates.length > 0 && (
         <div className="space-y-1 sm:col-span-2">
           <Label>{t("dependenciesLabel")}</Label>
           <div className="flex flex-wrap gap-2">
-            {tasks.map((task) => (
+            {candidates.map((task) => (
               <label key={task.id} className="flex items-center gap-1 text-xs">
                 <Checkbox
                   checked={dependencies.includes(task.id)}
@@ -451,7 +655,11 @@ export function AgentTaskCreateForm({
           </div>
         </div>
       )}
-      <Button disabled={!title.trim()} onClick={() => void create()} className="sm:col-span-2">
+      <Button
+        disabled={creating || !title.trim()}
+        onClick={() => void create()}
+        className="sm:col-span-2"
+      >
         {t("create")}
       </Button>
     </Surface>
@@ -461,10 +669,13 @@ export function AgentTaskCreateForm({
 export function AgentTaskBoard({
   agentId,
   showCreateForm = true,
+  focusTaskId,
   emptyState,
   className,
 }: {
   agentId: string
+  /** A link named this task: show its card, and its result when one waits. */
+  focusTaskId?: string
   /**
    * Give the board a bounded height (e.g. `min-h-0 flex-1` in a flex column)
    * and the columns fill it, each scrolling its own cards.
@@ -480,7 +691,30 @@ export function AgentTaskBoard({
 }) {
   const t = useTranslations("agentTaskBoard")
   const tasks = useLiveQuery(() => listAgentTasks(agentId), [agentId]) ?? EMPTY_TASKS
-  const showMoveError = useMoveErrorToast()
+  const controls = useAgentTaskGesture()
+  const { send, remote, hostName, hostLabel } = controls
+  const placement = useAgentTaskPlacement(agentId, remote ? hostLabel : undefined)
+  const projects = useProjectStore((state) => state.projects)
+  const workspaceName = useCallback(
+    (projectId: string) => projects.find((project) => project.id === projectId)?.name,
+    [projects]
+  )
+  const showError = useBoardErrorToast()
+  const [result, setResult] = useState<{
+    taskId: string
+    attemptId?: string
+    /** Counts openings: each starts on the newest attempt, not where the last one ended. */
+    opened: number
+  } | null>(null)
+  const [resultOpen, setResultOpen] = useState(false)
+  const openResult = useCallback((taskId: string, attemptId?: string) => {
+    setResult((before) => ({
+      taskId,
+      ...(attemptId ? { attemptId } : {}),
+      opened: (before?.opened ?? 0) + 1,
+    }))
+    setResultOpen(true)
+  }, [])
   const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
   const columns = useMemo<TaskColumnModel[]>(
     () =>
@@ -488,13 +722,27 @@ export function AgentTaskBoard({
     [tasks]
   )
 
+  // Once per link. The rows can arrive after the board does.
+  const [followedLink, setFollowedLink] = useState<string>()
+  const linkedTask = focusTaskId ? tasksById.get(focusTaskId) : undefined
+  if (linkedTask && followedLink !== focusTaskId) {
+    setFollowedLink(focusTaskId)
+    if (linkedTask.status === "review") openResult(linkedTask.id)
+  }
+
+  const resultTask = result ? tasksById.get(result.taskId) : undefined
+
   const columnLabel = useCallback((status: AgentTaskStatus) => t(`status.${status}`), [t])
 
-  // Only the card's own column and the guard's targets stay open mid-drag.
+  // The card's own column, the guard's targets and the columns a verdict leads
+  // to stay open mid-drag.
   const isDimmed = useCallback((column: TaskColumnModel, drag: TaskDrag) => {
     const active = drag.activeItem
     if (!active || active.status === column.id) return false
-    return !allowedAgentTaskMoves(active.status).includes(column.id)
+    return (
+      !allowedAgentTaskMoves(active.status).includes(column.id) &&
+      !isAgentTaskVerdictMove(active.status, column.id)
+    )
   }, [])
 
   /** Cross-column only: the sortable strategy's gap already shows a reorder. */
@@ -512,14 +760,24 @@ export function AgentTaskBoard({
     const action = resolveAgentTaskDrop(activeId, overId, tasksById)
     if (!action) return
     if (action.type === "denied") {
-      toast.error(t(`denied.${action.reason}`))
+      // Letting go over "completed" is not a verdict on a result nobody opened.
+      if (action.reason === "verdict-required") openResult(activeId)
+      else toast.error(t(`denied.${action.reason}`))
       return
     }
-    const write =
-      action.type === "reorder"
-        ? reorderAgentTasks(reorderAgentTaskColumn(tasksById, action.itemId, action.targetIndex))
-        : applyAgentTaskMove(action.itemId, action.to, undefined, action.targetIndex)
-    void write.catch(showMoveError)
+    const task = tasksById.get(action.itemId)
+    if (!task) return
+    if (action.type === "reorder") {
+      if (remote) {
+        toast.error(t("orderElsewhere", { host: hostName }))
+        return
+      }
+      void reorderAgentTasks(
+        reorderAgentTaskColumn(tasksById, action.itemId, action.targetIndex)
+      ).catch(showError)
+      return
+    }
+    void send(task, { kind: "move", to: action.to, targetIndex: action.targetIndex })
   }
 
   return (
@@ -535,7 +793,24 @@ export function AgentTaskBoard({
           <IssueStatusIcon status={agentTaskStatusToIssueStatus(column.id)} className="size-3.5" />
         )}
         columnClassName={columnClassName}
-        renderCard={(task) => <TaskCard key={task.id} task={task} />}
+        renderCard={(task) => (
+          <TaskCard
+            key={task.id}
+            task={task}
+            controls={controls}
+            placement={placement}
+            workspaceName={workspaceName}
+            waitsFor={
+              task.status === "blocked"
+                ? task.dependencies
+                    .map((id) => ({ id, task: tasksById.get(id) }))
+                    .filter((row) => row.task?.status !== "completed")
+                : []
+            }
+            focused={task.id === focusTaskId}
+            onOpenResult={(attemptId) => openResult(task.id, attemptId)}
+          />
+        )}
         renderOverlay={(task) => <TaskCardPreview task={task} />}
         isDimmed={isDimmed}
         insertionIndex={insertionIndex}
@@ -554,6 +829,18 @@ export function AgentTaskBoard({
         testIdPrefix="agent-task"
         className="min-h-0 flex-1 p-0 pb-1"
       />
+      {result && resultTask ? (
+        <AgentTaskResultPanel
+          key={result.opened}
+          task={resultTask}
+          {...(result.attemptId ? { attemptId: result.attemptId } : {})}
+          open={resultOpen}
+          onOpenChange={setResultOpen}
+          send={send}
+          // A verdict moves the card to another column, so look it up again.
+          returnFocus={() => document.getElementById(cardElementId(result.taskId))}
+        />
+      ) : null}
     </div>
   )
 }

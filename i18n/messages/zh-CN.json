@@ -3601,14 +3601,15 @@
     "waiting": "等待响应"
   },
   "agentTaskBoard": {
+    "addNote": "添加备注",
     "approval": {
       "auto": "成功后自动通过",
-      "manual": "始终人工审阅",
-      "on-risk": "风险结果需审阅"
+      "manual": "始终由我验收",
+      "on-risk": "有风险时由我验收"
     },
-    "approvalLabel": "审批策略",
-    "approve": "通过",
+    "approvalLabel": "验收方式",
     "attempt": "第 {number} 次：{status}",
+    "attemptFailed": "执行失败，没有给出原因。",
     "attemptStatus": {
       "cancelled": "已取消",
       "completed": "已完成",
@@ -3616,27 +3617,61 @@
       "interrupted": "已中断",
       "paused": "已暂停",
       "queued": "排队中",
-      "review": "待审阅",
+      "review": "待验收",
       "running": "执行中"
     },
     "cancel": "取消",
-    "comment": "评论",
-    "commentPlaceholder": "添加审阅备注…",
     "create": "添加任务",
+    "createElsewhere": "任务保存在 {host} 上，请在那里添加。",
+    "createdNotScheduled": "「{title}」已创建，但计划时间没有生效，请在卡片上重新设置。",
     "denied": {
       "dependency-owned": "被阻塞的任务会在依赖完成后自动移动。",
       "illegal-transition": "任务不能从那一列移到这一列。",
-      "runtime-owned": "只有运行中的 Agent 能开始任务或把任务送去审阅。"
+      "runtime-owned": "只有运行中的 Agent 能开始任务或提交验收。",
+      "verdict-required": "请打开结果后再通过或驳回。"
     },
     "dependenciesLabel": "依赖任务",
     "dependencyCount": "{count} 个依赖",
     "descriptionLabel": "任务说明",
-    "details": "{attempts} 次执行 · {comments} 条评论",
+    "details": "{attempts} 次执行 · {comments} 条备注",
     "emptyColumn": "暂无任务",
     "emptyDescription": "在上方添加任务，建立此 Agent 的任务队列。",
     "emptyTitle": "暂无任务",
     "error": "任务操作失败：{message}",
+    "notScheduled": "计划时间没有生效，到时不会自动开始。",
+    "noteHint": "备注只留在任务上，不会发给 Agent。",
+    "noteLabel": "备注",
+    "notePlaceholder": "写一条备注…",
+    "notes": "备注",
+    "orderElsewhere": "请在 {host} 上调整顺序。",
     "pause": "暂停",
+    "placement": {
+      "anotherComputer": "另一台电脑",
+      "autoModel": "自动选择",
+      "device": "设备：",
+      "hostDefault": "那台电脑的默认模型",
+      "label": "运行位置",
+      "model": "模型：",
+      "noModel": "没有设置模型",
+      "noWorkspace": "不使用工作区",
+      "otherComputer": "另一台电脑",
+      "thisComputer": "这台电脑",
+      "unknownWorkspace": "未知工作区",
+      "why": {
+        "device": "任务在保存它的电脑上运行。",
+        "model": {
+          "agent": "由这个 Agent 的设置决定。",
+          "app": "你的默认模型。",
+          "auto": "按你的默认设置，每次运行时自动选择。",
+          "host": "这台设备不知道具体是哪个模型。",
+          "unset": "请先在设置里选择默认模型。"
+        },
+        "noWorkspace": "没有选择工作区，任务不会在任何工作区里运行。",
+        "workspace": "创建任务时选定。",
+        "workspaceDelivery": "由任务所属的交付指定。"
+      },
+      "workspace": "工作区："
+    },
     "priority": {
       "critical": "紧急",
       "high": "高",
@@ -3644,11 +3679,43 @@
       "normal": "普通"
     },
     "priorityLabel": "优先级",
-    "reject": "驳回",
+    "refused": {
+      "consent": "需要先在 {host} 上允许这个操作。",
+      "consentCode": "需要先在 {host} 上允许这个操作，代码：{code}",
+      "delivery-owned": "这个结果会随它所属的交付一起验收。",
+      "did-not-start": "任务没有开始，请重试。",
+      "ended-first": "取消之前，工作已经结束。",
+      "expired": "已有更新的结果，或者这次结果已经处理过，请重新查看。",
+      "failed": "任务没有改变，请重试。",
+      "host-changed": "你切换到了另一台电脑，所以没有发送。",
+      "issue-owned": "这个任务属于一个议题，请重新运行那个议题。",
+      "not-startable": "任务现在是「{status}」，不能开始。",
+      "offline": "连接不上 {host}，没有做任何改动。",
+      "permission-denied": "这台设备没有在 {host} 上执行此操作的权限。",
+      "person-required": "只有人可以验收结果。",
+      "reason-required": "请说明结果哪里不符合要求。",
+      "schedule-refused": "定时计划没有接受这次改动，请重试。",
+      "start-refused": "任务没有开始，请到运行它的电脑上查看。",
+      "task-not-found": "任务已不存在。",
+      "transition-denied": "{host} 拒绝了这次改动，任务可能已经变化。",
+      "unanswered": "{host} 没有回应，请先查看任务再重试。"
+    },
+    "removeDependency": "移除依赖",
     "resume": "继续",
     "retry": "重试",
+    "reviewResult": "查看并验收",
+    "scheduleAgain": "重新设置",
     "scheduleLabel": "计划时间（可选）",
-    "start": "启动",
+    "sent": {
+      "comment": "备注已保存到 {host}。",
+      "judge": "决定已记录到 {host}。",
+      "move": "已在 {host} 上更改。",
+      "start": "已在 {host} 上开始。",
+      "startQueued": "已在 {host} 上排队，前一次执行结束后开始。"
+    },
+    "showLatest": "查看最新",
+    "start": "开始",
+    "startQueued": "已排队，前一次执行结束后开始。",
     "status": {
       "blocked": "阻塞",
       "cancelled": "已取消",
@@ -3657,9 +3724,15 @@
       "in_progress": "进行中",
       "paused": "已暂停",
       "pending": "待办",
-      "review": "审阅"
+      "review": "待验收"
     },
-    "titleLabel": "任务标题"
+    "supersededResult": "这不是最新的结果，最新的是第 {number} 次。",
+    "titleLabel": "任务标题",
+    "viewResult": "查看",
+    "viewResultOf": "查看第 {number} 次的结果",
+    "waitsFor": "等待「{title}」（{status}）",
+    "waitsForGone": "等待的任务已不存在",
+    "workspaceLabel": "工作区"
   },
   "agentTeam": {
     "approvalGate": {
@@ -28491,7 +28564,8 @@
         "openForm": "填写表单",
         "openGoal": "查看目标",
         "openTask": "查看任务",
-        "replyNow": "去回复"
+        "replyNow": "去回复",
+        "reviewResult": "查看并验收"
       },
       "briefing": {
         "onHost": "雷达建议保存在 {host} 上，请在那里打开此页面处理。",
@@ -28526,6 +28600,7 @@
         "hitl_approval": "待审批",
         "outbound_draft": "草稿",
         "radar_suggestion": "雷达建议",
+        "result_verdict": "待验收",
         "sla_overdue": "超时 SLA"
       },
       "followUpUnfinished": "审批后的步骤没有完成",
@@ -28543,6 +28618,8 @@
           "followUps": "没有完成的审批",
           "goals": "目标",
           "recoveries": "中断的消息",
+          "results": "待验收的结果",
+          "stuckTasks": "被阻塞的看板任务",
           "suggestions": "雷达建议",
           "tasks": "定时任务",
           "unknownDeliveries": "送达未知的消息",
@@ -28558,6 +28635,7 @@
         "hitl_approval": "待审批",
         "outbound_draft": "外发草稿",
         "radar_suggestion": "雷达建议",
+        "result_verdict": "待验收",
         "sla_overdue": "超时 SLA"
       },
       "loading": "正在加载待处理事项…",
@@ -28568,7 +28646,7 @@
       },
       "settleOnHost": "请在运行这个机器人的设备上处理，或先更新那台设备上的应用。",
       "slaOverdueDetail": "回复时限已超时 {minutes} 分钟",
-      "subtitle": "汇总待审批请求、外发草稿、送达未知的消息、超时回复、受阻委托与雷达建议。",
+      "subtitle": "汇总待审批请求、待验收的结果、外发草稿、送达未知的消息、超时回复、受阻委托与雷达建议。",
       "taskFailed": "上次运行失败",
       "taskNeedsApproval": "已停止：有步骤需要你审批",
       "title": "待我处理",
@@ -28578,7 +28656,9 @@
         "gone": "该审批请求已处理或已过期",
         "refused": "宿主未能应用该决策，正在刷新列表。",
         "resolved": "已标记对话为已解决"
-      }
+      },
+      "waitsForCancelled": "它等待的任务“{title}”已取消。请移除这个依赖，或取消此任务。",
+      "waitsForDeleted": "它等待的任务已不存在。请移除这个依赖，或取消此任务。"
     },
     "notices": {
       "collapse": "收起通知",
@@ -49258,6 +49338,48 @@
       "tense": "紧张",
       "watch": "需留意"
     }
+  },
+  "resultVerdict": {
+    "accept": "通过",
+    "back": "返回",
+    "checkingPullRequest": "已通过，接下来会读取拉取请求的状态。",
+    "confirmEnd": "驳回并结束",
+    "decided": {
+      "accepted": "{at} 已通过",
+      "ended": "{at} 已驳回并结束"
+    },
+    "description": "Agent 交回的结果。",
+    "elsewhere": "请在保存这个议题的电脑上验收。",
+    "end": "驳回并结束…",
+    "endHint": "工作到此结束，理由会和这次结果一起保留。",
+    "excerpt": "这里只有结果的开头。",
+    "failed": "决定没有保存，请重试。",
+    "judged": {
+      "accepted": "结果已通过。",
+      "ended": "结果已驳回，工作已结束。"
+    },
+    "loading": "正在读取结果…",
+    "noText": "Agent 没有留下文字。",
+    "noTextOpen": "Agent 没有留下文字，请打开对话查看它做了什么。",
+    "openConversation": "打开对话",
+    "reasonLabel": "哪里不符合要求？",
+    "refused": {
+      "delivery-owned": "这个结果会随它所属的交付一起验收。",
+      "expired": "已有更新的结果，或者这次结果已经处理过，请重新查看。",
+      "not-found": "这次运行已不存在。",
+      "person-required": "只有人可以验收结果。",
+      "reason-required": "请说明结果哪里不符合要求。"
+    },
+    "result": "结果",
+    "review": "查看并验收",
+    "view": "查看结果",
+    "wait": {
+      "merge": "已通过，拉取请求合并后，议题会自动完成。",
+      "merge-unknown": "已通过，但读不到拉取请求的状态，请在合并后手动完成议题。",
+      "pull-request-closed": "已通过，但拉取请求没有合并就关闭了，请决定接下来怎么做。",
+      "sub-issues": "已通过，子议题全部结束后，议题会自动完成。"
+    },
+    "waiting": "有一个结果等你决定。"
   },
   "retrieval": {
     "settings": {

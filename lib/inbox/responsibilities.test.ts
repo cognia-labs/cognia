@@ -177,6 +177,54 @@ it("drops what ran out and keeps what still can be answered (N01)", () => {
   expect(items.map((item) => item.id).sort()).toEqual(["draft:live", "hitl:run:open", "sla:over"])
 })
 
+it("keeps an ask a person is only late with (O12)", () => {
+  const late = { type: "human_handoff" as never, expiresAt: NOW - 1 }
+  expect(
+    buildPersonalResponsibilities({
+      now: NOW,
+      attention: [ask("here", late)],
+      approvals: [hostApproval("host", late)],
+    }).map((item) => item.id)
+  ).toEqual(expect.arrayContaining(["hitl:run:here", "hitl:run:host"]))
+})
+
+it("lists results to judge, and tasks that wait for something that cannot finish (U03)", () => {
+  const issue = {
+    kind: "issue",
+    issueId: "i",
+    runId: "r",
+    title: "MERC-1: Login",
+    since: 30,
+  } as const
+  const own = {
+    kind: "agent_task",
+    taskId: "t",
+    agentId: "a",
+    title: "Notes",
+    preview: "Wrote them",
+    since: 20,
+  } as const
+  const stuck = { id: "s", agentId: "a", title: "Ship", updatedAt: 10, waitsFor: null }
+  expect(
+    buildPersonalResponsibilities({ now: NOW, results: [issue, own], stuckTasks: [stuck] })
+  ).toMatchObject([
+    {
+      id: "result:i",
+      kind: "result_verdict",
+      title: "MERC-1: Login",
+      createdAt: 30,
+      result: issue,
+    },
+    { id: "result:t", kind: "result_verdict", title: "Notes", subtitle: "Wrote them", result: own },
+    {
+      id: "agent-task:s",
+      kind: "blocked_commitment",
+      title: "Ship",
+      commitment: { kind: "agent_task", task: stuck },
+    },
+  ])
+})
+
 it("names the next moment something runs out or becomes overdue (N01)", () => {
   const inputs = {
     now: NOW,

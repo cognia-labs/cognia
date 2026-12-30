@@ -974,7 +974,7 @@
   },
   "needsMe": {
     "title": "Needs my attention",
-    "subtitle": "Pending approvals, drafts, unconfirmed messages, overdue SLAs, blocked commitments, and Radar suggestions.",
+    "subtitle": "Pending approvals, results to accept, drafts, unconfirmed messages, overdue SLAs, blocked commitments, and Radar suggestions.",
     "loading": "Loading items waiting on you…",
     "filterAria": "Filter responsibility items",
     "slaOverdueDetail": "Response SLA overdue by {minutes} min",
@@ -986,7 +986,8 @@
       "outbound_draft": "Drafts",
       "blocked_commitment": "Blocked",
       "radar_suggestion": "Radar",
-      "delivery_unknown": "Delivery unknown"
+      "delivery_unknown": "Delivery unknown",
+      "result_verdict": "Results"
     },
     "kinds": {
       "hitl_approval": "Approval",
@@ -994,7 +995,8 @@
       "outbound_draft": "Draft",
       "blocked_commitment": "Blocked",
       "radar_suggestion": "Radar",
-      "delivery_unknown": "Delivery unknown"
+      "delivery_unknown": "Delivery unknown",
+      "result_verdict": "Result"
     },
     "actions": {
       "approve": "Approve",
@@ -1005,7 +1007,8 @@
       "markResolved": "Resolve",
       "openGoal": "Open goal",
       "openTask": "Open task",
-      "openForm": "Fill in form"
+      "openForm": "Fill in form",
+      "reviewResult": "Review result"
     },
     "toasts": {
       "approved": "Approval granted",
@@ -1014,6 +1017,8 @@
       "gone": "Request already resolved or expired",
       "refused": "The host could not apply this decision. Refreshing the list."
     },
+    "waitsForCancelled": "Waits for “{title}”, which was cancelled. Remove the dependency or cancel this task.",
+    "waitsForDeleted": "Waits for a task that no longer exists. Remove the dependency or cancel this task.",
     "detailTruncated": "Proposal is too large to preview inline; open on host to inspect.",
     "hostUnavailable": "Connect to a host to approve requests or update conversation status.",
     "risk": {
@@ -1058,7 +1063,9 @@
         "workflowApprovals": "Workflow approvals",
         "workflowForms": "Workflow forms",
         "unknownDeliveries": "Messages with an unknown delivery",
-        "followUps": "Unfinished approvals"
+        "followUps": "Unfinished approvals",
+        "results": "Results to accept",
+        "stuckTasks": "Blocked board tasks"
       }
     },
     "briefing": {

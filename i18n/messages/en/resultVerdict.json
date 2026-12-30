@@ -1,0 +1,42 @@
+{
+  "accept": "Accept",
+  "back": "Back",
+  "confirmEnd": "Reject and end",
+  "decided": {
+    "accepted": "Accepted {at}",
+    "ended": "Rejected and ended {at}"
+  },
+  "description": "What the Agent handed back.",
+  "elsewhere": "Accept this result on the computer that keeps the issue.",
+  "end": "Reject and end…",
+  "endHint": "The work stops here. The reason is kept with this result.",
+  "excerpt": "This is only the start of the result.",
+  "judged": {
+    "accepted": "Result accepted.",
+    "ended": "Result rejected. The work has ended."
+  },
+  "loading": "Loading the result…",
+  "noText": "The Agent left no text.",
+  "noTextOpen": "The Agent left no text. Open the conversation to see what it did.",
+  "openConversation": "Open conversation",
+  "reasonLabel": "What is wrong with it?",
+  "refused": {
+    "delivery-owned": "This result is accepted together with its delivery.",
+    "expired": "There is a newer result, or this one was already decided. Look at it again.",
+    "not-found": "The run no longer exists.",
+    "person-required": "Only a person can decide on a result.",
+    "reason-required": "Say what is wrong with the result."
+  },
+  "result": "Result",
+  "review": "Review result",
+  "view": "View result",
+  "wait": {
+    "merge": "Accepted. The issue completes when the pull request is merged.",
+    "merge-unknown": "Accepted, but the pull request could not be read. Complete the issue yourself once it is merged.",
+    "pull-request-closed": "Accepted, but the pull request was closed without merging. Decide what happens next.",
+    "sub-issues": "Accepted. The issue completes when its sub-issues are finished."
+  },
+  "waiting": "A result is waiting for your decision.",
+  "failed": "The decision was not saved. Try again.",
+  "checkingPullRequest": "Accepted. The state of its pull request is read next."
+}

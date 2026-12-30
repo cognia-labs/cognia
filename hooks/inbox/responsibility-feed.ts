@@ -47,9 +47,11 @@ import {
   listOpenDrafts,
   listOverdueConversations,
   listStalledGoals,
+  listStuckAgentTasks,
   nextConversationDeadline,
   selectFailedTasks,
 } from "@/lib/db/obligations"
+import { listWaitingResults } from "@/lib/issues/waiting-results"
 import {
   buildPersonalResponsibilities,
   nextDeadline,
@@ -71,6 +73,10 @@ export type ResponsibilitySource =
   | "recoveries"
   /** Messages this device sent without learning whether they arrived. */
   | "unknownDeliveries"
+  /** Results of issues and board tasks no person has judged. */
+  | "results"
+  /** Board tasks whose dependency can no longer finish. */
+  | "stuckTasks"
   | "suggestions"
   /** What this device itself asks: chats, squads and runs. */
   | "attention"
@@ -110,6 +116,7 @@ const NO_COUNTS: Readonly<Record<ResponsibilityKind, number>> = Object.freeze({
   sla_overdue: 0,
   blocked_commitment: 0,
   delivery_unknown: 0,
+  result_verdict: 0,
   radar_suggestion: 0,
 })
 
@@ -378,6 +385,8 @@ class ResponsibilityFeed {
       () => listAwaitingDeliveryVerdict({ ofPairedHost: this.remote }),
       (rows) => this.settle("unknownDeliveries", rows)
     )
+    this.query("results", listWaitingResults, (rows) => this.settle("results", rows))
+    this.query("stuckTasks", listStuckAgentTasks, (rows) => this.settle("stuckTasks", rows))
     // The paired Host's schedule and briefings are not mirrored here: this
     // device's own would be another machine's answer.
     if (this.remote) return
@@ -518,6 +527,8 @@ class ResponsibilityFeed {
       tasks: reads.tasks?.rows,
       recoveries: reads.recoveries?.rows,
       unknownDeliveries: reads.unknownDeliveries?.rows,
+      results: reads.results?.rows,
+      stuckTasks: reads.stuckTasks?.rows,
       suggestions: reads.suggestions?.rows,
       attention: getAttentionSnapshot(),
       approvals: reads.approvals?.rows,
@@ -534,6 +545,8 @@ class ResponsibilityFeed {
       "unknownDeliveries",
       "conversations",
       "goals",
+      "results",
+      "stuckTasks",
     ]
     return this.remote
       ? [...mirrored, ...HOST_SOURCE_IDS]

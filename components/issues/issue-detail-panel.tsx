@@ -92,6 +92,7 @@ import { IssueDeliverablesSection } from "./deliverables/issue-deliverables-sect
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { issueSlotContext } from "./issue-slot-context"
 import { IssueRunArtifactLink } from "./deliverables/issue-run-artifact-link"
+import { IssueRunResult } from "./runs/issue-run-result"
 import { IssueRunStrip } from "./runs/issue-run-strip"
 import { IssueRunSteer } from "./runs/issue-run-steer"
 import { IssueWakeupsSection } from "./wakeups/issue-wakeups-section"
@@ -252,11 +253,10 @@ export function IssueDetailPanel({
     try {
       const result = await cancelIssueRun(runId)
       // A run its engine had not accepted yet ends once the engine answers.
-      toast.success(
-        result && isActiveIssueRunStatus(result.status)
-          ? t("run.cancelRequested")
-          : t("run.cancelled")
-      )
+      if (result?.status === "cancelled") toast.success(t("run.cancelled"))
+      else if (result && isActiveIssueRunStatus(result.status)) {
+        toast.success(t("run.cancelRequested"))
+      } else toast.error(t("run.actionChanged"))
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : String(cause))
     }
@@ -804,6 +804,7 @@ export function IssueDetailPanel({
                 </form>
               ) : null}
               {activeRun ? <IssueRunSteer run={activeRun} /> : null}
+              {localIssue ? <IssueRunResult issue={localIssue} runs={runs ?? []} /> : null}
               <IssueRunStrip runs={runs ?? []} />
               {(runs ?? []).length > 0 ? (
                 <ol className="flex flex-col gap-2" data-testid="issue-run-list">

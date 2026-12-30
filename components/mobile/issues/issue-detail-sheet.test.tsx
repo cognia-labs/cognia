@@ -7,9 +7,14 @@ jest.mock("next-intl", () => ({
 
 let eventsResult: unknown[] = []
 let runsResult: unknown[] = []
+let issueResult: unknown
 jest.mock("@/hooks/data/use-dexie-first-query", () => ({
   useDexieFirstQuery: ({ query }: { query: () => Promise<unknown> }) => ({
-    data: String(query).includes("listIssueRuns") ? runsResult : eventsResult,
+    data: String(query).includes("listIssueRuns")
+      ? runsResult
+      : String(query).includes("getIssue")
+        ? issueResult
+        : eventsResult,
     isSyncing: false,
     lastSyncedAt: null,
     error: null,
@@ -25,6 +30,14 @@ jest.mock("next/link", () => ({
 }))
 jest.mock("@/lib/db/issue-events", () => ({ listIssueEvents: jest.fn() }))
 jest.mock("@/lib/db/issue-runs", () => ({ listIssueRuns: jest.fn() }))
+jest.mock("@/lib/db/issues", () => ({ getIssue: jest.fn() }))
+jest.mock("@/components/issues/runs/issue-run-result", () => ({
+  IssueRunResult: ({ issue, runs }: { issue: { id: string }; runs: unknown[] }) => (
+    <div data-testid="run-result">
+      {issue.id}:{runs.length}
+    </div>
+  ),
+}))
 let actionsMountCount = 0
 jest.mock("./issue-mobile-actions", () => {
   const React = jest.requireActual<typeof import("react")>("react")
@@ -142,6 +155,20 @@ describe("IssueDetailSheet", () => {
     renderSheet()
     expect(screen.getByTestId("actions-stub")).toHaveTextContent("i1")
     expect(screen.queryByText("detail.mobileReadOnly")).not.toBeInTheDocument()
+  })
+
+  it("shows the result of the issue it has open, and of no other", () => {
+    runsResult = [{ id: "r1", status: "succeeded", artifacts: [], by: { kind: "human" } }]
+    issueResult = { id: "i1" }
+    const { unmount } = renderSheet()
+    expect(screen.getByTestId("run-result")).toHaveTextContent("i1:1")
+    unmount()
+    // The row of the issue that was open before, until this one's is read.
+    issueResult = { id: "i0" }
+    renderSheet()
+    expect(screen.queryByTestId("run-result")).not.toBeInTheDocument()
+    runsResult = []
+    issueResult = undefined
   })
 
   it("links back to the conversation an issue was filed from", () => {

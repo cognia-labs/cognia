@@ -1,11 +1,11 @@
 {
+  "addNote": "添加备注",
   "approval": {
     "auto": "成功后自动通过",
-    "manual": "始终人工审阅",
-    "on-risk": "风险结果需审阅"
+    "manual": "始终由我验收",
+    "on-risk": "有风险时由我验收"
   },
-  "approvalLabel": "审批策略",
-  "approve": "通过",
+  "approvalLabel": "验收方式",
   "attempt": "第 {number} 次：{status}",
   "attemptStatus": {
     "cancelled": "已取消",
@@ -14,27 +14,61 @@
     "interrupted": "已中断",
     "paused": "已暂停",
     "queued": "排队中",
-    "review": "待审阅",
+    "review": "待验收",
     "running": "执行中"
   },
   "cancel": "取消",
-  "comment": "评论",
-  "commentPlaceholder": "添加审阅备注…",
   "create": "添加任务",
+  "createElsewhere": "任务保存在 {host} 上，请在那里添加。",
+  "createdNotScheduled": "「{title}」已创建，但计划时间没有生效，请在卡片上重新设置。",
   "denied": {
     "dependency-owned": "被阻塞的任务会在依赖完成后自动移动。",
     "illegal-transition": "任务不能从那一列移到这一列。",
-    "runtime-owned": "只有运行中的 Agent 能开始任务或把任务送去审阅。"
+    "runtime-owned": "只有运行中的 Agent 能开始任务或提交验收。",
+    "verdict-required": "请打开结果后再通过或驳回。"
   },
   "dependenciesLabel": "依赖任务",
   "dependencyCount": "{count} 个依赖",
   "descriptionLabel": "任务说明",
-  "details": "{attempts} 次执行 · {comments} 条评论",
+  "details": "{attempts} 次执行 · {comments} 条备注",
   "emptyColumn": "暂无任务",
   "emptyDescription": "在上方添加任务，建立此 Agent 的任务队列。",
   "emptyTitle": "暂无任务",
   "error": "任务操作失败：{message}",
+  "notScheduled": "计划时间没有生效，到时不会自动开始。",
+  "noteHint": "备注只留在任务上，不会发给 Agent。",
+  "noteLabel": "备注",
+  "notePlaceholder": "写一条备注…",
+  "notes": "备注",
+  "orderElsewhere": "请在 {host} 上调整顺序。",
   "pause": "暂停",
+  "placement": {
+    "label": "运行位置",
+    "device": "设备：",
+    "workspace": "工作区：",
+    "model": "模型：",
+    "thisComputer": "这台电脑",
+    "otherComputer": "另一台电脑",
+    "noWorkspace": "不使用工作区",
+    "unknownWorkspace": "未知工作区",
+    "autoModel": "自动选择",
+    "noModel": "没有设置模型",
+    "hostDefault": "那台电脑的默认模型",
+    "why": {
+      "device": "任务在保存它的电脑上运行。",
+      "workspace": "创建任务时选定。",
+      "workspaceDelivery": "由任务所属的交付指定。",
+      "noWorkspace": "没有选择工作区，任务不会在任何工作区里运行。",
+      "model": {
+        "agent": "由这个 Agent 的设置决定。",
+        "app": "你的默认模型。",
+        "auto": "按你的默认设置，每次运行时自动选择。",
+        "host": "这台设备不知道具体是哪个模型。",
+        "unset": "请先在设置里选择默认模型。"
+      }
+    },
+    "anotherComputer": "另一台电脑"
+  },
   "priority": {
     "critical": "紧急",
     "high": "高",
@@ -42,11 +76,43 @@
     "normal": "普通"
   },
   "priorityLabel": "优先级",
-  "reject": "驳回",
+  "refused": {
+    "consent": "需要先在 {host} 上允许这个操作。",
+    "consentCode": "需要先在 {host} 上允许这个操作，代码：{code}",
+    "delivery-owned": "这个结果会随它所属的交付一起验收。",
+    "expired": "已有更新的结果，或者这次结果已经处理过，请重新查看。",
+    "failed": "任务没有改变，请重试。",
+    "host-changed": "你切换到了另一台电脑，所以没有发送。",
+    "not-startable": "任务现在是「{status}」，不能开始。",
+    "offline": "连接不上 {host}，没有做任何改动。",
+    "permission-denied": "这台设备没有在 {host} 上执行此操作的权限。",
+    "person-required": "只有人可以验收结果。",
+    "reason-required": "请说明结果哪里不符合要求。",
+    "start-refused": "任务没有开始，请到运行它的电脑上查看。",
+    "task-not-found": "任务已不存在。",
+    "transition-denied": "{host} 拒绝了这次改动，任务可能已经变化。",
+    "unanswered": "{host} 没有回应，请先查看任务再重试。",
+    "did-not-start": "任务没有开始，请重试。",
+    "schedule-refused": "定时计划没有接受这次改动，请重试。",
+    "ended-first": "取消之前，工作已经结束。",
+    "issue-owned": "这个任务属于一个议题，请重新运行那个议题。"
+  },
+  "removeDependency": "移除依赖",
   "resume": "继续",
   "retry": "重试",
+  "reviewResult": "查看并验收",
+  "scheduleAgain": "重新设置",
   "scheduleLabel": "计划时间（可选）",
-  "start": "启动",
+  "sent": {
+    "comment": "备注已保存到 {host}。",
+    "judge": "决定已记录到 {host}。",
+    "move": "已在 {host} 上更改。",
+    "start": "已在 {host} 上开始。",
+    "startQueued": "已在 {host} 上排队，前一次执行结束后开始。"
+  },
+  "showLatest": "查看最新",
+  "start": "开始",
+  "startQueued": "已排队，前一次执行结束后开始。",
   "status": {
     "blocked": "阻塞",
     "cancelled": "已取消",
@@ -55,7 +121,14 @@
     "in_progress": "进行中",
     "paused": "已暂停",
     "pending": "待办",
-    "review": "审阅"
+    "review": "待验收"
   },
-  "titleLabel": "任务标题"
+  "supersededResult": "这不是最新的结果，最新的是第 {number} 次。",
+  "titleLabel": "任务标题",
+  "viewResult": "查看",
+  "viewResultOf": "查看第 {number} 次的结果",
+  "waitsFor": "等待「{title}」（{status}）",
+  "waitsForGone": "等待的任务已不存在",
+  "workspaceLabel": "工作区",
+  "attemptFailed": "执行失败，没有给出原因。"
 }

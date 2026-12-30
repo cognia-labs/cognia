@@ -1,0 +1,88 @@
+"use client"
+
+/**
+ * One person's gesture on a board task, with the answer said out loud: refused
+ * with the reason, or done on another computer, whose rows have yet to arrive.
+ */
+
+import { useCallback } from "react"
+import { useTranslations } from "next-intl"
+import { toast } from "sonner"
+import { usePairedHostName } from "@/hooks/companion/use-paired-host-name"
+import { useHostProfile, useRemoteHostActive } from "@/hooks/use-host-profile"
+import {
+  dispatchAgentTaskGesture,
+  type AgentTaskGesture,
+  type AgentTaskGestureOutcome,
+} from "@/lib/agent-tasks/dispatch"
+import type { AgentTask } from "@/types/agent/agent-task"
+
+export interface AgentTaskGestureControls {
+  send: (
+    task: Pick<AgentTask, "id" | "agentId">,
+    gesture: AgentTaskGesture
+  ) => Promise<AgentTaskGestureOutcome>
+  /** This device holds a copy: the tasks live and run on another computer. */
+  remote: boolean
+  /** That computer, by the name the person knows, for use inside a sentence. */
+  hostName: string
+  /** The same, where it stands by itself. */
+  hostLabel: string
+}
+
+export function useAgentTaskGesture(): AgentTaskGestureControls {
+  const t = useTranslations("agentTaskBoard")
+  const hostProfile = useHostProfile()
+  const drivesHost = useRemoteHostActive()
+  const pairedName = usePairedHostName()
+  const hostName = pairedName ?? t("placement.otherComputer")
+  const hostLabel = pairedName ?? t("placement.anotherComputer")
+  const remote =
+    drivesHost || hostProfile === "mobile-companion" || hostProfile === "cloud-companion"
+
+  const send = useCallback<AgentTaskGestureControls["send"]>(
+    async (task, gesture) => {
+      const outcome = await dispatchAgentTaskGesture({ task, gesture, hostProfile })
+      if (outcome.ok) {
+        const queued = outcome.start === "queued"
+        if (outcome.remote) {
+          toast.success(t(`sent.${queued ? "startQueued" : gesture.kind}`, { host: hostName }))
+        } else if (queued) toast.success(t("startQueued"))
+        return outcome
+      }
+      switch (outcome.reason) {
+        case "dependency-owned":
+        case "illegal-transition":
+        case "runtime-owned":
+        case "verdict-required":
+          toast.error(t(`denied.${outcome.reason}`))
+          break
+        case "not-startable":
+          toast.error(
+            outcome.status
+              ? t("refused.not-startable", { status: t(`status.${outcome.status}`) })
+              : t("refused.start-refused")
+          )
+          break
+        case "consent":
+          toast.error(
+            outcome.consentCode
+              ? t("refused.consentCode", { host: hostName, code: outcome.consentCode })
+              : t("refused.consent", { host: hostName })
+          )
+          break
+        case "failed":
+          toast.error(
+            outcome.message ? t("error", { message: outcome.message }) : t("refused.failed")
+          )
+          break
+        default:
+          toast.error(t(`refused.${outcome.reason}`, { host: hostName }))
+      }
+      return outcome
+    },
+    [hostName, hostProfile, t]
+  )
+
+  return { send, remote, hostName, hostLabel }
+}

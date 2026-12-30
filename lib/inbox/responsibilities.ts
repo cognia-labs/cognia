@@ -7,10 +7,12 @@
  *  2. `hitl_approval`      — live & durable asks (`AttentionItem`s) and the paired Host's approvals
  *  3. `sla_overdue`        — conversations past `nextResponseDueAt`
  *  4. `blocked_commitment` — stalled inbound jobs (`recovery_required`), approvals
- *                            whose steps did not all work, stalled goals, and
- *                            failed `scheduledTasks`
+ *                            whose steps did not all work, stalled goals, failed
+ *                            `scheduledTasks`, and board tasks whose dependency
+ *                            can no longer finish
  *  5. `delivery_unknown`   — sent messages nobody knows the fate of
- *  6. `radar_suggestion`   — Radar suggestions to decide on, or whose task did not start
+ *  6. `result_verdict`     — results of an issue or a board task to accept or reject
+ *  7. `radar_suggestion`   — Radar suggestions to decide on, or whose task did not start
  */
 
 import { followUpStallsAt, hasUnfinishedFollowUp } from "@/lib/connectors/draft-follow-up"
@@ -22,6 +24,7 @@ import type {
 } from "@/lib/db/connector-types"
 import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
 import { runApprovalOutbound } from "@/lib/execution/run-approval-outbound"
+import { isInterruptExpired } from "@/lib/execution/run-status"
 import {
   RUN_APPROVAL_DETAIL_MAX_CHARS,
   type RunApprovalSummary,
@@ -33,7 +36,8 @@ import type { WorkflowHumanInputRequest } from "@/types/workflow/human-input"
 import type { ScheduledTask } from "@/types/scheduler"
 import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 import type { Goal } from "@cognia/plugin-contract/types/goal"
-import { awaitsApproval, taskUpdatedAt } from "@/lib/db/obligations"
+import { awaitsApproval, taskUpdatedAt, type StuckAgentTask } from "@/lib/db/obligations"
+import type { WaitingResult } from "@/lib/issues/waiting-results"
 import type { AttentionItem } from "@/lib/attention/types"
 
 export type ResponsibilityKind =
@@ -42,6 +46,7 @@ export type ResponsibilityKind =
   | "sla_overdue"
   | "blocked_commitment"
   | "delivery_unknown"
+  | "result_verdict"
   | "radar_suggestion"
 
 export type ResponsibilityPriority = "urgent" | "high" | "normal"
@@ -100,6 +105,7 @@ export type PersonalResponsibilityItem = ResponsibilityBase &
           | { kind: "draft_follow_up"; draft: ConnectorDraftRow }
           | { kind: "goal"; goal: Goal }
           | { kind: "scheduled_task"; taskId: string; needsApproval: boolean; error?: string }
+          | { kind: "agent_task"; task: StuckAgentTask }
       }
     | {
         /** Nobody knows whether this message arrived. */
@@ -107,6 +113,7 @@ export type PersonalResponsibilityItem = ResponsibilityBase &
         conversationKey: string
         job: OutboundJobRow
       }
+    | { kind: "result_verdict"; result: WaitingResult }
     | { kind: "radar_suggestion"; suggestion: OpenRadarSuggestion }
   )
 
@@ -145,6 +152,10 @@ export interface ResponsibilityInputs {
   followUps?: readonly ConnectorDraftRow[]
   /** Messages nobody knows the fate of. */
   unknownDeliveries?: readonly OutboundJobRow[]
+  /** Results no person has judged yet. */
+  results?: readonly WaitingResult[]
+  /** Board tasks whose dependency can no longer finish. */
+  stuckTasks?: readonly StuckAgentTask[]
   suggestions?: readonly OpenRadarSuggestion[]
   attention?: readonly AttentionItem[]
   /** The paired Host's run and bot approvals. */
@@ -234,7 +245,7 @@ export function buildPersonalResponsibilities(
 
   const seenInterruptIds = new Set<string>()
   for (const item of input.attention ?? []) {
-    if (item.stale || !stillOpen(item.interrupt?.expiresAt, now)) continue
+    if (item.stale || (item.interrupt && isInterruptExpired(item.interrupt, now))) continue
     if (item.interrupt?.id) seenInterruptIds.add(item.interrupt.id)
     const outbound = localOutboundForAttention(item)
     const risk = item.interrupt?.approvalRisk
@@ -257,7 +268,7 @@ export function buildPersonalResponsibilities(
     })
   }
   for (const approval of input.approvals ?? []) {
-    if (seenInterruptIds.has(approval.interruptId) || !stillOpen(approval.expiresAt, now)) continue
+    if (seenInterruptIds.has(approval.interruptId) || isInterruptExpired(approval, now)) continue
     seenInterruptIds.add(approval.interruptId)
     const attention = attentionItemFromRemoteApproval(approval)
     items.push({
@@ -405,6 +416,29 @@ export function buildPersonalResponsibilities(
         needsApproval: awaitsApproval(task),
         ...(task.lastError ? { error: task.lastError } : {}),
       },
+    })
+  }
+
+  for (const task of input.stuckTasks ?? []) {
+    items.push({
+      id: `agent-task:${task.id}`,
+      kind: "blocked_commitment",
+      priority: "high",
+      title: task.title,
+      createdAt: task.updatedAt,
+      commitment: { kind: "agent_task", task },
+    })
+  }
+
+  for (const result of input.results ?? []) {
+    items.push({
+      id: `result:${result.kind === "issue" ? result.issueId : result.taskId}`,
+      kind: "result_verdict",
+      priority: "high",
+      title: result.title,
+      ...(result.preview ? { subtitle: result.preview } : {}),
+      createdAt: result.since,
+      result,
     })
   }
 

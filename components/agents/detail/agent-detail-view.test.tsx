@@ -68,9 +68,10 @@ jest.mock("./agent-profile", () => ({
   },
 }))
 
-let boardProps: { agentId: string; showCreateForm?: boolean } | undefined
+type BoardProps = { agentId: string; showCreateForm?: boolean; focusTaskId?: string }
+let boardProps: BoardProps | undefined
 jest.mock("@/components/agent/agent-task-board", () => ({
-  AgentTaskBoard: (props: { agentId: string; showCreateForm?: boolean }) => {
+  AgentTaskBoard: (props: BoardProps) => {
     boardProps = props
     return <div data-testid="board-stub" />
   },
@@ -263,6 +264,7 @@ describe("AgentDetailView — tasks", () => {
       showCreateForm: false,
       className: "flex-1",
     })
+    expect(boardProps).not.toHaveProperty("focusTaskId")
     expect(screen.queryByTestId("profile-stub")).not.toBeInTheDocument()
     expect(screen.getByTestId("agent-detail-name")).toHaveTextContent("Alpha · Task board")
     expect(screen.queryByTestId("agent-start-chat")).not.toBeInTheDocument()
@@ -271,6 +273,11 @@ describe("AgentDetailView — tasks", () => {
     fireEvent.click(screen.getByTestId("agent-edit-back"))
     expect(onModeChange).toHaveBeenCalledWith("overview")
   })
+})
+
+it("opens the board on the task a link names", () => {
+  renderDetail("tasks", { focusTaskId: "task-1" })
+  expect(boardProps).toMatchObject({ focusTaskId: "task-1" })
 })
 
 describe("AgentDetailView — evolve", () => {

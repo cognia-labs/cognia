@@ -1,11 +1,11 @@
 {
+  "addNote": "Add note",
   "approval": {
-    "auto": "Auto-approve success",
-    "manual": "Always review",
-    "on-risk": "Review risky results"
+    "auto": "Accept successful results automatically",
+    "manual": "Always ask me",
+    "on-risk": "Ask me about risky results"
   },
-  "approvalLabel": "Approval policy",
-  "approve": "Approve",
+  "approvalLabel": "Who accepts results",
   "attempt": "Attempt {number}: {status}",
   "attemptStatus": {
     "cancelled": "Cancelled",
@@ -18,23 +18,57 @@
     "running": "Running"
   },
   "cancel": "Cancel",
-  "comment": "Comment",
-  "commentPlaceholder": "Add a review note…",
   "create": "Add task",
+  "createElsewhere": "Tasks are kept on {host}. Add new ones there.",
+  "createdNotScheduled": "\"{title}\" was created, but its time was not scheduled. Schedule it again from the card.",
   "denied": {
     "dependency-owned": "A blocked task moves on its own once its dependencies finish.",
     "illegal-transition": "A task can't move from that column to this one.",
-    "runtime-owned": "Only the running Agent can start a task or send it to review."
+    "runtime-owned": "Only the running Agent can start a task or send it to review.",
+    "verdict-required": "Open the result to accept or reject it."
   },
   "dependenciesLabel": "Dependencies",
-  "dependencyCount": "{count} dependencies",
+  "dependencyCount": "{count, plural, one {# dependency} other {# dependencies}}",
   "descriptionLabel": "Instructions",
-  "details": "{attempts} attempts · {comments} comments",
+  "details": "{attempts, plural, one {# attempt} other {# attempts}} · {comments, plural, one {# note} other {# notes}}",
   "emptyColumn": "No tasks",
   "emptyDescription": "Add a task above to build this Agent's queue.",
   "emptyTitle": "No tasks yet",
   "error": "Task action failed: {message}",
+  "notScheduled": "This time is not scheduled, so the task will not start by itself.",
+  "noteHint": "Kept with the task. It is not sent to the Agent.",
+  "noteLabel": "Note",
+  "notePlaceholder": "Leave a note…",
+  "notes": "Notes",
+  "orderElsewhere": "Change the order on {host}.",
   "pause": "Pause",
+  "placement": {
+    "label": "Runs on",
+    "device": "Device:",
+    "workspace": "Workspace:",
+    "model": "Model:",
+    "thisComputer": "This computer",
+    "otherComputer": "the other computer",
+    "noWorkspace": "No workspace",
+    "unknownWorkspace": "Unknown workspace",
+    "autoModel": "Auto",
+    "noModel": "No model set",
+    "hostDefault": "That computer's default model",
+    "why": {
+      "device": "A task runs on the computer that keeps it.",
+      "workspace": "Chosen when the task was created.",
+      "workspaceDelivery": "Set by the delivery this task belongs to.",
+      "noWorkspace": "None was chosen, so it runs outside your workspaces.",
+      "model": {
+        "agent": "Set in this Agent's settings.",
+        "app": "Your default model.",
+        "auto": "Chosen for each run, by your default setting.",
+        "host": "This device does not know which model that is.",
+        "unset": "Choose a default model in Settings first."
+      }
+    },
+    "anotherComputer": "Another computer"
+  },
   "priority": {
     "critical": "Critical",
     "high": "High",
@@ -42,11 +76,43 @@
     "normal": "Normal"
   },
   "priorityLabel": "Priority",
-  "reject": "Reject",
+  "refused": {
+    "consent": "Allow this on {host} first.",
+    "consentCode": "Allow this on {host} first. Code: {code}",
+    "delivery-owned": "This result is accepted together with its delivery.",
+    "expired": "There is a newer result, or this one was already decided. Look at it again.",
+    "failed": "The task did not change. Try again.",
+    "host-changed": "You switched to another computer, so nothing was sent.",
+    "not-startable": "The task cannot start while it is \"{status}\".",
+    "offline": "Could not reach {host}. Nothing was changed.",
+    "permission-denied": "This device is not allowed to do that on {host}.",
+    "person-required": "Only a person can decide on a result.",
+    "reason-required": "Say what is wrong with the result.",
+    "start-refused": "The task did not start. Open it on the computer that runs it.",
+    "task-not-found": "The task no longer exists.",
+    "transition-denied": "The change was refused on {host}. The task may have moved on.",
+    "unanswered": "No answer from {host}. Check the task before you try again.",
+    "did-not-start": "The task did not start. Try again.",
+    "schedule-refused": "The schedule did not accept the change. Try again.",
+    "ended-first": "The work ended before it could be cancelled.",
+    "issue-owned": "This task belongs to an issue. Run the issue again."
+  },
+  "removeDependency": "Remove dependency",
   "resume": "Resume",
   "retry": "Retry",
+  "reviewResult": "Review result",
+  "scheduleAgain": "Schedule again",
   "scheduleLabel": "Planned time (optional)",
+  "sent": {
+    "comment": "Note added on {host}.",
+    "judge": "Decision recorded on {host}.",
+    "move": "Changed on {host}.",
+    "start": "Started on {host}.",
+    "startQueued": "Queued on {host}. It starts when the run before it ends."
+  },
+  "showLatest": "Show latest",
   "start": "Start",
+  "startQueued": "Queued. It starts when the run before it ends.",
   "status": {
     "blocked": "Blocked",
     "cancelled": "Cancelled",
@@ -57,5 +123,12 @@
     "pending": "Pending",
     "review": "Review"
   },
-  "titleLabel": "Task title"
+  "supersededResult": "This is not the latest result. Attempt {number} is newer.",
+  "titleLabel": "Task title",
+  "viewResult": "View",
+  "viewResultOf": "View the result of attempt {number}",
+  "waitsFor": "Waits for \"{title}\" ({status})",
+  "waitsForGone": "Waits for a task that no longer exists",
+  "workspaceLabel": "Workspace",
+  "attemptFailed": "The run failed and gave no reason."
 }

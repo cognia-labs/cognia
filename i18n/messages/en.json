@@ -3601,14 +3601,15 @@
     "waiting": "Waiting"
   },
   "agentTaskBoard": {
+    "addNote": "Add note",
     "approval": {
-      "auto": "Auto-approve success",
-      "manual": "Always review",
-      "on-risk": "Review risky results"
+      "auto": "Accept successful results automatically",
+      "manual": "Always ask me",
+      "on-risk": "Ask me about risky results"
     },
-    "approvalLabel": "Approval policy",
-    "approve": "Approve",
+    "approvalLabel": "Who accepts results",
     "attempt": "Attempt {number}: {status}",
+    "attemptFailed": "The run failed and gave no reason.",
     "attemptStatus": {
       "cancelled": "Cancelled",
       "completed": "Completed",
@@ -3620,23 +3621,57 @@
       "running": "Running"
     },
     "cancel": "Cancel",
-    "comment": "Comment",
-    "commentPlaceholder": "Add a review note…",
     "create": "Add task",
+    "createElsewhere": "Tasks are kept on {host}. Add new ones there.",
+    "createdNotScheduled": "\"{title}\" was created, but its time was not scheduled. Schedule it again from the card.",
     "denied": {
       "dependency-owned": "A blocked task moves on its own once its dependencies finish.",
       "illegal-transition": "A task can't move from that column to this one.",
-      "runtime-owned": "Only the running Agent can start a task or send it to review."
+      "runtime-owned": "Only the running Agent can start a task or send it to review.",
+      "verdict-required": "Open the result to accept or reject it."
     },
     "dependenciesLabel": "Dependencies",
-    "dependencyCount": "{count} dependencies",
+    "dependencyCount": "{count, plural, one {# dependency} other {# dependencies}}",
     "descriptionLabel": "Instructions",
-    "details": "{attempts} attempts · {comments} comments",
+    "details": "{attempts, plural, one {# attempt} other {# attempts}} · {comments, plural, one {# note} other {# notes}}",
     "emptyColumn": "No tasks",
     "emptyDescription": "Add a task above to build this Agent's queue.",
     "emptyTitle": "No tasks yet",
     "error": "Task action failed: {message}",
+    "notScheduled": "This time is not scheduled, so the task will not start by itself.",
+    "noteHint": "Kept with the task. It is not sent to the Agent.",
+    "noteLabel": "Note",
+    "notePlaceholder": "Leave a note…",
+    "notes": "Notes",
+    "orderElsewhere": "Change the order on {host}.",
     "pause": "Pause",
+    "placement": {
+      "anotherComputer": "Another computer",
+      "autoModel": "Auto",
+      "device": "Device:",
+      "hostDefault": "That computer's default model",
+      "label": "Runs on",
+      "model": "Model:",
+      "noModel": "No model set",
+      "noWorkspace": "No workspace",
+      "otherComputer": "the other computer",
+      "thisComputer": "This computer",
+      "unknownWorkspace": "Unknown workspace",
+      "why": {
+        "device": "A task runs on the computer that keeps it.",
+        "model": {
+          "agent": "Set in this Agent's settings.",
+          "app": "Your default model.",
+          "auto": "Chosen for each run, by your default setting.",
+          "host": "This device does not know which model that is.",
+          "unset": "Choose a default model in Settings first."
+        },
+        "noWorkspace": "None was chosen, so it runs outside your workspaces.",
+        "workspace": "Chosen when the task was created.",
+        "workspaceDelivery": "Set by the delivery this task belongs to."
+      },
+      "workspace": "Workspace:"
+    },
     "priority": {
       "critical": "Critical",
       "high": "High",
@@ -3644,11 +3679,43 @@
       "normal": "Normal"
     },
     "priorityLabel": "Priority",
-    "reject": "Reject",
+    "refused": {
+      "consent": "Allow this on {host} first.",
+      "consentCode": "Allow this on {host} first. Code: {code}",
+      "delivery-owned": "This result is accepted together with its delivery.",
+      "did-not-start": "The task did not start. Try again.",
+      "ended-first": "The work ended before it could be cancelled.",
+      "expired": "There is a newer result, or this one was already decided. Look at it again.",
+      "failed": "The task did not change. Try again.",
+      "host-changed": "You switched to another computer, so nothing was sent.",
+      "issue-owned": "This task belongs to an issue. Run the issue again.",
+      "not-startable": "The task cannot start while it is \"{status}\".",
+      "offline": "Could not reach {host}. Nothing was changed.",
+      "permission-denied": "This device is not allowed to do that on {host}.",
+      "person-required": "Only a person can decide on a result.",
+      "reason-required": "Say what is wrong with the result.",
+      "schedule-refused": "The schedule did not accept the change. Try again.",
+      "start-refused": "The task did not start. Open it on the computer that runs it.",
+      "task-not-found": "The task no longer exists.",
+      "transition-denied": "The change was refused on {host}. The task may have moved on.",
+      "unanswered": "No answer from {host}. Check the task before you try again."
+    },
+    "removeDependency": "Remove dependency",
     "resume": "Resume",
     "retry": "Retry",
+    "reviewResult": "Review result",
+    "scheduleAgain": "Schedule again",
     "scheduleLabel": "Planned time (optional)",
+    "sent": {
+      "comment": "Note added on {host}.",
+      "judge": "Decision recorded on {host}.",
+      "move": "Changed on {host}.",
+      "start": "Started on {host}.",
+      "startQueued": "Queued on {host}. It starts when the run before it ends."
+    },
+    "showLatest": "Show latest",
     "start": "Start",
+    "startQueued": "Queued. It starts when the run before it ends.",
     "status": {
       "blocked": "Blocked",
       "cancelled": "Cancelled",
@@ -3659,7 +3726,13 @@
       "pending": "Pending",
       "review": "Review"
     },
-    "titleLabel": "Task title"
+    "supersededResult": "This is not the latest result. Attempt {number} is newer.",
+    "titleLabel": "Task title",
+    "viewResult": "View",
+    "viewResultOf": "View the result of attempt {number}",
+    "waitsFor": "Waits for \"{title}\" ({status})",
+    "waitsForGone": "Waits for a task that no longer exists",
+    "workspaceLabel": "Workspace"
   },
   "agentTeam": {
     "approvalGate": {
@@ -28491,7 +28564,8 @@
         "openForm": "Fill in form",
         "openGoal": "Open goal",
         "openTask": "Open task",
-        "replyNow": "Reply"
+        "replyNow": "Reply",
+        "reviewResult": "Review result"
       },
       "briefing": {
         "onHost": "Radar suggestions are kept on {host}. Open this page there to decide on them.",
@@ -28526,6 +28600,7 @@
         "hitl_approval": "Approvals",
         "outbound_draft": "Drafts",
         "radar_suggestion": "Radar",
+        "result_verdict": "Results",
         "sla_overdue": "Overdue SLA"
       },
       "followUpUnfinished": "An approval is not finished",
@@ -28543,6 +28618,8 @@
           "followUps": "Unfinished approvals",
           "goals": "Goals",
           "recoveries": "Interrupted messages",
+          "results": "Results to accept",
+          "stuckTasks": "Blocked board tasks",
           "suggestions": "Radar suggestions",
           "tasks": "Scheduled tasks",
           "unknownDeliveries": "Messages with an unknown delivery",
@@ -28558,6 +28635,7 @@
         "hitl_approval": "Approval",
         "outbound_draft": "Draft",
         "radar_suggestion": "Radar",
+        "result_verdict": "Result",
         "sla_overdue": "Overdue SLA"
       },
       "loading": "Loading items waiting on you…",
@@ -28568,7 +28646,7 @@
       },
       "settleOnHost": "Settle this on the device the bot runs on, or update its app to do it from here.",
       "slaOverdueDetail": "Response SLA overdue by {minutes} min",
-      "subtitle": "Pending approvals, drafts, unconfirmed messages, overdue SLAs, blocked commitments, and Radar suggestions.",
+      "subtitle": "Pending approvals, results to accept, drafts, unconfirmed messages, overdue SLAs, blocked commitments, and Radar suggestions.",
       "taskFailed": "The last run failed",
       "taskNeedsApproval": "Stopped because a step needs your approval",
       "title": "Needs my attention",
@@ -28578,7 +28656,9 @@
         "gone": "Request already resolved or expired",
         "refused": "The host could not apply this decision. Refreshing the list.",
         "resolved": "Conversation marked resolved"
-      }
+      },
+      "waitsForCancelled": "Waits for “{title}”, which was cancelled. Remove the dependency or cancel this task.",
+      "waitsForDeleted": "Waits for a task that no longer exists. Remove the dependency or cancel this task."
     },
     "notices": {
       "collapse": "Hide notices",
@@ -49258,6 +49338,48 @@
       "tense": "tense",
       "watch": "watch out"
     }
+  },
+  "resultVerdict": {
+    "accept": "Accept",
+    "back": "Back",
+    "checkingPullRequest": "Accepted. The state of its pull request is read next.",
+    "confirmEnd": "Reject and end",
+    "decided": {
+      "accepted": "Accepted {at}",
+      "ended": "Rejected and ended {at}"
+    },
+    "description": "What the Agent handed back.",
+    "elsewhere": "Accept this result on the computer that keeps the issue.",
+    "end": "Reject and end…",
+    "endHint": "The work stops here. The reason is kept with this result.",
+    "excerpt": "This is only the start of the result.",
+    "failed": "The decision was not saved. Try again.",
+    "judged": {
+      "accepted": "Result accepted.",
+      "ended": "Result rejected. The work has ended."
+    },
+    "loading": "Loading the result…",
+    "noText": "The Agent left no text.",
+    "noTextOpen": "The Agent left no text. Open the conversation to see what it did.",
+    "openConversation": "Open conversation",
+    "reasonLabel": "What is wrong with it?",
+    "refused": {
+      "delivery-owned": "This result is accepted together with its delivery.",
+      "expired": "There is a newer result, or this one was already decided. Look at it again.",
+      "not-found": "The run no longer exists.",
+      "person-required": "Only a person can decide on a result.",
+      "reason-required": "Say what is wrong with the result."
+    },
+    "result": "Result",
+    "review": "Review result",
+    "view": "View result",
+    "wait": {
+      "merge": "Accepted. The issue completes when the pull request is merged.",
+      "merge-unknown": "Accepted, but the pull request could not be read. Complete the issue yourself once it is merged.",
+      "pull-request-closed": "Accepted, but the pull request was closed without merging. Decide what happens next.",
+      "sub-issues": "Accepted. The issue completes when its sub-issues are finished."
+    },
+    "waiting": "A result is waiting for your decision."
   },
   "retrieval": {
     "settings": {

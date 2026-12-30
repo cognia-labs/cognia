@@ -4,7 +4,8 @@
  * The agents console's state, read from and written to the URL (ADR-0220).
  *
  * `/agents` is one static route, so the view is the query string:
- *   - `?id=&mode=`  an agent's detail: profile (`overview`), form (`edit`) or task board (`tasks`)
+ *   - `?id=&mode=`  an agent's detail: profile (`overview`), form (`edit`) or task board (`tasks`);
+ *                   `&task=` names the task the board opens on
  *   - `?new=`       the create flow (`1` chooser, `blank`, `ai` builder setup)
  *   - `?builder=`   a builder conversation (a draft in progress)
  *   - `?q=&source=&sort=` the table's search, source tab and sort
@@ -28,7 +29,7 @@ export type AgentSort = (typeof AGENT_SORTS)[number]
 
 export type AgentsView =
   | { kind: "list" }
-  | { kind: "detail"; id: string; mode: AgentDetailMode }
+  | { kind: "detail"; id: string; mode: AgentDetailMode; taskId?: string }
   | { kind: "create"; mode: AgentCreateMode }
   | { kind: "builder"; sessionId: string }
 
@@ -51,7 +52,13 @@ function oneOf<T extends string>(value: string | null, allowed: readonly T[]): T
   return value && (allowed as readonly string[]).includes(value) ? (value as T) : undefined
 }
 
-const VIEW_KEYS = { id: undefined, mode: undefined, new: undefined, builder: undefined }
+const VIEW_KEYS = {
+  id: undefined,
+  mode: undefined,
+  task: undefined,
+  new: undefined,
+  builder: undefined,
+}
 
 export function useAgentsRouteState(): AgentsRouteState {
   const router = useRouter()
@@ -79,6 +86,7 @@ export function useAgentsRouteState(): AgentsRouteState {
   const builder = searchParams?.get("builder") ?? undefined
   const newParam = searchParams?.get("new") ?? null
   const modeParam = searchParams?.get("mode") ?? null
+  const taskId = searchParams?.get("task") ?? undefined
   const query = searchParams?.get("q") ?? ""
   const source = oneOf(searchParams?.get("source") ?? null, AGENT_SOURCE_FILTERS) ?? "all"
   const sort = oneOf(searchParams?.get("sort") ?? null, AGENT_SORTS) ?? "recent"
@@ -86,10 +94,12 @@ export function useAgentsRouteState(): AgentsRouteState {
   const view: AgentsView = useMemo(() => {
     if (builder) return { kind: "builder", sessionId: builder }
     if (isAgentCreateMode(newParam)) return { kind: "create", mode: newParam }
-    if (id)
-      return { kind: "detail", id, mode: isAgentDetailMode(modeParam) ? modeParam : "overview" }
+    if (id) {
+      const mode = isAgentDetailMode(modeParam) ? modeParam : "overview"
+      return { kind: "detail", id, mode, ...(taskId && mode === "tasks" ? { taskId } : {}) }
+    }
     return { kind: "list" }
-  }, [builder, newParam, id, modeParam])
+  }, [builder, newParam, id, modeParam, taskId])
 
   return useMemo(
     () => ({
@@ -104,7 +114,8 @@ export function useAgentsRouteState(): AgentsRouteState {
           "push"
         ),
       // Editing is a step the back button should undo.
-      setMode: (mode) => setParams({ mode: mode === "overview" ? undefined : mode }, "push"),
+      setMode: (mode) =>
+        setParams({ mode: mode === "overview" ? undefined : mode, task: undefined }, "push"),
       openCreate: (mode) => setParams({ ...VIEW_KEYS, new: mode }, "push"),
       openBuilder: (sessionId) => setParams({ ...VIEW_KEYS, builder: sessionId }, "push"),
       setQuery: (value) => setParams({ q: value || undefined }, "replace"),

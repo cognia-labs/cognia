@@ -21,6 +21,7 @@ import Link from "next/link"
 import { useTranslations } from "next-intl"
 
 import { IssuePriorityIcon, IssueStatusIcon } from "@/components/issues/issue-glyphs"
+import { IssueRunResult } from "@/components/issues/runs/issue-run-result"
 import { LabelChip } from "@/components/labels/label-chip"
 import { Badge } from "@/components/ui/badge"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
@@ -28,10 +29,11 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { useDexieFirstQuery } from "@/hooks/data/use-dexie-first-query"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import { listIssueRuns } from "@/lib/db/issue-runs"
+import { getIssue } from "@/lib/db/issues"
 import { actorKey } from "@/lib/issues/board-model"
 import { activityValues } from "@/lib/issues/activity-values"
 import { collapseActivity } from "@/lib/issues/activity-feed"
-import type { IssueEvent, IssueRun } from "@cognia/plugin-contract/types/issues/index"
+import type { Issue, IssueEvent, IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import type { LabelRow } from "@/types/labels"
 import type { IssuePlanningHint } from "@/lib/issues/planning-hints"
@@ -81,6 +83,13 @@ export function IssueDetailSheet({
     deps: [localId],
     initial: [] as IssueRun[],
     table: "issueRuns",
+  }).data
+  // The stored row, for the result its runs handed back.
+  const localIssue = useDexieFirstQuery({
+    query: () => (localId ? getIssue(localId) : Promise.resolve(undefined)),
+    deps: [localId],
+    initial: undefined as Issue | undefined,
+    table: "issues",
   }).data
 
   const labels = (item?.labelIds ?? [])
@@ -238,6 +247,10 @@ export function IssueDetailSheet({
                   </h3>
                   <p className="whitespace-pre-wrap leading-relaxed">{item.description}</p>
                 </div>
+              ) : null}
+
+              {localIssue && localIssue.id === localId ? (
+                <IssueRunResult issue={localIssue} runs={runs ?? []} />
               ) : null}
 
               {localId && (runs ?? []).length > 0 ? (

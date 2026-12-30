@@ -83,6 +83,9 @@ beforeEach(async () => {
       db.workflowHumanInputRequests,
       db.sessions,
       db.outboundQueue,
+      db.issues,
+      db.issueRuns,
+      db.agentTasks,
     ].map((table) => table.clear())
   )
 }, 30_000)
@@ -244,6 +247,31 @@ describe("this device's queues", () => {
     } as never)
     await until(() => expect(ids(local)).toEqual([]))
   })
+
+  // The paired Host's boards are mirrored here, so both routes read the same rows.
+  it.each([
+    ["this device's", local],
+    ["the paired Host's", remote],
+  ])(
+    "lists %s results until somebody judges them, and tasks that are stuck (U03)",
+    async (_, scope) => {
+      const boardTask = (id: string, over: object) =>
+        ({ id, agentId: "a", title: id, dependencies: [], updatedAt: 1, ...over }) as never
+      await getDb().agentTasks.bulkPut([
+        boardTask("judge", { status: "review" }),
+        boardTask("stuck", { status: "blocked", dependencies: ["gone"] }),
+      ])
+      open(scope)
+      await until(() => expect(ids(scope).sort()).toEqual(["agent-task:stuck", "result:judge"]))
+      expect(getResponsibilities(scope).countsByKind).toMatchObject({
+        result_verdict: 1,
+        blocked_commitment: 1,
+      })
+      await getDb().agentTasks.update("judge", { status: "completed" })
+      await getDb().agentTasks.update("stuck", { status: "pending", dependencies: [] })
+      await until(() => expect(ids(scope)).toEqual([]))
+    }
+  )
 
   it("titles a conversation, and keeps the title current", async () => {
     await getDb().sessions.put({ id: "s", title: "VIP" } as never)
