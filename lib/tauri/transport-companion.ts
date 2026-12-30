@@ -969,8 +969,13 @@ export class CompanionTransport implements Transport {
   private acknowledgedChannels: Set<string> = new Set()
   /** Accepted delivery state, distinct from answered/rejected waiters above. */
   private acceptedSocketChannels: Set<string> = new Set()
-  /** Do not treat an earlier ack as readiness while newer edits are pending. */
-  private pendingSubscribeFrames = 0
+  /**
+   * The channels each unanswered subscribe frame names, oldest first. The Host
+   * answers in order, so an answer that arrives while a frame naming a channel
+   * is still here was written before the Host read that frame, and says nothing
+   * lasting about the channel. Frames for other channels do not matter to it.
+   */
+  private unansweredSubscribeFrames: (readonly string[])[] = []
   /**
    * Callers parked in {@link whenSubscribed}, each with the channels it is
    * waiting on.
@@ -1840,7 +1845,7 @@ export class CompanionTransport implements Transport {
     if (!this.ws || this.ws.readyState !== 1) return
     try {
       this.ws.send(JSON.stringify({ type: "subscribe", mode, channels }))
-      this.pendingSubscribeFrames += 1
+      this.unansweredSubscribeFrames.push(channels)
     } catch {
       // A send failure surfaces through onclose → reconnect → onopen re-send.
     }
@@ -1869,7 +1874,7 @@ export class CompanionTransport implements Transport {
     if (rtc && this.wsState !== "connected" && this.rtcCarries(channels)) {
       return rtc.whenSubscribed(channels, timeoutMs)
     }
-    const pending = channels.filter((channel) => !this.acknowledgedChannels.has(channel))
+    const pending = channels.filter((channel) => !this.subscribeAnswered(channel))
     if (pending.length === 0) return
     await new Promise<void>((resolve) => {
       let settled = false
@@ -1893,10 +1898,20 @@ export class CompanionTransport implements Transport {
       return true
     return (
       this.wsState === "connected" &&
-      this.pendingSubscribeFrames === 0 &&
       channels.every(
-        (channel) => this.channelHandlers.has(channel) && this.acceptedSocketChannels.has(channel)
+        (channel) =>
+          this.channelHandlers.has(channel) &&
+          this.acceptedSocketChannels.has(channel) &&
+          this.subscribeAnswered(channel)
       )
+    )
+  }
+
+  /** The host has answered for `channel`, and nothing newer about it is on the way. */
+  private subscribeAnswered(channel: string): boolean {
+    return (
+      this.acknowledgedChannels.has(channel) &&
+      !this.unansweredSubscribeFrames.some((frame) => frame.includes(channel))
     )
   }
 
@@ -1910,7 +1925,7 @@ export class CompanionTransport implements Transport {
    */
   private releaseSatisfiedSubscribeWaiters(): void {
     for (const waiter of [...this.subscribeWaiters]) {
-      if (waiter.channels.every((channel) => this.acknowledgedChannels.has(channel))) waiter.done()
+      if (waiter.channels.every((channel) => this.subscribeAnswered(channel))) waiter.done()
     }
   }
 
@@ -3191,7 +3206,7 @@ export class CompanionTransport implements Transport {
       // A new socket carries none of the old one's subscriptions.
       this.acknowledgedChannels.clear()
       this.acceptedSocketChannels.clear()
-      this.pendingSubscribeFrames = 0
+      this.unansweredSubscribeFrames = []
       this.wsState = "connected"
       this.setPlaneHealth({ events: "replaying" })
       this.setConnectionState("connected")
@@ -3260,7 +3275,7 @@ export class CompanionTransport implements Transport {
     }
 
     if (type === "subscribed" || type === "subscribe_error") {
-      this.pendingSubscribeFrames = Math.max(0, this.pendingSubscribeFrames - 1)
+      this.unansweredSubscribeFrames.shift()
       // Acknowledgement of a subscribe control frame. Rejected channels are
       // surfaced for diagnostics; nothing else to do — delivery of accepted
       // channels starts with the next event frame.
@@ -3497,7 +3512,7 @@ export class CompanionTransport implements Transport {
   private forgetSocketAcknowledgements(): void {
     this.acknowledgedChannels.clear()
     this.acceptedSocketChannels.clear()
-    this.pendingSubscribeFrames = 0
+    this.unansweredSubscribeFrames = []
   }
 
   /** A frame arrived after the OS said there was no network: there is one to this Host. */

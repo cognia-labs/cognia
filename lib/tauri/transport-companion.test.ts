@@ -2691,6 +2691,53 @@ describe("subscribe() — subscribe control frames", () => {
     expect(transport.hasSubscribedChannels(["workflow:trigger"])).toBe(true)
   })
 
+  it("knows an accepted channel while frames for other channels are unanswered", async () => {
+    // A reconnect subscribes a dozen surfaces at once. A turn sent then was
+    // refused as "no paired host" although the Host had accepted its channel.
+    transport = new CompanionTransport()
+    transport.subscribe("external-agent://session-event", jest.fn())
+    const ws = MockWebSocket.lastInstance!
+    ws.triggerOpen()
+    transport.subscribe("transcript://revision", jest.fn())
+    transport.subscribe("transcript://live", jest.fn())
+    ws.triggerMessage(
+      JSON.stringify({ type: "subscribed", channels: ["external-agent://session-event"] })
+    )
+    await transport.whenSubscribed(["external-agent://session-event"])
+    expect(transport.hasSubscribedChannels(["external-agent://session-event"])).toBe(true)
+    expect(transport.hasSubscribedChannels(["transcript://live"])).toBe(false)
+  })
+
+  it("does not take another channel's answer for a channel it removed and added again", async () => {
+    transport = new CompanionTransport()
+    const topic = "external-agent://session-event"
+    const stop = transport.subscribe(topic, jest.fn())
+    const ws = MockWebSocket.lastInstance!
+    ws.triggerOpen()
+    ws.triggerMessage(JSON.stringify({ type: "subscribed", channels: [topic] }))
+    transport.subscribe("transcript://live", jest.fn())
+    stop()
+    transport.subscribe(topic, jest.fn())
+
+    let settled = false
+    const waiting = transport.whenSubscribed([topic]).then(() => {
+      settled = true
+    })
+    // The Host answers in order: this one was written before it read the removal.
+    ws.triggerMessage(
+      JSON.stringify({ type: "subscribed", channels: [topic, "transcript://live"] })
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settled).toBe(false)
+    expect(transport.hasSubscribedChannels([topic])).toBe(false)
+    ws.triggerMessage(JSON.stringify({ type: "subscribed", channels: ["transcript://live"] }))
+    ws.triggerMessage(
+      JSON.stringify({ type: "subscribed", channels: ["transcript://live", topic] })
+    )
+    await waiting
+    expect(transport.hasSubscribedChannels([topic])).toBe(true)
+  })
+
   it("forgets accepted readiness on disconnect and requires the new socket's ack", async () => {
     jest.useFakeTimers()
     __setBackoffRandomForTests(() => 1)
@@ -2737,6 +2784,8 @@ describe("subscribe() — subscribe control frames", () => {
     await Promise.resolve()
     expect(settled).toBe(false)
 
+    // One answer for the removal, one for the new subscription.
+    ws.triggerMessage(JSON.stringify({ type: "subscribed", channels: [] }))
     ws.triggerMessage(JSON.stringify({ type: "subscribed", channels: ["external-agent://stdout"] }))
     await waiting
     expect(settled).toBe(true)

@@ -168,7 +168,7 @@ export class HostConfigTargetError extends Error {
     super(
       reason === "host-changed"
         ? "External session target changed"
-        : new HostConfigsUnsupportedError("no-host").message,
+        : "The paired host cannot be reached.",
       options
     )
     this.name = "HostConfigTargetError"
