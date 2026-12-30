@@ -4,7 +4,6 @@
   "commit": false,
   "fixed": [
     [
-      "@cognia/agent",
       "@cognia/agent-host-darwin-arm64",
       "@cognia/agent-host-linux-x64",
       "@cognia/agent-host-win32-x64"

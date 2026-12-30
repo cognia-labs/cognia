@@ -46,9 +46,10 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
 import path from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { fileURLToPath } from "node:url"
+
+import { importTsModule } from "./lib/import-ts-module.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 export const REPO_ROOT = path.resolve(HERE, "..", "..")
@@ -208,27 +209,7 @@ export function locateStatusHtml(outDir) {
   throw new Error(`no exported status page in ${outDir} (expected status.html or status/index.html)`)
 }
 
-/** Bundle a repo TypeScript module with esbuild and import it (fixtures, locale list). */
-async function importTsModule(...segments) {
-  const esbuild = await import("esbuild")
-  const dir = mkdtempSync(path.join(tmpdir(), "status-build-"))
-  const outfile = path.join(dir, "module.mjs")
-  await esbuild.build({
-    entryPoints: [path.join(REPO_ROOT, ...segments)],
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    outfile,
-    logLevel: "silent",
-  })
-  try {
-    return await import(pathToFileURL(outfile).href)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-}
-
-const loadFixtures = () => importTsModule("lib", "status", "fixtures.ts")
+const loadFixtures = () => importTsModule(path.join(REPO_ROOT, "lib", "status", "fixtures.ts"))
 
 /**
  * Browser locales to crawl with: one per app locale. The page picks its
@@ -237,7 +218,7 @@ const loadFixtures = () => importTsModule("lib", "status", "fixtures.ts")
  * requested by a browser in that locale.
  */
 export async function crawlLocales() {
-  const { locales } = await importTsModule("i18n", "config.ts")
+  const { locales } = await importTsModule(path.join(REPO_ROOT, "i18n", "config.ts"))
   if (!Array.isArray(locales) || locales.length === 0) throw new Error("i18n/config.ts exports no locales")
   return [...locales]
 }

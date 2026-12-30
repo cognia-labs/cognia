@@ -13,6 +13,8 @@ import {
   writeIntegrityManifest,
 } from "./verify-agent-host-package.mjs"
 
+const RPC_CONTRACT = "c".repeat(64)
+
 function fixture(target, executable) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-agent-host-"))
   const packageRoot = path.join(root, "packages", `agent-host-${target}`)
@@ -58,7 +60,8 @@ function fixture(target, executable) {
   }
 
   /** Record the closure of whatever is on disk right now, as the packager does. */
-  const seal = () => writeIntegrityManifest(packageRoot, buildIntegrityManifest(packageRoot, target))
+  const seal = () =>
+    writeIntegrityManifest(packageRoot, buildIntegrityManifest(packageRoot, target, RPC_CONTRACT))
   return { root, packageRoot, seal }
 }
 
@@ -221,7 +224,7 @@ test("refuses a manifest built for another target", () => {
     const file = path.join(packageRoot, "bin", "cognia-agent")
     fs.writeFileSync(file, "host")
     fs.chmodSync(file, 0o755)
-    writeIntegrityManifest(packageRoot, buildIntegrityManifest(packageRoot, "linux-x64"))
+    writeIntegrityManifest(packageRoot, buildIntegrityManifest(packageRoot, "linux-x64", RPC_CONTRACT))
     assert.throws(
       () => verifyAgentHostPackage(root, "darwin-arm64"),
       /was built for linux-x64, not darwin-arm64/
@@ -239,6 +242,20 @@ test("refuses a manifest from a future schema", () => {
     const manifest = JSON.parse(fs.readFileSync(file, "utf8"))
     fs.writeFileSync(file, JSON.stringify({ ...manifest, schemaVersion: 99 }))
     assert.throws(() => verifyAgentHostPackage(root, "darwin-arm64"), /schemaVersion 99/)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("refuses a package that does not record the RPC contract", () => {
+  const { root, packageRoot, seal } = fixture("darwin-arm64", "cognia-agent")
+  try {
+    populate(packageRoot, "cognia-agent", seal)
+    writeIntegrityManifest(packageRoot, buildIntegrityManifest(packageRoot, "darwin-arm64"))
+    assert.throws(
+      () => verifyAgentHostPackage(root, "darwin-arm64"),
+      /does not record the RPC contract.*agent:host:package/s
+    )
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

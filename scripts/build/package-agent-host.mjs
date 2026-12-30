@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 
+import { rpcContractDigest } from "./lib/rpc-contract.mjs"
 import { buildIntegrityManifest, writeIntegrityManifest } from "./verify-agent-host-package.mjs"
 
 const root = path.resolve(import.meta.dirname, "../..")
@@ -24,6 +25,7 @@ const targets = {
 
 const requested = process.argv.slice(2).filter((arg) => arg !== "--")
 const selected = requested.length > 0 ? requested : Object.keys(targets)
+const rpcContract = await rpcContractDigest(root)
 for (const key of selected) {
   const target = targets[key]
   if (!target) throw new Error(`unknown agent host target: ${key}`)
@@ -41,7 +43,9 @@ for (const key of selected) {
   // Record the closure of what we just packaged. `verify-agent-host-package`
   // (wired as each package's `prepack`) enforces it in both directions, so a
   // later stray file or a mutated byte fails the pack instead of shipping.
-  const manifest = buildIntegrityManifest(packageRoot, key)
+  // The RPC contract goes in too: an SDK released later names this host and is
+  // checked against it.
+  const manifest = buildIntegrityManifest(packageRoot, key, rpcContract)
   writeIntegrityManifest(packageRoot, manifest)
   const count = Object.keys(manifest.files).length
   process.stdout.write(

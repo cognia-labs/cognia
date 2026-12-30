@@ -626,6 +626,11 @@ jobs:
 
       - if: steps.release.outputs.publish == 'true'
         run: pnpm install --frozen-lockfile --prefer-offline
+      # The SDK is released apart from the Host and names one exact version of
+      # it (ADR-0284). Refuse an SDK whose RPC contract moved on without one.
+      - name: Check the RPC contract against the published Hosts
+        if: steps.release.outputs.publish == 'true'
+        run: node scripts/ci/published-agent-host.mjs
       - name: Locate SDK host prerequisites
         id: host-artifact
         if: steps.release.outputs.publish == 'true'
@@ -679,7 +684,7 @@ jobs:
       - if: steps.release.outputs.publish == 'true'
         run: pnpm agent:sdk:smoke
       - if: steps.release.outputs.publish == 'true'
-        run: pnpm --dir packages/agent pack:test --require-host
+        run: pnpm --dir packages/agent pack:test --require-host --require-published-host
       - if: steps.release.outputs.publish == 'true'
         run: pnpm --dir packages/agent publish --no-git-checks
         env:

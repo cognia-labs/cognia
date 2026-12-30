@@ -98,9 +98,11 @@ export function hashFile(file) {
  *
  * @param {string} packageRoot
  * @param {string} targetName
- * @returns {{ "//": string, schemaVersion: number, target: string, files: Record<string, { sha256: string, bytes: number }> }}
+ * @param {string} rpcContract digest of the RPC contract the host was built with
+ *   (`lib/rpc-contract.mjs`); an SDK release compares its own with it (ADR-0284)
+ * @returns {{ "//": string, schemaVersion: number, target: string, rpcContract: string, files: Record<string, { sha256: string, bytes: number }> }}
  */
-export function buildIntegrityManifest(packageRoot, targetName) {
+export function buildIntegrityManifest(packageRoot, targetName, rpcContract) {
   const binRoot = path.join(packageRoot, "bin")
   /** @type {Record<string, { sha256: string, bytes: number }>} */
   const files = {}
@@ -111,6 +113,7 @@ export function buildIntegrityManifest(packageRoot, targetName) {
     "//": INTEGRITY_NOTE,
     schemaVersion: INTEGRITY_SCHEMA_VERSION,
     target: targetName,
+    rpcContract,
     files,
   }
 }
@@ -141,7 +144,7 @@ export function verifyIntegrityManifest(root, packageRoot, targetName) {
       `missing ${path.relative(root, manifestFile)}; run pnpm agent:host:package -- ${targetName}`
     )
   }
-  /** @type {{ schemaVersion?: number, target?: string, files?: Record<string, { sha256?: string, bytes?: number }> }} */
+  /** @type {{ schemaVersion?: number, target?: string, rpcContract?: string, files?: Record<string, { sha256?: string, bytes?: number }> }} */
   let manifest
   try {
     manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"))
@@ -156,6 +159,11 @@ export function verifyIntegrityManifest(root, packageRoot, targetName) {
   if (manifest.target !== targetName) {
     throw new Error(
       `${path.relative(root, manifestFile)} was built for ${manifest.target ?? "<none>"}, not ${targetName}`
+    )
+  }
+  if (!/^[a-f0-9]{64}$/.test(manifest.rpcContract ?? "")) {
+    throw new Error(
+      `${path.relative(root, manifestFile)} does not record the RPC contract, so no later SDK release could be checked against this host; run pnpm agent:host:package -- ${targetName}`
     )
   }
   const declared = manifest.files ?? {}

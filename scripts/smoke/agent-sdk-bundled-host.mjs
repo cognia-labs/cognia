@@ -26,19 +26,14 @@ if (claudeProbe.status !== 0) {
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-agent-bundled-host-"))
 try {
+  // npm's JSON report has changed shape between majors, so look for the file.
   const pack = (cwd) => {
-    const output = execFileSync(
-      "npm",
-      ["pack", "--json", "--silent", "--pack-destination", tempRoot],
-      {
-        cwd,
-        encoding: "utf8",
-      }
-    )
-    const jsonStart = Math.max(output.lastIndexOf("\n["), output.startsWith("[") ? 0 : -1)
-    if (jsonStart < 0) throw new Error(`npm pack did not emit JSON:\n${output}`)
-    const result = JSON.parse(output.slice(jsonStart === 0 ? 0 : jsonStart + 1))
-    return path.join(tempRoot, result[0].filename)
+    const directory = fs.mkdtempSync(path.join(tempRoot, "tarball-"))
+    execFileSync("npm", ["pack", "--silent", "--pack-destination", directory], {
+      cwd,
+      stdio: ["ignore", "ignore", "inherit"],
+    })
+    return path.join(directory, fs.readdirSync(directory)[0])
   }
   const hostTarball = pack(packageRoot)
   const sdkTarball = pack(path.join(root, "packages", "agent"))

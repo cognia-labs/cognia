@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { parse } from "yaml"
@@ -20,15 +22,62 @@ test("publishes and certifies every native Agent SDK host before the client pack
   )
 })
 
-test("keeps the SDK and platform hosts in one fixed Changesets version group", () => {
-  assert.deepEqual(changesets.fixed, [
-    [
-      "@cognia/agent",
-      "@cognia/agent-host-darwin-arm64",
-      "@cognia/agent-host-linux-x64",
-      "@cognia/agent-host-win32-x64",
-    ],
-  ])
+const HOSTS = ["darwin-arm64", "linux-x64", "win32-x64"].map((target) => `agent-host-${target}`)
+
+/** The versions Changesets gives the real manifests for one changeset. */
+function versionsAfter(t, changeset) {
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "agent-sdk-versions-"))
+  t.after(() => fs.rmSync(checkout, { recursive: true, force: true }))
+  const write = (file, content) => {
+    fs.mkdirSync(path.dirname(path.join(checkout, file)), { recursive: true })
+    fs.writeFileSync(path.join(checkout, file), content)
+  }
+  const { packageManager } = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
+  write("package.json", JSON.stringify({ name: "fixture", private: true, packageManager }))
+  write("pnpm-workspace.yaml", "packages:\n  - packages/*\n")
+  // The two ignored packages are not part of this fixture.
+  write(".changeset/config.json", JSON.stringify({ ...changesets, ignore: [] }))
+  write(".changeset/one.md", changeset)
+  for (const name of ["agent", ...HOSTS]) {
+    const file = `packages/${name}/package.json`
+    write(file, fs.readFileSync(path.join(root, file), "utf8"))
+  }
+  execFileSync(
+    process.execPath,
+    [path.join(root, "node_modules/@changesets/cli/bin.js"), "version"],
+    {
+      cwd: checkout,
+      stdio: "pipe",
+    }
+  )
+  const read = (name) =>
+    JSON.parse(fs.readFileSync(path.join(checkout, `packages/${name}/package.json`), "utf8"))
+  return { sdk: read("agent"), hosts: HOSTS.map((name) => read(name).version) }
+}
+
+const current = (name) =>
+  JSON.parse(fs.readFileSync(path.join(root, `packages/${name}/package.json`), "utf8"))
+
+test("an SDK release leaves the Hosts and the version it names alone", (t) => {
+  const { sdk, hosts } = versionsAfter(t, '---\n"@cognia/agent": patch\n---\n\nSDK only\n')
+  assert.notEqual(sdk.version, current("agent").version)
+  assert.deepEqual(sdk.optionalDependencies, current("agent").optionalDependencies)
+  assert.deepEqual(
+    hosts,
+    HOSTS.map((name) => current(name).version)
+  )
+})
+
+test("a Host release moves all three Hosts and gives the SDK a version that names them", (t) => {
+  const { sdk, hosts } = versionsAfter(
+    t,
+    '---\n"@cognia/agent-host-linux-x64": minor\n---\n\nHost only\n'
+  )
+  const [host] = hosts
+  assert.notEqual(host, current("agent-host-linux-x64").version)
+  assert.deepEqual(hosts, [host, host, host])
+  assert.notEqual(sdk.version, current("agent").version)
+  assert.deepEqual(Object.values(sdk.optionalDependencies), [host, host, host])
 })
 
 test("release jobs are idempotent when an exact npm version already exists", () => {
@@ -58,6 +107,9 @@ test("SDK publication consumes a verified same-run host and requires both smoke 
   const consumer = jobs["publish-agent-sdk"]
   assert.equal(consumer.permissions.actions, "read")
   const steps = consumer.steps
+  const contract = steps.findIndex(
+    (step) => step.run === "node scripts/ci/published-agent-host.mjs"
+  )
   const locate = steps.findIndex((step) => step.id === "host-artifact")
   const download = steps.findIndex((step) => step.name === "Download SDK host prerequisites")
   const restore = steps.findIndex(
@@ -67,12 +119,15 @@ test("SDK publication consumes a verified same-run host and requires both smoke 
   const prepare = steps.findIndex((step) => step.name === "Prepare Node RPC smoke prerequisites")
   const smoke = steps.findIndex((step) => step.run === "pnpm agent:sdk:smoke")
   const pack = steps.findIndex(
-    (step) => step.run === "pnpm --dir packages/agent pack:test --require-host"
+    (step) =>
+      step.run === "pnpm --dir packages/agent pack:test --require-host --require-published-host"
   )
   const publish = steps.findIndex(
     (step) => step.run === "pnpm --dir packages/agent publish --no-git-checks"
   )
-  assert.ok(locate >= 0 && locate < download && download < restore && restore < prepare)
+  assert.ok(contract >= 0 && contract < locate, "a changed contract is refused before any build")
+  assert.equal(steps[contract].if, "steps.release.outputs.publish == 'true'")
+  assert.ok(locate < download && download < restore && restore < prepare)
   assert.ok(
     fallback > restore && fallback < prepare && prepare < smoke && smoke < pack && pack < publish
   )
@@ -85,7 +140,17 @@ test("SDK publication consumes a verified same-run host and requires both smoke 
   assert.match(steps[prepare].run, /sidecar:webclone:build/)
   assert.match(steps[prepare].run, /stage-plugin-artifacts\.mjs/)
   assert.match(steps[prepare].run, /release-agent-host\.mjs env/)
-  for (const index of [locate, download, restore, fallback, prepare, smoke, pack, publish]) {
+  for (const index of [
+    contract,
+    locate,
+    download,
+    restore,
+    fallback,
+    prepare,
+    smoke,
+    pack,
+    publish,
+  ]) {
     assert.equal(steps[index]["continue-on-error"], undefined)
     assert.ok(!steps[index].run?.includes("|| true"))
   }
@@ -96,6 +161,7 @@ test("release handoff regressions run in the existing CI script gate", () => {
   for (const file of [
     "scripts/ci/release-agent-host.test.mjs",
     "scripts/ci/agent-sdk-release.test.mjs",
+    "scripts/ci/published-agent-host.test.mjs",
   ]) {
     assert.ok(scripts["scripts:test:ci"].includes(file), `${file} must run in CI`)
   }

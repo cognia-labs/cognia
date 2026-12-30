@@ -387,9 +387,16 @@ download or integrity errors remain blocking and do not select that fallback.
 The SDK's Node RPC smoke builds webclone and built-in plugins first and uses all
 three native helpers from the verified host package, avoiding a second Rust
 compilation. Its handshake/crash-recovery/shutdown smoke still runs separately
-from the native host smoke. `pack:test --require-host` then exercises the default
-host resolution path; a missing host can no longer silently skip that release
-check. SDK publication remains after both checks.
+from the native host smoke. `pack:test --require-host --require-published-host`
+then starts the Host built from this checkout and the one npm serves; a missing
+host can no longer silently skip either release check. SDK publication remains
+after both checks.
+
+`@cognia/agent` has its own version and names one exact Host version (ADR-0284).
+Before any build, the SDK job runs `scripts/ci/published-agent-host.mjs`. It stops
+the release when a named Host is not on npm, or when the RPC contract changed and
+the Host version did not. In that case add a changeset for the
+`@cognia/agent-host-*` packages.
 
 Frozen installs always run with `--prefer-offline`; a cache hit never skips
 lockfile validation, workspace linking or required install scripts. The DeepSeek

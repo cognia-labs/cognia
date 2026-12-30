@@ -76,7 +76,7 @@ function fixture(t) {
     fs.writeFileSync(output, file)
     fs.chmodSync(output, 0o755)
   }
-  writeIntegrityManifest(packageRoot, buildIntegrityManifest(packageRoot, target))
+  writeIntegrityManifest(packageRoot, buildIntegrityManifest(packageRoot, target, "c".repeat(64)))
   return { root, packageRoot, env, artifact: path.join(root, ".cache/release-agent-host") }
 }
 
@@ -152,7 +152,7 @@ test("rejects incomplete or changed native helpers before export or upload", (t)
 test("rejects symlinks in the release payload", (t) => {
   const { root, packageRoot, env } = fixture(t)
   fs.symlinkSync("tree-sitter.wasm", path.join(packageRoot, "bin/alias.wasm"))
-  writeIntegrityManifest(packageRoot, buildIntegrityManifest(packageRoot, target))
+  writeIntegrityManifest(packageRoot, buildIntegrityManifest(packageRoot, target, "c".repeat(64)))
   assert.throws(() => prepareReleaseHost(root, env), /regular file/)
 })
 

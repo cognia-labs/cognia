@@ -7,8 +7,9 @@ inside the `cognia-agent` host process.
 ## Requirements
 
 - Node.js 20.19 or newer.
-- A version-compatible Cognia host. The client checks an explicit path first,
-  then the matching optional platform package, then `cognia-agent` on `PATH`.
+- A Cognia host that speaks the same protocol version. The client checks an
+  explicit path first, then the optional platform package this release names,
+  then `cognia-agent` on `PATH`.
 - The client never downloads executable code at runtime.
 
 ## Usage

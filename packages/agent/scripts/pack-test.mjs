@@ -1,7 +1,7 @@
 /**
  * Verify the published tarball is what we claim it is.
  *
- * Three things are being proved here, and each one has failed before:
+ * Four things are being proved here:
  *
  * 1. The package installs and imports through its *default* path. The previous
  *    version passed `--omit=optional`, which skipped the platform host packages
@@ -13,31 +13,100 @@
  *    property of the artifact, so it is checked on the artifact.
  * 3. With a platform host present, the default `createCogniaClient()` starts a
  *    real host, opens a session, streams its events and shuts down.
+ * 4. The Host this SDK names on npm still speaks its protocol. The two are
+ *    released apart (ADR-0284), so the Host built from this checkout proves
+ *    nothing about the one a consumer installs.
+ *
+ * `--require-host` and `--require-published-host` turn a leg that could not run
+ * into a failure; a release passes both.
  */
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { rpcContractDigest } from "../../../scripts/build/lib/rpc-contract.mjs"
+import { INTEGRITY_MANIFEST } from "../../../scripts/build/verify-agent-host-package.mjs"
+import { assertSameContract, isPublished } from "../../../scripts/ci/published-agent-host.mjs"
+
 const packageRoot = path.resolve(import.meta.dirname, "..")
 const workspaceRoot = path.resolve(packageRoot, "../..")
 const requireHost = process.argv.includes("--require-host")
+const requirePublishedHost = process.argv.includes("--require-published-host")
 const target = `${process.platform}-${process.arch}`
 const hostPackageRoot = path.join(workspaceRoot, "packages", `agent-host-${target}`)
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-agent-pack-"))
 
+/** Pack the package at `cwd`. npm's JSON report has changed shape between majors, so look for the file. */
 function pack(cwd) {
-  const output = execFileSync(
-    "npm",
-    ["pack", "--json", "--silent", "--pack-destination", tempRoot],
-    {
-      cwd,
-      encoding: "utf8",
-    }
+  const directory = fs.mkdtempSync(path.join(tempRoot, "tarball-"))
+  execFileSync("npm", ["pack", "--silent", "--pack-destination", directory], {
+    cwd,
+    stdio: ["ignore", "ignore", "inherit"],
+  })
+  return path.join(directory, fs.readdirSync(directory)[0])
+}
+
+/** Install `tarballs` in an empty project, the way a consumer does. */
+function createConsumer(name, tarballs) {
+  const consumer = path.join(tempRoot, name)
+  fs.mkdirSync(consumer)
+  fs.writeFileSync(
+    path.join(consumer, "package.json"),
+    JSON.stringify({ name: "agent-sdk-consumer", private: true, type: "module" })
   )
-  const start = output.startsWith("[") ? 0 : output.lastIndexOf("\n[") + 1
-  if (start < 0) throw new Error(`npm pack did not emit JSON:\n${output}`)
-  return path.join(tempRoot, JSON.parse(output.slice(start))[0].filename)
+  // No `--omit=optional`: this is the resolution every real consumer gets. An
+  // unpublished optional host simply does not resolve, which is also real.
+  execFileSync("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...tarballs], {
+    cwd: consumer,
+    stdio: "inherit",
+  })
+  return consumer
+}
+
+/** Start the host `consumer` resolves by default, and use one session. */
+function bootDefaultHost(consumer) {
+  fs.writeFileSync(
+    path.join(consumer, "host.mjs"),
+    `import { createCogniaClient } from "@cognia/agent"
+// No host option: this is the default resolution path, which is the whole point.
+const client = await createCogniaClient()
+try {
+  const status = await client.runtime.status()
+  if (status.status !== "ready") throw new Error("host did not become ready")
+  if (!client.runtime.info.capabilities.some((c) => /-v\\d+$/.test(c))) {
+    throw new Error("host declared no versioned capabilities")
+  }
+  const session = await client.sessions.create({ name: "pack-test" })
+  const seen = []
+  const stream = session.events({ capacity: 64 })
+  const drain = (async () => {
+    for await (const envelope of stream) {
+      seen.push(envelope.eventId)
+      if (seen.length >= 1) break
+    }
+  })()
+  const state = await session.state()
+  if (typeof state.status !== "string") throw new Error("session state is not reportable")
+  await session.close()
+  await Promise.race([drain, new Promise((resolve) => setTimeout(resolve, 2000))])
+} finally {
+  await client.close()
+}
+`
+  )
+  execFileSync(process.execPath, [path.join(consumer, "host.mjs")], {
+    cwd: consumer,
+    env: { ...process.env, COGNIA_HOME: path.join(consumer, "home") },
+    stdio: "inherit",
+    timeout: 90_000,
+  })
+}
+
+/** Say that a leg did not run, or fail when the caller required it. */
+function skipLeg(leg, reason, required) {
+  if (required) throw new Error(reason)
+  process.stdout.write(`[pack-test] SKIPPED ${leg} leg: ${reason}\n`)
 }
 
 /** The built host binary for this platform, or null when it was never built. */
@@ -95,26 +164,7 @@ try {
 
   // ---- Default-path install ------------------------------------------------
   const localHost = resolveLocalHost()
-  const consumer = path.join(tempRoot, "consumer")
-  fs.mkdirSync(consumer)
-  fs.writeFileSync(
-    path.join(consumer, "package.json"),
-    JSON.stringify({ name: "agent-sdk-consumer", private: true, type: "module" })
-  )
-  // No `--omit=optional`: this is the resolution every real consumer gets. An
-  // unpublished optional host simply does not resolve, which is also real.
-  execFileSync(
-    "npm",
-    [
-      "install",
-      "--ignore-scripts",
-      "--no-audit",
-      "--no-fund",
-      tarball,
-      ...(localHost ? [pack(localHost)] : []),
-    ],
-    { cwd: consumer, stdio: "inherit" }
-  )
+  const consumer = createConsumer("consumer", [tarball, ...(localHost ? [pack(localHost)] : [])])
 
   fs.writeFileSync(
     path.join(consumer, "esm.mjs"),
@@ -151,49 +201,45 @@ try {
 
   // ---- Real host, resolved the default way ---------------------------------
   if (!localHost) {
-    const message =
-      `no built host at packages/agent-host-${target}; the default-resolution leg did not run. ` +
-      "Build it with `pnpm agent:host:package -- " +
-      target +
-      "` first."
-    if (requireHost) throw new Error(message)
-    process.stdout.write(`[pack-test] SKIPPED default-host leg: ${message}\n`)
-  } else {
-    fs.writeFileSync(
-      path.join(consumer, "host.mjs"),
-      `import { createCogniaClient } from "@cognia/agent"
-// No host option: this is the default resolution path, which is the whole point.
-const client = await createCogniaClient()
-try {
-  const status = await client.runtime.status()
-  if (status.status !== "ready") throw new Error("host did not become ready")
-  if (!client.runtime.info.capabilities.some((c) => /-v\\d+$/.test(c))) {
-    throw new Error("host declared no versioned capabilities")
-  }
-  const session = await client.sessions.create({ name: "pack-test" })
-  const seen = []
-  const stream = session.events({ capacity: 64 })
-  const drain = (async () => {
-    for await (const envelope of stream) {
-      seen.push(envelope.eventId)
-      if (seen.length >= 1) break
-    }
-  })()
-  const state = await session.state()
-  if (typeof state.status !== "string") throw new Error("session state is not reportable")
-  await session.close()
-  await Promise.race([drain, new Promise((resolve) => setTimeout(resolve, 2000))])
-} finally {
-  await client.close()
-}
-`
+    skipLeg(
+      "default-host",
+      `no built host at packages/agent-host-${target}. ` +
+        `Build it with \`pnpm agent:host:package -- ${target}\` first.`,
+      requireHost
     )
-    execFileSync(process.execPath, [path.join(consumer, "host.mjs")], {
-      cwd: consumer,
-      stdio: "inherit",
-      timeout: 90_000,
-    })
+  } else {
+    bootDefaultHost(consumer)
     process.stdout.write("[pack-test] default-resolution host boot passed\n")
+  }
+
+  // ---- The Host this SDK names, as npm serves it ----------------------------
+  const hostName = `@cognia/agent-host-${target}`
+  const hostVersion = manifest.optionalDependencies?.[hostName]
+  if (!hostVersion) {
+    skipLeg("published-host", `there is no Host package for ${target}.`, requirePublishedHost)
+  } else if (!(await isPublished(hostName, hostVersion))) {
+    skipLeg("published-host", `${hostName}@${hostVersion} is not on npm.`, requirePublishedHost)
+  } else {
+    // Only the SDK is given: npm resolves the Host from the version it names.
+    const published = createConsumer("published-host-consumer", [tarball])
+    const installed = path.join(published, "node_modules", hostName)
+    const { version } = JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8"))
+    if (version !== hostVersion) {
+      throw new Error(`npm installed ${hostName}@${version}, but the SDK names ${hostVersion}`)
+    }
+    const integrity = JSON.parse(fs.readFileSync(path.join(installed, INTEGRITY_MANIFEST), "utf8"))
+    const contract = await rpcContractDigest(workspaceRoot)
+    if (!requirePublishedHost && integrity.rpcContract !== contract) {
+      // Between releases the protocol may move ahead of the published Host.
+      skipLeg(
+        "published-host",
+        `the RPC contract changed since ${hostName}@${hostVersion}; the next SDK release needs a new Host version.`
+      )
+    } else {
+      assertSameContract(hostName, hostVersion, integrity, contract)
+      bootDefaultHost(published)
+      process.stdout.write(`[pack-test] published ${hostName}@${hostVersion} boot passed\n`)
+    }
   }
 
   console.log("@cognia/agent packed-consumer test passed")
