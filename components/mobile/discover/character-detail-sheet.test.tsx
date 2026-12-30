@@ -191,9 +191,18 @@ describe("CharacterDetailSheet", () => {
 
   it("deletes a non-built-in character", async () => {
     const onOpenChange = jest.fn()
-    render(<CharacterDetailSheet open character={mkChar()} onOpenChange={onOpenChange} />)
+    const onDeleted = jest.fn()
+    render(
+      <CharacterDetailSheet
+        open
+        character={mkChar()}
+        onOpenChange={onOpenChange}
+        onDeleted={onDeleted}
+      />
+    )
     fireEvent.click(screen.getByTestId("character-delete"))
     await waitFor(() => expect(deleteCharacterMock).toHaveBeenCalledWith("c1"))
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1))
     expect(issueLeaseMock).toHaveBeenCalledWith(["character_delete"])
     expect(callMock).toHaveBeenCalledWith("character_delete", {
       id: "c1",
@@ -206,12 +215,22 @@ describe("CharacterDetailSheet", () => {
 
   it("keeps the local character when the Host rejects deletion", async () => {
     callMock.mockRejectedValueOnce(new Error("approval denied"))
-    render(<CharacterDetailSheet open character={mkChar()} onOpenChange={() => undefined} />)
+    const onDeleted = jest.fn()
+    render(
+      <CharacterDetailSheet
+        open
+        character={mkChar()}
+        onOpenChange={() => undefined}
+        onDeleted={onDeleted}
+      />
+    )
 
     fireEvent.click(screen.getByTestId("character-delete"))
 
-    await waitFor(() => expect(callMock).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByTestId("character-delete")).toBeEnabled())
+    expect(callMock).toHaveBeenCalled()
     expect(deleteCharacterMock).not.toHaveBeenCalled()
+    expect(onDeleted).not.toHaveBeenCalled()
   })
 
   it("hides the delete button for built-in characters", () => {

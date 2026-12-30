@@ -161,7 +161,7 @@ export function DiscoverInspector({
     >
       <InspectorHeader item={selected} onClose={onClose} presentation={presentation} />
       <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-4 py-3">
-        <InspectorBody item={selected} />
+        <InspectorBody item={selected} onClose={onClose} />
         <DiscoverShareButton item={selected} />
       </div>
     </section>
@@ -247,10 +247,10 @@ function FavoriteToggle({ item }: { item: DiscoverItem }) {
   )
 }
 
-function InspectorBody({ item }: { item: DiscoverItem }) {
+function InspectorBody({ item, onClose }: { item: DiscoverItem; onClose: () => void }) {
   switch (item.kind) {
     case "character":
-      return <CharacterInspector character={item.data} />
+      return <CharacterInspector character={item.data} onClose={onClose} />
     case "team":
       return <TeamInspector team={item.data} />
     case "skill":
@@ -293,7 +293,7 @@ function InspectorBody({ item }: { item: DiscoverItem }) {
   }
 }
 
-function CharacterInspector({ character }: { character: Character }) {
+function CharacterInspector({ character, onClose }: { character: Character; onClose: () => void }) {
   const t = useTranslations("discover")
   const tMembers = useTranslations("desktop.memberList")
   const router = useRouter()
@@ -351,7 +351,12 @@ function CharacterInspector({ character }: { character: Character }) {
           {t("inspector.editCharacter")}
         </Button>
       </div>
-      <CharacterDetailSheet open={editOpen} character={character} onOpenChange={setEditOpen} />
+      <CharacterDetailSheet
+        open={editOpen}
+        character={character}
+        onOpenChange={setEditOpen}
+        onDeleted={onClose}
+      />
     </>
   )
 }

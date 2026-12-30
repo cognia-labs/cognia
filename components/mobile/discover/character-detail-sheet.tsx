@@ -43,6 +43,8 @@ export interface CharacterDetailSheetProps {
   /** When provided, the sheet edits this character; otherwise it creates one. */
   character: Character | null
   onOpenChange: (next: boolean) => void
+  /** The character is gone: whatever else shows it has nothing left to show. */
+  onDeleted?: () => void
 }
 
 interface FormState {
@@ -77,7 +79,12 @@ function fromCharacter(c: Character | null): FormState {
   }
 }
 
-export function CharacterDetailSheet({ open, character, onOpenChange }: CharacterDetailSheetProps) {
+export function CharacterDetailSheet({
+  open,
+  character,
+  onOpenChange,
+  onDeleted,
+}: CharacterDetailSheetProps) {
   const t = useTranslations("mobile.characterEdit")
   const [form, setForm] = useState<FormState>(() => fromCharacter(character))
   const [busy, setBusy] = useState(false)
@@ -156,6 +163,7 @@ export function CharacterDetailSheet({ open, character, onOpenChange }: Characte
       await deleteCharacter(character.id)
       toast.success(t("deleted"))
       onOpenChange(false)
+      onDeleted?.()
     } catch (err) {
       toast.error(t("deleteFailed", { message: err instanceof Error ? err.message : String(err) }))
     } finally {

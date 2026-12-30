@@ -85,8 +85,12 @@ jest.mock("@/hooks/discover/use-discover-favorites", () => ({
 }))
 
 jest.mock("@/components/mobile/discover/character-detail-sheet", () => ({
-  CharacterDetailSheet: ({ open }: { open: boolean }) =>
-    open ? <div data-testid="character-detail-sheet" /> : null,
+  CharacterDetailSheet: ({ open, onDeleted }: { open: boolean; onDeleted?: () => void }) =>
+    open ? (
+      <div data-testid="character-detail-sheet">
+        <button data-testid="character-delete" onClick={onDeleted} />
+      </div>
+    ) : null,
 }))
 
 const setSkillStatusMock = jest.fn()
@@ -319,6 +323,23 @@ describe("<DiscoverInspector />", () => {
     expect(screen.queryByTestId("character-detail-sheet")).not.toBeInTheDocument()
     await user.click(screen.getByTestId("discover-inspector-edit-character"))
     expect(screen.getByTestId("character-detail-sheet")).toBeInTheDocument()
+  })
+
+  it("closes when the character it shows is deleted from its editor", async () => {
+    const user = userEvent.setup()
+    const onClose = jest.fn()
+    render(
+      <DiscoverInspector
+        category="characters"
+        itemId={character.id}
+        items={[characterItem]}
+        onClose={onClose}
+      />
+    )
+    await user.click(screen.getByTestId("discover-inspector-edit-character"))
+    expect(onClose).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId("character-delete"))
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it("starts (or resumes) the character's chat through the shared opener", async () => {
