@@ -25408,6 +25408,12 @@
     "agent_gateway_host_task_revoke": {
       "type": "boolean"
     },
+    "agent_host_feature_abort": {
+      "$ref": "#/$defs/NullResult"
+    },
+    "agent_host_feature_call": {
+      "$ref": "#/$defs/NullResult"
+    },
     "agent_gateway_lease_prepare": {
       "type": "object",
       "required": [

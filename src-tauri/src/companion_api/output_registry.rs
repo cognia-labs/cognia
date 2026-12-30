@@ -174,6 +174,8 @@ mod tests {
         ("claude_set_mode", OutputShape::Scalar(ScalarShape::Null)),
         ("claude_session_control", OutputShape::Scalar(ScalarShape::Null)),
         ("agent_tool_host_control", OutputShape::Scalar(ScalarShape::Null)),
+        ("agent_host_feature_call", OutputShape::Scalar(ScalarShape::Null)),
+        ("agent_host_feature_abort", OutputShape::Scalar(ScalarShape::Null)),
         ("person_agent_lease_prepare", OutputShape::Declared(RootType::Object)),
         ("person_agent_policy_get", OutputShape::Declared(RootType::Object)),
         ("person_agent_usage_get", OutputShape::Declared(RootType::Object)),

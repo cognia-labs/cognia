@@ -43,6 +43,7 @@
       "children": {
         "tool_host": {},
         "gateway_lease": {},
+        "host_feature": {},
         "host_gateway_task": {},
         "account_env": {},
         "api_key": {},

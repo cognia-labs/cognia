@@ -2,7 +2,7 @@
 use super::host::TauriSidecarHost;
 use super::sidecar::SidecarState;
 pub use cognia_sidecar::commands::*;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tracing::Instrument as _;
@@ -209,12 +209,7 @@ pub async fn claude_feature_abort(
     state: State<'_, SidecarState>,
     request_id: String,
 ) -> Result<(), String> {
-    if request_id.is_empty() {
-        return Err("feature call requestId must not be empty".into());
-    }
-    state
-        .write_command(&json!({ "type": "feature_call_abort", "requestId": request_id }))
-        .await
+    feature_abort_impl(state.inner().clone(), request_id).await
 }
 
 /// Renderer → sidecar: resolve a pending plugin-tool call so the sidecar's
@@ -323,6 +318,7 @@ pub async fn sidecar_restart_count(state: State<'_, SidecarState>) -> Result<u64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[tokio::test]
     async fn agent_start_with_host_waits_until_the_sidecar_is_ready() {
         use crate::claude::host::test_support::RecordingSidecarHost;

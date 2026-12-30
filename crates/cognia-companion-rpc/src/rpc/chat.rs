@@ -25,6 +25,8 @@ pub(super) const COMMANDS: &[&str] = &[
     "claude_session_control",
     "agent_session_api",
     "agent_tool_host_control",
+    "agent_host_feature_call",
+    "agent_host_feature_abort",
     "claude_plugin_tool_response",
     "claude_tool_result_decision",
     "claude_protocol_adapter_message",
@@ -230,6 +232,39 @@ pub(super) async fn dispatch(
             .await
             .map(|_| Value::Null)
             .map_err(RpcError::internal)
+        }
+
+        // The Host's own runtime (service scope alone gets here), which asks for
+        // what a desktop asks its own sidecar for: any operation, its settings
+        // hooks on a tool host. Its frames go to it and to no paired device.
+        "agent_host_feature_call" => {
+            let request: Value = required(&args, "request")?;
+            let owner = request
+                .pointer("/toolHost/ownerSessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let context = json!({
+                "hostId": opaque_host_id(state),
+                "originDeviceId": device_id,
+                "sessionId": owner,
+            });
+            claude_commands::host_feature_call_impl(
+                host.sidecar_host(),
+                host.sidecar_state(),
+                request,
+                context,
+            )
+            .await
+            .map(|_| Value::Null)
+            .map_err(RpcError::internal)
+        }
+
+        "agent_host_feature_abort" => {
+            let request_id: String = required_aliased(&args, "request_id", "requestId")?;
+            claude_commands::feature_abort_impl(host.sidecar_state(), request_id)
+                .await
+                .map(|_| Value::Null)
+                .map_err(RpcError::internal)
         }
 
         "agent_compact" => {

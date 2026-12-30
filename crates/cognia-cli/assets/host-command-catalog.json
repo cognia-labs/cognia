@@ -1685,6 +1685,116 @@
       "outputTyped": true
     },
     {
+      "name": "agent_host_feature_abort",
+      "category": "agents",
+      "resource": "agent",
+      "target": "service",
+      "operation": "side-effect",
+      "capability": "service.internal",
+      "risk": "high",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "agent_host_feature_abort (service.internal)",
+      "description": "Loopback service-token command. Target: service; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "request_id"
+                ]
+              },
+              {
+                "required": [
+                  "requestId"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "agent_host_feature_call",
+      "category": "agents",
+      "resource": "agent",
+      "target": "service",
+      "operation": "side-effect",
+      "capability": "service.internal",
+      "risk": "high",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "agent_host_feature_call (service.internal)",
+      "description": "Loopback service-token command. Target: service; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "description": "One feature call of the Host's own runtime. The answer arrives as `feature_call_*` frames with this `requestId`, a tool host's events as `tool_host_event` frames; no paired device receives either.",
+        "required": [
+          "request"
+        ],
+        "properties": {
+          "request": {
+            "type": "object",
+            "required": [
+              "requestId",
+              "operation"
+            ],
+            "properties": {
+              "requestId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "language-generate",
+                  "language-stream",
+                  "embedding",
+                  "bedrock-discover",
+                  "opencode-v2-discover",
+                  "mcp-discover",
+                  "mcp-read-resource",
+                  "mcp-get-prompt",
+                  "mcp-call-tool",
+                  "tool-host-start",
+                  "tool-host-stop",
+                  "tool-host-reply",
+                  "code-graph-search"
+                ]
+              }
+            },
+            "additionalProperties": {}
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
       "name": "agent_interrupt",
       "category": "agents",
       "resource": "agent",
@@ -127542,6 +127652,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "b019a828fd55a8e79176361518d75f6256c85d62c2b7bd6d55513a81f67e2e4d",
-  "executionHash": "d8f4bcd5869bd76ece2dc9bb20b992fb9d2b53aeeea5b28742e0d8052d16ba73"
+  "catalogHash": "70ca7238dccaa63b215d673a6e7f85aee737f09018025544a9f7766e962fbf51",
+  "executionHash": "f510d9a0e39b98661e0dfcf7819c347cbebe3659b4309fce7237e5dc64edf4e3"
 }

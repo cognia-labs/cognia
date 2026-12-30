@@ -968,6 +968,23 @@ pub fn build_local_feature_call_payload(request: Value) -> Result<Value, String>
     Ok(payload)
 }
 
+/// [`build_local_feature_call_payload`] for a server Host's own runtime, which
+/// asks over the service plane. `runtime_context` names that runtime as the
+/// origin: the answers cross the bus every paired device reads from, so each
+/// frame needs its one reader, and an agent in a container reaches a tool host
+/// only when both have the same origin.
+pub fn build_host_feature_call_payload(
+    request: Value,
+    runtime_context: Value,
+) -> Result<Value, String> {
+    let mut payload = build_local_feature_call_payload(request)?;
+    if let Some(tool_host) = payload.get_mut("toolHost").and_then(Value::as_object_mut) {
+        tool_host.insert("remoteExecutionContext".into(), runtime_context.clone());
+    }
+    payload["remoteExecutionContext"] = runtime_context;
+    Ok(payload)
+}
+
 /// Replace a `tool-host-start` lease's `sendOptions.hooks` with what `load`
 /// returns for the lease's `cwd`. Any other operation is left as it is.
 fn with_tool_host_hooks(
@@ -1138,6 +1155,27 @@ pub async fn local_feature_call_impl(
 ) -> Result<(), String> {
     let payload = build_local_feature_call_payload(request)?;
     write_feature_call(host, state, &payload).await
+}
+
+/// The body behind a server Host runtime's `agent_host_feature_call`.
+pub async fn host_feature_call_impl(
+    host: Arc<dyn SidecarHost>,
+    state: SidecarState,
+    request: Value,
+    runtime_context: Value,
+) -> Result<(), String> {
+    let payload = build_host_feature_call_payload(request, runtime_context)?;
+    write_feature_call(host, state, &payload).await
+}
+
+/// Stop a feature call that has not answered yet.
+pub async fn feature_abort_impl(state: SidecarState, request_id: String) -> Result<(), String> {
+    if request_id.is_empty() {
+        return Err("feature call requestId must not be empty".into());
+    }
+    state
+        .write_command(&json!({ "type": "feature_call_abort", "requestId": request_id }))
+        .await
 }
 
 async fn write_feature_call(
@@ -1345,6 +1383,51 @@ mod tests {
         }))
         .expect_err("unknown operation must be rejected");
         assert!(err.contains("unsupported feature call operation"));
+    }
+
+    #[test]
+    fn a_host_runtime_call_names_the_runtime_as_its_only_reader() {
+        let runtime = json!({ "originDeviceId": "brain-local", "sessionId": "chat-1" });
+        let call = build_host_feature_call_payload(
+            json!({
+                "requestId": "r1",
+                "operation": "mcp-discover",
+                "remoteExecutionContext": { "originDeviceId": "device-a" },
+            }),
+            runtime.clone(),
+        )
+        .unwrap();
+        assert_eq!(call["type"], "feature_call");
+        assert_eq!(call["remoteExecutionContext"], runtime);
+        assert!(call.get("toolHost").is_none());
+
+        let lease = build_host_feature_call_payload(
+            json!({
+                "requestId": "r2",
+                "operation": "tool-host-start",
+                "toolHost": {
+                    "leaseId": "remote-tool-host:brain-local:1",
+                    "ownerSessionId": "chat-1",
+                    "remoteExecutionContext": { "originDeviceId": "device-a" },
+                    "sendOptions": { "hooks": { "PreToolUse": "from the caller" } },
+                },
+            }),
+            runtime.clone(),
+        )
+        .unwrap();
+        assert_eq!(lease["remoteExecutionContext"], runtime);
+        assert_eq!(lease["toolHost"]["remoteExecutionContext"], runtime);
+        // The settings hooks are the Host's, as on a desktop's own lease.
+        assert_ne!(
+            lease["toolHost"]["sendOptions"]["hooks"]["PreToolUse"],
+            "from the caller"
+        );
+
+        assert!(build_host_feature_call_payload(
+            json!({ "requestId": "r3", "operation": "shell" }),
+            runtime
+        )
+        .is_err());
     }
 
     #[test]

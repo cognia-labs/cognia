@@ -815,6 +815,61 @@
       },
       "additionalProperties": false
     },
+    "agent_host_feature_abort": {
+      "type": "object",
+      "required": [
+        "requestId"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "agent_host_feature_call": {
+      "type": "object",
+      "description": "One feature call of the Host's own runtime. The answer arrives as `feature_call_*` frames with this `requestId`, a tool host's events as `tool_host_event` frames; no paired device receives either.",
+      "required": [
+        "request"
+      ],
+      "properties": {
+        "request": {
+          "type": "object",
+          "required": [
+            "requestId",
+            "operation"
+          ],
+          "properties": {
+            "requestId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "language-generate",
+                "language-stream",
+                "embedding",
+                "bedrock-discover",
+                "opencode-v2-discover",
+                "mcp-discover",
+                "mcp-read-resource",
+                "mcp-get-prompt",
+                "mcp-call-tool",
+                "tool-host-start",
+                "tool-host-stop",
+                "tool-host-reply",
+                "code-graph-search"
+              ]
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
     "agent_interrupt": {
       "type": "object",
       "required": [

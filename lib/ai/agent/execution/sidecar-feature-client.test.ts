@@ -1,5 +1,43 @@
-import { createSidecarFeatureCallClient, callSidecarToolHost } from "./sidecar-feature-client"
+jest.mock("@/lib/tauri", () => ({ transport: { call: jest.fn(), subscribe: jest.fn() } }))
+
+import {
+  createSidecarFeatureCallClient,
+  callSidecarToolHost,
+  defaultClient,
+} from "./sidecar-feature-client"
 import type { ClaudeEvent } from "@cognia/agent-config-types"
+import { transport } from "@/lib/tauri"
+
+describe("the process-wide client", () => {
+  const marker = globalThis as { __COGNIA_HEADLESS__?: boolean }
+  afterEach(() => {
+    delete marker.__COGNIA_HEADLESS__
+  })
+
+  it.each([
+    ["a desktop's own sidecar", false, ["claude_feature_call", "claude_feature_abort"]],
+    ["its server Host's sidecar", true, ["agent_host_feature_call", "agent_host_feature_abort"]],
+  ])("asks %s", async (_name, headless, commands) => {
+    if (headless) marker.__COGNIA_HEADLESS__ = true
+    const call = jest.mocked(transport.call).mockReset().mockResolvedValue(undefined)
+    jest.mocked(transport.subscribe).mockReturnValue(() => undefined)
+    const controller = new AbortController()
+    const pending = defaultClient.requestResult(
+      { operation: "mcp-discover", credentials: {} },
+      controller.signal
+    )
+    const aborted = expect(pending).rejects.toThrow("Feature call aborted")
+    await new Promise((resolve) => setTimeout(resolve))
+    controller.abort()
+    await aborted
+    expect(call.mock.calls.map(([command]) => command)).toEqual(commands)
+    const [[, sent], [, stopped]] = call.mock.calls as [string, Record<string, unknown>][]
+    expect(sent).toEqual({
+      request: { operation: "mcp-discover", credentials: {}, requestId: expect.any(String) },
+    })
+    expect(stopped).toEqual({ requestId: (sent!.request as { requestId: string }).requestId })
+  })
+})
 
 it("forwards tool-host lease control through trusted feature calls without model credentials", async () => {
   const requestResult = jest.fn(async () => ({ accepted: true }))

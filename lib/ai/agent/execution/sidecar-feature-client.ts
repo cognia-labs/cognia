@@ -16,6 +16,7 @@ import {
   type ToolHostControl,
 } from "@cognia/agent-config-types"
 
+import { isHeadlessHost } from "@/lib/platform/detect"
 import { transport } from "@/lib/tauri"
 
 const SIDECAR_EVENT = "claude://message"
@@ -254,12 +255,19 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
   return { languageModel, embeddingModel, requestResult, dispose }
 }
 
+/** A server Host's runtime owns no sidecar: it asks the Host's, over the service plane. */
+const SERVER_HOST_COMMANDS: Readonly<Record<string, string>> = {
+  claude_feature_call: "agent_host_feature_call",
+  claude_feature_abort: "agent_host_feature_abort",
+}
+
 /**
  * The process-wide feature-call client. Model adapters, discovery calls and
  * tool-host control share its one correlated listener.
  */
 export const defaultClient = createSidecarFeatureCallClient({
-  call: (command, args) => transport.call(command, args),
+  call: (command, args) =>
+    transport.call(isHeadlessHost() ? SERVER_HOST_COMMANDS[command]! : command, args),
   subscribe: (event, handler) => transport.subscribe(event, handler),
   randomUUID: () => crypto.randomUUID(),
 })

@@ -186,6 +186,15 @@ where
     serde_json::to_value(env).map_err(|error| error.to_string())
 }
 
+/// Whether the caller a tool host answers to may still have it: a paired device
+/// while it holds the control grant, this Host's own renderer or runtime always.
+fn tool_host_origin_authorized(origin: Option<&str>) -> bool {
+    origin.is_none_or(|device| {
+        device == cognia_companion::jwt::SERVICE_DEVICE_ID
+            || cognia_companion::workspace_access::device_can_control(device)
+    })
+}
+
 async fn dispatch_tool_host_bridge(method: &str, params: &Value) -> Result<Value, String> {
     let runtime = cognia_companion::environment_pool::installed()
         .and_then(|pool| pool.runtime)
@@ -199,9 +208,7 @@ async fn dispatch_tool_host_bridge(method: &str, params: &Value) -> Result<Value
                 .map_err(|_| "Invalid private tool-host bridge request")?;
             let origin = request.origin_device_id.clone();
             request.authorization = Some(std::sync::Arc::new(move || {
-                origin
-                    .as_deref()
-                    .is_none_or(cognia_companion::workspace_access::device_can_control)
+                tool_host_origin_authorized(origin.as_deref())
             }));
             if method.ends_with(".register") {
                 let id = runtime
@@ -271,6 +278,49 @@ mod tests {
                 Some("operator"),
             )
         }));
+    }
+
+    #[test]
+    fn what_the_host_runtime_asked_for_reaches_no_paired_device() {
+        use cognia_companion::event_channels::ConnectionScope;
+        let runtime = cognia_companion::jwt::SERVICE_DEVICE_ID;
+        let call = cognia_sidecar::commands::build_host_feature_call_payload(
+            serde_json::json!({ "requestId": "r1", "operation": "language-generate" }),
+            serde_json::json!({ "originDeviceId": runtime, "sessionId": "" }),
+        )
+        .unwrap();
+        let bus = EventBus::new();
+        let host = HeadlessSidecarHost::new("unused".into(), bus.clone(), ApiKeyState::new());
+        for kind in ["feature_call_stream", "feature_call_result", "tool_host_event"] {
+            host.emit(
+                "claude://message",
+                &serde_json::json!({
+                    "type": kind,
+                    "requestId": "r1",
+                    "remoteExecutionContext": call["remoteExecutionContext"],
+                }),
+            );
+        }
+        let cognia_companion::event_bus::SubscribeResult::Ok { replay, .. } =
+            bus.subscribe(Some(0), 0)
+        else {
+            panic!("replay");
+        };
+        assert_eq!(replay.len(), 3);
+        for frame in &replay {
+            assert!(!frame.visible_to_connection("phone", ConnectionScope::Device));
+            assert!(frame.visible_to_connection(runtime, ConnectionScope::Service));
+        }
+    }
+
+    #[test]
+    fn a_tool_host_answers_to_this_hosts_runtime_and_to_no_unpaired_device() {
+        use super::tool_host_origin_authorized as authorized;
+        assert!(authorized(None));
+        assert!(authorized(Some(cognia_companion::jwt::SERVICE_DEVICE_ID)));
+        for stranger in ["brain-acct_member", "device-never-paired", ""] {
+            assert!(!authorized(Some(stranger)), "{stranger:?}");
+        }
     }
 
     #[test]

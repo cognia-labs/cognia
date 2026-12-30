@@ -359,6 +359,9 @@ const KNOWN_COMMANDS: &[&str] = &[
     "claude_session_control",
     "agent_session_api",
     "agent_tool_host_control",
+    // The same sidecar door for the Host's own runtime. SERVICE_ONLY.
+    "agent_host_feature_call",
+    "agent_host_feature_abort",
     "agent_gateway_lease_prepare",
     "agent_gateway_lease_renew",
     "agent_gateway_lease_revoke",
@@ -3135,6 +3138,11 @@ const SERVICE_ONLY_COMMANDS: &[&str] = &[
     "lark_entry_issue",
     "lark_result_complete",
     "lark_metrics_record",
+    // The brain's model calls, MCP connections and tool hosts on this Host's
+    // sidecar. They carry credentials and may start any configured MCP server;
+    // a device gets `agent_tool_host_control`, which takes plugin tools alone.
+    "agent_host_feature_call",
+    "agent_host_feature_abort",
     // The brain's own turn reports feed `/metrics` (ADR-0259 §7). A paired
     // device reporting turns would write the operator's SLO.
     "host_turn_observe",

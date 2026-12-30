@@ -4747,6 +4747,44 @@ async fn dispatch_coverage_agent_gateway_host_task_revoke() {
 }
 
 #[tokio::test]
+async fn only_the_hosts_own_runtime_makes_feature_calls_on_its_sidecar() {
+    let state = test_state();
+    let host = headless_host();
+    let call = json!({ "request": { "requestId": "r", "operation": "shell" } });
+    let as_caller = |device: &'static str, scope: &'static str| {
+        let (state, host, call) = (Arc::clone(&state), Arc::clone(&host), call.clone());
+        async move {
+            dispatch(
+                "agent_host_feature_call",
+                call,
+                &state,
+                &host,
+                device,
+                Some(ACCOUNT_ID),
+                Some(scope),
+            )
+            .await
+            .unwrap_err()
+        }
+    };
+    for (device, scope) in [("phone", "device"), ("brain-acct_member", "person-brain")] {
+        assert_eq!(as_caller(device, scope).await.0, StatusCode::FORBIDDEN, "{scope}");
+    }
+    // The runtime gets as far as the sidecar's own list of operations.
+    let (_, refusal) = as_caller(cognia_companion::jwt::SERVICE_DEVICE_ID, "service").await;
+    assert!(
+        refusal.0.message.contains("unsupported feature call operation: shell"),
+        "{}",
+        refusal.0.message
+    );
+}
+
+#[tokio::test]
+async fn dispatch_coverage_agent_host_feature_abort() {
+    assert_not_404!("agent_host_feature_abort", json!({ "requestId": "r" }));
+}
+
+#[tokio::test]
 async fn dispatch_coverage_provider_catalog_refresh() {
     assert_not_404!("provider_catalog_refresh", json!({ "payload": {} }));
 }
