@@ -16,7 +16,7 @@
 import { documentContentHash } from "@cognia/document/document-structure"
 import type { TwinDocumentSnapshot, TwinSource } from "@cognia/plugin-contract/types/twin/index"
 import { bulkCreateTwinChunks, listTwinChunksBySource } from "@/lib/db/twin-chunks"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { updateTwinSource } from "@/lib/db/twin-sources"
 import { runGenerationSwap } from "@/lib/retrieval/ingest/generation-ingest"
 import type { IVectorStore } from "@cognia/vector/store"
@@ -39,8 +39,11 @@ export function vectorCollectionName(twinId: string): string {
  * embedding credentials, and is a no-op while no vector store is configured.
  */
 export async function dropTwinVectorCollection(twinId: string): Promise<void> {
+  const scope = captureDatabaseScope()
   const { buildRetrievalIngestDeps, ingestStoreOf } = await import("@/lib/retrieval/ingest/deps")
+  scope.assertActive()
   const store = ingestStoreOf(await buildRetrievalIngestDeps())
+  scope.assertActive()
   await store?.deleteCollection(vectorCollectionName(twinId))
 }
 

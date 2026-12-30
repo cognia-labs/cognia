@@ -95,7 +95,7 @@ export interface E2EIssueFixtures {
    * to register the real adapter first, so the boot cannot overwrite the fake
    * afterwards. Idempotent.
    */
-  installFakeRunEngine(): Promise<void>
+  installFakeRunEngine(options?: { canCancel?: boolean }): Promise<void>
   /** Finish the active run of the issue printed as `identifier`, then reconcile. */
   finishActiveRun(identifier: string, outcome: FakeIssueRunOutcome): Promise<void>
   /** Add an agent task to the active workspace; returns its id. */
@@ -116,7 +116,7 @@ export function createE2EIssueFixtures(deps: E2EIssueFixtureDeps): E2EIssueFixtu
   let engine: FakeIssueRunEngine | null = null
 
   return {
-    async installFakeRunEngine() {
+    async installFakeRunEngine({ canCancel = true } = {}) {
       if (engine) return
       const [{ getIssueRunRegistry }, { AGENT_TASK_RUN_ADAPTER_ID }] = await Promise.all([
         import("@/lib/issues/run/registry"),
@@ -128,6 +128,7 @@ export function createE2EIssueFixtures(deps: E2EIssueFixtureDeps): E2EIssueFixtu
         throw new Error("the issue tracker never registered its run adapters")
       }
       const fake = createFakeIssueRunEngine(AGENT_TASK_RUN_ADAPTER_ID)
+      if (!canCancel) delete fake.adapter.cancel
       registry.register(fake.adapter)
       engine = fake
     },

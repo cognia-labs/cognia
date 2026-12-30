@@ -8,6 +8,8 @@
  */
 
 import React from "react"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
+import { toast } from "sonner"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -15,22 +17,22 @@ jest.mock("sonner", () => ({
   toast: { success: jest.fn(), error: jest.fn() },
 }))
 
+const mockLiveTwin = jest.fn()
 const updateTwinMock = jest.fn()
 const syncCronMock = jest.fn(async (..._args: unknown[]) => ({ invalidExpressions: [] }))
 
 jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: <T,>(_query: () => Promise<T> | T, _deps?: unknown[], initial?: T): T =>
-    initial as T,
+  useLiveQuery: <T,>(query: () => T): T => query(),
 }))
 
 jest.mock("@/lib/db/twins", () => ({
-  getTwin: jest.fn(async () => undefined),
+  getTwin: (id: string) => mockLiveTwin(id),
   updateTwin: (...args: unknown[]) => updateTwinMock(...args),
 }))
 
 jest.mock("@/lib/scheduler/scheduler-db", () => ({
   schedulerDb: {
-    getTask: jest.fn(async () => null),
+    getTask: jest.fn(() => null),
   },
 }))
 
@@ -124,8 +126,9 @@ jest.mock("@/components/ui/select", () => {
 import { TwinCronCard } from "./twin-cron-card"
 
 beforeEach(() => {
-  updateTwinMock.mockClear()
-  syncCronMock.mockClear()
+  jest.clearAllMocks()
+  mockLiveTwin.mockImplementation((id: string) => ({ id, createdAt: 1, updatedAt: 2 }))
+  updateTwinMock.mockImplementation(async (id: string) => ({ id, createdAt: 1, updatedAt: 3 }))
 })
 
 describe("TwinCronCard", () => {
@@ -133,6 +136,76 @@ describe("TwinCronCard", () => {
     render(<TwinCronCard twinId="twin_alice" />)
     expect(await screen.findByText(/Auto-ingest & auto-distill/i)).toBeInTheDocument()
     expect(screen.getByTestId("twin-cron-enabled")).toBeInTheDocument()
+  })
+
+  it("T006 waits for the Twin row before allowing a default-off save", async () => {
+    mockLiveTwin.mockReturnValue(undefined)
+    render(<TwinCronCard twinId="loading" />)
+    expect(screen.getByRole("switch")).toBeDisabled()
+    const save = screen.getByRole("button", { name: "Save" })
+    expect(save).toBeDisabled()
+    await userEvent.click(save)
+    expect(updateTwinMock).not.toHaveBeenCalled()
+    expect(syncCronMock).not.toHaveBeenCalled()
+  })
+
+  it("T033 applies the draft only to the Twin revision that was edited", async () => {
+    const { rerender } = render(<TwinCronCard twinId="twin_alice" />)
+    await userEvent.click(screen.getByRole("switch"))
+    mockLiveTwin.mockReturnValue({ id: "twin_alice", createdAt: 1, updatedAt: 9 })
+    rerender(<TwinCronCard twinId="twin_alice" />)
+    await userEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(updateTwinMock).toHaveBeenCalledWith(
+      "twin_alice",
+      { cron: expect.objectContaining({ enabled: true }) },
+      { createdAt: 1, updatedAt: 2 }
+    )
+  })
+
+  it("T006 does not dispatch a pending cron save after switching accounts", async () => {
+    updateTwinMock.mockImplementationOnce(async () => {
+      activateAccountDatabase("another-twin")
+      clearAccountDatabaseSelection()
+      return { id: "twin_alice" }
+    })
+    render(<TwinCronCard twinId="twin_alice" />)
+    await userEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(updateTwinMock).toHaveBeenCalledTimes(1)
+    expect(syncCronMock).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("T033 surfaces a rejected schedule edit without claiming it was saved", async () => {
+    syncCronMock.mockRejectedValueOnce(new Error("Task replaced"))
+    render(<TwinCronCard twinId="twin_alice" />)
+    await userEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it("T006 clears unsaved schedules when changing twins", async () => {
+    const { rerender } = render(<TwinCronCard twinId="twin_alice" />)
+    await userEvent.click(screen.getByTestId("twin-cron-enabled"))
+    fireEvent.change(screen.getByTestId("twin-cron-ingest"), { target: { value: "0 3 * * *" } })
+    rerender(<TwinCronCard twinId="twin_bob" />)
+    await userEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(updateTwinMock).toHaveBeenCalledWith(
+      "twin_bob",
+      {
+        cron: expect.objectContaining({ enabled: false, ingestSchedule: "" }),
+      },
+      { createdAt: 1, updatedAt: 2 }
+    )
+  })
+
+  it("T006 reports a missing parent without creating detached timers", async () => {
+    updateTwinMock.mockResolvedValueOnce(undefined)
+    render(<TwinCronCard twinId="missing" />)
+    await userEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(syncCronMock).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith("Could not save the task")
   })
 
   it("saves the cron schedule when Save is clicked", async () => {

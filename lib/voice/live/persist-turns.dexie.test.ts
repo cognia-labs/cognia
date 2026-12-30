@@ -35,11 +35,6 @@ import {
   liveVoiceToolMessageId,
 } from "./persist-turns"
 
-jest.mock("@/lib/memory/lifecycle/claim-deletion-closure", () => ({
-  revokeClaimsForDeletedMessages: jest.fn(),
-  revokeClaimsForDeletedSession: jest.fn(),
-}))
-
 const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)

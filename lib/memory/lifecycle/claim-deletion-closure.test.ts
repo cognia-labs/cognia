@@ -13,11 +13,17 @@ jest.mock("@/lib/db/memory-governance", () => ({
 jest.mock("./enqueue-reconcile", () => ({
   enqueueClaimRevalidation: (...a: unknown[]) => mockEnqueueRecheck(...a),
 }))
-jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ memories: { bulkGet: (...a: unknown[]) => mockBulkGet(...a) } }),
+const mockActiveDb = { memories: { bulkGet: (...a: unknown[]) => mockBulkGet(...a) } }
+const mockDeleteVectors = jest.fn(async (_ids: string[]) => {})
+const mockBuildSink = jest.fn(async () => ({ delete: mockDeleteVectors }))
+jest.mock("@/lib/db/schema", () => ({ getDb: () => mockActiveDb }))
+jest.mock("@/lib/db/settings", () => ({ getSettings: async () => ({}) }))
+jest.mock("@/lib/memory/runtime/build-deps", () => ({
+  tryBuildMemoryVectorSink: () => mockBuildSink(),
 }))
 
 import {
+  finishMemoryRevocation,
   revokeClaimsForDeletedMessages,
   revokeClaimsForDeletedSession,
   revokeClaimsForChangedAttachment,
@@ -139,6 +145,46 @@ describe("revokeClaimsForDeletedMessages", () => {
 })
 
 describe("revokeClaimsForDeletedSession", () => {
+  describe.each(["committed", "standalone"] as const)("%s", (operation) => {
+    it.each(["current", "detached", "switched"])(
+      "scopes invalidated vector removal to the %s database",
+      async (mode) => {
+        let active = true
+        const scope = {
+          db: (mode === "detached" ? { ...mockActiveDb } : mockActiveDb) as never,
+          assertActive: () => {
+            if (!active) throw new Error("scope expired")
+          },
+        }
+        mockBulkGet.mockResolvedValue([{ ...CLAIM, status: "invalidated", vectorDocId: "v1" }])
+        if (mode === "switched") {
+          mockBuildSink.mockImplementationOnce(async () => {
+            active = false
+            return { delete: mockDeleteVectors }
+          })
+        }
+        if (operation === "committed") await finishMemoryRevocation(["claim1"], scope)
+        else await revokeClaimsForDeletedSession("s1", scope)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(mockBuildSink).toHaveBeenCalledTimes(mode === "detached" ? 0 : 1)
+        if (mode === "current") expect(mockDeleteVectors).toHaveBeenCalledWith(["v1"])
+        else expect(mockDeleteVectors).not.toHaveBeenCalled()
+        expect(mockEnqueueRecheck).not.toHaveBeenCalled()
+      }
+    )
+  })
+  it("revalidates surviving claims after commit using only the source database", async () => {
+    const read = jest.fn().mockResolvedValue([CLAIM, PERSONAL])
+    const scope = { db: { memories: { bulkGet: read } } as never, assertActive: jest.fn() }
+    await finishMemoryRevocation(["claim1", "personal1"], scope)
+    expect(read).toHaveBeenCalledWith(["claim1", "personal1"])
+    expect(mockBulkGet).not.toHaveBeenCalled()
+    expect(mockEnqueueRecheck).toHaveBeenCalledTimes(1)
+    expect(mockEnqueueRecheck).toHaveBeenCalledWith("claim1", scope)
+    expect(mockRevokeForSession).not.toHaveBeenCalled()
+    expect(mockCancelJobs).not.toHaveBeenCalled()
+  })
+
   it("keeps all follow-up work bound to the supplied deletion scope", async () => {
     const scopedBulkGet = jest.fn().mockResolvedValue([CLAIM])
     const scope = { db: { memories: { bulkGet: scopedBulkGet } } as never, assertActive: jest.fn() }

@@ -20,7 +20,23 @@ jest.mock("@/lib/db/mcp-audit-log", () => ({
 }))
 
 const mockCapabilityCache = new Map<string, unknown>()
+const mockManagedConnection = {
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  status: "connected",
+  pluginId: "project",
+  serviceId: "document",
+  providerId: "local",
+  providerRef: { kind: "mcp", serverId: "managed" },
+  providerFingerprint: "fp",
+}
 const mockGatewayDb = {
+  serviceConnections: { get: jest.fn(async () => ({ ...mockManagedConnection })) },
+  transaction: async (
+    _mode: string,
+    _connections: unknown,
+    _cache: unknown,
+    run: () => Promise<unknown>
+  ) => run(),
   name: "mcp-gateway-fixture",
   executionRuns: { hook: jest.fn() },
   mcpCapabilityCache: {
@@ -41,7 +57,13 @@ const mockGatewayDb = {
 }
 jest.mock("@/lib/db/schema", () => ({ getDb: () => mockGatewayDb }))
 
-import { McpRuntimeGateway } from "./runtime-gateway"
+import { McpRuntimeGateway, recordMcpCapabilities } from "./runtime-gateway"
+import {
+  __resetExternalServiceCatalogForTesting,
+  listExternalCapabilities,
+  registerExternalServices,
+} from "@/lib/external-services/catalog"
+import { getDocsProvider } from "@/lib/docs-providers"
 
 const server = (id = "mcp-a"): McpServer =>
   ({
@@ -92,8 +114,122 @@ function fixtureOpen(delayMs = 0) {
 
 describe("MCP Runtime Gateway", () => {
   beforeEach(() => {
+    mockManagedConnection.status = "connected"
+    mockManagedConnection.updatedAt = "2026-01-01T00:00:00.000Z"
     mockAppendMcpAuditLog.mockClear()
     mockCapabilityCache.clear()
+  })
+
+  const managed: McpServer = {
+    ...server("managed"),
+    managedBy: {
+      pluginId: "project",
+      serviceId: "document",
+      providerId: "local",
+      contributionId: "preset",
+      sourceVersion: "1",
+      specFingerprint: "fp",
+    },
+  }
+
+  it("refuses stale managed calls and cached discovery after a manual pause", async () => {
+    const fixture = fixtureOpen()
+    const gateway = new McpRuntimeGateway({ open: fixture.open, retryDelayMs: 0 })
+    const input = { scopeId: "pause", server: managed, surface: "workflow" as const }
+    await gateway.discover(input)
+    expect(mockCapabilityCache.size).toBe(1)
+    mockManagedConnection.status = "suspended"
+    await expect(gateway.invoke({ ...input, toolName: "do" })).rejects.toThrow(/unavailable/)
+    await expect(gateway.discover(input)).rejects.toThrow(/unavailable/)
+    expect(fixture.callTool).not.toHaveBeenCalled()
+    expect(fixture.close).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not let a gateway or settings discovery republish after its connection paused", async () => {
+    registerExternalServices("project", [
+      {
+        id: "document",
+        label: "Document",
+        fallbackPolicy: "never",
+        providers: [
+          { id: "local", kind: "mcp", contributionId: "preset", priority: 1, surfaces: ["chat"] },
+        ],
+      },
+    ])
+    const fixture = fixtureOpen()
+    const gateway = new McpRuntimeGateway({ open: fixture.open, retryDelayMs: 0 })
+    const input = { scopeId: "late", server: managed, surface: "workflow" as const }
+    try {
+      const pending = gateway.discover(input)
+      mockManagedConnection.status = "suspended"
+      await pending
+      await recordMcpCapabilities(managed, {
+        tools: [],
+        prompts: [],
+        resources: [{ uri: "resource://1", name: "Resource" }],
+      })
+      expect(mockCapabilityCache.size).toBe(0)
+      expect(listExternalCapabilities({ pluginId: "project" })).toEqual([])
+      expect(getDocsProvider("mcp:managed")).toBeUndefined()
+    } finally {
+      await gateway.closeServer("managed")
+      __resetExternalServiceCatalogForTesting()
+    }
+  })
+
+  it("withdraws chat entries before a slow close and leaves a later registration intact", async () => {
+    const { syncMcpChatSurfaces, unregisterMcpChatSurfaces } =
+      await import("@/lib/external-services/providers/mcp-chat")
+    const fixture = fixtureOpen()
+    const gateway = new McpRuntimeGateway({ open: fixture.open, retryDelayMs: 0 })
+    const publish = () =>
+      syncMcpChatSurfaces(managed, {
+        resources: [{ uri: "local://test", name: "Document" }],
+        prompts: [],
+      })
+    await gateway.invoke({
+      scopeId: "closing",
+      server: managed,
+      surface: "workflow",
+      toolName: "do",
+    })
+    publish()
+    expect(getDocsProvider("mcp:managed")).toBeDefined()
+    let finishClose!: () => void
+    const closed = new Promise<undefined>((resolve) => {
+      finishClose = () => resolve(undefined)
+    })
+    fixture.close.mockReturnValueOnce(closed)
+    const closing = gateway.closeServer(managed.id)
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(fixture.close).toHaveBeenCalledTimes(1)
+      expect(getDocsProvider("mcp:managed")).toBeUndefined()
+      publish()
+      finishClose()
+      await closing
+      expect(getDocsProvider("mcp:managed")).toBeDefined()
+    } finally {
+      finishClose()
+      await closing
+      unregisterMcpChatSurfaces(managed.id)
+    }
+  })
+
+  it("drops discovery started before the latest pause and resume", async () => {
+    const fixture = fixtureOpen()
+    const gateway = new McpRuntimeGateway({ open: fixture.open, retryDelayMs: 0 })
+    const input = { scopeId: "interrupted", server: managed, surface: "workflow" as const }
+    try {
+      const pending = gateway.discover(input)
+      mockManagedConnection.updatedAt = "2026-01-01T00:02:00.000Z"
+      await pending
+      expect(mockCapabilityCache.size).toBe(0)
+      expect((await gateway.discover(input)).cacheHit).toBe(false)
+      expect(mockCapabilityCache.size).toBe(1)
+    } finally {
+      await gateway.closeServer("managed")
+    }
   })
 
   it("reuses one initialized connection within an unchanged scope", async () => {

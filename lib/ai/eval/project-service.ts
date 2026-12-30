@@ -30,6 +30,8 @@ export interface EvalProjectServiceOptions {
 }
 
 export interface EvalStartOptions {
+  signal?: AbortSignal
+  checkedProject?: EvalProject
   appVersion: string
   scorerVersions: Record<string, string>
   randomSeed: number
@@ -375,6 +377,7 @@ export class EvalProjectService {
   }
 
   async verifiedPreflight(projectId: string): Promise<{
+    projectRevision: string
     environmentCompatibility: EvalEnvironmentCompatibility
     result: EvalPreflightResult
   }> {
@@ -382,6 +385,7 @@ export class EvalProjectService {
     if (!project) throw new Error(`Evaluation project ${projectId} not found`)
     const environmentCompatibility = await this.checkEnvironment(project)
     return {
+      projectRevision: await digestEvalDependency(project),
       environmentCompatibility,
       result: (await this.plan(project, environmentCompatibility)).result,
     }
@@ -407,8 +411,11 @@ export class EvalProjectService {
         "Balanced evaluation requires one to three repetitions and outer concurrency one"
       )
     const db = this.database()
-    const project = await db.evalProjects.get(projectId)
-    if (!project) throw new Error(`Evaluation project ${projectId} not found`)
+    options.signal?.throwIfAborted()
+    const project = options.checkedProject ?? (await db.evalProjects.get(projectId))
+    if (!project || project.id !== projectId)
+      throw new Error(`Evaluation project ${projectId} not found`)
+    const baseline = canonicalJson(project)
     const {
       ready: projectWithRuntime,
       caseById,
@@ -430,7 +437,7 @@ export class EvalProjectService {
     const manifest: EvalExperimentManifest = {
       id: experimentId,
       projectId: project.id,
-      projectRevision: await digestEvalDependency(project),
+      projectRevision: await sha256PrefixedText(baseline),
       dataset: structuredClone(projectWithRuntime.dataset),
       variants: structuredClone(compatible),
       mode: projectWithRuntime.mode,
@@ -471,7 +478,7 @@ export class EvalProjectService {
       environmentCompatibility: structuredClone(options.environmentCompatibility),
       createdAt,
     }
-    await createEvalExperiment(manifest, this.options.scope)
+    options.signal?.throwIfAborted()
     const repetitions = options.executionProtocol?.repetitions ?? 1
     const random = createSeededRandom(options.randomSeed)
     const shuffle = <T>(values: T[]): T[] => {
@@ -517,29 +524,42 @@ export class EvalProjectService {
       providerId: variant.providerId,
       updatedAt: createdAt,
     }))
-    await db.transaction("rw", [db.evalTasks, db.evalExperiments], async () => {
+    await db.transaction("rw", [db.evalProjects, db.evalTasks, db.evalExperiments], async () => {
+      const current = await db.evalProjects.get(projectId)
       this.options.scope?.assertActive()
+      options.signal?.throwIfAborted()
+      if (!current || canonicalJson(current) !== baseline) {
+        throw new Error("Evaluation project changed during preflight")
+      }
+      await createEvalExperiment(manifest, this.options.scope)
       if (tasks.length) await db.evalTasks.bulkAdd(tasks)
       this.options.scope?.assertActive()
       await db.evalExperiments.update(experimentId, { state: "queued", updatedAt: createdAt })
+      options.signal?.throwIfAborted()
     })
     const created = await getEvalExperiment(experimentId, this.options.scope)
     if (!created) throw new Error(`Evaluation experiment ${experimentId} was not persisted`)
     return created
   }
 
-  private async setUserState(experimentId: string, state: "paused" | "queued"): Promise<void> {
+  private async setUserState(
+    experimentId: string,
+    state: "paused" | "queued",
+    signal?: AbortSignal
+  ): Promise<void> {
     const db = this.database()
     await db.transaction("rw", db.evalExperiments, async () => {
       const experiment = await db.evalExperiments.get(experimentId)
       this.options.scope?.assertActive()
       if (!experiment) throw new Error(`Evaluation experiment ${experimentId} not found`)
       if (["completed", "cancelled", "failed"].includes(experiment.state)) return
+      signal?.throwIfAborted()
       await db.evalExperiments.update(experimentId, {
         state,
         pauseReason: state === "paused" ? "user" : undefined,
         updatedAt: this.now(),
       })
+      signal?.throwIfAborted()
     })
   }
 
@@ -547,8 +567,8 @@ export class EvalProjectService {
     return this.setUserState(experimentId, "paused")
   }
 
-  resume(experimentId: string): Promise<void> {
-    return this.setUserState(experimentId, "queued")
+  resume(experimentId: string, signal?: AbortSignal): Promise<void> {
+    return this.setUserState(experimentId, "queued", signal)
   }
 
   async cancel(experimentId: string): Promise<void> {

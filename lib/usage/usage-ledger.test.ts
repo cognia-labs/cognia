@@ -15,6 +15,7 @@ import {
   contributesToBudget,
   freezeUsageCost,
   rebuildProviderCostDaily,
+  retractUsageRows,
   setBudgetMirrorSink,
   setUsagePricingSettingsSource,
   UsageLedgerDatabaseChangedError,
@@ -409,6 +410,31 @@ describe("account database pin (F27)", () => {
     // The database the write was started for still takes it.
     await commitUsageRow(row(), { resolve: flatPricing, expectDatabase: getDb().name })
     expect(await getDb().sessionUsage.count()).toBe(1)
+  })
+})
+
+describe("retractUsageRows", () => {
+  it("publishes budget changes only when the enclosing mirror reset commits", async () => {
+    await commitUsageRow(row(), { resolve: flatPricing })
+    const db = getDb()
+    const sink = jest.fn()
+    const dispose = setBudgetMirrorSink(sink)
+    const reset = (fail: boolean) =>
+      db.transaction("rw", db.sessionUsage, db.providerCostDaily, async () => {
+        await retractUsageRows(["m1"])
+        if (fail) throw new Error("mirror reset cancelled")
+      })
+    try {
+      await expect(reset(true)).rejects.toThrow("mirror reset cancelled")
+      expect(await dailyTotal()).toBe(2)
+      expect(sink).not.toHaveBeenCalled()
+      await reset(false)
+      expect(await dailyTotal()).toBe(0)
+      expect(sink).toHaveBeenCalledTimes(1)
+      expect(sink).toHaveBeenCalledWith(expect.objectContaining({ providerTotalUsd: 0 }))
+    } finally {
+      dispose()
+    }
   })
 })
 

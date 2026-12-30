@@ -1,3 +1,6 @@
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getSettings, saveSettings } from "@/lib/db/settings"
+import { DEFAULT_MOTION } from "@cognia/plugin-contract/types/appearance/index"
 import {
   applyThemePack,
   findOppositePluginTheme,
@@ -13,32 +16,78 @@ function makePack(applies: RegisteredThemePack["applies"], pluginId = "demo"): R
   return { id: "pack1", name: "Pack One", pluginId, applies }
 }
 
-function makeDeps(over: Partial<ThemePackApplyDeps> = {}): ThemePackApplyDeps {
-  return {
-    settings: {},
-    pluginThemes: [],
-    save: jest.fn(),
-    setActiveWallpaper: jest.fn(),
-    setActiveCustomTheme: jest.fn(),
-    createCustomTheme: jest.fn(() => "ct_new"),
-    applyDensityPreset: jest.fn(() => true),
-    ...over,
+function makeDeps(over: Partial<ThemePackApplyDeps> = {}) {
+  const persist = jest.fn()
+  const settings = over.settings ?? {}
+  const save: ThemePackApplyDeps["save"] = async (edit) => {
+    persist(edit(settings))
   }
+  return { settings, pluginThemes: [], save, hasDensityPreset: () => true, ...over, persist }
 }
 
 describe("applyThemePack", () => {
-  it("applies a host colour preset via save({colorTheme}) and clears active custom theme", () => {
+  it("persists the wallpaper, pack and theme together, waiting for the durable write", async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let patch: Record<string, unknown> = {}
+    const save = jest.fn(async (edit) => {
+      patch =
+        typeof edit === "function"
+          ? edit({
+              background: { opacity: 0.33, activeIds: { light: "previous" } },
+              motion: { reduce: true },
+            })
+          : edit
+      await pending
+    })
+    const deps = makeDeps({ save })
+    const pack = makePack({
+      themeId: "ocean",
+      wallpaperId: "demo-aurora",
+      density: "demo-airy",
+      radius: 0.75,
+      motionSpeed: 1.5,
+    })
+    const result = applyThemePack(pack, deps)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(patch).toMatchObject({
+      activeThemePackId: "demo.pack1",
+      activeCustomThemeId: null,
+      colorTheme: "ocean",
+      background: {
+        activeId: "plugin-demo-demo-aurora",
+        activeIds: undefined,
+        opacity: 0.33,
+        enabled: true,
+      },
+      density: { preset: "demo-airy" },
+      radius: { base: 0.75 },
+      motion: { reduce: true, speed: 1.5 },
+    })
+    const done = jest.fn()
+    void Promise.resolve(result).then(done)
+    await Promise.resolve()
+    expect(done).not.toHaveBeenCalled()
+    release()
+    expect((await result).applied).toHaveLength(5)
+  })
+
+  it("applies a host colour preset via save({colorTheme}) and clears active custom theme", async () => {
     const deps = makeDeps()
-    const res = applyThemePack(makePack({ themeId: "ocean" }), deps)
-    expect(deps.save).toHaveBeenCalledTimes(1)
-    expect(deps.save).toHaveBeenCalledWith(
+    const res = await applyThemePack(makePack({ themeId: "ocean" }), deps)
+    expect(deps.persist).toHaveBeenCalledTimes(1)
+    expect(deps.persist).toHaveBeenCalledWith(
       expect.objectContaining({ colorTheme: "ocean", activeThemePackId: "demo.pack1" })
     )
-    expect(deps.setActiveCustomTheme).toHaveBeenCalledWith(null)
+    expect(deps.persist).toHaveBeenCalledWith(
+      expect.objectContaining({ activeCustomThemeId: null, activePluginThemeId: null })
+    )
     expect(res.applied).toContain("theme:preset")
   })
 
-  it("clones a plugin theme into a CustomTheme and activates it", () => {
+  it("clones a plugin theme into a CustomTheme and activates it", async () => {
     const pluginThemes: PluginTheme[] = [
       {
         // The themes bridge namespaces contribution ids with a dot.
@@ -51,13 +100,15 @@ describe("applyThemePack", () => {
       },
     ]
     const deps = makeDeps({ pluginThemes })
-    const res = applyThemePack(makePack({ themeId: "midnight" }), deps)
-    expect(deps.createCustomTheme).toHaveBeenCalledTimes(1)
-    expect(deps.setActiveCustomTheme).toHaveBeenCalledWith("ct_new")
+    const res = await applyThemePack(makePack({ themeId: "midnight" }), deps)
+    const patch = deps.persist.mock.calls[0][0]
+    expect(patch.customThemes).toHaveLength(1)
+    expect(patch.activeCustomThemeId).toEqual(patch.customThemes[0].id)
+    expect(patch.activeCustomThemeId).toMatch(/^customtheme_/)
     expect(res.applied).toContain("theme:plugin")
   })
 
-  it("reuses an existing clone instead of creating a duplicate", () => {
+  it("reuses an existing clone instead of creating a duplicate", async () => {
     const pluginThemes: PluginTheme[] = [
       {
         id: "demo.midnight",
@@ -74,12 +125,13 @@ describe("applyThemePack", () => {
         customThemes: [{ id: "ct_existing", name: "Midnight", sourcePluginId: "demo" } as never],
       },
     })
-    applyThemePack(makePack({ themeId: "midnight" }), deps)
-    expect(deps.createCustomTheme).not.toHaveBeenCalled()
-    expect(deps.setActiveCustomTheme).toHaveBeenCalledWith("ct_existing")
+    await applyThemePack(makePack({ themeId: "midnight" }), deps)
+    const patch = deps.persist.mock.calls[0][0]
+    expect(patch).not.toHaveProperty("customThemes")
+    expect(patch.activeCustomThemeId).toEqual("ct_existing")
   })
 
-  it("keeps accepting the legacy colon-namespaced plugin theme id", () => {
+  it("keeps accepting the legacy colon-namespaced plugin theme id", async () => {
     const pluginThemes: PluginTheme[] = [
       {
         id: "demo:midnight",
@@ -92,82 +144,87 @@ describe("applyThemePack", () => {
     ]
     const deps = makeDeps({ pluginThemes })
 
-    expect(applyThemePack(makePack({ themeId: "midnight" }), deps).applied).toContain(
+    expect((await applyThemePack(makePack({ themeId: "midnight" }), deps)).applied).toContain(
       "theme:plugin"
     )
   })
 
-  it("skips an unresolved themeId", () => {
-    const res = applyThemePack(makePack({ themeId: "nope" }), makeDeps())
+  it("skips an unresolved themeId", async () => {
+    const res = await applyThemePack(makePack({ themeId: "nope" }), makeDeps())
     expect(res.skipped).toContainEqual({ field: "themeId", reason: "unresolved" })
   })
 
-  it("merges font families into typographyExt", () => {
+  it("merges font families into typographyExt", async () => {
     const deps = makeDeps({ settings: { typographyExt: { fontFamily: "old" } } })
-    applyThemePack(makePack({ fontFamily: "Inter", monoFamily: "JetBrains" }), deps)
-    expect(deps.save).toHaveBeenCalledWith(
+    await applyThemePack(makePack({ fontFamily: "Inter", monoFamily: "JetBrains" }), deps)
+    expect(deps.persist).toHaveBeenCalledWith(
       expect.objectContaining({
         typographyExt: expect.objectContaining({ fontFamily: "Inter", monoFamily: "JetBrains" }),
       })
     )
   })
 
-  it("namespaces wallpaperId to the registered plugin id form", () => {
+  it("namespaces wallpaperId to the registered plugin id form", async () => {
     const deps = makeDeps()
-    applyThemePack(makePack({ wallpaperId: "aurora" }, "acme"), deps)
-    expect(deps.setActiveWallpaper).toHaveBeenCalledWith("plugin-acme-aurora")
+    await applyThemePack(makePack({ wallpaperId: "aurora" }, "acme"), deps)
+    expect(deps.persist.mock.calls[0][0].background).toMatchObject({
+      enabled: true,
+      activeId: "plugin-acme-aurora",
+    })
   })
 
-  it("applies a canonical density level via save", () => {
+  it("applies a canonical density level via save", async () => {
     const deps = makeDeps()
-    const res = applyThemePack(makePack({ density: "compact" }), deps)
-    expect(deps.save).toHaveBeenCalledWith(
+    const res = await applyThemePack(makePack({ density: "compact" }), deps)
+    expect(deps.persist).toHaveBeenCalledWith(
       expect.objectContaining({ density: expect.objectContaining({ global: "compact" }) })
     )
     expect(res.applied).toContain("density:level")
   })
 
-  it("applies a named density preset via the injected applier and persists density.preset; skips unknown ones", () => {
-    const ok = makeDeps({ applyDensityPreset: jest.fn(() => true) })
-    expect(applyThemePack(makePack({ density: "airy" }), ok).applied).toContain("density:preset")
-    expect(ok.save).toHaveBeenCalledTimes(1)
-    expect(ok.save).toHaveBeenCalledWith(
+  it("applies a named density preset when registered and persists density.preset; skips unknown ones", async () => {
+    const ok = makeDeps({ hasDensityPreset: jest.fn(() => true) })
+    expect((await applyThemePack(makePack({ density: "airy" }), ok)).applied).toContain(
+      "density:preset"
+    )
+    expect(ok.persist).toHaveBeenCalledTimes(1)
+    expect(ok.persist).toHaveBeenCalledWith(
       expect.objectContaining({
         density: expect.objectContaining({ preset: "airy" }),
         activeThemePackId: "demo.pack1",
       })
     )
 
-    const bad = makeDeps({ applyDensityPreset: jest.fn(() => false) })
-    expect(applyThemePack(makePack({ density: "ghost" }), bad).skipped).toContainEqual({
+    const bad = makeDeps({ hasDensityPreset: jest.fn(() => false) })
+    expect((await applyThemePack(makePack({ density: "ghost" }), bad)).skipped).toContainEqual({
       field: "density",
       reason: "unknown-preset",
     })
-    expect(bad.save).not.toHaveBeenCalled()
+    expect(bad.persist).not.toHaveBeenCalled()
   })
 
-  it("clamps radius into 0..1.5", () => {
+  it("clamps radius into 0..1.5", async () => {
     const deps = makeDeps()
-    applyThemePack(makePack({ radius: 9 }), deps)
-    expect(deps.save).toHaveBeenCalledWith(
+    await applyThemePack(makePack({ radius: 9 }), deps)
+    expect(deps.persist).toHaveBeenCalledWith(
       expect.objectContaining({ radius: expect.objectContaining({ base: 1.5 }) })
     )
   })
 
-  it("applies motion speed", () => {
+  it("applies motion speed", async () => {
     const deps = makeDeps()
-    applyThemePack(makePack({ motionSpeed: 1.5 }), deps)
-    expect(deps.save).toHaveBeenCalledWith(
+    await applyThemePack(makePack({ motionSpeed: 1.5 }), deps)
+    expect(deps.persist).toHaveBeenCalledWith(
       expect.objectContaining({ motion: expect.objectContaining({ speed: 1.5 }) })
     )
   })
 
-  it("reports monacoTheme as canvas-owned rather than applying it", () => {
-    const res = applyThemePack(makePack({ monacoTheme: "vs-dark" }), makeDeps())
+  it("reports monacoTheme as canvas-owned rather than applying it", async () => {
+    const res = await applyThemePack(makePack({ monacoTheme: "vs-dark" }), makeDeps())
     expect(res.skipped).toContainEqual({ field: "monacoTheme", reason: "canvas-subsystem-owned" })
   })
 
-  it("pairs a plugin theme with its sibling authored opposite-variant theme instead of algorithmic inversion", () => {
+  it("pairs a plugin theme with its sibling authored opposite-variant theme instead of algorithmic inversion", async () => {
     const darkColors = { background: "#101316", foreground: "#f3f1ea" } as unknown as ThemeColors
     const lightColors = { background: "#f2f0e9", foreground: "#171a1d" } as unknown as ThemeColors
     const pluginThemes: PluginTheme[] = [
@@ -189,8 +246,8 @@ describe("applyThemePack", () => {
       },
     ]
     const deps = makeDeps({ pluginThemes })
-    applyThemePack(makePack({ themeId: "rhodes-dark" }), deps)
-    const seed = (deps.createCustomTheme as jest.Mock).mock.calls[0][0]
+    await applyThemePack(makePack({ themeId: "rhodes-dark" }), deps)
+    const seed = deps.persist.mock.calls[0][0].customThemes[0]
     expect(seed.tokens.dark).toEqual(darkColors)
     expect(seed.tokens.light).toEqual(lightColors)
     expect(seed.derivedVariant).toBeUndefined()
@@ -226,9 +283,9 @@ describe("applyThemePack", () => {
     )
   })
 
-  it("applies Glacier Winter built-in pack fields: built-in theme, paired wallpapers, frosted tonality, seasonal effects, cursor, and codeTheme", () => {
+  it("applies Glacier Winter built-in pack fields: built-in theme, paired wallpapers, frosted tonality, seasonal effects, cursor, and codeTheme", async () => {
     const deps = makeDeps()
-    const res = applyThemePack(
+    const res = await applyThemePack(
       makePack(
         {
           themeId: "Glacier Winter",
@@ -261,11 +318,11 @@ describe("applyThemePack", () => {
         "radius",
       ])
     )
-    expect(deps.createCustomTheme).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "Glacier Winter", sourceBuiltinName: "Glacier Winter" })
-    )
-    expect(deps.save).toHaveBeenCalledTimes(1)
-    expect(deps.save).toHaveBeenCalledWith(
+    expect(deps.persist.mock.calls[0][0].customThemes).toEqual([
+      expect.objectContaining({ name: "Glacier Winter", sourceBuiltinName: "Glacier Winter" }),
+    ])
+    expect(deps.persist).toHaveBeenCalledTimes(1)
+    expect(deps.persist).toHaveBeenCalledWith(
       expect.objectContaining({
         activeThemePackId: "builtin.pack1",
         background: expect.objectContaining({
@@ -293,7 +350,7 @@ describe("applyThemePack", () => {
     )
   })
 
-  it("disables previously active seasonal effects when switching to a non-seasonal pack", () => {
+  it("disables previously active seasonal effects when switching to a non-seasonal pack", async () => {
     const deps = makeDeps({
       settings: {
         seasonalEffects: {
@@ -306,11 +363,50 @@ describe("applyThemePack", () => {
         },
       },
     })
-    applyThemePack(makePack({ themeId: "ocean" }), deps)
-    expect(deps.save).toHaveBeenCalledWith(
+    await applyThemePack(makePack({ themeId: "ocean" }), deps)
+    expect(deps.persist).toHaveBeenCalledWith(
       expect.objectContaining({
         seasonalEffects: expect.objectContaining({ enabled: false }),
       })
     )
+  })
+})
+
+describe("durable theme packs", () => {
+  const fixture = createDbTestFixture()
+  beforeAll(fixture.initialize)
+  beforeEach(fixture.restore)
+  afterAll(fixture.dispose)
+
+  it("restores one coherent pack and the latest motion preference from the database", async () => {
+    const before = await getSettings()
+    await saveSettings({ motion: { ...DEFAULT_MOTION, reduce: true }, reduceMotion: true })
+    const deps = makeDeps({
+      settings: before,
+      save: async (edit) => {
+        await saveSettings(edit)
+      },
+    })
+    const result = await applyThemePack(
+      makePack({
+        themeId: "ocean",
+        wallpaperId: "aurora",
+        density: "airy",
+        radius: 0.75,
+        motionSpeed: 1.5,
+      }),
+      deps
+    )
+    expect(result.applied).toHaveLength(5)
+    expect(await getSettings()).toMatchObject({
+      activeThemePackId: "demo.pack1",
+      colorTheme: "ocean",
+      activeCustomThemeId: null,
+      background: { enabled: true, activeId: "plugin-demo-aurora" },
+      density: { preset: "airy" },
+      radius: { base: 0.75 },
+      reduceMotion: true,
+      motion: { reduce: true, speed: 1.5 },
+    })
   })
 })

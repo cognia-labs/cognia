@@ -31,6 +31,7 @@ import { checkShareSelectionLimits, type ShareSelectionLimitViolation } from "./
 import {
   recordSharedLink,
   markSharedLinkRevoked,
+  recordDirectRevoke,
   getSharedLinkByCode,
   type SharedLinkRow,
 } from "@/lib/db/shared-links"
@@ -495,7 +496,7 @@ export async function revokeShareLink(
   credentialContext?: PersonalEgressContext
 ): Promise<void> {
   const dbScope = captureDatabaseScope()
-  const { baseUrl, headers } = await resolveShareOwnerRequest(code, endpoint)
+  const { baseUrl, headers, row } = await resolveShareOwnerRequest(code, endpoint)
   dbScope.assertActive()
   const res = await runPersonalEgressOperation(credentialContext ?? {}, () =>
     proxyFetch(`${baseUrl}/v1/share/${encodeURIComponent(code)}`, {
@@ -507,11 +508,12 @@ export async function revokeShareLink(
   if (!res.ok && res.status !== 404) {
     throw new ShareRequestError(res.status, await readShareResponseError(res))
   }
-  if (dbScope.isActive()) {
-    await markSharedLinkRevoked(code, dbScope)
-    if (dbScope.isActive()) {
-      void getPluginEventHooks().dispatchShareLinkRevoke(code)
-    }
+  if (!dbScope.isActive() || (!row && !res.ok)) return
+  const result = row
+    ? await markSharedLinkRevoked(code, dbScope, row.id)
+    : await recordDirectRevoke(dbScope, baseUrl, code)
+  if (result === "revoked" && dbScope.isActive()) {
+    void getPluginEventHooks().dispatchShareLinkRevoke(code)
   }
 }
 

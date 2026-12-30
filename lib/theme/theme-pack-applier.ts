@@ -3,9 +3,7 @@
 // A plugin `themePacks[i]` is a single applyable bundle whose `applies` map
 // references other contributions (a theme, font families, a wallpaper, a
 // density level/preset, radius, motion). `theme-pack-registry.ts` stores the
-// metadata; THIS module resolves one pack into the appearance settings writes
-// + runtime DOM effects, mirroring what the individual appearance tabs do
-// when a user picks each value by hand.
+// metadata. The settings subscriber applies DOM effects after persistence.
 //
 // Deliberately appearance-scoped: `applies.monacoTheme` is NOT applied here —
 // the Monaco editor theme lives in the canvas subsystem, which the appearance
@@ -37,7 +35,7 @@ import {
 import { COLOR_PRESETS } from "@/lib/themes"
 import { BUILT_IN_DESIGNED_THEMES } from "@/lib/themes/built-in-themes"
 import { deriveOppositeVariant } from "@/lib/appearance/derive-variant"
-import { applyDensityPresetVars } from "@/lib/appearance/density-applier"
+import { getDensityPreset } from "@/lib/appearance/density-preset-registry"
 import { pluginThemeColors } from "@/lib/appearance/resolve-app-palette"
 import { THEME_TOKEN_CSS_VARS } from "@/lib/appearance/theme-token-catalog"
 import { COMPONENT_STYLE_REGISTRY } from "@/lib/appearance/component-style-registry"
@@ -86,7 +84,8 @@ export function findOppositePluginTheme(
 export interface ThemePackSettingsSnapshot {
   typographyExt?: Partial<TypographyExtSettings>
   radius?: Partial<RadiusSettings>
-  motion?: { speed?: MotionSpeed }
+  motion?: { speed?: MotionSpeed; reduce?: boolean }
+  reduceMotion?: boolean
   density?: DensitySettings
   customThemes?: CustomTheme[]
   background?: Partial<BackgroundSettings>
@@ -100,13 +99,8 @@ export interface ThemePackApplyDeps {
   settings: ThemePackSettingsSnapshot
   /** Plugin themes registry snapshot (`listPluginThemes()`). */
   pluginThemes: PluginTheme[]
-  /** Partial settings persister (`useSettingsStore.save`). */
-  save: (patch: Record<string, unknown>) => void | Promise<void>
-  setActiveWallpaper: (id: string) => void | Promise<void>
-  setActiveCustomTheme: (id: string | null) => void | Promise<void>
-  createCustomTheme: (seed: Omit<CustomTheme, "id">) => string
-  /** Injected for tests; defaults to the real DOM-var applier. */
-  applyDensityPreset?: (name: string) => boolean
+  save: (edit: (current: ThemePackSettingsSnapshot) => Record<string, unknown>) => Promise<void>
+  hasDensityPreset?: (name: string) => boolean
 }
 
 export interface ThemePackApplyResult {
@@ -137,11 +131,15 @@ function applyThemeId(
   deps: ThemePackApplyDeps,
   patch: Record<string, unknown>
 ): string {
+  const addClone = (seed: Omit<CustomTheme, "id">) => {
+    const id = `customtheme_${crypto.randomUUID()}`
+    patch.customThemes = [...(deps.settings.customThemes ?? []), { ...seed, id }]
+    return id
+  }
   if ((COLOR_PRESETS as readonly string[]).includes(themeId)) {
     patch.colorTheme = themeId
     patch.activeCustomThemeId = null
     patch.activePluginThemeId = null
-    void deps.setActiveCustomTheme(null)
     return "theme:preset"
   }
   const builtIn = BUILT_IN_DESIGNED_THEMES.find(
@@ -155,10 +153,9 @@ function applyThemeId(
     if (existing) {
       patch.activeCustomThemeId = existing.id
       patch.activePluginThemeId = null
-      void deps.setActiveCustomTheme(existing.id)
       return "theme:builtin"
     }
-    const id = deps.createCustomTheme({
+    const id = addClone({
       name: builtIn.name,
       baseVariant: builtIn.baseVariant ?? "dark",
       tokens: builtIn.tokens,
@@ -166,7 +163,6 @@ function applyThemeId(
     })
     patch.activeCustomThemeId = id
     patch.activePluginThemeId = null
-    void deps.setActiveCustomTheme(id)
     return "theme:builtin"
   }
   const pt = deps.pluginThemes.find(
@@ -183,7 +179,6 @@ function applyThemeId(
   if (existing) {
     patch.activeCustomThemeId = existing.id
     patch.activePluginThemeId = null
-    void deps.setActiveCustomTheme(existing.id)
     return "theme:plugin"
   }
   const baseVariant: "light" | "dark" = pt.isDark ? "dark" : "light"
@@ -206,7 +201,7 @@ function applyThemeId(
     [baseVariant]: baseColors,
     [opposite]: oppositeColors,
   } as { light: ThemeColors; dark: ThemeColors }
-  const id = deps.createCustomTheme({
+  const id = addClone({
     name: pt.name,
     baseVariant,
     ...(counterpart ? {} : { derivedVariant: opposite }),
@@ -216,15 +211,24 @@ function applyThemeId(
   })
   patch.activeCustomThemeId = id
   patch.activePluginThemeId = null
-  void deps.setActiveCustomTheme(id)
   return "theme:plugin"
 }
 
-/** Apply a single theme pack. Pure dispatch over `pack.applies` → single batched `deps.save(patch)`. */
-export function applyThemePack(
+export async function applyThemePack(
   pack: RegisteredThemePack,
   deps: ThemePackApplyDeps
-): ThemePackApplyResult {
+): Promise<ThemePackApplyResult> {
+  let plan = planThemePack(pack, deps)
+  if (plan.applied.length) {
+    await deps.save((settings) => {
+      if (settings !== deps.settings) plan = planThemePack(pack, { ...deps, settings })
+      return plan.patch
+    })
+  }
+  return { applied: plan.applied, skipped: plan.skipped }
+}
+
+function planThemePack(pack: RegisteredThemePack, deps: ThemePackApplyDeps) {
   const a = pack.applies
   const applied: string[] = []
   const skipped: Array<{ field: string; reason: string }> = []
@@ -275,26 +279,22 @@ export function applyThemePack(
     // (see wallpaper-bridge.contributionToWallpaper), while built-in `preset-*`
     // ids pass through unchanged.
     const resolvedId = resolvePackWallpaperId(pack, a.wallpaperId)
-    if (a.wallpaperDefaults) {
-      const defaults = a.wallpaperDefaults
-      const nextBackground: BackgroundSettings = {
-        ...DEFAULT_BACKGROUND_SETTINGS,
-        ...(deps.settings.background ?? {}),
-        enabled: true,
-        activeId: resolvedId,
-        activeIds: undefined,
-        ...(defaults.opacity !== undefined
-          ? { opacity: Math.max(0, Math.min(1, defaults.opacity)) }
-          : {}),
-        ...(defaults.blurPx !== undefined
-          ? { blurPx: Math.max(0, Math.min(32, defaults.blurPx)) }
-          : {}),
-        ...(defaults.scope ? { scope: defaults.scope } : {}),
-      }
-      patch.background = nextBackground
-    } else {
-      void deps.setActiveWallpaper(resolvedId)
+    const defaults = a.wallpaperDefaults ?? {}
+    const nextBackground: BackgroundSettings = {
+      ...DEFAULT_BACKGROUND_SETTINGS,
+      ...(deps.settings.background ?? {}),
+      enabled: true,
+      activeId: resolvedId,
+      activeIds: undefined,
+      ...(defaults.opacity !== undefined
+        ? { opacity: Math.max(0, Math.min(1, defaults.opacity)) }
+        : {}),
+      ...(defaults.blurPx !== undefined
+        ? { blurPx: Math.max(0, Math.min(32, defaults.blurPx)) }
+        : {}),
+      ...(defaults.scope ? { scope: defaults.scope } : {}),
     }
+    patch.background = nextBackground
     applied.push("wallpaper")
   }
 
@@ -421,8 +421,8 @@ export function applyThemePack(
       patch.density = nextDensity
       applied.push("density:level")
     } else {
-      const applyPreset = deps.applyDensityPreset ?? applyDensityPresetVars
-      if (applyPreset(a.density)) {
+      const hasPreset = deps.hasDensityPreset ?? getDensityPreset
+      if (hasPreset(a.density)) {
         patch.density = {
           ...DEFAULT_DENSITY,
           ...(deps.settings.density ?? {}),
@@ -445,7 +445,12 @@ export function applyThemePack(
   }
 
   if (a.motionSpeed) {
-    patch.motion = { ...DEFAULT_MOTION, ...(deps.settings.motion ?? {}), speed: a.motionSpeed }
+    patch.motion = {
+      ...DEFAULT_MOTION,
+      ...(deps.settings.motion ?? {}),
+      reduce: deps.settings.motion?.reduce ?? deps.settings.reduceMotion ?? DEFAULT_MOTION.reduce,
+      speed: a.motionSpeed,
+    }
     applied.push("motion")
   }
 
@@ -459,9 +464,5 @@ export function applyThemePack(
     patch.activeThemePackId = `${pack.pluginId}.${pack.id}`
   }
 
-  if (Object.keys(patch).length > 0) {
-    void deps.save(patch)
-  }
-
-  return { applied, skipped }
+  return { applied, skipped, patch }
 }

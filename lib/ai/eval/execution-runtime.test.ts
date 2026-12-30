@@ -167,6 +167,85 @@ describe("scope-owned evaluation execution", () => {
     })
   })
 
+  it("shares an in-flight start from a saved project with the editor without overwriting it", async () => {
+    const { runtime, engine, done } = setup()
+    const stored = project()
+    await getDb().evalProjects.put(stored)
+    const initial = runtime.start(stored.id)
+    expect(runtime.start(stored)).toBe(initial)
+    const id = await initial
+    expect(await getDb().evalProjects.get(stored.id)).toEqual(stored)
+    expect(engine.run).toHaveBeenCalledTimes(1)
+    expect(await runtime.start(stored.id)).toBe(id)
+    expect(engine.run).toHaveBeenCalledTimes(1)
+    done.resolve()
+  })
+
+  it("cancels a pending start on a saved project before enqueueing", async () => {
+    const controller = new AbortController()
+    const { runtime, engine } = setup({
+      loadKey: async () => {
+        controller.abort()
+        return new Uint8Array(32)
+      },
+    })
+    const stored = project()
+    await getDb().evalProjects.put(stored)
+    await expect(runtime.start(stored.id, { signal: controller.signal })).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    expect(await getDb().evalExperiments.count()).toBe(0)
+    expect(engine.run).not.toHaveBeenCalled()
+  })
+
+  it("keeps an interrupted resume paused if cancelled while the transaction reads it", async () => {
+    const id = await seed("paused")
+    const { runtime, engine, done } = setup()
+    const controller = new AbortController()
+    const db = getDb()
+    let reads = 0
+    const interrupt = (row: { id: string } | undefined) => {
+      if (row?.id === id && ++reads === 2) controller.abort()
+      return row
+    }
+    db.evalExperiments.hook("reading", interrupt)
+    try {
+      await expect(runtime.resume(id, controller.signal)).rejects.toMatchObject({
+        name: "AbortError",
+      })
+      expect((await db.evalExperiments.get(id))?.state).toBe("paused")
+      expect(engine.run).not.toHaveBeenCalled()
+    } finally {
+      db.evalExperiments.hook("reading").unsubscribe(interrupt)
+      done.resolve()
+    }
+  })
+
+  it("binds the compatible environment to the saved model even if the timestamp is unchanged", async () => {
+    const db = getDb()
+    const initial = project()
+    await db.evalProjects.put(initial)
+    const { runtime, engine, done } = setup({
+      checkEnvironment: async (checked) => {
+        await db.evalProjects.put({
+          ...checked,
+          variants: checked.variants.map((v) => ({ ...v, modelId: "other-model" })),
+        })
+        return environment
+      },
+    })
+    try {
+      await expect(runtime.start(initial.id, { executionProtocol: null })).rejects.toThrow(
+        /project changed/i
+      )
+      expect(await db.evalExperiments.count()).toBe(0)
+      expect(await db.evalTasks.count()).toBe(0)
+      expect(engine.run).not.toHaveBeenCalled()
+    } finally {
+      done.resolve()
+    }
+  })
+
   it("deduplicates simultaneous starts and keeps execution alive after observer unmount", async () => {
     const { runtime, engine, done, createOrchestrator } = setup()
     const starting = runtime.start(project())

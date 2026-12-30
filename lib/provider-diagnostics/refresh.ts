@@ -365,7 +365,9 @@ export async function runProviderDiagnosticsRefreshClock(
 }
 
 /** Seed missing refresh state rows in Dexie for all enabled providers and balance scripts without resetting existing backoff. */
-export async function ensureProviderDiagnosticsRefreshStates(): Promise<void> {
+export async function ensureProviderDiagnosticsRefreshStates(
+  isCurrent: () => boolean = () => true
+): Promise<void> {
   const settings = await getSettings()
   const now = Date.now()
   const states: ProviderDiagnosticsRefreshState[] = []
@@ -401,7 +403,7 @@ export async function ensureProviderDiagnosticsRefreshStates(): Promise<void> {
       consecutiveFailures: 0,
     })
   }
-  if (states.length === 0) return
+  if (states.length === 0 || !isCurrent()) return
   const db = getDb()
   const table = db.providerDiagnosticsRefreshState
   // Seed only missing sources, atomically. Boot must not undo auth pauses,
@@ -409,7 +411,7 @@ export async function ensureProviderDiagnosticsRefreshStates(): Promise<void> {
   await db.transaction("rw", table, async () => {
     const existing = await table.bulkGet(states.map((state) => state.sourceId))
     const missing = states.filter((_, index) => !existing[index])
-    if (missing.length > 0) await table.bulkAdd(missing)
+    if (missing.length > 0 && isCurrent()) await table.bulkAdd(missing)
   })
 }
 
@@ -477,7 +479,9 @@ export function registerProviderDiagnosticsRefreshExecutor(): void {
 }
 
 /** Register the refresh executor, ensure the interval maintenance task exists, and seed missing source states. */
-export async function installProviderDiagnosticsRefreshSchedule(): Promise<void> {
+export async function installProviderDiagnosticsRefreshSchedule(
+  isCurrent: () => boolean = () => true
+): Promise<void> {
   registerProviderDiagnosticsRefreshExecutor()
   const scheduler = getTaskScheduler()
   const task: CreateScheduledTaskInput = {
@@ -496,6 +500,6 @@ export async function installProviderDiagnosticsRefreshSchedule(): Promise<void>
     createdBy: { kind: "user" },
     tags: [TASK_TAG],
   }
-  await ensureMaintenanceSchedule(scheduler, task)
-  await ensureProviderDiagnosticsRefreshStates()
+  await ensureMaintenanceSchedule(scheduler, task, isCurrent)
+  if (isCurrent()) await ensureProviderDiagnosticsRefreshStates(isCurrent)
 }

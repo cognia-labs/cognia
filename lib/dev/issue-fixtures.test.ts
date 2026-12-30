@@ -159,6 +159,25 @@ describe("createE2EIssueFixtures", () => {
     )
   })
 
+  it("T005 keeps an uncancellable run active until the engine confirms completion", async () => {
+    getIssueRunRegistry().register(bootAdapter())
+    const fixtures = fixturesFor()
+    await fixtures.installFakeRunEngine({ canCancel: false })
+    const issue = await seedIssue("backlog")
+    const run = await startIssueRun({
+      issueId: issue.id,
+      adapterId: AGENT_TASK_RUN_ADAPTER_ID,
+      by: HUMAN,
+      origin: "interactive",
+    })
+    const held = await cancelIssueRun(run.id)
+    expect(held).toMatchObject({ status: "running", stopUnconfirmed: { stopRequested: {} } })
+    expect((await getIssue(issue.id))?.status).toBe("in_progress")
+    await fixtures.finishActiveRun(issue.identifier, "succeeded")
+    expect((await getIssueRun(run.id))?.status).toBe("succeeded")
+    expect((await getIssue(issue.id))?.status).toBe("in_review")
+  })
+
   it("refuses to finish before install, or an identifier nothing has", async () => {
     const fixtures = fixturesFor()
     await expect(fixtures.finishActiveRun("MERC-1", "succeeded")).rejects.toThrow(

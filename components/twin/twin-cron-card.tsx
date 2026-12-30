@@ -10,7 +10,7 @@
  * have to interpret cron syntax themselves.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useMemo, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -26,12 +26,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { getTwin, updateTwin } from "@/lib/db/twins"
 import { describeCronExpression, validateCronExpression } from "@/lib/scheduler/cron-parser"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { syncTwinCronToScheduler, CRON_PRESETS } from "@/lib/twin/cron/cron-bridge"
 import type { ScheduledTask } from "@/types/scheduler"
-import type { TwinCronSettings } from "@cognia/plugin-contract/types/twin/index"
+import type { Twin, TwinCronSettings } from "@cognia/plugin-contract/types/twin/index"
 
 const DEFAULTS: TwinCronSettings = {
   enabled: false,
@@ -40,27 +42,30 @@ const DEFAULTS: TwinCronSettings = {
 }
 
 export function TwinCronCard({ twinId }: { twinId: string }) {
+  const epoch = useActiveDatabaseEpoch()
+  return <TwinCronForm key={`${epoch}:${twinId}`} twinId={twinId} />
+}
+
+function TwinCronForm({ twinId }: { twinId: string }) {
+  const [scope] = useState(captureDatabaseScope)
   const t = useTranslations("twin.cron")
+  const tScheduler = useTranslations("scheduler")
   const tCron = useTranslations("scheduler.cronDescribe")
   const live = useLiveQuery(() => getTwin(twinId), [twinId], undefined)
-  const liveCron = live?.cron ?? DEFAULTS
-  const [draft, setDraft] = useState<TwinCronSettings>(liveCron)
-  const dirtyRef = useRef(false)
+  const [edit, setEdit] = useState<{ row: Twin; cron: TwinCronSettings } | null>(null)
+  const draft = edit?.cron ?? live?.cron ?? DEFAULTS
   const [saving, setSaving] = useState(false)
+  const disabled = !live || saving
   const [savedAt, setSavedAt] = useState<number | null>(null)
   // Track last- and next-trigger times for each side by reading the
   // scheduler row liveQuery — keeps the card in sync without polling.
   const ingestTask = useLiveQuery(() => schedulerDb.getTask(`twin::${twinId}::ingest`), [twinId])
   const distillTask = useLiveQuery(() => schedulerDb.getTask(`twin::${twinId}::distill`), [twinId])
 
-  useEffect(() => {
-    if (dirtyRef.current) return
-    setDraft(liveCron)
-  }, [liveCron])
-
-  const update = (next: TwinCronSettings) => {
-    dirtyRef.current = true
-    setDraft(next)
+  const update = (cron: TwinCronSettings) => {
+    if (!live) return
+    setSavedAt(null)
+    setEdit({ row: edit?.row ?? live, cron })
   }
 
   const ingestPreview = useMemo(
@@ -73,17 +78,28 @@ export function TwinCronCard({ twinId }: { twinId: string }) {
   )
 
   const handleSave = async () => {
+    if (!live || !scope.isActive()) return
+    const { createdAt, updatedAt } = edit?.row ?? live
     setSaving(true)
+    setSavedAt(null)
     try {
-      await updateTwin(twinId, { cron: draft })
+      const saved = await updateTwin(twinId, { cron: draft }, { createdAt, updatedAt })
+      if (!scope.isActive()) return
+      setEdit(null)
+      if (!saved) {
+        toast.error(tScheduler("updateTaskFailed"))
+        return
+      }
       const result = await syncTwinCronToScheduler(twinId, draft)
+      if (!scope.isActive()) return
       if (result.invalidExpressions.length > 0) {
         toast.error(t("invalidExpressions", { items: result.invalidExpressions.join("; ") }))
-      } else {
-        toast.success(t("saved"))
+        return
       }
-      dirtyRef.current = false
+      toast.success(t("saved"))
       setSavedAt(Date.now())
+    } catch {
+      if (scope.isActive()) toast.error(tScheduler("updateTaskFailed"))
     } finally {
       setSaving(false)
     }
@@ -105,6 +121,7 @@ export function TwinCronCard({ twinId }: { twinId: string }) {
         <Switch
           id={`twin-cron-enabled-${twinId}`}
           checked={draft.enabled}
+          disabled={disabled}
           onCheckedChange={(v) => update({ ...draft, enabled: v })}
           data-testid="twin-cron-enabled"
         />
@@ -118,7 +135,7 @@ export function TwinCronCard({ twinId }: { twinId: string }) {
         value={draft.ingestSchedule}
         onChange={(v) => update({ ...draft, ingestSchedule: v })}
         preview={ingestPreview}
-        disabled={!draft.enabled}
+        disabled={disabled || !draft.enabled}
         testid="twin-cron-ingest"
       />
       <CronTriggerInfo task={ingestTask} testid="twin-cron-ingest-info" />
@@ -127,7 +144,7 @@ export function TwinCronCard({ twinId }: { twinId: string }) {
         value={draft.distillSchedule}
         onChange={(v) => update({ ...draft, distillSchedule: v })}
         preview={distillPreview}
-        disabled={!draft.enabled}
+        disabled={disabled || !draft.enabled}
         testid="twin-cron-distill"
       />
       <CronTriggerInfo task={distillTask} testid="twin-cron-distill-info" />
@@ -136,7 +153,7 @@ export function TwinCronCard({ twinId }: { twinId: string }) {
         <Button
           size="sm"
           onClick={() => void handleSave()}
-          disabled={saving}
+          disabled={disabled}
           data-testid="twin-cron-save"
         >
           {saving ? t("busy") : t("save")}

@@ -5,6 +5,8 @@
  */
 
 import "fake-indexeddb/auto"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
+import type { ScheduledTask } from "@/types/scheduler"
 import { syncTwinCronToScheduler, CRON_PRESETS } from "./cron-bridge"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import {
@@ -25,6 +27,68 @@ beforeEach(async () => {
 afterEach(() => stopTaskScheduler())
 
 describe("syncTwinCronToScheduler", () => {
+  it.each(["create", "delete"] as const)(
+    "T006 T033 stops before the second %s when the first receipt crosses account epochs",
+    async (action) => {
+      const cron = { enabled: true, ingestSchedule: "0 * * * *", distillSchedule: "0 3 * * *" }
+      if (action === "delete") await syncTwinCronToScheduler("stale", cron)
+      const scheduler = getTaskScheduler()
+      const reactivate = () => {
+        activateAccountDatabase("other-twin-owner")
+        clearAccountDatabaseSelection()
+      }
+      const operation =
+        action === "delete"
+          ? jest.spyOn(scheduler, "deleteTask").mockImplementationOnce(async () => {
+              reactivate()
+              return true
+            })
+          : jest.spyOn(scheduler, "createTask").mockImplementationOnce(async (task) => {
+              reactivate()
+              return task as ScheduledTask
+            })
+      try {
+        await expect(
+          syncTwinCronToScheduler("stale", action === "delete" ? undefined : cron)
+        ).rejects.toMatchObject({ code: "database_scope_changed" })
+        expect(operation).toHaveBeenCalledTimes(1)
+      } finally {
+        operation.mockRestore()
+      }
+    }
+  )
+
+  it.each(["update", "delete"] as const)(
+    "T033 rejects a same-ID replacement before a managed %s",
+    async (action) => {
+      const cron = { enabled: true, ingestSchedule: "0 * * * *", distillSchedule: "" }
+      await syncTwinCronToScheduler("edited", cron)
+      const scheduler = getTaskScheduler()
+      const id = "twin::edited::ingest"
+      const replace = () => schedulerDb.mutateTask(id, () => ({ payload: { name: "new" } }))
+      const update = scheduler.updateTask.bind(scheduler)
+      const remove = scheduler.deleteTask.bind(scheduler)
+      const operation =
+        action === "delete"
+          ? jest.spyOn(scheduler, "deleteTask").mockImplementationOnce(async (...args) => {
+              await replace()
+              return remove(...args)
+            })
+          : jest.spyOn(scheduler, "updateTask").mockImplementationOnce(async (...args) => {
+              await replace()
+              return update(...args)
+            })
+      try {
+        await expect(
+          syncTwinCronToScheduler("edited", action === "delete" ? undefined : cron)
+        ).rejects.toMatchObject({ code: "MAINTENANCE_IDENTITY_COLLISION" })
+        expect((await schedulerDb.getTask(id))?.payload).toEqual({ name: "new" })
+      } finally {
+        operation.mockRestore()
+      }
+    }
+  )
+
   it("arms, retimes and disarms the live clock without restarting", async () => {
     const arm = jest.spyOn(driver, "arm")
     await syncTwinCronToScheduler("live", {

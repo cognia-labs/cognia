@@ -25,6 +25,7 @@
 // stay free of a zustand import on the write path. `lib/usage/cost-budget-runtime.ts`
 // installs the production sink at boot.
 
+import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
 import {
   buildCostDailyId,
@@ -405,7 +406,14 @@ export async function retractUsageRows(
     )
     removed = rows.length
   })
-  for (const daily of dailies) pushToMirror(daily)
+  const publish = () => {
+    for (const daily of dailies) pushToMirror(daily)
+  }
+  let enclosing = Dexie.currentTransaction
+  if (enclosing) {
+    while (enclosing.parent) enclosing = enclosing.parent
+    enclosing.on("complete", () => Dexie.ignoreTransaction(publish))
+  } else publish()
   return { removed }
 }
 

@@ -119,6 +119,51 @@ function makeDeps(): RunConfiguredDeps {
 }
 
 describe("runEvalService", () => {
+  it("rejects an empty subset before approval or execution", async () => {
+    const deps = makeDeps()
+    const reviewPlan = jest.fn()
+    const build = jest.spyOn(deps, "buildTarget")
+    const save = jest.spyOn(deps, "saveRun")
+    await expect(
+      runEvalService({
+        datasetId: "d1",
+        appSettings: null,
+        deps,
+        reviewPlan,
+        config: {
+          targets: [{ kind: "chat", label: "t", model: "m" }],
+          scorerIds: [],
+          k: 1,
+          subset: { split: "missing" },
+        },
+      })
+    ).rejects.toThrow(/no.*cases/i)
+    expect(reviewPlan).not.toHaveBeenCalled()
+    expect(build).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it("allows review of the pinned sample and available scorers before an attempt is reserved", async () => {
+    const deps = makeDeps()
+    const build = jest.spyOn(deps, "buildTarget")
+    const save = jest.spyOn(deps, "saveRun")
+    const reviewPlan = jest.fn(async () => {
+      throw new Error("declined")
+    })
+    await expect(
+      runEvalService({
+        datasetId: "d1",
+        config: { targets: [{ kind: "chat", label: "t", model: "m" }], scorerIds: [], k: 10 },
+        appSettings: null,
+        deps,
+        reviewPlan,
+      })
+    ).rejects.toThrow("declined")
+    expect(reviewPlan).toHaveBeenCalledWith({ caseCount: 2, k: 10, scorerIds: ["assertion"] })
+    expect(build).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it.each(["handwritten", "synthetic"] as const)(
     "keeps %s prompts and grading intact",
     async (source) => {

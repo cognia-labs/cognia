@@ -145,7 +145,9 @@ export async function registerHarnessEvolutionSweepExecutor(): Promise<void> {
 }
 
 /** Register the executor and make sure exactly one sweep task exists. */
-export async function installHarnessEvolutionSweepSchedule(): Promise<void> {
+export async function installHarnessEvolutionSweepSchedule(
+  isCurrent?: () => boolean
+): Promise<void> {
   await registerHarnessEvolutionSweepExecutor()
   const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
   const scheduler = getTaskScheduler()
@@ -166,5 +168,5 @@ export async function installHarnessEvolutionSweepSchedule(): Promise<void> {
     createdBy: { kind: "user" },
     tags: [HARNESS_EVOLUTION_SWEEP_TAG],
   }
-  await ensureMaintenanceSchedule(scheduler, task)
+  await ensureMaintenanceSchedule(scheduler, task, isCurrent)
 }

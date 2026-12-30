@@ -71,6 +71,7 @@ export function measureRange(name: string, startTime: number, endTime: number): 
       name.startsWith("view:") ||
       name.startsWith("chat:dispatch:") ||
       name.startsWith("react:") ||
+      name.startsWith("plugin:") ||
       name.startsWith("boot:")
     ) {
       const count = timelineCounts.get(fullName) ?? 0

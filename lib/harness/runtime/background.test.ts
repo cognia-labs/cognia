@@ -145,3 +145,17 @@ it("installs the background sweep as a silent managed singleton", async () => {
     })
   )
 })
+
+it("abandons the sweep install if the account changes while reading tasks", async () => {
+  const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+  let current = true
+  const getAllTasks = jest.fn(async () => {
+    current = false
+    return []
+  })
+  const createTask = jest.fn()
+  jest.mocked(getTaskScheduler).mockReturnValue({ getAllTasks, createTask } as never)
+  await installHarnessEvolutionSweepSchedule(() => current)
+  expect(getAllTasks).toHaveBeenCalledTimes(1)
+  expect(createTask).not.toHaveBeenCalled()
+})

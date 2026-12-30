@@ -12,6 +12,7 @@ jest.mock("@/lib/retrieval/ingest/deps", () => ({
 }))
 
 import { dropTwinVectorCollection, persistChunks } from "./persist"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createTwinChunk, listTwinChunksBySource } from "@/lib/db/twin-chunks"
 import { createTwinSource } from "@/lib/db/twin-sources"
@@ -440,6 +441,19 @@ it("cannot recreate a deleted source after the remote write completes", async ()
 })
 
 describe("dropTwinVectorCollection", () => {
+  it("T006 never drops vectors from a store resolved after reactivation", async () => {
+    const deleteCollection = jest.fn()
+    mockBuildIngestDeps.mockImplementationOnce(async () => {
+      activateAccountDatabase("other-vector-owner")
+      clearAccountDatabaseSelection()
+      return { vectorBackend: "native", cleanupStore: { deleteCollection } }
+    })
+    await expect(dropTwinVectorCollection("twin_a")).rejects.toMatchObject({
+      code: "database_scope_changed",
+    })
+    expect(deleteCollection).not.toHaveBeenCalled()
+  })
+
   it("drops the twin's collection from the configured store, without embedding credentials", async () => {
     const deleteCollection = jest.fn(async () => undefined)
     mockBuildIngestDeps.mockResolvedValueOnce({

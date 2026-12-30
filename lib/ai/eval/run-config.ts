@@ -84,12 +84,22 @@ export async function loadRunDataset(datasetId: string, deps: RunConfiguredDeps)
   return { dataset, version, cases: await deps.loadCases(datasetId) }
 }
 
+export function resolveConfiguredScorers(config: EvalRunConfig, allScorers: Scorer[]) {
+  if (config.collectOnly) return []
+  const scorers = selectScorers(allScorers, config.scorerIds)
+  if (config.scorerIds.length && !scorers.length) {
+    throw new Error(`No selected scorer is available: ${config.scorerIds.join(", ")}`)
+  }
+  return scorers
+}
+
 export async function runConfiguredEval(
   datasetId: string,
   config: EvalRunConfig,
   deps: RunConfiguredDeps,
   signal?: AbortSignal
 ): Promise<EvalReport[]> {
+  const scorers = resolveConfiguredScorers(config, deps.allScorers)
   const { dataset, version, cases: allCases } = await loadRunDataset(datasetId, deps)
   if (!config.targets.length) throw new Error("Evaluation requires at least one target")
   const cases = filterCases(allCases, config.subset)
@@ -99,7 +109,6 @@ export async function runConfiguredEval(
   if (unsupported && cases.some((row) => row.contentParts?.some((part) => part.type === "asset")))
     throw new Error(`${unsupported.kind} evaluation does not support asset content`)
   const k = Math.max(1, Math.floor(config.k || 1))
-  const scorers = config.collectOnly ? [] : selectScorers(deps.allScorers, config.scorerIds)
 
   const reports: EvalReport[] = []
   for (const spec of config.targets) {

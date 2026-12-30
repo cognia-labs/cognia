@@ -17,6 +17,7 @@ import type {
 import { ProviderHealth } from "@cognia/web-search/provider-health"
 import { isMarkedMcpUnauthorized } from "@cognia/agent-contracts/mcp-oauth"
 import { getDb } from "@/lib/db/schema"
+import { getActiveManagedMcpConnection } from "@/lib/db/external-services"
 import { isTauri } from "@/lib/tauri"
 import { fingerprintMcpDefinition } from "./server-definition"
 import {
@@ -487,13 +488,13 @@ export class McpRuntimeGateway {
   ): Promise<RuntimeDiscoveryResult> {
     const startedAt = this.now()
     try {
-      await this.authorize({ ...input, toolName: "tools/list" }, false)
+      const revision = await this.authorize({ ...input, toolName: "tools/list" }, false)
       const fingerprint = runtimeFingerprint(input.server)
       const cacheId = `${input.server.id}:${fingerprint}`
       const cached = await readCapabilityCache(cacheId, this.now())
       if (cached) {
         this.bumpMetric("capabilityCacheHits")
-        await projectManagedCapabilities(input.server, cached)
+        await projectManagedCapabilities(input.server, cached, revision)
         void auditOutbound(input, startedAt, this.now(), undefined, "discover", "capabilities/list")
         return { ...cached, cacheHit: true }
       }
@@ -527,8 +528,8 @@ export class McpRuntimeGateway {
         expiresAt: this.now() + this.capabilityTtlMs,
         updatedAt: this.now(),
       }
-      await writeCapabilityCache(row)
-      await projectManagedCapabilities(input.server, row)
+      await writeCapabilityCache(input.server, row, revision)
+      await projectManagedCapabilities(input.server, row, revision)
       void auditOutbound(input, startedAt, this.now(), undefined, "discover", "capabilities/list")
       return { tools: row.tools, resources: row.resources, prompts: row.prompts, cacheHit: false }
     } catch (error) {
@@ -569,7 +570,7 @@ export class McpRuntimeGateway {
 
   /** Close every warm lease for `serverId`, in all scopes (trust revoked or server disabled). */
   async closeServer(serverId: string): Promise<void> {
-    await this.closeLeases((entry) => entry.serverId === serverId)
+    const closing = this.closeLeases((entry) => entry.serverId === serverId)
     try {
       const { unregisterMcpChatSurfaces } =
         await import("@/lib/external-services/providers/mcp-chat")
@@ -577,6 +578,7 @@ export class McpRuntimeGateway {
     } catch {
       // Best-effort: chat surfaces may not be loaded in bare CLI/test harnesses.
     }
+    await closing
   }
 
   /** Re-sync cached `@resource` / `/mcp__*` chat surfaces when a server becomes runnable. */
@@ -608,9 +610,18 @@ export class McpRuntimeGateway {
    * (exact, glob and portable deny policies) are enforced here as well; the
    * transport only sees the server, never which tool is being called.
    */
-  private async authorize(input: RuntimeInvokeInput, toolCall: boolean): Promise<void> {
+  private async authorize(
+    input: RuntimeInvokeInput,
+    toolCall: boolean
+  ): Promise<string | undefined> {
     const denial = gatewayDenial(input, toolCall, this.now())
-    if (!denial) return
+    if (!denial) {
+      if (!input.server.managedBy) return
+      const connection = await getActiveManagedMcpConnection(input.server)
+      if (connection) return connection.updatedAt
+      await this.closeServer(input.server.id)
+      throw new Error("MCP execution deny: managed service connection unavailable")
+    }
     if (denial.revoke === "server") await this.closeServer(input.server.id)
     else if (denial.revoke === "scope") {
       // Not `reconnect`: a policy refusal says nothing about server health,
@@ -869,7 +880,7 @@ export async function recordMcpCapabilities(
 ): Promise<void> {
   const now = Date.now()
   const fingerprint = runtimeFingerprint(server)
-  await writeCapabilityCache({
+  await writeCapabilityCache(server, {
     id: `${server.id}:${fingerprint}`,
     serverId: server.id,
     fingerprint,
@@ -879,7 +890,7 @@ export async function recordMcpCapabilities(
     expiresAt: now + ttlMs,
     updatedAt: now,
   })
-  await projectChatCapabilities(server, capabilities)
+  await projectManagedCapabilities(server, capabilities)
 }
 
 async function projectChatCapabilities(
@@ -903,9 +914,28 @@ async function readCapabilityCache(id: string, now: number): Promise<McpCapabili
   }
 }
 
-async function writeCapabilityCache(row: McpCapabilityCacheRow): Promise<void> {
+async function writeCapabilityCache(
+  server: McpServer,
+  row: McpCapabilityCacheRow,
+  revision?: string
+): Promise<void> {
   try {
-    await getDb().mcpCapabilityCache.put(row)
+    const db = getDb()
+    if (server.managedBy) {
+      const written = await db.transaction(
+        "rw",
+        db.serviceConnections,
+        db.mcpCapabilityCache,
+        async () => {
+          if (!(await getActiveManagedMcpConnection(server, revision))) return false
+          await db.mcpCapabilityCache.put(row)
+          return true
+        }
+      )
+      if (!written) return
+    } else {
+      await db.mcpCapabilityCache.put(row)
+    }
     // Mirror the tool names onto the synced summary. The capability cache is
     // host-local, so a paired client would otherwise see a server with no
     // tools and nothing to toggle.
@@ -921,13 +951,14 @@ async function writeCapabilityCache(row: McpCapabilityCacheRow): Promise<void> {
 
 async function projectManagedCapabilities(
   server: McpServer,
-  row: Pick<McpCapabilityCacheRow, "tools" | "resources" | "prompts">
+  row: Pick<McpCapabilityCacheRow, "tools" | "resources" | "prompts">,
+  revision?: string
 ): Promise<void> {
-  await projectChatCapabilities(server, row)
-  if (!server.managedBy) return
+  if (!server.managedBy) return projectChatCapabilities(server, row)
   try {
     const { projectManagedMcpCapabilities } = await import("@/lib/external-services/providers/mcp")
-    projectManagedMcpCapabilities(server, row)
+    if (await getActiveManagedMcpConnection(server, revision))
+      projectManagedMcpCapabilities(server, row)
   } catch {
     // The service may be disabled while discovery is completing. Its native
     // MCP cache stays valid, but no catalog route is published without a live

@@ -1,3 +1,4 @@
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { getTwinSource, deleteTwinSource } from "@/lib/db/twin-sources"
 import { listTwinChunksBySource, listTwinChunksByTwin } from "@/lib/db/twin-chunks"
 import { getTwin, deleteTwin, resetTwinEmbeddingIndex, type DeleteTwinResult } from "@/lib/db/twins"
@@ -45,8 +46,12 @@ const defaultDeps: TwinLifecycleDeps = {
   cancelJob,
   syncCron: syncTwinCronToScheduler,
   // The memory module retires the twin's namespace; without it there is none.
-  invalidateMemories: async (twinId) =>
-    (await loadPort("memory-namespaces"))?.invalidateTwinNamespace(twinId) ?? 0,
+  invalidateMemories: async (twinId) => {
+    const scope = captureDatabaseScope()
+    const memory = await loadPort("memory-namespaces")
+    scope.assertActive()
+    return memory?.invalidateTwinNamespace(twinId) ?? 0
+  },
   deleteTwinRows: deleteTwin,
   resetIndexRows: resetTwinEmbeddingIndex,
   enqueueIngest: enqueueIngestJob,
@@ -120,53 +125,46 @@ export async function removeTwin(
   twinId: string,
   deps: TwinLifecycleDeps = defaultDeps
 ): Promise<TwinLifecycleResult<DeleteTwinResult>> {
-  if (!(await deps.getTwin(twinId))) return { ok: true, removed: false }
+  const scope = captureDatabaseScope()
+  let stage: TwinLifecycleStage = "database"
   try {
+    if (!(await deps.getTwin(twinId))) return { ok: true, removed: false }
+    scope.assertActive()
+    stage = "scheduler"
     const activeJobs = await deps.listActiveJobs(twinId)
+    scope.assertActive()
     await Promise.all(activeJobs.map((job) => deps.cancelJob(job.id, "twin deleted")))
+    scope.assertActive()
     await deps.syncCron(twinId, undefined)
-  } catch (error) {
-    return {
-      ok: false,
-      removed: false,
-      stage: "scheduler",
-      error: error instanceof Error ? error.message : String(error),
+    scope.assertActive()
+
+    stage = "database"
+    const chunks = await deps.listTwinChunks(twinId)
+    scope.assertActive()
+    const storeResult = await resolveStore(deps)
+    if (!storeResult.ok) return storeResult
+    stage = "vector-store"
+    if (storeResult.value) {
+      const collections = new Set(chunks.map((chunk) => chunk.vectorCollection))
+      collections.add(vectorCollectionName(twinId))
+      for (const collection of collections) {
+        scope.assertActive()
+        await storeResult.value.deleteCollection(collection)
+      }
     }
-  }
-  const chunks = await deps.listTwinChunks(twinId)
-  const storeResult = await resolveStore(deps)
-  if (!storeResult.ok) return storeResult
-  const collections = new Set(chunks.map((chunk) => chunk.vectorCollection))
-  collections.add(vectorCollectionName(twinId))
-  try {
-    if (storeResult.value)
-      for (const collection of collections) await storeResult.value.deleteCollection(collection)
-  } catch (error) {
-    return {
-      ok: false,
-      removed: false,
-      stage: "vector-store",
-      error: error instanceof Error ? error.message : String(error),
-    }
-  }
-  try {
+
+    stage = "memory"
+    scope.assertActive()
     await deps.invalidateMemories(twinId)
-  } catch (error) {
-    return {
-      ok: false,
-      removed: false,
-      stage: "memory",
-      error: error instanceof Error ? error.message : String(error),
-    }
-  }
-  try {
+    stage = "database"
+    scope.assertActive()
     const value = await deps.deleteTwinRows(twinId, { skipExternalCleanup: true })
     return { ok: true, removed: true, value }
   } catch (error) {
     return {
       ok: false,
       removed: false,
-      stage: "database",
+      stage,
       error: error instanceof Error ? error.message : String(error),
     }
   }

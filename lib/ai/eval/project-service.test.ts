@@ -67,6 +67,29 @@ describe("EvalProjectService v2", () => {
     await saveEvalProject(project())
   })
 
+  it("rolls back both the draft and the pending queue when cancelled during insertion", async () => {
+    const db = getDb()
+    const controller = new AbortController()
+    const stop = () => controller.abort()
+    db.evalTasks.hook("creating", stop)
+    try {
+      const service = new EvalProjectService()
+      await expect(
+        service.start("project-1", {
+          appVersion: "1",
+          scorerVersions: {},
+          randomSeed: 1,
+          environmentCompatibility: environment,
+          signal: controller.signal,
+        })
+      ).rejects.toMatchObject({ name: "AbortError" })
+      expect(await db.evalExperiments.count()).toBe(0)
+      expect(await db.evalTasks.count()).toBe(0)
+    } finally {
+      db.evalTasks.hook("creating").unsubscribe(stop)
+    }
+  })
+
   it("preflights and atomically queues every stage-one variant × holdout case", async () => {
     let id = 0
     const service = new EvalProjectService({ now: () => 100, newId: () => `id-${id++}` })

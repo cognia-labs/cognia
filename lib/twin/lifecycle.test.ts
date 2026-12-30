@@ -1,3 +1,4 @@
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { rebuildTwinIndex, removeTwin, removeTwinSource } from "./lifecycle"
 
 it("loads lifecycle operations without starting the ingest worker graph", () => {
@@ -116,6 +117,37 @@ it("stops jobs and cron, removes collections, then deletes Twin rows", async () 
   expect(d.value.deleteTwinRows).toHaveBeenCalledWith("twin-1", {
     skipExternalCleanup: true,
   })
+})
+
+it.each([
+  "getTwin",
+  "listActiveJobs",
+  "cancelJob",
+  "syncCron",
+  "listTwinChunks",
+  "getRetrieval",
+  "invalidateMemories",
+] as const)("T006 stops Twin removal after the account changes during %s", async (phase) => {
+  const d = deps()
+  const interrupted = {
+    ...d.value,
+    [phase]: async () => {
+      const value = await d.value[phase]()
+      activateAccountDatabase("other-twin-scope")
+      clearAccountDatabaseSelection()
+      return value
+    },
+  }
+  await expect(removeTwin("twin-1", interrupted as never)).resolves.toMatchObject({
+    ok: false,
+    removed: false,
+  })
+  if (phase === "getTwin" || phase === "listActiveJobs")
+    expect(d.value.cancelJob).not.toHaveBeenCalled()
+  if (["getTwin", "listActiveJobs", "cancelJob"].includes(phase))
+    expect(d.value.syncCron).not.toHaveBeenCalled()
+  if (phase !== "invalidateMemories") expect(d.store.deleteCollection).not.toHaveBeenCalled()
+  expect(d.value.deleteTwinRows).not.toHaveBeenCalled()
 })
 
 it("retains Twin rows when memory invalidation fails", async () => {

@@ -37,6 +37,9 @@ import { recoverEvalQueueOnStartup } from "./recovery"
 import { createEvalReviewService, type EvalReviewService } from "./review-service"
 
 export interface EvalRuntimeStartOptions {
+  verified?: Awaited<ReturnType<EvalProjectService["verifiedPreflight"]>>
+  /** Only applies before the durable execution has been handed to the owner. */
+  signal?: AbortSignal
   /** Omit to use balanced Agent runs or adaptive model runs; null opts into adaptive. */
   executionProtocol?: EvalExperimentManifest["executionProtocol"] | null
   /** Explicit reproducible seed, otherwise generated from the platform crypto source. */
@@ -227,25 +230,49 @@ export class EvalExecutionRuntime {
     this.runs.set(id, running)
   }
 
-  start(project: EvalProject, options: EvalRuntimeStartOptions = {}): Promise<string> {
+  start(input: EvalProject | string, options: EvalRuntimeStartOptions = {}): Promise<string> {
     this.assertActive()
-    const existing = this.starts.get(project.id)
+    options.signal?.throwIfAborted()
+    const id = typeof input === "string" ? input : input.id
+    const existing = this.starts.get(id)
     if (existing) return existing
-    const starting = this.startOnce(project, options).finally(() => this.starts.delete(project.id))
-    this.starts.set(project.id, starting)
+    const starting = this.startOnce(
+      typeof input === "string" ? input : structuredClone(input),
+      options
+    ).finally(() => this.starts.delete(id))
+    this.starts.set(id, starting)
     return starting
   }
 
-  private async startOnce(project: EvalProject, options: EvalRuntimeStartOptions): Promise<string> {
+  private async startOnce(
+    input: EvalProject | string,
+    options: EvalRuntimeStartOptions
+  ): Promise<string> {
     this.controls++
     try {
       if (!(await this.own())) throw new Error("Another window owns evaluation execution")
-      const engine = await this.createEngine(project.mode)
-      const environment = await (
-        this.options.checkEnvironment ?? checkEvalEnvironmentCompatibility
-      )(project)
+      const project =
+        typeof input === "string" ? await this.options.db.evalProjects.get(input) : input
       this.assertActive()
-      await this.options.db.evalProjects.put({ ...project, updatedAt: Date.now() })
+      options.signal?.throwIfAborted()
+      if (!project) throw new Error(`Evaluation project ${input} not found`)
+      const engine = await this.createEngine(project.mode)
+      options.signal?.throwIfAborted()
+      if (
+        options.verified &&
+        options.verified.projectRevision !== (await digestEvalDependency(project))
+      ) {
+        throw new Error("Evaluation project changed during preflight")
+      }
+      const environment =
+        options.verified?.environmentCompatibility ??
+        (await (this.options.checkEnvironment ?? checkEvalEnvironmentCompatibility)(project))
+      this.assertActive()
+      options.signal?.throwIfAborted()
+      if (typeof input !== "string") {
+        project.updatedAt = Date.now()
+        await this.options.db.evalProjects.put(project)
+      }
       this.assertActive()
       const active = await this.options.db.evalExperiments
         .where("projectId")
@@ -253,18 +280,22 @@ export class EvalExecutionRuntime {
         .filter((row) => ["queued", "running", "paused"].includes(row.state))
         .first()
       this.assertActive()
+      options.signal?.throwIfAborted()
       if (active) {
         if (!this.runs.has(active.id)) {
           if (active.state === "running")
             await recoverInterruptedEvalWork(active.id, this.persistence)
           const current = await this.options.db.evalExperiments.get(active.id)
           this.assertActive()
+          options.signal?.throwIfAborted()
           if (current?.state === "queued") this.launch(active.id, engine)
         }
         return active.id
       }
-      const experiment = await this.projectService.start(project.id, {
+      const startOptions: Parameters<EvalProjectService["start"]>[1] = {
         appVersion: APP_VERSION,
+        checkedProject: project,
+        signal: options.signal,
         scorerVersions: {
           ...Object.fromEntries(
             deterministicScorers().map((scorer) => [scorer.id, String(SCORING_VERSION)])
@@ -298,8 +329,15 @@ export class EvalExecutionRuntime {
               ? { kind: "balanced", repetitions: 3, outerConcurrency: 1 }
               : undefined
             : (options.executionProtocol ?? undefined),
-      })
+      }
       this.assertActive()
+      options.signal?.throwIfAborted()
+      const experiment = await this.projectService.start(project.id, startOptions)
+      this.assertActive()
+      if (options.signal?.aborted) {
+        await this.projectService.cancel(experiment.id)
+        options.signal.throwIfAborted()
+      }
       this.launch(experiment.id, engine)
       return experiment.id
     } finally {
@@ -308,19 +346,20 @@ export class EvalExecutionRuntime {
     }
   }
 
-  resume(id: string): Promise<void> {
+  resume(id: string, signal?: AbortSignal): Promise<void> {
     this.assertActive()
+    signal?.throwIfAborted()
     const existing = this.resumes.get(id)
     if (existing) return existing
-    const resuming = this.resumeOnce(id).finally(() => this.resumes.delete(id))
+    const resuming = this.resumeOnce(id, signal).finally(() => this.resumes.delete(id))
     this.resumes.set(id, resuming)
     return resuming
   }
 
-  private async resumeOnce(id: string): Promise<void> {
+  private async resumeOnce(id: string, signal?: AbortSignal): Promise<void> {
     const currentRun = this.runs.get(id)
     if (currentRun) {
-      await this.projectService.resume(id)
+      await this.projectService.resume(id, signal)
       this.assertActive()
       // A loop may already have observed pause before resume persisted queued.
       // Once that loop exits, restart only if work still needs a runner.
@@ -343,9 +382,11 @@ export class EvalExecutionRuntime {
       if (["completed", "cancelled", "failed"].includes(experiment.state)) return
       const engine = await this.createEngine(experiment.manifest.mode)
       this.assertActive()
+      signal?.throwIfAborted()
       if (experiment.state === "running") await recoverInterruptedEvalWork(id, this.persistence)
       this.assertActive()
-      await this.projectService.resume(id)
+      signal?.throwIfAborted()
+      await this.projectService.resume(id, signal)
       this.assertActive()
       this.launch(id, engine)
     } finally {

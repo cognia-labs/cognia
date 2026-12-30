@@ -34,6 +34,13 @@ import {
   runProviderDiagnosticsRefreshClock,
 } from "./refresh"
 
+const refreshTask = {
+  type: "provider-diagnostics-refresh",
+  createdAt: new Date("2026-12-01T00:00:00.000Z"),
+  updatedAt: new Date("2026-12-01T02:00:00.000Z"),
+  definitionRevision: "refresh-schedule",
+}
+
 const STATE: ProviderDiagnosticsRefreshState = {
   sourceId: "provider-balance:stepfun:primary",
   providerId: "stepfun",
@@ -323,7 +330,7 @@ describe("refresh executor registration", () => {
     jest.mocked(getTaskScheduler).mockReturnValue({
       getAllTasks: async () => {
         order.push("read-schedule")
-        return [{ id: "existing", type: "provider-diagnostics-refresh", notification: {} }]
+        return [{ ...refreshTask, id: "existing", notification: {} }]
       },
       updateTask: jest.fn().mockResolvedValue(undefined),
     } as never)
@@ -331,6 +338,83 @@ describe("refresh executor registration", () => {
     await installProviderDiagnosticsRefreshSchedule()
 
     expect(order).toEqual(["register", "read-schedule"])
+  })
+})
+
+describe("diagnostics maintenance cancellation", () => {
+  const { DEFAULTS } = jest.requireActual<typeof import("@/lib/db/settings")>("@/lib/db/settings")
+  const settings = {
+    ...DEFAULTS,
+    providerSettings: { stepfun: { providerId: "stepfun", enabled: true, defaultModel: "test" } },
+  }
+  const getAllTasks = jest.fn<Promise<never[]>, []>()
+  const createTask = jest.fn()
+
+  beforeEach(async () => {
+    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    await getDb().providerDiagnosticsRefreshState.clear()
+    jest.mocked(getSettings).mockResolvedValue(settings)
+    getAllTasks.mockResolvedValue([])
+    jest.mocked(getTaskScheduler).mockReturnValue({ getAllTasks, createTask } as never)
+  })
+
+  afterEach(async () => {
+    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    jest.restoreAllMocks()
+    jest.mocked(getSettings).mockResolvedValue({ ...DEFAULTS, providerSettings: {} })
+    jest.mocked(getTaskScheduler).mockReset()
+    await getDb().providerDiagnosticsRefreshState.clear()
+  })
+
+  it("skips schedule creation and settings reads if ownership changes during lookup", async () => {
+    let current = true
+    getAllTasks.mockImplementationOnce(async () => {
+      current = false
+      return []
+    })
+
+    await installProviderDiagnosticsRefreshSchedule(() => current)
+
+    expect(getAllTasks).toHaveBeenCalledTimes(1)
+    expect(createTask).not.toHaveBeenCalled()
+    expect(getSettings).not.toHaveBeenCalled()
+  })
+
+  it("skips the state lookup if ownership changes while reading settings", async () => {
+    const table = getDb().providerDiagnosticsRefreshState
+    const read = jest.spyOn(table, "bulkGet")
+    let current = true
+    jest.mocked(getSettings).mockImplementationOnce(async () => {
+      current = false
+      return settings
+    })
+
+    await installProviderDiagnosticsRefreshSchedule(() => current)
+
+    expect(getSettings).toHaveBeenCalledTimes(1)
+    expect(read).not.toHaveBeenCalled()
+    expect(await table.count()).toBe(0)
+  })
+
+  it("leaves missing states for the next owner when cancelled during the Dexie lookup", async () => {
+    const table = getDb().providerDiagnosticsRefreshState
+    const bulkGet = table.bulkGet.bind(table)
+    let current = true
+    const read = jest.spyOn(table, "bulkGet").mockImplementationOnce((keys) => {
+      const pending = bulkGet(keys)
+      current = false
+      return pending
+    })
+
+    await installProviderDiagnosticsRefreshSchedule(() => current)
+
+    expect(read).toHaveBeenCalledWith(["provider-reachability:stepfun"])
+    expect(await table.count()).toBe(0)
+    await installProviderDiagnosticsRefreshSchedule(() => true)
+    expect(await table.get("provider-reachability:stepfun")).toMatchObject({
+      providerId: "stepfun",
+      status: "scheduled",
+    })
   })
 })
 
@@ -355,8 +439,8 @@ describe("diagnostics schedule reminders", () => {
     jest.mocked(getTaskScheduler).mockReturnValue({
       getAllTasks: async () => [
         {
+          ...refreshTask,
           id: "legacy",
-          type: "provider-diagnostics-refresh",
           notification: { channels: ["desktop"], onError: true },
         },
       ],
@@ -364,7 +448,15 @@ describe("diagnostics schedule reminders", () => {
     } as never)
     await installProviderDiagnosticsRefreshSchedule()
     expect(updateTask).toHaveBeenCalledTimes(1)
-    expect(updateTask).toHaveBeenCalledWith("legacy", { notification: { dueReminder: false } })
+    expect(updateTask).toHaveBeenCalledWith(
+      "legacy",
+      { notification: { dueReminder: false } },
+      {
+        expectedCreatedAt: refreshTask.createdAt.toISOString(),
+        expectedUpdatedAt: refreshTask.updatedAt.toISOString(),
+        expectedDefinitionRevision: refreshTask.definitionRevision,
+      }
+    )
   })
 
   it("keeps an explicit due reminder opt-in", async () => {
@@ -373,8 +465,8 @@ describe("diagnostics schedule reminders", () => {
     jest.mocked(getTaskScheduler).mockReturnValue({
       getAllTasks: async () => [
         {
+          ...refreshTask,
           id: "opted-in",
-          type: "provider-diagnostics-refresh",
           notification: { channels: ["desktop"], onError: true, dueReminder: true },
         },
       ],

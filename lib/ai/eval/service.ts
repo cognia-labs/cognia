@@ -15,6 +15,7 @@ import {
   loadRunDataset,
   filterCases,
   runConfiguredEval,
+  resolveConfiguredScorers,
   type RunConfiguredDeps,
 } from "./run-config"
 import { buildConfiguredRunDeps } from "./browser-deps"
@@ -58,6 +59,7 @@ export interface RunEvalServiceInput {
   forceDeterministic?: boolean
   signal?: AbortSignal
   onProgress?: (p: EvalProgress) => void
+  reviewPlan?: (plan: { caseCount: number; k: number; scorerIds: string[] }) => Promise<void>
   /** Test / caller seam — defaults to the browser/Dexie wiring. */
   deps?: RunConfiguredDeps
   /** Host admission correlation; never sourced from an eval case or trace. */
@@ -167,6 +169,7 @@ export async function runEvalService(input: RunEvalServiceInput): Promise<RunEva
     deterministicOnly = wired.deterministicOnly
   }
 
+  const scorers = resolveConfiguredScorers(input.config, deps.allScorers)
   const { dataset, cases, version } = await loadRunDataset(input.datasetId, deps)
   const visibleCases = filterCases(cases, input.config.subset)
   const authorized = async (row: EvalCase) => {
@@ -185,6 +188,12 @@ export async function runEvalService(input: RunEvalServiceInput): Promise<RunEva
       await authorized(row)
   }
   const caseCount = visibleCases.length
+  if (!caseCount) throw new Error("No evaluation cases match the selected dataset and filters")
+  if (input.reviewPlan) {
+    input.signal?.throwIfAborted()
+    await input.reviewPlan({ caseCount, k: input.config.k, scorerIds: scorers.map((s) => s.id) })
+    input.signal?.throwIfAborted()
+  }
   const total = caseCount * Math.max(1, input.config.targets.length)
   let done = 0
   let passing = 0
@@ -211,7 +220,7 @@ export async function runEvalService(input: RunEvalServiceInput): Promise<RunEva
         },
       }
     },
-    allScorers: deps.allScorers.map((scorer) => ({
+    allScorers: scorers.map((scorer) => ({
       ...scorer,
       score: async (sample, row, signal) => {
         let check = scoringChecks.get(sample)

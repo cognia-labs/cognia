@@ -22,7 +22,7 @@ import { downloadShareBlob } from "./blobs"
 import { SHARE_MAX_BLOB_BYTES } from "./blob-crypto"
 import { bytesShareSource } from "./file-sources"
 import { decodeShareKey } from "./keys"
-import { listSharedLinks, getSharedLinkByCode } from "@/lib/db/shared-links"
+import { listSharedLinks, getSharedLinkByCode, recordSharedLink } from "@/lib/db/shared-links"
 import {
   activateAccountDatabase,
   clearAccountDatabaseSelection,
@@ -310,6 +310,69 @@ describe("plugin share hooks", () => {
     expect(arg.url).toBe("https://share.test/share/view?c=HookC")
     expect(arg.url).not.toContain("#k=")
     spy.mockRestore()
+  })
+
+  it.each([true, false])(
+    "emits once for a mirrored link on overlapping or repeated deletes (parallel: %s)",
+    async (parallel) => {
+      mockFetchOnce(200, { code: "retry" })
+      await createShareLink({ payload: PAYLOAD }, ENDPOINT)
+      const spy = jest.spyOn(getPluginEventHooks(), "dispatchShareLinkRevoke")
+      try {
+        mockFetchOnce(parallel ? 204 : 404, {})
+        mockFetchOnce(404, {})
+        const revoke = () => revokeShareLink("retry", ENDPOINT)
+        if (parallel) await Promise.all([revoke(), revoke()])
+        else {
+          await revoke()
+          await revoke()
+        }
+        expect(spy.mock.calls).toEqual([["retry"]])
+        expect((await getSharedLinkByCode("retry"))?.revoked).toBe(true)
+      } finally {
+        spy.mockRestore()
+      }
+    }
+  )
+
+  it.each([true, false])(
+    "emits one direct revoke per endpoint on repeated 204 responses (parallel: %s)",
+    async (parallel) => {
+      const spy = jest.spyOn(getPluginEventHooks(), "dispatchShareLinkRevoke")
+      try {
+        const revoke = () => revokeShareLink("direct", ENDPOINT)
+        mockFetchOnce(204, {})
+        mockFetchOnce(204, {})
+        if (parallel) await Promise.all([revoke(), revoke()])
+        else {
+          await revoke()
+          await revoke()
+        }
+        expect(spy.mock.calls).toEqual([["direct"]])
+        expect(await getSharedLinkByCode("direct")).toBeUndefined()
+        mockFetchOnce(204, {})
+        await revokeShareLink("direct", { ...ENDPOINT, baseUrl: "https://other.test" })
+        expect(spy.mock.calls).toEqual([["direct"], ["direct"]])
+      } finally {
+        spy.mockRestore()
+      }
+    }
+  )
+
+  it("keeps a concurrent share with the same code on another service live", async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      await recordSharedLink({
+        code: "LATE",
+        kind: "chat-html",
+        url: "https://other.test/share/view?c=LATE",
+        createdAt: Date.now(),
+        burnAfterRead: false,
+        hasPassphrase: false,
+      })
+      return { ok: true, status: 204 }
+    })
+    await revokeShareLink("LATE", ENDPOINT)
+    expect((await getSharedLinkByCode("LATE"))?.revoked).toBe(false)
   })
 
   it("fires onShareLinkRevoke with the code", async () => {

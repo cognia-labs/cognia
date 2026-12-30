@@ -112,6 +112,23 @@ describe("runConfiguredEval", () => {
     return { deps, saved, savedCases, snapshot }
   }
 
+  it("refuses a selection with no registered scorer before creating a run", async () => {
+    const { deps, saved, snapshot } = makeDeps()
+    await expect(
+      runConfiguredEval(
+        "d",
+        {
+          targets: [{ kind: "chat", label: "t", model: "m" }],
+          scorerIds: ["exact_match"],
+          k: 1,
+        },
+        deps
+      )
+    ).rejects.toThrow(/scorer/i)
+    expect(snapshot).not.toHaveBeenCalled()
+    expect(saved).not.toHaveBeenCalled()
+  })
+
   it("snapshots once and produces one pinned report per target", async () => {
     const { deps, saved, snapshot } = makeDeps()
     const targets: TargetSpec[] = [

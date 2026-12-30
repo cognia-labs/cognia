@@ -4,27 +4,9 @@ import { parseAttachmentEvidenceSourceId } from "@cognia/memory/extract/project-
 import { computeBeliefInputs } from "@cognia/memory/lifecycle/belief"
 
 /**
- * When a message or a session is deleted, the claims that cited it must stop
- * being injected.
- *
- * WHY THIS IS POST-COMMIT AND NOT PART OF THE DELETE TRANSACTION. `clearMessages`
- * and `bulkDeleteSessions` already span the app's widest destructive
- * transactions; adding the memory tables would widen the write lock on the two
- * hottest ones. Vector cleanup is not transactional in the first place — it
- * lives in a shared store, which is exactly why `hardDeleteMemories` writes
- * `retrievalTombstones` instead of deleting inline. And there is already a
- * tested fan-out of this shape next door: `markMessagesRemoved` → the search
- * index drain.
- *
- * BUT with one difference from search, and it is the reason this is split in
- * two. A stale search hit merely fails to open. A claim that outlives its only
- * evidence is injected into the next prompt as a fact about the project. So the
- * REVOKE is synchronous — a small write to one table, on the same post-commit
- * tick as the deletion — and only the arithmetic that follows from it (recount
- * support, invalidate, tombstone the vector) is deferred to the job worker.
- *
- * Idempotent throughout: re-revoking an already-revoked row is a no-op write,
- * and the daily sweep repairs anything a crash lost between the two halves.
+ * Session deletion revokes evidence, updates support and cancels jobs in the
+ * caller's transaction. External vector cleanup and revalidation happen after
+ * commit. Standalone message edits use the daily sweep as their backstop.
  */
 
 /**
@@ -60,6 +42,13 @@ async function projectClaimsAmong(
   return { activeIds, invalidatedVectorIds, totalClaims }
 }
 
+export async function finishMemoryRevocation(
+  memoryIds: readonly string[],
+  scope: MemoryPersistenceScope
+): Promise<void> {
+  if (memoryIds.length) await queueRechecks(memoryIds, scope).catch(() => undefined)
+}
+
 async function queueRechecks(
   memoryIds: readonly string[],
   scope?: MemoryPersistenceScope
@@ -69,16 +58,21 @@ async function queueRechecks(
     memoryIds,
     scope
   )
-  if (invalidatedVectorIds.length > 0 && !scope) {
+  if (invalidatedVectorIds.length > 0) {
     void (async () => {
-      const [{ getSettings }, { resolveMemoryConfig }, { tryBuildMemoryVectorSink }] =
+      const [{ getDb }, { getSettings }, { resolveMemoryConfig }, { tryBuildMemoryVectorSink }] =
         await Promise.all([
+          import("@/lib/db/schema"),
           import("@/lib/db/settings"),
           import("@cognia/plugin-contract/types/memory/memory"),
           import("@/lib/memory/runtime/build-deps"),
         ])
-      const config = resolveMemoryConfig((await getSettings().catch(() => undefined))?.memory)
+      scope?.assertActive()
+      if (scope && scope.db !== getDb()) return
+      const config = resolveMemoryConfig((await getSettings(scope))?.memory)
+      scope?.assertActive()
       const sink = await tryBuildMemoryVectorSink(config, { cleanupOnly: true })
+      scope?.assertActive()
       await sink?.delete(invalidatedVectorIds)
     })().catch(() => undefined)
   }
@@ -99,12 +93,17 @@ async function queueRechecks(
  * the memory bookkeeping does.
  */
 export async function revokeClaimsForDeletedMessages(
-  messageIds: readonly string[]
+  messageIds: readonly string[],
+  scope?: MemoryPersistenceScope
 ): Promise<number> {
   if (messageIds.length === 0) return 0
   try {
     const { revokeMemoryEvidenceForMessages } = await import("@/lib/db/memory-governance")
-    return await queueRechecks(await revokeMemoryEvidenceForMessages(messageIds))
+    scope?.assertActive()
+    const affected = scope
+      ? await revokeMemoryEvidenceForMessages(messageIds, undefined, scope)
+      : await revokeMemoryEvidenceForMessages(messageIds)
+    return await queueRechecks(affected, scope)
   } catch {
     // The daily sweep is the backstop.
     return 0

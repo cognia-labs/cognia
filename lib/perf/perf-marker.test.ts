@@ -73,6 +73,7 @@ describe("perf-marker", () => {
   it.each([
     "boot:workspace",
     "view:search:query",
+    "plugin:activate:cognia-demo",
     "chat:dispatch:history-read",
     "react:plugins:library",
     "react:sidebar:channel-list",

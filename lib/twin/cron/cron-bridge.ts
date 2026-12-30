@@ -17,9 +17,10 @@
  * executor in either runtime.
  */
 
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
-import { saveManagedTask } from "@/lib/scheduler/managed-tasks"
+import { deleteManagedTask, saveManagedTask } from "@/lib/scheduler/managed-tasks"
 import { validateCronExpression } from "@/lib/scheduler/cron-parser"
 import type { ScheduledTask, TaskExecutionConfig, TaskNotificationConfig } from "@/types/scheduler"
 import type { TwinCronSettings } from "@cognia/plugin-contract/types/twin/index"
@@ -44,13 +45,13 @@ function defaultNotification(): TaskNotificationConfig {
 }
 
 function buildTask(
+  id: string,
   twinId: string,
   kind: "ingest" | "distill",
   cronExpression: string,
   timezone: string | undefined,
   existing: ScheduledTask | null
 ): ScheduledTask {
-  const id = `twin::${twinId}${kind === "ingest" ? INGEST_SUFFIX : DISTILL_SUFFIX}`
   const now = new Date()
   return {
     id,
@@ -96,57 +97,37 @@ export async function syncTwinCronToScheduler(
   twinId: string,
   cron: TwinCronSettings | undefined
 ): Promise<SyncTwinCronResult> {
-  const ingestId = `twin::${twinId}${INGEST_SUFFIX}`
-  const distillId = `twin::${twinId}${DISTILL_SUFFIX}`
-  const existingIngest = await schedulerDb.getTask(ingestId)
-  const existingDistill = await schedulerDb.getTask(distillId)
+  const scope = captureDatabaseScope()
+  const sides = [
+    ["ingest", `twin::${twinId}${INGEST_SUFFIX}`, cron?.ingestSchedule],
+    ["distill", `twin::${twinId}${DISTILL_SUFFIX}`, cron?.distillSchedule],
+  ] as const
+  const tasks = await schedulerDb.getTasksByIds(sides.map(([, id]) => id))
+  scope.assertActive()
+  const scheduler = getTaskScheduler()
   const result: SyncTwinCronResult = {
     ingest: "skipped",
     distill: "skipped",
     invalidExpressions: [],
   }
-  const enabled = Boolean(cron?.enabled)
-
-  // ───── Ingest side ─────
-  const ingestExpr = cron?.ingestSchedule?.trim() ?? ""
-  if (enabled && ingestExpr) {
-    if (!validateCronExpression(ingestExpr).valid) {
-      result.invalidExpressions.push(`ingest: ${ingestExpr}`)
+  for (const [kind, id, expression] of sides) {
+    const existing = tasks.get(id) ?? null
+    const cronExpression = expression?.trim()
+    if (!cron?.enabled || !cronExpression) {
+      if (!existing) continue
+      await deleteManagedTask(scheduler, existing, "twin")
+      result[kind] = "deleted"
     } else {
-      const next = buildTask(twinId, "ingest", ingestExpr, cron?.timezone, existingIngest)
-      if (existingIngest) {
-        await saveManagedTask(getTaskScheduler(), next, existingIngest)
-        result.ingest = "updated"
-      } else {
-        await saveManagedTask(getTaskScheduler(), next, null)
-        result.ingest = "created"
+      if (!validateCronExpression(cronExpression).valid) {
+        result.invalidExpressions.push(`${kind}: ${cronExpression}`)
+        continue
       }
+      const next = buildTask(id, twinId, kind, cronExpression, cron.timezone, existing)
+      await saveManagedTask(scheduler, next, existing)
+      result[kind] = existing ? "updated" : "created"
     }
-  } else if (existingIngest) {
-    await getTaskScheduler().deleteTask(ingestId)
-    result.ingest = "deleted"
+    scope.assertActive()
   }
-
-  // ───── Distill side ─────
-  const distillExpr = cron?.distillSchedule?.trim() ?? ""
-  if (enabled && distillExpr) {
-    if (!validateCronExpression(distillExpr).valid) {
-      result.invalidExpressions.push(`distill: ${distillExpr}`)
-    } else {
-      const next = buildTask(twinId, "distill", distillExpr, cron?.timezone, existingDistill)
-      if (existingDistill) {
-        await saveManagedTask(getTaskScheduler(), next, existingDistill)
-        result.distill = "updated"
-      } else {
-        await saveManagedTask(getTaskScheduler(), next, null)
-        result.distill = "created"
-      }
-    }
-  } else if (existingDistill) {
-    await getTaskScheduler().deleteTask(distillId)
-    result.distill = "deleted"
-  }
-
   return result
 }
 
