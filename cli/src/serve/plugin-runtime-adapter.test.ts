@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import type { DiskPluginEntry } from "../plugin/host"
+import type { PluginRuntimeResult } from "../plugin/plugin-runtime"
 import type { PluginGraphReservation } from "@/lib/plugin/core/lifecycle-coordinator"
 import type { PluginIntent } from "@/lib/plugin/core/lifecycle-state"
 import { contractViolations, scenariosFor } from "@/lib/plugin/lifecycle/contract"
@@ -82,7 +83,11 @@ function fakeManager(
       events.push("unload")
       if (state.status !== undefined) state.status = "installed"
     }),
-    reservePluginRuntimeGraph: jest.fn(() => ({}) as PluginGraphReservation),
+    reservePluginRuntimeGraph: jest.fn((pluginId: string): PluginGraphReservation => ({
+      managerId: "node",
+      pluginId,
+      token: 1,
+    })),
     releasePluginRuntimeGraph: jest.fn(() => true),
     withPluginPackageMutation: <T>(_id: string, operation: () => Promise<T>): Promise<T> =>
       operation(),
@@ -99,15 +104,17 @@ function harness(
     uninstallPlugin: jest.fn(async () => undefined),
   }
   const dispose = jest.fn(async () => undefined)
+  const prepareStop = jest.fn(async () => ["demo"])
   const adapter = createNodePluginRuntimeAdapter({
     ensure: async () => ({ ok: true, toolCount: 1 }),
     disabled: () => new Set(),
     discover: async () => (entry ? [entry] : []),
     manager: async () => manager,
     store: async () => store,
+    prepareStop,
     dispose,
   })
-  return { adapter, manager, store, dispose }
+  return { adapter, manager, store, prepareStop, dispose }
 }
 
 beforeEach(() => {
@@ -120,6 +127,59 @@ it("fails startup visibly when the canonical PluginManager cannot boot", async (
   })
   await expect(adapter.start()).rejects.toThrow("indexeddb unavailable")
 })
+
+it("does not construct a manager to clean up an early bootstrap failure", async () => {
+  const manager = jest.fn(async () => fakeManager(undefined))
+  const adapter = createNodePluginRuntimeAdapter({
+    ensure: async () => ({ ok: false, toolCount: 0, error: "indexeddb unavailable" }),
+    prepareStop: async () => [],
+    manager,
+    dispose: jest.fn(),
+  })
+  await expect(adapter.start()).rejects.toThrow("indexeddb unavailable")
+  expect(manager).not.toHaveBeenCalled()
+})
+
+it.each(["failed", "threw", "retry"] as const)(
+  "releases a partially initialized owner after a bootstrap error (%s)",
+  async (failure) => {
+    const manager = fakeManager({ status: "enabled", version: "1.0.0" })
+    const ensure = jest
+      .fn<Promise<PluginRuntimeResult>, []>()
+      .mockResolvedValue({ ok: true, toolCount: 1 })
+    if (failure === "threw") ensure.mockRejectedValueOnce(new Error("bootstrap refused"))
+    else ensure.mockResolvedValueOnce({ ok: false, toolCount: 0, error: "bootstrap refused" })
+    const dispose = jest.fn(async () => undefined)
+    const discover = jest.fn(async () => [])
+    const adapter = createNodePluginRuntimeAdapter({
+      ensure,
+      disabled: () => new Set(),
+      manager: async () => manager,
+      store: async () => ({ plugins: {}, uninstallPlugin: jest.fn() }),
+      discover,
+      prepareStop: async () => ["demo"],
+      dispose,
+    })
+    if (failure === "retry") {
+      manager.unloadPlugin.mockRejectedValueOnce(new Error("owner still busy"))
+      await expect(adapter.start()).rejects.toMatchObject({
+        errors: [new Error("bootstrap refused"), new Error("owner still busy")],
+      })
+      expect(dispose).not.toHaveBeenCalled()
+    } else {
+      await expect(adapter.start()).rejects.toThrow("bootstrap refused")
+      expect(dispose).toHaveBeenCalledTimes(1)
+    }
+    expect(manager.unloadPlugin).toHaveBeenCalledWith("demo", { temporary: true })
+    expect(discover).not.toHaveBeenCalled()
+    expect(provideHeadlessPackageRegistration).not.toHaveBeenCalled()
+    await adapter.start()
+    expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(ensure.mock.invocationCallOrder[1])
+    expect(discover).toHaveBeenCalledTimes(1)
+    await adapter.stop?.()
+    expect(dispose).toHaveBeenCalledTimes(2)
+  }
+)
 
 it("registers and activates persisted WASM plugins during brain startup", async () => {
   const wasmEntry: DiskPluginEntry = {
@@ -202,6 +262,10 @@ it("stops a running plugin, registers the package on disk, then brings it back",
   const { adapter, manager } = harness()
   await adapter.reconcile({ action: "restored", pluginId: "demo", accountId: "account-a" })
   expect(manager.events).toEqual(["disable", "unload", "register@1.0.0", "enable"])
+  expect(manager.disablePlugin).toHaveBeenCalledWith("demo", "headless-reconcile", {
+    temporary: true,
+  })
+  expect(manager.unloadPlugin).toHaveBeenCalledWith("demo", { temporary: true })
   expect(manager.registerDiskPlugin).toHaveBeenCalledWith(manifest, "/data/demo")
 })
 
@@ -357,15 +421,128 @@ it("has nothing left to do when the Host's own uninstall finished first", async 
   ).rejects.toThrow("teardown failed")
 })
 
-it("unloads every active plugin in reverse registration order on shutdown", async () => {
-  const { adapter, manager, store, dispose } = harness()
+it("unloads every runtime owner selected by the settled manager, including waiting plugins", async () => {
+  const { adapter, manager, store, prepareStop, dispose } = harness()
   store.plugins = {
     first: { status: "enabled" },
     dormant: { status: "installed" },
+    waiting: { status: "installed" },
     last: { status: "disabled" },
   }
+  prepareStop.mockResolvedValue(["last", "first", "waiting"])
   await adapter.stop?.()
-  expect(manager.unloadPlugin.mock.calls).toEqual([["last"], ["first"]])
+  expect(manager.unloadPlugin.mock.calls).toEqual([
+    ["last", { temporary: true }],
+    ["first", { temporary: true }],
+    ["waiting", { temporary: true }],
+  ])
+  expect(store.uninstallPlugin).not.toHaveBeenCalled()
+  expect(dispose).toHaveBeenCalledTimes(1)
+})
+
+it.each(["consumer", "provider"])(
+  "settles enabled intent before unloading a dependency graph discovered %s first",
+  async (first) => {
+    const manager = fakeManager({ status: "enabled", version: "1.0.0" }, "enabled")
+    const { adapter, store, prepareStop, dispose } = harness(undefined, manager)
+    const consumer = {
+      status: "enabled",
+      manifest: { ...manifest, id: "ui", dependencies: { native: "*" } },
+    }
+    const provider = { status: "enabled", manifest: { ...manifest, id: "native" } }
+    store.plugins =
+      first === "consumer" ? { ui: consumer, native: provider } : { native: provider, ui: consumer }
+    let settled = false
+    prepareStop.mockImplementation(async () => {
+      await Promise.resolve()
+      settled = true
+      return ["ui", "native"]
+    })
+    manager.unloadPlugin.mockImplementation(async (id) => {
+      if (id === "native" && (!settled || consumer.status === "enabled"))
+        throw new Error("dependency still in use")
+      store.plugins[id].status = "installed"
+    })
+    await adapter.start()
+    await adapter.stop?.()
+    expect(manager.unloadPlugin.mock.calls).toEqual([
+      ["ui", { temporary: true }],
+      ["native", { temporary: true }],
+    ])
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(await manager.getPluginLifecycleState("ui")).toEqual({ intent: "enabled" })
+  }
+)
+
+it("cleans up independent owners and retries only the failed unload before restart", async () => {
+  const { adapter, manager, store, prepareStop, dispose } = harness()
+  store.plugins = { healthy: { status: "enabled" }, stuck: { status: "enabled" } }
+  prepareStop.mockResolvedValueOnce(["stuck", "healthy"]).mockResolvedValueOnce(["stuck"])
+  manager.unloadPlugin.mockRejectedValueOnce(new Error("release refused"))
+  await adapter.start()
+  await expect(adapter.stop?.()).rejects.toThrow("release refused")
+  expect(manager.unloadPlugin.mock.calls).toEqual([
+    ["stuck", { temporary: true }],
+    ["healthy", { temporary: true }],
+  ])
+  expect(dispose).not.toHaveBeenCalled()
+  await adapter.stop?.()
+  expect(manager.unloadPlugin.mock.calls.slice(2)).toEqual([["stuck", { temporary: true }]])
+  expect(dispose).toHaveBeenCalledTimes(1)
+  await adapter.start()
+  expect(manager.enablePlugin).toHaveBeenCalledTimes(2)
+})
+
+it.each([false, true])(
+  "releases boot ownership after failed discovery (retry cleanup: %s)",
+  async (retry) => {
+    const manager = fakeManager({ status: "enabled", version: "1.0.0" })
+    const discover = jest
+      .fn<Promise<DiskPluginEntry[]>, []>()
+      .mockRejectedValueOnce(new Error("discovery failed"))
+      .mockResolvedValue([])
+    const dispose = jest.fn(async () => undefined)
+    const ensure = jest.fn(async () => ({ ok: true, toolCount: 1 }))
+    const adapter = createNodePluginRuntimeAdapter({
+      ensure,
+      disabled: () => new Set(),
+      manager: async () => manager,
+      store: async () => ({ plugins: { demo: { status: "enabled" } }, uninstallPlugin: jest.fn() }),
+      discover,
+      prepareStop: async () => ["demo"],
+      dispose,
+    })
+    jest.mocked(provideHeadlessPackageRegistration).mockClear()
+    if (retry) {
+      manager.unloadPlugin.mockRejectedValueOnce(new Error("release refused"))
+      await expect(adapter.start()).rejects.toMatchObject({
+        errors: [new Error("discovery failed"), new Error("release refused")],
+      })
+      expect(dispose).not.toHaveBeenCalled()
+    } else {
+      await expect(adapter.start()).rejects.toThrow("discovery failed")
+      expect(dispose).toHaveBeenCalledTimes(1)
+    }
+    expect(provideHeadlessPackageRegistration).not.toHaveBeenCalled()
+    expect(manager.unloadPlugin).toHaveBeenCalledWith("demo", { temporary: true })
+    await adapter.start()
+    expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(ensure.mock.invocationCallOrder[1])
+    expect(provideHeadlessPackageRegistration).toHaveBeenCalledTimes(1)
+    await adapter.stop?.()
+  }
+)
+
+it("reports every failed unload and keeps the manager available for retry", async () => {
+  const { adapter, manager, prepareStop, dispose } = harness()
+  prepareStop.mockResolvedValue(["one", "two"])
+  manager.unloadPlugin
+    .mockRejectedValueOnce(new Error("one"))
+    .mockRejectedValueOnce(new Error("two"))
+  await expect(adapter.stop?.()).rejects.toMatchObject({
+    errors: [new Error("one"), new Error("two")],
+  })
+  expect(dispose).not.toHaveBeenCalled()
+  await adapter.stop?.()
   expect(dispose).toHaveBeenCalledTimes(1)
 })
 

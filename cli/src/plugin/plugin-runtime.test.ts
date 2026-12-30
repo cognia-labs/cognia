@@ -579,6 +579,38 @@ describe("ensurePluginRuntime", () => {
     }).toEqual(expected)
   })
 
+  it("waits for the default manager's storage writes on shutdown", async () => {
+    jest.resetModules()
+    const events: string[] = []
+    let release!: () => void
+    let begin!: () => void
+    const started = new Promise<void>((resolve) => {
+      begin = resolve
+    })
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    jest.doMock("@/lib/plugin/core/manager", () => ({
+      disposePluginManager: async () => {
+        begin()
+        await pending
+        events.push("written")
+      },
+    }))
+    try {
+      const { stopPluginRuntime: stop } = await import("./plugin-runtime")
+      const stopped = stop().then(() => events.push("stopped"))
+      await started
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      release()
+      await stopped
+      expect(events).toEqual(["written", "stopped"])
+    } finally {
+      release()
+      jest.dontMock("@/lib/plugin/core/manager")
+    }
+  })
+
   it("bootstraps a new manager after stopPluginRuntime disposed the previous one (N18)", async () => {
     let boots = 0
     const disposed: number[] = []
@@ -598,6 +630,48 @@ describe("ensurePluginRuntime", () => {
     expect(boots).toBe(2)
     expect(disposed).toEqual([1])
   })
+
+  it.each([true, false])(
+    "serializes restart behind shared shutdown (disposed: %s)",
+    async (disposed) => {
+      let boots = 0
+      const deps = {
+        installShims: () => {},
+        installIndexedDb: async () => {},
+        configureGuard: () => {},
+        initManager: async () => void boots++,
+        applyDisabled: () => {},
+        registerDisk: () => {},
+        manifestCount: () => boots,
+      }
+      await ensurePluginRuntime(deps)
+      let finish!: () => void
+      const waiting = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const dispose = jest.fn(async () => {
+        await waiting
+        if (!disposed) throw new Error("still busy")
+      })
+      const stopping = stopPluginRuntime(dispose)
+      const otherStop = stopPluginRuntime(dispose)
+      const ready = jest.fn()
+      const first = ensurePluginRuntime(deps).then(ready)
+      const second = ensurePluginRuntime(deps)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      const arrivedEarly = ready.mock.calls.length
+      finish()
+      const results = await Promise.allSettled([stopping, otherStop])
+      await first
+      await expect(second).resolves.toEqual({ ok: true, toolCount: disposed ? 2 : 1 })
+      expect(arrivedEarly).toBe(0)
+      expect(dispose).toHaveBeenCalledTimes(1)
+      expect(boots).toBe(disposed ? 2 : 1)
+      expect(results.every(({ status }) => status === (disposed ? "fulfilled" : "rejected"))).toBe(
+        true
+      )
+    }
+  )
 
   it("keeps the cached bootstrap when disposal refuses, because the manager still lives", async () => {
     let boots = 0

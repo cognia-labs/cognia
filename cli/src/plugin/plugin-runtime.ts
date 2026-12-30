@@ -228,6 +228,7 @@ export interface PluginRuntimeDeps {
 }
 
 let cached: Promise<PluginRuntimeResult> | null = null
+let stopping: Promise<void> | null = null
 /** What {@link cached} covers. Meaningless while nothing is cached. */
 let cachedScope: PluginRuntimeScope = "all"
 let lifetime = new AbortController()
@@ -521,6 +522,10 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
  * every session; successful initialization is reused, failures can be retried.
  */
 export function ensurePluginRuntime(deps: PluginRuntimeDeps = {}): Promise<PluginRuntimeResult> {
+  if (stopping) {
+    const resume = () => ensurePluginRuntime(deps)
+    return stopping.then(resume, resume)
+  }
   if (deps.workflowRenderer) {
     const {
       workflowRenderer: { peer, ...binding },
@@ -607,7 +612,7 @@ export function ensurePluginRuntime(deps: PluginRuntimeDeps = {}): Promise<Plugi
 
 async function disposeDefaultManager(): Promise<void> {
   const { disposePluginManager } = await import("@/lib/plugin/core/manager")
-  disposePluginManager()
+  await disposePluginManager()
 }
 
 /**
@@ -620,21 +625,24 @@ async function disposeDefaultManager(): Promise<void> {
  * any of them still owns runtime resources. When disposal throws, the manager
  * is still alive, so the cache keeps describing it.
  */
-export async function stopPluginRuntime(
+export function stopPluginRuntime(
   dispose: () => void | Promise<void> = disposeDefaultManager
 ): Promise<void> {
+  if (stopping) return stopping
   const pending = cached
-  // A bootstrap still running is building the manager being stopped; let it
-  // settle so disposal sees that manager instead of refusing mid-boot.
-  if (pending) await pending
-  await dispose()
-  if (cached === pending) {
-    lifetime.abort()
-    lifetime = new AbortController()
-    cached = null
-  }
-  stopObservingUninstalls?.()
-  stopObservingUninstalls = null
+  stopping = Promise.resolve(pending)
+    .then(() => dispose())
+    .then(() => {
+      lifetime.abort()
+      lifetime = new AbortController()
+      cached = null
+      stopObservingUninstalls?.()
+      stopObservingUninstalls = null
+    })
+    .finally(() => {
+      stopping = null
+    })
+  return stopping
 }
 
 /** Test-only: forget the cached bootstrap so the next call re-runs. */

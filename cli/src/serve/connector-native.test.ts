@@ -100,7 +100,8 @@ async function postWithIngestDecision(
   return pending
 }
 
-const oaQuery = (token = "oa-token") => `?timestamp=1&nonce=n&signature=${sha1(token, "1", "n")}`
+const oaQuery = (token = "oa-token", ts = timestamp()) =>
+  `?timestamp=${ts}&nonce=n&signature=${sha1(token, ts, "n")}`
 
 nativeOnly("production Rust connector bridge with real isolated encrypted persistence", () => {
   it("enforces the native bounded HTTP response budget", async () => {
@@ -342,6 +343,7 @@ nativeOnly("production Rust connector bridge with real isolated encrypted persis
   it("rejects wrong OA signatures and callbacks after credential revocation or rotation", async () => {
     await fixture(async (wire, events) => {
       await register(wire, "oa", "wechat-oa", { token: "oa-token" })
+      expect((await post(wire, "oa", xml("stale"), {}, oaQuery("oa-token", "1"))).status).toBe(401)
       expect((await post(wire, "oa", xml("bad"), {}, oaQuery("wrong"))).status).toBe(401)
       await wire.native!.call("connectors_keyring_delete", { adapterId: "oa", credential: "token" })
       expect((await post(wire, "oa", xml("removed"), {}, oaQuery())).status).toBe(401)
@@ -542,7 +544,10 @@ nativeOnly("production Rust connector bridge with real isolated encrypted persis
   it("keeps Lark replay identity scoped per adapter and acknowledges duplicates without re-emission", async () => {
     await fixture(async (wire, events) => {
       for (const id of ["A", "B"]) await register(wire, id, "lark", { verificationToken: "token" })
-      const body = JSON.stringify({ header: { token: "token", event_id: "shared" }, event: {} })
+      const body = JSON.stringify({
+        header: { token: "token", event_id: "shared", create_time: String(Date.now()) },
+        event: {},
+      })
       expect((await postWithIngestDecision(wire, events, "A", body, {}, true)).status).toBe(200)
       expect((await post(wire, "A", body)).status).toBe(200)
       expect(events).toHaveLength(1)
@@ -577,13 +582,15 @@ nativeOnly("production Rust connector bridge with real isolated encrypted persis
         ]).toString("base64")
       }
       const signedBody = `<xml><Encrypt><![CDATA[${encrypt("wx-correct")}]]></Encrypt></xml>`
-      for (const query of ["?timestamp=1&nonce=n", "?timestamp=1&nonce=n&msg_signature=wrong"]) {
+      const ts = timestamp()
+      const base = `?timestamp=${ts}&nonce=n`
+      for (const query of [base, `${base}&msg_signature=wrong`]) {
         expect((await post(wire, "oa", signedBody, {}, query)).status).toBe(401)
         expect(await connectorsWechatOaInboundList("oa")).toEqual([])
       }
       for (const appId of ["wx-wrong", "wx-correct"]) {
         const encoded = encrypt(appId)
-        const query = `?timestamp=1&nonce=n&msg_signature=${sha1("oa-token", "1", "n", encoded)}`
+        const query = `${base}&msg_signature=${sha1("oa-token", ts, "n", encoded)}`
         expect(
           (
             await post(

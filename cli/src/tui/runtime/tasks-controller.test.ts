@@ -1,6 +1,9 @@
 /**
  * @jest-environment node
  */
+import "fake-indexeddb/auto"
+import { __enableDbRuntimeForTesting } from "@/lib/db/schema"
+import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { tasksList, tasksPause, tasksResume, tasksShow } from "./tasks-controller"
 import type { ScheduledTask } from "@/types/scheduler"
 import type { TuiAction } from "../state/types"
@@ -67,9 +70,77 @@ describe("tasksShow", () => {
 })
 
 describe("tasksPause / tasksResume", () => {
-  it("pauses a task by flipping its status", async () => {
+  let releaseDb: () => void
+  beforeAll(() => {
+    releaseDb = __enableDbRuntimeForTesting()
+  })
+  afterAll(() => releaseDb())
+  it("announces expiry when the one-time slot passed while the task was paused", async () => {
     const { dispatch, actions } = recorder()
-    const setStatus = jest.fn(async () => {})
+    const past = new Date(Date.now() - 3600000)
+    const input: ScheduledTask = {
+      ...task("past-once", "once", "paused"),
+      type: "workflow",
+      trigger: { type: "once", runAt: past },
+      payload: { workflowId: "example" },
+      config: { timeout: 30000, maxRetries: 0, retryDelay: 1000, runMissedOnStartup: false },
+      notification: { onStart: false, onComplete: false, onError: false },
+      createdAt: past,
+      updatedAt: past,
+      nextRunAt: past,
+    }
+    await schedulerDb.createTask(input)
+    await tasksResume(input.id, { dispatch, ensureDb: noDb })
+    expect(await schedulerDb.getTask(input.id)).toMatchObject({
+      status: "expired",
+      lastTerminalReason: "once-expired",
+    })
+    expect(actions).toEqual([{ type: "NOTICE", message: "Task past-once expired." }])
+  })
+
+  it("resumes on the next grid point without making paused time eligible for catch-up", async () => {
+    const { dispatch, actions } = recorder()
+    const past = new Date(Date.now() - 3600000)
+    const input: ScheduledTask = {
+      ...task("resume-grid", "grid", "paused"),
+      type: "workflow",
+      trigger: {
+        type: "interval",
+        intervalMs: 60000,
+        nextRunOverride: { runAt: past, replacesSlot: past },
+      },
+      payload: { workflowId: "example" },
+      config: { timeout: 30000, maxRetries: 0, retryDelay: 1000, runMissedOnStartup: true },
+      notification: { onStart: false, onComplete: false, onError: false },
+      createdAt: past,
+      updatedAt: past,
+      nextRunAt: past,
+    }
+    await schedulerDb.createTask(input)
+    await tasksResume(input.id, { dispatch, ensureDb: noDb })
+    const saved = await schedulerDb.getTask(input.id)
+    expect(saved?.nextRunAt?.getTime()).toBeGreaterThan(Date.now())
+    expect(saved?.trigger.nextRunOverride).toBeUndefined()
+    expect(saved).toMatchObject({ runCount: 3, status: "active" })
+    expect(actions[0]).toMatchObject({ type: "NOTICE", message: "Resumed task resume-grid." })
+  })
+
+  it("refuses to claim an OS-backed schedule changed without desktop control", async () => {
+    const { dispatch, actions } = recorder()
+    const setStatus = jest.fn()
+    await tasksPause("t1", {
+      dispatch,
+      ensureDb: noDb,
+      get: async () => ({ ...task("t1", "x"), promotion: { systemTaskId: "os" } }) as ScheduledTask,
+      setStatus,
+    })
+    expect(setStatus).not.toHaveBeenCalled()
+    expect(actions[0]).toMatchObject({ type: "NOTICE", message: expect.stringMatching(/desktop/i) })
+  })
+
+  it("pauses the selected task", async () => {
+    const { dispatch, actions } = recorder()
+    const setStatus = jest.fn(async () => "paused" as const)
     await tasksPause("t1", {
       dispatch,
       ensureDb: noDb,
@@ -82,9 +153,9 @@ describe("tasksPause / tasksResume", () => {
     expect((actions[0] as { message: string }).message).toContain("Paused task t1")
   })
 
-  it("resumes a task by flipping its status", async () => {
+  it("resumes the selected task", async () => {
     const { dispatch, actions } = recorder()
-    const setStatus = jest.fn(async () => {})
+    const setStatus = jest.fn(async () => "active" as const)
     await tasksResume("t1", {
       dispatch,
       ensureDb: noDb,
@@ -101,6 +172,17 @@ describe("tasksPause / tasksResume", () => {
     await tasksPause("x", { dispatch, ensureDb: noDb, get: async () => null, setStatus })
     expect(setStatus).not.toHaveBeenCalled()
     expect((actions[0] as { message: string }).message).toContain("not found")
+  })
+
+  it("reports a rejected lifecycle plan accurately", async () => {
+    const { dispatch, actions } = recorder()
+    await tasksResume("t1", {
+      dispatch,
+      ensureDb: noDb,
+      get: async () => task("t1", "x"),
+      setStatus: async () => null,
+    })
+    expect(actions[0]).toMatchObject({ type: "NOTICE", message: "Task t1 was not changed." })
   })
 })
 

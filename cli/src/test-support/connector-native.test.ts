@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto"
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { NativeConnectorBridge, nativeReadyIdentity } from "./connector-native"
+import {
+  NativeConnectorBridge,
+  nativeReadyIdentity,
+  nativeReportDirectory,
+} from "./connector-native"
 
 test("Tauri lane rejects stdio-only readiness and a different process identity", () => {
   expect(() => nativeReadyIdentity({}, 123, true)).toThrow("identity")
@@ -30,7 +34,7 @@ it("refuses missing native identity rather than substituting JS", async () => {
 ;(process.platform === "win32" ? it.skip : it)(
   "reports event-handler failure delivered during clean process shutdown",
   async () => {
-    const directory = path.resolve(".cache/test-results/im-native")
+    const directory = nativeReportDirectory()
     await mkdir(directory, { recursive: true })
     const temporary = await mkdtemp(path.join(directory, "late-event-"))
     const artifact = path.join(temporary, "fixture")
@@ -77,7 +81,7 @@ it("refuses missing native identity rather than substituting JS", async () => {
 ;(process.platform === "win32" ? it.skip : it)(
   "settles a real spawn failure and labels its receipt as failed",
   async () => {
-    const directory = path.resolve(".cache/test-results/im-native")
+    const directory = nativeReportDirectory()
     await mkdir(directory, { recursive: true })
     const temporary = await mkdtemp(path.join(directory, "non-executable-"))
     const artifact = path.join(temporary, "fixture")

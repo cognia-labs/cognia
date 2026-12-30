@@ -112,6 +112,28 @@ describe("createNodeBackupFilesystem", () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+  it("withdraws the target after flushing without publishing a file", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "cognia-interval-fs-"))
+    try {
+      const filesystem = createNodeBackupFilesystem()
+      await expect(
+        filesystem.writeStream!(
+          path.join(root, "backup.cbk"),
+          (async function* () {
+            yield new Uint8Array([1])
+          })(),
+          undefined,
+          async () => {
+            expect(await readdir(root)).toEqual([expect.stringMatching(/\.tmp$/)])
+            throw new Error("destination changed")
+          }
+        )
+      ).rejects.toThrow("destination changed")
+      expect(await readdir(root)).toEqual([])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
   it("writes private files, lists names, and removes retained backups", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "cognia-backup-fs-"))
     const target = path.join(root, "nested", "backup.enc.cbk")

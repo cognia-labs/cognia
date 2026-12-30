@@ -5,18 +5,16 @@
  */
 import type { HostManager } from "./host"
 import type { PluginGraphReservation } from "@/lib/plugin/core/lifecycle-coordinator"
-import { isPluginRuntimeStopped } from "@/lib/plugin/lifecycle/runtime-state"
+import {
+  isPluginRuntimeStopped,
+  type RuntimeStateOwner,
+} from "@/lib/plugin/lifecycle/runtime-state"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 /** The lifecycle slice of `PluginManager` the host needs. */
-export interface ManagerLike {
+export interface ManagerLike extends RuntimeStateOwner {
   registerDiskPlugin: (manifest: PluginManifest, dir: string) => Promise<void>
-  loadPlugin: (id: string) => Promise<void>
-  enablePlugin: (id: string, reason?: string) => Promise<void>
-  disablePlugin: (id: string, reason?: string) => Promise<void>
-  suspendPlugin: (id: string, reason?: string) => Promise<void>
   setPluginIntent: (id: string, intent: "enabled" | "disabled", reason?: string) => Promise<void>
-  unloadPlugin: (id: string) => Promise<void>
   uninstallPlugin?: (id: string, options?: { purgeData?: boolean }) => Promise<void>
   reloadPlugin: (id: string, reason?: string) => Promise<void>
   withPluginPackageMutation: <T>(id: string, operation: () => Promise<T>) => Promise<T>
@@ -45,12 +43,12 @@ export function makeHostManager(deps: HostManagerDeps): HostManager {
   return {
     registerDiskPlugin: (m, dir) => deps.manager.registerDiskPlugin(m, dir),
     getPluginLifecycleState: deps.manager.getPluginLifecycleState?.bind(deps.manager),
-    loadPlugin: (id) => deps.manager.loadPlugin(id),
-    enablePlugin: (id, reason) => deps.manager.enablePlugin(id, reason),
-    disablePlugin: (id, reason) => deps.manager.disablePlugin(id, reason),
-    suspendPlugin: (id, reason) => deps.manager.suspendPlugin(id, reason),
+    loadPlugin: (...args) => deps.manager.loadPlugin(...args),
+    enablePlugin: (...args) => deps.manager.enablePlugin(...args),
+    disablePlugin: (...args) => deps.manager.disablePlugin(...args),
+    suspendPlugin: (...args) => deps.manager.suspendPlugin(...args),
     setPluginIntent: (id, intent) => deps.manager.setPluginIntent(id, intent, "cli-command"),
-    unloadPlugin: (id) => deps.manager.unloadPlugin(id),
+    unloadPlugin: (...args) => deps.manager.unloadPlugin(...args),
     ...(deps.manager.uninstallPlugin
       ? { uninstallPlugin: (id, options) => deps.manager.uninstallPlugin!(id, options) }
       : {}),

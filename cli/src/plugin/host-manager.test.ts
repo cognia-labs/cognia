@@ -1,4 +1,6 @@
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type { RuntimeStopOptions } from "@/lib/plugin/lifecycle/runtime-state"
+import { replaceDiskPlugin } from "./host"
 import { makeHostManager } from "./host-manager"
 
 function manifest(id: string, tools?: unknown[]): PluginManifest {
@@ -32,7 +34,7 @@ describe("makeHostManager", () => {
         },
         reservePluginRuntimeGraph: (id) => {
           calls.push(`reserve:${id}`)
-          return { managerId: "m", pluginId: id, token: Symbol(id) } as never
+          return { managerId: "m", pluginId: id, token: 1 }
         },
         releasePluginRuntimeGraph: () => {
           calls.push("release")
@@ -65,6 +67,57 @@ describe("makeHostManager", () => {
       "reserve:x",
       "release",
     ])
+  })
+
+  it("preserves temporary replacement stops and the exact graph holds through the CLI", async () => {
+    const hold = { managerId: "cli", pluginId: "demo", token: 7 }
+    const manager = {
+      registerDiskPlugin: jest.fn(),
+      loadPlugin: jest.fn(),
+      enablePlugin: jest.fn(),
+      disablePlugin: jest.fn(
+        async (_id: string, _reason?: string, _options?: RuntimeStopOptions) => undefined
+      ),
+      suspendPlugin: jest.fn(),
+      unloadPlugin: jest.fn(async (_id: string, _options?: RuntimeStopOptions) => undefined),
+      setPluginIntent: jest.fn(),
+      reloadPlugin: jest.fn(),
+      reservePluginRuntimeGraph: jest.fn(() => hold),
+      releasePluginRuntimeGraph: jest.fn(() => true),
+      withPluginPackageMutation: <T>(_id: string, operation: () => Promise<T>) => operation(),
+    }
+    const host = makeHostManager({
+      manager,
+      getPlugins: () => ({
+        demo: { manifest: manifest("demo"), path: "/plugins/demo", status: "enabled" },
+      }),
+    })
+    await replaceDiskPlugin(
+      { id: "demo", dir: "/plugins/demo", manifest: manifest("demo"), commit: jest.fn() },
+      { manager: host }
+    )
+    expect(manager.disablePlugin).toHaveBeenCalledWith("demo", "cli-update", { temporary: true })
+    expect(manager.unloadPlugin).toHaveBeenCalledWith("demo", { temporary: true })
+    expect(manager.enablePlugin).toHaveBeenCalledWith("demo", "cli-update")
+    expect(manager.releasePluginRuntimeGraph).toHaveBeenCalledWith(hold)
+
+    const options = { temporary: true, reservations: [{ ...hold, pluginId: "other", token: 8 }] }
+    await host.disablePlugin("demo", "swap", options)
+    await host.unloadPlugin("demo", options)
+    expect(manager.disablePlugin.mock.calls[1][2]).toBe(options)
+    expect(manager.unloadPlugin.mock.calls[1][1]).toBe(options)
+    const restoring = { reservations: options.reservations }
+    await host.enablePlugin("demo", "restore", restoring)
+    await host.suspendPlugin("demo", "restore", restoring)
+    expect(manager.enablePlugin).toHaveBeenLastCalledWith("demo", "restore", restoring)
+    expect(manager.suspendPlugin).toHaveBeenLastCalledWith("demo", "restore", restoring)
+
+    await host.setPluginIntent("demo", "disabled")
+    await host.disablePlugin("demo", "manual")
+    await host.unloadPlugin("demo")
+    expect(manager.setPluginIntent).toHaveBeenCalledWith("demo", "disabled", "cli-command")
+    expect(manager.disablePlugin).toHaveBeenLastCalledWith("demo", "manual")
+    expect(manager.unloadPlugin).toHaveBeenLastCalledWith("demo")
   })
 
   it("projects the store plugin map into list rows (tool count from manifest)", () => {

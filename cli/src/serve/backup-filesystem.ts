@@ -55,7 +55,7 @@ export async function getServeInstallationId(home: string): Promise<string> {
 export function createNodeBackupFilesystem(installationId?: string): BackupFilesystem {
   return {
     installationId,
-    async writeStream(target, source, assertActive = () => undefined) {
+    async writeStream(target, source, assertActive = () => undefined, beforePublish) {
       assertActive()
       await mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
       const temporary = `${target}.${crypto.randomUUID()}.tmp`
@@ -74,6 +74,7 @@ export function createNodeBackupFilesystem(installationId?: string): BackupFiles
         }
         await file.sync()
         await file.close()
+        await beforePublish?.()
         assertActive()
         // Publish without replacement, including writers in another process.
         await link(temporary, target)

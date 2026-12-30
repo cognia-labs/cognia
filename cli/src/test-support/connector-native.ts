@@ -6,6 +6,10 @@ import path from "node:path"
 import { createInterface } from "node:readline"
 import { deferred } from "./connector-loopback"
 
+export function nativeReportDirectory() {
+  return path.resolve(process.env.COGNIA_IM_NATIVE_REPORT_DIR ?? ".cache/test-results/im-native")
+}
+
 /** Validate and extract the Wry webview IPC runtime identity from a native bridge ready frame. */
 export function nativeReadyIdentity(
   frame: { runtime?: string; ipc?: string; pid?: number },
@@ -78,10 +82,7 @@ export class NativeConnectorBridge {
     )
       throw new Error("Native build identity missing or stale; run pnpm im:test:native")
     if (!this.profile) {
-      const directory = path.resolve(
-        process.env.COGNIA_IM_NATIVE_REPORT_DIR ?? ".cache/test-results/im-native",
-        "profiles"
-      )
+      const directory = path.join(nativeReportDirectory(), "profiles")
       await mkdir(directory, { recursive: true })
       this.profile = await mkdtemp(path.join(directory, "bridge-"))
       await writeFile(path.join(this.profile, "master.key"), randomBytes(32).toString("hex"), {
@@ -232,9 +233,7 @@ export class NativeConnectorBridge {
       // `close` drains stdout; a late event handler can fail during stop().
       cleanupError ??= this.failure
       if (this.profile) await rm(this.profile, { recursive: true, force: true })
-      const directory = path.resolve(
-        process.env.COGNIA_IM_NATIVE_REPORT_DIR ?? ".cache/test-results/im-native"
-      )
+      const directory = nativeReportDirectory()
       await mkdir(directory, { recursive: true })
       await writeFile(
         path.join(directory, `process-${this.profileId}.json`),

@@ -52,7 +52,7 @@ function fakeManager() {
     }) as HostManager["withPluginPackageMutation"],
     reservePluginRuntimeGraph: jest.fn((id: string) => {
       events.push(`reserve:${id}`)
-      return { managerId: "m", pluginId: id, token: Symbol(id) } as never
+      return { managerId: "m", pluginId: id, token: 1 }
     }),
     releasePluginRuntimeGraph: jest.fn(() => void events.push("release")),
     setPluginIntent: jest.fn(
@@ -263,6 +263,10 @@ describe("replaceDiskPlugin", () => {
     const mgr = managerWith(status)
     await replaceDiskPlugin(staged(), { manager: mgr })
     expect(mgr.events).toEqual(events)
+    expect(mgr.unloadPlugin).toHaveBeenCalledWith("demo", { temporary: true })
+    if (status === "enabled" || status === "suspended") {
+      expect(mgr.disablePlugin).toHaveBeenCalledWith("demo", "cli-update", { temporary: true })
+    }
   })
 
   it("registers the new manifest before restarting, so the new tree loads", async () => {
@@ -345,6 +349,7 @@ describe("uninstallHostPlugin", () => {
       rm: async (p) => void removed.push(p),
     })
     expect(mgr.events).toEqual(["unload:demo"])
+    expect(mgr.unloadPlugin).toHaveBeenCalledWith("demo")
     expect(removed).toEqual(["/home/u/.cognia/plugins/demo"])
   })
 

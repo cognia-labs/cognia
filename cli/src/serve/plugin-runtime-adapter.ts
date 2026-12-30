@@ -10,6 +10,7 @@ import {
   takeExpectedRuntimeEvent,
 } from "@/lib/plugin/lifecycle/host-package-change"
 import { packageOwnerOf, replacePluginPackage } from "@/lib/plugin/lifecycle/replace-package"
+import type { RuntimeStateOwner } from "@/lib/plugin/lifecycle/runtime-state"
 import type { PluginManifest, PluginStatus } from "@cognia/plugin-contract/types/plugin/index"
 
 import {
@@ -25,16 +26,11 @@ import {
   type PluginRuntimeResult,
 } from "../plugin/plugin-runtime"
 
-interface PluginManagerLifecycle {
+interface PluginManagerLifecycle extends RuntimeStateOwner {
   registerDiskPlugin(manifest: PluginManifest, dir: string): Promise<void>
   getPlugin(id: string): { status: PluginStatus } | undefined
   getPluginLifecycleState(id: string): Promise<{ intent: PluginIntent }>
   setRestartRequired(id: string, message?: string): Promise<void>
-  loadPlugin(id: string): Promise<void>
-  enablePlugin(id: string, reason?: string): Promise<void>
-  disablePlugin(id: string, reason?: string): Promise<void>
-  suspendPlugin(id: string, reason?: string): Promise<void>
-  unloadPlugin(id: string): Promise<void>
   reservePluginRuntimeGraph(id: string): PluginGraphReservation
   releasePluginRuntimeGraph(reservation: PluginGraphReservation): unknown
   withPluginPackageMutation<T>(id: string, operation: () => Promise<T>): Promise<T>
@@ -64,6 +60,7 @@ export interface NodePluginRuntimeDeps {
   disabled?: () => Set<string>
   manager?: () => Promise<PluginManagerLifecycle>
   store?: () => Promise<PluginStoreLifecycle>
+  prepareStop?: () => Promise<readonly string[]>
   dispose?: () => Promise<void> | void
 }
 
@@ -75,6 +72,13 @@ async function defaultManager(): Promise<PluginManagerLifecycle> {
 async function defaultStore(): Promise<PluginStoreLifecycle> {
   const { usePluginStore } = await import("@/stores/plugin-runtime")
   return usePluginStore.getState() as PluginStoreLifecycle
+}
+
+async function defaultPrepareStop(): Promise<string[]> {
+  const { settlePluginManagerBoot, pluginRuntimeUnloadOrder } =
+    await import("@/lib/plugin/core/manager")
+  await settlePluginManagerBoot()
+  return pluginRuntimeUnloadOrder()
 }
 
 /**
@@ -105,10 +109,12 @@ export function createNodePluginRuntimeAdapter(
 ): HeadlessPluginRuntimeAdapter {
   const getManager = deps.manager ?? defaultManager
   const getStore = deps.store ?? defaultStore
+  const prepareStop = deps.prepareStop ?? defaultPrepareStop
   const dispose = deps.dispose ?? defaultDispose
   const discover =
     deps.discover ?? (() => defaultDiscoverDiskPlugins(pluginDiscoveryRoots(process.env)))
   let withdrawRegistration: (() => void) | undefined
+  let cleanupPending = false
 
   /** The disk entry for `pluginId`, refused when the Node brain cannot run it. */
   const runnableEntry = async (pluginId: string): Promise<DiskPluginEntry> => {
@@ -163,56 +169,70 @@ export function createNodePluginRuntimeAdapter(
     })
   }
 
+  const stop = async () => {
+    cleanupPending = true
+    withdrawRegistration?.()
+    withdrawRegistration = undefined
+    const owners = await prepareStop()
+    if (owners.length) {
+      const manager = await getManager()
+      const failures: unknown[] = []
+      for (const id of owners) {
+        try {
+          await manager.unloadPlugin(id, { temporary: true })
+        } catch (error) {
+          failures.push(error)
+        }
+      }
+      if (failures.length === 1) throw failures[0]
+      if (failures.length) throw new AggregateError(failures, "Plugin runtime teardown failed")
+    }
+    await dispose()
+    cleanupPending = false
+  }
+
   return {
     async start() {
-      const result = await (deps.ensure ?? ensurePluginRuntime)()
-      if (!result.ok) {
-        throw new Error(result.error || "PluginManager bootstrap failed")
-      }
-      withdrawRegistration = provideHeadlessPackageRegistration(register)
-      // Discover once and resolve dependencies across native and frontend entries.
-      // A later runtime-changed event still reads the current bytes from disk.
-      const manager = await getManager()
-      const store = await getStore()
-      await registerDiskPlugins({
-        manager: {
-          registerDiskPlugin: (manifest, dir) => manager.registerDiskPlugin(manifest, dir),
-          loadPlugin: (id) => manager.loadPlugin(id),
-          enablePlugin: (id, reason) => manager.enablePlugin(id, reason),
-          getPluginLifecycleState: (id) => manager.getPluginLifecycleState(id),
-          list: () =>
-            Object.entries(store.plugins).flatMap(([id, { manifest, status }]) =>
-              manifest ? [{ id, version: manifest.version, status }] : []
-            ),
-        },
-        discover: async () =>
-          (await discover())
-            .filter(isRunnableInNodeBrain)
-            .map((entry) => ({ ...entry, supported: true })),
-        disabled: (deps.disabled ?? disabledDiskPlugins)(),
-        reason: "headless-reconcile",
-        notify: (message) => loggers.plugin.error(message),
-      })
-    },
-
-    reconcile,
-
-    async stop() {
-      const manager = await getManager()
-      const store = await getStore()
-      const activeIds = Object.entries(store.plugins)
-        .filter(([, plugin]) => plugin.status !== "installed")
-        .map(([id]) => id)
-        .reverse()
-      withdrawRegistration?.()
-      withdrawRegistration = undefined
+      if (cleanupPending) await stop()
       try {
-        for (const id of activeIds) {
-          await manager.unloadPlugin(id)
+        const result = await (deps.ensure ?? ensurePluginRuntime)()
+        if (!result.ok) {
+          throw new Error(result.error || "PluginManager bootstrap failed")
         }
-      } finally {
-        await dispose()
+        // Discover once and resolve dependencies across native and frontend entries.
+        // A later runtime-changed event still reads the current bytes from disk.
+        const manager = await getManager()
+        const store = await getStore()
+        await registerDiskPlugins({
+          manager: {
+            registerDiskPlugin: (manifest, dir) => manager.registerDiskPlugin(manifest, dir),
+            loadPlugin: (...args) => manager.loadPlugin(...args),
+            enablePlugin: (...args) => manager.enablePlugin(...args),
+            getPluginLifecycleState: (id) => manager.getPluginLifecycleState(id),
+            list: () =>
+              Object.entries(store.plugins).flatMap(([id, { manifest, status }]) =>
+                manifest ? [{ id, version: manifest.version, status }] : []
+              ),
+          },
+          discover: async () =>
+            (await discover())
+              .filter(isRunnableInNodeBrain)
+              .map((entry) => ({ ...entry, supported: true })),
+          disabled: (deps.disabled ?? disabledDiskPlugins)(),
+          reason: "headless-reconcile",
+          notify: (message) => loggers.plugin.error(message),
+        })
+        withdrawRegistration = provideHeadlessPackageRegistration(register)
+      } catch (error) {
+        try {
+          await stop()
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], "Plugin startup and cleanup failed")
+        }
+        throw error
       }
     },
+    reconcile,
+    stop,
   }
 }

@@ -28,11 +28,18 @@ async function fixture(
     return { status: 404, body: {} }
   }
   try {
-    const response = await upload({
-      sourceUrl: wire.origin + "/source",
+    const destination = {
       uploadUrl: wire.origin + "/_matrix/media/v3/upload",
       contentType: "application/octet-stream",
       headers: { authorization: "Bearer fixture" },
+    }
+    await expect(upload({ ...destination, sourceUrl: wire.origin + "/source" })).rejects.toThrow(
+      "public_request_failed"
+    )
+    expect(wire.requests.some((req) => req.url.pathname === "/source")).toBe(false)
+    const response = await upload({
+      ...destination,
+      sourceUrl: "data:application/octet-stream;base64," + plaintext.toString("base64"),
     })
     expect(response.contentUri).toBe("mxc://fixture.test/encrypted")
     expect(ciphertext.length).toBe(plaintext.length)
@@ -72,6 +79,16 @@ nativeOnly("real Matrix encrypted media upload/download/cache", () => {
       expect(await read("media-A", file.url, plaintext.length)).toBe(plaintext.toString("base64"))
       expect(await read("media-A", file.url, plaintext.length - 1)).toBeNull()
       expect(await read("other-account", file.url, plaintext.length)).toBeNull()
+      const lookup = { adapterId: "media-A", remoteRef: file.url, maxBytes: plaintext.length }
+      await expect(
+        wire.native!.call("connectors_attachment_read", {
+          ...lookup,
+          cacheScope: "another-database",
+        })
+      ).resolves.toBeNull()
+      await expect(wire.native!.call("connectors_attachment_read", lookup)).rejects.toThrow(
+        "cacheScope"
+      )
       expect(await probe(wire)).toEqual({ files: 1, containsPlaintext: false, unexpectedFiles: 0 })
       expect((await fetchMedia(req)).cached).toBe(true)
       expect(wire.requests.filter((req) => req.url.pathname === "/download")).toHaveLength(1)

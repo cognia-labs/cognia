@@ -2,10 +2,11 @@
  * `/tasks` controller — browse and control the scheduler's tasks, reusing
  * `schedulerDb` (`getAllTasks` / `getTask` / `mutateTask`) against the CLI-local
  * Dexie. List opens the generic select overlay; show renders a notice; pause /
- * resume flip the status. Triggering a run is desktop-only (the executors need
+ * resume share the scheduler's lifecycle plans. Triggering a run is desktop-only (the executors need
  * the Tauri runtime), so it is intentionally not exposed here.
  */
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import { pausePlan, resumePlan } from "@/lib/scheduler/lifecycle-plan"
 import type { ScheduledTask } from "@cognia/plugin-contract/types/scheduler/index"
 
 import { ensureDbOf, openStoreForSaving, truncate } from "./shared"
@@ -18,8 +19,7 @@ export interface TasksDeps {
   ensureDb?: () => Promise<unknown>
   getAll?: () => Promise<ScheduledTask[]>
   get?: (id: string) => Promise<ScheduledTask | null>
-  /** Writes only the status, so counters a run settled meanwhile are kept. */
-  setStatus?: (id: string, status: ScheduledTask["status"]) => Promise<unknown>
+  setStatus?: typeof commitStatus
 }
 
 const getter = (d: TasksDeps) => d.get ?? ((id: string) => schedulerDb.getTask(id))
@@ -70,9 +70,20 @@ export async function tasksShow(id: string, deps: TasksDeps): Promise<void> {
   deps.dispatch({ type: "NOTICE", message: lines.join("\n") })
 }
 
+async function commitStatus(
+  taskId: string,
+  status: "active" | "paused"
+): Promise<ScheduledTask["status"] | null> {
+  const updated = await schedulerDb.mutateTask(taskId, (current) => {
+    if (current.promotion) return null
+    return status === "paused" ? pausePlan(current) : resumePlan(current, new Date())
+  })
+  return updated?.status ?? null
+}
+
 async function setStatus(
   id: string,
-  status: ScheduledTask["status"],
+  status: "active" | "paused",
   verb: string,
   deps: TasksDeps
 ): Promise<void> {
@@ -87,11 +98,19 @@ async function setStatus(
     deps.dispatch({ type: "NOTICE", message: `Task ${key} not found.` })
     return
   }
-  await (
-    deps.setStatus ??
-    ((taskId: string, next: ScheduledTask["status"]) =>
-      schedulerDb.mutateTask(taskId, () => ({ status: next })))
-  )(task.id, status)
+  if (task.promotion) {
+    deps.dispatch({ type: "NOTICE", message: `Manage OS-backed task ${key} in the desktop app.` })
+    return
+  }
+  const committed = await (deps.setStatus ?? commitStatus)(task.id, status)
+  if (committed === "expired") {
+    deps.dispatch({ type: "NOTICE", message: `Task ${key} expired.` })
+    return
+  }
+  if (committed !== status) {
+    deps.dispatch({ type: "NOTICE", message: `Task ${key} was not changed.` })
+    return
+  }
   deps.dispatch({ type: "NOTICE", message: `${verb} task ${key}.` })
 }
 

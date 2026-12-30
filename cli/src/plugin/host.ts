@@ -14,6 +14,7 @@ import {
   type PackageReplacementOwner,
 } from "@/lib/plugin/lifecycle/replace-package"
 import type { PluginGraphReservation } from "@/lib/plugin/core/lifecycle-coordinator"
+import type { RuntimeStateOwner } from "@/lib/plugin/lifecycle/runtime-state"
 import { resolveLoadOrder } from "@/lib/plugin/core/load-order"
 
 import { discoverPlugins, type PluginFs } from "./discover-plugins"
@@ -43,14 +44,9 @@ export interface DiskPluginEntry {
 }
 
 /** Minimal manager surface the host needs. Real impl wraps `getPluginManager()`. */
-export interface HostManager {
+export interface HostManager extends RuntimeStateOwner {
   registerDiskPlugin: (manifest: PluginManifest, dir: string) => Promise<void>
-  loadPlugin: (id: string) => Promise<void>
-  enablePlugin: (id: string, reason?: string) => Promise<void>
-  disablePlugin: (id: string, reason?: string) => Promise<void>
-  suspendPlugin: (id: string, reason?: string) => Promise<void>
   setPluginIntent: (id: string, intent: "enabled" | "disabled") => Promise<void>
-  unloadPlugin: (id: string) => Promise<void>
   uninstallPlugin?: (id: string, options?: { purgeData?: boolean }) => Promise<void>
   /** The manager's reload: quiesce, unload, and return to the state it was in. */
   reloadPlugin: (id: string, reason: string) => Promise<void>
@@ -222,11 +218,11 @@ function hostPackageOwner(manager: HostManager): PackageReplacementOwner {
     statusOf: (id) => manager.list().find((plugin) => plugin.id === id)?.status,
     ...(manager.isRuntimeStopped ? { isRuntimeStopped: manager.isRuntimeStopped } : {}),
     setRestartRequired: async (...args) => manager.setRestartRequired?.(...args),
-    enablePlugin: (id, reason) => manager.enablePlugin(id, reason),
-    disablePlugin: (id, reason) => manager.disablePlugin(id, reason),
-    suspendPlugin: (id, reason) => manager.suspendPlugin(id, reason),
-    loadPlugin: (id) => manager.loadPlugin(id),
-    unloadPlugin: (id) => manager.unloadPlugin(id),
+    enablePlugin: (...args) => manager.enablePlugin(...args),
+    disablePlugin: (...args) => manager.disablePlugin(...args),
+    suspendPlugin: (...args) => manager.suspendPlugin(...args),
+    loadPlugin: (...args) => manager.loadPlugin(...args),
+    unloadPlugin: (...args) => manager.unloadPlugin(...args),
     reservePluginRuntimeGraph: (id) => manager.reservePluginRuntimeGraph(id),
     releasePluginRuntimeGraph: (reservation) => manager.releasePluginRuntimeGraph(reservation),
     withPluginPackageMutation: (id, operation) => manager.withPluginPackageMutation(id, operation),
