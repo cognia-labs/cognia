@@ -2492,6 +2492,18 @@
           }
         },
         {
+          "id": "artifact.loadVersions",
+          "name": "loadVersions",
+          "requiredPermissions": ["artifact:read"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
           "id": "artifact.onArtifactChange",
           "name": "onArtifactChange",
           "requiredPermissions": ["artifact:read"],
@@ -4110,7 +4122,7 @@
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
-          "cancellable": false,
+          "cancellable": true,
           "resourceEffect": {
             "kind": "none"
           }
@@ -4170,7 +4182,7 @@
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
-          "cancellable": false,
+          "cancellable": true,
           "resourceEffect": {
             "kind": "none"
           }
@@ -4182,7 +4194,7 @@
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
-          "cancellable": false,
+          "cancellable": true,
           "resourceEffect": {
             "kind": "none"
           }
@@ -9957,7 +9969,7 @@
           "consentTier": "policy",
           "risk": "medium",
           "idempotent": false,
-          "cancellable": false,
+          "cancellable": true,
           "resourceEffect": {
             "kind": "none"
           }
@@ -14221,6 +14233,18 @@
       "lifecycle": "plugin",
       "methods": [
         {
+          "id": "userScheduler.bindTarget",
+          "name": "bindTarget",
+          "requiredPermissions": ["database:read"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
           "id": "userScheduler.cancelExecution",
           "name": "cancelExecution",
           "requiredPermissions": ["agent:control", "database:write"],
@@ -16417,6 +16441,26 @@
     },
     {
       "id": "endpoint:cancel",
+      "params": {
+        "type": "object",
+        "required": ["callId"],
+        "properties": {
+          "callId": {
+            "type": "string"
+          }
+        }
+      },
+      "idempotent": true,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": [],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
+    {
+      "id": "network:cancelDownload",
       "params": {
         "type": "object",
         "required": ["callId"],

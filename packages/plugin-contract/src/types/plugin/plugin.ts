@@ -1801,6 +1801,9 @@ export type PluginLspServerDef = LspServerConfig
  * Scheduled task definition in plugin manifest
  */
 export interface PluginScheduledTaskDef {
+  /** Stable manifest identity within a plugin. Existing declarations default to the trimmed name. */
+  id?: string
+
   /** Task name */
   name: string
 
@@ -3535,6 +3538,7 @@ export interface NetworkResponse<T> {
 }
 
 export interface DownloadOptions extends NetworkEgressPolicyOptions {
+  signal?: AbortSignal
   headers?: Record<string, string | PluginCredentialRef>
   onProgress?: (progress: DownloadProgress) => void
 }
@@ -3546,6 +3550,8 @@ export interface DownloadProgress {
 }
 
 export interface DownloadResult {
+  /** A browser handoff reports only the suggested filename. */
+  confirmation?: "written" | "handed-off"
   path: string
   size: number
   contentType?: string
@@ -3642,17 +3648,21 @@ export interface PluginClipboardAPI {
   /** Read text from clipboard */
   readText: () => Promise<string>
   /** Write text to clipboard */
-  writeText: (text: string) => Promise<void>
+  writeText: (text: string, options?: { signal?: AbortSignal }) => Promise<void>
   /** Read image from clipboard */
   readImage: () => Promise<Uint8Array | null>
   /** Write image to clipboard */
-  writeImage: (data: Uint8Array, format?: "png" | "jpeg") => Promise<void>
+  writeImage: (
+    data: Uint8Array,
+    format?: "png" | "jpeg",
+    options?: { signal?: AbortSignal }
+  ) => Promise<void>
   /** Check if clipboard has text */
   hasText: () => Promise<boolean>
   /** Check if clipboard has image */
   hasImage: () => Promise<boolean>
   /** Clear clipboard */
-  clear: () => Promise<void>
+  clear: (options?: { signal?: AbortSignal }) => Promise<void>
 }
 
 /**
@@ -5615,9 +5625,16 @@ export interface PluginArtifactAPI {
 
   /** Version history for a plugin-owned artifact. */
   listVersions: (id: string) => import("../artifact").ArtifactVersion[]
+  /** Hydrate the owner's retained revisions before listing or restoring a closed artifact. */
+  loadVersions: (id: string) => Promise<import("../artifact").ArtifactVersion[]>
 
   /** Restore a plugin-owned artifact version. */
-  restoreVersion: (id: string, versionId: string, expectedVersion: number) => Artifact
+  restoreVersion: (
+    id: string,
+    versionId: string,
+    expectedVersion: number,
+    options?: Pick<UpdateArtifactOptions, "agentAuthored">
+  ) => Artifact & { staged?: "review" }
 
   /** List artifacts */
   listArtifacts: (filter?: ArtifactFilter) => Artifact[]
@@ -5836,7 +5853,7 @@ export interface PluginNotificationCenterAPI {
  * Storage is limited to 5MB per plugin.
  */
 export interface PluginStorageAPI {
-  /** Get a value by key */
+  /** Missing keys return undefined. Failed reads and invalid values reject. */
   get<T = unknown>(key: string): Promise<T | undefined>
   /** Get a value by key with a default */
   getOrDefault<T = unknown>(key: string, defaultValue: T): Promise<T>
@@ -5856,7 +5873,7 @@ export interface PluginStorageAPI {
   getUsage(): Promise<number>
   /** Store a value encrypted at rest with the host-managed plugin key. */
   setSecure<T = unknown>(key: string, value: T): Promise<void>
-  /** Retrieve and decrypt a value previously written by `setSecure`. */
+  /** Only missing keys return undefined. A failed read or invalid encrypted value rejects. */
   getSecure<T = unknown>(key: string): Promise<T | undefined>
   /** Check whether the stored value uses the encrypted envelope. */
   isEncrypted(key: string): Promise<boolean>

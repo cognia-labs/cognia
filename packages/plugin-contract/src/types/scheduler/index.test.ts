@@ -1,4 +1,8 @@
-import { isRetryableTerminalReason, type TaskExecutionTerminalReason } from "./index"
+import {
+  isRetryableTerminalReason,
+  type TaskExecution,
+  type TaskExecutionTerminalReason,
+} from "./index"
 
 describe("isRetryableTerminalReason", () => {
   it("refuses a retry for a run that stopped for want of an approver", () => {
@@ -26,4 +30,12 @@ describe("isRetryableTerminalReason", () => {
     // Persisted rows type the field as `TaskExecutionTerminalReason | string`.
     expect(isRetryableTerminalReason("some-future-reason")).toBe(true)
   })
+})
+
+it("keeps run revisions optional for historical execution records", () => {
+  const revision = ({ runRevision }: Pick<TaskExecution, "runRevision">) => runRevision
+  expect(revision({})).toBeUndefined()
+  expect(revision({ runRevision: "attempt" })).toBe("attempt")
+  const retry = { originRunRevision: "first" } satisfies Partial<TaskExecution>
+  expect(retry.originRunRevision).toBe("first")
 })

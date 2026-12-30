@@ -140,9 +140,14 @@ describe("availableThinkingLevels", () => {
   it("withholds ultracode where xhigh folds away", () => {
     // A generic gateway maps xhigh AND max down to `high`, so an "ultracode"
     // label would promise a depth the request never carries.
+    expect(availableThinkingLevels({ providerId: "gateway", modelId: "custom-reasoner" })).toEqual([
+      "low",
+      "medium",
+      "high",
+    ])
     expect(
       availableThinkingLevels({ providerId: "deepseek", modelId: "deepseek-reasoner" })
-    ).toEqual(["low", "medium", "high"])
+    ).toEqual(["low", "high", "max"])
   })
 
   it("offers nothing on a model that cannot take a level at all", () => {

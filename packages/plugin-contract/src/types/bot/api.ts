@@ -370,8 +370,10 @@ export interface PluginBotsAPI {
     runId: string,
     query?: {
       resourceId?: string
+      resourceIdPrefix?: string
       triggerId?: string
       status?: BotDeliveryStatus[]
+      offset?: number
       limit?: number
     }
   ): Promise<BotDeliverySummary[]>

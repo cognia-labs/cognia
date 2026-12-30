@@ -105,6 +105,7 @@ export type ScheduledTaskType =
   // `lib/files-library/trash-purge-schedule.ts`; a paired client whose Host
   // owns the data skips it.
   | "files-trash-purge"
+  | "attachment-upload-cleanup"
   // Launches Harness Evolution runs queued from failed turns (ADR-0237).
   // Installed at scheduler init and executed by
   // `lib/harness/runtime/background.ts`; a paired client whose Host owns the
@@ -119,7 +120,15 @@ export type TaskExecutionTriggerSource =
   "schedule" | "run-now" | "retry" | "event" | "dependency" | "catch-up" | "remote" | "backfill"
 
 /** Aggregate delivery outcome for a run's notifications (separate from execution status). */
-export type TaskDeliveryStatus = "delivered" | "queued" | "partial" | "failed" | "skipped"
+export const TASK_DELIVERY_STATUSES = [
+  "delivered",
+  "queued",
+  "partial",
+  "failed",
+  "skipped",
+  "unknown",
+] as const
+export type TaskDeliveryStatus = (typeof TASK_DELIVERY_STATUSES)[number]
 
 /** Per-channel notification delivery record attached to a `TaskExecution`. */
 export interface TaskChannelDeliveryRecord {
@@ -129,7 +138,8 @@ export interface TaskChannelDeliveryRecord {
    * there. The platform has not confirmed it; `outboundJobId` is where its
    * answer lands.
    */
-  status: "delivered" | "queued" | "failed" | "skipped"
+  status: Exclude<TaskDeliveryStatus, "partial">
+  targetId?: string
   eventType: "start" | "progress" | "complete" | "error" | "needs-approval" | "auto-paused"
   attempts: number
   attemptedAt: number
@@ -151,6 +161,12 @@ export interface TaskExecutionDeliverySummary {
   eventType: "start" | "progress" | "complete" | "error" | "needs-approval" | "auto-paused"
   updatedAt: number
   resendCount?: number
+  /** The definition authorized by the original notice. Older receipts without it are read-only. */
+  actionTarget?: {
+    taskId: string
+    createdAt: string
+    definitionRevision: string | null
+  }
   channels: TaskChannelDeliveryRecord[]
 }
 
@@ -177,10 +193,12 @@ export type TaskExecutionTerminalReason =
   | "missed-run-coalesced"
   | "once-expired"
   | "retry-scheduled"
+  | "retry-unavailable"
   | "overlap-skipped"
   | "overlap-cancelled"
   | "queue-expired"
   | "catchup-window-expired"
+  | "manual-review-changed"
   | "max-runs-reached"
   | "ended"
   | "auto-paused"
@@ -249,6 +267,7 @@ export type TaskExecutionTerminalReason =
  * replay the same outcome, paying for it again.
  */
 const NON_RETRYABLE_TERMINAL_REASONS: ReadonlySet<string> = new Set<TaskExecutionTerminalReason>([
+  "retry-unavailable",
   "needs-approval",
   // A retry of a wakeup pause would pause again, and a retried refusal would
   // meet the same verdict; both only spend the fire budget.
@@ -290,6 +309,20 @@ export type TaskOverlapPolicy = "allow" | "skip" | "queue-one" | "queue-all" | "
  * - `bounded-all` replay fresh missed slots oldest-first up to `maxMissedRuns`
  */
 export type TaskMissedRunPolicy = "skip" | "latest" | "bounded-all"
+
+export interface TaskMissedSummary {
+  startAt?: number
+  endAt?: number
+  at: number
+  policy: TaskMissedRunPolicy
+  missedCount: number
+  /** The count stopped at its cap: at least this many slots were missed. */
+  missedCountIsLowerBound?: boolean
+  replayedCount: number
+  expiredCount: number
+  skippedCount: number
+  reason?: "missed-run-skipped" | "catchup-window-expired" | "missed-run-coalesced"
+}
 
 // Task status
 export type ScheduledTaskStatus = "active" | "paused" | "disabled" | "expired"
@@ -849,6 +882,12 @@ export interface TaskExecutionConfig {
  * JSON, so it needs no SchedulerDB version bump.
  */
 export interface ScheduledTaskPromotion {
+  registrationIdentity?: string
+  /** Native registration a pending pause or resume was authorized to change. */
+  pendingRegistrationRevision?: string
+  desiredEnabled?: boolean
+  confirmedEnabled?: boolean
+  syncError?: string
   /** OS scheduler task id (`SystemTaskId`). */
   systemTaskId: string
   /**
@@ -888,6 +927,10 @@ export interface ScheduledTaskContactLease {
 }
 
 export interface ScheduledTask {
+  definitionRevision?: string
+  processRevision?: string
+  intervalAnchorMs?: number
+  missedSummary?: TaskMissedSummary
   id: string
   name: string
   description?: string
@@ -945,6 +988,7 @@ export interface ScheduledTask {
   consecutiveFailures?: number
   /** Last-known output digest and match count for change-notification / stop conditions. */
   monitorState?: TaskMonitorState
+  monitorRevision?: string
   /**
    * How many times a person has edited this task (`updateTask` with
    * `source: "user"`). Agent, plugin and system writes leave it alone. It is
@@ -984,6 +1028,8 @@ export interface ScheduledTask {
  * Task execution record
  */
 export interface TaskExecution {
+  runRevision?: string
+  monitorRevision?: string
   id: string
   taskId: string
   taskName: string
@@ -996,6 +1042,8 @@ export interface TaskExecution {
   retryAttempt: number
   /** Execution id of attempt 0 in this logical occurrence / retry chain */
   originExecutionId?: string
+  originRunRevision?: string
+  backfillBatchId?: string
   /** Execution duration in milliseconds */
   duration?: number
   /** Scheduled execution slot (if execution was schedule-bound) */
@@ -1031,6 +1079,7 @@ export interface TaskExecutionLog {
  * Input for creating a scheduled task
  */
 export interface CreateScheduledTaskInput {
+  status?: ScheduledTaskStatus
   /** Stable identity for subsystem-owned singleton schedules. Duplicate IDs fail; never overwrite. */
   id?: string
   name: string
@@ -1068,7 +1117,19 @@ export interface CreateScheduledTaskInput {
 /**
  * Input for updating a scheduled task
  */
+type OptionalKeys<T> = { [P in keyof T]-?: undefined extends T[P] ? P : never }[keyof T]
+
+export type TaskClearField =
+  | "description"
+  | "tags"
+  | "onSuccessTaskIds"
+  | "onFailureTaskIds"
+  | `trigger.${OptionalKeys<TaskTrigger>}`
+  | `config.${OptionalKeys<TaskExecutionConfig>}`
+  | `notification.${OptionalKeys<TaskNotificationConfig>}`
+
 export interface UpdateScheduledTaskInput {
+  clearFields?: TaskClearField[]
   name?: string
   description?: string
   /**

@@ -16,6 +16,7 @@ import type { TaskExecution } from "../../types/scheduler/index"
 export type CancelExecutionOutcome =
   | { cancelled: true }
   | { cancelled: false; reason: "not-found" }
+  | { cancelled: false; reason: "task-mismatch" }
   | { cancelled: false; reason: "already-settled"; status: TaskExecution["status"] }
   | { cancelled: false; reason: "requested" }
   | { cancelled: false; reason: "not-owned-here" }

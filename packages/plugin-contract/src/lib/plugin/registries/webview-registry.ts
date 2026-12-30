@@ -26,10 +26,13 @@ const webviews = new Map<string, ResolvedPluginWebview>()
  * sheet `forceMount`s a hidden workbench next to the desktop dock — and a
  * single slot let the last-mounted frame silently starve the other.
  */
-const posters = new Map<string, Set<(data: unknown) => boolean>>()
+type Poster = (data: unknown) => boolean
+type Frame = { post: Poster; restore?: (state: unknown) => void }
+type FrameListener = (message: PluginWebviewMessage, reply?: Poster) => void
+const posters = new Map<string, Set<Frame>>()
 
 /** Inbound (iframe → plugin) listeners per webview. */
-const inboundListeners = new Map<string, Set<(m: PluginWebviewMessage) => void>>()
+const inboundListeners = new Map<string, Set<FrameListener>>()
 
 /**
  * Last `setState` payload per webview. The iframe is destroyed whenever its
@@ -128,6 +131,19 @@ export function setWebviewState(fullId: string, state: unknown): boolean {
   return true
 }
 
+/** Apply only the fields the frame owns. Late writes must not restore stale peer fields. */
+export function patchWebviewState(fullId: string, patch: unknown): boolean {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return false
+  const previous = webviewStates.get(fullId)
+  const state = {
+    ...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),
+    ...patch,
+  }
+  if (!setWebviewState(fullId, state)) return false
+  for (const frame of posters.get(fullId) ?? []) frame.restore?.(state)
+  return true
+}
+
 export function getWebviewState(fullId: string): unknown {
   return webviewStates.get(fullId)
 }
@@ -157,18 +173,20 @@ export function subscribeWebviews(fn: Listener): () => void {
 /** The host (PluginWebviewHost) installs a poster when its iframe mounts. */
 export function attachWebviewPoster(
   fullId: string,
-  poster: (data: unknown) => boolean
+  poster: Poster,
+  restore?: (state: unknown) => void
 ): () => void {
+  const frame = { post: poster, restore }
   let set = posters.get(fullId)
   if (!set) {
     set = new Set()
     posters.set(fullId, set)
   }
-  set.add(poster)
+  set.add(frame)
   return () => {
     const current = posters.get(fullId)
     if (!current) return
-    current.delete(poster)
+    current.delete(frame)
     if (current.size === 0) posters.delete(fullId)
   }
 }
@@ -178,9 +196,9 @@ export function postMessageToWebview(fullId: string, data: unknown): boolean {
   const set = posters.get(fullId)
   if (!set || set.size === 0) return false
   let delivered = false
-  for (const poster of set) {
+  for (const { post } of set) {
     try {
-      delivered = poster(data) || delivered
+      delivered = post(data) || delivered
     } catch (err) {
       loggers.plugin.warn("webview poster threw", { fullId, error: String(err) })
     }
@@ -189,12 +207,18 @@ export function postMessageToWebview(fullId: string, data: unknown): boolean {
 }
 
 /** Dispatch an inbound message (iframe → plugin) to listeners. */
-export function dispatchWebviewMessage(fullId: string, message: PluginWebviewMessage): void {
+export function dispatchWebviewMessage(
+  fullId: string,
+  message: PluginWebviewMessage,
+  reply?: Poster
+): void {
   const set = inboundListeners.get(fullId)
   if (!set) return
+  const frames = posters.get(fullId)
+  const respond = reply ?? (frames?.size === 1 ? frames.values().next().value?.post : undefined)
   for (const fn of set) {
     try {
-      fn(message)
+      fn(message, respond)
     } catch (err) {
       loggers.plugin.warn("webview inbound listener threw", { fullId, error: String(err) })
     }
@@ -206,6 +230,11 @@ export function onWebviewMessage(
   fullId: string,
   listener: (m: PluginWebviewMessage) => void
 ): () => void {
+  return onWebviewFrameMessage(fullId, (message) => listener(message))
+}
+
+/** The frame reply channel is for Host RPC handlers only. */
+export function onWebviewFrameMessage(fullId: string, listener: FrameListener): () => void {
   let set = inboundListeners.get(fullId)
   if (!set) {
     set = new Set()

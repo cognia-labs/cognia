@@ -66,7 +66,7 @@ interface ContributionManifestShape {
   lspServers?: Array<{ id?: string; name?: string; language?: string }>
   a2uiComponents?: Array<{ id?: string; name?: string }>
   a2uiTemplates?: Array<{ id?: string; name?: string }>
-  scheduledTasks?: Array<{ name?: string }>
+  scheduledTasks?: Array<{ id?: string; name?: string }>
   characterPacks?: Array<{ id?: string; name?: string }>
   subagents?: Array<{ id?: string; name?: string }>
   bots?: Array<{ id?: string; name?: string }>
@@ -197,8 +197,7 @@ export function getContributionsForCapability(
     case "components":
       return compact(asArray(m.a2uiComponents).map((s) => entry(s.id, s.name)))
     case "scheduler":
-      // Scheduled tasks are keyed by `name` (no `id` field).
-      return compact(asArray(m.scheduledTasks).map((s) => entry(s.name, s.name)))
+      return compact(asArray(m.scheduledTasks).map((s) => entry((s.id ?? s.name)?.trim(), s.name)))
     case "workflow":
       return compact(asArray(m.workflows?.nodes).map((s) => entry(s.kind, s.label)))
     case "workflow-trigger":

@@ -77,6 +77,7 @@ export interface LeaderAwareTimingDriver extends SchedulerTimingDriver {
  */
 export interface DaemonTaskDueEvent {
   taskId: string
+  generation: number
   /** When the daemon got to it. */
   firedAtMs: number
   /** The instant the task was armed for: the occurrence (ADR-0224 A9). */

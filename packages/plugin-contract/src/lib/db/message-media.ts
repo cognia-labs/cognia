@@ -27,6 +27,8 @@ export interface MessageMediaRow {
   originalByteSize?: number
   originalMediaType?: string
   createdAt: number
-  /** Touched on read; orphan collection uses it to avoid evicting live media. */
+  /** Last storage or claim time. Reads leave it unchanged. */
   lastUsedAt: number
+  /** Another writer claimed stored bytes, possibly in the same millisecond as creation. */
+  reclaimed?: boolean
 }

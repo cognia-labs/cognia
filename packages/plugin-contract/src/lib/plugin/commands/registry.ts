@@ -226,6 +226,7 @@ export async function invokeGuardedCommand<T = unknown>(
   options: ExecuteCommandOptions,
   ...args: unknown[]
 ): Promise<T> {
+  const registered = registry.get(entry.id) === entry
   if (hasInterceptors("ui.action.invoke")) {
     await requireGuardPass<UiActionInvokeValue>(
       "ui.action.invoke",
@@ -240,23 +241,23 @@ export async function invokeGuardedCommand<T = unknown>(
   }
   const assertDispatch = options.beforeDispatch ? await options.beforeDispatch() : undefined
   assertDispatch?.()
+  if (registered && registry.get(entry.id) !== entry) throw new CommandNotFoundError(entry.id)
   // A plugin's own registered command is reported here, the one boundary its
   // palette, shortcut, API and quick-action invocations share. A manifest
   // command reached from a quick action is not a registry entry: the plugin's
   // `onCommand` dispatch reports it. An entry that only forwards is reported
   // by the command it reaches.
-  const observed =
-    executionObservers.size > 0 &&
-    !!entry.pluginId &&
-    !entry.forwards &&
-    registry.get(entry.id) === entry
-  const startedAt = observed ? now() : 0
+  const observers =
+    registered && entry.pluginId && !entry.forwards && executionObservers.size
+      ? [...executionObservers]
+      : undefined
+  const startedAt = observers ? now() : 0
   try {
     const result = await entry.handler(...args)
-    if (observed) notifyExecution(entry, startedAt, true)
+    if (observers) notifyExecution(observers, entry, startedAt, true)
     return result as T
   } catch (error) {
-    if (observed) notifyExecution(entry, startedAt, false, error)
+    if (observers) notifyExecution(observers, entry, startedAt, false, error)
     throw error
   }
 }
@@ -273,11 +274,12 @@ export interface CommandExecutionRecord {
 
 export type CommandExecutionObserver = (record: CommandExecutionRecord) => void
 
-const executionObservers = new Set<CommandExecutionObserver>()
+const executionObservers = new Map<CommandExecutionObserver, symbol>()
 
 const now = () => globalThis.performance?.now() ?? Date.now()
 
 function notifyExecution(
+  observers: [CommandExecutionObserver, symbol][],
   entry: Pick<CommandRegistration, "id" | "pluginId">,
   startedAt: number,
   ok: boolean,
@@ -290,7 +292,8 @@ function notifyExecution(
     ok,
     ...(ok ? {} : { error }),
   }
-  for (const observer of executionObservers) {
+  for (const [observer, subscription] of observers) {
+    if (executionObservers.get(observer) !== subscription) continue
     try {
       observer(record)
     } catch (err) {
@@ -305,9 +308,10 @@ function notifyExecution(
  * per invocation. The host's telemetry installs one. Returns its disposer.
  */
 export function observeCommandExecutions(observer: CommandExecutionObserver): () => void {
-  executionObservers.add(observer)
+  const subscription = Symbol()
+  executionObservers.set(observer, subscription)
   return () => {
-    executionObservers.delete(observer)
+    if (executionObservers.get(observer) === subscription) executionObservers.delete(observer)
   }
 }
 

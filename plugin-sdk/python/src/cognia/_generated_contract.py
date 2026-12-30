@@ -5090,6 +5090,20 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
+                "id": "artifact.loadVersions",
+                "name": "loadVersions",
+                "requiredPermissions": [
+                    "artifact:read",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
                 "id": "artifact.onArtifactChange",
                 "name": "onArtifactChange",
                 "requiredPermissions": [
@@ -7058,7 +7072,7 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "high",
                 "idempotent": False,
-                "cancellable": False,
+                "cancellable": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
@@ -7128,7 +7142,7 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "high",
                 "idempotent": False,
-                "cancellable": False,
+                "cancellable": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
@@ -7142,7 +7156,7 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "high",
                 "idempotent": False,
-                "cancellable": False,
+                "cancellable": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
@@ -13953,7 +13967,7 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "medium",
                 "idempotent": False,
-                "cancellable": False,
+                "cancellable": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
@@ -18973,6 +18987,20 @@ API_NAMESPACE_CONTRACTS = [
         "errorPolicy": "preserve",
         "lifecycle": "plugin",
         "methods": [
+            {
+                "id": "userScheduler.bindTarget",
+                "name": "bindTarget",
+                "requiredPermissions": [
+                    "database:read",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
             {
                 "id": "userScheduler.cancelExecution",
                 "name": "cancelExecution",

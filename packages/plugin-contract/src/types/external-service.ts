@@ -59,6 +59,7 @@ export interface ServiceConnection {
   providerRef: ServiceConnectionProviderRef
   enabledSurfaces: ExternalServiceSurface[]
   suspendedFromStatus?: Exclude<ServiceConnectionStatus, "suspended">
+  suspendedBy?: "user" | "plugin" | "both"
   createdAt: string
   updatedAt: string
 }

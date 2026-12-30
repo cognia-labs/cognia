@@ -36,7 +36,7 @@ export interface BackupHistoryRow {
   destination?: import("../../types/scheduler").BackupDestination
   /** One sanitized result per leg; contains no connection reference or credential. */
   result?: {
-    status: "success" | "failed" | "skipped" | "cancelled"
+    status: "success" | "failed" | "skipped" | "cancelled" | "upload-uncertain"
     remoteId?: string
     bytes?: number
     locationLabel?: string

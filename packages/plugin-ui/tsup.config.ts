@@ -1,4 +1,16 @@
+import { globSync } from "node:fs"
 import { defineConfig } from "tsup"
+import buildConfig from "./tsconfig.build.json" with { type: "json" }
+
+const { rootDir, outDir } = buildConfig.compilerOptions
+const declarations = Object.fromEntries(
+  globSync("**/*.{ts,tsx}", { cwd: rootDir, exclude: buildConfig.exclude })
+    .sort()
+    .map((file) => {
+      const name = file.replaceAll("\\", "/").replace(/\.tsx?$/, "")
+      return [name, `${outDir}/${name}.d.ts`]
+    })
+)
 
 // @cognia/plugin-ui is a standalone leaf: ZERO `@/` app imports, so a plugin
 // author can `npm install` it and typecheck without a checkout of the app.
@@ -8,7 +20,7 @@ import { defineConfig } from "tsup"
 export default defineConfig({
   entry: ["src/**/*.ts", "src/**/*.tsx", "!src/**/*.test.ts", "!src/**/*.test.tsx"],
   format: ["esm", "cjs"],
-  dts: true,
+  dts: { entry: declarations },
   sourcemap: true,
   clean: true,
   target: "es2022",

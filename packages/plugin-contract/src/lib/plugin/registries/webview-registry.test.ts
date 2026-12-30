@@ -9,6 +9,8 @@ import {
   postMessageToWebview,
   dispatchWebviewMessage,
   onWebviewMessage,
+  onWebviewFrameMessage,
+  patchWebviewState,
   getWebviewState,
   setWebviewState,
   __resetWebviewsForTesting,
@@ -78,6 +80,41 @@ describe("webview-registry", () => {
       expect(received).toEqual([{ a: 1 }])
       detach()
       expect(postMessageToWebview("p:dash", { a: 2 })).toBe(false)
+    })
+
+    it("limits replies to a frame and never passes its poster to ordinary plugin subscribers", () => {
+      const first = jest.fn(() => true)
+      const second = jest.fn(() => true)
+      const offA = attachWebviewPoster("p:dash", first)
+      const offB = attachWebviewPoster("p:dash", second)
+      const subscriber = jest.fn()
+      const off = onWebviewMessage("p:dash", subscriber)
+      const detach = onWebviewFrameMessage("p:dash", (m, reply) => reply?.(m.data))
+      dispatchWebviewMessage("p:dash", { data: "a" }, first)
+      dispatchWebviewMessage("p:dash", { data: "b" }, second)
+      dispatchWebviewMessage("p:dash", { data: "ambiguous" })
+      expect(subscriber).toHaveBeenCalledWith({ data: "a" })
+      expect(first.mock.calls).toEqual([["a"]])
+      expect(second.mock.calls).toEqual([["b"]])
+      detach()
+      off()
+      offA()
+      offB()
+    })
+
+    it("merges changed fields at the owner and distributes accepted patches only to attached frames", () => {
+      const first = jest.fn()
+      const second = jest.fn()
+      const offA = attachWebviewPoster("p:dash", () => true, first)
+      const offB = attachWebviewPoster("p:dash", () => true, second)
+      expect(patchWebviewState("p:dash", { probe: "id" })).toBe(true)
+      offA()
+      expect(patchWebviewState("p:dash", { badge: 4 })).toBe(true)
+      expect(patchWebviewState("p:dash", { raw: "x".repeat(1024 * 1024) })).toBe(false)
+      expect(getWebviewState("p:dash")).toEqual({ probe: "id", badge: 4 })
+      expect(first.mock.calls).toEqual([[{ probe: "id" }]])
+      expect(second.mock.calls).toEqual([[{ probe: "id" }], [{ probe: "id", badge: 4 }]])
+      offB()
     })
 
     it("dispatches inbound messages to subscribers", () => {

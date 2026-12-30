@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "noEmitOnError": true,
+    "rootDir": "src",
+    "outDir": "../../.cache/plugin-ui-declarations"
+  },
+  "exclude": ["**/*.test.ts", "**/*.test.tsx"]
+}

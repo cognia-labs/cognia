@@ -20,7 +20,7 @@ export interface PluginWorkspaceHandle {
   /** Absolute filesystem root of the checkout. */
   root: string
   origin: "current-project" | "local-path" | "clone" | "bot-run"
-  /** Host-issued ownership identity for isolated Bot workspaces. */
+  /** Host-issued identity for a bot workspace or one acquisition of a clone. Return it unchanged on release. */
   id?: string
   runId?: string
   /** Set when the checkout came from a remote. */

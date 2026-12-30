@@ -342,6 +342,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.artifact.listVersions": {
     kind: "none",
   },
+  "ctx.artifact.loadVersions": {
+    kind: "none",
+  },
   "ctx.artifact.onArtifactChange": {
     kind: "returned-disposer",
   },
@@ -2866,6 +2869,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.ui.openExternalUrl": {
     kind: "none",
   },
+  "ctx.userScheduler.bindTarget": {
+    kind: "none",
+  },
   "ctx.userScheduler.cancelExecution": {
     kind: "none",
   },
@@ -3814,6 +3820,26 @@ export const PLUGIN_API_WIRE_OPS = {
   },
   "endpoint:cancel": {
     id: "endpoint:cancel",
+    params: {
+      type: "object",
+      required: ["callId"],
+      properties: {
+        callId: {
+          type: "string",
+        },
+      },
+    },
+    idempotent: true,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: [],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
+  "network:cancelDownload": {
+    id: "network:cancelDownload",
     params: {
       type: "object",
       required: ["callId"],

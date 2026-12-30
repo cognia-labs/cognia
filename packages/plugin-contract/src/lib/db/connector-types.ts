@@ -662,6 +662,7 @@ export interface OutboundJobWorkflowSource {
  * `[conversationKey+orderSeq]` order (stable FIFO per conversation lane).
  */
 export interface OutboundJobRow {
+  schedulerDelivery?: { taskId: string; executionId: string }
   /** Ordered acknowledgements. Resume at the first unconfirmed part. */
   slaReply?: { conversationKey: string; messageId: string }
   deliveredParts?: Array<{ id?: string; chatId?: string }>

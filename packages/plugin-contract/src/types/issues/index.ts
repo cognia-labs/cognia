@@ -922,10 +922,11 @@ export interface IssueRun {
   /**
    * Engine-native id of the dispatched work item. Empty while the run is
    * claimed but its engine has not accepted the dispatch yet
-   * (`claimIssueRun` → `bindIssueRunDispatch`); a claim left unbound past
-   * `ISSUE_RUN_DISPATCH_STALE_MS` was interrupted and is settled as failed.
+   * (`claimIssueRun` → `bindIssueRunDispatch`).
    */
   targetId: string
+  /** A dispatched claim can outlive its account session. Silence never confirms a stop. */
+  pendingDispatchId?: string
   /** Secondary engine ids (e.g. the team task id for an `agent-team` run). */
   targetRef?: Record<string, string>
   status: IssueRunStatus
@@ -971,12 +972,13 @@ export interface IssueRun {
    */
   requestKey?: string
   /**
-   * Present while the run could not be confirmed stopped (the engine stopped
-   * answering polls and its cancel failed, or a cancel call failed). The run
-   * stays active so the run lock prevents overlapping dispatches until polling
-   * recovers, a retry of cancel succeeds, or a person explicitly takes over.
+   * Present when the engine cannot confirm acceptance, completion or a stop.
+   * The active run holds its issue lock until the engine answers, a stop is
+   * confirmed or a person explicitly takes over.
    */
   stopUnconfirmed?: {
+    /** Stable across retries of one interruption, replaced after recovery. */
+    id?: string
     at: number
     reason: string
     failedPolls?: number
@@ -984,8 +986,8 @@ export interface IssueRun {
      * Present when the run was told to stop rather than given up on: a
      * cancel whose engine did not confirm it, or a dispatch refused (issue
      * finished, blocked, paused or in triage) after its engine had already
-     * accepted. Every reconcile pass retries the stop and, once the engine
-     * confirms it, settles the run cancelled with `reason`; an engine that
+     * accepted. Reconcile retries supported stops and, once the engine
+     * confirms one, settles the run cancelled with `reason`; an engine that
      * answers polls again does not clear it. A `dispatchRefused` run never
      * moved its issue, so settling it hands no column back.
      */

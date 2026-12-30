@@ -156,6 +156,12 @@ export interface AgentConfigEdit {
   text: string
   /** The document version the edit was made against. */
   version?: string
+  /** Exact reviewed baseline, including for owners without a revision number. */
+  expectedText?: string
+  /** A move is complete only when its original destination holds the copied text. */
+  requiredCopies?: ReadonlyArray<{ key: string; text: string }>
+  requireInPlace?: boolean
+  signal?: AbortSignal
   workspaceId?: string | null
   /** One line shown to the user in the confirmation, e.g. "Remove 2 outdated rules". */
   summary: string

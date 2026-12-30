@@ -127,7 +127,7 @@ export interface PluginCliToolDef {
   outputParse?: PluginCliOutputParse
   /** Exit codes treated as success (default `[0]`; rg uses `[0, 1]`). */
   successExitCodes?: number[]
-  /** Output cap in bytes; overflow is truncated and flagged (default 1MB). */
+  /** Per-stream byte limit (default 1 MB, Host ceiling 4 MiB). Only complete lines survive truncation. */
   maxOutputBytes?: number
   /** Override the version probe arg for `requires` binaries. */
   versionArg?: string

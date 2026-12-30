@@ -346,6 +346,64 @@ describe("plugin command executions (U08)", () => {
 
   const summary = () => records.map(({ pluginId, commandId, ok }) => ({ pluginId, commandId, ok }))
 
+  it.each([true, false])(
+    "keeps late command results with the original subscribers (ok: %s)",
+    async (ok) => {
+      let release!: () => void
+      const pending = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const remove = registerCommand({
+        id: "p.run",
+        pluginId: "p",
+        handler: async () => {
+          await pending
+          if (!ok) throw new Error("previous")
+          return "previous"
+        },
+      })
+      const stable = jest.fn()
+      const returning = jest.fn()
+      const releaseFirst = observeCommandExecutions(returning)
+      const unsubscribe = observeCommandExecutions(stable)
+      const first = executeCommand("p.run")
+      stop()
+      remove()
+      const replacement = jest.fn()
+      releaseFirst()
+      const releaseNext = observeCommandExecutions(returning)
+      stop = observeCommandExecutions(replacement)
+      registerCommand({ id: "p.run", pluginId: "p", handler: () => "next" })
+      release()
+      if (ok) await expect(first).resolves.toBe("previous")
+      else await expect(first).rejects.toThrow("previous")
+      expect(records).toEqual([])
+      expect(stable).toHaveBeenCalledTimes(1)
+      expect(replacement).not.toHaveBeenCalled()
+      expect(returning).not.toHaveBeenCalled()
+      releaseNext()
+      unsubscribe()
+      await expect(executeCommand("p.run")).resolves.toBe("next")
+      expect(replacement).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("will not invoke a retired registered command after its dispatch check", async () => {
+    const handler = jest.fn()
+    const remove = registerCommand({ id: "p.old", pluginId: "p", handler })
+    const run = executeCommandWithOptions("p.old", {
+      beforeDispatch: async () => {
+        remove()
+        registerCommand({ id: "p.old", pluginId: "p", handler: () => "next" })
+        return () => {}
+      },
+    })
+    await expect(run).rejects.toThrow("p.old")
+    expect(handler).not.toHaveBeenCalled()
+    expect(summary()).toEqual([])
+    await expect(executeCommand("p.old")).resolves.toBe("next")
+  })
+
   it("reports each run of a plugin's own command once, from any entry point", async () => {
     registerCommand({ id: "p.run", pluginId: "p", handler: () => "done" })
     await executeCommand("p.run")

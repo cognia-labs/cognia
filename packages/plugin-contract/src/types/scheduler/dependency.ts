@@ -18,9 +18,13 @@ export interface DependencyNode {
   level: number
   /** True when this node participates in a dependency cycle. */
   inCycle: boolean
+  blockedByCycle?: boolean
 }
 
+export type DependencyKind = "dependency" | "success" | "failure"
+
 export interface DependencyEdge {
+  kinds?: DependencyKind[]
   /** Upstream task id — must complete before `to` runs. */
   from: string
   /** Downstream task id — depends on `from`. */
@@ -36,5 +40,6 @@ export interface DependencyGraph {
   levelCount: number
   /** Task ids involved in at least one cycle. */
   cycleNodeIds: string[]
+  blockedNodeIds?: string[]
   hasCycle: boolean
 }

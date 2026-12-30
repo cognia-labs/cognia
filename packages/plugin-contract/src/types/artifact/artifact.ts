@@ -627,6 +627,7 @@ export interface CanvasReviewItem {
 export interface CanvasPendingReview {
   /** Applied together with accepted content, never on rejection. */
   proposedTitle?: string
+  proposedMetadata?: ArtifactMetadata
   changeDescription?: string
   id: string
   requestId: string

@@ -33,7 +33,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "cross-env NODE_OPTIONS=--max-old-space-size=16384 tsup",
+    "build": "tsc -p tsconfig.build.json --checkers 1 && cross-env NODE_OPTIONS=--max-old-space-size=16384 tsup",
     "typecheck": "tsc --noEmit",
     "pack:test": "pnpm build && pnpm pack --dry-run"
   },

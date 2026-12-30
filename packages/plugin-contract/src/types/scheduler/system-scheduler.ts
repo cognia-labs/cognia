@@ -40,6 +40,8 @@ export interface CronTrigger {
 export interface IntervalTrigger {
   type: "interval"
   seconds: number
+  /** Canonical ISO instant for a promoted schedule. Omit for a native relative interval. */
+  start_at?: string
 }
 
 /** One-time trigger */
@@ -122,6 +124,11 @@ export type SystemTaskActionKind = SystemTaskAction["type"]
 export interface TaskRunResult {
   success: boolean
   exit_code?: number
+  exit_unknown?: boolean
+  timed_out?: boolean
+  cancelled?: boolean
+  stdout_truncated?: boolean
+  stderr_truncated?: boolean
   stdout?: string
   stderr?: string
   error?: string
@@ -142,6 +149,8 @@ export interface SystemTask {
   tags: string[]
   created_at?: string
   updated_at?: string
+  registration_identity?: string
+  registration_revision?: string
   last_run_at?: string
   next_run_at?: string
   last_result?: TaskRunResult
@@ -154,6 +163,7 @@ export interface SystemTask {
 /** Input for creating a system task */
 export interface CreateSystemTaskInput {
   name: string
+  enabled?: boolean
   description?: string
   trigger: SystemTaskTrigger
   action: SystemTaskAction
@@ -164,6 +174,7 @@ export interface CreateSystemTaskInput {
 /** Details shown in confirmation dialog */
 export interface TaskConfirmationDetails {
   task_name: string
+  promoted_app_task_id?: string
   action_summary?: string
   trigger_summary?: string
   script_preview?: string

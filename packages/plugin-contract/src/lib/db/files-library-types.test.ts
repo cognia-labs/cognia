@@ -7,11 +7,18 @@ import {
   LIBRARY_FOLDER_ICONS,
   LIBRARY_ITEM_KINDS,
   libraryItemKey,
+  originalMediaKey,
   ROOT_LIBRARY_FOLDER_ID,
+  STANDALONE_CANVAS_SESSION_ID,
 } from "./files-library-types"
 
 describe("files-library-types", () => {
+  it("keys original upload bytes separately from the canonical image hash", () => {
+    expect(originalMediaKey("abc")).toBe("original:abc")
+  })
+
   it("keys an item by kind and source id", () => {
+    expect(STANDALONE_CANVAS_SESSION_ID).toBe("standalone")
     expect(libraryItemKey("artifact", "a1")).toBe("artifact:a1")
     expect(LIBRARY_ITEM_KINDS).toEqual([
       "artifact",

@@ -140,6 +140,12 @@ describe("getContributionsForCapability", () => {
         "scheduler"
       )
     ).toEqual([{ id: "daily" }, { id: "hourly" }])
+    expect(
+      getContributionsForCapability(
+        { scheduledTasks: [{ id: "stable", name: "renamed" }] },
+        "scheduler"
+      )
+    ).toEqual([{ id: "stable", label: "renamed" }])
   })
 
   it("resolves cli-tools and chat-middleware contributions", () => {

@@ -247,6 +247,12 @@ export function libraryItemKey(kind: LibraryItemKind, sourceId: string): string 
   return `${kind}:${sourceId}`
 }
 
+export function originalMediaKey(contentHash: string): string {
+  return `original:${contentHash}`
+}
+
+export const STANDALONE_CANVAS_SESSION_ID = "standalone"
+
 /** How long an item stays in the Files Trash before the purge takes it (ADR-0223). */
 export const FILES_TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 

@@ -21,6 +21,8 @@ import type {
 export type PluginSchedulerActor = { kind: "plugin" } | { kind: "agent"; sessionId?: string }
 
 export interface PluginSchedulerWriteOptions {
+  target?: string
+  signal?: AbortSignal
   /** Defaults to `{ kind: "plugin" }`. */
   actor?: PluginSchedulerActor
 }
@@ -33,8 +35,10 @@ export interface PluginSchedulerRunOptions extends PluginSchedulerWriteOptions {
 export interface PluginSchedulerExecutionPage {
   /** Rows per page, 1–200. Default 50. */
   limit?: number
-  /** Only runs that started strictly before this instant (the cursor of the previous page). */
+  /** Previous page's last start time. Without beforeId this excludes ties. */
   before?: Date | string
+  /** Include runs at the same time whose ids sort before this cursor. */
+  beforeId?: string
 }
 
 /** One projected future run of one task. */
@@ -46,10 +50,15 @@ export interface PluginUpcomingRun {
 }
 
 export interface PluginUserSchedulerAPI {
-  getPolicy(): Promise<SchedulerPermissionPolicy>
-  listTasks(): Promise<ScheduledTask[]>
-  getTask(taskId: string): Promise<ScheduledTask | null>
-  createTask(input: CreateScheduledTaskInput): Promise<ScheduledTask | null>
+  /** One tool invocation. Reads and writes reject a change of scheduler Host. */
+  bindTarget?(): Promise<string>
+  getPolicy(target?: string): Promise<SchedulerPermissionPolicy>
+  listTasks(target?: string): Promise<ScheduledTask[]>
+  getTask(taskId: string, target?: string): Promise<ScheduledTask | null>
+  createTask(
+    input: CreateScheduledTaskInput,
+    options?: { signal?: AbortSignal; target?: string }
+  ): Promise<ScheduledTask | null>
   updateTask(
     taskId: string,
     input: UpdateScheduledTaskInput,
