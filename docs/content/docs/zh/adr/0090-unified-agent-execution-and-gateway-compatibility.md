@@ -572,8 +572,11 @@ Squad 的目标仍只接受文本，其提示现在会说明它没有接收哪�
 - **主机没有这个对话的任何消息时，第一次记录会交出整个对话。** 之后页面从主机读取这个对话。超过 12 MiB 的记录不会发送，这样的对话仍留在页面上。
 - **发给正在运行的 Agent 的消息**作为 `message` 随 `steer` 操作发送，并与这一轮一起保存。
 - **Agent 自己发起的轮次**（Pi、OpenCode、DeepSeek Harness）在主机观察该会话期间也会保存。两边都从 `session_start` 事件推导 ID。
+- **由主机告诉 Agent 它还没看到的内容。** 会话在主机上运行，所以主机知道会话是否延续。延续的会话只收到其他 Agent 此后回答的轮次，新会话收到问题之前的整个对话。带记录时，页面只发送问题本身。
+- **Cognia 工具的地址属于对话，不属于某一轮。** Agent 在会话开始时得到这个地址。工具或地址变化时，先关闭会话，下一个会话会收到对话内容。
+- **主机放在轮次上下文里的字段只留在主机。** 适配器会把上下文写进 Agent 的指令，所以对话、设备、运行的标识和环境变量的值会先去掉。
 - **能力标记是 `external_agent_run_turn_record`。** schema 是封闭的，所以页面不会向没有该标记的主机发送记录，这一轮和以前一样只留在页面上。
 
 内置 Agent 的一轮会附带其他 Agent 此前的内容，这部分只交给模型。主机保存的是用户输入的原话。
 
-实现入口：`lib/ai/agent/external/runtimes/remote/{run-record,run-transcript,remote-run-service}.ts`、`lib/ai/agent/external/session/agent-turn.ts`、`hooks/chat/{agent-chat-external-turn,use-transcript-tail}.ts`、`lib/chat/turn-route/history.ts`（`withoutForeignTurnsContext`）和 `protocol/companion-request-schemas.json`。
+实现入口：`lib/ai/agent/external/runtimes/remote/{run-record,run-transcript,conversation-tools,remote-run-service}.ts`、`lib/ai/agent/external/{session/agent-turn,policy/agent-context}.ts`、`hooks/chat/{agent-chat-external-turn,use-transcript-tail}.ts`、`lib/chat/turn-route/history.ts`（`withoutForeignTurnsContext`）和 `protocol/companion-request-schemas.json`。

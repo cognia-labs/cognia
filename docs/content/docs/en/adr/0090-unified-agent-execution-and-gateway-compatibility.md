@@ -1123,6 +1123,16 @@ also when the page closes before the end.
 - **Turns the agent starts by itself** (Pi, OpenCode, DeepSeek Harness) are kept
   while the Host watches the session. Both sides derive the ids from the
   `session_start` event.
+- **The Host tells the agent what it has not seen.** It runs the session, so it
+  knows whether the session goes on. A session that goes on gets the turns other
+  agents answered since, a new one gets the conversation before the question.
+  With a record the page sends the question alone.
+- **The address of Cognia's tools belongs to the conversation, not to the
+  turn.** An agent learns it with its session. When the tools or the address
+  change, the session is closed first and the next one is told the conversation.
+- **What the Host keeps in a turn's context stays there.** Adapters write the
+  context into the agent's instructions, so the conversation, the device, the
+  run and the environment values are taken out before.
 - **The capability marker is `external_agent_run_turn_record`.** Schemas are
   closed, so a page sends no record to a Host without it, and the turn stays
   with the page as before.
@@ -1130,8 +1140,8 @@ also when the page closes before the end.
 What a built-in turn hands over about another agent's turns goes to the model
 only. The Host stores what the person typed.
 
-Implementation: `lib/ai/agent/external/runtimes/remote/{run-record,run-transcript,remote-run-service}.ts`,
-`lib/ai/agent/external/session/agent-turn.ts`,
+Implementation: `lib/ai/agent/external/runtimes/remote/{run-record,run-transcript,conversation-tools,remote-run-service}.ts`,
+`lib/ai/agent/external/{session/agent-turn,policy/agent-context}.ts`,
 `hooks/chat/{agent-chat-external-turn,use-transcript-tail}.ts`,
 `lib/chat/turn-route/history.ts` (`withoutForeignTurnsContext`) and
 `protocol/companion-request-schemas.json`.
