@@ -1,7 +1,8 @@
 /**
  * Finding a repository's runtime-environment declaration (ADR-0182).
  *
- * Order, first match wins:
+ * An environment that names a Dev Container gets that file or none (ADR-0281
+ * §12). For every other one the order is, first match wins:
  *
  * 1. The `environment` block of `.cognia/workspace.json` — inline, or a
  *    pointer to a devcontainer file (which the block may extend with egress
@@ -26,6 +27,8 @@ import {
   DEVCONTAINER_CANDIDATE_PATHS,
   DEVCONTAINER_MAX_BYTES,
 } from "./devcontainer"
+import type { ProjectRuntimeSelection } from "@cognia/plugin-contract/types/project-environment"
+
 import {
   environmentDeclarationDigest,
   WORKSPACE_CONFIG_DECLARATION_PATH,
@@ -40,6 +43,8 @@ export type EnvironmentDeclarationVerdict =
   | { kind: "absent" }
   /** The workspace is not trusted; nothing was read. */
   | { kind: "restricted" }
+  /** The environment names a Dev Container that this checkout does not have. */
+  | { kind: "missing"; path: string }
   /** A declaring file exists and does not parse. */
   | { kind: "invalid"; path: string; problems: DeclarationProblem[]; notices: DeclarationNotice[] }
   | {
@@ -57,6 +62,8 @@ export interface ReadEnvironmentDeclarationInput {
   workspaceConfig: WorkspaceConfigVerdict
   /** Whether the workspace trust gate restricts this checkout. */
   restricted: boolean
+  /** The image the environment chose (`ProjectRuntimeSelection.source`). */
+  source: ProjectRuntimeSelection["source"]
 }
 
 export interface ReadEnvironmentDeclarationDeps {
@@ -70,10 +77,29 @@ export async function readEnvironmentDeclaration(
   deps: ReadEnvironmentDeclarationDeps
 ): Promise<EnvironmentDeclarationVerdict> {
   const root = input.root?.trim()
-  if (!root) return { kind: "absent" }
-  if (input.restricted || input.workspaceConfig.kind === "restricted") return { kind: "restricted" }
+  const { source, workspaceConfig: verdict } = input
+  if (!root) {
+    return source.kind === "devcontainer"
+      ? { kind: "missing", path: source.path }
+      : { kind: "absent" }
+  }
+  if (input.restricted || verdict.kind === "restricted") return { kind: "restricted" }
 
-  const verdict = input.workspaceConfig
+  const block =
+    verdict.kind === "approved" || verdict.kind === "unapproved"
+      ? verdict.config.environment
+      : undefined
+  if (source.kind === "devcontainer") {
+    const text = await readOptional(deps, root, source.path)
+    if (text === null) return { kind: "missing", path: source.path }
+    // The domains workspace.json adds are for the file it names, whoever chose it.
+    return devcontainer(
+      text,
+      source.path,
+      block?.kind === "devcontainer" && block.path === source.path ? block.egressDomains : []
+    )
+  }
+
   if (verdict.kind === "invalid") {
     // Only an environment problem makes the environment invalid; a broken
     // `setup` block says nothing about which image the repository wants.
@@ -87,10 +113,6 @@ export async function readEnvironmentDeclaration(
     }
   }
 
-  const block =
-    verdict.kind === "approved" || verdict.kind === "unapproved"
-      ? verdict.config.environment
-      : undefined
   if (block?.kind === "inline") {
     return declared(block.declaration, [])
   }
@@ -110,26 +132,25 @@ export async function readEnvironmentDeclaration(
         notices: [],
       }
     }
-    const parsed = parseDevcontainer(text, block.path)
-    if (!parsed.ok)
-      return {
-        kind: "invalid",
-        path: block.path,
-        problems: parsed.problems,
-        notices: parsed.notices,
-      }
-    return declared({ ...parsed.declaration, egressDomains: block.egressDomains }, parsed.notices)
+    return devcontainer(text, block.path, block.egressDomains)
   }
 
   for (const path of DEVCONTAINER_CANDIDATE_PATHS) {
     const text = await readOptional(deps, root, path)
-    if (text === null) continue
-    const parsed = parseDevcontainer(text, path)
-    if (!parsed.ok)
-      return { kind: "invalid", path, problems: parsed.problems, notices: parsed.notices }
-    return declared(parsed.declaration, parsed.notices)
+    if (text !== null) return devcontainer(text, path, [])
   }
   return { kind: "absent" }
+}
+
+async function devcontainer(
+  text: string,
+  path: string,
+  egressDomains: string[]
+): Promise<EnvironmentDeclarationVerdict> {
+  const parsed = parseDevcontainer(text, path)
+  return parsed.ok
+    ? declared({ ...parsed.declaration, egressDomains }, parsed.notices)
+    : { kind: "invalid", path, problems: parsed.problems, notices: parsed.notices }
 }
 
 async function declared(

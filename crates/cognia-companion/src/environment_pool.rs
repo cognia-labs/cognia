@@ -127,7 +127,7 @@ pub fn cancel_build(project_id: &str, job_id: &str) -> Served<BuildStatus> {
 /// answer, not because paging these is routine.
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
 
-/// The declaration files a repository may carry, in precedence order.
+/// The declaration files that count by themselves, in precedence order.
 ///
 /// The same order `lib/project-environment/read-environment-declaration.ts`
 /// walks, so the Host and the brain never disagree about which file counts.
@@ -137,8 +137,12 @@ pub const DECLARATION_FILES: &[(&str, &str)] = &[
     (".devcontainer.json", "devcontainer"),
 ];
 
-/// A declaration is a config file, not a payload. Anything larger is a caller
-/// pointing at the wrong path, and reading it would be the only unbounded
+/// Where further Dev Containers are found (ADR-0281 §12). They count only for
+/// whoever names one.
+const NAMED_DEVCONTAINERS: &str = ".devcontainer/*/devcontainer.json";
+
+/// The limit for all declaration files of a repository together. They are
+/// config files, not a payload, and reading them would be the only unbounded
 /// allocation on this surface.
 pub const MAX_DECLARATION_BYTES: u64 = 512 * 1024;
 
@@ -440,12 +444,31 @@ pub struct DeclarationRead {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeclarationReadResult {
-    /// In `DECLARATION_FILES` order; empty when the repository declares nothing,
+    /// In `DECLARATION_FILES` order, then the Dev Containers one folder below
+    /// `.devcontainer/` by name. Empty when the repository declares nothing,
     /// which is the common case and not an error.
     pub files: Vec<DeclarationRead>,
-    /// Every path that was looked for, so a caller can say where it looked
+    /// Every place that was looked in, so a caller can say where it looked
     /// instead of only "not found".
     pub searched: Vec<String>,
+    /// Absent for a folder that is no checkout of a remote with a commit:
+    /// nothing in it can be approved or run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<CheckoutCoordinates>,
+}
+
+/// The repository a checkout is of and the commit it is at.
+///
+/// Stated by the Host for the approval and for the run alike. A device that
+/// only reaches this Host cannot read the checkout's Git data by path, and an
+/// approval recorded under another spelling of the remote is one that no run
+/// is admitted under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckoutCoordinates {
+    /// `normalize_remote_url` form of `origin`, or of the first remote.
+    pub remote: String,
+    pub commit_sha: String,
 }
 
 /// A dry run of admission: what this Host would give the spec, or why it
@@ -739,25 +762,38 @@ pub fn write_catalog_entry(
 /// Read every declaration file a repository carries under `root`.
 pub fn read_declaration(root: &str) -> Served<DeclarationReadResult> {
     let base = std::path::Path::new(root);
-    let mut searched = Vec::new();
+    let mut folders: Vec<String> = std::fs::read_dir(base.join(".devcontainer"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    folders.sort();
+    let candidates = DECLARATION_FILES
+        .iter()
+        .map(|(relative, kind)| ((*relative).to_string(), *kind))
+        .chain(
+            folders
+                .iter()
+                .map(|folder| (NAMED_DEVCONTAINERS.replace('*', folder), "devcontainer")),
+        );
+    let mut left = MAX_DECLARATION_BYTES;
     let mut files = Vec::new();
-    for (relative, kind) in DECLARATION_FILES {
-        searched.push((*relative).to_string());
-        let path = base.join(relative);
+    for (relative, kind) in candidates {
+        let path = base.join(&relative);
         let metadata = match std::fs::metadata(&path) {
             Ok(metadata) if metadata.is_file() => metadata,
             _ => continue,
         };
-        if metadata.len() > MAX_DECLARATION_BYTES {
-            return Err(EnvironmentServiceError::refused(
+        left = left.checked_sub(metadata.len()).ok_or_else(|| {
+            EnvironmentServiceError::refused(
                 "declaration_too_large",
                 format!(
-                    "{relative} is {} bytes, over the {MAX_DECLARATION_BYTES} byte limit \
-                     for a declaration file",
+                    "{relative} is {} bytes, which takes the declaration files over their \
+                     {MAX_DECLARATION_BYTES} byte limit",
                     metadata.len()
                 ),
-            ));
-        }
+            )
+        })?;
         let bytes = std::fs::read(&path)
             .map_err(|error| EnvironmentServiceError::Unreadable(format!("{relative}: {error}")))?;
         let bytes_sha256 = sha256_hex(&bytes);
@@ -769,13 +805,23 @@ pub fn read_declaration(root: &str) -> Served<DeclarationReadResult> {
         })?;
         files.push(DeclarationRead {
             path: path.to_string_lossy().into_owned(),
-            relative_path: (*relative).to_string(),
-            file: (*kind).to_string(),
+            relative_path: relative,
+            file: kind.to_string(),
             contents,
             bytes_sha256,
         });
     }
-    Ok(DeclarationReadResult { files, searched })
+    let searched = DECLARATION_FILES
+        .iter()
+        .map(|(relative, _)| *relative)
+        .chain([NAMED_DEVCONTAINERS])
+        .map(String::from)
+        .collect();
+    Ok(DeclarationReadResult {
+        files,
+        searched,
+        repository: None,
+    })
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -1682,7 +1728,15 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp workspace");
         let result = read_declaration(&dir.path().to_string_lossy()).expect("no declaration");
         assert!(result.files.is_empty());
-        assert_eq!(result.searched.len(), DECLARATION_FILES.len());
+        assert_eq!(
+            result.searched,
+            [
+                ".cognia/workspace.json",
+                ".devcontainer/devcontainer.json",
+                ".devcontainer.json",
+                ".devcontainer/*/devcontainer.json",
+            ]
+        );
     }
 
     /// Both files come back, in `DECLARATION_FILES` order, and each digest is
@@ -1717,6 +1771,55 @@ mod tests {
             result.files[0].bytes_sha256,
             sha256_hex(b"{\"version\":1}\n")
         );
+    }
+
+    /// One folder below `.devcontainer/` and no deeper, by name, after the files
+    /// that count by themselves.
+    #[test]
+    fn every_dev_container_one_folder_down_is_offered_by_name() {
+        let dir = tempfile::tempdir().expect("a temp workspace");
+        for path in ["rust", "go/deeper", "python"] {
+            let folder = dir.path().join(".devcontainer").join(path);
+            std::fs::create_dir_all(&folder).expect("a config folder");
+            std::fs::write(folder.join("devcontainer.json"), path).expect("a devcontainer");
+        }
+        std::fs::write(dir.path().join(".devcontainer/Dockerfile"), "").expect("a Dockerfile");
+        std::fs::write(dir.path().join(".devcontainer.json"), "{}").expect("a devcontainer");
+        let result = read_declaration(&dir.path().to_string_lossy()).expect("a declaration");
+        assert_eq!(
+            result
+                .files
+                .iter()
+                .map(|file| (file.relative_path.as_str(), file.file.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (".devcontainer.json", "devcontainer"),
+                (".devcontainer/python/devcontainer.json", "devcontainer"),
+                (".devcontainer/rust/devcontainer.json", "devcontainer"),
+            ]
+        );
+        assert_eq!(result.files[1].contents, "python");
+        assert_ne!(result.files[1].bytes_sha256, result.files[2].bytes_sha256);
+    }
+
+    #[test]
+    fn the_declaration_files_share_one_size_limit() {
+        let dir = tempfile::tempdir().expect("a temp workspace");
+        for name in ["a", "b", "c"] {
+            let folder = dir.path().join(".devcontainer").join(name);
+            std::fs::create_dir_all(&folder).expect("a config folder");
+            std::fs::write(
+                folder.join("devcontainer.json"),
+                vec![b' '; (MAX_DECLARATION_BYTES / 2) as usize],
+            )
+            .expect("a devcontainer");
+        }
+        let error =
+            read_declaration(&dir.path().to_string_lossy()).expect_err("over the shared limit");
+        assert_eq!(error.code(), "declaration_too_large");
+        assert!(error
+            .to_string()
+            .contains(".devcontainer/c/devcontainer.json"));
     }
 
     /// An egress grant is active until it is revoked, and the ledger keeps the

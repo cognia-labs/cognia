@@ -47,12 +47,13 @@ import {
 } from "@/lib/project-environment/read-environment-declaration"
 import {
   defaultRunEnvironmentSources,
-  readRepositoryCoordinates,
   type RunEnvironmentRequest,
   type RunEnvironmentSources,
 } from "@/lib/sandbox/run-environment"
+import { FOLLOWS_HOST } from "@/lib/project-environment/runtime-selection"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { EnvironmentCatalogView } from "@/types/sandbox/environment-catalog"
+import type { ProjectRuntimeSelection } from "@cognia/plugin-contract/types/project-environment"
 
 /**
  * What the current Host offers a workspace's runs, and what the workspace's
@@ -71,12 +72,13 @@ export interface ProjectRuntimeEnvironmentState {
   driver?: DriverStatus
   /** The declaration files the Host found, unparsed. */
   files?: DeclarationReadResult
-  /** The parsed verdict for those files. */
+  /** The parsed verdict for the file the environment uses. */
   declaration: EnvironmentDeclarationVerdict
   approvals: ApprovalRecord[]
   /** A refusal the panel itself hit, already localized by the Host. */
   error?: string
   busy: boolean
+  /** The build of the declaration as it reads now. */
   build?: EnvironmentBuildStatus
   ports?: EnvironmentRuntimePort[]
   openedPorts?: Record<string, string>
@@ -89,8 +91,8 @@ export interface UseProjectRuntimeEnvironmentInput {
   project: RunEnvironmentRequest["project"]
   /** False while there is no Host to ask. */
   enabled?: boolean
-  /** The checkout's coordinates, for the approval record. */
-  repository?: { remote: string; commitSha: string }
+  /** The image the environment chose, also while that is being edited. */
+  source?: ProjectRuntimeSelection["source"]
 }
 
 export interface ProjectRuntimeEnvironmentActions {
@@ -105,11 +107,15 @@ export interface ProjectRuntimeEnvironmentActions {
   reload(): Promise<void>
 }
 
-function cancelAndReleaseBuildOwner(owner: {
+/** A build started from here, and the Host it runs on. */
+interface BuildOwner {
   projectId: string
   jobId?: string
+  starting?: boolean
   route?: EnvironmentHostRoute
-}): void {
+}
+
+function cancelAndReleaseBuildOwner(owner: BuildOwner): void {
   const { jobId, route } = owner
   owner.jobId = undefined
   owner.route = undefined
@@ -138,7 +144,8 @@ export function useProjectRuntimeEnvironment(
   input: UseProjectRuntimeEnvironmentInput,
   sources?: RunEnvironmentSources
 ): ProjectRuntimeEnvironmentState & ProjectRuntimeEnvironmentActions {
-  const { projectId, executionRoot, enabled = true } = input
+  const { projectId, executionRoot, enabled = true, source = FOLLOWS_HOST.source } = input
+  const chosenPath = source.kind === "devcontainer" ? source.path : undefined
   // Reactive Host scope key: switching desktop remote Hosts or paired
   // runtime targets invalidates Host-owned state and reloads against the new Host.
   const hostScopeKey = useSyncExternalStore(
@@ -149,14 +156,14 @@ export function useProjectRuntimeEnvironment(
   const hostScopeRef = useRef(hostScopeKey)
   hostScopeRef.current = hostScopeKey
   const loadedHostScopeRef = useRef<string | null>(null)
-  // Read when a callback runs, so it acts on the project's roots and remote as
-  // they are then, not as they were in the render that created it.
+  // Read when a callback runs, so it acts on the project's roots as they are
+  // then, not as they were in the render that created it.
   const inputRef = useRef(input)
   inputRef.current = input
   const sourcesRef = useRef<RunEnvironmentSources>(sources ?? defaultRunEnvironmentSources())
   if (sources) sourcesRef.current = sources
 
-  const [state, setState] = useState<ProjectRuntimeEnvironmentState>({
+  const [state, setState] = useState<Omit<ProjectRuntimeEnvironmentState, "build">>({
     loading: true,
     poolEnabled: false,
     approvals: [],
@@ -177,25 +184,27 @@ export function useProjectRuntimeEnvironment(
     [projectId, executionRoot, hostScopeKey]
   )
 
-  const buildOwner = useRef<{
-    epoch: number
-    projectId: string
-    jobId?: string
-    starting?: boolean
-    route?: EnvironmentHostRoute
-  }>({
-    epoch: 0,
-    projectId,
-  })
+  // Both by declaration digest, which covers the file's path: what is built
+  // from one Dev Container is never shown or approved for another.
+  const buildOwners = useRef(new Map<string, BuildOwner>())
+  const [builds, setBuilds] = useState<
+    Readonly<Record<string, EnvironmentBuildStatus | undefined>>
+  >({})
+  const showBuild = useCallback(
+    (digest: string, build: EnvironmentBuildStatus | undefined) =>
+      setBuilds((prev) => ({ ...prev, [digest]: build })),
+    []
+  )
   useEffect(
     () => () => {
-      const owner = buildOwner.current
-      buildOwner.current = { epoch: owner.epoch + 1, projectId: inputRef.current.projectId }
-      // If `environmentBuildStart` has not resolved yet, leave `owner.route`
-      // intact so the resolving promise can cancel the returned `jobId` on its
-      // original Host before releasing the retained transport.
-      if (!owner.starting) {
-        cancelAndReleaseBuildOwner(owner)
+      const owners = buildOwners.current
+      buildOwners.current = new Map()
+      setBuilds({})
+      for (const owner of owners.values()) {
+        // If `environmentBuildStart` has not resolved yet, leave `owner.route`
+        // intact so the resolving promise can cancel the returned `jobId` on its
+        // original Host before releasing the retained transport.
+        if (!owner.starting) cancelAndReleaseBuildOwner(owner)
       }
     },
     [projectId, executionRoot, hostScopeKey]
@@ -271,6 +280,7 @@ export function useProjectRuntimeEnvironment(
               root: current.executionRoot,
               workspaceConfig: await from.workspaceConfig(request, readFile),
               restricted: false,
+              source: current.source ?? FOLLOWS_HOST.source,
             },
             { readFile }
           )
@@ -280,7 +290,6 @@ export function useProjectRuntimeEnvironment(
       }
       if (reloadEpoch.current !== epoch || !route.isCurrent()) return
 
-      let approvedBuild: EnvironmentBuildStatus | undefined
       if (declaration.kind === "declared" && declaration.declaration.build) {
         const approved = approvals.find(
           (record) =>
@@ -295,11 +304,12 @@ export function useProjectRuntimeEnvironment(
             buildKey: approved.buildKey,
           }).catch(() => undefined)
           if (
-            found?.record?.commitSha === current.repository?.commitSha.toLowerCase() &&
+            reloadEpoch.current === epoch &&
+            found?.record?.commitSha === files?.repository?.commitSha &&
             found?.record?.declarationDigest === declaration.digest &&
             found?.record?.projectId === current.projectId
           )
-            approvedBuild = found
+            showBuild(declaration.digest, found)
         }
       }
       if (
@@ -321,22 +331,13 @@ export function useProjectRuntimeEnvironment(
         approvals,
         ports,
         portsAvailable: isTauri(),
-        build:
-          approvedBuild ??
-          (prev.build?.projectId === current.projectId &&
-          (!prev.build.record ||
-            (prev.build.record.commitSha === current.repository?.commitSha.toLowerCase() &&
-              declaration.kind === "declared" &&
-              prev.build.record.declarationDigest === declaration.digest))
-            ? prev.build
-            : undefined),
         error,
         busy: false,
       }))
     } finally {
       route.release()
     }
-  }, [])
+  }, [showBuild])
 
   useEffect(() => {
     if (!enabled) return
@@ -344,7 +345,7 @@ export function useProjectRuntimeEnvironment(
     return () => {
       reloadEpoch.current += 1
     }
-  }, [reload, enabled, projectId, executionRoot, input.repository?.commitSha, hostScopeKey])
+  }, [reload, enabled, projectId, executionRoot, chosenPath, hostScopeKey])
 
   const run = useCallback(async (action: () => Promise<void>) => {
     const startScope = hostScopeRef.current
@@ -425,6 +426,13 @@ export function useProjectRuntimeEnvironment(
   )
 
   const { declaration } = state
+  const repository = state.files?.repository
+  const digest = declaration.kind === "declared" ? declaration.digest : undefined
+  const known = digest === undefined ? undefined : builds[digest]
+  // One made at another commit is not of the files as they are now.
+  const build =
+    known?.record && known.record.commitSha !== repository?.commitSha ? undefined : known
+
   const buildEnvironment = useCallback(async () => {
     if (declaration.kind !== "declared" || !declaration.declaration.build) return
     if (loadedHostScopeRef.current !== hostScopeRef.current) return
@@ -432,46 +440,41 @@ export function useProjectRuntimeEnvironment(
     const file = state.files?.files.find(
       (file) => file.relativePath === declaration.declaration.path
     )
-    if (!file || !current.repository?.commitSha) return
+    if (!file || !repository) return
+    const { digest } = declaration
     const route = captureEnvironmentHostRoute()
-    const owner: {
-      epoch: number
-      projectId: string
-      jobId?: string
-      starting?: boolean
-      route?: EnvironmentHostRoute
-    } = {
-      epoch: buildOwner.current.epoch + 1,
-      projectId: current.projectId,
-      jobId: undefined,
-      starting: true,
-      route,
-    }
-    buildOwner.current = owner
-    setState((prev) => ({ ...prev, busy: true, error: undefined, build: undefined }))
+    const owner: BuildOwner = { projectId: current.projectId, starting: true, route }
+    buildOwners.current.set(digest, owner)
+    const owned = () => buildOwners.current.get(digest) === owner
+    showBuild(digest, undefined)
+    setState((prev) => ({ ...prev, busy: true, error: undefined }))
     try {
       let progress = await environmentBuildStart(
         {
           projectId: current.projectId,
           cwd: current.executionRoot,
           declarationPath: declaration.declaration.path,
-          declarationDigest: declaration.digest,
+          declarationDigest: digest,
           declarationBytesSha256: file.bytesSha256,
-          commitSha: current.repository.commitSha,
+          commitSha: repository.commitSha,
         },
         route.transport
       )
       owner.starting = false
       owner.jobId = progress.jobId
-      if (buildOwner.current !== owner || !route.isCurrent()) {
+      if (!owned() || !route.isCurrent()) {
         cancelAndReleaseBuildOwner(owner)
         return
       }
+      setState((prev) => ({ ...prev, busy: false }))
       while (true) {
-        setState((prev) => ({ ...prev, build: progress }))
+        showBuild(digest, progress)
         if (progress.status !== "queued" && progress.status !== "building") break
         await new Promise((resolve) => setTimeout(resolve, 1000))
-        if (buildOwner.current !== owner || !route.isCurrent()) return
+        if (!owned() || !route.isCurrent()) {
+          cancelAndReleaseBuildOwner(owner)
+          return
+        }
         progress = await environmentBuildGet(
           {
             projectId: current.projectId,
@@ -479,28 +482,35 @@ export function useProjectRuntimeEnvironment(
           },
           route.transport
         )
-        if (buildOwner.current !== owner || !route.isCurrent()) return
+        if (!owned() || !route.isCurrent()) {
+          cancelAndReleaseBuildOwner(owner)
+          return
+        }
       }
       owner.jobId = undefined
     } catch (cause) {
       owner.starting = false
-      if (buildOwner.current === owner) setState((prev) => ({ ...prev, error: messageOf(cause) }))
+      if (owned()) {
+        // Nobody follows it any more, so it must not go on reading as running.
+        showBuild(digest, undefined)
+        setState((prev) => ({ ...prev, busy: false, error: messageOf(cause) }))
+      }
     } finally {
       owner.starting = false
-      if (buildOwner.current === owner) {
+      if (owned()) {
+        buildOwners.current.delete(digest)
         owner.route = undefined
         route.release()
-        setState((prev) => ({ ...prev, busy: false }))
       } else if (!owner.jobId && owner.route) {
         owner.route = undefined
         route.release()
       }
     }
-  }, [declaration, state.files])
+  }, [declaration, repository, showBuild, state.files])
 
   const cancelBuild = useCallback(async () => {
-    const owner = buildOwner.current
-    if (!owner.jobId) return
+    const owner = digest === undefined ? undefined : buildOwners.current.get(digest)
+    if (digest === undefined || !owner?.jobId) return
     const route = owner.route
     if (route && !route.reachableAfterSwitch && !route.isCurrent()) return
     const pinnedTransport = route && !route.isCurrent() ? route.transport : undefined
@@ -508,17 +518,20 @@ export function useProjectRuntimeEnvironment(
       const progress = pinnedTransport
         ? await environmentBuildCancel(owner.projectId, owner.jobId, pinnedTransport)
         : await environmentBuildCancel(owner.projectId, owner.jobId)
-      if (buildOwner.current === owner) setState((prev) => ({ ...prev, build: progress }))
+      if (buildOwners.current.get(digest) === owner) showBuild(digest, progress)
     } catch (cause) {
-      if (buildOwner.current === owner) setState((prev) => ({ ...prev, error: messageOf(cause) }))
+      if (buildOwners.current.get(digest) === owner)
+        setState((prev) => ({ ...prev, error: messageOf(cause) }))
     }
-  }, [])
+  }, [digest, showBuild])
 
   const approve = useCallback(
     () =>
       run(async () => {
         const startScope = hostScopeRef.current
         if (declaration.kind !== "declared" || loadedHostScopeRef.current !== startScope) return
+        // No run is admitted under an approval that names no repository.
+        if (!repository) return
         const declared = declaration.declaration
         const current = inputRef.current
         const route = captureEnvironmentHostRoute()
@@ -527,14 +540,14 @@ export function useProjectRuntimeEnvironment(
           // digest it names right now, and a later push to that tag does not
           // change what this approval authorizes. A declaration that already
           // names a digest is verified against the registry's bytes instead.
-          const record = state.build?.status === "succeeded" ? state.build.record : undefined
+          const record = build?.status === "succeeded" ? build.record : undefined
           if (
             declared.build &&
             (!record ||
               record.projectId !== current.projectId ||
               record.declarationDigest !== declaration.digest ||
               record.declarationPath !== declared.path ||
-              record.commitSha !== current.repository?.commitSha.toLowerCase())
+              record.commitSha !== repository.commitSha)
           )
             return
           const metadata = declared.build
@@ -560,9 +573,7 @@ export function useProjectRuntimeEnvironment(
             {
               id: `env-approval:${crypto.randomUUID()}`,
               projectId: current.projectId,
-              // Sent as the checkout reports it; the Host states the canonical
-              // form, which is what a run looks the approval up by.
-              normalizedRemote: current.repository?.remote ?? "",
+              normalizedRemote: repository.remote,
               path: declared.path,
               // Keyed on the declaration's own digest, so an edited file needs a
               // new approval rather than inheriting this one.
@@ -589,7 +600,7 @@ export function useProjectRuntimeEnvironment(
           route.release()
         }
       }),
-    [declaration, state.build, reload, run]
+    [declaration, build, repository, reload, run]
   )
 
   const revoke = useCallback(
@@ -639,6 +650,8 @@ export function useProjectRuntimeEnvironment(
   return useMemo(
     () => ({
       ...state,
+      busy: state.busy || build?.status === "queued" || build?.status === "building",
+      ...(build && { build }),
       approve,
       buildEnvironment,
       cancelBuild,
@@ -650,6 +663,7 @@ export function useProjectRuntimeEnvironment(
     }),
     [
       state,
+      build,
       approve,
       buildEnvironment,
       cancelBuild,
@@ -669,38 +683,18 @@ export function useProjectRuntimeEnvironment(
 export function useWorkspaceRuntime(
   projectId: string,
   executionRoot: string,
-  enabled: boolean
+  enabled: boolean,
+  source?: ProjectRuntimeSelection["source"]
 ): ProjectRuntimeEnvironmentState & ProjectRuntimeEnvironmentActions {
   const project = useProjectStore((state) =>
     state.projects.find((candidate) => candidate.id === projectId)
   )
-  const host = useSyncExternalStore(
-    subscribeEnvironmentHostChange,
-    currentEnvironmentHostScopeKey,
-    () => "local"
-  )
-  const checkout = `${host}\0${executionRoot}`
-  const [known, setKnown] = useState<{
-    checkout: string
-    repository: Awaited<ReturnType<typeof readRepositoryCoordinates>>
-  }>()
-  useEffect(() => {
-    if (!enabled) return
-    let stopped = false
-    void readRepositoryCoordinates(executionRoot).then((repository) => {
-      if (!stopped) setKnown({ checkout, repository })
-    })
-    return () => {
-      stopped = true
-    }
-  }, [checkout, enabled, executionRoot])
-  const repository = known?.checkout === checkout ? known.repository : undefined
   return useProjectRuntimeEnvironment({
     projectId,
     executionRoot,
     project,
     enabled,
-    ...(repository && { repository }),
+    source,
   })
 }
 
@@ -711,7 +705,6 @@ function panelRequest(input: UseProjectRuntimeEnvironmentInput): RunEnvironmentR
     project: input.project,
     executionRoot: input.executionRoot,
     surface: "interactive",
-    ...(input.repository ? { repository: input.repository } : {}),
   }
 }
 

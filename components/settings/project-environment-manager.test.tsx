@@ -321,6 +321,46 @@ describe("one page and one save", () => {
     expect(runtime!.updatedAt).toBeGreaterThan(0)
   })
 
+  it("reviews the chosen Dev Container before anything is saved", async () => {
+    const path = ".devcontainer/python/devcontainer.json"
+    const file = {
+      path: `/repo/${path}`,
+      relativePath: path,
+      file: "devcontainer",
+      contents: "{}",
+      bytesSha256: "b".repeat(64),
+    }
+    mockRuntime.mockReturnValue({
+      ...mockRuntime(),
+      files: { files: [file], searched: [] },
+    })
+    answers({
+      next: {
+        kind: "refused",
+        code: "environment_approval_pending",
+        detail: { path },
+        notices: [],
+      },
+    })
+    storedEnvironments([
+      {
+        ...stored,
+        runtime: { target: { kind: "auto" }, source: { kind: "auto" }, updatedAt: 1 },
+      },
+    ])
+    show()
+    await screen.findByDisplayValue("Tools")
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Image" }), { key: "ArrowDown" })
+    fireEvent.click(screen.getByRole("option", { name: `Dev Container: ${path}` }))
+    const source = { kind: "devcontainer", path }
+    expect(mockRuntime).toHaveBeenLastCalledWith("project-1", "/repo", true, source)
+    const asked = mockForecast.mock.calls.filter(([, request]) => request?.draft)
+    expect(asked.at(-1)![1].draft.runtime.source).toEqual(source)
+    expect(saveMock).not.toHaveBeenCalled()
+    fireEvent.click(save())
+    await waitFor(() => expect(savedEnvironment().runtime!.source).toEqual(source))
+  })
+
   it("has nothing to save once the choice is taken back", async () => {
     storedEnvironments([stored])
     show()
@@ -414,7 +454,7 @@ describe("one page and one save", () => {
     expect(screen.queryByTestId("project-environment-place")).toBeNull()
     expect(chapters()).not.toContain("readiness")
     expect(mockForecast.mock.calls.every(([, request]) => request === null)).toBe(true)
-    expect(mockRuntime).toHaveBeenLastCalledWith("project-1", "/repo", false)
+    expect(mockRuntime).toHaveBeenLastCalledWith("project-1", "/repo", false, undefined)
   })
 
   it("says from a device that the Host has to approve", async () => {
@@ -1721,5 +1761,30 @@ describe("a write that needs the person's decision", () => {
     fireEvent.click(screen.getByRole("button", { name: "I approved it, continue" }))
     await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(2))
     expect(saveMock.mock.calls[1][0]).toEqual(saveMock.mock.calls[0][0])
+  })
+
+  it("asks the Host's owner about one change of the run target, not one per try", async () => {
+    storedEnvironments([stored()])
+    saveMock
+      .mockRejectedValueOnce(new HostConsentRequiredError("REMOTE_CONSENT_REQUIRED", "P4R9"))
+      .mockRejectedValueOnce(new HostConsentRequiredError("REMOTE_CONSENT_REQUIRED", "P4R9"))
+    let now = 1_800_000_000_000
+    const clock = jest.spyOn(Date, "now").mockImplementation(() => (now += 1_000))
+    try {
+      await open()
+      fireEvent.click(screen.getByRole("radio", { name: "Host process" }))
+      save()
+      fireEvent.click(await screen.findByRole("button", { name: "I approved it, continue" }))
+      await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(2))
+      await screen.findByTestId("host-approval-notice")
+      // Pressing Save again in place of "continue" asks for the same thing.
+      save()
+      await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(3))
+      const [first, ...later] = saveMock.mock.calls.map(([input]) => input)
+      expect(first.environment.runtime).toMatchObject({ target: { kind: "process" } })
+      for (const input of later) expect(input).toEqual(first)
+    } finally {
+      clock.mockRestore()
+    }
   })
 })

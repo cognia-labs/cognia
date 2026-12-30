@@ -35,11 +35,6 @@ jest.mock("@/lib/project-environment/environment-client", () => {
   }
 })
 
-const mockCoordinates = jest.fn()
-jest.mock("@/lib/sandbox/run-environment", () => ({
-  ...jest.requireActual("@/lib/sandbox/run-environment"),
-  readRepositoryCoordinates: (...args: unknown[]) => mockCoordinates(...args),
-}))
 jest.mock("@/lib/tauri", () => ({
   ...jest.requireActual("@/lib/tauri"),
   isTauri: jest.fn(() => false),
@@ -79,6 +74,8 @@ import { declarationRuntimeFieldsDigest } from "@/lib/project-environment/enviro
 import { parseDevcontainer } from "@/lib/project-environment/devcontainer"
 
 const DIGEST = `sha256:${"a".repeat(64)}`
+/** What the Host says of the checkout: the remote as it keys an approval. */
+const REPOSITORY = { remote: "github.com/acme/app", commitSha: "c".repeat(40) }
 const DEVCONTAINER = JSON.stringify({ image: "python:3.12-slim" })
 
 function catalog(over: Partial<EnvironmentCatalogView> = {}): EnvironmentCatalogView {
@@ -133,7 +130,6 @@ function input(
     projectId: "prj1",
     executionRoot: "/repo",
     project: { roots: [{ id: "r1", path: "/repo", isPrimary: true }] },
-    repository: { remote: "git@github.com:acme/app.git", commitSha: "c".repeat(40) },
     ...over,
   }
 }
@@ -233,26 +229,22 @@ describe("useProjectRuntimeEnvironment", () => {
     await waitFor(() => expect(result.current.catalog).toBeDefined())
   })
 
-  it("finds the project and its commit by itself", async () => {
+  it("finds the project by itself, and reads nothing of one that is not trusted", async () => {
     useProjectStore.setState({
       projects: [{ id: "prj1", roots: [{ id: "r1", path: "/repo", isPrimary: true }] }] as never,
     })
-    mockCoordinates.mockResolvedValue({ remote: "https://git/app", commitSha: "d".repeat(40) })
     const { result } = renderHook(() => useWorkspaceRuntime("prj1", "/repo", true))
     await waitFor(() => expect(result.current.loading).toBe(false))
-    expect(mockCoordinates).toHaveBeenCalledWith("/repo")
-    // The commit arrives after the first read, which an approval has to match.
-    await waitFor(() => expect(client.fetchEnvironmentCatalog).toHaveBeenCalledTimes(2))
+    expect(result.current.declaration).toEqual({ kind: "restricted" })
+    expect(client.environmentDeclarationRead).not.toHaveBeenCalled()
+    expect(client.fetchEnvironmentCatalog).toHaveBeenCalledTimes(1)
   })
 
   it("can inspect a project without a checkout or optional host status", async () => {
     client.environmentDriverStatus.mockRejectedValue(new Error("driver offline"))
     client.fetchEnvironmentApprovals.mockRejectedValue(new Error("ledger offline"))
     const { result } = renderHook(() =>
-      useProjectRuntimeEnvironment(
-        input({ executionRoot: undefined, repository: undefined }),
-        sources
-      )
+      useProjectRuntimeEnvironment(input({ executionRoot: undefined }), sources)
     )
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(client.environmentDeclarationRead).not.toHaveBeenCalled()
@@ -318,6 +310,7 @@ describe("useProjectRuntimeEnvironment", () => {
           },
         ],
         searched: [".devcontainer.json"],
+        repository: REPOSITORY,
       })
       client.environmentImageInspect.mockResolvedValue({
         registry: "docker.io",
@@ -347,7 +340,7 @@ describe("useProjectRuntimeEnvironment", () => {
         {
           id: expect.stringMatching(/^env-approval:/),
           projectId: "prj1",
-          normalizedRemote: "git@github.com:acme/app.git",
+          normalizedRemote: REPOSITORY.remote,
           path: ".devcontainer.json",
           declarationDigest: await environmentDeclarationDigest(declaration),
           resolvedImage: { registry: "docker.io", repository: "library/python", digest: DIGEST },
@@ -356,6 +349,16 @@ describe("useProjectRuntimeEnvironment", () => {
         expect.objectContaining({ call: expect.any(Function) })
       )
       expect(result.current.error).toBeUndefined()
+    })
+
+    // Such an approval names no repository, and no run is admitted under it.
+    it("approves nothing in a folder without a remote and a commit", async () => {
+      const read = await client.environmentDeclarationRead()
+      client.environmentDeclarationRead.mockResolvedValue({ ...read, repository: undefined })
+      const { result } = renderHook(() => useProjectRuntimeEnvironment(input(), sources))
+      await waitFor(() => expect(result.current.declaration.kind).toBe("declared"))
+      await act(() => result.current.approve())
+      expect(client.environmentApprovalApprove).not.toHaveBeenCalled()
     })
 
     // A registry that refuses must leave nothing approved and say why.
@@ -423,6 +426,7 @@ describe("build-backed declarations", () => {
         },
       ],
       searched: [],
+      repository: REPOSITORY,
     })
     const hook = renderHook(() => useProjectRuntimeEnvironment(input(), sources))
     await waitFor(() => expect(hook.result.current.declaration.kind).toBe("declared"))
@@ -519,6 +523,164 @@ describe("build-backed declarations", () => {
       await pending
     })
     expect(client.environmentBuildCancel).toHaveBeenCalledWith("prj1", "late")
+  })
+})
+
+describe("a repository with several Dev Containers", () => {
+  const USUAL = ".devcontainer/devcontainer.json"
+  const PYTHON = ".devcontainer/python/devcontainer.json"
+  const RUST = ".devcontainer/rust/devcontainer.json"
+  const COMMIT = REPOSITORY.commitSha
+  const checkout = (contents: string, ...paths: string[]) =>
+    client.environmentDeclarationRead.mockResolvedValue({
+      files: paths.map((relativePath) => ({
+        relativePath,
+        path: `/repo/${relativePath}`,
+        file: "devcontainer",
+        contents,
+        bytesSha256: "b".repeat(64),
+      })),
+      searched: [],
+      repository: REPOSITORY,
+    })
+  const named = (path: string) => ({ kind: "devcontainer" as const, path })
+  function render(source?: UseProjectRuntimeEnvironmentInput["source"]) {
+    const hook = renderHook(
+      (props: { source?: UseProjectRuntimeEnvironmentInput["source"] }) =>
+        useProjectRuntimeEnvironment(input(props), sources),
+      { initialProps: { source } }
+    )
+    const shows = (path: string) =>
+      waitFor(() =>
+        expect(hook.result.current.declaration).toMatchObject({ declaration: { path } })
+      )
+    const choose = async (path: string) => {
+      hook.rerender({ source: named(path) })
+      await shows(path)
+    }
+    return { ...hook, shows, choose }
+  }
+  const digestShown = (hook: ReturnType<typeof render>) => {
+    const { declaration } = hook.result.current
+    if (declaration.kind !== "declared") throw new Error("not declared")
+    return declaration.digest
+  }
+
+  it("shows and approves the one the environment names, also while that is edited", async () => {
+    checkout(DEVCONTAINER, USUAL, PYTHON)
+    client.environmentImageInspect.mockResolvedValue({
+      registry: "docker.io",
+      repository: "library/python",
+      digest: DIGEST,
+    })
+    client.environmentApprovalApprove.mockResolvedValue({})
+    const hook = render()
+    await hook.shows(USUAL)
+    const usual = digestShown(hook)
+
+    await hook.choose(PYTHON)
+    expect(digestShown(hook)).not.toBe(usual)
+    await act(() => hook.result.current.approve())
+    expect(client.environmentApprovalApprove).toHaveBeenCalledTimes(1)
+    expect(client.environmentApprovalApprove).toHaveBeenCalledWith(
+      expect.objectContaining({ path: PYTHON, declarationDigest: digestShown(hook) }),
+      expect.anything()
+    )
+  })
+
+  it("says that the named file is not in this checkout", async () => {
+    checkout(DEVCONTAINER, USUAL)
+    const { result } = render(named(PYTHON))
+    await waitFor(() =>
+      expect(result.current.declaration).toEqual({ kind: "missing", path: PYTHON })
+    )
+  })
+
+  it("keeps the build of each to itself, and lets both run", async () => {
+    checkout(JSON.stringify({ build: { dockerfile: "Dockerfile" } }), PYTHON, RUST)
+    const jobs = new Map<string, { status: string }>()
+    const state = (jobId: string) => ({
+      jobId,
+      projectId: "prj1",
+      ...jobs.get(jobId)!,
+      ...(jobs.get(jobId)!.status === "succeeded" && {
+        record: {
+          buildKey: "a".repeat(64),
+          imageId: DIGEST,
+          projectId: "prj1",
+          commitSha: COMMIT,
+          declarationPath: jobId,
+          declarationDigest: digests.get(jobId),
+          runtimeConfiguration: {},
+        },
+      }),
+    })
+    const digests = new Map<string, string>()
+    client.environmentBuildStart.mockImplementation(
+      async (request: { declarationPath: string; declarationDigest: string }) => {
+        jobs.set(request.declarationPath, { status: "building" })
+        digests.set(request.declarationPath, request.declarationDigest)
+        return state(request.declarationPath)
+      }
+    )
+    client.environmentBuildGet.mockImplementation(async ({ jobId }: { jobId: string }) =>
+      state(jobId)
+    )
+    client.environmentBuildCancel.mockImplementation(async (_project: string, jobId: string) => {
+      jobs.set(jobId, { status: "cancelled" })
+      return state(jobId)
+    })
+    client.environmentApprovalApprove.mockResolvedValue({})
+
+    const hook = render(named(PYTHON))
+    await hook.shows(PYTHON)
+    let python!: Promise<void>
+    await act(async () => {
+      python = hook.result.current.buildEnvironment()
+    })
+    expect(hook.result.current).toMatchObject({ busy: true, build: { status: "building" } })
+
+    await hook.choose(RUST)
+    expect(hook.result.current.build).toBeUndefined()
+    expect(hook.result.current.busy).toBe(false)
+    await act(() => hook.result.current.approve())
+    expect(client.environmentApprovalApprove).not.toHaveBeenCalled()
+
+    let rust!: Promise<void>
+    await act(async () => {
+      rust = hook.result.current.buildEnvironment()
+    })
+    await act(() => hook.result.current.cancelBuild())
+    expect(client.environmentBuildCancel).toHaveBeenCalledTimes(1)
+    expect(client.environmentBuildCancel).toHaveBeenCalledWith("prj1", RUST)
+
+    jobs.set(PYTHON, { status: "succeeded" })
+    await act(async () => {
+      await Promise.all([python, rust])
+    })
+    expect(hook.result.current).toMatchObject({ busy: false, build: { status: "cancelled" } })
+    await hook.choose(PYTHON)
+    expect(hook.result.current.build?.status).toBe("succeeded")
+    await act(() => hook.result.current.approve())
+    expect(client.environmentApprovalApprove).toHaveBeenCalledWith(
+      expect.objectContaining({ path: PYTHON, buildKey: "a".repeat(64) }),
+      expect.anything()
+    )
+  })
+
+  it("can be built again after its progress was lost", async () => {
+    checkout(JSON.stringify({ build: { dockerfile: "Dockerfile" } }), PYTHON)
+    client.environmentBuildStart.mockResolvedValue({
+      jobId: "job",
+      projectId: "prj1",
+      status: "building",
+    })
+    client.environmentBuildGet.mockRejectedValue(new Error("connection lost"))
+    const hook = render(named(PYTHON))
+    await hook.shows(PYTHON)
+    await act(() => hook.result.current.buildEnvironment())
+    expect(hook.result.current).toMatchObject({ busy: false, error: "connection lost" })
+    expect(hook.result.current.build).toBeUndefined()
   })
 })
 
@@ -621,6 +783,7 @@ describe("Host switching (F9)", () => {
         },
       ],
       searched: [],
+      repository: REPOSITORY,
     })
     client.environmentBuildCancel.mockResolvedValue({
       jobId: "job-a",
@@ -669,6 +832,7 @@ describe("Host switching (F9)", () => {
         },
       ],
       searched: [".devcontainer.json"],
+      repository: REPOSITORY,
     })
     client.environmentImageInspect.mockImplementationOnce(async () => {
       setActiveRuntimeTargetContext("acct-01", "tgt-b", 2)

@@ -27,6 +27,7 @@
  * surfacing a failure.
  */
 
+import { isDevcontainerPath } from "@/lib/project-environment/environment-declaration"
 import { parseInvokeError } from "@/lib/tauri/command-error"
 import { collectPages, type Page, type PageRequest } from "@/lib/tauri/companion-paging"
 import { transport } from "@/lib/tauri/transport-instance"
@@ -129,6 +130,14 @@ export interface DeclarationReadResult {
   files: DeclarationReadRow[]
   /** Every path the Host looked at, in precedence order. */
   searched: string[]
+  /** Absent for a folder that is no checkout of a remote with a commit. */
+  repository?: CheckoutCoordinates
+}
+
+/** The repository a checkout is of, as the Host keys an approval, and its commit. */
+export interface CheckoutCoordinates {
+  remote: string
+  commitSha: string
 }
 
 /** A dry run of admission against a resolved spec. */
@@ -537,6 +546,11 @@ export function declarationReader(
     }
     return file.contents
   }
+}
+
+/** The Dev Containers an environment can name in this checkout, in the Host's order. */
+export function devcontainerPaths(result: DeclarationReadResult | undefined): string[] {
+  return (result?.files ?? []).map((file) => file.relativePath).filter(isDevcontainerPath)
 }
 
 /** Every row of the catalog, with the deployment facts of its first page. */

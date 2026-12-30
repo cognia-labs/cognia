@@ -24,7 +24,6 @@ import {
   placeAgentRun,
   placeOnTarget,
   prepareRunEnvironment,
-  readRepositoryCoordinates,
   recordHostRun,
   recordRunEnvironmentOutcome,
   RunEnvironmentRefusedError,
@@ -46,7 +45,9 @@ import type { WorkspaceConfigVerdict } from "@/lib/project-environment/workspace
 import type { EnvironmentCatalogView } from "@/types/sandbox/environment-catalog"
 import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import type { SandboxProviderView } from "@/types/sandbox/remote-sandboxes"
-import type { DriverStatus } from "@/lib/project-environment/environment-client"
+import { parseDevcontainer } from "@/lib/project-environment/devcontainer"
+import type { ApprovalRecord, DriverStatus } from "@/lib/project-environment/environment-client"
+import { environmentDeclarationDigest } from "@/lib/project-environment/environment-declaration"
 import type {
   ProjectRuntimeSelection,
   RunTarget,
@@ -855,6 +856,7 @@ describe("sandbox targets (ADR-0221)", () => {
 })
 
 describe("applicableApproval", () => {
+  const REPOSITORY = { remote: "github.com/acme/app", commitSha: "c".repeat(40) }
   const declared: EnvironmentDeclarationVerdict = {
     kind: "declared",
     digest: DECLARATION_DIGEST,
@@ -874,7 +876,7 @@ describe("applicableApproval", () => {
     return {
       id: "apr1",
       projectId: "prj1",
-      normalizedRemote: "https://github.com/acme/app.git",
+      normalizedRemote: REPOSITORY.remote,
       path: ".devcontainer.json",
       declarationDigest: DECLARATION_DIGEST,
       resolvedImage: { registry: "ghcr.io", repository: "acme/dev", digest: DIGEST },
@@ -900,7 +902,7 @@ describe("applicableApproval", () => {
       buildKey,
       imageId: DIGEST,
       projectId: "prj1",
-      commitSha: "c".repeat(40),
+      commitSha: REPOSITORY.commitSha,
       declarationPath: ".devcontainer.json",
       declarationDigest: DECLARATION_DIGEST,
       declarationBytesSha256: "d".repeat(64),
@@ -913,14 +915,17 @@ describe("applicableApproval", () => {
         postCreateCommands: ["feature", "project"],
       },
     }
-    const req = request({
-      repository: { remote: "https://github.com/acme/app.git", commitSha: built.commitSha },
-    })
     const from = sources({
       serverApprovals: async () => [record({ resolvedImage: undefined, buildKey })],
       buildRecord: async () => built,
     })
-    const approval = await applicableApproval(req, buildDeclaration, catalog(), from)
+    const approval = await applicableApproval(
+      request(),
+      REPOSITORY,
+      buildDeclaration,
+      catalog(),
+      from
+    )
     expect(approval?.builtImage).toEqual({ kind: "build", buildKey, imageId: DIGEST })
     expect(approval?.runtimeDeclaration?.containerEnv).toEqual({ FEATURE: "yes" })
     expect(approval?.runtimeDeclaration?.lifecycleCommands.postCreate).toMatchObject({
@@ -933,7 +938,7 @@ describe("applicableApproval", () => {
       { runtimeConfiguration: { privileged: true } },
     ]) {
       expect(
-        await applicableApproval(req, buildDeclaration, catalog(), {
+        await applicableApproval(request(), REPOSITORY, buildDeclaration, catalog(), {
           ...from,
           buildRecord: async () => ({ ...built, ...changed }),
         })
@@ -944,6 +949,7 @@ describe("applicableApproval", () => {
   it("prefers the Host ledger, which is the authority admission checks", async () => {
     const approval = await applicableApproval(
       request(),
+      REPOSITORY,
       declared,
       catalog(),
       sources({ serverApprovals: async () => [record()] })
@@ -952,11 +958,16 @@ describe("applicableApproval", () => {
     expect(approval?.ref).toBe("apr1")
   })
 
-  it("ignores a revoked record and one for another digest", async () => {
-    for (const over of [{ revokedAt: 5 }, { declarationDigest: "e".repeat(64) }]) {
+  it("ignores a revoked record and one for another digest or repository", async () => {
+    for (const over of [
+      { revokedAt: 5 },
+      { declarationDigest: "e".repeat(64) },
+      { normalizedRemote: "github.com/acme/other" },
+    ]) {
       expect(
         await applicableApproval(
           request(),
+          REPOSITORY,
           declared,
           catalog(),
           sources({ serverApprovals: async () => [record(over)] })
@@ -968,6 +979,7 @@ describe("applicableApproval", () => {
   it("accepts the device approval on a single-tenant host", async () => {
     const approval = await applicableApproval(
       request(),
+      REPOSITORY,
       declared,
       catalog({ multiTenant: false }),
       sources({
@@ -992,6 +1004,7 @@ describe("applicableApproval", () => {
   it("passes a stale device approval to the resolver to judge", async () => {
     const approval = await applicableApproval(
       request(),
+      REPOSITORY,
       declared,
       catalog({ multiTenant: false }),
       sources({
@@ -1015,6 +1028,7 @@ describe("applicableApproval", () => {
     expect(
       await applicableApproval(
         request(),
+        REPOSITORY,
         declared,
         catalog({ multiTenant: true }),
         sources({
@@ -1032,7 +1046,7 @@ describe("applicableApproval", () => {
 
   it("has nothing to approve when the repository declares nothing", async () => {
     expect(
-      await applicableApproval(request(), { kind: "absent" }, catalog(), sources())
+      await applicableApproval(request(), REPOSITORY, { kind: "absent" }, catalog(), sources())
     ).toBeUndefined()
   })
 
@@ -1043,6 +1057,7 @@ describe("applicableApproval", () => {
     await expect(
       applicableApproval(
         request(),
+        REPOSITORY,
         declared,
         catalog(),
         sources({
@@ -1303,49 +1318,6 @@ describe("assertRunEnvironmentPlaced", () => {
   })
 })
 
-describe("readRepositoryCoordinates", () => {
-  const gitRemotes = jest.fn()
-  const gitLog = jest.fn()
-  beforeAll(() => {
-    jest.doMock("@/lib/git/commands", () => ({
-      gitRemotes: (...args: unknown[]) => gitRemotes(...args),
-      gitLog: (...args: unknown[]) => gitLog(...args),
-    }))
-  })
-  beforeEach(() => {
-    gitRemotes.mockReset()
-    gitLog.mockReset()
-  })
-
-  it("prefers origin and reads HEAD's full hash", async () => {
-    gitRemotes.mockResolvedValue([
-      { name: "upstream", fetchUrl: "https://example.com/u.git", pushUrl: "" },
-      { name: "origin", fetchUrl: "git@github.com:acme/app.git", pushUrl: "" },
-    ])
-    gitLog.mockResolvedValue([{ hash: "c".repeat(40) }])
-
-    await expect(readRepositoryCoordinates("/repo")).resolves.toEqual({
-      remote: "git@github.com:acme/app.git",
-      commitSha: "c".repeat(40),
-    })
-    expect(gitLog).toHaveBeenCalledWith("/repo", 1, 0)
-  })
-
-  // Without both, a declaration cannot be traced to a commit, and the
-  // resolver says "unversioned" rather than running it.
-  it("has no coordinates without a remote or a commit", async () => {
-    gitRemotes.mockResolvedValue([])
-    gitLog.mockResolvedValue([{ hash: "c".repeat(40) }])
-    await expect(readRepositoryCoordinates("/repo")).resolves.toBeUndefined()
-
-    gitRemotes.mockResolvedValue([{ name: "origin", fetchUrl: "x", pushUrl: "" }])
-    gitLog.mockRejectedValue(new Error("not a repository"))
-    await expect(readRepositoryCoordinates("/repo")).resolves.toBeUndefined()
-
-    await expect(readRepositoryCoordinates("  ")).resolves.toBeUndefined()
-  })
-})
-
 describe("agentNeedsRespawn", () => {
   function placed(digest: string) {
     return {
@@ -1410,34 +1382,150 @@ describe("agentNeedsRespawn", () => {
 })
 
 describe("a repository's own declaration", () => {
-  it("automatically resolves repository coordinates when a repository declaration is present (FE01)", async () => {
-    const repoCoordsSpy = jest.fn(async () => ({
-      remote: "github.com/acme/app",
-      commitSha: "a".repeat(40),
-    }))
+  const REMOTE = "github.com/acme/app"
+  const COMMIT = "c".repeat(40)
+  const PYTHON = ".devcontainer/python/devcontainer.json"
+  const RUST = ".devcontainer/rust/devcontainer.json"
+  const checkout = (contents: Record<string, unknown>) => ({
+    declarationFiles: async () => ({
+      files: Object.entries(contents).map(([relativePath, content]) => ({
+        path: `/repo/${relativePath}`,
+        relativePath,
+        file: "devcontainer",
+        contents: JSON.stringify(content),
+        bytesSha256: "b".repeat(64),
+      })),
+      searched: [],
+      repository: { remote: REMOTE, commitSha: COMMIT },
+    }),
+  })
+  const naming = (path: string) => ({
+    selection: async () =>
+      runtime({ target: { kind: "auto" }, source: { kind: "devcontainer", path } }),
+  })
+  async function approvalOf(path: string, content: unknown, over: Partial<ApprovalRecord> = {}) {
+    const parsed = parseDevcontainer(JSON.stringify(content), path)
+    if (!parsed.ok) throw new Error("fixture does not parse")
+    return {
+      id: `approval:${path}`,
+      projectId: "prj1",
+      normalizedRemote: REMOTE,
+      path,
+      declarationDigest: await environmentDeclarationDigest(parsed.declaration),
+      runtimeFieldsDigest: "r".repeat(64),
+      approverUserId: "usr_alice",
+      via: "workspaceMaintainer" as const,
+      approvedAt: 1,
+      ...over,
+    }
+  }
+
+  it("runs each environment in the Dev Container it names, on that file's own approval", async () => {
+    const image = { image: "ghcr.io/acme/dev:1" }
+    const approved = await approvalOf(PYTHON, image, {
+      resolvedImage: { registry: "ghcr.io", repository: "acme/dev", digest: DIGEST },
+    })
+    // The two files say the same; only the approved one may run.
+    const from = { ...checkout({ [PYTHON]: image, [RUST]: image }) }
+    const run = (path: string, approvals: ApprovalRecord[]) =>
+      prepareRunEnvironment(
+        request(),
+        sources({ ...from, ...naming(path), serverApprovals: async () => approvals })
+      )
+    await expect(run(PYTHON, [approved])).resolves.toMatchObject({
+      kind: "placed",
+      placement: { spec: { source: { path: PYTHON, approvalRef: approved.id } } },
+    })
+    await expect(run(RUST, [approved])).resolves.toMatchObject({
+      kind: "refused",
+      code: "environment_approval_pending",
+      detail: { path: RUST },
+    })
+  })
+
+  it("starts nothing without a checkout to find the named file in", async () => {
+    await expect(
+      prepareRunEnvironment(request({ executionRoot: undefined }), sources(naming(PYTHON)))
+    ).resolves.toMatchObject({
+      kind: "refused",
+      code: "environment_declaration_missing",
+      detail: { path: PYTHON },
+    })
+  })
+
+  it("finds the commit of an approved build by itself", async () => {
+    const content = { build: { dockerfile: "Dockerfile" } }
+    const buildKey = "e".repeat(64)
+    const approved = await approvalOf(PYTHON, content, { buildKey })
     const outcome = await prepareRunEnvironment(
-      request({ executionRoot: "/repo", surface: "unattended" }),
+      request(),
       sources({
-        declarationFiles: async () => ({
-          files: [
-            {
-              path: "/repo/.devcontainer/devcontainer.json",
-              relativePath: ".devcontainer/devcontainer.json",
-              file: "devcontainer",
-              contents: JSON.stringify({ image: "ghcr.io/acme/dev:1" }),
-              bytesSha256: "d".repeat(64),
-            },
-          ],
-          searched: [".devcontainer/devcontainer.json"],
+        ...checkout({ [PYTHON]: content }),
+        ...naming(PYTHON),
+        serverApprovals: async () => [approved],
+        buildRecord: async () => ({
+          buildKey,
+          imageId: DIGEST,
+          projectId: "prj1",
+          commitSha: COMMIT,
+          declarationPath: PYTHON,
+          declarationDigest: approved.declarationDigest,
+          declarationBytesSha256: "b".repeat(64),
+          sourceHash: "s",
+          cliVersion: "0.80.0",
+          platform: "linux/arm64",
+          createdAt: 1,
+          runtimeConfiguration: { containerEnv: { FEATURE: "yes" } },
         }),
-        repositoryCoordinates: repoCoordsSpy,
       })
     )
-    expect(repoCoordsSpy).toHaveBeenCalledWith("/repo")
-    // Because repository coordinates were resolved, it proceeds past
-    // `environment_declaration_unversioned` to approval check instead.
-    expect(outcome.kind === "refused" ? outcome.code : undefined).not.toBe(
-      "environment_declaration_unversioned"
+    expect(outcome).toMatchObject({
+      kind: "placed",
+      placement: { spec: { image: { kind: "build", buildKey }, containerEnv: { FEATURE: "yes" } } },
+    })
+  })
+
+  it("runs a file only under the approval of its own repository", async () => {
+    const content = { image: "ghcr.io/acme/dev:1" }
+    const resolvedImage = { registry: "ghcr.io", repository: "acme/dev", digest: DIGEST }
+    const run = async (over: Partial<ApprovalRecord>) =>
+      prepareRunEnvironment(
+        request({ executionRoot: "/repo", surface: "unattended" }),
+        sources({
+          ...naming(PYTHON),
+          ...checkout({ [PYTHON]: content }),
+          serverApprovals: async () => [
+            await approvalOf(PYTHON, content, { resolvedImage, ...over }),
+          ],
+        })
+      )
+    // The Host's own spelling of the remote is what its admission compares.
+    expect(await run({})).toMatchObject({
+      kind: "placed",
+      placement: { spec: { source: { remote: REMOTE, commitSha: COMMIT } } },
+    })
+    for (const normalizedRemote of ["", "github.com/acme/other"])
+      expect(await run({ normalizedRemote })).toMatchObject({
+        kind: "refused",
+        code: "environment_approval_pending",
+      })
+  })
+
+  it("says what a folder lacks before it asks for an approval", async () => {
+    const files = checkout({ [PYTHON]: { image: "ghcr.io/acme/dev:1" } })
+    const outcome = await prepareRunEnvironment(
+      request({ executionRoot: "/repo" }),
+      sources({
+        ...naming(PYTHON),
+        declarationFiles: async () => ({
+          ...(await files.declarationFiles()),
+          repository: undefined,
+        }),
+      })
     )
+    expect(outcome).toMatchObject({
+      kind: "refused",
+      code: "environment_declaration_unversioned",
+    })
   })
 })

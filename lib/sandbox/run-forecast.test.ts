@@ -189,8 +189,8 @@ it("names a run nobody watches only when it ends differently", async () => {
         },
       ],
       searched: [],
+      repository: { remote: "github.com/acme/app", commitSha: "a".repeat(40) },
     }),
-    repositoryCoordinates: async () => ({ remote: "r", commitSha: "a".repeat(40) }),
   })
   const forecast = await forecastRun(request, declared)
   expect(forecast.next).toMatchObject({

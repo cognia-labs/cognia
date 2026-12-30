@@ -83,6 +83,12 @@ describe("runtimeSelectionProblems", () => {
     ])
     expect(fields({ ...FOLLOWS_HOST, source: { kind: "declaration" } })).toEqual(["source.kind"])
     expect(fields({ ...FOLLOWS_HOST, source: "auto" })).toEqual(["source"])
+    const named = { kind: "devcontainer", path: ".devcontainer/python/devcontainer.json" }
+    expect(fields({ ...FOLLOWS_HOST, source: named })).toEqual([])
+    expect(fields({ ...FOLLOWS_HOST, source: { ...named, digest: "x" } })).toEqual(["source"])
+    for (const path of [undefined, "../devcontainer.json", "docker/devcontainer.json"]) {
+      expect(fields({ ...FOLLOWS_HOST, source: { ...named, path } })).toEqual(["source.path"])
+    }
     expect(
       fields({ ...full, bundlePin: { ...full.bundlePin, pinned: true }, egressPresetIds: "github" })
     ).toEqual(["bundlePin", "egressPresetIds"])

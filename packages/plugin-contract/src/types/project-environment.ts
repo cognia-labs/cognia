@@ -229,10 +229,14 @@ export interface ProjectRuntimeSelection {
   target: RunTarget
   /**
    * `auto`: the repository's approved declaration, else the deployment
-   * default. `catalog`: exactly this catalog entry — an explicit choice that
-   * fails closed when the entry is unavailable instead of falling through.
+   * default. `catalog`: exactly this catalog entry. `devcontainer`: exactly
+   * this Dev Container of the repository, by its path (ADR-0281 §12). A choice
+   * that cannot be used stops the run instead of falling through.
    */
-  source: { kind: "auto" } | { kind: "catalog"; catalogEntryId: string }
+  source:
+    | { kind: "auto" }
+    | { kind: "catalog"; catalogEntryId: string }
+    | { kind: "devcontainer"; path: string }
   /** Absent: the chosen entry's first offered size class. */
   sizeClassId?: string
   /** Absent: `persistent`. */

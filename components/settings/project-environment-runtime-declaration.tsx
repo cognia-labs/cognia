@@ -21,10 +21,11 @@ import { CheckIcon, FileWarningIcon, ShieldAlertIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import type {
-  ApprovalRecord,
-  EnvironmentBuildStatus,
-  DeclarationReadResult,
+import {
+  devcontainerPaths,
+  type ApprovalRecord,
+  type EnvironmentBuildStatus,
+  type DeclarationReadResult,
 } from "@/lib/project-environment/environment-client"
 import { canonicalImageReference } from "@/lib/project-environment/image-reference"
 import type { EnvironmentDeclarationVerdict } from "@/lib/project-environment/read-environment-declaration"
@@ -56,11 +57,15 @@ export function ProjectEnvironmentRuntimeDeclaration({
   onRevoke,
 }: Props) {
   const t = useTranslations("projectEnvironment.runtime.declaration")
+  const named = devcontainerPaths(files)
+  const repository = files?.repository
+  const offered = canApprove && repository !== undefined
   const active = approvals.filter((record) => record.revokedAt === undefined)
   const current =
     declaration.kind === "declared"
       ? active.find(
           (record) =>
+            record.normalizedRemote === repository?.remote &&
             record.declarationDigest === declaration.digest &&
             record.path === declaration.declaration.path &&
             (!declaration.declaration.build || record.buildKey === build?.record?.buildKey)
@@ -71,7 +76,11 @@ export function ProjectEnvironmentRuntimeDeclaration({
   // from "never approved".
   const stale =
     declaration.kind === "declared" && !current
-      ? active.find((record) => record.path === declaration.declaration.path)
+      ? active.find(
+          (record) =>
+            record.normalizedRemote === repository?.remote &&
+            record.path === declaration.declaration.path
+        )
       : undefined
 
   const effective = useMemo(
@@ -118,13 +127,21 @@ export function ProjectEnvironmentRuntimeDeclaration({
 
       {declaration.kind === "absent" ? (
         <>
-          <p className="text-[11px] text-muted-foreground">{t("none")}</p>
+          <p className="text-[11px] text-muted-foreground">
+            {named.length > 0 ? t("choose", { paths: named.join(", ") }) : t("none")}
+          </p>
           {files && files.searched.length > 0 ? (
             <p className="text-[11px] text-muted-foreground">
               {t("searched", { paths: files.searched.join(", ") })}
             </p>
           ) : null}
         </>
+      ) : null}
+
+      {declaration.kind === "missing" ? (
+        <p className="break-all text-[11px] text-amber-600 dark:text-amber-500">
+          {t("missing", { path: declaration.path })}
+        </p>
       ) : null}
 
       {declaration.kind === "restricted" ? (
@@ -223,7 +240,7 @@ export function ProjectEnvironmentRuntimeDeclaration({
                   </CollapsibleContent>
                 </Collapsible>
               ) : null}
-              {canApprove && onBuild ? (
+              {offered && onBuild ? (
                 <Button size="sm" variant="outline" disabled={busy} onClick={onBuild}>
                   {t("build")}
                 </Button>
@@ -255,7 +272,9 @@ export function ProjectEnvironmentRuntimeDeclaration({
             <p className="text-[11px] text-muted-foreground">
               {t("approvedBy", { who: current.approverUserId })}
             </p>
-          ) : canApprove ? (
+          ) : canApprove && !repository ? (
+            <p className="text-[11px] text-amber-600 dark:text-amber-500">{t("unversioned")}</p>
+          ) : offered ? (
             <>
               <p className="text-[11px] text-muted-foreground">
                 {t(declaration.declaration.build ? "approveBuildHint" : "approveHint")}

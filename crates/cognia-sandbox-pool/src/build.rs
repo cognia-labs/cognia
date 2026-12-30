@@ -827,6 +827,16 @@ fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+/// The places of the Dev Container specification, one folder below
+/// `.devcontainer/` included (ADR-0281 §12).
+fn is_devcontainer_path(path: &str) -> bool {
+    match path.split('/').collect::<Vec<_>>()[..] {
+        [".devcontainer.json"] | [".devcontainer", "devcontainer.json"] => true,
+        [".devcontainer", folder, "devcontainer.json"] => !matches!(folder, "" | "." | ".."),
+        _ => false,
+    }
+}
+
 fn validate_request(request: &BuildRequest) -> Result<(), String> {
     let hex = |value: &str, length| {
         value.len() == length
@@ -842,10 +852,7 @@ fn validate_request(request: &BuildRequest) -> Result<(), String> {
     {
         return Err("invalid environment build identity".into());
     }
-    if !matches!(
-        request.declaration_path.as_str(),
-        ".devcontainer/devcontainer.json" | ".devcontainer.json"
-    ) {
+    if !is_devcontainer_path(&request.declaration_path) {
         return Err("build declaration must name a Dev Container config".into());
     }
     if request.platform.as_deref().is_some_and(|platform| {
@@ -1314,6 +1321,34 @@ mod tests {
         }
     }
 
+    /// Commit `path` and return the new commit.
+    #[cfg(unix)]
+    fn commit(root: &Path, path: &str) -> String {
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["add", path]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ]);
+        git(&["rev-parse", "HEAD"])
+    }
+
     #[cfg(unix)]
     fn fixture() -> (tempfile::TempDir, BuildConfig, BuildRequest) {
         use std::os::unix::fs::PermissionsExt;
@@ -1330,35 +1365,14 @@ mod tests {
             b"FROM scratch\n",
         )
         .unwrap();
-        for args in [
-            vec!["init", "-q"],
-            vec!["add", "."],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-qm",
-                "fixture",
-            ],
-        ] {
-            assert!(std::process::Command::new("git")
-                .arg("-C")
-                .arg(root.path())
-                .args(args)
-                .status()
-                .unwrap()
-                .success());
-        }
-        let commit = std::process::Command::new("git")
+        assert!(std::process::Command::new("git")
             .arg("-C")
             .arg(root.path())
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .unwrap();
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success());
+        let commit_sha = commit(root.path(), ".");
         let cli = root.path().join("devcontainer");
         std::fs::write(&cli,"#!/bin/sh\ncase \"$1\" in\n--version) echo 0.89.0;;\nread-configuration) echo '{\"mergedConfiguration\":{\"configFilePath\":{\"path\":\"/temporary/attempt\"},\"image\":\"attempt-tag\",\"containerEnv\":{\"FEATURE\":\"yes\"}},\"configuration\":{\"build\":{\"dockerfile\":\"Dockerfile\",\"context\":\"..\"},\"features\":{\"ghcr.io/devcontainers/features/node:1\":{\"version\":\"22\"}}}}';;\nupgrade) :;;\nbuild) echo '{\"outcome\":\"success\"}';;\n*) exit 2;;\nesac\n").unwrap();
         let docker = root.path().join("docker");
@@ -1386,7 +1400,7 @@ mod tests {
             declaration_path: ".devcontainer/devcontainer.json".into(),
             declaration_digest: "d".repeat(64),
             declaration_bytes_sha256: hash(contents),
-            commit_sha: String::from_utf8(commit.stdout).unwrap().trim().into(),
+            commit_sha,
             platform: Some("linux/arm64".into()),
         };
         (root, config, request)
@@ -1402,40 +1416,7 @@ mod tests {
             lock,
         )
         .unwrap();
-        for args in [
-            vec!["add", ".devcontainer/devcontainer-lock.json"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-qm",
-                "locked feature",
-            ],
-        ] {
-            assert!(std::process::Command::new("git")
-                .arg("-C")
-                .arg(root.path())
-                .args(args)
-                .status()
-                .unwrap()
-                .success());
-        }
-        request.commit_sha = String::from_utf8(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(root.path())
-                .args(["rev-parse", "HEAD"])
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap()
-        .trim()
-        .into();
+        request.commit_sha = commit(root.path(), ".devcontainer/devcontainer-lock.json");
         let script = std::fs::read_to_string(&config.cli)
             .unwrap()
             .replace("upgrade) :;;", "upgrade) exit 88;;");
@@ -1545,6 +1526,65 @@ mod tests {
         drop(entries);
         let fourth = service.start(request, record).unwrap();
         service.cancel("project", &fourth.job_id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_dev_containers_of_one_commit_have_builds_of_their_own() {
+        let (root, config, mut usual) = fixture();
+        let folder = root.path().join(".devcontainer/python");
+        std::fs::create_dir(&folder).unwrap();
+        for file in ["devcontainer.json", "Dockerfile"] {
+            std::fs::copy(
+                root.path().join(".devcontainer").join(file),
+                folder.join(file),
+            )
+            .unwrap();
+        }
+        usual.commit_sha = commit(root.path(), ".devcontainer/python");
+        // The same bytes at another path: only the path tells the two apart.
+        let python = BuildRequest {
+            declaration_path: ".devcontainer/python/devcontainer.json".into(),
+            ..usual.clone()
+        };
+        let service = BuildService::new(config).unwrap();
+        let (_cancel, mut cancelled) = watch::channel(false);
+        let mut keys = Vec::new();
+        for request in [&usual, &python] {
+            let record = service
+                .build(
+                    request,
+                    "test",
+                    &mut cancelled,
+                    tokio::time::Instant::now() + Duration::from_secs(30),
+                )
+                .await
+                .unwrap();
+            assert_eq!(record.declaration_path, request.declaration_path);
+            keys.push(record.build_key);
+        }
+        assert_ne!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn a_build_names_a_file_where_dev_containers_are_looked_for() {
+        for path in [
+            ".devcontainer.json",
+            ".devcontainer/devcontainer.json",
+            ".devcontainer/python/devcontainer.json",
+        ] {
+            assert!(is_devcontainer_path(path), "{path}");
+        }
+        for path in [
+            "devcontainer.json",
+            ".devcontainer/a/b/devcontainer.json",
+            ".devcontainer/../devcontainer.json",
+            ".devcontainer//devcontainer.json",
+            ".devcontainer/python/other.json",
+            "app/.devcontainer/devcontainer.json",
+        ] {
+            assert!(!is_devcontainer_path(path), "{path}");
+        }
     }
 
     #[cfg(unix)]

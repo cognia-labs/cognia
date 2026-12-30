@@ -8,6 +8,7 @@ import { parseDevcontainer } from "@/lib/project-environment/devcontainer"
 import en from "@/i18n/messages/en/projectEnvironment.json"
 
 const DIGEST = "d".repeat(64)
+const REPOSITORY = { remote: "github.com/acme/app", commitSha: "c".repeat(40) }
 
 function declared(): EnvironmentDeclarationVerdict {
   const parsed = parseDevcontainer(
@@ -48,7 +49,11 @@ function renderCard(
   over: Partial<Parameters<typeof ProjectEnvironmentRuntimeDeclaration>[0]> = {}
 ) {
   const props = {
-    files: { files: [], searched: [".cognia/workspace.json", ".devcontainer.json"] },
+    files: {
+      files: [],
+      searched: [".cognia/workspace.json", ".devcontainer.json"],
+      repository: REPOSITORY,
+    },
     declaration: { kind: "absent" } as EnvironmentDeclarationVerdict,
     approvals: [],
     canApprove: true,
@@ -62,6 +67,54 @@ function renderCard(
 }
 
 describe("ProjectEnvironmentRuntimeDeclaration", () => {
+  it("names the Dev Containers that nothing uses until one is chosen", () => {
+    const path = ".devcontainer/python/devcontainer.json"
+    renderCard({
+      files: {
+        files: [
+          {
+            path: `/repo/${path}`,
+            relativePath: path,
+            file: "devcontainer",
+            contents: "{}",
+            bytesSha256: DIGEST,
+          },
+        ],
+        searched: [],
+      },
+    })
+    expect(screen.getByText(new RegExp(`only when it is chosen.*${path}`))).toBeInTheDocument()
+    expect(screen.queryByText(en.runtime.declaration.none)).toBeNull()
+  })
+
+  it("says that the chosen file is not in this checkout, with nothing to approve", () => {
+    renderCard({
+      declaration: { kind: "missing", path: ".devcontainer/python/devcontainer.json" },
+    })
+    expect(
+      screen.getByText(/uses \.devcontainer\/python\/devcontainer\.json, which this checkout/)
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId("runtime-declaration-approve")).toBeNull()
+  })
+
+  it("offers no approval outside a checkout with a remote and a commit", () => {
+    renderCard({ declaration: declared(), files: { files: [], searched: [] }, onBuild: jest.fn() })
+    expect(screen.getByText(en.runtime.declaration.unversioned)).toBeInTheDocument()
+    expect(screen.queryByTestId("runtime-declaration-approve")).toBeNull()
+  })
+
+  it("does not take the approval of another repository for this one", () => {
+    renderCard({
+      declaration: declared(),
+      approvals: [approval({ normalizedRemote: "github.com/acme/other" })],
+    })
+    expect(screen.getByTestId("project-environment-runtime-declaration")).toHaveAttribute(
+      "data-state",
+      "declared"
+    )
+    expect(screen.getByTestId("runtime-declaration-approve")).toBeEnabled()
+  })
+
   // The boring verdict is still a verdict: silence would be indistinguishable
   // from the feature not existing.
   it("says a repository declares nothing, and where it looked", () => {

@@ -43,6 +43,7 @@ export const REFUSAL_KEYS: Record<EnvironmentRefusalCode, string> = {
   environment_declaration_invalid: "refused.declarationInvalid",
   environment_declaration_restricted: "refused.declarationRestricted",
   environment_declaration_unversioned: "refused.declarationUnversioned",
+  environment_declaration_missing: "refused.declarationMissing",
   size_class_unknown: "refused.sizeClassUnknown",
   size_class_not_offered: "refused.sizeClassNotOffered",
   gpu_not_supported: "refused.gpuNotSupported",

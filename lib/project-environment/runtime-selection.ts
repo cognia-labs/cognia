@@ -20,6 +20,7 @@ import type {
   SandboxTarget,
 } from "@cognia/plugin-contract/types/project-environment"
 
+import { isDevcontainerPath } from "./environment-declaration"
 import { isValidImageDigest } from "./image-reference"
 
 export const SANDBOX_LIFECYCLE_KINDS = [
@@ -91,8 +92,13 @@ export function runtimeSelectionProblems(selection: unknown): RuntimeSelectionPr
       add("source.catalogEntryId", "must be a catalog entry id")
     if (Object.keys(source).some((key) => key !== "kind" && key !== "catalogEntryId"))
       add("source", "catalog takes only catalogEntryId")
+  } else if (source.kind === "devcontainer") {
+    if (typeof source.path !== "string" || !isDevcontainerPath(source.path))
+      add("source.path", "must be the path of a Dev Container")
+    if (Object.keys(source).some((key) => key !== "kind" && key !== "path"))
+      add("source", "devcontainer takes only path")
   } else {
-    add("source.kind", "must be auto or catalog")
+    add("source.kind", "must be auto, catalog or devcontainer")
   }
 
   if (

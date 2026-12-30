@@ -655,6 +655,13 @@ mod tests {
             admit_with(&spec, &base, &catalog, Some(&other), None, &ALL_TIERS).unwrap_err(),
             "approval_mismatch"
         );
+        let mut neighbour = approval.clone();
+        neighbour.path = ".devcontainer/python/devcontainer.json".into();
+        assert_eq!(
+            admit_with(&spec, &base, &catalog, Some(&neighbour), None, &ALL_TIERS).unwrap_err(),
+            "approval_mismatch",
+            "another Dev Container of the repository lends no approval"
+        );
         let mut revoked = approval.clone();
         revoked.revoked_at = Some(9);
         assert_eq!(

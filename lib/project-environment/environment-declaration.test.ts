@@ -244,8 +244,12 @@ describe("parseWorkspaceEnvironmentBlock", () => {
     ])
   })
 
-  it("refuses devcontainer paths that escape or name another file", () => {
+  it("refuses devcontainer paths where none is looked for", () => {
     for (const path of [
+      "app/.devcontainer/devcontainer.json",
+      ".devcontainer/a/b/devcontainer.json",
+      ".devcontainer/../devcontainer.json",
+      ".devcontainer/python/config.json",
       "../x/devcontainer.json",
       "/etc/devcontainer.json",
       "config.json",

@@ -20,6 +20,7 @@ function configVerdict(
 }
 
 const ABSENT: WorkspaceConfigVerdict = { kind: "absent" }
+const AUTO = { kind: "auto" } as const
 const DEVCONTAINER = JSON.stringify({
   image: "python:3.12-slim",
   postCreateCommand: "pip install -e .",
@@ -32,6 +33,7 @@ describe("readEnvironmentDeclaration", () => {
       {
         root: ROOT,
         restricted: false,
+        source: AUTO,
         workspaceConfig: configVerdict(
           { version: 1, environment: { image: "node:22" } },
           "unapproved"
@@ -55,6 +57,7 @@ describe("readEnvironmentDeclaration", () => {
       {
         root: ROOT,
         restricted: false,
+        source: AUTO,
         workspaceConfig: configVerdict({
           version: 1,
           environment: {
@@ -85,6 +88,7 @@ describe("readEnvironmentDeclaration", () => {
       {
         root: ROOT,
         restricted: false,
+        source: AUTO,
         workspaceConfig: configVerdict({
           version: 1,
           environment: { devcontainer: ".devcontainer.json" },
@@ -102,7 +106,7 @@ describe("readEnvironmentDeclaration", () => {
   it("discovers devcontainer files in order when workspace.json declares nothing", async () => {
     const readFile = files({ ".devcontainer.json": DEVCONTAINER })
     const verdict = await readEnvironmentDeclaration(
-      { root: ROOT, restricted: false, workspaceConfig: ABSENT },
+      { root: ROOT, restricted: false, workspaceConfig: ABSENT, source: AUTO },
       { readFile }
     )
     expect(verdict).toMatchObject({ kind: "declared", declaration: { path: ".devcontainer.json" } })
@@ -118,6 +122,7 @@ describe("readEnvironmentDeclaration", () => {
       {
         root: ROOT,
         restricted: false,
+        source: AUTO,
         workspaceConfig: {
           kind: "invalid",
           message: "environment is invalid",
@@ -133,6 +138,7 @@ describe("readEnvironmentDeclaration", () => {
       {
         root: ROOT,
         restricted: false,
+        source: AUTO,
         workspaceConfig: { kind: "invalid", message: "bad roots", field: "roots[0].path" },
       },
       { readFile }
@@ -142,7 +148,7 @@ describe("readEnvironmentDeclaration", () => {
 
   it("reports an invalid devcontainer with its problems and notices", async () => {
     const verdict = await readEnvironmentDeclaration(
-      { root: ROOT, restricted: false, workspaceConfig: ABSENT },
+      { root: ROOT, restricted: false, workspaceConfig: ABSENT, source: AUTO },
       {
         readFile: files({
           ".devcontainer/devcontainer.json": JSON.stringify({
@@ -165,13 +171,13 @@ describe("readEnvironmentDeclaration", () => {
     const readFile = files({ ".devcontainer/devcontainer.json": DEVCONTAINER })
     await expect(
       readEnvironmentDeclaration(
-        { root: ROOT, restricted: true, workspaceConfig: ABSENT },
+        { root: ROOT, restricted: true, workspaceConfig: ABSENT, source: AUTO },
         { readFile }
       )
     ).resolves.toEqual({ kind: "restricted" })
     await expect(
       readEnvironmentDeclaration(
-        { root: " ", restricted: false, workspaceConfig: ABSENT },
+        { root: " ", restricted: false, workspaceConfig: ABSENT, source: AUTO },
         { readFile }
       )
     ).resolves.toEqual({ kind: "absent" })
@@ -184,9 +190,76 @@ describe("readEnvironmentDeclaration", () => {
     })
     await expect(
       readEnvironmentDeclaration(
-        { root: ROOT, restricted: false, workspaceConfig: ABSENT },
+        { root: ROOT, restricted: false, workspaceConfig: ABSENT, source: AUTO },
         { readFile }
       )
     ).rejects.toThrow(/escapes workspace/)
+  })
+})
+
+describe("an environment that names a Dev Container", () => {
+  const PYTHON = ".devcontainer/python/devcontainer.json"
+  const read = (
+    tree: Record<string, string>,
+    over: Partial<Parameters<typeof readEnvironmentDeclaration>[0]> = {}
+  ) =>
+    readEnvironmentDeclaration(
+      {
+        root: ROOT,
+        restricted: false,
+        workspaceConfig: ABSENT,
+        source: { kind: "devcontainer", path: PYTHON },
+        ...over,
+      },
+      { readFile: files(tree) }
+    )
+  const both = { ".devcontainer/devcontainer.json": DEVCONTAINER, [PYTHON]: DEVCONTAINER }
+
+  it("gets that file, before what the repository would use by itself", async () => {
+    for (const workspaceConfig of [
+      ABSENT,
+      configVerdict({ version: 1, environment: { image: "node:22" } }),
+      {
+        kind: "invalid",
+        message: "environment is invalid",
+        field: "environment.image",
+      } as WorkspaceConfigVerdict,
+    ]) {
+      await expect(read(both, { workspaceConfig })).resolves.toMatchObject({
+        kind: "declared",
+        declaration: { path: PYTHON, egressDomains: [] },
+      })
+    }
+  })
+
+  it("has another digest than the same content at another path", async () => {
+    const [named, usual] = await Promise.all([read(both), read(both, { source: AUTO })])
+    if (named.kind !== "declared" || usual.kind !== "declared") throw new Error("not declared")
+    expect(usual.declaration.path).toBe(".devcontainer/devcontainer.json")
+    expect(named.digest).not.toBe(usual.digest)
+  })
+
+  it("keeps the domains workspace.json adds to that file, and to no other", async () => {
+    const pointsAt = (devcontainer: string) =>
+      configVerdict({ version: 1, environment: { devcontainer, egressDomains: ["pypi.org"] } })
+    const chosen = await read(both, { workspaceConfig: pointsAt(PYTHON) })
+    const auto = await read(both, { workspaceConfig: pointsAt(PYTHON), source: AUTO })
+    expect(chosen).toMatchObject({ declaration: { egressDomains: ["pypi.org"] } })
+    // One file with one meaning: whoever chose it, it is approved once.
+    expect(chosen).toEqual(auto)
+    await expect(
+      read(both, { workspaceConfig: pointsAt(".devcontainer/devcontainer.json") })
+    ).resolves.toMatchObject({ declaration: { path: PYTHON, egressDomains: [] } })
+  })
+
+  it("gets no other file for one that is missing, broken or not trusted", async () => {
+    const usual = { ".devcontainer/devcontainer.json": DEVCONTAINER }
+    await expect(read(usual)).resolves.toEqual({ kind: "missing", path: PYTHON })
+    await expect(read(usual, { root: null })).resolves.toEqual({ kind: "missing", path: PYTHON })
+    await expect(read({ ...usual, [PYTHON]: "{" })).resolves.toMatchObject({
+      kind: "invalid",
+      path: PYTHON,
+    })
+    await expect(read(both, { restricted: true })).resolves.toEqual({ kind: "restricted" })
   })
 })

@@ -40,6 +40,7 @@ import {
   environmentBuildGet,
   type EnvironmentBuildRecord,
   type ApprovalRecord,
+  type CheckoutCoordinates,
   type DeclarationReadResult,
   type DriverStatus,
 } from "@/lib/project-environment/environment-client"
@@ -107,8 +108,6 @@ export interface RunEnvironmentRequest {
   /** The directory the agent works in, when it is not the execution root. */
   workingDirectory?: string
   surface: ResolutionSurface
-  /** The checkout's coordinates. Absent outside a repository. */
-  repository?: { remote: string; commitSha: string }
   /**
    * The run can execute only on the Host's local driver: the container shell
    * tier, which no remote provider runs (`chooseSandboxTarget`'s `localOnly`).
@@ -143,10 +142,6 @@ export interface RunEnvironmentSources {
   buildRecord?: (projectId: string, buildKey: string) => Promise<EnvironmentBuildRecord | undefined>
   /** The device approval (ADR-0147) recorded against the workspace's primary root. */
   deviceApproval: (approvalKey: string) => Promise<ApprovedEnvironmentDeclaration | undefined>
-  /** The checkout's git coordinates (remote + HEAD SHA) for repository-declared environments (FE01). */
-  repositoryCoordinates?: (
-    root: string
-  ) => Promise<{ remote: string; commitSha: string } | undefined>
   /**
    * The Host's driver status, for its provider set (ADR-0221). Absent: the
    * Host's only driver places every run, as before remote providers.
@@ -178,6 +173,7 @@ function unreadableCatalog(): EnvironmentCatalogView {
  */
 export async function applicableApproval(
   request: RunEnvironmentRequest,
+  repository: CheckoutCoordinates | undefined,
   declaration: EnvironmentDeclarationVerdict,
   catalog: EnvironmentCatalogView,
   sources: RunEnvironmentSources
@@ -189,6 +185,7 @@ export async function applicableApproval(
   const server = records.find(
     (record) =>
       record.revokedAt === undefined &&
+      record.normalizedRemote === repository?.remote &&
       record.declarationDigest === declaration.digest &&
       record.path === declared.path &&
       (declared.build ? record.buildKey !== undefined : record.resolvedImage !== undefined)
@@ -203,7 +200,7 @@ export async function applicableApproval(
       record.buildKey !== server.buildKey ||
       record.declarationDigest !== declaration.digest ||
       record.declarationPath !== declared.path ||
-      record.commitSha !== request.repository?.commitSha.toLowerCase()
+      record.commitSha !== repository?.commitSha
     )
       return undefined
     const effective = builtEnvironmentDeclaration(record.runtimeConfiguration, declared)
@@ -303,8 +300,11 @@ export async function prepareRunEnvironment(
   }
 
   const root = request.executionRoot?.trim()
-  let declaration: EnvironmentDeclarationVerdict = { kind: "absent" }
+  const { source } = project.runtime ?? FOLLOWS_HOST
+  let declaration: EnvironmentDeclarationVerdict =
+    source.kind === "devcontainer" ? { kind: "missing", path: source.path } : { kind: "absent" }
   let approvedWorkspaceConfigDigest: string | undefined
+  let repository: CheckoutCoordinates | undefined
   if (root && catalog.poolEnabled && (await sources.restricted(request))) {
     // Nothing in an untrusted checkout is read, its declaration files included.
     declaration = { kind: "restricted" }
@@ -312,10 +312,11 @@ export async function prepareRunEnvironment(
     // An unreadable checkout is not an empty declaration. Propagate the Host
     // error so readiness cannot silently start the deployment's default image.
     const files = await sources.declarationFiles(root)
+    repository = files.repository
     const readFile = declarationReader(files)
     const workspaceConfig = await sources.workspaceConfig(request, readFile)
     declaration = await readEnvironmentDeclaration(
-      { root, workspaceConfig, restricted: false },
+      { root, workspaceConfig, restricted: false, source },
       { readFile }
     )
     // Only an APPROVED workspace.json may name setup that runs in the sandbox.
@@ -325,17 +326,7 @@ export async function prepareRunEnvironment(
     }
   }
 
-  const approval = await applicableApproval(request, declaration, catalog, sources)
-
-  // Always resolve git repository coordinates when a repository declaration is
-  // present and the caller did not supply them (FE01), so `devcontainer.json` /
-  // `workspace.json` environments never silently fail version/commit checks in
-  // real runs while Settings preview showed Ready & Placed.
-  const repository =
-    request.repository ??
-    (root && declaration.kind === "declared" && sources.repositoryCoordinates
-      ? await sources.repositoryCoordinates(root).catch(() => undefined)
-      : undefined)
+  const approval = await applicableApproval(request, repository, declaration, catalog, sources)
 
   const resolution = await resolveEnvironmentSpec({
     projectId: request.projectId,
@@ -658,7 +649,6 @@ export function defaultRunEnvironmentSources(): RunEnvironmentSources {
       const { getWorkspaceApproval } = await import("@/lib/workspace/approvals")
       return (await getWorkspaceApproval(approvalKey))?.approvedEnvironment
     },
-    repositoryCoordinates: (root) => readRepositoryCoordinates(root),
     driverStatus: async () => {
       const { environmentDriverStatus } =
         await import("@/lib/project-environment/environment-client")
@@ -760,27 +750,4 @@ export async function assertRunEnvironmentPlaced(
     .then((module) => module.outcomeMessage(outcome))
     .catch(() => undefined)
   throw new RunEnvironmentRefusedError(outcome.code, message ?? outcome.code, outcome.detail)
-}
-
-/**
- * The checkout's coordinates, for a declaration to be pinned to.
- *
- * `origin` if the checkout has one, else its first remote; `HEAD`'s full hash.
- * `undefined` for anything that is not a git checkout with both — the
- * resolver then reports the declaration as unversioned rather than running
- * an image no commit can be traced to.
- */
-export async function readRepositoryCoordinates(
-  root: string | null | undefined
-): Promise<{ remote: string; commitSha: string } | undefined> {
-  const path = root?.trim()
-  if (!path) return undefined
-  const { gitLog, gitRemotes } = await import("@/lib/git/commands")
-  const [remotes, head] = await Promise.all([
-    gitRemotes(path).catch(() => []),
-    gitLog(path, 1, 0).catch(() => []),
-  ])
-  const remote = (remotes.find((entry) => entry.name === "origin") ?? remotes[0])?.fetchUrl?.trim()
-  const commitSha = head[0]?.hash?.trim()
-  return remote && commitSha ? { remote, commitSha } : undefined
 }

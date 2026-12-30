@@ -13654,6 +13654,20 @@
       "required": ["id", "label", "cpuMillis", "memoryMib", "ephemeralStorageMib", "volumeMib"],
       "type": "object"
     },
+    "CheckoutCoordinates": {
+      "description": "The repository a checkout is of and the commit it is at.\n\nStated by the Host for the approval and for the run alike. A device that\nonly reaches this Host cannot read the checkout's Git data by path, and an\napproval recorded under another spelling of the remote is one that no run\nis admitted under.",
+      "properties": {
+        "commitSha": {
+          "type": "string"
+        },
+        "remote": {
+          "description": "`normalize_remote_url` form of `origin`, or of the first remote.",
+          "type": "string"
+        }
+      },
+      "required": ["commitSha", "remote"],
+      "type": "object"
+    },
     "DeclarationRead": {
       "description": "One declaration file, as bytes plus the digest of those bytes.\n\nDeliberately *not* parsed here. The devcontainer and workspace-config\ngrammars, their closed-world refusals and the RFC 8785 declaration digest\nlive in one place \u2014 `lib/project-environment` \u2014 and a second\nimplementation in Rust would be a parity liability with nothing to gain:\nthis Host's job on this path is access to a checkout the approver's\nbrowser cannot reach. The digest over the raw bytes is what makes \"the\nfile changed since you looked at it\" answerable without parsing either\ngrammar.",
       "properties": {
@@ -26405,18 +26419,22 @@
       "description": "Every declaration file a repository has, plus where the Host looked.\n\n**All** of them, not the first one that matched. Precedence between\n`.cognia/workspace.json` and a devcontainer file is decided by\n`lib/project-environment/read-environment-declaration.ts`, together with\nthe trust gate and the parse \u2014 and a Host that returned only its own first\nmatch would be a second, silent answer to the same question. Returning the\nset keeps that rule in one place and still costs one round trip.",
       "properties": {
         "files": {
-          "description": "In `DECLARATION_FILES` order; empty when the repository declares nothing,\nwhich is the common case and not an error.",
+          "description": "In `DECLARATION_FILES` order, then the Dev Containers one folder below\n`.devcontainer/` by name. Empty when the repository declares nothing,\nwhich is the common case and not an error.",
           "items": {
             "$ref": "#/$defs/DeclarationRead"
           },
           "type": "array"
         },
         "searched": {
-          "description": "Every path that was looked for, so a caller can say where it looked\ninstead of only \"not found\".",
+          "description": "Every place that was looked in, so a caller can say where it looked\ninstead of only \"not found\".",
           "items": {
             "type": "string"
           },
           "type": "array"
+        },
+        "repository": {
+          "$ref": "#/$defs/CheckoutCoordinates",
+          "description": "Absent for a folder that is no checkout of a remote with a commit:\nnothing in it can be approved or run."
         }
       },
       "required": ["files", "searched"],

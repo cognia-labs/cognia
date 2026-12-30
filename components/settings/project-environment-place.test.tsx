@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 
 import type { EnvironmentForecastState } from "@/hooks/sandbox/use-environment-forecast"
 import type { DriverStatus } from "@/lib/project-environment/environment-client"
@@ -287,6 +287,57 @@ describe("the container", () => {
     const stored = onChange.mock.lastCall[0]
     expect(stored.source).toEqual({ kind: "catalog", catalogEntryId: "rust" })
     expect(stored).not.toHaveProperty("sizeClassId")
+  })
+
+  describe("from a Dev Container of the repository", () => {
+    const PYTHON = ".devcontainer/python/devcontainer.json"
+    const found = (...paths: string[]) => ({
+      declarations: {
+        files: [".cognia/workspace.json", ...paths].map((relativePath) => ({
+          path: `/repo/${relativePath}`,
+          relativePath,
+          file: "devcontainer",
+          contents: "{}",
+          bytesSha256: "b".repeat(64),
+        })),
+        searched: [],
+      },
+    })
+    const named = placed({ source: { kind: "devcontainer", path: PYTHON } })
+    const image = () => screen.getByRole("combobox", { name: "Image" })
+
+    it("offers every one the Host found, beside the images of the catalog", () => {
+      const onChange = show({
+        ...placed({ sizeClassId: "small" }),
+        ...found(".devcontainer.json", PYTHON),
+      })
+      fireEvent.keyDown(image(), { key: "ArrowDown" })
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+        expect.stringMatching(/^Automatic/),
+        "Node 22 (deployment default)",
+        "Rust",
+        "Dev Container: .devcontainer.json",
+        `Dev Container: ${PYTHON}`,
+      ])
+      fireEvent.click(screen.getByRole("option", { name: `Dev Container: ${PYTHON}` }))
+      expect(onChange.mock.lastCall[0].source).toEqual({ kind: "devcontainer", path: PYTHON })
+      expect(onChange.mock.lastCall[0]).not.toHaveProperty("sizeClassId")
+    })
+
+    it("offers the Host's sizes with it, not those of the default image", () => {
+      show({ ...named, ...found(PYTHON) })
+      expect(image()).toHaveTextContent(`Dev Container: ${PYTHON}`)
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "Size" }), { key: "ArrowDown" })
+      expect(screen.getByRole("option", { name: /Large/ })).toBeInTheDocument()
+    })
+
+    it("keeps one that this checkout lost, and says so only when that is known", () => {
+      show({ ...named, ...found(".devcontainer.json") })
+      expect(image()).toHaveTextContent(`${PYTHON} (not in this checkout)`)
+      cleanup()
+      show(named)
+      expect(image()).toHaveTextContent(`Dev Container: ${PYTHON}`)
+    })
   })
 
   it("offers the image's sizes, and a GPU size only by name", () => {

@@ -60,18 +60,18 @@
       "approvalPending": "This repository declares a runtime environment that nobody has approved yet, so the deployment default is being used.",
       "declarationInvalid": "This repository's runtime-environment declaration could not be read, so the deployment default is being used.",
       "declarationRestricted": "This workspace is not trusted, so its runtime-environment declaration was not read.",
-      "declarationUnversioned": "This repository's declaration has no supported version, so the deployment default is being used."
+      "declarationUnversioned": "{path} can be used only in a checkout that has a remote and a commit, so the deployment default is being used."
     },
     "refused": {
-      "approvalPending": "This repository declares a runtime environment that nobody has approved yet. Approve it before running unattended.",
+      "approvalPending": "{path} is not approved as it reads now. Approve it in the environment's settings, then run again.",
       "bundlePinRetired": "The pinned agent bundle is no longer retained. Choose the current bundle.",
       "bundleUnavailable": "This host has no agent bundle to put in a sandbox, and this work runs only in one.",
       "catalogDefaultMissing": "This deployment has no default image, so there is nothing to run in.",
       "catalogEntryUnavailable": "The selected image is no longer in the catalog. Choose another one.",
       "catalogUnreadable": "The image catalog could not be read, and this work runs only in a sandbox.",
-      "declarationInvalid": "This repository's runtime-environment declaration could not be read.",
+      "declarationInvalid": "The runtime environment in {path} cannot be used.",
       "declarationRestricted": "This workspace is not trusted, so its runtime-environment declaration cannot be used.",
-      "declarationUnversioned": "This repository's runtime-environment declaration has no supported version.",
+      "declarationUnversioned": "{path} can be used only in a checkout that has a remote and a commit.",
       "egressDomainInvalid": "One of the allowed network domains is not a valid pattern.",
       "egressDomainLimit": "Too many allowed network domains for one project.",
       "egressPresetUnknown": "This deployment does not define one of the selected network presets.",
@@ -90,7 +90,8 @@
       "orgHostProcessForbidden": "An organization shares this host, so nothing here runs outside a sandbox.",
       "workspaceRemoteRequired": "A remote sandbox clones the repository from its remote, and this checkout has none it can clone over HTTPS ({reason, select, no_checkout {no checkout} no_remote {no remote} remote_not_https {the remote is not HTTPS or SSH} no_base_branch {no branch on the remote to start from} other {{reason}}}).",
       "hostProcessIsolationConflict": "This environment requires isolation, and its run location is a host process, which has none. Change one of the two.",
-      "imageNotRemote": "The image was built on this host, so {provider} cannot get it. Choose this host's container as the run location, or an image from the catalog."
+      "imageNotRemote": "The image was built on this host, so {provider} cannot get it. Choose this host's container as the run location, or an image from the catalog.",
+      "declarationMissing": "This environment uses {path}, which this checkout does not have. Add the file or choose another image."
     }
   },
   "plainWarning": "Do not place secrets in plain variables. Store only an OS-keyring reference below.",
@@ -249,7 +250,10 @@
       },
       "effectiveRuntime": "Review effective runtime configuration",
       "approveBuildHint": "Approval binds this built image and its effective runtime configuration to the exact repository commit.",
-      "ignoredFields": "Fields not used by the sandbox runtime: {fields}"
+      "ignoredFields": "Fields not used by the sandbox runtime: {fields}",
+      "missing": "This environment uses {path}, which this checkout does not have.",
+      "unversioned": "This folder is not a checkout with a remote and a commit, so the file cannot be approved.",
+      "choose": "This repository has Dev Containers, but an environment uses one only when it is chosen as the image: {paths}"
     },
     "size": "Size",
     "sizeDefault": "The image's default size",
@@ -258,6 +262,8 @@
     "source": "Image",
     "sourceAuto": "Automatic — the repository's approved declaration, else the deployment default",
     "sourceDefault": "{label} (deployment default)",
+    "sourceDevcontainer": "Dev Container: {path}",
+    "sourceDevcontainerMissing": "{path} (not in this checkout)",
     "tier": {
       "container": "Container",
       "gvisor": "gVisor",

@@ -2,6 +2,7 @@
 import { transport } from "@/lib/tauri/transport-instance"
 import {
   declarationReader,
+  devcontainerPaths,
   environmentDeliveryList,
   environmentBuildStart,
   environmentPortsList,
@@ -165,6 +166,25 @@ describe("isPoolDisabled", () => {
     expect(isPoolDisabled(new Error("network down"))).toBe(false)
     expect(isPoolDisabled(undefined)).toBe(false)
   })
+})
+
+it("lists the Dev Containers of a checkout, and nothing else in it", () => {
+  const files = [
+    ".cognia/workspace.json",
+    ".devcontainer.json",
+    ".devcontainer/python/devcontainer.json",
+  ].map((relativePath) => ({
+    path: `/repo/${relativePath}`,
+    relativePath,
+    file: "devcontainer",
+    contents: "{}",
+    bytesSha256: "a".repeat(64),
+  }))
+  expect(devcontainerPaths({ files, searched: [] })).toEqual([
+    ".devcontainer.json",
+    ".devcontainer/python/devcontainer.json",
+  ])
+  expect(devcontainerPaths(undefined)).toEqual([])
 })
 
 describe("declarationReader", () => {

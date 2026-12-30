@@ -55,7 +55,14 @@ function useRuntimeText(): (runtime: EnvironmentContent["runtime"]) => string {
           : t(`place.${target.kind}`),
       ],
       [t("isolation"), isolationMinimum && t(`tier.${isolationMinimum}`)],
-      [t("source"), source.kind === "catalog" ? source.catalogEntryId : undefined],
+      [
+        t("source"),
+        source.kind === "catalog"
+          ? source.catalogEntryId
+          : source.kind === "devcontainer"
+            ? source.path
+            : undefined,
+      ],
       [t("size"), sizeClassId],
       [t("lifecycle"), lifecycle && t(LIFECYCLE[lifecycle])],
       [t("bundle"), bundlePin && t("bundlePinned", { tag: bundlePin.releaseTag })],

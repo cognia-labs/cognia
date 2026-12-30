@@ -42,6 +42,15 @@ it("shows a structured part as data, and an absent one as nothing set", () => {
   }
 })
 
+it("names the Dev Container an environment uses", () => {
+  const path = ".devcontainer/python/devcontainer.json"
+  expect(
+    text("runtime", {
+      runtime: { target: { kind: "auto" }, source: { kind: "devcontainer", path }, updatedAt: 1 },
+    })
+  ).toContain(`Image: ${path}`)
+})
+
 it("writes a run location line by line, and its absence as what it means", () => {
   expect(text("runtime")).toBe("Place: Follow the Host")
   const runtime = {

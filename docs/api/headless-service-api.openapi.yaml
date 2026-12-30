@@ -57823,7 +57823,8 @@ paths:
                 properties:
                   files:
                     description: |-
-                      In `DECLARATION_FILES` order; empty when the repository declares nothing,
+                      In `DECLARATION_FILES` order, then the Dev Containers one folder below
+                      `.devcontainer/` by name. Empty when the repository declares nothing,
                       which is the common case and not an error.
                     items:
                       description: |-
@@ -57862,11 +57863,25 @@ paths:
                     type: array
                   searched:
                     description: |-
-                      Every path that was looked for, so a caller can say where it looked
+                      Every place that was looked in, so a caller can say where it looked
                       instead of only "not found".
                     items:
                       type: string
                     type: array
+                  repository:
+                    description: |-
+                      Absent for a folder that is no checkout of a remote with a commit:
+                      nothing in it can be approved or run.
+                    properties:
+                      commitSha:
+                        type: string
+                      remote:
+                        description: "`normalize_remote_url` form of `origin`, or of the first remote."
+                        type: string
+                    required:
+                      - commitSha
+                      - remote
+                    type: object
                 required:
                   - files
                   - searched

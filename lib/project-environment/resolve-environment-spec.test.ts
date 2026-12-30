@@ -513,6 +513,57 @@ describe("resolveEnvironmentSpec: declarations nobody approved", () => {
     }
   )
 
+  describe("for an environment that names the file", () => {
+    const PATH = ".devcontainer/devcontainer.json"
+    const named = (over: Partial<ResolveEnvironmentSpecInput>) =>
+      resolveEnvironmentSpec(
+        input({
+          runtime: { ...AUTO, source: { kind: "devcontainer", path: PATH } },
+          repository: REPOSITORY,
+          ...over,
+        })
+      )
+
+    it("runs in it once it is approved", async () => {
+      const declaration = await devcontainerVerdict()
+      const { spec } = resolved(await named({ declaration, approval: approvalFor(declaration) }))
+      expect(spec.source).toMatchObject({ kind: "repo-declaration", path: PATH })
+    })
+
+    it("stops a person's run too, where any other environment goes on with the default", async () => {
+      const declaration = await devcontainerVerdict()
+      const approval = approvalFor(declaration)
+      const neighbour = ".devcontainer/python/devcontainer.json"
+      const cases: [Partial<ResolveEnvironmentSpecInput>, string][] = [
+        [{ declaration }, "environment_approval_pending"],
+        // What was approved is another file of the same repository.
+        [
+          { declaration, approval: { ...approval, path: neighbour } },
+          "environment_approval_pending",
+        ],
+        [{ declaration, approval, repository: undefined }, "environment_declaration_unversioned"],
+        [{ declaration: { kind: "restricted" } }, "environment_declaration_restricted"],
+        [
+          { declaration: { kind: "invalid", path: PATH, problems: [], notices: [] } },
+          "environment_declaration_invalid",
+        ],
+      ]
+      for (const [over, code] of cases) {
+        await expect(named({ ...over, surface: "interactive" })).resolves.toMatchObject({
+          kind: "refused",
+          code,
+          notices: [],
+        })
+      }
+      await expect(named({ declaration: { kind: "missing", path: PATH } })).resolves.toEqual({
+        kind: "refused",
+        code: "environment_declaration_missing",
+        detail: { path: PATH },
+        notices: [],
+      })
+    })
+  })
+
   it("will not seal an approved declaration outside a versioned checkout", async () => {
     const declaration = await devcontainerVerdict()
     for (const repository of [

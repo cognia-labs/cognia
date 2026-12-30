@@ -967,17 +967,13 @@ export function ProjectEnvironmentManager({
   /** `successor` answers which environment follows this one as the default. */
   const save = (successor: string | null | undefined = nextDefault) => {
     if (!draft?.name.trim()) return
-    const { runtime, ...rest } = environmentDefinition(workingCopy(draft, variables, secrets))
+    const environment: ProjectEnvironmentDefinition = {
+      ...environmentDefinition(workingCopy(draft, variables, secrets)),
+      name: draft.name.trim(),
+    }
     const picked = isDefault === wasDefault ? undefined : isDefault ? draft.id : null
     const defaultAfter = leavesDefault || successor !== undefined ? successor : picked
     return write(async () => {
-      const environment: ProjectEnvironmentDefinition = {
-        ...rest,
-        ...(runtime && {
-          runtime: changed.includes("runtime") ? { ...runtime, updatedAt: Date.now() } : runtime,
-        }),
-        name: draft.name.trim(),
-      }
       assertBootstrapEnvironment(environment)
       const result = await saveEnvironment({
         environment,
@@ -1161,7 +1157,12 @@ export function ProjectEnvironmentManager({
   // ------------------------------------------------- the Host, and its answer
 
   const asksHost = hosted && !readOnly
-  const runtime = useWorkspaceRuntime(projectId, executionRoot, asksHost && draft !== null)
+  const runtime = useWorkspaceRuntime(
+    projectId,
+    executionRoot,
+    asksHost && draft !== null,
+    draft?.runtime?.source
+  )
   const forecast = useEnvironmentForecast(
     `${projectId}\0${draft?.id}`,
     asksHost && draft
@@ -1374,10 +1375,15 @@ export function ProjectEnvironmentManager({
                 <CapabilityGate capability="sandbox-pool" explain>
                   <ProjectEnvironmentPlace
                     environment={draft}
-                    onChange={(next) => setDraft({ ...draft, runtime: next })}
+                    // Stamped here and not on saving: a Host's owner approves
+                    // one exact change, and a later try has to send that one.
+                    onChange={(next) =>
+                      setDraft({ ...draft, runtime: { ...next, updatedAt: Date.now() } })
+                    }
                     host={host}
                     forecast={forecast}
                     catalog={runtime.catalog}
+                    declarations={runtime.files}
                     driver={runtime.driver}
                     disabled={readOnly}
                   />

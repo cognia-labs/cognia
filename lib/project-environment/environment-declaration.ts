@@ -457,6 +457,15 @@ export function normalizeImage(
 
 export const WORKSPACE_CONFIG_DECLARATION_PATH = ".cognia/workspace.json"
 
+/**
+ * Whether the Host looks for a Dev Container at `path`: the places of the
+ * specification, one folder below `.devcontainer/` included (ADR-0281 §12).
+ * `is_devcontainer_path` in `crates/cognia-sandbox-pool/src/build.rs` is its twin.
+ */
+export function isDevcontainerPath(path: string): boolean {
+  return /^\.devcontainer(\.json|(\/(?!\.{1,2}\/)[^/\\]+)?\/devcontainer\.json)$/.test(path)
+}
+
 const INLINE_BLOCK_KEYS = new Set([
   "image",
   "containerEnv",
@@ -498,14 +507,7 @@ export function parseWorkspaceEnvironmentBlock(
     }
     const path =
       typeof row.devcontainer === "string" ? row.devcontainer.trim().replaceAll("\\", "/") : ""
-    const fileName = path.split("/").pop()
-    if (
-      !path ||
-      path.startsWith("/") ||
-      /^[A-Za-z]:\//.test(path) ||
-      path.split("/").some((segment) => segment === ".." || segment === "") ||
-      (fileName !== "devcontainer.json" && fileName !== ".devcontainer.json")
-    ) {
+    if (!isDevcontainerPath(path)) {
       problems.push({ code: "declaration_path_invalid", field: "environment.devcontainer" })
     }
     return problems.length > 0

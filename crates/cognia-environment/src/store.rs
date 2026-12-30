@@ -807,6 +807,30 @@ mod tests {
     }
 
     #[test]
+    fn each_dev_container_of_a_repository_keeps_its_own_approval() {
+        let mut store = EnvironmentStore::open_in_memory().unwrap();
+        let python = ApprovalRecord {
+            path: ".devcontainer/python/devcontainer.json".into(),
+            ..approval("python", 20)
+        };
+        store.record_approval(&approval("a1", 10)).unwrap();
+        store.record_approval(&python).unwrap();
+        let active = |store: &EnvironmentStore, path: &str| {
+            store
+                .active_approval("proj-1", "https://github.com/acme/app", path)
+                .unwrap()
+                .map(|record| record.id)
+        };
+        let usual = ".devcontainer/devcontainer.json";
+        assert_eq!(active(&store, usual).as_deref(), Some("a1"));
+        assert_eq!(active(&store, &python.path).as_deref(), Some("python"));
+
+        store.revoke_approval("a1", "admin-1", 30).unwrap();
+        assert_eq!(active(&store, usual), None);
+        assert_eq!(active(&store, &python.path).as_deref(), Some("python"));
+    }
+
+    #[test]
     fn egress_grants_supersede_and_validate_domains() {
         let mut store = EnvironmentStore::open_in_memory().unwrap();
         let grant = |id: &str, at: i64, domains: &[&str]| EgressGrant {

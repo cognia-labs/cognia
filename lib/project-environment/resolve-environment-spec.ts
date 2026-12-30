@@ -130,6 +130,8 @@ export type EnvironmentRefusalCode =
   | "environment_declaration_invalid"
   | "environment_declaration_restricted"
   | "environment_declaration_unversioned"
+  /** The environment names a Dev Container that the checkout does not have. */
+  | "environment_declaration_missing"
   | "size_class_unknown"
   | "size_class_not_offered"
   | "gpu_not_supported"
@@ -357,7 +359,8 @@ function chooseSource(
 
 /**
  * The repository declaration as the source, `undefined` to fall through to
- * the default. Throws for an unattended run that must not fall through.
+ * the default. Throws where nothing may take its place: in an unattended run,
+ * and for an environment that names the file.
  */
 function declarationSource(
   input: ResolveEnvironmentSpecInput,
@@ -373,7 +376,8 @@ function declarationSource(
       code,
       ...(detail ? { detail } : {}),
     })
-    if (input.surface === "unattended") throw new Refusal(code, detail)
+    if (input.surface === "unattended" || input.runtime.source.kind === "devcontainer")
+      throw new Refusal(code, detail)
     notices.push({ code, ...(detail ? { detail } : {}) })
     return undefined
   }
@@ -381,6 +385,8 @@ function declarationSource(
   switch (declaration.kind) {
     case "absent":
       return undefined
+    case "missing":
+      throw new Refusal("environment_declaration_missing", { path: declaration.path })
     case "restricted":
       return fallThrough("environment_declaration_restricted")
     case "invalid":
@@ -393,6 +399,18 @@ function declarationSource(
   }
 
   const declared = declaration.declaration
+  // First: without them nobody can approve the file either.
+  const remote = repository?.remote.trim()
+  const commitSha = repository?.commitSha.trim()
+  if (
+    !remote ||
+    remote.length > 2048 ||
+    !commitSha ||
+    !/^([0-9a-f]{40}|[0-9a-f]{64})$/i.test(commitSha)
+  ) {
+    return fallThrough("environment_declaration_unversioned", { path: declared.path })
+  }
+
   const imageMatches = declared.build
     ? approval?.builtImage?.kind === "build" &&
       isValidImageDigest(approval.builtImage.imageId) &&
@@ -417,17 +435,6 @@ function declarationSource(
       path: declared.path,
       reason: approval === undefined ? "missing" : "changed",
     })
-  }
-
-  const remote = repository?.remote.trim()
-  const commitSha = repository?.commitSha.trim()
-  if (
-    !remote ||
-    remote.length > 2048 ||
-    !commitSha ||
-    !/^([0-9a-f]{40}|[0-9a-f]{64})$/i.test(commitSha)
-  ) {
-    return fallThrough("environment_declaration_unversioned", { path: declared.path })
   }
 
   steps.push({

@@ -60,18 +60,18 @@
       "approvalPending": "该仓库声明了运行环境，但尚无人批准，因此使用部署默认镜像。",
       "declarationInvalid": "无法读取该仓库的运行环境声明，因此使用部署默认镜像。",
       "declarationRestricted": "该工作区未受信任，因此没有读取它的运行环境声明。",
-      "declarationUnversioned": "该仓库的声明没有受支持的版本号，因此使用部署默认镜像。"
+      "declarationUnversioned": "只有在带远程地址和提交的检出里才能使用 {path}，因此使用部署默认镜像。"
     },
     "refused": {
-      "approvalPending": "该仓库声明了运行环境，但尚无人批准。请先批准，再执行无人值守运行。",
+      "approvalPending": "{path} 的当前内容还没有批准。请先在环境设置里批准，再重新运行。",
       "bundlePinRetired": "所固定的 Agent 运行时包已不再保留，请选择当前版本。",
       "bundleUnavailable": "此主机没有可放进沙箱的 Agent 运行时包，而这项工作只在沙箱里运行。",
       "catalogDefaultMissing": "该部署没有默认镜像，无处运行。",
       "catalogEntryUnavailable": "所选镜像已不在目录中，请另选一个。",
       "catalogUnreadable": "无法读取镜像目录，而这项工作只在沙箱里运行。",
-      "declarationInvalid": "无法读取该仓库的运行环境声明。",
+      "declarationInvalid": "{path} 中的运行环境不能使用。",
       "declarationRestricted": "该工作区未受信任，无法使用它的运行环境声明。",
-      "declarationUnversioned": "该仓库的运行环境声明没有受支持的版本号。",
+      "declarationUnversioned": "只有在带远程地址和提交的检出里才能使用 {path}。",
       "egressDomainInvalid": "允许访问的网络域名中有一项格式无效。",
       "egressDomainLimit": "单个项目允许访问的网络域名过多。",
       "egressPresetUnknown": "该部署未定义所选的网络预设之一。",
@@ -90,7 +90,8 @@
       "orgHostProcessForbidden": "组织共用此主机，这里的工作只能在沙箱里运行。",
       "workspaceRemoteRequired": "远程沙箱会从仓库的远端克隆代码，但当前检出没有可通过 HTTPS 克隆的远端（{reason, select, no_checkout {没有检出} no_remote {没有远端} remote_not_https {远端既不是 HTTPS 也不是 SSH} no_base_branch {远端上没有可作为起点的分支} other {{reason}}}）。",
       "hostProcessIsolationConflict": "这个环境要求隔离，但运行位置选了没有隔离的主机进程。请改其中一项。",
-      "imageNotRemote": "镜像是在此主机上构建的，{provider} 拿不到。请把运行位置改为此主机上的容器，或选择目录里的镜像。"
+      "imageNotRemote": "镜像是在此主机上构建的，{provider} 拿不到。请把运行位置改为此主机上的容器，或选择目录里的镜像。",
+      "declarationMissing": "这个环境使用 {path}，但当前检出里没有这个文件。请补上文件，或另选镜像。"
     }
   },
   "plainWarning": "请勿将密钥写入明文变量；下方只保存系统钥匙串引用。",
@@ -249,7 +250,10 @@
       },
       "effectiveRuntime": "查看最终运行配置",
       "approveBuildHint": "批准会将此构建镜像及其最终运行配置绑定到仓库的确切提交。",
-      "ignoredFields": "沙箱运行时不使用以下字段：{fields}"
+      "ignoredFields": "沙箱运行时不使用以下字段：{fields}",
+      "missing": "这个环境使用 {path}，但当前检出里没有这个文件。",
+      "unversioned": "这个文件夹不是带远程地址和提交的检出，因此不能批准这个文件。",
+      "choose": "该仓库有 Dev Container，但只有在镜像里选中后才会使用：{paths}"
     },
     "size": "规格",
     "sizeDefault": "镜像的默认规格",
@@ -258,6 +262,8 @@
     "source": "镜像",
     "sourceAuto": "自动 — 优先使用仓库中已批准的声明，否则使用部署默认镜像",
     "sourceDefault": "{label}（部署默认）",
+    "sourceDevcontainer": "Dev Container：{path}",
+    "sourceDevcontainerMissing": "{path}（当前检出里没有）",
     "tier": {
       "container": "容器",
       "gvisor": "gVisor",

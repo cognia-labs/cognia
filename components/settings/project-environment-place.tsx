@@ -39,8 +39,13 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import type { EnvironmentForecastState } from "@/hooks/sandbox/use-environment-forecast"
+import { isDevcontainerPath } from "@/lib/project-environment/environment-declaration"
 import { FOLLOWS_HOST, isolationRequired } from "@/lib/project-environment/runtime-selection"
-import type { DriverStatus } from "@/lib/project-environment/environment-client"
+import {
+  devcontainerPaths,
+  type DeclarationReadResult,
+  type DriverStatus,
+} from "@/lib/project-environment/environment-client"
 import { NOTICE_KEYS, outcomeMessageValues } from "@/lib/sandbox/environment-outcome-message"
 import type { EnvironmentForecast, RunForecast } from "@/lib/sandbox/run-forecast"
 import { sandboxDrivers } from "@/lib/sandbox/sandbox-target"
@@ -68,6 +73,8 @@ export interface ProjectEnvironmentPlaceProps {
   host: RunHostName
   forecast: EnvironmentForecastState
   catalog?: EnvironmentCatalogView
+  /** What the Host found in the checkout; absent while that is not known. */
+  declarations?: DeclarationReadResult
   driver?: DriverStatus
   disabled?: boolean
 }
@@ -78,6 +85,7 @@ export function ProjectEnvironmentPlace({
   host,
   forecast: { forecast, loading, error },
   catalog,
+  declarations,
   driver,
   disabled,
 }: ProjectEnvironmentPlaceProps) {
@@ -86,7 +94,7 @@ export function ProjectEnvironmentPlace({
   const ids = useId()
   const text = useRunPlaceText(host)
   const runtime = environment.runtime ?? FOLLOWS_HOST
-  const { target } = runtime
+  const { target, source } = runtime
 
   const update = (patch: Partial<ProjectRuntimeSelection>) =>
     // A cleared choice is absent, not `undefined`: that is what the Host stores.
@@ -124,11 +132,16 @@ export function ProjectEnvironmentPlace({
   // A process of the Host has no image and no size.
   const hasContainer = next ? whereOf(next).kind !== "process" : target.kind !== "process"
 
+  const chosenImage =
+    source.kind === "catalog"
+      ? source.catalogEntryId
+      : source.kind === "devcontainer"
+        ? source.path
+        : undefined
   const chosenEntry = catalog?.entries.find(
-    (entry) =>
-      entry.id ===
-      (runtime.source.kind === "catalog" ? runtime.source.catalogEntryId : catalog.defaultEntryId)
+    (entry) => entry.id === (chosenImage ?? catalog.defaultEntryId)
   )
+  const devcontainers = devcontainerPaths(declarations)
   const sizes = (catalog?.sizeClasses ?? []).filter(
     (size) => chosenEntry?.sizeClassIds?.includes(size.id) ?? true
   )
@@ -259,13 +272,15 @@ export function ProjectEnvironmentPlace({
               id={`${ids}-image`}
               label={t("source")}
               disabled={disabled}
-              value={runtime.source.kind === "catalog" ? runtime.source.catalogEntryId : DEFAULT}
+              value={chosenImage ?? DEFAULT}
               onChange={(value) =>
                 update({
                   source:
                     value === DEFAULT
                       ? { kind: "auto" }
-                      : { kind: "catalog", catalogEntryId: value },
+                      : isDevcontainerPath(value)
+                        ? { kind: "devcontainer", path: value }
+                        : { kind: "catalog", catalogEntryId: value },
                   // The other image may not offer it.
                   sizeClassId: undefined,
                 })
@@ -279,11 +294,21 @@ export function ProjectEnvironmentPlace({
                       ? t("sourceDefault", { label: entry.label })
                       : entry.label,
                 })),
-                ...(runtime.source.kind === "catalog" && !chosenEntry
+                ...devcontainers.map((path) => ({
+                  value: path,
+                  label: t("sourceDevcontainer", { path }),
+                })),
+                ...(source.kind === "catalog" && !chosenEntry
+                  ? [{ value: source.catalogEntryId, label: source.catalogEntryId }]
+                  : []),
+                ...(source.kind === "devcontainer" && !devcontainers.includes(source.path)
                   ? [
                       {
-                        value: runtime.source.catalogEntryId,
-                        label: runtime.source.catalogEntryId,
+                        value: source.path,
+                        label: t(
+                          declarations ? "sourceDevcontainerMissing" : "sourceDevcontainer",
+                          { path: source.path }
+                        ),
                       },
                     ]
                   : []),

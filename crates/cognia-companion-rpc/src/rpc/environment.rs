@@ -148,6 +148,26 @@ fn canonical_remote(name: &str, raw: &str) -> Result<String, (StatusCode, Json<R
     })
 }
 
+/// Which repository `root` is a checkout of, and at which commit.
+fn checkout_coordinates(root: &str) -> Option<pool::CheckoutCoordinates> {
+    let commit = cognia_git::read::open_repo(root)
+        .ok()?
+        .head()
+        .ok()?
+        .peel_to_commit()
+        .ok()?
+        .id();
+    let remotes = cognia_git::remote::list_remotes(root).ok()?;
+    let remote = remotes
+        .iter()
+        .find(|remote| remote.name == "origin")
+        .or_else(|| remotes.first())?;
+    Some(pool::CheckoutCoordinates {
+        remote: cognia_git_mirror::normalize_remote_url(&remote.fetch_url).ok()?,
+        commit_sha: commit.to_string(),
+    })
+}
+
 fn snapshot_error(name: &str, error: String) -> (StatusCode, Json<RpcError>) {
     let code = error
         .split(':')
@@ -573,7 +593,9 @@ async fn dispatch_arm(
         "environment_declaration_read" => {
             let requested: String = required(&args, "workspaceRoot")?;
             let root = authorize_workspace_root(host, requested)?;
-            to_json(pool::read_declaration(&root).map_err(|e| served(name, e))?)
+            let mut read = pool::read_declaration(&root).map_err(|e| served(name, e))?;
+            read.repository = checkout_coordinates(&root);
+            to_json(read)
         }
 
         "environment_build_start" => {
@@ -857,6 +879,46 @@ mod tests {
         let (status, body) = canonical_remote("t", "ftp://example.com/x").expect_err("bad scheme");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body.0.code, "environment_remote_invalid");
+    }
+
+    #[test]
+    fn a_checkout_is_named_as_its_approval_is_keyed() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let root = folder.path().to_str().expect("utf-8 path");
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(output.status.success(), "git {args:?}");
+            String::from_utf8(output.stdout).expect("utf-8 output")
+        };
+        assert_eq!(checkout_coordinates(root), None);
+        git(&["init", "-q"]);
+        git(&["remote", "add", "fork", "https://github.com/me/app.git"]);
+        // A remote with no commit yet: there is nothing an image is traced to.
+        assert_eq!(checkout_coordinates(root), None);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        let commit_sha = git(&["rev-parse", "HEAD"]).trim().to_string();
+        let named = |remote: &str| {
+            Some(pool::CheckoutCoordinates {
+                remote: remote.into(),
+                commit_sha: commit_sha.clone(),
+            })
+        };
+        assert_eq!(checkout_coordinates(root), named("github.com/me/app"));
+        let origin = "https://token@GitHub.com/Acme/app.git";
+        git(&["remote", "add", "origin", origin]);
+        let known = checkout_coordinates(root);
+        assert_eq!(known, named("github.com/Acme/app"));
+        // What a run carries is what the approval was stored under.
+        assert_eq!(
+            canonical_remote("t", &known.expect("coordinates").remote).expect("canonical"),
+            canonical_remote("t", origin).expect("canonical")
+        );
     }
 
     /// `expect_err` needs `Debug` on the success type, and the installed
