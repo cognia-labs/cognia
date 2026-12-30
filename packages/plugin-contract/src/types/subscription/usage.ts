@@ -19,6 +19,11 @@ export interface UsageWindow {
 }
 
 export interface UsageSnapshot {
+  /**
+   * Provider account the reading belongs to. Absent when the capture could not
+   * tell; such a reading must never stand in for an account's own.
+   */
+  accountId?: string
   fetchedAt: number
   source: UsageSource
   status: UsageStatus

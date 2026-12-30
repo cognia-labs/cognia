@@ -89,9 +89,9 @@ function UsageRow({
 export function AccountCard({ className, deps = {} }: AccountCardProps) {
   const t = useTranslations("mobile.me.account")
   const tProfile = useTranslations("mobile.me.profile")
-  const { credential } = useActiveAnthropicCredential()
+  const { activeAccountId, credential } = useActiveAnthropicCredential()
   const { resolvedDisplayName, resolvedAvatarUrl } = useUserProfile()
-  const { latest } = useAnthropicUsage(1)
+  const { latest } = useAnthropicUsage(activeAccountId, 1)
   const activeAccount = useAccountStore(selectActiveAccount)
   const servedAccountId = useAccountStore(
     (state) => state.unlockedAccountId ?? state.activeAccountId

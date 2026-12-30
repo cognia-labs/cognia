@@ -97,6 +97,11 @@ export interface EnforceCostBudgetInput {
   /** Session the run belongs to: a session's turn settling releases its holds too. */
   sessionId?: string
   signal?: AbortSignal
+  /**
+   * `false` refuses what would need a person's approval instead of asking for
+   * it. For a send that may still go to someone else.
+   */
+  ask?: boolean
   /** Injected for tests; defaults to the persisted settings singleton. */
   loadSettings?: () => Promise<AppSettings | undefined>
   now?: number
@@ -242,6 +247,17 @@ export function isApiKeyAuth(
   )
 }
 
+/** What a resolved send tells the gate: who is asked, for which model, and what pays. */
+export function budgetInputOf(
+  options: Pick<SendOptions, "provider" | "model" | "env" | "execution" | "providerCredentials">
+): Pick<EnforceCostBudgetInput, "providerId" | "modelId" | "usesApiKeyAuth"> {
+  return {
+    ...(options.provider ? { providerId: options.provider } : {}),
+    ...(options.model ? { modelId: options.model } : {}),
+    ...(isApiKeyAuth(options) ? { usesApiKeyAuth: true } : {}),
+  }
+}
+
 async function resolveActiveSubscriptionAccountId(
   provider: "anthropic" | "codex",
   explicitAccountId: string | undefined
@@ -258,108 +274,59 @@ async function resolveActiveSubscriptionAccountId(
   }
 }
 
-/** Persisted quota rows keep their provider login under the contract's indexed key. */
-function rowProviderAccountId(row: ProviderLimits): string | undefined {
-  return row.accountId
-}
-
+/**
+ * The windows last read for one provider account. Only that account's own
+ * readings count: another login's, or one that names no account, says nothing
+ * about how much of this plan is left.
+ */
 async function readStoredQuotaWindows(
   provider: "anthropic" | "codex",
-  providerAccountId: string | null
-): Promise<{
   providerAccountId: string
+): Promise<{
   windows: NormalizedQuotaWindow[]
   priorGoodWindows: NormalizedQuotaWindow[]
   lookupFailed: boolean
 }> {
   try {
     const { getDb } = await import("@/lib/db/schema")
-    const db = getDb()
-    const limitRows = await db.providerLimits.where("provider").equals(provider).toArray()
-    const filteredLimits = providerAccountId
-      ? limitRows.filter((row) => rowProviderAccountId(row) === providerAccountId)
-      : limitRows
-    const sorted = [...filteredLimits].sort((a, b) => b.fetchedAt - a.fetchedAt)
-    const latestLimits = sorted[0] ?? null
-    const latestSnap =
-      provider === "anthropic" ? await db.subscriptionUsage.orderBy("fetchedAt").last() : undefined
-    const effectiveAccountId =
-      providerAccountId ??
-      (latestLimits ? rowProviderAccountId(latestLimits) : undefined) ??
-      `${provider}-default`
+    const { latestUsageSnapshot } = await import("@/lib/subscription/limits/store")
+    const polls = (
+      await getDb()
+        .providerLimits.where("[provider+accountId]")
+        .equals([provider, providerAccountId])
+        .toArray()
+    ).sort((a, b) => b.fetchedAt - a.fetchedAt)
+    const latest = polls.at(0)
+    const lastGood = polls.find((row) => !row.error)
+    const goodWindows = lastGood ? windowsFromProviderLimits(lastGood) : []
 
     // For Anthropic, `providerLimits` (OAuth endpoint poll) and `subscriptionUsage`
-    // (live chat response headers) both carry 5h/7d windows. Honour newest-wins
-    // by `fetchedAt`, matching `resolveUsageWindows`, while keeping any per-model
+    // (response headers) both carry 5h/7d windows. Honour newest-wins by
+    // `fetchedAt`, matching `resolveUsageWindows`, while keeping any per-model
     // meters (weekly_opus / weekly_sonnet) from the freshest non-error poll.
-    if (latestSnap && (!latestLimits || latestSnap.fetchedAt > latestLimits.fetchedAt)) {
-      const snapWindows = windowsFromAnthropicSnapshot(latestSnap)
-      if (snapWindows.length > 0) {
-        const lastGood = sorted.find(
-          (row) => rowProviderAccountId(row) === effectiveAccountId && !row.error
-        )
-        const perModelWindows = lastGood
-          ? windowsFromProviderLimits(lastGood).filter((w) => Boolean(w.modelScope))
-          : []
-        return {
-          providerAccountId: effectiveAccountId,
-          windows: [...snapWindows, ...perModelWindows],
-          priorGoodWindows: [],
-          lookupFailed: false,
-        }
-      }
-    }
+    const headers = provider === "anthropic" ? await latestUsageSnapshot(providerAccountId) : null
+    const headerWindows = headers ? windowsFromAnthropicSnapshot(headers) : []
+    const newerHeaders = (poll: ProviderLimits | undefined): NormalizedQuotaWindow[] | null =>
+      headers && headerWindows.length > 0 && (!poll || headers.fetchedAt > poll.fetchedAt)
+        ? [...headerWindows, ...goodWindows.filter((window) => Boolean(window.modelScope))]
+        : null
 
-    if (latestLimits) {
-      const scoped = sorted.filter((row) => rowProviderAccountId(row) === effectiveAccountId)
-      if (latestLimits.error) {
-        const lastGood = scoped.find((row) => !row.error)
-        const lastGoodWindows = lastGood ? windowsFromProviderLimits(lastGood) : []
-        const snapWindows = latestSnap ? windowsFromAnthropicSnapshot(latestSnap) : []
-        const preferSnap =
-          latestSnap != null &&
-          snapWindows.length > 0 &&
-          (!lastGood || latestSnap.fetchedAt > lastGood.fetchedAt)
-        const perModelFromGood = lastGoodWindows.filter((w) => Boolean(w.modelScope))
-        return {
-          providerAccountId: effectiveAccountId,
-          windows: [],
-          priorGoodWindows: preferSnap ? [...snapWindows, ...perModelFromGood] : lastGoodWindows,
-          lookupFailed: true,
-        }
-      }
-      const windows = windowsFromProviderLimits(latestLimits)
-      if (windows.length > 0) {
-        return {
-          providerAccountId: effectiveAccountId,
-          windows,
-          priorGoodWindows: [],
-          lookupFailed: false,
-        }
-      }
-    }
-
-    if (latestSnap) {
+    const live = newerHeaders(latest)
+    if (live) return { windows: live, priorGoodWindows: [], lookupFailed: false }
+    if (latest?.error) {
       return {
-        providerAccountId: effectiveAccountId,
-        windows: windowsFromAnthropicSnapshot(latestSnap),
-        priorGoodWindows: [],
-        lookupFailed: false,
+        windows: [],
+        priorGoodWindows: newerHeaders(lastGood) ?? goodWindows,
+        lookupFailed: true,
       }
     }
     return {
-      providerAccountId: effectiveAccountId,
-      windows: [],
+      windows: goodWindows.length > 0 ? goodWindows : headerWindows,
       priorGoodWindows: [],
       lookupFailed: false,
     }
   } catch {
-    return {
-      providerAccountId: providerAccountId ?? `${provider}-default`,
-      windows: [],
-      priorGoodWindows: [],
-      lookupFailed: true,
-    }
+    return { windows: [], priorGoodWindows: [], lookupFailed: true }
   }
 }
 
@@ -384,18 +351,20 @@ async function checkOfficialQuotaSoftBrake(
   const cfg =
     provider === "anthropic" ? settings?.subscriptionSettings : settings?.codexSubscriptionSettings
   if (!cfg?.quotaProtectionEnabled) return null
-  const resolvedAccountId = await resolveActiveSubscriptionAccountId(
+  const providerAccountId = await resolveActiveSubscriptionAccountId(
     provider,
     input.providerAccountId
   )
-  const stored = await readStoredQuotaWindows(provider, resolvedAccountId)
+  // No account to read for: how much is left is unknown, and unknown never pauses.
+  if (!providerAccountId) return null
+  const stored = await readStoredQuotaWindows(provider, providerAccountId)
   const now = input.now ?? Date.now()
   if (stored.lookupFailed && stored.priorGoodWindows.length > 0) {
-    recordQuotaWindows(provider, stored.providerAccountId, stored.priorGoodWindows, now)
+    recordQuotaWindows(provider, providerAccountId, stored.priorGoodWindows, now)
   }
   const decision = evaluateOfficialQuotaProtection({
     provider,
-    providerAccountId: stored.providerAccountId,
+    providerAccountId,
     modelId: input.modelId,
     config: {
       enabled: true,
@@ -529,11 +498,15 @@ export async function enforceCostBudget(
     // Every blocking scope needs its own answer: approving the daily overrun
     // does not authorise blowing through the monthly one.
     for (const verdict of blocking) {
-      const decision = await requestCostBudgetOverride(verdict, {
-        ...(input.runId ? { runId: input.runId } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-      })
-      if (!decision.approved) {
+      const approved =
+        input.ask !== false &&
+        (
+          await requestCostBudgetOverride(verdict, {
+            ...(input.runId ? { runId: input.runId } : {}),
+            ...(input.signal ? { signal: input.signal } : {}),
+          })
+        ).approved
+      if (!approved) {
         if (input.runId) releaseCostBudgetHolds({ runId: input.runId })
         return { allowed: false, verdict: worst, blockedBy: blocking }
       }
@@ -544,6 +517,7 @@ export async function enforceCostBudget(
 
 /** A ceiling is configured but could not be checked: one person-approved request. */
 async function allowUnchecked(input: EnforceCostBudgetInput): Promise<CostBudgetGateResult> {
+  if (input.ask === false) return { allowed: false, verdict: null, blockedBy: [] }
   const decision = await requestUncheckedBudgetApproval({
     ...(input.runId ? { runId: input.runId } : {}),
     ...(input.signal ? { signal: input.signal } : {}),

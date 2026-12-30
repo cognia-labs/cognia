@@ -68,7 +68,7 @@ export function SubscriptionOverviewTab({
   const t = useTranslations("subscription")
   const tabReady = isTauri()
   const { credential, activeAccountId } = useActiveAnthropicCredential()
-  const { latest } = useAnthropicUsage(20)
+  const { latest } = useAnthropicUsage(activeAccountId, 20)
   const settings = useSettingsStore((s) => getSubscriptionSettings(s.settings))
   const { snapshot, refreshing, queryEnabled, setQueryEnabled, refresh } = useProviderLimits(
     "anthropic",

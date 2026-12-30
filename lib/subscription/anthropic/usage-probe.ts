@@ -17,7 +17,6 @@ import type {
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { OAUTH_REQUEST_HEADERS } from "./constants"
 import { hasUsageHeaders, parseUsageHeaders } from "./parser"
-import { recordUsageSnapshot } from "./usage-collector"
 
 const MESSAGES_ENDPOINT = "https://api.anthropic.com/v1/messages"
 /** Cheapest model that still emits the unified-* headers. */
@@ -90,15 +89,4 @@ export async function probeOnce(
 
   const snapshot = parseUsageHeaders(response.headers, "probe", now())
   return { ok: true, snapshot }
-}
-
-export async function runOnceAndPersist(
-  credential: AnthropicCredentialData
-): Promise<
-  { ok: true; persisted: Awaited<ReturnType<typeof recordUsageSnapshot>> } | ProbeFailure
-> {
-  const outcome = await probeOnce(credential)
-  if (!outcome.ok) return outcome
-  const persisted = await recordUsageSnapshot(outcome.snapshot)
-  return { ok: true, persisted }
 }

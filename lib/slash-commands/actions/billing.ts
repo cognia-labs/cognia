@@ -16,7 +16,11 @@ import { latestBalanceSnapshot } from "@/lib/subscription/balance/store"
 import { getActiveAccount, listAccounts } from "@/lib/subscription/core/transport"
 import { queryAccountLimitsCoalesced } from "@/lib/subscription/limits/coalesce"
 import { isLimitsQueryEnabled } from "@/lib/subscription/limits/policy"
-import { latestLimitsSnapshot, recordLimitsSnapshot } from "@/lib/subscription/limits/store"
+import {
+  latestLimitsSnapshot,
+  latestUsageSnapshot,
+  recordLimitsSnapshot,
+} from "@/lib/subscription/limits/store"
 import { syncModelsDevCatalog } from "@/lib/ai/providers/models-dev-sync"
 import { buildUsageScopes, type UsageNote } from "@/lib/usage/usage-report"
 import { filterByRange } from "@/lib/usage/session-analytics"
@@ -36,14 +40,26 @@ import type { SessionUsageRow } from "@/lib/db/session-usage"
 /** Widest scope the card can attribute over — 7 local days. */
 const LOCAL_SPEND_RANGE_DAYS = 7
 
-/**
- * Newest passive rate-limit header sample, or `null` when Dexie has none / is
- * unavailable (web mode without a database, a fresh install).
- */
-async function readLatestHeaderSample(): Promise<SubscriptionUsageRow | null> {
+/** The active Anthropic account both quota readings are for, or `null` with a note saying why. */
+async function readActiveAccountId(notes: UsageNote[]): Promise<string | null> {
+  if (!isTauri()) {
+    notes.push({ id: "web-mode" })
+    return null
+  }
   try {
-    const rows = await getDb().subscriptionUsage.orderBy("fetchedAt").reverse().limit(1).toArray()
-    return rows[0] ?? null
+    const { activeAccountId } = await getActiveAccount("anthropic")
+    if (activeAccountId) return activeAccountId
+  } catch {
+    // Keyring/IPC unavailable — indistinguishable from "no account" here.
+  }
+  notes.push({ id: "no-account" })
+  return null
+}
+
+/** The account's newest rate-limit header sample, or `null` when Dexie has none or is unavailable. */
+async function readLatestHeaderSample(accountId: string): Promise<SubscriptionUsageRow | null> {
+  try {
+    return await latestUsageSnapshot(accountId)
   } catch {
     return null
   }
@@ -60,24 +76,10 @@ async function readLatestHeaderSample(): Promise<SubscriptionUsageRow | null> {
  * that has not granted it — the command reports that as a note instead.
  */
 async function readQuotaSnapshot(
+  providerAccountId: string,
   notes: UsageNote[],
   now: number
 ): Promise<ProviderLimitsRow | null> {
-  if (!isTauri()) {
-    notes.push({ id: "web-mode" })
-    return null
-  }
-  let providerAccountId: string | null = null
-  try {
-    providerAccountId = (await getActiveAccount("anthropic")).activeAccountId ?? null
-  } catch {
-    // Keyring/IPC unavailable — indistinguishable from "no account" here.
-  }
-  if (!providerAccountId) {
-    notes.push({ id: "no-account" })
-    return null
-  }
-
   let snapshot: ProviderLimitsRow | null = null
   try {
     snapshot = await latestLimitsSnapshot("anthropic", providerAccountId)
@@ -162,9 +164,10 @@ export async function handleUsage(ctx: SlashContext): Promise<void> {
   const now = Date.now()
   const notes: UsageNote[] = []
 
+  const accountId = await readActiveAccountId(notes)
   const [quota, headers, localRows] = await Promise.all([
-    readQuotaSnapshot(notes, now),
-    readLatestHeaderSample(),
+    accountId ? readQuotaSnapshot(accountId, notes, now) : null,
+    accountId ? readLatestHeaderSample(accountId) : null,
     readLocalSpend(notes, now, ctx.activeSessionId),
   ])
 

@@ -1,10 +1,11 @@
 import { createAnthropicLimitsSource } from "./anthropic"
 
-import type {
-  LimitsSourceContext,
-  UsageSnapshot,
-} from "@cognia/plugin-contract/types/subscription/index"
-import type { ProbeOutcome } from "@/lib/subscription/anthropic/usage-probe"
+import type { LimitsSourceContext } from "@cognia/plugin-contract/types/subscription/index"
+
+const probeOnceMock = jest.fn()
+jest.mock("@/lib/subscription/anthropic/usage-probe", () => ({
+  probeOnce: (...args: unknown[]) => probeOnceMock(...args),
+}))
 
 function ctx(over: Partial<LimitsSourceContext> = {}): LimitsSourceContext {
   return {
@@ -17,27 +18,6 @@ function ctx(over: Partial<LimitsSourceContext> = {}): LimitsSourceContext {
     ...over,
   }
 }
-
-function okOutcome(over: Partial<UsageSnapshot> = {}): ProbeOutcome {
-  return {
-    ok: true,
-    snapshot: {
-      fetchedAt: 1_000_000,
-      source: "probe",
-      status: "allowed",
-      representativeClaim: "five_hour",
-      fiveHour: { utilization: 0.21, resetAt: 1_000_000 + 3_600_000, status: "allowed" },
-      sevenDay: { utilization: 0.05, resetAt: 1_000_000 + 86_400_000, status: "allowed" },
-      fallbackPercentage: null,
-      overageDisabledReason: null,
-      rawHeaders: {},
-      ...over,
-    },
-  }
-}
-
-/** The endpoint answered cleanly but reported no windows. */
-const emptyUsage = async () => ({ ok: true as const, meters: [] })
 
 /** An expired bearer, as `fetchOAuthUsage` reports it. */
 const authFailure = () => ({
@@ -65,21 +45,15 @@ function usageBody(): string {
   })
 }
 
-describe("anthropicLimitsSource — free endpoint primary", () => {
+describe("anthropicLimitsSource — the free endpoint", () => {
   it("matches only the anthropic provider", () => {
     const s = createAnthropicLimitsSource()
     expect(s.matches({ provider: "anthropic" })).toBe(true)
     expect(s.matches({ provider: "codex" })).toBe(false)
   })
 
-  it("maps all four windows from the free endpoint and never probes", async () => {
-    let probed = false
-    const s = createAnthropicLimitsSource({
-      probe: async () => {
-        probed = true
-        return okOutcome()
-      },
-    })
+  it("maps all four windows", async () => {
+    const s = createAnthropicLimitsSource({})
     const snap = await s.fetch(ctx({ authedGet: async () => usageBody() }))
     expect(snap?.meters.map((m) => m.id)).toEqual([
       "session",
@@ -89,15 +63,10 @@ describe("anthropicLimitsSource — free endpoint primary", () => {
     ])
     expect(snap?.meters[0]).toMatchObject({ usedPct: 33, kind: "window" })
     expect(snap?.meters[2].usedPct).toBe(60)
-    expect(probed).toBe(false)
   })
 
   it("returns null when there is no token", async () => {
-    const s = createAnthropicLimitsSource({
-      fetchUsage: emptyUsage,
-      probe: async () => okOutcome(),
-    })
-    expect(await s.fetch(ctx({ token: null }))).toBeNull()
+    expect(await createAnthropicLimitsSource().fetch(ctx({ token: null }))).toBeNull()
   })
 })
 
@@ -113,18 +82,12 @@ describe("anthropicLimitsSource — reactive refresh", () => {
           }
         : authFailure()
     )
-    let probed = false
     const s = createAnthropicLimitsSource({
       fetchUsage,
-      probe: async () => {
-        probed = true
-        return okOutcome()
-      },
     })
     const snap = await s.fetch(ctx({ token: "stale", refreshToken: async () => "fresh" }))
     expect(fetchUsage).toHaveBeenCalledTimes(2)
     expect(snap?.meters[0]).toMatchObject({ usedPct: 33 })
-    expect(probed).toBe(false)
   })
 
   // A throttle is not an expired bearer. Refreshing on a 429 rotates the token
@@ -132,7 +95,7 @@ describe("anthropicLimitsSource — reactive refresh", () => {
   it("does not refresh on a 429, and surfaces the throttle", async () => {
     const fetchUsage = jest.fn(async () => rateLimitFailure())
     const refreshToken = jest.fn(async () => "fresh")
-    const s = createAnthropicLimitsSource({ fetchUsage, probe: null })
+    const s = createAnthropicLimitsSource({ fetchUsage })
     const snap = await s.fetch(ctx({ token: "stale", refreshToken }))
     expect(refreshToken).not.toHaveBeenCalled()
     expect(fetchUsage).toHaveBeenCalledTimes(1)
@@ -141,7 +104,7 @@ describe("anthropicLimitsSource — reactive refresh", () => {
 
   it("surfaces the auth error when the refresh yields no new token", async () => {
     const fetchUsage = jest.fn(async () => authFailure())
-    const s = createAnthropicLimitsSource({ fetchUsage, probe: null })
+    const s = createAnthropicLimitsSource({ fetchUsage })
     const snap = await s.fetch(ctx({ token: "stale", refreshToken: async () => null }))
     expect(fetchUsage).toHaveBeenCalledTimes(1)
     expect(snap?.error).toContain("401")
@@ -150,7 +113,7 @@ describe("anthropicLimitsSource — reactive refresh", () => {
 
   it("does not retry when refresh returns the same token", async () => {
     const fetchUsage = jest.fn(async () => authFailure())
-    const s = createAnthropicLimitsSource({ fetchUsage, probe: null })
+    const s = createAnthropicLimitsSource({ fetchUsage })
     const snap = await s.fetch(ctx({ token: "same", refreshToken: async () => "same" }))
     expect(fetchUsage).toHaveBeenCalledTimes(1)
     expect(snap?.error).toContain("401")
@@ -182,26 +145,10 @@ describe("anthropicLimitsSource — failures surface instead of vanishing", () =
       "unrecognized",
     ],
   ])("reports a %s failure as an error snapshot", async (_kind, failure, needle) => {
-    const s = createAnthropicLimitsSource({ fetchUsage: async () => failure, probe: null })
+    const s = createAnthropicLimitsSource({ fetchUsage: async () => failure })
     const snap = await s.fetch(ctx())
     expect(snap).toMatchObject({ provider: "anthropic", accountId: "acc-1", meters: [] })
     expect(snap?.error).toContain(needle)
-  })
-
-  // The probe shares the bearer and host, so it would fail the same way — and
-  // each attempt costs ~10 tokens.
-  it("does not spend the paid probe on a throttled endpoint", async () => {
-    let probed = false
-    const s = createAnthropicLimitsSource({
-      fetchUsage: async () => rateLimitFailure(),
-      probe: async () => {
-        probed = true
-        return okOutcome()
-      },
-    })
-    const snap = await s.fetch(ctx())
-    expect(probed).toBe(false)
-    expect(snap?.error).toContain("429")
   })
 
   it("normalizes a fetchUsage that throws instead of reporting", async () => {
@@ -209,49 +156,21 @@ describe("anthropicLimitsSource — failures surface instead of vanishing", () =
       fetchUsage: async () => {
         throw new Error("429 Too Many Requests: bucket")
       },
-      probe: null,
     })
     expect((await s.fetch(ctx()))?.error).toContain("429")
   })
 })
 
-describe("anthropicLimitsSource — probe fallback", () => {
-  it("falls back to the probe (5h → session, 7d → weekly) when the endpoint reports no windows", async () => {
-    const s = createAnthropicLimitsSource({
-      fetchUsage: emptyUsage,
-      probe: async () => okOutcome(),
-    })
-    const snap = await s.fetch(ctx())
-    expect(snap?.meters.map((m) => m.id)).toEqual(["session", "weekly"])
-    expect(snap?.meters[0]).toMatchObject({ usedPct: 21, status: "ok" })
-    expect(snap?.meters[1].usedPct).toBe(5)
-  })
-
-  it("returns null when the probe fails or throws", async () => {
-    const failed = createAnthropicLimitsSource({
-      fetchUsage: emptyUsage,
-      probe: async () => ({ ok: false, reason: "auth", status: 401 }),
-    })
-    expect(await failed.fetch(ctx())).toBeNull()
-    const threw = createAnthropicLimitsSource({
-      fetchUsage: emptyUsage,
-      probe: async () => {
-        throw new Error("net")
-      },
-    })
-    expect(await threw.fetch(ctx())).toBeNull()
-  })
-
-  it("returns null when both windows are absent", async () => {
-    const s = createAnthropicLimitsSource({
-      fetchUsage: emptyUsage,
-      probe: async () => okOutcome({ fiveHour: null, sevenDay: null }),
-    })
-    expect(await s.fetch(ctx())).toBeNull()
-  })
-
-  it("returns null when the endpoint reports no windows and the probe is disabled", async () => {
-    const s = createAnthropicLimitsSource({ fetchUsage: emptyUsage, probe: null })
-    expect(await s.fetch(ctx())).toBeNull()
+describe("anthropicLimitsSource — no windows reported", () => {
+  // The user turned on a free query. An empty answer is an empty answer, never
+  // a reason to spend quota on an inference request.
+  it.each([
+    ["an empty object", "{}"],
+    ["windows that are all null", '{"five_hour":null,"seven_day":null}'],
+  ])("answers %s with no data and sends nothing else", async (_name, body) => {
+    const authedGet = jest.fn(async () => body)
+    expect(await createAnthropicLimitsSource().fetch(ctx({ authedGet }))).toBeNull()
+    expect(authedGet).toHaveBeenCalledTimes(1)
+    expect(probeOnceMock).not.toHaveBeenCalled()
   })
 })

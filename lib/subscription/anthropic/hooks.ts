@@ -29,17 +29,29 @@ export interface UseAnthropicUsageResult {
 }
 
 /**
- * Live `subscriptionUsage` rows ordered by fetchedAt descending. The Overview
- * tab only needs `latest`; the Usage tab walks `rows` for the chart.
+ * Live `subscriptionUsage` rows of one account, newest first. Readings of
+ * another account, or of none, are left out: shown under this account they
+ * would be someone else's quota.
  *
- * `limit` defaults to 200 — enough for a 7-day chart with one passive sample
- * every couple of minutes plus a few probes.
+ * `limit` defaults to 200 — enough for a 7-day chart with one sample every
+ * couple of minutes.
  */
-export function useAnthropicUsage(limit: number = 200): UseAnthropicUsageResult {
+export function useAnthropicUsage(
+  accountId: string | null,
+  limit: number = 200
+): UseAnthropicUsageResult {
   const rows =
     useLiveQuery(
-      async () => getDb().subscriptionUsage.orderBy("fetchedAt").reverse().limit(limit).toArray(),
-      [limit]
+      async () =>
+        accountId
+          ? getDb()
+              .subscriptionUsage.orderBy("fetchedAt")
+              .reverse()
+              .filter((row) => row.accountId === accountId)
+              .limit(limit)
+              .toArray()
+          : [],
+      [accountId, limit]
     ) ?? null
 
   return {

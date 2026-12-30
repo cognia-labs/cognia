@@ -1,12 +1,14 @@
 /** @jest-environment jsdom */
 
-// Tests for `useAnthropicDiscovery` — the desktop-only probe hook added for
-// the "reuse existing Claude Code login" flow. The heavier credential hooks
-// are exercised through the settings components' tests.
+// The credential hooks are exercised through the settings components' tests.
 
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import { useAnthropicDiscovery } from "./hooks"
+import { useLiveQuery } from "dexie-react-hooks"
+
+import { getDb } from "@/lib/db/schema"
+
+import { useAnthropicDiscovery, useAnthropicUsage } from "./hooks"
 import { discoverAnthropicAuth, type DiscoveredAnthropicAuth } from "./discovery"
 import { isTauri } from "@/lib/tauri"
 
@@ -54,6 +56,43 @@ function sample(): DiscoveredAnthropicAuth {
 afterEach(() => {
   jest.clearAllMocks()
   isTauriMock.mockReturnValue(true)
+})
+
+describe("useAnthropicUsage", () => {
+  /** Runs the live query once, over readings held newest first. */
+  function query(accountId: string | null, limit?: number) {
+    const stored = [
+      { fetchedAt: 4 },
+      { accountId: "acc-b", fetchedAt: 3 },
+      { accountId: "acc-a", fetchedAt: 2 },
+      { accountId: "acc-a", fetchedAt: 1 },
+    ]
+    ;(getDb as jest.Mock).mockReturnValue({
+      subscriptionUsage: {
+        orderBy: () => ({
+          reverse: () => ({
+            filter: (keep: (row: unknown) => boolean) => ({
+              limit: (max: number) => ({ toArray: async () => stored.filter(keep).slice(0, max) }),
+            }),
+          }),
+        }),
+      },
+    })
+    renderHook(() => useAnthropicUsage(accountId, limit))
+    return (useLiveQuery as jest.Mock).mock.calls.at(-1)![0]()
+  }
+
+  it("reads only what was captured for the account", async () => {
+    await expect(query("acc-a")).resolves.toEqual([
+      { accountId: "acc-a", fetchedAt: 2 },
+      { accountId: "acc-a", fetchedAt: 1 },
+    ])
+    await expect(query("acc-a", 1)).resolves.toHaveLength(1)
+  })
+
+  it("shows nothing when no account is active", async () => {
+    await expect(query(null)).resolves.toEqual([])
+  })
 })
 
 describe("useAnthropicDiscovery", () => {

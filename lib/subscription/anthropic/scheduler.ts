@@ -40,21 +40,22 @@ import { probeOnce } from "./usage-probe"
 import { recordUsageSnapshot } from "./usage-collector"
 
 export interface SchedulerDeps {
-  /** Read the latest credential. Returning null pauses the loop. */
-  getCredential: () => Promise<AnthropicCredentialData | null> | AnthropicCredentialData | null
+  /**
+   * Account this tick probes. Returning null skips the tick. It is asked once
+   * per tick: the credential, the ledger key and the stored reading all belong
+   * to it, even when the user switches accounts while the probe is in flight.
+   */
+  getAccountId: () => Promise<string | null> | string | null
+  /** Read that account's latest credential. Returning null skips the tick. */
+  getCredential: (
+    accountId: string
+  ) => Promise<AnthropicCredentialData | null> | AnthropicCredentialData | null
   /** Triggered on 401; should refresh + persist + return the new credential. */
-  refresh: (current: AnthropicCredentialData) => Promise<AnthropicCredentialData | null>
+  refresh: (accountId: string) => Promise<AnthropicCredentialData | null>
   /** Visibility helper — defaulted from `document.visibilityState` in real use. */
   isVisible?: () => boolean
   /** Hook for tests to skip persistence. */
   persist?: typeof recordUsageSnapshot
-  /**
-   * Account id the probe is spending, used as the ledger key so a block armed
-   * by the quota panel and one armed here refer to the same credential.
-   * Absent resolves to a shared "active account" key, which still keeps the
-   * loop from repeating a failing probe.
-   */
-  getAccountId?: () => Promise<string | null> | string | null
   /** Injected credential ledger for tests. Defaults to the shared one. */
   breaker?: SubscriptionBreaker
   /** Deterministic jitter source for tests. Defaults to `Math.random`. */
@@ -62,13 +63,6 @@ export interface SchedulerDeps {
   /** Injected clock for tests. Defaults to `Date.now`. */
   now?: () => number
 }
-
-/**
- * Ledger key when the caller cannot name the account. The loop only ever
- * probes the active account, so one key for "whichever that is" still stops a
- * failing probe from repeating.
- */
-const ACTIVE_ACCOUNT_KEY = "active"
 
 export interface SchedulerHandle {
   /** Stop the loop. Idempotent. */
@@ -105,21 +99,22 @@ export function startUsageScheduler(
     try {
       const cfg = settings()
       if (!cfg.probeEnabled) return
-      const providerAccountId = (await deps.getAccountId?.()) ?? ACTIVE_ACCOUNT_KEY
-      const key = credentialKey("anthropic", providerAccountId, BREAKER_SCOPES.probe)
+      const accountId = await deps.getAccountId()
+      if (!accountId) return
+      const key = credentialKey("anthropic", accountId, BREAKER_SCOPES.probe)
       // Every probe costs real tokens, so a blocked credential is skipped
       // before the request is built rather than after it is rejected.
       if (!breaker.shouldAttempt(key, now()).allowed) return
-      const credential = await deps.getCredential()
+      const credential = await deps.getCredential(accountId)
       if (!credential || !isAnthropicCredentialFresh(credential)) return
       let outcome = await probeOnce(credential)
       if (!outcome.ok && outcome.reason === "auth") {
-        const refreshed = await deps.refresh(credential)
+        const refreshed = await deps.refresh(accountId)
         if (refreshed) outcome = await probeOnce(refreshed)
       }
       if (outcome.ok) {
         breaker.recordSuccess(key)
-        await persist(outcome.snapshot)
+        await persist({ ...outcome.snapshot, accountId })
       } else {
         // Only what the SERVER said is classified. `outcome.reason` is our own
         // vocabulary, and feeding it to a text classifier reads our label as if

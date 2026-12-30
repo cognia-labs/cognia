@@ -60,6 +60,7 @@ describe("startUsageScheduler", () => {
     const handle = startUsageScheduler(
       () => ({ probeEnabled: false, visibleIntervalMs: 60_000, idleIntervalMs: 60_000 }),
       {
+        getAccountId: () => "acc-1",
         getCredential: () => credential,
         refresh: async () => credential,
         isVisible: () => true,
@@ -79,6 +80,7 @@ describe("startUsageScheduler", () => {
     const handle = startUsageScheduler(
       () => ({ probeEnabled: true, visibleIntervalMs: 60_000, idleIntervalMs: 60_000 }),
       {
+        getAccountId: () => "acc-1",
         getCredential: () => credential,
         refresh: async () => credential,
         isVisible: () => true,
@@ -88,7 +90,7 @@ describe("startUsageScheduler", () => {
     await jest.advanceTimersByTimeAsync(0)
     await Promise.resolve()
     expect(probeOnceMock).toHaveBeenCalledTimes(1)
-    expect(persist).toHaveBeenCalledWith(snapshot)
+    expect(persist).toHaveBeenCalledWith({ ...snapshot, accountId: "acc-1" })
     handle.stop()
   })
 
@@ -103,6 +105,7 @@ describe("startUsageScheduler", () => {
     const handle = startUsageScheduler(
       () => ({ probeEnabled: true, visibleIntervalMs: 60_000, idleIntervalMs: 60_000 }),
       {
+        getAccountId: () => "acc-1",
         getCredential: () => credential,
         refresh,
         isVisible: () => true,
@@ -113,8 +116,8 @@ describe("startUsageScheduler", () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(probeOnceMock).toHaveBeenCalledTimes(2)
-    expect(refresh).toHaveBeenCalledWith(credential)
-    expect(persist).toHaveBeenCalledWith(snapshot)
+    expect(refresh).toHaveBeenCalledWith("acc-1")
+    expect(persist).toHaveBeenCalledWith({ ...snapshot, accountId: "acc-1" })
     handle.stop()
   })
 
@@ -124,6 +127,7 @@ describe("startUsageScheduler", () => {
     const handle = startUsageScheduler(
       () => ({ probeEnabled: true, visibleIntervalMs: 1_000_000, idleIntervalMs: 1_000_000 }),
       {
+        getAccountId: () => "acc-1",
         getCredential: () => credential,
         refresh: async () => credential,
         isVisible: () => true,
@@ -144,6 +148,7 @@ describe("startUsageScheduler", () => {
     const handle = startUsageScheduler(
       () => ({ probeEnabled: true, visibleIntervalMs: 100, idleIntervalMs: 100 }),
       {
+        getAccountId: () => "acc-1",
         getCredential: () => credential,
         refresh: async () => credential,
         isVisible: () => true,
@@ -162,6 +167,7 @@ describe("startUsageScheduler", () => {
     const handle = startUsageScheduler(
       () => ({ probeEnabled: true, visibleIntervalMs: 60_000, idleIntervalMs: 60_000 }),
       {
+        getAccountId: () => "acc-1",
         getCredential: () => null,
         refresh: async () => null,
         isVisible: () => true,
@@ -171,6 +177,46 @@ describe("startUsageScheduler", () => {
     await jest.advanceTimersByTimeAsync(0)
     await Promise.resolve()
     expect(probeOnceMock).not.toHaveBeenCalled()
+    handle.stop()
+  })
+
+  it("skips when no account may be probed", async () => {
+    const getCredential = jest.fn(() => credential)
+    const handle = startUsageScheduler(
+      () => ({ probeEnabled: true, visibleIntervalMs: 60_000, idleIntervalMs: 60_000 }),
+      {
+        getAccountId: () => null,
+        getCredential,
+        refresh: async () => null,
+        isVisible: () => true,
+        persist: jest.fn(),
+      }
+    )
+    await jest.advanceTimersByTimeAsync(0)
+    expect(getCredential).not.toHaveBeenCalled()
+    expect(probeOnceMock).not.toHaveBeenCalled()
+    handle.stop()
+  })
+
+  it("keeps one account for the whole tick when the user switches during it", async () => {
+    probeOnceMock
+      .mockResolvedValueOnce({ ok: false, reason: "auth", status: 401 })
+      .mockResolvedValueOnce({ ok: true, snapshot })
+    let active = "acc-1"
+    const getCredential = jest.fn(() => {
+      active = "acc-2"
+      return credential
+    })
+    const refresh = jest.fn().mockResolvedValue(credential)
+    const persist = jest.fn().mockResolvedValue(null)
+    const handle = startUsageScheduler(
+      () => ({ probeEnabled: true, visibleIntervalMs: 60_000, idleIntervalMs: 60_000 }),
+      { getAccountId: () => active, getCredential, refresh, isVisible: () => true, persist }
+    )
+    await jest.advanceTimersByTimeAsync(0)
+    expect(getCredential).toHaveBeenCalledWith("acc-1")
+    expect(refresh).toHaveBeenCalledWith("acc-1")
+    expect(persist).toHaveBeenCalledWith({ ...snapshot, accountId: "acc-1" })
     handle.stop()
   })
 })

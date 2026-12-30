@@ -299,7 +299,8 @@ export function SubscriptionUsageTab() {
   const t = useTranslations("subscription")
   const tabReady = isTauri()
   const { mode } = useUsageDisplayMode()
-  const { rows: snapshotRows, latest, loading } = useAnthropicUsage(500)
+  const { activeAccountId } = useAccounts("anthropic")
+  const { rows: snapshotRows, latest, loading } = useAnthropicUsage(activeAccountId, 500)
 
   const liveSessionUsage = useLiveQuery(() => getDb().sessionUsage.toArray(), [])
   const allSessionRows = useMemo(() => liveSessionUsage ?? [], [liveSessionUsage])
@@ -566,6 +567,7 @@ export function SubscriptionUsageTab() {
       </MotionReveal>
       <MotionReveal index={3}>
         <CurrentWindowCard
+          activeAccountId={activeAccountId}
           latest={latest}
           now={now}
           open={isOpen("window")}
@@ -1285,11 +1287,13 @@ const WINDOW_TESTID: Record<string, string> = {
 }
 
 function CurrentWindowCard({
+  activeAccountId,
   latest,
   now,
   open,
   onToggle,
 }: {
+  activeAccountId: string | null
   latest: SubscriptionUsageRow | null
   now: number
   open: boolean
@@ -1300,7 +1304,6 @@ function CurrentWindowCard({
   // wins (see resolveUsageWindows). This keeps the gauges live even when the
   // user hasn't sent a chat message, and adds the opus/sonnet weekly windows
   // the header path can't see.
-  const { activeAccountId } = useAccounts("anthropic")
   const { snapshot, refreshing, refresh } = useProviderLimits("anthropic", activeAccountId ?? "")
   const resolved = useMemo(() => resolveUsageWindows(snapshot, latest), [snapshot, latest])
 

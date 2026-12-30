@@ -61,8 +61,9 @@ jest.mock("@/stores/settings/settings-store", () => ({
 import { AnthropicUsageSchedulerInitializer } from "./anthropic-usage-scheduler-initializer"
 
 type SchedulerDeps = {
-  getCredential: () => Promise<unknown>
-  refresh: (c: unknown) => Promise<unknown>
+  getAccountId: () => Promise<string | null>
+  getCredential: (accountId: string) => Promise<unknown>
+  refresh: (accountId: string) => Promise<unknown>
 }
 
 function mountAndGetDeps(): SchedulerDeps {
@@ -104,28 +105,30 @@ describe("AnthropicUsageSchedulerInitializer", () => {
 
   it("resolves the active anthropic account's credential", async () => {
     const deps = mountAndGetDeps()
-    await expect(deps.getCredential()).resolves.toMatchObject({ provider: "anthropic" })
+    await expect(deps.getAccountId()).resolves.toBe("acc-1")
     expect(getActiveAccountMock).toHaveBeenCalledWith("anthropic")
+    await expect(deps.getCredential("acc-1")).resolves.toMatchObject({ provider: "anthropic" })
     expect(getAccountMock).toHaveBeenCalledWith("anthropic", "acc-1")
   })
 
-  it("yields no credential until the account opts in to quota queries", async () => {
+  it("names no account until it opts in to quota queries", async () => {
     mockStoreState.settings.limitsQueryEnabledAccounts = []
     const deps = mountAndGetDeps()
-    await expect(deps.getCredential()).resolves.toBeNull()
-    expect(getAccountMock).not.toHaveBeenCalled()
+    await expect(deps.getAccountId()).resolves.toBeNull()
   })
 
-  it("yields no credential when there is no active account", async () => {
+  it("names no account when none is active", async () => {
     getActiveAccountMock.mockResolvedValueOnce({ activeAccountId: undefined })
     const deps = mountAndGetDeps()
-    await expect(deps.getCredential()).resolves.toBeNull()
+    await expect(deps.getAccountId()).resolves.toBeNull()
   })
 
   it("swallows a throwing vault call rather than killing the loop", async () => {
     getActiveAccountMock.mockRejectedValueOnce(new Error("no vault"))
+    getAccountMock.mockRejectedValueOnce(new Error("no vault"))
     const deps = mountAndGetDeps()
-    await expect(deps.getCredential()).resolves.toBeNull()
+    await expect(deps.getAccountId()).resolves.toBeNull()
+    await expect(deps.getCredential("acc-1")).resolves.toBeNull()
   })
 
   it("ignores an account whose credential belongs to another provider", async () => {
@@ -134,18 +137,18 @@ describe("AnthropicUsageSchedulerInitializer", () => {
       credential: { provider: "codex" },
     })
     const deps = mountAndGetDeps()
-    await expect(deps.getCredential()).resolves.toBeNull()
+    await expect(deps.getCredential("acc-1")).resolves.toBeNull()
   })
 
   it("refreshes without reactivating, so a background probe never restarts the sidecar", async () => {
     const deps = mountAndGetDeps()
-    await expect(deps.refresh({})).resolves.toMatchObject({ accessToken: "fresh" })
+    await expect(deps.refresh("acc-1")).resolves.toMatchObject({ accessToken: "fresh" })
     expect(refreshMock).toHaveBeenCalledWith("acc-1", { reactivate: false })
   })
 
   it("refresh resolves null when the refresh exchange throws", async () => {
     refreshMock.mockRejectedValueOnce(new Error("invalid_grant"))
     const deps = mountAndGetDeps()
-    await expect(deps.refresh({})).resolves.toBeNull()
+    await expect(deps.refresh("acc-1")).resolves.toBeNull()
   })
 })

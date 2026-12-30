@@ -57,12 +57,8 @@ export function AnthropicUsageSchedulerInitializer() {
     const handle = startUsageScheduler(
       () => resolveSettings(useSettingsStore.getState().settings),
       {
-        // Names the credential the probe spends, so a block armed here and one
-        // armed by the quota panel refer to the same account.
         getAccountId: resolveProbableAccountId,
-        getCredential: async (): Promise<AnthropicCredentialData | null> => {
-          const accountId = await resolveProbableAccountId()
-          if (!accountId) return null
+        getCredential: async (accountId): Promise<AnthropicCredentialData | null> => {
           try {
             const account = await getAccount("anthropic", accountId)
             if (!account || account.credential.provider !== "anthropic") return null
@@ -71,9 +67,7 @@ export function AnthropicUsageSchedulerInitializer() {
             return null
           }
         },
-        refresh: async () => {
-          const accountId = await resolveProbableAccountId()
-          if (!accountId) return null
+        refresh: async (accountId) => {
           try {
             // `reactivate: false` — a background probe must never flip the
             // active pointer or restart the sidecar mid-chat.

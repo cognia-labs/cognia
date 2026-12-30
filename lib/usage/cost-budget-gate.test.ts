@@ -32,20 +32,30 @@ let mockProviderLimitRows: Array<{
     status: "ok" | "warn" | "crit"
   }>
 }> = []
-let mockLatestAnthropicSnap: Record<string, unknown> | undefined = undefined
+let mockAnthropicSnaps: Array<Record<string, unknown>> = []
 
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     providerLimits: {
       where: () => ({
-        equals: (provider: string) => ({
-          toArray: async () => mockProviderLimitRows.filter((r) => r.provider === provider),
+        equals: ([provider, accountId]: [string, string]) => ({
+          toArray: async () =>
+            mockProviderLimitRows.filter(
+              (r) => r.provider === provider && r.accountId === accountId
+            ),
         }),
       }),
     },
     subscriptionUsage: {
       orderBy: () => ({
-        last: async () => mockLatestAnthropicSnap,
+        reverse: () => ({
+          filter: (keep: (row: Record<string, unknown>) => boolean) => ({
+            first: async () =>
+              [...mockAnthropicSnaps]
+                .sort((a, b) => Number(b.fetchedAt) - Number(a.fetchedAt))
+                .find(keep),
+          }),
+        }),
       }),
     },
   }),
@@ -71,6 +81,7 @@ jest.mock("@/stores/settings", () => ({
 }))
 
 import {
+  budgetInputOf,
   budgetRejectionCode,
   budgetRejectionMeta,
   checkCostBudgetExhaustedReason,
@@ -100,7 +111,7 @@ beforeEach(() => {
   mockSettingsLoadFailed = false
   mockSettingsGetStateThrows = false
   mockProviderLimitRows = []
-  mockLatestAnthropicSnap = undefined
+  mockAnthropicSnaps = []
 })
 
 /** Let pending promise chains run without advancing time. */
@@ -228,6 +239,29 @@ describe("enforceCostBudget — at the ceiling", () => {
       runId: "run-9",
       signal: controller.signal,
     })
+  })
+})
+
+describe("enforceCostBudget — a send that may go to someone else", () => {
+  it("refuses over the ceiling without asking, and holds nothing", async () => {
+    readSpendMock.mockResolvedValue({ dayUsd: 10, monthUsd: 10 })
+    const load = settings({ dailyUsd: 10 })
+    await expect(
+      enforceCostBudget({ loadSettings: load, runId: "run-1", ask: false })
+    ).resolves.toMatchObject({ allowed: false, blockedBy: [{ scopeKey: "day:*" }] })
+    expect(requestOverrideMock).not.toHaveBeenCalled()
+    // Another run is judged at once instead of waiting for run-1.
+    await expect(
+      enforceCostBudget({ loadSettings: load, runId: "run-2", ask: false })
+    ).resolves.toMatchObject({ allowed: false })
+  })
+
+  it("refuses what it cannot check", async () => {
+    readSpendMock.mockRejectedValue(new Error("dexie is gone"))
+    await expect(
+      enforceCostBudget({ loadSettings: settings({ dailyUsd: 10 }), ask: false })
+    ).resolves.toMatchObject({ allowed: false })
+    expect(requestUncheckedMock).not.toHaveBeenCalled()
   })
 })
 
@@ -483,10 +517,10 @@ describe("official quota soft-brake in enforceCostBudget", () => {
         },
       }) as AppSettings
 
-    // Without explicit providerAccountId, still resolves real-vault-acc from Dexie (never literal "default").
     await expect(
       isCostBudgetExhausted({
         providerId: "codex",
+        providerAccountId: "real-vault-acc",
         modelId: "gpt-6.2-sol",
         loadSettings: load,
         now,
@@ -500,6 +534,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
     }
     const fallbackDecision = await enforceCostBudget({
       providerId: "codex",
+      providerAccountId: "real-vault-acc",
       modelId: "gpt-6.2-sol",
       loadSettings: brokenLoad,
       now,
@@ -510,17 +545,20 @@ describe("official quota soft-brake in enforceCostBudget", () => {
 
   it("enforces Anthropic quota protection from persisted subscriptionUsage snapshot", async () => {
     const now = 1_765_000_000_000
-    mockLatestAnthropicSnap = {
-      fetchedAt: now - 5_000,
-      source: "probe",
-      status: "allowed_warning",
-      representativeClaim: "seven_day",
-      fiveHour: { utilization: 0.4, resetAt: now + 3_600_000, status: "ok" },
-      sevenDay: { utilization: 0.99, resetAt: now + 86_400_000, status: "crit" },
-      fallbackPercentage: null,
-      overageDisabledReason: null,
-      rawHeaders: {},
-    }
+    mockAnthropicSnaps = [
+      {
+        accountId: "acc-anth",
+        fetchedAt: now - 5_000,
+        source: "probe",
+        status: "allowed_warning",
+        representativeClaim: "seven_day",
+        fiveHour: { utilization: 0.4, resetAt: now + 3_600_000, status: "ok" },
+        sevenDay: { utilization: 0.99, resetAt: now + 86_400_000, status: "crit" },
+        fallbackPercentage: null,
+        overageDisabledReason: null,
+        rawHeaders: {},
+      },
+    ]
     const load = async () =>
       ({
         subscriptionSettings: {
@@ -532,6 +570,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
 
     const decision = await enforceCostBudget({
       providerId: "anthropic",
+      providerAccountId: "acc-anth",
       modelId: "claude-sonnet-5-5",
       loadSettings: load,
       now,
@@ -683,17 +722,20 @@ describe("official quota soft-brake in enforceCostBudget", () => {
       },
     ]
     // Live response header (5s ago) reports 97% 5h session!
-    mockLatestAnthropicSnap = {
-      fetchedAt: now - 5_000,
-      source: "headers",
-      status: "allowed_warning",
-      representativeClaim: "five_hour",
-      fiveHour: { utilization: 0.97, resetAt: reset5h, status: "crit" },
-      sevenDay: { utilization: 0.5, resetAt: reset7d, status: "ok" },
-      fallbackPercentage: null,
-      overageDisabledReason: null,
-      rawHeaders: {},
-    }
+    mockAnthropicSnaps = [
+      {
+        accountId: "acc-anth",
+        fetchedAt: now - 5_000,
+        source: "headers",
+        status: "allowed_warning",
+        representativeClaim: "five_hour",
+        fiveHour: { utilization: 0.97, resetAt: reset5h, status: "crit" },
+        sevenDay: { utilization: 0.5, resetAt: reset7d, status: "ok" },
+        fallbackPercentage: null,
+        overageDisabledReason: null,
+        rawHeaders: {},
+      },
+    ]
     const load = async () =>
       ({
         subscriptionSettings: {
@@ -715,6 +757,79 @@ describe("official quota soft-brake in enforceCostBudget", () => {
       windowId: "five_hour",
       utilizationPct: 97,
     })
+  })
+
+  describe("a reading only counts for the account it names", () => {
+    const now = 1_765_000_000_000
+    const resetAt = now + 3_600_000
+    const load = async () =>
+      ({ subscriptionSettings: { quotaProtectionEnabled: true } }) as unknown as AppSettings
+    const poll = (accountId: string, usedPct: number) => ({
+      provider: "anthropic",
+      accountId,
+      fetchedAt: now - 60_000,
+      meters: [
+        {
+          id: "session",
+          label: "5h",
+          kind: "window" as const,
+          usedPct,
+          resetAt,
+          status: "ok" as const,
+        },
+      ],
+    })
+    const headers = (accountId: string | undefined, utilization: number) => ({
+      ...(accountId ? { accountId } : {}),
+      fetchedAt: now - 1_000,
+      fiveHour: { utilization, resetAt, status: "" },
+      sevenDay: null,
+    })
+    const send = (providerAccountId?: string) =>
+      enforceCostBudget({
+        providerId: "anthropic",
+        ...(providerAccountId ? { providerAccountId } : {}),
+        loadSettings: load,
+        now,
+      })
+
+    it.each([
+      ["no account", undefined],
+      ["another account", "acc-a"],
+    ])("a newer 99%% reading of %s does not pause an account at 5%%", async (_name, owner) => {
+      mockProviderLimitRows = [poll("acc-b", 5)]
+      mockAnthropicSnaps = [headers(owner, 0.99)]
+      expect((await send("acc-b")).allowed).toBe(true)
+    })
+
+    it.each([
+      ["no account", undefined],
+      ["another account", "acc-a"],
+    ])(
+      "a newer 5%% reading of %s does not let an account at 99%% through",
+      async (_name, owner) => {
+        mockProviderLimitRows = [poll("acc-b", 99)]
+        mockAnthropicSnaps = [headers(owner, 0.05)]
+        expect((await send("acc-b")).quotaProtection).toMatchObject({ utilizationPct: 99 })
+      }
+    )
+
+    it("borrows nobody's reading when no account is known", async () => {
+      mockProviderLimitRows = [poll("acc-a", 99)]
+      mockAnthropicSnaps = [headers("acc-a", 0.99), headers(undefined, 0.99)]
+      expect((await send()).allowed).toBe(true)
+    })
+  })
+
+  it("describes a resolved send by its provider, model and what pays", () => {
+    expect(
+      budgetInputOf({
+        provider: "anthropic",
+        model: "claude-sonnet-5-5",
+        env: { ANTHROPIC_API_KEY: "sk-ant-api03-test" },
+      })
+    ).toEqual({ providerId: "anthropic", modelId: "claude-sonnet-5-5", usesApiKeyAuth: true })
+    expect(budgetInputOf({})).toEqual({})
   })
 
   it("R06: detects pay-as-you-go Anthropic API-key auth and skips OAuth subscription soft-brake", async () => {

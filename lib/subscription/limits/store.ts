@@ -7,6 +7,7 @@ import { getDb } from "@/lib/db/schema"
 import type {
   ProviderLimits,
   ProviderLimitsRow,
+  SubscriptionUsageRow,
 } from "@cognia/plugin-contract/types/subscription/index"
 
 const CAP = 500
@@ -49,4 +50,17 @@ export async function latestLimitsSnapshot(
     .toArray()
   if (rows.length === 0) return null
   return rows.reduce((newest, r) => (r.fetchedAt > newest.fetchedAt ? r : newest))
+}
+
+/**
+ * Newest Claude rate-limit reading captured for this account, or `null`. A
+ * reading that names no account is left out: it may be any account's.
+ */
+export async function latestUsageSnapshot(accountId: string): Promise<SubscriptionUsageRow | null> {
+  const row = await getDb()
+    .subscriptionUsage.orderBy("fetchedAt")
+    .reverse()
+    .filter((candidate) => candidate.accountId === accountId)
+    .first()
+  return row ?? null
 }

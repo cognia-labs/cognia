@@ -4,8 +4,11 @@
 
 import "fake-indexeddb/auto"
 
-import { latestLimitsSnapshot, recordLimitsSnapshot } from "./store"
-import type { ProviderLimits } from "@cognia/plugin-contract/types/subscription/index"
+import { latestLimitsSnapshot, latestUsageSnapshot, recordLimitsSnapshot } from "./store"
+import type {
+  ProviderLimits,
+  SubscriptionUsageRow,
+} from "@cognia/plugin-contract/types/subscription/index"
 import { queryAccountLimits } from "./runner"
 
 import { getDb, __resetDbForTesting } from "@/lib/db/schema"
@@ -113,5 +116,31 @@ describe("latestLimitsSnapshot", () => {
     expect(latest?.fetchedAt).toBe(300)
     // The codex row with the same accountId must not bleed across providers.
     expect(latest?.provider).toBe("anthropic")
+  })
+})
+
+describe("latestUsageSnapshot", () => {
+  const reading = (accountId: string | undefined, fetchedAt: number): SubscriptionUsageRow => ({
+    ...(accountId ? { accountId } : {}),
+    fetchedAt,
+    source: "probe",
+    status: "allowed",
+    representativeClaim: null,
+    fiveHour: null,
+    sevenDay: null,
+    fallbackPercentage: null,
+    overageDisabledReason: null,
+    rawHeaders: {},
+  })
+
+  it("returns the account's newest reading, never another's or an unnamed one", async () => {
+    await getDb().subscriptionUsage.bulkAdd([
+      reading("acc-1", 100),
+      reading("acc-1", 200),
+      reading("acc-2", 300),
+      reading(undefined, 400),
+    ])
+    expect(await latestUsageSnapshot("acc-1")).toMatchObject({ accountId: "acc-1", fetchedAt: 200 })
+    expect(await latestUsageSnapshot("acc-3")).toBeNull()
   })
 })

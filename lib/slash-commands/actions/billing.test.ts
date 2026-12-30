@@ -9,24 +9,10 @@ import { isTauri } from "@/lib/tauri"
 
 // ── Mocks for the data sources the handlers reuse ──────────────────────────
 
-let usageRows: SubscriptionUsageRow[] = []
-let usageThrows = false
 let sessionUsageRows: SessionUsageRow[] = []
 let sessionUsageThrows = false
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
-    subscriptionUsage: {
-      orderBy: () => ({
-        reverse: () => ({
-          limit: () => ({
-            toArray: async () => {
-              if (usageThrows) throw new Error("no dexie")
-              return usageRows
-            },
-          }),
-        }),
-      }),
-    },
     sessionUsage: {
       toArray: async () => {
         if (sessionUsageThrows) throw new Error("no dexie")
@@ -45,10 +31,12 @@ jest.mock("@/lib/tauri", () => ({
 
 const getActiveAccountMock = jest.fn()
 const latestLimitsSnapshotMock = jest.fn()
+const latestUsageSnapshotMock = jest.fn()
 const recordLimitsSnapshotMock = jest.fn()
 const queryAccountLimitsCoalescedMock = jest.fn()
 jest.mock("@/lib/subscription/limits/store", () => ({
   latestLimitsSnapshot: (...a: unknown[]) => latestLimitsSnapshotMock(...a),
+  latestUsageSnapshot: (...a: unknown[]) => latestUsageSnapshotMock(...a),
   recordLimitsSnapshot: (...a: unknown[]) => recordLimitsSnapshotMock(...a),
 }))
 jest.mock("@/lib/subscription/limits/coalesce", () => ({
@@ -95,8 +83,7 @@ function makeCtx(): { ctx: SlashContext; pushed: Pushed[]; openSettings: jest.Mo
 
 beforeEach(() => {
   jest.clearAllMocks()
-  usageRows = []
-  usageThrows = false
+  latestUsageSnapshotMock.mockReset().mockResolvedValue(null)
   sessionUsageRows = []
   sessionUsageThrows = false
   ;(isTauri as jest.Mock).mockReturnValue(true)
@@ -199,22 +186,21 @@ describe("handleUsage", () => {
   })
 
   it("falls back to the passive header sample when no endpoint snapshot exists", async () => {
-    usageRows = [
-      {
-        fetchedAt: NOW,
-        source: "passive",
-        status: "allowed_warning",
-        representativeClaim: "five_hour",
-        fallbackPercentage: 0.2,
-        fiveHour: { utilization: 0.42, resetAt: NOW + 5_100_000 },
-        sevenDay: { utilization: 0.95, resetAt: NOW + 86_400_000 },
-        overageDisabledReason: "spend cap reached",
-        rawHeaders: {},
-      } as unknown as SubscriptionUsageRow,
-    ]
+    latestUsageSnapshotMock.mockResolvedValue({
+      fetchedAt: NOW,
+      source: "passive",
+      status: "allowed_warning",
+      representativeClaim: "five_hour",
+      fallbackPercentage: 0.2,
+      fiveHour: { utilization: 0.42, resetAt: NOW + 5_100_000 },
+      sevenDay: { utilization: 0.95, resetAt: NOW + 86_400_000 },
+      overageDisabledReason: "spend cap reached",
+      rawHeaders: {},
+    } as unknown as SubscriptionUsageRow)
     const { ctx, pushed } = makeCtx()
     await handleUsage(ctx)
     const block = pushed[0] as UsageBlock
+    expect(latestUsageSnapshotMock).toHaveBeenCalledWith("acc-1")
     expect(block.source).toBe("headers")
     expect(block.meters?.find((m) => m.id === "session")?.usedPct).toBe(42)
     expect(block.meters?.find((m) => m.id === "weekly")?.status).toBe("warn")
@@ -263,19 +249,17 @@ describe("handleUsage", () => {
     // reported ONLY by the rate-limit headers. "The endpoint had fresher
     // windows" must not silently become "your org has no overage restriction".
     latestLimitsSnapshotMock.mockResolvedValue(limitsSnapshot())
-    usageRows = [
-      {
-        fetchedAt: NOW - 60_000,
-        source: "passive",
-        status: "allowed",
-        representativeClaim: "seven_day",
-        fallbackPercentage: 0.2,
-        fiveHour: { utilization: 0.1, resetAt: NOW + 3_600_000 },
-        sevenDay: null,
-        overageDisabledReason: "org_level_disabled",
-        rawHeaders: {},
-      } as unknown as SubscriptionUsageRow,
-    ]
+    latestUsageSnapshotMock.mockResolvedValue({
+      fetchedAt: NOW - 60_000,
+      source: "passive",
+      status: "allowed",
+      representativeClaim: "seven_day",
+      fallbackPercentage: 0.2,
+      fiveHour: { utilization: 0.1, resetAt: NOW + 3_600_000 },
+      sevenDay: null,
+      overageDisabledReason: "org_level_disabled",
+      rawHeaders: {},
+    } as unknown as SubscriptionUsageRow)
     const { ctx, pushed } = makeCtx()
     await handleUsage(ctx)
     const block = pushed[0] as UsageBlock
@@ -400,7 +384,7 @@ describe("handleUsage", () => {
   })
 
   it("still pushes a block when the header read throws", async () => {
-    usageThrows = true
+    latestUsageSnapshotMock.mockRejectedValue(new Error("no dexie"))
     const { ctx, pushed } = makeCtx()
     await handleUsage(ctx)
     expect(pushed.length).toBe(1)
