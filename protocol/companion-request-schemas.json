@@ -5364,7 +5364,8 @@
     "connectors_attachment_delete": {
       "type": "object",
       "required": [
-        "cacheKeys"
+        "cacheKeys",
+        "cacheScope"
       ],
       "properties": {
         "cacheKeys": {
@@ -5372,6 +5373,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "cacheScope": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": false
@@ -5379,11 +5384,16 @@
     "connectors_attachment_enforce_budget": {
       "type": "object",
       "required": [
-        "maxTotalBytes"
+        "maxTotalBytes",
+        "cacheScope"
       ],
       "properties": {
         "maxTotalBytes": {
           "type": "integer"
+        },
+        "cacheScope": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": false
@@ -5391,11 +5401,16 @@
     "connectors_attachment_evict_adapter": {
       "type": "object",
       "required": [
-        "adapterId"
+        "adapterId",
+        "cacheScope"
       ],
       "properties": {
         "adapterId": {
           "type": "string"
+        },
+        "cacheScope": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": false
@@ -5405,7 +5420,8 @@
       "required": [
         "adapterId",
         "remoteRef",
-        "sourceUrl"
+        "sourceUrl",
+        "cacheScope"
       ],
       "properties": {
         "adapterId": {
@@ -5426,19 +5442,34 @@
         "ttlMs": {
           "type": "integer",
           "minimum": 0
+        },
+        "cacheScope": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": false
     },
     "connectors_attachment_list": {
-      "type": "object"
+      "type": "object",
+      "required": [
+        "cacheScope"
+      ],
+      "properties": {
+        "cacheScope": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
     },
     "connectors_attachment_read": {
       "type": "object",
       "required": [
         "adapterId",
         "remoteRef",
-        "maxBytes"
+        "maxBytes",
+        "cacheScope"
       ],
       "properties": {
         "adapterId": {
@@ -5449,6 +5480,10 @@
         },
         "maxBytes": {
           "type": "integer"
+        },
+        "cacheScope": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": false
@@ -6620,13 +6655,18 @@
     "connectors_matrix_encrypted_media_fetch": {
       "type": "object",
       "required": [
-        "req"
+        "req",
+        "cacheScope"
       ],
       "properties": {
         "req": {
           "type": "object",
           "additionalProperties": true,
           "example": {}
+        },
+        "cacheScope": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": false
@@ -9835,6 +9875,24 @@
           "minimum": 1,
           "maximum": 100000,
           "description": "Images the device has loaded. The host resolves its entries over the same window, so a key the device holds is a key the host can find."
+        },
+        "trashedAtByKey": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 500,
+          "propertyNames": {
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "description": "Trash timestamps from files_library_list, one per selected key. A changed selection cannot be applied.",
+          "example": {
+            "artifact:sample": 1710000000000
+          }
         }
       },
       "additionalProperties": false
@@ -9925,6 +9983,24 @@
           "minimum": 1,
           "maximum": 100000,
           "description": "Images the device has loaded. The host resolves its entries over the same window, so a key the device holds is a key the host can find."
+        },
+        "trashedAtByKey": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 500,
+          "propertyNames": {
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "description": "Trash timestamps from files_library_list, one per selected key. A changed selection cannot be applied.",
+          "example": {
+            "artifact:sample": 1710000000000
+          }
         }
       },
       "additionalProperties": false

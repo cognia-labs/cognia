@@ -3543,6 +3543,121 @@
       },
       "additionalProperties": false
     },
+    "TaskExecutionDeliverySummary": {
+      "type": "object",
+      "required": ["eventType", "status", "updatedAt", "channels"],
+      "properties": {
+        "eventType": {
+          "type": "string",
+          "enum": ["start", "progress", "complete", "error", "needs-approval", "auto-paused"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unknown", "delivered", "queued", "partial", "failed", "skipped"]
+        },
+        "updatedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resendCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["channel", "eventType", "status", "attempts", "attemptedAt"],
+            "properties": {
+              "channel": {
+                "type": "string",
+                "enum": ["desktop", "toast", "webhook", "im", "none"]
+              },
+              "eventType": {
+                "type": "string",
+                "enum": ["start", "progress", "complete", "error", "needs-approval", "auto-paused"]
+              },
+              "status": {
+                "type": "string",
+                "enum": ["unknown", "delivered", "queued", "failed", "skipped"]
+              },
+              "attempts": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "attemptedAt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "deliveredAt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "httpStatus": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "targetId": {
+                "type": "string"
+              },
+              "outboundJobId": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ResendNotificationOutcome": {
+      "type": "object",
+      "required": ["ok"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "attemptDelivery": {
+          "$ref": "#/$defs/TaskExecutionDeliverySummary"
+        },
+        "delivery": {
+          "$ref": "#/$defs/TaskExecutionDeliverySummary"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "skipReason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ScheduledBackfillPreview": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["scheduledFor", "status"],
+        "properties": {
+          "scheduledFor": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["missing", "failed", "completed", "running"]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "CancelExecutionOutcome": {
       "oneOf": [
         {
@@ -3571,6 +3686,7 @@
                 "already-settled",
                 "requested",
                 "not-owned-here",
+                "task-mismatch",
                 "unsupported-on-remote"
               ]
             },
@@ -8112,9 +8228,15 @@
                 "contactGuard": {
                   "type": "object",
                   "properties": {
-                    "windowMs": { "type": "number" },
-                    "sentAt": { "type": "number" },
-                    "state": { "enum": ["pending", "active", "clearing"] }
+                    "windowMs": {
+                      "type": "number"
+                    },
+                    "sentAt": {
+                      "type": "number"
+                    },
+                    "state": {
+                      "enum": ["pending", "active", "clearing"]
+                    }
                   },
                   "required": ["windowMs", "sentAt", "state"],
                   "additionalProperties": false
@@ -8128,8 +8250,12 @@
         "contactLease": {
           "type": "object",
           "properties": {
-            "windowMs": { "type": "number" },
-            "renewedAt": { "type": "number" }
+            "windowMs": {
+              "type": "number"
+            },
+            "renewedAt": {
+              "type": "number"
+            }
           },
           "required": ["windowMs", "renewedAt"],
           "additionalProperties": false
@@ -8243,6 +8369,94 @@
         "updatedAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "missedSummary": {
+          "type": "object",
+          "required": [
+            "at",
+            "policy",
+            "missedCount",
+            "replayedCount",
+            "expiredCount",
+            "skippedCount"
+          ],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "policy": {
+              "type": "string",
+              "enum": ["skip", "latest", "bounded-all"]
+            },
+            "missedCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "missedCountIsLowerBound": {
+              "type": "boolean"
+            },
+            "replayedCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "expiredCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "skippedCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reason": {
+              "type": "string"
+            },
+            "startAt": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "endAt": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "monitorState": {
+          "type": "object",
+          "properties": {
+            "lastOutputDigest": {
+              "type": "string"
+            },
+            "lastOutputPreview": {
+              "type": "string"
+            },
+            "lastChanged": {
+              "type": "boolean"
+            },
+            "lastChangedAt": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "lastCheckedAt": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "stopConditionMatches": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "monitorRevision": {
+          "type": "string"
+        },
+        "intervalAnchorMs": {
+          "type": "integer"
+        },
+        "definitionRevision": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -8341,6 +8555,15 @@
         },
         "backend": {
           "type": "string"
+        },
+        "desiredEnabled": {
+          "type": "boolean"
+        },
+        "confirmedEnabled": {
+          "type": "boolean"
+        },
+        "syncError": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -8388,6 +8611,7 @@
         "provider-diagnostics-refresh",
         "conversation-auto-archive",
         "files-trash-purge",
+        "attachment-upload-cleanup",
         "harness-evolution-sweep"
       ]
     },
@@ -8765,6 +8989,22 @@
           "items": {
             "$ref": "#/$defs/TaskExecutionPhase"
           }
+        },
+        "delivery": {
+          "$ref": "#/$defs/TaskExecutionDeliverySummary"
+        },
+        "originExecutionId": {
+          "type": "string"
+        },
+        "runRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "monitorRevision": {
+          "type": "string"
+        },
+        "backfillBatchId": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -8833,7 +9073,45 @@
         },
         "catchupWindowMs": {
           "type": "integer"
+        },
+        "queueRetentionMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missedRunPolicy": {
+          "type": "string",
+          "enum": ["skip", "latest", "bounded-all"]
+        },
+        "stopCondition": {
+          "type": "object",
+          "required": ["mode"],
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": ["output-changed", "output-matches", "on-success"]
+            },
+            "pattern": {
+              "type": "string"
+            },
+            "matchCount": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
         }
+      },
+      "additionalProperties": false
+    },
+    "ScheduledRunSnapshot": {
+      "type": "object",
+      "required": ["revision", "rows"],
+      "properties": {
+        "revision": { "type": "string", "minLength": 1 },
+        "baseRevision": { "type": "string", "minLength": 1 },
+        "nextOffset": { "type": "integer", "minimum": 1 },
+        "rows": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/TaskExecution" } },
+        "removedIds": { "type": "array", "maxItems": 200, "items": { "type": "string" } }
       },
       "additionalProperties": false
     },
@@ -8931,6 +9209,9 @@
             }
           },
           "additionalProperties": false
+        },
+        "notifyOnlyOnChange": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -9015,6 +9296,25 @@
         },
         "jitterMs": {
           "type": "integer"
+        },
+        "excludedDates": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "nextRunOverride": {
+          "type": "object",
+          "required": ["runAt"],
+          "properties": {
+            "runAt": {
+              "type": "string"
+            },
+            "replacesSlot": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -23865,6 +24165,33 @@
         }
       },
       "additionalProperties": false
+    },
+    "scheduled_task_run_snapshot": {
+      "$ref": "#/$defs/ScheduledRunSnapshot"
+    },
+    "scheduled_task_get_run": {
+      "$ref": "#/$defs/TaskExecutionOrNull"
+    },
+    "scheduled_task_preview_backfill": {
+      "$ref": "#/$defs/ScheduledBackfillPreview"
+    },
+    "scheduled_task_skip_next": {
+      "$ref": "#/$defs/ScheduledTaskOrNull"
+    },
+    "scheduled_task_reschedule_next": {
+      "$ref": "#/$defs/ScheduledTaskOrNull"
+    },
+    "scheduled_task_resend_notification": {
+      "$ref": "#/$defs/ResendNotificationOutcome"
+    },
+    "scheduled_task_cancel_bound_run": {
+      "$ref": "#/$defs/CancelExecutionOutcome"
+    },
+    "scheduled_task_commit_import": {
+      "$ref": "#/$defs/ScheduledTaskImportResult"
+    },
+    "scheduled_task_backfill_batch": {
+      "$ref": "#/$defs/TaskExecutionList"
     },
     "scheduled_task_backfill": {
       "$ref": "#/$defs/TaskExecutionList"

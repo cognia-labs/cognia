@@ -287,6 +287,11 @@
     "sandbox_snapshot_create",
     "sandbox_snapshot_fork",
     "sandbox_snapshot_restore",
+    "scheduled_task_skip_next",
+    "scheduled_task_reschedule_next",
+    "scheduled_task_resend_notification",
+    "scheduled_task_commit_import",
+    "scheduled_task_backfill_batch",
     "scheduled_task_backfill",
     "scheduled_task_create",
     "scheduled_task_emit_event",
@@ -828,8 +833,24 @@
       "reason": "Opens the desktop's own overlay so a person can pick a screen region; not a user process, agent, PTY, workflow or plugin program."
     },
     {
+      "arm": "scheduled_task_cancel_bound_run",
+      "reason": "Stops, removes or cancels existing work/artifacts; does not start execution (cleanup remains available)."
+    },
+    {
       "arm": "scheduled_task_cancel_run",
       "reason": "Stops, removes or cancels existing work/artifacts; does not start execution (cleanup remains available)."
+    },
+    {
+      "arm": "scheduled_task_run_snapshot",
+      "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
+    },
+    {
+      "arm": "scheduled_task_get_run",
+      "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
+    },
+    {
+      "arm": "scheduled_task_preview_backfill",
+      "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
     },
     {
       "arm": "scheduled_task_runs",

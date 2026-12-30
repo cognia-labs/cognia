@@ -239,19 +239,28 @@ pub(super) const COMMANDS: &[&str] = &[
     "scheduled_task_list",
     "scheduled_task_get",
     "scheduled_task_runs",
+    "scheduled_task_preview_backfill",
+    "scheduled_task_run_snapshot",
+    "scheduled_task_get_run",
     "scheduled_task_statistics",
     "scheduled_task_upcoming",
     "scheduled_task_export",
     "scheduled_task_create",
     "scheduled_task_update",
+    "scheduled_task_reschedule_next",
+    "scheduled_task_skip_next",
     "scheduled_task_delete",
     "scheduled_task_pause",
     "scheduled_task_resume",
     "scheduled_task_contact_lease",
     "scheduled_task_run_now",
     "scheduled_task_cancel_run",
+    "scheduled_task_cancel_bound_run",
     "scheduled_task_backfill",
+    "scheduled_task_backfill_batch",
+    "scheduled_task_resend_notification",
     "scheduled_task_import",
+    "scheduled_task_commit_import",
     "scheduled_task_cleanup",
     "scheduled_task_emit_event",
     "workflow_step_result",
@@ -1183,19 +1192,28 @@ pub(super) async fn dispatch(
         | "scheduled_task_list"
         | "scheduled_task_get"
         | "scheduled_task_runs"
+        | "scheduled_task_preview_backfill"
+        | "scheduled_task_run_snapshot"
+        | "scheduled_task_get_run"
         | "scheduled_task_statistics"
         | "scheduled_task_upcoming"
         | "scheduled_task_export"
         | "scheduled_task_create"
         | "scheduled_task_update"
+        | "scheduled_task_reschedule_next"
+        | "scheduled_task_skip_next"
         | "scheduled_task_delete"
         | "scheduled_task_pause"
         | "scheduled_task_resume"
         | "scheduled_task_contact_lease"
         | "scheduled_task_run_now"
         | "scheduled_task_cancel_run"
+        | "scheduled_task_cancel_bound_run"
         | "scheduled_task_backfill"
+        | "scheduled_task_backfill_batch"
+        | "scheduled_task_resend_notification"
         | "scheduled_task_import"
+        | "scheduled_task_commit_import"
         | "scheduled_task_cleanup"
         | "scheduled_task_emit_event"
         // ADR-0061 — HITL approval gate; respond gets callerDeviceId
@@ -2250,6 +2268,95 @@ mod tests {
                 "{name} must use its canonical desktop-write dispatch arm"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn paired_scheduler_commands_reach_the_scheduler_dispatcher() {
+        use cognia_companion::ws_bridge::{self, test_support};
+
+        let _slot = test_support::lock_slot().await;
+        test_support::clear_socket_for_testing();
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                test_support::clear_socket_for_testing();
+            }
+        }
+        let _cleanup = Cleanup;
+        let state = super::super::tests::test_state();
+        let host = crate::headless::HeadlessServices::stub_for_tests();
+        let mut socket = test_support::install_socket_for_testing(&state);
+        for command in [
+            "scheduled_task_run_snapshot",
+            "scheduled_task_get_run",
+            "scheduled_task_preview_backfill",
+            "scheduled_task_skip_next",
+            "scheduled_task_reschedule_next",
+            "scheduled_task_resend_notification",
+            "scheduled_task_cancel_bound_run",
+            "scheduled_task_commit_import",
+            "scheduled_task_backfill_batch",
+        ] {
+            assert!(COMMANDS.contains(&command));
+            assert!(!waitpoint_command_needs_ts_authority(command, true));
+            let version = json!({
+                "id": "scheduled", "definitionRevision": "approved",
+                "updatedAt": "2026-11-01T00:00:00.000Z"
+            });
+            let instant = "2026-12-01T00:00:00.000Z";
+            let args = match command {
+                "scheduled_task_run_snapshot" => json!({"limit": 200, "since": 100}),
+                "scheduled_task_get_run" => json!({"runId":"execution"}),
+                "scheduled_task_preview_backfill" | "scheduled_task_backfill_batch" => json!({
+                    "taskId": "scheduled", "start": instant, "end": "2026-12-02T00:00:00.000Z",
+                    "expectedTask": version, "reprocess":"all"
+                }),
+                "scheduled_task_reschedule_next" => json!({"taskId":"scheduled","runAt":instant}),
+                "scheduled_task_commit_import" => json!({
+                    "mode":"replace", "expectedTaskVersions":[version],
+                    "data":{"version":1, "tasks":[]}
+                }),
+                "scheduled_task_skip_next" => json!({"taskId":"scheduled"}),
+                _ => json!({"taskId":"scheduled","runId":"execution"}),
+            };
+            let reply = json!({"reply":command});
+            let receive = async {
+                let frame = socket.recv().await.expect("scheduler request");
+                let axum::extract::ws::Message::Text(text) = frame else {
+                    panic!("expected a scheduler event");
+                };
+                let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                let request = &frame["payload"];
+                assert_eq!(request["command"], command);
+                assert_eq!(request["payload"], args);
+                ws_bridge::writes_bridge(&state).resolve(
+                    cognia_companion::desktop_writes_bridge::DesktopWriteResponse {
+                        request_id: request["requestId"].as_str().unwrap().to_owned(),
+                        result: Some(reply.clone()),
+                        error: None,
+                    },
+                );
+            };
+            let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                let (result, _) = tokio::join!(
+                    dispatch(
+                        command,
+                        args.clone(),
+                        &state,
+                        &host,
+                        "scheduler-client",
+                        Some("tenant"),
+                        Some("device")
+                    ),
+                    receive
+                );
+                result
+            })
+            .await
+            .unwrap_or_else(|_| panic!("missing bridge request for {command}"));
+            assert_eq!(result.unwrap(), reply);
+        }
+        assert!(socket.try_recv().is_err());
     }
 
     #[test]

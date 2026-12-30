@@ -2027,24 +2027,47 @@ async fn headless_node_plugin_exchange_rejects_stale_generations() {
 #[tokio::test]
 async fn attachment_upkeep_arms_take_the_camel_case_shape_the_brain_sends() {
     let state = test_state();
+    for (name, args) in [
+        ("connectors_attachment_list", json!({})),
+        ("connectors_attachment_list", json!({"cacheScope":""})),
+        ("connectors_attachment_delete", json!({"cacheKeys":[]})),
+    ] {
+        let (status, _) = dispatch(
+            name,
+            args,
+            &state,
+            &headless_host(),
+            "brain-local",
+            Some(ACCOUNT_ID),
+            Some("service"),
+        )
+        .await
+        .expect_err("unscoped cache access must be rejected");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+    }
 
     // An empty key list is a provable no-op — nothing on disk is read or
     // written — so this pins the arm and its `cacheKeys` alias without
     // depending on what the cache directory happens to hold.
-    let report = dispatch(
-        "connectors_attachment_delete",
-        json!({ "cacheKeys": [] }),
-        &state,
-        &headless_host(),
-        "brain-local",
-        Some(ACCOUNT_ID),
-        Some("service"),
-    )
-    .await
-    .expect("the delete arm must be reachable");
-    assert_eq!(report["deleted"], json!([]));
-    assert_eq!(report["failed"], json!([]));
-    assert_eq!(report["freedBytes"], 0);
+    for args in [
+        json!({ "cacheKeys": [], "cacheScope": "test-actor" }),
+        json!({ "cache_keys": [], "cache_scope": "test-actor" }),
+    ] {
+        let report = dispatch(
+            "connectors_attachment_delete",
+            args,
+            &state,
+            &headless_host(),
+            "brain-local",
+            Some(ACCOUNT_ID),
+            Some("service"),
+        )
+        .await
+        .expect("the delete arm must be reachable");
+        assert_eq!(report["deleted"], json!([]));
+        assert_eq!(report["failed"], json!([]));
+        assert_eq!(report["freedBytes"], 0);
+    }
 
     // The remaining two mutate the cache directory, so assert only that the
     // argument they require reaches the arm: a 400 is raised inside the arm,
@@ -2067,6 +2090,41 @@ async fn attachment_upkeep_arms_take_the_camel_case_shape_the_brain_sends() {
         .expect_err("a missing required argument must be rejected by the arm");
         assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
     }
+}
+
+#[tokio::test]
+async fn attachment_upkeep_uses_the_selected_host_root_with_a_shared_account_name() {
+    let state = test_state();
+    let first = headless_host();
+    let second = headless_host();
+    let root = first.data_dir.join("connectors");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("cache"), b"not a directory").unwrap();
+    let request = json!({"cacheScope":"local_acct_a"});
+    let other = dispatch(
+        "connectors_attachment_list",
+        request.clone(),
+        &state,
+        &second,
+        "brain-local",
+        Some(ACCOUNT_ID),
+        Some("service"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(other, json!([]));
+    let (status, _) = dispatch(
+        "connectors_attachment_list",
+        request,
+        &state,
+        &first,
+        "brain-local",
+        Some(ACCOUNT_ID),
+        Some("service"),
+    )
+    .await
+    .expect_err("the selected cache root is unavailable");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 /// The listing is read by every housekeeping cycle to find orphaned blobs, so

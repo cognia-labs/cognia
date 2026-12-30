@@ -113,6 +113,25 @@
       "next": ["2027-01-01T00:00:00Z", "2028-01-01T00:00:00Z", "2029-01-01T00:00:00Z"]
     },
     {
+      "name": "reject dates outside all selected months",
+      "expression": "0 0 31 2,4 *",
+      "from": "2026-01-01T00:00:00Z",
+      "reject": true
+    },
+    {
+      "name": "reject impossible February",
+      "expression": "0 0 31 2 *",
+      "from": "2026-01-01T00:00:00Z",
+      "reject": true
+    },
+    {
+      "name": "leap day remains reachable",
+      "expression": "0 0 29 2 *",
+      "timezone": "UTC",
+      "from": "2026-01-01T00:00:00Z",
+      "next": ["2028-02-29T00:00:00Z", "2032-02-29T00:00:00Z", "2036-02-29T00:00:00Z"]
+    },
+    {
       "name": "spring gap skips absent wall time",
       "expression": "30 2 * * *",
       "timezone": "America/New_York",
@@ -132,6 +151,34 @@
       "timezone": "America/New_York",
       "from": "2026-11-01T06:00:00Z",
       "next": ["2026-11-01T06:30:00Z", "2026-11-02T06:30:00Z", "2026-11-03T06:30:00Z"]
+    },
+    {
+      "name": "secondly schedule keeps a single pass through a repeated hour",
+      "expression": "* * * * * *",
+      "timezone": "America/New_York",
+      "from": "2026-11-01T05:59:58Z",
+      "next": ["2026-11-01T05:59:59Z", "2026-11-01T07:00:00Z", "2026-11-01T07:00:01Z"]
+    },
+    {
+      "name": "half-hour overlap keeps the first local time",
+      "expression": "15,45 1,2 * * *",
+      "timezone": "Australia/Lord_Howe",
+      "from": "2026-04-04T13:30:00Z",
+      "next": ["2026-04-04T14:15:00Z", "2026-04-04T14:45:00Z", "2026-04-04T15:45:00Z"]
+    },
+    {
+      "name": "hourly schedule crosses a half-hour overlap",
+      "expression": "0 * * * *",
+      "timezone": "Australia/Lord_Howe",
+      "from": "2026-04-04T14:02:00Z",
+      "next": ["2026-04-04T15:30:00Z", "2026-04-04T16:30:00Z", "2026-04-04T17:30:00Z"]
+    },
+    {
+      "name": "half-hour spring gap skips nonexistent minutes",
+      "expression": "15,45 1,2 * * *",
+      "timezone": "Australia/Lord_Howe",
+      "from": "2026-10-03T14:00:00Z",
+      "next": ["2026-10-03T14:45:00Z", "2026-10-03T15:15:00Z", "2026-10-03T15:45:00Z"]
     },
     {
       "name": "spring offset change",

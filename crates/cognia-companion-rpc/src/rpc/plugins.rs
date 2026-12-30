@@ -506,74 +506,48 @@ pub(super) async fn dispatch(
             // The version the caller reviewed; a transaction staged at any
             // other is refused before the installed package is touched.
             let expected_version: String = required(&args, "expectedVersion")?;
+            let committed =
+                cognia_plugin_runtime::marketplace::plugin_commit_staged_update_for_state(
+                    host.plugin_runtime(),
+                    plugin_id,
+                    transaction_id,
+                    expected_version,
+                )
+                .await
+                .map_err(|error| RpcError::internal(error.to_string()))?;
             if let Some(services) = host.headless() {
-                let committed =
-                    cognia_plugin_runtime::marketplace::commit_reviewed_staged_update_for_state(
-                        services.plugin_runtime.as_ref(),
-                        &plugin_id,
-                        &transaction_id,
-                        &expected_version,
-                    )
-                    .map_err(|error| RpcError::internal(error.to_string()))?;
                 services.event_bus.publish(
                     "plugin://runtime-changed".to_string(),
                     serde_json::json!({
                         "action": "updated",
-                        "pluginId": plugin_id,
+                        "pluginId": committed.plugin_id,
                         "accountId": tenant_id,
                     }),
                 );
-                return to_json(committed);
             }
-            let state = host.plugin_runtime();
-            cognia_plugin_runtime::marketplace::commit_reviewed_staged_update_for_state(
-                state,
-                &plugin_id,
-                &transaction_id,
-                &expected_version,
-            )
-            .map_err(|error| RpcError::internal(error.to_string()))
-            .and_then(to_json)
+            to_json(committed)
         }
         "plugin_discard_staged_update" => {
             let plugin_id: String = required(&args, "pluginId")?;
             let transaction_id: String = required(&args, "transactionId")?;
-            if let Some(services) = host.headless() {
-                return cognia_plugin_runtime::marketplace::discard_staged_update_for_state(
-                    services.plugin_runtime.as_ref(),
-                    &plugin_id,
-                    &transaction_id,
-                )
-                .map(|_| Value::Null)
-                .map_err(|error| RpcError::internal(error.to_string()));
-            }
-            let state = host.plugin_runtime();
-            cognia_plugin_runtime::marketplace::discard_staged_update_for_state(
-                state,
-                &plugin_id,
-                &transaction_id,
+            cognia_plugin_runtime::marketplace::plugin_discard_staged_update_for_state(
+                host.plugin_runtime(),
+                plugin_id,
+                transaction_id,
             )
+            .await
             .map(|_| Value::Null)
             .map_err(|error| RpcError::internal(error.to_string()))
         }
         "plugin_finalize_staged_update" => {
             let plugin_id: String = required(&args, "pluginId")?;
             let transaction_id: String = required(&args, "transactionId")?;
-            if let Some(services) = host.headless() {
-                return cognia_plugin_runtime::marketplace::finalize_staged_update_for_state(
-                    services.plugin_runtime.as_ref(),
-                    &plugin_id,
-                    &transaction_id,
-                )
-                .map(|_| Value::Null)
-                .map_err(|error| RpcError::internal(error.to_string()));
-            }
-            let state = host.plugin_runtime();
-            cognia_plugin_runtime::marketplace::finalize_staged_update_for_state(
-                state,
-                &plugin_id,
-                &transaction_id,
+            cognia_plugin_runtime::marketplace::plugin_finalize_staged_update_for_state(
+                host.plugin_runtime(),
+                plugin_id,
+                transaction_id,
             )
+            .await
             .map(|_| Value::Null)
             .map_err(|error| RpcError::internal(error.to_string()))
         }
@@ -2022,6 +1996,61 @@ mod tests {
             );
         }
         assert!(socket.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn staged_package_commands_share_the_service_runtime_and_reviewed_version() {
+        let state = super::super::tests::test_state();
+        let host = crate::headless::HeadlessServices::stub_for_tests();
+        let call = |command: &'static str, args: Value| {
+            dispatch(
+                command,
+                args,
+                &state,
+                &host,
+                "phone",
+                Some("acct"),
+                Some("service"),
+                ExecutionPlane::Network,
+            )
+        };
+        let source = tempfile::tempdir().unwrap();
+        let id = "demo.staged";
+        let manifest = serde_json::json!({
+            "id": id, "version": "1.0.0", "type": "frontend", "main": "index.js"
+        });
+        std::fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        let stage = |bytes: &[u8]| {
+            std::fs::write(source.path().join("index.js"), bytes).unwrap();
+            let staged = cognia_plugin_runtime::marketplace::stage_local_tree_for_state(
+                &host.plugin_runtime,
+                source.path(),
+                &manifest,
+            )
+            .unwrap();
+            serde_json::json!({
+                "pluginId": id, "transactionId": staged.transaction_id, "expectedVersion": "1.0.0"
+            })
+        };
+        let first = stage(b"first");
+        let mut wrong = first.clone();
+        wrong["expectedVersion"] = Value::String("2.0.0".into());
+        let target = host.plugin_runtime.plugin_dir(id).join("index.js");
+        assert!(call("plugin_commit_staged_update", wrong).await.is_err());
+        assert!(!target.exists());
+        let committed = call("plugin_commit_staged_update", first.clone())
+            .await
+            .unwrap();
+        assert_eq!(committed["pluginId"], id);
+        assert_eq!(committed["version"], "1.0.0");
+        call("plugin_finalize_staged_update", first).await.unwrap();
+        let next = stage(b"next");
+        call("plugin_commit_staged_update", next.clone())
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"next");
+        call("plugin_discard_staged_update", next).await.unwrap();
+        assert_eq!(std::fs::read(target).unwrap(), b"first");
     }
 
     #[tokio::test]

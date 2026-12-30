@@ -747,6 +747,15 @@ pub(super) fn workflow_state(
     })
 }
 
+fn attachment_cache(
+    host: &dyn crate::rpc_host::RpcHost,
+    scope: String,
+) -> Result<cognia_connectors::attachments::AttachmentCache, (StatusCode, Json<RpcError>)> {
+    let data_dir = host.cognia_data_dir().map_err(RpcError::internal)?;
+    cognia_connectors::attachments::AttachmentCache::new(&data_dir, scope)
+        .map_err(RpcError::malformed)
+}
+
 pub(super) async fn dispatch(
     name: &str,
     args: Value,
@@ -2565,11 +2574,11 @@ pub(super) async fn dispatch(
             // "never expires, LRU only". Both must reach the cache, so this
             // stays an Option rather than being defaulted here.
             let ttl_ms: Option<u64> = optional_aliased(&args, "ttl_ms", "ttlMs")?;
-            let attachment = cognia_connectors::attachments::fetch_attachment(
-                adapter_id, remote_ref, source_url, headers, ttl_ms,
-            )
-            .await
-            .map_err(RpcError::internal)?;
+            let scope = required_aliased(&args, "cache_scope", "cacheScope")?;
+            let attachment = attachment_cache(host, scope)?
+                .fetch_attachment(adapter_id, remote_ref, source_url, headers, ttl_ms)
+                .await
+                .map_err(RpcError::internal)?;
             to_json(attachment)
         }
 
@@ -2579,68 +2588,51 @@ pub(super) async fn dispatch(
             let adapter_id: String = required_aliased(&args, "adapter_id", "adapterId")?;
             let remote_ref: String = required_aliased(&args, "remote_ref", "remoteRef")?;
             let max_bytes: u64 = required_aliased(&args, "max_bytes", "maxBytes")?;
-            let bytes = cognia_connectors::attachments::read_attachment_base64(
-                &adapter_id,
-                &remote_ref,
-                max_bytes,
-            )
-            .map_err(RpcError::internal)?;
+            let scope = required_aliased(&args, "cache_scope", "cacheScope")?;
+            let bytes = attachment_cache(host, scope)?
+                .read_attachment_base64(adapter_id, remote_ref, max_bytes)
+                .await
+                .map_err(RpcError::internal)?;
             to_json(bytes)
         }
 
-        // Cache upkeep — the sweep `lib/connectors/housekeeping-scheduler.ts`
-        // runs every cycle. Deliberately NOT gated on `host.headless()` the way
-        // the two arms above are: `cognia_connectors::attachments` resolves its
-        // directory from `dirs::data_dir()` and takes no host handle — the
-        // desktop `#[tauri::command]` wrappers call these very functions with no
-        // AppHandle — so refusing a desktop host would deny a request it is
-        // perfectly able to serve. Reach is already bounded by
-        // SERVICE_ONLY_COMMANDS: only a loopback service token arrives here.
-        //
-        // Each helper walks and rewrites the cache directory synchronously, so
-        // it runs on the blocking pool rather than stalling the reactor — the
-        // same shape the Tauri wrappers use.
+        // Upkeep is service-only on both desktop and headless hosts.
         "connectors_attachment_list" => {
-            let entries =
-                tokio::task::spawn_blocking(cognia_connectors::attachments::list_attachments)
-                    .await
-                    .map_err(|error| {
-                        RpcError::internal(format!("attachment list task failed: {error}"))
-                    })?
-                    .map_err(RpcError::internal)?;
+            let scope = required_aliased(&args, "cache_scope", "cacheScope")?;
+            let entries = attachment_cache(host, scope)?
+                .list_attachments()
+                .await
+                .map_err(RpcError::internal)?;
             to_json(entries)
         }
 
         "connectors_attachment_delete" => {
-            let cache_keys: Vec<String> = required_aliased(&args, "cache_keys", "cacheKeys")?;
-            let report = tokio::task::spawn_blocking(move || {
-                cognia_connectors::attachments::delete_attachments(cache_keys)
-            })
-            .await
-            .map_err(|error| RpcError::internal(format!("attachment delete task failed: {error}")))?
-            .map_err(RpcError::internal)?;
+            let cache_keys = required_aliased(&args, "cache_keys", "cacheKeys")?;
+            let scope = required_aliased(&args, "cache_scope", "cacheScope")?;
+            let report = attachment_cache(host, scope)?
+                .delete_attachments(cache_keys)
+                .await
+                .map_err(RpcError::internal)?;
             to_json(report)
         }
 
         "connectors_attachment_evict_adapter" => {
-            let adapter_id: String = required_aliased(&args, "adapter_id", "adapterId")?;
-            let report = tokio::task::spawn_blocking(move || {
-                cognia_connectors::attachments::evict_adapter_attachments(&adapter_id)
-            })
-            .await
-            .map_err(|error| RpcError::internal(format!("attachment evict task failed: {error}")))?
-            .map_err(RpcError::internal)?;
+            let adapter_id = required_aliased(&args, "adapter_id", "adapterId")?;
+            let scope = required_aliased(&args, "cache_scope", "cacheScope")?;
+            let report = attachment_cache(host, scope)?
+                .evict_adapter_attachments(adapter_id)
+                .await
+                .map_err(RpcError::internal)?;
             to_json(report)
         }
 
         "connectors_attachment_enforce_budget" => {
-            let max_total_bytes: u64 = required_aliased(&args, "max_total_bytes", "maxTotalBytes")?;
-            let report = tokio::task::spawn_blocking(move || {
-                cognia_connectors::attachments::enforce_cache_budget(max_total_bytes)
-            })
-            .await
-            .map_err(|error| RpcError::internal(format!("attachment budget task failed: {error}")))?
-            .map_err(RpcError::internal)?;
+            let max_total_bytes = required_aliased(&args, "max_total_bytes", "maxTotalBytes")?;
+            let scope = required_aliased(&args, "cache_scope", "cacheScope")?;
+            let report = attachment_cache(host, scope)?
+                .enforce_cache_budget(max_total_bytes)
+                .await
+                .map_err(RpcError::internal)?;
             to_json(report)
         }
 
@@ -2809,7 +2801,9 @@ pub(super) async fn dispatch(
                 .ok_or_else(|| RpcError::headless_host_required(name))?;
             let req: cognia_connectors::types::MatrixEncryptedMediaFetchRequest =
                 required(&args, "req")?;
-            let response = cognia_connectors::attachments::fetch_matrix_encrypted_attachment(req)
+            let scope = required_aliased(&args, "cache_scope", "cacheScope")?;
+            let response = attachment_cache(host, scope)?
+                .fetch_matrix_encrypted_attachment(req)
                 .await
                 .map_err(RpcError::internal)?;
             to_json(response)
