@@ -445,6 +445,24 @@ describe("createPlatformStreamingFetch off Tauri", () => {
     expect(cancelled).toHaveBeenCalled()
   })
 
+  it("passes on a 204 although Chromium gives it a body", async () => {
+    mockIsTauri.mockReturnValue(false)
+    const cancelled = jest.fn()
+    const source = Object.defineProperty(new Response(null, { status: 204 }), "body", {
+      value: new ReadableStream({ cancel: cancelled }),
+    })
+    globalThis.fetch = jest.fn(async () => source) as unknown as typeof globalThis.fetch
+
+    const response = await createPlatformStreamingFetch()("https://api.example.com/done", {
+      method: "POST",
+      readTimeout: 1_000,
+    })
+
+    expect(response.status).toBe(204)
+    expect(response.body).toBeNull()
+    expect(cancelled).toHaveBeenCalled()
+  })
+
   it("honours the injected shell probe instead of the ambient one", async () => {
     mockIsTauri.mockReturnValue(true)
     const platformFetch = jest.fn().mockResolvedValue(new Response("browser"))

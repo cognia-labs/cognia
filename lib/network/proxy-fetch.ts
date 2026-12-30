@@ -159,9 +159,14 @@ export function describeResponse(
  * answered, whether it redirected, its type and the timing measured for it.
  * None of these can be passed to the `Response` constructor, so a wrapper that
  * calls it directly loses them.
+ *
+ * Chromium hands out a stream for a 204 as well, which the constructor refuses,
+ * so a reply whose status allows no body never gets one here.
  */
 export function responseWithBody(source: Response, body: BodyInit | null): Response {
-  const copy = new Response(body, {
+  const bodyless = isBodylessResponse(source)
+  if (bodyless && body instanceof ReadableStream) void body.cancel().catch(() => undefined)
+  const copy = new Response(bodyless ? null : body, {
     status: source.status,
     statusText: source.statusText,
     headers: source.headers,
