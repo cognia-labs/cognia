@@ -54,27 +54,40 @@ fn locate_from(
     Ok(checkout)
 }
 
-/// Everything `agent-host.mjs` needs on disk before it can boot. The static
-/// imports at the top of that file plus the dependency tree; a directory that
-/// has the entry but not these is a torn copy, not a sidecar.
-pub const REQUIRED_SIDECAR_ENTRIES: &[&str] =
-    &["agent-host.mjs", "package.json", "src", "node_modules"];
+/// What every sidecar directory holds, in a checkout and in a package alike.
+const REQUIRED_SIDECAR_ENTRIES: &[&str] = &["agent-host.mjs", "package.json", "node_modules"];
 
-/// The first required entry `dir` lacks, or `None` when the directory is a
-/// complete sidecar.
-fn missing_sidecar_entry(dir: &Path) -> Option<&'static str> {
-    REQUIRED_SIDECAR_ENTRIES
+/// The first thing `dir` lacks to boot `agent-host.mjs`, or `None` when it is a
+/// complete sidecar: a directory that has the entry but not what the entry
+/// imports is a torn copy, not a sidecar.
+///
+/// The imports are read from the entry itself because the two layouts differ: a
+/// checkout's reaches into `src/`, a package's is a shim over one bundled file.
+fn missing_sidecar_entry(dir: &Path) -> Option<String> {
+    if let Some(missing) = REQUIRED_SIDECAR_ENTRIES
         .iter()
-        .copied()
         .find(|entry| !dir.join(entry).exists())
+    {
+        return Some((*missing).to_string());
+    }
+    let Ok(entry) = std::fs::read_to_string(dir.join("agent-host.mjs")) else {
+        return Some("agent-host.mjs".to_string());
+    };
+    entry
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|specifier| specifier.strip_prefix("./"))
+        .find(|module| !dir.join(module).is_file())
+        .map(str::to_string)
 }
 
 /// Resolve either an explicitly remapped `sidecar/` resource or Tauri's
 /// encoded destination for config entries that begin with `../sidecar`.
 /// Tauri replaces each parent component with `_up_` in array-form resources.
 ///
-/// A candidate that has an entry file but is missing any of
-/// [`REQUIRED_SIDECAR_ENTRIES`] is a torn staging copy and is skipped with a
+/// A candidate that has an entry file but lacks what [`missing_sidecar_entry`]
+/// looks for is a torn staging copy and is skipped with a
 /// warning, so the caller falls through to the next location instead of
 /// spawning a Node process that exits on its first `import`.
 fn packaged_sidecar_dir(resource_dir: &Path) -> Option<PathBuf> {
@@ -124,16 +137,20 @@ mod tests {
         assert!(sidecar.join("node_modules").is_dir());
     }
 
-    /// Lay down every entry a complete sidecar directory must have.
+    /// The entry `scripts/build/stage-tauri-sidecar.mjs` writes into a package.
+    const PACKAGED_ENTRY: &str = concat!(
+        "// Thin entry shim sharing bundled agent-host-core.mjs.\n",
+        "export * from \"./agent-host-core.mjs\"\n",
+        "import { runAgentHostEntry } from \"./agent-host-core.mjs\"\n",
+        "runAgentHostEntry(import.meta.url)\n",
+    );
+
+    /// Lay down a complete packaged sidecar directory.
     fn stub_complete_sidecar(dir: &Path) {
-        std::fs::create_dir_all(dir).expect("create sidecar directory");
-        for entry in REQUIRED_SIDECAR_ENTRIES {
-            let path = dir.join(entry);
-            if entry.contains('.') {
-                std::fs::write(&path, "// stub").expect("write stub file");
-            } else {
-                std::fs::create_dir_all(&path).expect("create stub directory");
-            }
+        std::fs::create_dir_all(dir.join("node_modules")).expect("create sidecar directory");
+        std::fs::write(dir.join("agent-host.mjs"), PACKAGED_ENTRY).expect("write entry");
+        for file in ["agent-host-core.mjs", "package.json"] {
+            std::fs::write(dir.join(file), "// stub").expect("write stub file");
         }
     }
 
@@ -174,17 +191,35 @@ mod tests {
 
     #[test]
     fn a_torn_staging_copy_is_skipped_not_spawned() {
-        // The 2026-08-27 shape: the entry file landed, its first import did
-        // not. Accepting this directory spawns a Node process that exits on
-        // `import "./src/platform/net/install-fetch-interceptor.ts"` and burns
-        // the recovery budget.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let encoded = tmp.path().join("_up_").join("sidecar");
-        stub_complete_sidecar(&encoded);
-        std::fs::remove_dir_all(encoded.join("src")).expect("tear the copy");
+        // The entry landed, what it imports did not. Accepting this directory
+        // spawns a Node process that exits on that import and burns the
+        // recovery budget.
+        for missing in ["agent-host-core.mjs", "package.json"] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let encoded = tmp.path().join("_up_").join("sidecar");
+            stub_complete_sidecar(&encoded);
+            std::fs::remove_file(encoded.join(missing)).expect("tear the copy");
 
-        assert_eq!(missing_sidecar_entry(&encoded), Some("src"));
-        assert_eq!(packaged_sidecar_dir(tmp.path()), None);
+            assert_eq!(missing_sidecar_entry(&encoded).as_deref(), Some(missing));
+            assert_eq!(packaged_sidecar_dir(tmp.path()), None);
+        }
+    }
+
+    #[test]
+    fn a_checkout_is_held_to_its_own_entry_imports() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        stub_complete_sidecar(tmp.path());
+        let checkout = checkout_sidecar_dir().expect("checkout sidecar path");
+        std::fs::copy(
+            checkout.join("agent-host.mjs"),
+            tmp.path().join("agent-host.mjs"),
+        )
+        .expect("copy the checkout's entry");
+
+        assert_eq!(
+            missing_sidecar_entry(tmp.path()).as_deref(),
+            Some("src/platform/net/install-fetch-interceptor.ts")
+        );
     }
 
     #[test]

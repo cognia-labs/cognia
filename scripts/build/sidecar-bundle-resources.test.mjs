@@ -197,7 +197,7 @@ test("packageNameOf keeps the scope and drops the subpath", () => {
 
 test("findUnstagedRequiredEntries flags a Rust entry no resource stages", () => {
   const unstaged = findUnstagedRequiredEntries(root, ["../sidecar/agent-host.mjs", "../sidecar/node_modules/**/*"])
-  assert.ok(unstaged.some((line) => line.startsWith("sidecar/src is required")))
+  assert.ok(unstaged.some((line) => line.startsWith("sidecar/package.json is required")))
   assert.ok(!unstaged.some((line) => line.startsWith("sidecar/agent-host.mjs")))
 })
 

@@ -25,8 +25,8 @@
  *      tests, docs, and unused optional `@napi-rs/canvas` packages.
  *   5. Stages the target-specific native agent closure so Rust's embedded
  *      SHA-256 pin verification (`crates/cognia-external-agent/src/native_bridge.rs`)
- *      passes unchanged, and preserves `REQUIRED_SIDECAR_ENTRIES`
- *      (`agent-host.mjs`, `package.json`, `src`, `node_modules`).
+ *      passes unchanged. Rust starts the tree only when it holds everything
+ *      `agent-host.mjs` imports (`crates/cognia-sidecar/src/lib.rs`).
  */
 
 import fs from "node:fs"
@@ -441,8 +441,7 @@ export async function stageTauriSidecar({
       }
     }
 
-    // 3. Required runtime data files & minimal `src/` tree (satisfies
-    //    REQUIRED_SIDECAR_ENTRIES and bundled `import.meta.url` lookups).
+    // 3. Runtime data files the bundles look up beside themselves.
     // Copy run-code sandbox child beside bundled agent-host-core.mjs so
     // `new URL("./sandbox-child.ts", import.meta.url)` resolves in packaged builds.
     const sandboxChild = path.join(sidecarRoot, "src/tools/builtin/run-code/sandbox-child.ts")
@@ -454,9 +453,6 @@ export async function stageTauriSidecar({
     // The code index: its writer's thread, the search entry and the ~5.8 MB of
     // grammars it uses, instead of the 49 MB `tree-sitter-wasms` package.
     await stageCodeIndex({ root, outDir: stagingDir, external: TAURI_SIDECAR_EXTERNALS })
-    // `src/` satisfies the Rust completeness check (REQUIRED_SIDECAR_ENTRIES).
-    fs.mkdirSync(path.join(stagingDir, "src"), { recursive: true })
-    fs.writeFileSync(path.join(stagingDir, "src/README"), "Bundled into agent-host-core.mjs.\n")
 
     // 4. Auxiliary sidecar directories: codex-app-control, pi-extension,
     //    codeserver-agent-ext, ast-grep, native-agents (verified against SHA-256 pins).
