@@ -801,9 +801,12 @@ published archive is never replaced. See
 
 ### Feishu workflow notifications
 
-`feishu-notify.yml` listens for completion of all 15 source workflows. It runs
-independently of `report.yml`, so a broken report cannot hide a CI failure, and
-a Feishu outage fails only the notification workflow. Reusable jobs appear
+`feishu-notify.yml` listens for completion of every other workflow in this
+repository. A new workflow joins its trigger list and `WORKFLOWS` in
+`scripts/ci/feishu/policy.mjs`, which picks the route; a test compares both with
+`.github/workflows/`. It runs independently of `report.yml`, so a broken report
+cannot hide a CI failure, and a Feishu outage fails only the notification
+workflow. Reusable jobs appear
 inside their caller's aggregated result; their standalone manual runs are also
 covered. The workflow reads source run/job conclusions, rather than treating its
 own successful execution as evidence that the build or deployment succeeded.
@@ -863,11 +866,11 @@ use **pairs** of secrets; configure both members or neither. A partially
 configured pair fails validation rather than mixing a route URL with the default
 signing key.
 
-| Route      | Workflows                                                                                                                               | Optional secret pair                                          |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| CI         | CI/CD Pipeline, Code Quality, Test Suite, CI Report, Nightly, Compose E2E, Share Server, Signaling Server, Standalone bootstrap scripts | `FEISHU_CI_WEBHOOK_URL`, `FEISHU_CI_SIGNING_SECRET`           |
-| Release    | Release, Build Tauri, Images                                                                                                            | `FEISHU_RELEASE_WEBHOOK_URL`, `FEISHU_RELEASE_SIGNING_SECRET` |
-| Operations | Deploy, Sync model catalog, Status site, daily digest                                                                                   | `FEISHU_OPS_WEBHOOK_URL`, `FEISHU_OPS_SIGNING_SECRET`         |
+| Route      | Workflows                                                                                                                                                                                        | Optional secret pair                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| CI         | CI/CD Pipeline, Code Quality, Test Suite, CI Report, Nightly, Compose E2E, Bot process E2E, Dual Host, Storybook, Standalone bootstrap scripts, Server image benchmark, Compare build footprints | `FEISHU_CI_WEBHOOK_URL`, `FEISHU_CI_SIGNING_SECRET`           |
+| Release    | Release, Build Tauri, Images                                                                                                                                                                     | `FEISHU_RELEASE_WEBHOOK_URL`, `FEISHU_RELEASE_SIGNING_SECRET` |
+| Operations | Deploy, Sync model catalog, Status site, daily digest                                                                                                                                            | `FEISHU_OPS_WEBHOOK_URL`, `FEISHU_OPS_SIGNING_SECRET`         |
 
 An absent route override falls back to the default pair. URLs and signing keys
 are passed only to the two notification CLI steps. The workflow checks out the
