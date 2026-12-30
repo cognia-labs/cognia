@@ -122,6 +122,26 @@ describe("plugin subagent prompt overrides", () => {
   })
 })
 
+it("hands a template's limits to the dispatch: steps and time (EA81)", () => {
+  const store = useSubagentRuntimeStore.getState()
+  store.addTemplate({
+    id: "timed-template",
+    name: "timed",
+    description: "Limited",
+    category: "general",
+    taskTemplate: "{{task}}",
+    config: { maxSteps: 7, timeout: 1000 },
+  })
+  try {
+    expect(getDispatchableSubagentDef("template:timed")).toMatchObject({
+      maxTurns: 7,
+      timeoutMs: 1000,
+    })
+  } finally {
+    store.deleteTemplate("timed-template")
+  }
+})
+
 describe("template dispatch model selection", () => {
   it.each([true, false])(
     "preserves provider and scopes gateway fields to external templates (%s)",

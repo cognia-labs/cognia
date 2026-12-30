@@ -230,6 +230,12 @@ export function knownSubagentIds(surface: "workflow-editor" | "team"): ReadonlyS
   return ids
 }
 
+/** A subagent as the host dispatches it. */
+export type DispatchableSubagentDef = PluginSubagentDef & {
+  /** How long one run may take, retries and recovery included. Only a template sets it. */
+  timeoutMs?: number
+}
+
 /**
  * Project the catalog's `dispatch` surface into dispatchable defs so
  * `dispatch_agent` can target them directly, not only via `SendOptions.agents`
@@ -238,7 +244,7 @@ export function knownSubagentIds(surface: "workflow-editor" | "team"): ReadonlyS
  * omitted). The dispatcher self-selects by `description`, so a general chat will
  * not pick a workflow-specific agent unless the task fits.
  */
-function builtInDispatchableSubagents(): Array<{ id: string; def: PluginSubagentDef }> {
+function builtInDispatchableSubagents(): Array<{ id: string; def: DispatchableSubagentDef }> {
   return builtinAgentsForSurface("dispatch").map((entry) => {
     const def = builtinAgentDefinition(entry)
     return {
@@ -269,7 +275,10 @@ function builtInDispatchableSubagents(): Array<{ id: string; def: PluginSubagent
  * the `allowNesting` / `maxDepth` fields that gate whether the dispatched child
  * may itself nest.
  */
-export function resolveDispatchableSubagents(): Array<{ id: string; def: PluginSubagentDef }> {
+export function resolveDispatchableSubagents(): Array<{
+  id: string
+  def: DispatchableSubagentDef
+}> {
   // `disabled` defs are excluded everywhere; `hidden` defs stay dispatchable
   // (UI pickers filter them out on their side — OpenCode semantics).
   // A user template that claimed a built-in's id replaces it rather than racing
@@ -279,9 +288,8 @@ export function resolveDispatchableSubagents(): Array<{ id: string; def: PluginS
       .filter((tpl) => !tpl.isBuiltIn && !tpl.disabled)
       .map((tpl) => projectedTemplateId(tpl.name))
   )
-  const out: Array<{ id: string; def: PluginSubagentDef }> = builtInDispatchableSubagents().filter(
-    (x) => !x.def.disabled && !shadowedIds.has(x.id)
-  )
+  const out: Array<{ id: string; def: DispatchableSubagentDef }> =
+    builtInDispatchableSubagents().filter((x) => !x.def.disabled && !shadowedIds.has(x.id))
   for (const entry of listSubagentEntries()) {
     if (entry.entry.disabled) continue
     const id = entry.pluginId ? `${entry.pluginId}:${entry.id}` : entry.id
@@ -310,6 +318,7 @@ export function resolveDispatchableSubagents(): Array<{ id: string; def: PluginS
           ? { modelRoles: tpl.config.modelRoles }
           : {}),
         ...(tpl.config.maxSteps !== undefined ? { maxTurns: tpl.config.maxSteps } : {}),
+        ...(tpl.config.timeout ? { timeoutMs: tpl.config.timeout } : {}),
         ...(tpl.config.contextPolicy ? { contextPolicy: { ...tpl.config.contextPolicy } } : {}),
         // External-CLI backing: a template naming a preset dispatches to
         // that external agent, with its declared MCP servers forwarded into the
@@ -334,7 +343,7 @@ export function resolveDispatchableSubagents(): Array<{ id: string; def: PluginS
 }
 
 /** Resolve a single dispatchable subagent def by its projected id. */
-export function getDispatchableSubagentDef(id: string): PluginSubagentDef | undefined {
+export function getDispatchableSubagentDef(id: string): DispatchableSubagentDef | undefined {
   return resolveDispatchableSubagents().find((x) => x.id === id)?.def
 }
 

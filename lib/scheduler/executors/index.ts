@@ -144,7 +144,10 @@ import {
 import { classifyTurnResult, type TurnOutcome } from "@cognia/agent-config-types/turn-outcome"
 import { executeOnExternalAgent, getExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import { isHeadlessHost } from "@/lib/platform/detect"
-import { ensureHostAgentPlacement } from "@/lib/sandbox/host-agent-placement"
+import {
+  ensureHostAgentPlacement,
+  type HostAgentPlacement,
+} from "@/lib/sandbox/host-agent-placement"
 import { loggers } from "@cognia/logging"
 import { assertTaskTypeSupportedOnHost } from "../host-support"
 import { executeTestTask } from "./test-executor"
@@ -1712,12 +1715,12 @@ async function executeExternalAgentTask(
             signal
           )
         : null
-    // An always-on Host starts the agent in the project's runtime environment
-    // (ADR-0224); a refusal fails the run before anything starts.
-    let isRemotePlaced = false
+    // The agent starts in the project's runtime environment (ADR-0224); a
+    // refusal fails the run before anything starts.
+    const workingDirectory = workspaceLease?.primaryAlias ?? cwd
+    let placement: HostAgentPlacement | undefined
     if (isHeadlessHost()) {
-      const workingDirectory = workspaceLease?.primaryAlias ?? cwd
-      const placement = await ensureHostAgentPlacement(
+      placement = await ensureHostAgentPlacement(
         {
           agentId: payload.agentId,
           ...(task.projectId ? { projectId: task.projectId } : {}),
@@ -1726,32 +1729,31 @@ async function executeExternalAgentTask(
         },
         manager
       )
-      // Remote placement runs on another filesystem — abort any
-      // local capture instead of settling misleading local changes as `ready`.
-      if (
-        placement?.kind === "resolved" &&
-        placement.outcome.kind === "placed" &&
-        placement.outcome.target?.kind === "remote"
-      ) {
-        isRemotePlaced = true
-        if (workspaceLease) {
-          const staleLease = workspaceLease
-          workspaceLease = null
-          confirmExecutorStop()
-          if (typeof staleLease.abort === "function") {
-            await staleLease.abort(executorStop).catch(() => undefined)
-          } else {
-            await staleLease.settle("cancelled", executorStop).catch(() => undefined)
-          }
-        }
-      }
     } else {
       // F16: run non-chat external placement on Desktop hosts too.
       const { placeDispatchedAgent } = await import("@/lib/sandbox/host-agent-placement")
-      await placeDispatchedAgent(payload.agentId, workspaceLease?.primaryAlias ?? cwd, manager, {
+      placement = await placeDispatchedAgent(payload.agentId, workingDirectory, manager, {
         ...(task.projectId ? { projectId: task.projectId } : {}),
         ...(cwd ? { projectPath: cwd } : {}),
       })
+    }
+    // Remote placement runs on another filesystem, whichever host asked for it:
+    // the local copy would record an empty, revertible run, and its path means
+    // nothing there.
+    const isRemotePlaced =
+      placement?.kind === "resolved" &&
+      placement.outcome.kind === "placed" &&
+      placement.outcome.target?.kind === "remote"
+    if (isRemotePlaced && workspaceLease) {
+      const staleLease = workspaceLease
+      workspaceLease = null
+      // Nothing was started in it.
+      confirmExecutorStop()
+      if (typeof staleLease.abort === "function") {
+        await staleLease.abort(executorStop).catch(() => undefined)
+      } else {
+        await staleLease.settle("cancelled", executorStop).catch(() => undefined)
+      }
     }
     // Mint the Host executionRuns authority row before dispatching to
     // ExternalAgentManager so `enforceExternalRunAuthority` resolves a live
@@ -1852,13 +1854,22 @@ async function executeExternalAgentTask(
       }
     }
 
+    // Whether the agent has stopped is the manager's to say (`onExecutorStopped`);
+    // an answer that came back does not prove it.
     hostRunOutcome = !result.success
-    confirmExecutorStop()
+    const output: Record<string, unknown> = {
+      sessionId: result.sessionId,
+      finalResponse: result.finalResponse,
+      duration: result.duration,
+      tokenUsage: result.tokenUsage,
+      toolCalls: result.toolCalls,
+    }
     if (workspaceLease) {
-      // R2-P1 #6: isolate post-execution settle so a transient settle failure
-      // does not fall into the outer catch and re-settle as "failed".
+      const lease = workspaceLease
+      const settle = () => lease.settle(result.success ? "ready" : "failed", executorStop)
       try {
-        await workspaceLease.settle(result.success ? "ready" : "failed", executorStop)
+        // The agent's work is done: only the capture is tried again.
+        await settle().catch(settle)
       } catch (settleErr) {
         log.error("Scheduled external agent workspace settle failed", {
           taskId: task.id,
@@ -1870,6 +1881,9 @@ async function executeExternalAgentTask(
           hostRunOutcome = true
           return {
             success: false,
+            // Another attempt would send the prompt to the agent a second time.
+            retryable: false,
+            output,
             error: `Workspace changes could not be settled: ${
               settleErr instanceof Error ? settleErr.message : String(settleErr)
             }`,
@@ -1878,17 +1892,33 @@ async function executeExternalAgentTask(
       }
     }
 
-    const deliveryUncertain = !result.success && result.errorCode === "turn_delivery_uncertain"
+    // The agent stopped to ask (A2A `input-required` / `auth-required`): the work
+    // waits on a person and is not done, whatever the turn's own ending says.
+    if (result.success && result.taskPause) {
+      hostRunOutcome = true
+      const { reason, message } = result.taskPause
+      return {
+        success: false,
+        terminalReason: "needs-approval",
+        error: message || `The external agent is waiting for a person (${reason}).`,
+        output: {
+          ...output,
+          status: "needs_approval",
+          // Where the task can be continued.
+          waiting: {
+            ...result.taskPause,
+            agentId: payload.agentId,
+            ...(result.sessionId ? { externalSessionId: result.sessionId } : {}),
+          },
+        },
+      }
+    }
+
+    const deliveryUncertain = !result.success && isDeliveryUncertainError(result)
 
     return {
       success: result.success,
-      output: {
-        sessionId: result.sessionId,
-        finalResponse: result.finalResponse,
-        duration: result.duration,
-        tokenUsage: result.tokenUsage,
-        toolCalls: result.toolCalls,
-      },
+      output,
       error: result.error,
       ...(deliveryUncertain ? { terminalReason: "delivery-uncertain" as const } : {}),
     }

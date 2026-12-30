@@ -152,7 +152,7 @@ function launchChildRunDrivingTheEngine() {
   )
 }
 
-const settleTaskWorkspaceMock = jest.fn(async () => [])
+const settleTaskWorkspaceMock = jest.fn(async (..._args: unknown[]) => [])
 const openWorkspaceBundleTurnLeaseMock = jest.fn()
 jest.mock("@/lib/task-workspace/run-lease", () => ({
   openWorkspaceBundleTurnLease: (...args: unknown[]) => openWorkspaceBundleTurnLeaseMock(...args),
@@ -281,8 +281,10 @@ jest.mock("@/lib/ai/agent/external/manager", () => ({
 const ensureHostAgentPlacementMock = jest.fn(async (..._args: unknown[]) => ({
   kind: "not-a-host",
 }))
+const placeDispatchedAgentMock = jest.fn(async (..._args: unknown[]): Promise<unknown> => undefined)
 jest.mock("@/lib/sandbox/host-agent-placement", () => ({
   ensureHostAgentPlacement: (...args: unknown[]) => ensureHostAgentPlacementMock(...args),
+  placeDispatchedAgent: (...args: unknown[]) => placeDispatchedAgentMock(...args),
 }))
 
 const executeScriptMock = jest.fn()
@@ -2984,6 +2986,116 @@ describe("executeExternalAgentTask", () => {
     })
   })
 
+  describe("how a scheduled external agent run settles (EA39, EA40, EA41, EA42)", () => {
+    const answered = (extra: Record<string, unknown> = {}) => ({
+      success: true,
+      sessionId: "native-1",
+      finalResponse: "done",
+      duration: 1,
+      messages: [],
+      steps: [],
+      toolCalls: [],
+      ...extra,
+    })
+    const run = () =>
+      executeExternalAgentTask(
+        makeTask({ payload: { prompt: "hi", agentId: "a", cwd: "/tmp" } }),
+        makeExecution(),
+        makeSignal()
+      )
+    /** Whether the stop the lease was settled with has been confirmed by now. */
+    const stopConfirmed = async () => {
+      const stop = settleTaskWorkspaceMock.mock.calls.at(-1)![1] as Promise<void>
+      return Promise.race([
+        stop.then(() => true),
+        new Promise((resolve) => setTimeout(() => resolve(false), 0)),
+      ])
+    }
+
+    it("captures the finished work again instead of sending the prompt again", async () => {
+      executeOnExternalAgentMock.mockResolvedValueOnce(answered())
+      settleTaskWorkspaceMock.mockRejectedValueOnce(new Error("disk full"))
+      await expect(run()).resolves.toMatchObject({ success: true })
+      expect(settleTaskWorkspaceMock).toHaveBeenCalledTimes(2)
+      expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("keeps the answer and forbids another attempt when the capture keeps failing", async () => {
+      executeOnExternalAgentMock.mockResolvedValueOnce(answered())
+      settleTaskWorkspaceMock
+        .mockRejectedValueOnce(new Error("disk full"))
+        .mockRejectedValueOnce(new Error("disk full"))
+      await expect(run()).resolves.toMatchObject({
+        success: false,
+        retryable: false,
+        error: expect.stringContaining("disk full"),
+        output: { sessionId: "native-1", finalResponse: "done" },
+      })
+    })
+
+    it.each([
+      ["success", answered()],
+      ["failure", answered({ success: false, error: "refused" })],
+    ])("a returned %s does not prove that the agent stopped", async (_name, result) => {
+      executeOnExternalAgentMock.mockResolvedValueOnce(result)
+      await run()
+      expect(await stopConfirmed()).toBe(false)
+    })
+
+    it("takes the manager's word that the agent stopped", async () => {
+      executeOnExternalAgentMock.mockImplementationOnce(async (_prompt, options) => {
+        ;(options as { onExecutorStopped: () => void }).onExecutorStopped()
+        return answered()
+      })
+      await run()
+      expect(await stopConfirmed()).toBe(true)
+    })
+
+    it("a task that asks for input waits on a person and is not completed", async () => {
+      executeOnExternalAgentMock.mockResolvedValueOnce(
+        answered({
+          taskPause: {
+            reason: "input-required",
+            taskId: "task-1",
+            contextId: "context-1",
+            message: "Which region?",
+          },
+        })
+      )
+      await expect(run()).resolves.toMatchObject({
+        success: false,
+        terminalReason: "needs-approval",
+        error: "Which region?",
+        output: {
+          status: "needs_approval",
+          waiting: {
+            reason: "input-required",
+            taskId: "task-1",
+            contextId: "context-1",
+            agentId: "a",
+            externalSessionId: "native-1",
+          },
+        },
+      })
+      expect(finishToolExecutionRunMock).toHaveBeenCalledWith("exec-1", true)
+    })
+
+    it.each([
+      ["another machine's files", { kind: "remote" }, undefined, "cancelled"],
+      ["this machine's files", { kind: "local" }, "/bundle/primary", "ready"],
+    ])("a desktop run placed on %s", async (_name, target, workingDirectory, settled) => {
+      placeDispatchedAgentMock.mockResolvedValueOnce({
+        kind: "resolved",
+        outcome: { kind: "placed", target },
+      })
+      executeOnExternalAgentMock.mockResolvedValueOnce(answered())
+      await expect(run()).resolves.toMatchObject({ success: true })
+      const options = executeOnExternalAgentMock.mock.calls.at(-1)![1] as Record<string, unknown>
+      expect(options.workingDirectory).toBe(workingDirectory)
+      expect(settleTaskWorkspaceMock.mock.calls.map(([state]) => state)).toEqual([settled])
+    })
+  })
+
   it("does not place anything off an always-on host", async () => {
     ensureHostAgentPlacementMock.mockClear()
     executeOnExternalAgentMock.mockResolvedValueOnce({
@@ -3160,7 +3272,9 @@ describe("executeExternalAgentTask", () => {
       steps: [],
       toolCalls: [],
     })
-    settleTaskWorkspaceMock.mockRejectedValueOnce(new Error("capture disk full"))
+    settleTaskWorkspaceMock
+      .mockRejectedValueOnce(new Error("capture disk full"))
+      .mockRejectedValueOnce(new Error("capture disk full"))
     const r = await executeExternalAgentTask(
       makeTask({ payload: { prompt: "hi", agentId: "a", cwd: "/tmp" } }),
       makeExecution(),
