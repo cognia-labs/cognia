@@ -42,10 +42,11 @@ it("reconciles deployments, removes drafts, reports failures and continues to ot
   const results = await reconcileWorkflowTriggerRegistrations({ log })
   expect(results.map((result) => result.ok)).toEqual([false, true, true])
   expect(syncWorkflowTriggers).toHaveBeenCalledWith(rows[1], {
+    onCronRegistered: expect.any(Function),
     signal: undefined,
     pausedTriggerIds: new Set(),
   })
-  expect(unsyncWorkflowTriggers).toHaveBeenCalledWith(rows[2])
+  expect(unsyncWorkflowTriggers).toHaveBeenCalledWith(rows[2], undefined)
   expect(getWorkflowTriggerHealth().registrations).toContainEqual(
     expect.objectContaining({
       workflowId: "bad",
@@ -55,6 +56,14 @@ it("reconciles deployments, removes drafts, reports failures and continues to ot
     })
   )
   expect(log).toHaveBeenCalledWith("warn", expect.stringContaining("bad"))
+})
+
+it("T005 propagates the projection owner to queued removal when a deployment disappears", async () => {
+  const { signal } = new AbortController()
+  const workflow = { id: "gone", nodes: [] } as never
+  jest.mocked(resolveWorkflowDeployment).mockResolvedValue(undefined)
+  await projectWorkflowTriggerRegistrations(workflow, { signal })
+  expect(unsyncWorkflowTriggers).toHaveBeenCalledWith(workflow, signal)
 })
 
 it("preserves cancellation before and after an asynchronous deployment lookup", async () => {
@@ -82,6 +91,7 @@ it("registers the deployed version with the draft row's pause overrides (WF-07)"
   } as never)
   await reconcileWorkflowTriggerRegistrations()
   expect(syncWorkflowTriggers).toHaveBeenCalledWith(deployedDefinition, {
+    onCronRegistered: expect.any(Function),
     signal: undefined,
     pausedTriggerIds: new Set(["cron"]),
   })
@@ -95,7 +105,27 @@ it("answers for missed slots only on the Host whose daemon runs the schedule (T0
   await reconcileWorkflowTriggerRegistrations()
   expect(reconcileWorkflowCronTriggers).not.toHaveBeenCalled()
   await reconcileWorkflowTriggerRegistrations()
-  expect(reconcileWorkflowCronTriggers).toHaveBeenCalledWith(workflow, { signal: undefined })
+  expect(reconcileWorkflowCronTriggers).toHaveBeenCalledWith(workflow, {
+    signal: undefined,
+    registeredTriggerIds: new Set(),
+  })
+})
+
+it("reconciles successful schedules even when a sibling registration fails", async () => {
+  const workflow = { id: "partial", nodes: [] } as never
+  jest.mocked(resolveWorkflowDeployment).mockResolvedValue({ workflow } as never)
+  jest.mocked(syncWorkflowTriggers).mockImplementationOnce(async (_workflow, options) => {
+    options?.onCronRegistered?.("good")
+    throw new Error("one registration refused")
+  })
+  await expect(projectWorkflowTriggerRegistrations(workflow)).resolves.toEqual({
+    ok: false,
+    error: "one registration refused",
+  })
+  expect(reconcileWorkflowCronTriggers).toHaveBeenCalledWith(workflow, {
+    signal: undefined,
+    registeredTriggerIds: new Set(["good"]),
+  })
 })
 
 it("retries a failed event subscription when a trigger is registered again (T08)", async () => {

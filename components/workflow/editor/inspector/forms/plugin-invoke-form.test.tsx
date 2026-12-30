@@ -4,7 +4,8 @@
  * Coverage for the reworked PluginInvokeConfig form: tool/task mode
  * inference, capability-fed dropdown data, and the args schema hint.
  */
-import { render, screen } from "@testing-library/react"
+import { useState } from "react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { PluginInvokeConfig } from "./index"
@@ -101,6 +102,60 @@ function wrap(ui: React.ReactNode) {
 
 afterEach(() => {
   listPluginCapabilities.mockClear()
+})
+
+describe("PluginInvokeConfig — arguments", () => {
+  const task = { pluginId: "p", taskId: "report" }
+  const args = { query: '{{ $trigger.payload["query"] }}', nested: { limit: 2 } }
+
+  function editor() {
+    return screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Arguments (JSON)" })
+  }
+
+  it("renders imported structured arguments, including expressions", () => {
+    wrap(<PluginInvokeConfig params={{ ...task, args }} onChange={jest.fn()} />)
+    expect(JSON.parse(editor().value)).toEqual(args)
+  })
+
+  it.each(["{", "", "[]", "false", "null", '"literal"'])(
+    "keeps %p as an invalid draft without stale arguments",
+    (value) => {
+      const onChange = jest.fn()
+      const params = { ...task, args, argsJson: JSON.stringify(args) }
+      wrap(<PluginInvokeConfig params={params} onChange={onChange} />)
+      fireEvent.change(editor(), { target: { value } })
+      expect(onChange).toHaveBeenCalledWith({ ...task, argsJson: value })
+      expect(params.args).toEqual(args)
+    }
+  )
+
+  it("keeps formatting during input, emits one valid value and follows external updates", () => {
+    const changed = jest.fn()
+    function Editor() {
+      const [params, setParams] = useState<Record<string, unknown>>({ ...task, argsJson: "{" })
+      return (
+        <>
+          <PluginInvokeConfig
+            params={params}
+            onChange={(next) => {
+              changed(next)
+              setParams(next)
+            }}
+          />
+          <button onClick={() => setParams({ ...task, args })}>Undo</button>
+        </>
+      )
+    }
+    wrap(<Editor />)
+    expect(editor()).toHaveValue("{")
+    const value = '{ "answer": 42 }'
+    fireEvent.change(editor(), { target: { value, selectionStart: 13, selectionEnd: 13 } })
+    expect(changed).toHaveBeenLastCalledWith({ ...task, args: { answer: 42 } })
+    expect(editor()).toHaveValue(value)
+    expect(editor().selectionStart).toBe(13)
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }))
+    expect(JSON.parse(editor().value)).toEqual(args)
+  })
 })
 
 describe("PluginInvokeConfig — mode inference", () => {

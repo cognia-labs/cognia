@@ -87,6 +87,7 @@ describe("WorkflowApprovalsOpsView (Gap 6 Phase 1)", () => {
     const wfA = await createWorkflow({ name: "Release Flow" })
     const wfB = await createWorkflow({ name: "Billing Flow" })
     const now = Date.now()
+    const message = "diff --git a/example b/example\n  original\n".repeat(4000) + "END OF DIFF"
 
     await getDb().workflowWaitpoints.bulkPut([
       {
@@ -98,6 +99,7 @@ describe("WorkflowApprovalsOpsView (Gap 6 Phase 1)", () => {
         stepId: "step_ship",
         key: "approval:run_a:step_ship",
         title: "Ship v2.0",
+        message,
         createdAt: now - 5_000,
         notBefore: now - 5_000,
         expiresAt: now + 30 * 60 * 1000,
@@ -125,6 +127,10 @@ describe("WorkflowApprovalsOpsView (Gap 6 Phase 1)", () => {
     )
 
     await waitFor(() => expect(screen.getByTestId("approval-row-apr_release")).toBeInTheDocument())
+    const review = screen.queryByRole("region", { name: "Ship v2.0" })
+    expect(review).toHaveAttribute("tabindex", "0")
+    expect(review).toHaveClass("overflow-auto", "whitespace-pre-wrap")
+    expect(review?.textContent).toBe(message)
     expect(screen.getByTestId("approval-row-apr_bill")).toBeInTheDocument()
     expect(screen.getByTestId("approvals-kpi-pending")).toHaveTextContent("2")
     expect(screen.getByTestId("approvals-kpi-risk")).toHaveTextContent("1")

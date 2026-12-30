@@ -393,7 +393,12 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
     variables: input.workflow.variables ?? {},
     ...(input.nodesOutputs ? { nodes: input.nodesOutputs } : {}),
   }
-  const resolvedParams = resolveDeep(node.data.params, expressionScope)
+  let paramsToResolve = node.data.params
+  if (node.type === "action.plugin.invoke") {
+    paramsToResolve = { ...paramsToResolve }
+    delete paramsToResolve.argsJson
+  }
+  const resolvedParams = resolveDeep(paramsToResolve, expressionScope)
   const resolvedParamRecord =
     resolvedParams && typeof resolvedParams === "object" && !Array.isArray(resolvedParams)
       ? keepItemExpressions(

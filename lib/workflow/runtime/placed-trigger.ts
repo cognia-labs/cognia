@@ -22,6 +22,7 @@ import {
   executeDeployedWorkflow,
   invocationId,
   type ExecuteDeployedWorkflowInput,
+  type WorkflowAdmissionCheck,
 } from "./execution-authority"
 import { isLocalWorkflowHostRef, localWorkflowHostRef } from "./local-host-ref"
 import { countUnfinishedWorkflowRuns } from "./run-admission"
@@ -54,7 +55,8 @@ export interface PlacedTriggerDeps {
   /** Queue the handoff, or answer with the admission that is already there. */
   claimHandoff: (
     occurrence: TriggerOccurrence | undefined,
-    input: EnqueueHostDispatchInput
+    input: EnqueueHostDispatchInput,
+    admissionCheck?: WorkflowAdmissionCheck
   ) => Promise<OccurrenceAdmission & { created?: true }>
   accountId: () => string
   localHostRef: () => string
@@ -77,6 +79,23 @@ export interface TriggerOccurrence {
   invocationId: string
   /** Unique key of the handoff that carries it to another Host. */
   handoffKey: string
+}
+
+export function triggerOccurrence(
+  deployment: ResolvedWorkflowDeployment["deployment"],
+  caller: string,
+  idempotencyKey: string
+): TriggerOccurrence {
+  return {
+    invocationId: invocationId({
+      accountId: deployment.accountId,
+      entrypoint: "trigger",
+      deploymentId: deployment.id,
+      caller,
+      idempotencyKey,
+    }),
+    handoffKey: idempotencyKey,
+  }
 }
 
 /** Where an occurrence was admitted: on this Host, or handed to another. */
@@ -106,14 +125,25 @@ export async function findOccurrenceAdmission(
  */
 async function claimHandoff(
   occurrence: TriggerOccurrence | undefined,
-  input: EnqueueHostDispatchInput
+  input: EnqueueHostDispatchInput,
+  admissionCheck?: WorkflowAdmissionCheck
 ): Promise<OccurrenceAdmission & { created?: true }> {
   const db = getDb()
-  return db.transaction("rw", db.workflowInvocations, db.hostDispatchQueue, async () => {
-    const earlier = occurrence && (await findOccurrenceAdmission(occurrence))
-    if (earlier) return earlier
-    return { kind: "handoff", row: await enqueueHostDispatch(input), created: true }
-  })
+  return db.transaction(
+    "rw",
+    db.workflowInvocations,
+    db.hostDispatchQueue,
+    db.workflows,
+    async () => {
+      const earlier = occurrence && (await findOccurrenceAdmission(occurrence))
+      if (earlier) return earlier
+      const assertOwner = await admissionCheck?.()
+      assertOwner?.()
+      const row = await enqueueHostDispatch(input)
+      assertOwner?.()
+      return { kind: "handoff", row, created: true }
+    }
+  )
 }
 
 /** A concurrent delivery handed the occurrence over before this one was admitted. */
@@ -126,6 +156,8 @@ class OccurrenceHandedOverError extends Error {
 
 export interface DispatchPlacedWorkflowTriggerInput {
   event: TriggerEvent
+  caller?: "scheduler:run-now"
+  admissionCheck?: WorkflowAdmissionCheck
   idempotencyKey?: string
   triggeredBy?: WorkflowTriggeredFrom
   /** Set when a person started it, which its entrypoint and source do not say. */
@@ -230,19 +262,11 @@ export async function dispatchPlacedWorkflowTrigger(
 ): Promise<PlacedWorkflowTriggerResult> {
   const deps = { ...defaultDeps, ...overrides }
   const { event, idempotencyKey } = input
+  const caller = input.caller ?? event.kind
   const resolved = await deps.resolveDeployment(event.workflowId)
-  const occurrence: TriggerOccurrence | undefined =
+  const occurrence =
     resolved && idempotencyKey
-      ? {
-          invocationId: invocationId({
-            accountId: resolved.deployment.accountId,
-            entrypoint: "trigger",
-            deploymentId: resolved.deployment.id,
-            caller: event.kind,
-            idempotencyKey,
-          }),
-          handoffKey: idempotencyKey,
-        }
+      ? triggerOccurrence(resolved.deployment, caller, idempotencyKey)
       : undefined
 
   const handedOver = async (
@@ -264,7 +288,7 @@ export async function dispatchPlacedWorkflowTrigger(
       const { runId } = await deps.executeLocal({
         workflowId: event.workflowId,
         entrypoint: "trigger",
-        caller: event.kind,
+        caller,
         triggerKind: event.kind,
         triggerId: event.triggerId,
         triggerBinding: event.binding,
@@ -279,9 +303,10 @@ export async function dispatchPlacedWorkflowTrigger(
                 const admission = await deps.findAdmission(occurrence)
                 if (admission?.kind === "handoff")
                   throw new OccurrenceHandedOverError(admission.row)
+                return input.admissionCheck?.()
               },
             }
-          : {}),
+          : { admissionCheck: input.admissionCheck }),
         onAdmitted: (runId, reused) =>
           input.onAdmitted?.({ kind: "run", runId, ...(reused ? { reused: true } : {}) }),
       })
@@ -321,19 +346,24 @@ export async function dispatchPlacedWorkflowTrigger(
     triggerId: event.triggerId,
     triggeredBy: input.triggeredBy,
   })
-  const claimed = await deps.claimHandoff(occurrence, {
-    accountId: deps.accountId(),
-    domain: "schedule-handoff",
-    targetRef: host.ref,
-    kind: "workflow.trigger",
-    payload: {
-      deploymentId: resolved.deployment.id,
-      expectedVersionDigest: resolved.version.digest,
-      trigger: event,
+  const claimed = await deps.claimHandoff(
+    occurrence,
+    {
+      accountId: deps.accountId(),
+      domain: "schedule-handoff",
+      targetRef: host.ref,
+      kind: "workflow.trigger",
+      payload: {
+        deploymentId: resolved.deployment.id,
+        expectedVersionDigest: resolved.version.digest,
+        trigger: event,
+      },
+      idempotencyKey:
+        idempotencyKey ?? `${input.caller ?? "workflow-handoff"}:${crypto.randomUUID()}`,
+      label: event.workflowId,
     },
-    idempotencyKey: idempotencyKey ?? `workflow-handoff:${crypto.randomUUID()}`,
-    label: event.workflowId,
-  })
+    input.admissionCheck
+  )
   return claimed.kind === "here" ? runHere() : handedOver(claimed.row, !claimed.created)
 }
 

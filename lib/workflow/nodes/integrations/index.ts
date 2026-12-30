@@ -13,7 +13,7 @@ import { resolveSkillMarkdown } from "@/lib/skills/markdown-io"
 import { invokeMcpTool } from "@/lib/mcp/invoke"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { nonRetryable, sha256Hex } from "../shared/executor-support"
+import { isRecord, nonRetryable, sha256Hex } from "../shared/executor-support"
 
 function throwIfAborted(signal: AbortSignal): void {
   if (!signal.aborted) return
@@ -311,7 +311,7 @@ registerNodeExecutor({
       mode?: "task" | "tool"
       toolName?: string
       taskId?: string
-      args?: Record<string, unknown>
+      args?: unknown
       piiGate?: "block" | "redact"
     }
     const pluginId = params.pluginId?.trim()
@@ -327,10 +327,8 @@ registerNodeExecutor({
     ) {
       throw nonRetryable("Protected workflow runs must use the on-device OCR node.")
     }
-    const args = (params.args && typeof params.args === "object" ? params.args : {}) as Record<
-      string,
-      unknown
-    >
+    const args = Object.hasOwn(params, "args") ? params.args : {}
+    if (!isRecord(args)) throw nonRetryable("action.plugin.invoke requires 'args' to be an object")
 
     const { getPlugin } = await import("@/lib/db/plugins")
     const plugin = await getPlugin(pluginId)

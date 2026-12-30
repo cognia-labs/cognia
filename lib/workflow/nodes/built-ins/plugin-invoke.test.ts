@@ -30,6 +30,8 @@ jest.mock("@/lib/db/plugins", () => ({
 
 // Importing built-ins triggers their side-effecting registrations.
 import "."
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
 import { getExecutor } from "../registry"
 import {
   __setInvokePluginToolDepsForTesting,
@@ -113,8 +115,28 @@ function makeSeamDeps(overrides?: {
 }
 
 describe("action.plugin.invoke — tool mode", () => {
+  const fixture = createDbTestFixture()
+  beforeAll(async () => {
+    await fixture.initialize()
+    await startToolExecutionRun("plugin-step-test", {
+      runId: "execution:workflow:run_test",
+      localAuthorization: LOCAL_PERSON_RUN,
+    })
+  })
+  afterAll(fixture.dispose)
   afterEach(() => {
     __setInvokePluginToolDepsForTesting(null)
+  })
+  it("rejects an unverified run without dispatch or mutation of the arguments", async () => {
+    const deps = makeSeamDeps()
+    __setInvokePluginToolDepsForTesting(deps)
+    const args = { q: "unchanged" }
+    const ctx = makeCtx({ pluginId: "plug-a", toolName: "demo_tool", args })
+    await expect(
+      getExecutor("action.plugin.invoke", 1)!.execute({ ...ctx, runId: "missing" })
+    ).rejects.toMatchObject({ code: "personal-egress-denied" })
+    expect(deps.execute).not.toHaveBeenCalled()
+    expect(args).toEqual({ q: "unchanged" })
   })
 
   it("rejects plugin drift from an immutable release lock", async () => {

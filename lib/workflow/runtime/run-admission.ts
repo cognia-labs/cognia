@@ -1,4 +1,13 @@
-import { getDb } from "@/lib/db/schema"
+import { type CogniaDB, getDb } from "@/lib/db/schema"
+import {
+  type ResolvedWorkflowDeployment,
+  resolveWorkflowDeployment,
+} from "@/lib/db/workflow-deployments"
+import type {
+  WorkflowDependencyLock,
+  WorkflowVersion,
+} from "@cognia/plugin-contract/types/workflow/deployment"
+import { deriveWorkflowDependencyManifest } from "../versioning/version-snapshot"
 import type { WorkflowOverflowPolicy } from "@/types/workflow/host-fields"
 import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -150,4 +159,72 @@ export async function evaluateWorkflowCapacity(
  */
 export async function assertWorkflowRunCapacity(workflowId: string, limit: number): Promise<void> {
   await evaluateWorkflowCapacity(workflowId, limit, { mode: "reject" })
+}
+
+export class WorkflowDependencyError extends Error {
+  constructor(
+    readonly code: "dependency-not-deployed" | "dependency-cycle",
+    message: string
+  ) {
+    super(message)
+  }
+}
+
+/** One resolution per account and environment, shared by every root in an import or admission. */
+export function createWorkflowDeploymentGraph(
+  db: CogniaDB,
+  accountId: string,
+  environment: string,
+  resolveIndexes?: (version: WorkflowVersion) => Promise<WorkflowDependencyLock["indexes"]>
+) {
+  const deployments = new Map<string, ResolvedWorkflowDeployment>()
+  const locks = new Map<string, WorkflowDependencyLock>()
+
+  async function resolve(workflowId: string) {
+    const cached = deployments.get(workflowId)
+    if (cached) return cached
+    const resolved = await resolveWorkflowDeployment(workflowId, environment, {}, accountId, db)
+    if (resolved) deployments.set(workflowId, resolved)
+    return resolved
+  }
+
+  async function lock(
+    version: WorkflowVersion,
+    ancestors: ReadonlySet<string> = new Set([version.workflowId])
+  ): Promise<WorkflowDependencyLock> {
+    const cached = locks.get(version.id)
+    if (cached) return cached
+    const workflows: WorkflowDependencyLock["workflows"] = {}
+    // Older manifests list completion listeners as dependencies. Only calls
+    // in the immutable definition require a deployed child.
+    const { workflows: calls } = deriveWorkflowDependencyManifest(version.definition)
+    for (const { workflowId, nodeId } of calls) {
+      const child = await resolve(workflowId)
+      if (!child) {
+        throw new WorkflowDependencyError(
+          "dependency-not-deployed",
+          `Subworkflow ${workflowId} used by node ${nodeId} is not deployed`
+        )
+      }
+      if (ancestors.has(workflowId)) {
+        throw new WorkflowDependencyError(
+          "dependency-cycle",
+          `Subworkflow dependency cycle reaches ${workflowId} at node ${nodeId}`
+        )
+      }
+      workflows[nodeId] = {
+        workflowId,
+        versionId: child.version.id,
+        deploymentId: child.deployment.id,
+        deploymentRevision: child.deployment.revision,
+        dependencyLock: await lock(child.version, new Set([...ancestors, workflowId])),
+      }
+    }
+    const indexes = resolveIndexes ? await resolveIndexes(version) : {}
+    const result = { workflows, indexes }
+    locks.set(version.id, result)
+    return result
+  }
+
+  return { resolve, lock }
 }

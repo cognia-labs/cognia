@@ -40,6 +40,7 @@ import {
   type TemplatePackageSignature,
   type TemplatePackageSigner,
 } from "./package"
+import { sameInstanceBinding } from "./repository"
 import type {
   StoredTemplatePackage,
   TemplateDerivation,
@@ -160,6 +161,10 @@ export interface TemplateDomainAdapter {
     idempotencyKey: string
   }): Promise<TemplateInstantiationResult>
   snapshot(resourceIds: TemplateResourceRef[]): Promise<TemplateJson>
+  prepareUpdate?(
+    instance: TemplateInstanceRecord,
+    payload: TemplateJson
+  ): { baseline: TemplateJson; next: TemplateJson }
   diff(baseline: TemplateJson, local: TemplateJson, next: TemplateJson): TemplateDiffResult
   update(input: {
     instance: TemplateInstanceRecord
@@ -206,9 +211,54 @@ export interface TemplateServiceOptions {
   resolveWorkspaceId?: () => Promise<string | undefined>
 }
 
+function updatePayloads(
+  adapter: TemplateDomainAdapter,
+  instance: TemplateInstanceRecord,
+  next: TemplateDefinitionEnvelope
+) {
+  const payload = resolvedUpdatePayload(next, instance)
+  return (
+    adapter.prepareUpdate?.(instance, payload) ?? { baseline: instance.baseline, next: payload }
+  )
+}
+
 const BUMPS_SMALLEST_FIRST: readonly TemplateVersionBump[] = ["patch", "minor", "major"]
 
+interface PluginTemplateWrite {
+  pluginId: string
+  retiredAt?: number
+  pending?: TemplateInstanceRecord
+}
+
+function pluginOwner(definition: TemplateDefinitionEnvelope): string | undefined {
+  return definition.provenance.source === "plugin" ? definition.provenance.pluginId : undefined
+}
+
+function assertUpdateSource(
+  instance: TemplateInstanceRecord,
+  next: TemplateDefinitionEnvelope
+): void {
+  if (instance.sourceUnavailableAt !== undefined) {
+    throw new Error(`Template instance ${instance.id} source is unavailable`)
+  }
+  if (
+    instance.source.definitionId !== next.id ||
+    pluginOwner(instance.source.snapshot) !== pluginOwner(next)
+  ) {
+    throw new Error("Template source changed. Rebind the instance before updating")
+  }
+}
+
 export class TemplateService {
+  private readonly pluginWrites = new Set<PluginTemplateWrite>()
+  private readonly pendingRetirements = new Map<
+    string,
+    {
+      pluginId: string
+      retiredAt: number
+      expected: TemplateInstanceRecord
+    }
+  >()
   private readonly repository: TemplateRepository
   private readonly catalog: TemplateCatalog
   private readonly adapters: Map<TemplateDomain, TemplateDomainAdapter>
@@ -758,25 +808,9 @@ export class TemplateService {
    * offer to rebind rather than the row simply becoming a mystery.
    */
   async removePackage(key: string): Promise<{ definitions: number; instances: number }> {
-    const storedPackage = (await this.repository.listPackages()).find(
-      (candidate) => candidate.key === key
-    )
-    if (!storedPackage) throw new Error(`Template package ${key} not found`)
-    const orphanedIds = new Set(storedPackage.manifest.definitions.map((entry) => entry.id))
-    const definitions = await this.repository.removePackage(key)
-    let instances = 0
-    for (const instance of await this.repository.listInstances()) {
-      if (!orphanedIds.has(instance.source.definitionId)) continue
-      if (instance.sourceUnavailableAt) continue
-      await this.repository.putInstance({
-        ...instance,
-        sourceUnavailableAt: this.now(),
-        updatedAt: this.now(),
-      })
-      instances += 1
-    }
+    const removed = await this.repository.removePackage(key, this.now())
     await this.hydrateCatalog()
-    return { definitions, instances }
+    return removed
   }
 
   /**
@@ -902,17 +936,19 @@ export class TemplateService {
     return inspected
   }
 
+  private async resolveDefinition(id: string, version?: string) {
+    return version
+      ? ((await this.repository.getRelease(id, version)) ?? this.catalog.get(id, version))
+      : ((await this.repository.getDraft(id)) ?? this.catalog.get(id))
+  }
+
   async preflight(input: {
     definitionId: string
     version?: string
     platform: TemplatePlatform
     bindings: Record<string, string>
   }): Promise<TemplatePreflightPlan> {
-    const definition = input.version
-      ? ((await this.repository.getRelease(input.definitionId, input.version)) ??
-        this.catalog.get(input.definitionId, input.version))
-      : ((await this.repository.getDraft(input.definitionId)) ??
-        this.catalog.get(input.definitionId))
+    const definition = await this.resolveDefinition(input.definitionId, input.version)
     if (!definition) throw new Error(`Template definition ${input.definitionId} not found`)
     if (definition.status === "yanked" || definition.status === "tombstone") {
       return {
@@ -1027,6 +1063,64 @@ export class TemplateService {
     }
   }
 
+  private async writeFromSource(
+    definition: TemplateDefinitionEnvelope,
+    write: (source?: PluginTemplateWrite) => Promise<TemplateInstantiationResult>
+  ): Promise<TemplateInstantiationResult> {
+    const pluginId = pluginOwner(definition)
+    if (!pluginId) return write()
+    const source: PluginTemplateWrite = { pluginId }
+    this.pluginWrites.add(source)
+    try {
+      const live = await this.resolveDefinition(definition.id, definition.version ?? undefined)
+      if (
+        source.retiredAt !== undefined ||
+        !live ||
+        live.status === "tombstone" ||
+        live.status === "yanked" ||
+        pluginOwner(live) !== pluginId ||
+        live.contentHash !== definition.contentHash
+      ) {
+        throw new Error("Template source is unavailable or changed after planning")
+      }
+      const result = await write(source)
+      if (source.pending && source.retiredAt !== undefined) {
+        this.pendingRetirements.set(source.pending.id, {
+          pluginId,
+          retiredAt: source.retiredAt,
+          expected: source.pending,
+        })
+        await this.finishRetirement(source.pending.id)
+      }
+      return result
+    } finally {
+      this.pluginWrites.delete(source)
+    }
+  }
+
+  private async finishRetirement(id: string): Promise<void> {
+    const pending = this.pendingRetirements.get(id)
+    if (!pending) return
+    await this.repository.markPluginInstancesUnavailable(
+      pending.pluginId,
+      pending.retiredAt,
+      pending.expected
+    )
+    if (this.pendingRetirements.get(id) === pending) this.pendingRetirements.delete(id)
+  }
+
+  private putLinkedInstance(
+    instance: TemplateInstanceRecord,
+    source?: PluginTemplateWrite,
+    expected?: TemplateInstanceRecord
+  ): Promise<void> {
+    if (source) {
+      if (source.retiredAt === undefined) source.pending = instance
+      else instance.sourceUnavailableAt = source.retiredAt
+    }
+    return this.repository.putInstance(instance, expected)
+  }
+
   async instantiate(input: {
     plan: TemplatePreflightPlan
     confirmed: boolean
@@ -1046,37 +1140,47 @@ export class TemplateService {
       (instance) => instance.idempotencyKey === idempotencyKey
     )
     if (existing) {
+      await this.assertInScope(existing)
+      await this.finishRetirement(existing.id)
       return { resources: existing.resources, rollbackToken: null }
     }
-    let result: TemplateInstantiationResult
-    try {
-      result = await adapter.instantiate({ definition, plan: input.plan, idempotencyKey })
-    } catch (error) {
-      throw new Error(
-        `Template instantiation failed: ${error instanceof Error ? error.message : String(error)}`
-      )
-    }
-    // Everything from here on can still fail with the resources ALREADY
-    // created: hashing the bindings, snapshotting for the update baseline,
-    // resolving the workspace, and the write itself. `rollbackToken` and
-    // `adapter.rollback` were built for exactly that window and never
-    // connected, so a failure here left resources behind that no instance
-    // record pointed at, invisible to update, detach and rebind alike.
-    //
-    // Only this window. The adapter's own `instantiate` failure is its to
-    // clean up, and the agentTeam adapter already deletes the partial team it
-    // created, so rolling back here as well would be a second delete of
-    // something already gone.
-    try {
-      return await this.recordInstance({ definition, plan: input.plan, idempotencyKey, result })
-    } catch (error) {
-      if (adapter.rollback && result.rollbackToken != null) {
-        // Best effort. The original failure is the one worth reporting, and a
-        // rollback that also fails must not replace it with its own message.
-        await adapter.rollback(result.rollbackToken).catch(() => undefined)
+    return this.writeFromSource(definition, async (source) => {
+      let result: TemplateInstantiationResult
+      try {
+        result = await adapter.instantiate({ definition, plan: input.plan, idempotencyKey })
+      } catch (error) {
+        throw new Error(
+          `Template instantiation failed: ${error instanceof Error ? error.message : String(error)}`
+        )
       }
-      throw error
-    }
+      // Everything from here on can still fail with the resources ALREADY
+      // created: hashing the bindings, snapshotting for the update baseline,
+      // resolving the workspace, and the write itself. `rollbackToken` and
+      // `adapter.rollback` were built for exactly that window and never
+      // connected, so a failure here left resources behind that no instance
+      // record pointed at, invisible to update, detach and rebind alike.
+      //
+      // Only this window. The adapter's own `instantiate` failure is its to
+      // clean up, and the agentTeam adapter already deletes the partial team it
+      // created, so rolling back here as well would be a second delete of
+      // something already gone.
+      try {
+        return await this.recordInstance({
+          definition,
+          plan: input.plan,
+          idempotencyKey,
+          result,
+          source,
+        })
+      } catch (error) {
+        if (adapter.rollback && result.rollbackToken != null) {
+          // Best effort. The original failure is the one worth reporting, and a
+          // rollback that also fails must not replace it with its own message.
+          await adapter.rollback(result.rollbackToken).catch(() => undefined)
+        }
+        throw error
+      }
+    })
   }
 
   private async recordInstance(input: {
@@ -1084,6 +1188,7 @@ export class TemplateService {
     plan: TemplatePreflightPlan
     idempotencyKey: string
     result: TemplateInstantiationResult
+    source?: PluginTemplateWrite
   }): Promise<TemplateInstantiationResult> {
     const { definition, result, idempotencyKey } = input
     const adapter = this.adapters.get(definition.domain)
@@ -1112,19 +1217,22 @@ export class TemplateService {
       createdAt: now,
       updatedAt: now,
     }
-    await this.repository.putInstance(instance)
+    await this.putLinkedInstance(instance, input.source)
     return result
   }
 
   async planUpdate(instanceId: string, nextVersion: string): Promise<TemplateUpdatePlan> {
+    await this.finishRetirement(instanceId)
     const instance = await this.repository.getInstance(instanceId)
     if (!instance) throw new Error(`Template instance ${instanceId} not found`)
     await this.assertInScope(instance)
-    if (instance.detachedAt) throw new Error(`Template instance ${instanceId} is detached`)
+    if (instance.detachedAt !== undefined)
+      throw new Error(`Template instance ${instanceId} is detached`)
     const next = await this.repository.getRelease(instance.source.definitionId, nextVersion)
     if (!next) {
       throw new Error(`Template release ${instance.source.definitionId}@${nextVersion} not found`)
     }
+    assertUpdateSource(instance, next)
     if (next.status === "yanked") {
       throw new Error(`Template release ${next.id}@${nextVersion} is yanked`)
     }
@@ -1138,7 +1246,8 @@ export class TemplateService {
     // Diff the payload as it WOULD be written, not as it is stored: comparing an
     // interpolated live resource against a payload still full of `{{inputId}}`
     // reports every parameterised field as a conflict.
-    const diff = adapter.diff(instance.baseline, local, resolvedUpdatePayload(next, instance))
+    const payloads = updatePayloads(adapter, instance, next)
+    const diff = adapter.diff(payloads.baseline, local, payloads.next)
     const issues: TemplatePreflightIssue[] = []
     if (active) {
       issues.push({
@@ -1172,6 +1281,21 @@ export class TemplateService {
     }
   }
 
+  private async currentUpdateInstance(plan: TemplateUpdatePlan): Promise<TemplateInstanceRecord> {
+    await this.finishRetirement(plan.instanceId)
+    const instance = await this.repository.getInstance(plan.instanceId)
+    if (!instance || instance.detachedAt !== undefined) {
+      throw new Error(`Template instance ${plan.instanceId} is unavailable`)
+    }
+    await this.assertInScope(instance)
+    assertUpdateSource(instance, plan.source)
+    assertUpdateSource(instance, plan.next)
+    if (instance.source.contentHash !== plan.source.contentHash) {
+      throw new Error("Template instance source changed after update planning")
+    }
+    return instance
+  }
+
   /**
    * Apply a planned update.
    *
@@ -1196,49 +1320,51 @@ export class TemplateService {
     const adopt = Object.entries(resolutions)
       .filter(([, choice]) => choice === "upstream")
       .map(([path]) => path)
-    const instance = await this.repository.getInstance(plan.instanceId)
-    if (!instance || instance.detachedAt) {
-      throw new Error(`Template instance ${plan.instanceId} is unavailable`)
-    }
-    await this.assertInScope(instance)
-    if (instance.source.contentHash !== plan.source.contentHash) {
-      throw new Error("Template instance source changed after update planning")
-    }
-    const adapter = this.adapters.get(plan.next.domain)
-    if (!adapter) throw new Error(`Template domain ${plan.next.domain} is catalog-only`)
-    if (adapter.isActive && (await adapter.isActive(instance.resources))) {
-      throw new Error("Active or running resources cannot be updated")
-    }
-    const result = await adapter.update({
-      instance,
-      next: plan.next,
-      diff: plan.diff,
-      resolvedPayload: mergePayload(
-        instance.baseline,
-        await adapter.snapshot(instance.resources),
-        resolvedUpdatePayload(plan.next, instance),
-        adopt
-      ),
-      idempotencyKey: plan.id,
+    const instance = await this.currentUpdateInstance(plan)
+    return this.writeFromSource(plan.next, async (source) => {
+      const adapter = this.adapters.get(plan.next.domain)
+      if (!adapter) throw new Error(`Template domain ${plan.next.domain} is catalog-only`)
+      if (adapter.isActive && (await adapter.isActive(instance.resources))) {
+        throw new Error("Active or running resources cannot be updated")
+      }
+      const local = await adapter.snapshot(instance.resources)
+      const payloads = updatePayloads(adapter, instance, plan.next)
+      await this.currentUpdateInstance(plan)
+      if (source?.retiredAt !== undefined) throw new Error("Template source is unavailable")
+      const result = await adapter.update({
+        instance,
+        next: plan.next,
+        diff: plan.diff,
+        resolvedPayload: mergePayload(
+          payloads.baseline,
+          local,
+          payloads.next,
+          adopt,
+          adapter.prepareUpdate ? plan.diff : undefined
+        ),
+        idempotencyKey: plan.id,
+      })
+      const updated: TemplateInstanceRecord = {
+        ...instance,
+        source: {
+          definitionId: plan.next.id,
+          version: plan.next.version,
+          revision: plan.next.revision,
+          status: plan.next.status,
+          contentHash: plan.next.contentHash,
+          snapshot: plan.next,
+        },
+        resources: result.resources.length > 0 ? result.resources : instance.resources,
+        baseline: adapter.prepareUpdate
+          ? payloads.next
+          : await adapter.snapshot(
+              result.resources.length > 0 ? result.resources : instance.resources
+            ),
+        updatedAt: this.now(),
+      }
+      await this.putLinkedInstance(updated, source, instance)
+      return result
     })
-    const updated: TemplateInstanceRecord = {
-      ...instance,
-      source: {
-        definitionId: plan.next.id,
-        version: plan.next.version,
-        revision: plan.next.revision,
-        status: plan.next.status,
-        contentHash: plan.next.contentHash,
-        snapshot: plan.next,
-      },
-      resources: result.resources.length > 0 ? result.resources : instance.resources,
-      baseline: await adapter.snapshot(
-        result.resources.length > 0 ? result.resources : instance.resources
-      ),
-      updatedAt: this.now(),
-    }
-    await this.repository.putInstance(updated)
-    return result
   }
 
   /**
@@ -1265,22 +1391,29 @@ export class TemplateService {
    * ever fills a gap.
    */
   async backfillInstanceWorkspaces(projectId: string): Promise<number> {
-    let filled = 0
-    for (const instance of await this.repository.listInstances()) {
-      if (instance.projectId !== undefined) continue
-      await this.repository.putInstance({ ...instance, projectId })
-      filled += 1
-    }
-    return filled
+    return this.repository.backfillInstanceWorkspaces(projectId)
+  }
+
+  private changeBinding(
+    instance: TemplateInstanceRecord,
+    change: (current: TemplateInstanceRecord) => TemplateInstanceRecord
+  ): Promise<TemplateInstanceRecord> {
+    return this.repository.modifyInstance(instance.id, (current) => {
+      if (!sameInstanceBinding(current, instance) || current.detachedAt !== instance.detachedAt) {
+        throw new Error(`Template instance ${instance.id} changed during update`)
+      }
+      return change(current)
+    })
   }
 
   async detachInstance(instanceId: string): Promise<TemplateInstanceRecord> {
     const instance = await this.repository.getInstance(instanceId)
     if (!instance) throw new Error(`Template instance ${instanceId} not found`)
     await this.assertInScope(instance)
-    const detached = { ...instance, detachedAt: instance.detachedAt ?? this.now() }
-    await this.repository.putInstance(detached)
-    return detached
+    return this.changeBinding(instance, (current) => ({
+      ...current,
+      detachedAt: current.detachedAt ?? this.now(),
+    }))
   }
 
   async rebindSource(
@@ -1296,8 +1429,8 @@ export class TemplateService {
     if (source.domain !== instance.source.snapshot.domain) {
       throw new Error("Template instance cannot be rebound across domains")
     }
-    const rebound: TemplateInstanceRecord = {
-      ...instance,
+    return this.changeBinding(instance, (current) => ({
+      ...current,
       source: {
         definitionId: source.id,
         version: source.version,
@@ -1309,27 +1442,23 @@ export class TemplateService {
       detachedAt: undefined,
       sourceUnavailableAt: undefined,
       updatedAt: this.now(),
-    }
-    await this.repository.putInstance(rebound)
-    return rebound
+    }))
   }
 
   async tombstoneCatalogSource(sourceId: string): Promise<number> {
-    const sourceDefinitions = this.catalog.getSnapshot().definitions.filter((definition) => {
-      if (sourceId.startsWith("plugin:")) {
-        return definition.provenance.pluginId === sourceId.slice("plugin:".length)
-      }
-      return false
-    })
-    const definitionIds = new Set(sourceDefinitions.map((definition) => definition.id))
-    for (const instance of await this.repository.listInstances()) {
-      if (!definitionIds.has(instance.source.definitionId)) continue
-      await this.repository.putInstance({
-        ...instance,
-        sourceUnavailableAt: instance.sourceUnavailableAt ?? this.now(),
-        updatedAt: this.now(),
-      })
+    if (!sourceId.startsWith("plugin:")) return 0
+    const pluginId = sourceId.slice("plugin:".length)
+    const sourceDefinitions = this.catalog.getSourceDefinitions(sourceId)
+    const retiredAt = this.now()
+    for (const source of this.pluginWrites) {
+      if (source.pluginId === pluginId) source.retiredAt ??= retiredAt
     }
+    this.catalog.removeSource(sourceId)
+    await this.repository.markPluginInstancesUnavailable(pluginId, retiredAt)
+    for (const [id, pending] of this.pendingRetirements) {
+      if (pending.pluginId === pluginId) this.pendingRetirements.delete(id)
+    }
+    if (!sourceDefinitions.length) return 0
     const tombstones = await Promise.all(
       sourceDefinitions.map((definition) =>
         createTemplateDefinition({
@@ -1345,8 +1474,11 @@ export class TemplateService {
         })
       )
     )
-    this.catalog.replaceSource(`tombstone:${sourceId}`, tombstones)
-    this.catalog.removeSource(sourceId)
+    const retired = `tombstone:${sourceId}`
+    this.catalog.replaceSource(retired, [
+      ...this.catalog.getSourceDefinitions(retired),
+      ...tombstones,
+    ])
     return tombstones.length
   }
 }

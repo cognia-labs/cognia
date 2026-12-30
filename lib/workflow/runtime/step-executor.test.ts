@@ -578,6 +578,37 @@ describe("per-node retry runtime", () => {
 })
 
 describe("runtime parameter and timeout integrity", () => {
+  it("blocks stale plugin arguments and resolves matching legacy templates as structured values", async () => {
+    const execute = jest.fn(async (_ctx: StepExecutionContext) => ({ output: "ok" }))
+    registerNodeExecutor({ kind: "action.plugin.invoke", typeVersion: 99, execute })
+    const args = { text: '{{ $trigger.payload["text"] }}', count: "{{ $trigger.payload.count }}" }
+    const payload = { text: 'two "quoted" words', count: 2 }
+    const run = async (argsJson: string) => {
+      const input = await buildInput({})
+      const pluginNode: WorkflowNode = {
+        ...node,
+        type: "action.plugin.invoke",
+        typeVersion: 99,
+        data: { label: "invoke", params: { pluginId: "p", toolName: "echo", args, argsJson } },
+      }
+      return runStep({
+        ...input,
+        node: pluginNode,
+        workflow: { ...input.workflow, nodes: [pluginNode] },
+        trigger: { ...trigger, payload },
+      })
+    }
+    await expect(run("{")).rejects.toThrow(/Invalid params.*argsJson/)
+    expect(execute).not.toHaveBeenCalled()
+    await run(JSON.stringify(args))
+    const expected = { pluginId: "p", toolName: "echo", args: payload }
+    const events = await listRunEvents("run_1")
+    const started = events.find((event) => event.type === "step_started")
+    expect(started?.payload).toMatchObject({ inputs: expected })
+    expect(started?.payload).not.toHaveProperty("inputs.argsJson")
+    expect(execute.mock.calls[0][0].params).toEqual(expected)
+  })
+
   it("rejects invalid authored params before invoking the executor", async () => {
     const execute = jest.fn(async () => ({ output: "should not run" }))
     registerNodeExecutor({ kind: "action.character.send", typeVersion: 99, execute })

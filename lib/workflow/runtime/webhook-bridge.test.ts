@@ -308,6 +308,20 @@ describe("syncWorkflowTriggers", () => {
     expect(order).toEqual(["a-end", "b-end"])
   })
 
+  it("T005 ignores a refused registration after cancellation without unregistering its successor", async () => {
+    const controller = new AbortController()
+    mockRegister.mockImplementationOnce(async () => {
+      controller.abort()
+      throw new Error("late failure")
+    })
+    await syncWorkflowTriggers(workflow([node("cron", "trigger.cron", { cron: "0 9 * * *" })]), {
+      signal: controller.signal,
+    })
+    expect(mockUnregister).not.toHaveBeenCalled()
+    expect(getWorkflowTriggerHealth().registrations).toEqual([])
+    expect(mockPluginSync).not.toHaveBeenCalled()
+  })
+
   it("does not start plugin sources when startup sync is aborted during native registration", async () => {
     let resolveRegister!: () => void
     let markStarted!: () => void
@@ -461,6 +475,45 @@ describe("trigger.file.watch", () => {
 })
 
 describe("unsyncWorkflowTriggers", () => {
+  it("T005 does not publish late removal health or stop the next activation's plugin", async () => {
+    const wf = workflow([node("cron", "trigger.cron", { cron: "0 9 * * *" })])
+    const controller = new AbortController()
+    mockUnregister.mockImplementationOnce(async () => {
+      controller.abort()
+    })
+    await unsyncWorkflowTriggers(wf, controller.signal)
+    expect(getWorkflowTriggerHealth().registrations).toEqual([])
+    expect(mockPluginUnsync).not.toHaveBeenCalled()
+  })
+
+  it("T005 keeps an unconfirmed removal visible to the next registration pass", async () => {
+    const wf = workflow([node("cron", "trigger.cron", { cron: "0 9 * * *" })])
+    await syncWorkflowTriggers(wf)
+    const controller = new AbortController()
+    mockUnregister.mockImplementationOnce(async () => {
+      controller.abort()
+      throw new Error("refused removal")
+    })
+    await unsyncWorkflowTriggers(workflow([]), controller.signal)
+    expect(mockPluginUnsync).not.toHaveBeenCalled()
+    await unsyncWorkflowTriggers(workflow([]))
+    expect(mockUnregister).toHaveBeenCalledTimes(2)
+    expect(mockUnregister).toHaveBeenLastCalledWith(wf.id, "cron")
+  })
+
+  it("T005 leaves the new account's registration intact after a queued removal loses its scope", async () => {
+    const wf = workflow([node("cron", "trigger.cron", { cron: "0 9 * * *" })])
+    const controller = new AbortController()
+    const syncing = syncWorkflowTriggers(wf)
+    const stale = unsyncWorkflowTriggers(wf, controller.signal)
+    controller.abort()
+    await Promise.all([syncing, stale])
+    expect(mockUnregister).not.toHaveBeenCalled()
+    expect(mockPluginUnsync).not.toHaveBeenCalled()
+    await unsyncWorkflowTriggers(workflow([]))
+    expect(mockUnregister).toHaveBeenCalledWith(wf.id, "cron")
+  })
+
   it("unregisters every trigger node by id", async () => {
     const wf = workflow([
       node("trg_1", "trigger.cron", { cron: "* * * * *" }),
@@ -521,6 +574,7 @@ describe("getWebhookUrl re-export", () => {
 })
 
 it("records all trigger outcomes even when one native registration fails", async () => {
+  const onCronRegistered = jest.fn()
   mockRegister.mockImplementation(async (input) => {
     if (input.triggerId === "bad") throw new Error("host rejected")
     return "registered"
@@ -531,9 +585,11 @@ it("records all trigger outcomes even when one native registration fails", async
         workflow([
           node("bad", "trigger.cron", { cron: "@daily" }),
           node("good", "trigger.cron", { cron: "@hourly" }),
-        ])
+        ]),
+        { onCronRegistered }
       )
     ).rejects.toThrow("host rejected")
+    expect(onCronRegistered.mock.calls).toEqual([["good"]])
     expect(getWorkflowTriggerHealth().registrations).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ triggerId: "bad", status: "failed", error: "host rejected" }),

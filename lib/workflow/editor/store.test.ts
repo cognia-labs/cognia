@@ -219,6 +219,22 @@ describe("editor store — graph mutations", () => {
     expect(useStore.getState().dirty).toBe(false)
   })
 
+  it("keeps a viewport change made while saving plugin arguments", () => {
+    const store = createEditorStore(emptyWorkflow())
+    const id = store.getState().addNode("action.plugin.invoke", { x: 0, y: 0 })
+    store.getState().updateNodeData(id, {
+      params: { pluginId: "p_test", mode: "tool", toolName: "echo", args: { text: "updated" } },
+    })
+    const revision = store.getState().editRevision
+    const saved = store.getState().toWorkflow()
+    store.getState().setViewport({ x: 95, y: 70, zoom: 2 })
+    store.getState().markSaved(saved, { revision })
+    expect(store.getState().dirty).toBe(true)
+    expect(store.getState().toWorkflow().viewport).toEqual({ x: 95, y: 70, zoom: 2 })
+    expect(store.getState().savedWorkflow.viewport).toEqual(saved.viewport)
+    expect(store.getState().editRevision).toBe(revision + 1)
+  })
+
   it("supplies a sensible label by default", () => {
     const useStore = createEditorStore(emptyWorkflow())
     const id = useStore.getState().addNode("flow.branch", { x: 0, y: 0 })
@@ -1296,6 +1312,39 @@ describe("editor store — applyProposalOps", () => {
     useStore.temporal.getState().undo()
     expect(useStore.getState().nodes).toHaveLength(0)
     expect(useStore.getState().edges).toHaveLength(0)
+  })
+
+  it("applies the same node defaults and drag lock as a direct editor update", () => {
+    const store = createEditorStore(emptyWorkflow())
+    const manualId = store.getState().addNode("ai.browserModel", { x: 0, y: 0 })
+    store.getState().updateNodeData(manualId, { locked: true })
+    const manual = store.getState().nodes[0]
+    const result = store.getState().applyProposalOps([
+      { type: "add_node", nodeId: "via-op", kind: "ai.browserModel", position: { x: 0, y: 0 } },
+      { type: "configure_node", nodeId: "via-op", patch: { locked: true } },
+    ])
+    expect(result.applied).toBe(2)
+    const added = store.getState().nodes[1]
+    expect(added.data.params).toEqual(manual.data.params)
+    expect(added.draggable).toBe(false)
+  })
+
+  it("identifies the structural operation that invalidated an existing edge", () => {
+    const store = createEditorStore(emptyWorkflow())
+    const a = store.getState().addNode("trigger.manual", { x: 0, y: 0 })
+    const b = store.getState().addNode("ai.prompt", { x: 100, y: 0 })
+    store.getState().connect({ source: a, target: b })
+    const before = store.getState().nodes
+    const result = store.getState().applyProposalOps([
+      { type: "configure_node", nodeId: a, patch: { label: "first" } },
+      { type: "configure_node", nodeId: b, patch: { kind: "trigger.manual" } },
+      { type: "configure_node", nodeId: b, patch: { label: "last" } },
+    ])
+    expect(result).toMatchObject({
+      applied: 0,
+      firstError: expect.stringMatching(/^op 1: final edge/),
+    })
+    expect(store.getState().nodes).toBe(before)
   })
 
   it("supports configure_node and runs validation on touched nodes", () => {

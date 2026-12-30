@@ -142,6 +142,7 @@ const STARTS: Record<string, Start> = {
           id: "task",
           name: "Task",
           type: "workflow",
+          trigger: { type: "interval", intervalMs: 60_000 },
           payload: { workflowId: workflow.id, inputs },
         } as unknown as ScheduledTask,
         {

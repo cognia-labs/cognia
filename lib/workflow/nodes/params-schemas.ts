@@ -11,6 +11,8 @@
  */
 
 import { z } from "zod"
+import { sameValue } from "@/lib/utils/stable-json"
+import { isPluginArguments, parsePluginArguments } from "./integrations/plugin-arguments"
 import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 import { uiActionSchema } from "@/lib/automation/action-schemas"
 import { HTTP_AUTH_TYPES, isAuthHeaderName } from "@/lib/workflow/credentials/http-auth"
@@ -1257,15 +1259,24 @@ const McpInvokeToolParams = z.object({
 // one — the executor enforces the per-mode requirement (`toolName` for
 // "tool", `taskId` for "task") with a non-retryable error, and the
 // inspector form provides richer client-side validation.
-const PluginInvokeParams = z.object({
-  pluginId: requiredString("required"),
-  mode: z.enum(["task", "tool"]).optional(),
-  toolName: optionalString,
-  taskId: optionalString,
-  argsJson: optionalString,
-  args: z.unknown().optional(),
-  piiGate: z.enum(["block", "redact"]).optional(),
-})
+const PluginInvokeParams = z
+  .object({
+    pluginId: requiredString("required"),
+    mode: z.enum(["task", "tool"]).optional(),
+    toolName: optionalString,
+    taskId: optionalString,
+    argsJson: optionalString,
+    args: z.unknown().optional(),
+    piiGate: z.enum(["block", "redact"]).optional(),
+  })
+  .refine(
+    ({ args, argsJson }) => {
+      if (args === undefined) return argsJson === undefined
+      if (!isPluginArguments(args)) return false
+      return argsJson === undefined || sameValue(parsePluginArguments(argsJson), args)
+    },
+    { message: "invalidPluginArguments", path: ["argsJson"] }
+  )
 
 // ── Desktop automation ──────────────────────────────────────────────────────
 

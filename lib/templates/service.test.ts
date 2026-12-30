@@ -7,6 +7,7 @@ import {
   createTemplateDefinition,
   verifyTemplateDefinitionHash,
   TEMPLATE_API_VERSION,
+  type TemplateDefinitionEnvelope,
 } from "./contracts"
 import {
   exportTemplatePackage,
@@ -104,6 +105,431 @@ async function createSignedPackage(): Promise<{ bytes: Uint8Array; publicKey: st
   return { bytes: await zip.generateAsync({ type: "uint8array" }), publicKey: encodedPublicKey }
 }
 
+describe("plugin template retirement", () => {
+  async function prepare() {
+    const repository = new InMemoryTemplateRepository()
+    const catalog = new TemplateCatalog()
+    const instantiate = jest.fn(skillAdapter.instantiate)
+    const update = jest.fn(skillAdapter.update)
+    const snapshot = jest.fn(skillAdapter.snapshot)
+    const rollback = jest.fn(async () => {})
+    const service = new TemplateService({
+      repository,
+      catalog,
+      adapters: [{ ...skillAdapter, instantiate, update, snapshot, rollback }],
+      now: () => 1_000,
+    })
+    const definition = await createTemplateDefinition({
+      id: "review:summary",
+      domain: "skill",
+      status: "published",
+      revision: 1,
+      version: "1.0.0",
+      metadata: { name: "Review" },
+      payload: { content: "Review this draft" },
+      inputs: [],
+      dependencies: [],
+      capabilities: [],
+      compatibility: { platforms: ["desktop"] },
+      provenance: { source: "plugin", pluginId: "review" },
+    })
+    const successor = await createTemplateDefinition({
+      ...definition,
+      contentHash: undefined,
+      version: "2.0.0",
+      payload: { content: "More detailed review" },
+    })
+    catalog.replaceSource("plugin:review", [definition])
+    const plan = await service.preflight({
+      definitionId: definition.id,
+      version: definition.version!,
+      platform: "desktop",
+      bindings: {},
+    })
+    const retire = () => service.tombstoneCatalogSource("plugin:review")
+    const create = () => service.instantiate({ plan, confirmed: true })
+    const saved = async () => (await repository.listInstances())[0]
+    return {
+      catalog,
+      repository,
+      definition,
+      successor,
+      service,
+      instantiate,
+      update,
+      snapshot,
+      rollback,
+      retire,
+      create,
+      saved,
+    }
+  }
+
+  it.each(["retire", "replace", "remove", "edit"] as const)(
+    "refuses a stale preflight before creating resources (%s)",
+    async (change) => {
+      const { catalog, definition, instantiate, create, retire, repository } = await prepare()
+      if (change === "retire") await retire()
+      else {
+        catalog.removeSource("plugin:review")
+        if (change === "replace") {
+          const other = {
+            ...definition,
+            provenance: { ...definition.provenance, pluginId: "other" },
+          }
+          catalog.replaceSource("plugin:other", [other])
+        } else if (change === "edit") {
+          const edited = await createTemplateDefinition({
+            ...definition,
+            payload: { content: "Changed after planning" },
+            contentHash: undefined,
+          })
+          catalog.replaceSource("plugin:review", [edited])
+        }
+      }
+      await expect(create()).rejects.toThrow(/source.*unavailable|source.*changed/i)
+      expect(instantiate).not.toHaveBeenCalled()
+      expect(await repository.listInstances()).toEqual([])
+    }
+  )
+
+  it("preserves a completed result and its unavailable status when a request is repeated", async () => {
+    const { instantiate, retire, create, saved } = await prepare()
+    const result = await create()
+    await retire()
+    expect((await create()).resources).toEqual(result.resources)
+    expect(instantiate).toHaveBeenCalledTimes(1)
+    expect((await saved()).sourceUnavailableAt).toBe(1_000)
+  })
+
+  it("retains the resources but marks a new instance when its owner retires during creation", async () => {
+    const { create, snapshot, retire, saved } = await prepare()
+    snapshot.mockImplementationOnce(async () => {
+      await retire()
+      return { content: "already created" }
+    })
+    const result = await create()
+    expect(await saved()).toMatchObject({
+      sourceUnavailableAt: 1_000,
+      resources: result.resources,
+      baseline: { content: "already created" },
+    })
+  })
+
+  it.each(["before planning", "after planning", "before dispatch"] as const)(
+    "stops an uncommitted update if the source retires %s",
+    async (when) => {
+      const { service, successor, repository, create, saved, update, retire, snapshot } =
+        await prepare()
+      await create()
+      await repository.putRelease(successor)
+      const before = await saved()
+      if (when === "before planning") await retire()
+      const pending = service.planUpdate(before.id, successor.version!)
+      if (when === "before planning") await expect(pending).rejects.toThrow(/unavailable/i)
+      else {
+        const plan = await pending
+        if (when === "after planning") await retire()
+        else {
+          snapshot.mockImplementationOnce(async () => {
+            await retire()
+            return { content: "local" }
+          })
+        }
+        await expect(service.applyUpdate(plan, { confirmed: true })).rejects.toThrow(/unavailable/i)
+      }
+      expect(update).not.toHaveBeenCalled()
+      expect(await saved()).toEqual({ ...before, sourceUnavailableAt: 1_000 })
+    }
+  )
+
+  it("requires explicit rebind to switch the source plugin even when the id is unchanged", async () => {
+    const { repository, service, successor, create, saved, update } = await prepare()
+    await create()
+    const before = await saved()
+    const other = { ...successor, provenance: { ...successor.provenance, pluginId: "other" } }
+    await repository.putRelease(other)
+    await expect(service.planUpdate(before.id, other.version!)).rejects.toThrow(/source|rebind/i)
+    expect(update).not.toHaveBeenCalled()
+    expect(await saved()).toEqual(before)
+    const rebound = await service.rebindSource(before.id, other.id, other.version!)
+    expect(rebound.source.snapshot.provenance.pluginId).toBe("other")
+  })
+
+  it("rejects a previously valid update after an explicit rebind to an equal-content release", async () => {
+    const { repository, service, definition, successor, create, saved, update } = await prepare()
+    await create()
+    await repository.putRelease(successor)
+    const before = await saved()
+    const plan = await service.planUpdate(before.id, successor.version!)
+    const other = { ...definition, provenance: { ...definition.provenance, pluginId: "other" } }
+    await repository.putRelease(other)
+    const rebound = await service.rebindSource(before.id, other.id, other.version!)
+    await expect(service.applyUpdate(plan, { confirmed: true })).rejects.toThrow(/source/i)
+    expect(update).not.toHaveBeenCalled()
+    expect(await saved()).toEqual(rebound)
+  })
+
+  it.each(["detach", "rebind"] as const)(
+    "honors a %s while the adapter reads the local baseline",
+    async (action) => {
+      const { repository, service, definition, successor, create, saved, update, snapshot } =
+        await prepare()
+      await create()
+      await repository.putRelease(successor)
+      const before = await saved()
+      const plan = await service.planUpdate(before.id, successor.version!)
+      const other = { ...definition, provenance: { ...definition.provenance, pluginId: "other" } }
+      await repository.putRelease(other)
+      snapshot.mockImplementationOnce(async () => {
+        if (action === "rebind") await service.rebindSource(before.id, other.id, other.version!)
+        else await service.detachInstance(before.id)
+        return { content: "local" }
+      })
+      await expect(service.applyUpdate(plan, { confirmed: true })).rejects.toThrow(
+        /source|unavailable/i
+      )
+      expect(update).not.toHaveBeenCalled()
+      const current = await saved()
+      if (action === "rebind") expect(current.source.snapshot.provenance.pluginId).toBe("other")
+      else expect(current.detachedAt).toBe(1_000)
+    }
+  )
+
+  it.each(["snapshot", "update"] as const)(
+    "preserves a newly bound plugin while a user release waits for %s",
+    async (phase) => {
+      const { service, repository, create, saved, definition, successor, update, snapshot } =
+        await prepare()
+      await create()
+      const user = { ...definition, provenance: { source: "user" as const } }
+      await repository.putRelease(user)
+      await repository.putRelease({ ...successor, provenance: user.provenance })
+      const instance = await service.rebindSource((await saved()).id, user.id, user.version!)
+      const plan = await service.planUpdate(instance.id, successor.version!)
+      const plugin = await createTemplateDefinition({
+        ...successor,
+        version: "3.0.0",
+        contentHash: undefined,
+        provenance: { source: "plugin", pluginId: "other" },
+      })
+      await repository.putRelease(plugin)
+      const changeOwner = async () => {
+        await service.rebindSource(instance.id, plugin.id, plugin.version!)
+        await service.tombstoneCatalogSource("plugin:other")
+      }
+      if (phase === "snapshot") {
+        snapshot.mockImplementationOnce(async () => {
+          await changeOwner()
+          return { content: "local" }
+        })
+      } else {
+        update.mockImplementationOnce(async () => {
+          await changeOwner()
+          return { resources: [] }
+        })
+      }
+      await expect(service.applyUpdate(plan, { confirmed: true })).rejects.toThrow(
+        /unavailable|changed/i
+      )
+      expect(update).toHaveBeenCalledTimes(phase === "snapshot" ? 0 : 1)
+      expect(await saved()).toMatchObject({
+        source: { snapshot: plugin },
+        sourceUnavailableAt: 1_000,
+      })
+    }
+  )
+
+  it("preserves a concurrent workspace assignment when the plugin update commits", async () => {
+    const { service, repository, create, saved, successor, update } = await prepare()
+    await create()
+    await repository.putRelease(successor)
+    const plan = await service.planUpdate((await saved()).id, successor.version!)
+    update.mockImplementationOnce(async () => {
+      expect(await service.backfillInstanceWorkspaces("home")).toBe(1)
+      return { resources: [] }
+    })
+    await service.applyUpdate(plan, { confirmed: true })
+    expect(await saved()).toMatchObject({ projectId: "home", source: { snapshot: successor } })
+  })
+
+  it("assigns a workspace without overwriting a retirement committed by another writer", async () => {
+    const { service, repository, create, saved, retire } = await prepare()
+    await create()
+    const backfill = service.backfillInstanceWorkspaces("home")
+    const retiring = retire()
+    expect(await backfill).toBe(1)
+    await retiring
+    const [instance] = await repository.listInstances()
+    expect(instance).toMatchObject({ projectId: "home", sourceUnavailableAt: 1_000 })
+    expect(await service.backfillInstanceWorkspaces("other")).toBe(0)
+    expect((await saved()).projectId).toBe("home")
+  })
+
+  it("does not let a retiring registration remove the replacement installed during the write", async () => {
+    const { catalog, repository, definition, retire } = await prepare()
+    const register = jest.spyOn(repository, "markPluginInstancesUnavailable")
+    register.mockImplementationOnce(async () => {
+      catalog.replaceSource("plugin:review", [definition])
+      return 0
+    })
+    await retire()
+    expect(catalog.get(definition.id, definition.version)).toEqual(definition)
+  })
+
+  it.each(["create", "update"] as const)(
+    "marks a late %s without retiring a newer registration",
+    async (operation) => {
+      const { repository, service, saved, retire, create, successor } = await prepare()
+      await repository.putRelease(successor)
+      let commit = create
+      if (operation === "update") {
+        await create()
+        const plan = await service.planUpdate((await saved()).id, successor.version!)
+        commit = () => service.applyUpdate(plan, { confirmed: true })
+      }
+      const save = repository.putInstance.bind(repository)
+      jest.spyOn(repository, "putInstance").mockImplementationOnce(async (instance, expected) => {
+        await retire()
+        await save(instance, expected)
+        await save({ ...instance, id: "fresh", idempotencyKey: "fresh" })
+      })
+      await commit()
+      expect((await saved()).sourceUnavailableAt).toBe(1_000)
+      expect((await repository.getInstance("fresh"))?.sourceUnavailableAt).toBeUndefined()
+    }
+  )
+
+  it.each(["detach", "rebind"] as const)(
+    "preserves a %s made while the adapter commits an update",
+    async (action) => {
+      const { repository, service, definition, successor, create, saved, update, retire } =
+        await prepare()
+      await create()
+      await repository.putRelease(successor)
+      const before = await saved()
+      const plan = await service.planUpdate(before.id, successor.version!)
+      const other = { ...definition, provenance: { ...definition.provenance, pluginId: "other" } }
+      await repository.putRelease(other)
+      update.mockImplementationOnce(async () => {
+        await retire()
+        if (action === "rebind") await service.rebindSource(before.id, other.id, other.version!)
+        else await service.detachInstance(before.id)
+        return { resources: [] }
+      })
+      await expect(service.applyUpdate(plan, { confirmed: true })).rejects.toThrow(
+        /changed|detached/i
+      )
+      const current = await saved()
+      if (action === "rebind") {
+        expect(current.source.snapshot).toEqual(other)
+        expect(current.sourceUnavailableAt).toBeUndefined()
+      } else {
+        expect(current.detachedAt).toBe(1_000)
+        expect(current.source.snapshot).toEqual(definition)
+      }
+    }
+  )
+
+  it("respects a same-owner rebind after a late write commits", async () => {
+    const { repository, service, saved, retire, create, successor } = await prepare()
+    await repository.putRelease(successor)
+    const save = repository.putInstance.bind(repository)
+    jest.spyOn(repository, "putInstance").mockImplementationOnce(async (instance) => {
+      await retire()
+      await save(instance)
+      await service.rebindSource(instance.id, successor.id, successor.version!)
+    })
+    await create()
+    expect((await saved()).source.snapshot).toEqual(successor)
+    expect((await saved()).sourceUnavailableAt).toBeUndefined()
+  })
+
+  it.each(["detach", "rebind"] as const)(
+    "keeps a workspace assigned during explicit %s",
+    async (action) => {
+      const { service, repository, create, saved, successor } = await prepare()
+      await create()
+      await repository.putRelease(successor)
+      const id = (await saved()).id
+      const operation =
+        action === "detach"
+          ? service.detachInstance(id)
+          : service.rebindSource(id, successor.id, successor.version!)
+      expect(await service.backfillInstanceWorkspaces("home")).toBe(1)
+      const result = await operation
+      expect(result.projectId).toBe("home")
+      expect(await saved()).toEqual(result)
+      if (action === "detach") expect(result.detachedAt).toBe(1_000)
+      else expect(result.source.snapshot).toEqual(successor)
+    }
+  )
+
+  it("settles unfinished retirement before planning an update to an installed release", async () => {
+    const { repository, service, saved, retire, create, successor, update } = await prepare()
+    await repository.putRelease(successor)
+    const save = repository.putInstance.bind(repository)
+    jest.spyOn(repository, "putInstance").mockImplementationOnce(async (instance) => {
+      await retire()
+      await save(instance)
+      jest
+        .spyOn(repository, "markPluginInstancesUnavailable")
+        .mockRejectedValueOnce(new Error("write unavailable"))
+    })
+    await expect(create()).rejects.toThrow("write unavailable")
+    await expect(service.planUpdate((await saved()).id, successor.version!)).rejects.toThrow(
+      /source is unavailable/
+    )
+    expect((await saved()).sourceUnavailableAt).toBe(1_000)
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it("never rolls back committed resources if marking a late write fails", async () => {
+    const { repository, saved, retire, create, instantiate, rollback } = await prepare()
+    const resources = [{ domain: "skill" as const, id: "created" }]
+    instantiate.mockResolvedValueOnce({ resources, rollbackToken: { id: "created" } })
+    const save = repository.putInstance.bind(repository)
+    jest.spyOn(repository, "putInstance").mockImplementationOnce(async (instance) => {
+      await retire()
+      await save(instance)
+      jest
+        .spyOn(repository, "markPluginInstancesUnavailable")
+        .mockRejectedValueOnce(new Error("mark failed"))
+    })
+    await expect(create()).rejects.toThrow("mark failed")
+    expect((await saved()).resources).toEqual(resources)
+    expect(rollback).not.toHaveBeenCalled()
+    expect((await create()).resources).toEqual(resources)
+    expect((await saved()).sourceUnavailableAt).toBe(1_000)
+    expect(instantiate).toHaveBeenCalledTimes(1)
+    expect(rollback).not.toHaveBeenCalled()
+  })
+
+  it.each(["active", "retiring"] as const)(
+    "records a completed same-plugin update with the current owner status (%s)",
+    async (state) => {
+      const { repository, service, successor, create, saved, update, retire } = await prepare()
+      await create()
+      await repository.putRelease(successor)
+      const plan = await service.planUpdate((await saved()).id, successor.version!)
+      if (state === "retiring") {
+        update.mockImplementationOnce(async () => {
+          await retire()
+          return { resources: [{ domain: "skill", id: "new" }] }
+        })
+      }
+      await service.applyUpdate(plan, { confirmed: true })
+      const instance = await saved()
+      expect(instance.source.snapshot).toEqual(successor)
+      expect(update).toHaveBeenCalledTimes(1)
+      if (state === "retiring") {
+        expect(instance.sourceUnavailableAt).toBe(1_000)
+        expect(instance.resources).toEqual([{ domain: "skill", id: "new" }])
+      } else expect(instance.sourceUnavailableAt).toBeUndefined()
+    }
+  )
+})
+
 describe("TemplateService lifecycle", () => {
   it("does not elevate a signed marketplace package without a trusted publisher key", async () => {
     const { bytes } = await createSignedPackage()
@@ -185,6 +611,71 @@ describe("TemplateService lifecycle", () => {
       repository.putRelease({ ...published, metadata: { name: "Overwrite" } })
     ).rejects.toThrow(/immutable/i)
   })
+
+  it.each(["live", "unloaded", "manifest", "retired-definition"] as const)(
+    "marks only saved instances whose plugin source retires (%s)",
+    async (state) => {
+      const { service, repository, catalog } = makeService()
+      const definition = await createTemplateDefinition({
+        id:
+          state === "manifest" || state === "retired-definition"
+            ? "library.review"
+            : "review:summary",
+        domain: "skill",
+        status: "published",
+        revision: 1,
+        version: "1.0.0",
+        metadata: { name: "Review" },
+        payload: { content: "Review this draft" },
+        inputs: [],
+        dependencies: [],
+        capabilities: [],
+        compatibility: { platforms: ["desktop"] },
+        provenance: { source: "plugin", pluginId: "review" },
+      })
+      catalog.replaceSource("plugin:review", [definition])
+      const plan = await service.preflight({
+        definitionId: definition.id,
+        version: definition.version!,
+        platform: "desktop",
+        bindings: {},
+      })
+      await service.instantiate({ plan, confirmed: true })
+      const [saved] = await repository.listInstances()
+      const other = {
+        ...saved,
+        id: "other",
+        source: {
+          ...saved.source,
+          snapshot: {
+            ...definition,
+            provenance: { source: "plugin" as const, pluginId: "another" },
+          },
+        },
+      }
+      await repository.putInstance(other)
+      if (state === "retired-definition")
+        catalog.replaceSource("plugin:review", [{ ...definition, id: "library.successor" }])
+      else if (state !== "live") catalog.removeSource("plugin:review")
+      expect((await repository.getInstance(saved.id))?.sourceUnavailableAt).toBeUndefined()
+      const listAll = jest.spyOn(repository, "listInstances")
+      const count = await service.tombstoneCatalogSource("plugin:review")
+      expect(count).toBe(state === "live" || state === "retired-definition" ? 1 : 0)
+      expect(await repository.getInstance(saved.id)).toEqual({
+        ...saved,
+        sourceUnavailableAt: 1_000,
+      })
+      expect(await repository.getInstance(other.id)).toEqual(other)
+      expect(listAll).not.toHaveBeenCalled()
+      if (state === "live") {
+        expect(catalog.get(definition.id, definition.version)?.status).toBe("tombstone")
+        catalog.replaceSource("plugin:review", [definition])
+        expect(catalog.get(definition.id, definition.version)).toEqual(definition)
+        expect(await service.tombstoneCatalogSource("plugin:review")).toBe(1)
+        expect(catalog.query({ status: "tombstone" })).toHaveLength(1)
+      }
+    }
+  )
 
   it("preflights before instantiation and records immutable provenance", async () => {
     const { repository, service } = makeService()
@@ -663,6 +1154,91 @@ describe("TemplateService package maintenance", () => {
     expect(await repository.getRelease("skill.marketplace", "1.0.0")).toBeUndefined()
     // Not destroyed, just orphaned, so the instance card can offer to rebind.
     expect((await repository.listInstances())[0].sourceUnavailableAt).toBe(1_000)
+  })
+
+  it.each(["first", "last"] as const)(
+    "keeps a shared release and the surviving provenance when removing the %s importer",
+    async (order) => {
+      const { repository, service } = makeService()
+      const { bytes } = await createSignedPackage()
+      const a = await service.importPackage(bytes, {
+        source: "link",
+        sourceUrl: "https://example.test/first",
+        confirmed: true,
+      })
+      const definition = a.definitions[0]
+      const original = await repository.getRelease(definition.id, definition.version!)
+      const b = await exportTemplatePackage({
+        id: "com.example.peer",
+        version: "1.0.0",
+        name: "Peer",
+        entrypoints: [definition.id],
+        definitions: [definition],
+      })
+      await service.importPackage(b.bytes, {
+        source: "plugin",
+        importedBy: { pluginId: "peer" },
+        confirmed: true,
+      })
+      const current = await repository.getRelease(definition.id, definition.version!)
+      const first = "com.example.marketplace@1.0.0"
+      const last = "com.example.peer@1.0.0"
+      expect(current?.provenance.pluginId).toBe("peer")
+      const removed = await service.removePackage(order === "first" ? first : last)
+      expect(removed).toEqual({ definitions: 0, instances: 0 })
+      expect(await repository.getRelease(definition.id, definition.version!)).toMatchObject({
+        contentHash: definition.contentHash,
+        provenance: order === "first" ? current!.provenance : original!.provenance,
+      })
+      expect(await service.removePackage(order === "first" ? last : first)).toEqual({
+        definitions: 1,
+        instances: 0,
+      })
+      expect(await repository.getRelease(definition.id, definition.version!)).toBeUndefined()
+    }
+  )
+
+  it("retires only linked instances of the exact removed package release", async () => {
+    const { repository, service, key } = await importedPackage()
+    const plan = await service.preflight({
+      definitionId: "skill.marketplace",
+      version: "1.0.0",
+      platform: "desktop",
+      bindings: {},
+    })
+    await service.instantiate({ plan, confirmed: true })
+    const [created] = await repository.listInstances()
+    const makeRow = async (id: string, change: Partial<TemplateDefinitionEnvelope>) => {
+      const snapshot = await createTemplateDefinition({
+        ...created.source.snapshot,
+        ...change,
+        contentHash: undefined,
+      })
+      return {
+        ...created,
+        id,
+        source: {
+          ...created.source,
+          version: snapshot.version,
+          contentHash: snapshot.contentHash,
+          snapshot,
+        },
+      }
+    }
+    const untouched = [
+      { ...created, id: "detached", detachedAt: 2 },
+      { ...created, id: "already retired", sourceUnavailableAt: 3 },
+      await makeRow("another plugin", { provenance: { source: "plugin", pluginId: "another" } }),
+      await makeRow("next version", { version: "2.0.0" }),
+      await makeRow("other package", {
+        provenance: { source: "marketplace", packageId: "another.package" },
+      }),
+    ]
+    for (const row of untouched) await repository.putInstance(row)
+
+    expect(await service.removePackage(key)).toEqual({ definitions: 1, instances: 1 })
+    expect((await repository.getInstance(created.id))?.sourceUnavailableAt).toBe(1_000)
+    for (const row of untouched) expect(await repository.getInstance(row.id)).toEqual(row)
   })
 
   it("rebuilds the package bytes without the signature it can no longer produce", async () => {

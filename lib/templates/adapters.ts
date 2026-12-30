@@ -89,6 +89,7 @@ export type AgentTeamTemplatePayload = {
 }
 
 export interface CrudTemplatePort {
+  prepareUpdate?: TemplateDomainAdapter["prepareUpdate"]
   create(
     payload: TemplateJson,
     bindings: Readonly<Record<string, string>>
@@ -588,6 +589,7 @@ export function createWorkflowTemplateAdapter(port: CrudTemplatePort): TemplateD
   const adapter = createCrudTemplateAdapter("workflow", port, "Create disabled workflow draft")
   return {
     ...adapter,
+    prepareUpdate: port.prepareUpdate,
     async project(resource) {
       return disableWorkflowAutomation(toJson(resource))
     },

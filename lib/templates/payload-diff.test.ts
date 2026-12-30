@@ -90,6 +90,21 @@ describe("diffPayload", () => {
 })
 
 describe("mergePayload", () => {
+  it("retains unrelated edits but refuses to adopt an answer for different local text", () => {
+    const baseline = { title: "Original", body: "Start" }
+    const local = { title: "First", body: "Start" }
+    const next = { title: "Release", body: "Start" }
+    const reviewed = diffPayload(baseline, local, next)
+    const adopt = ["$/title"]
+    expect(mergePayload(baseline, { ...local, body: "Other" }, next, adopt, reviewed)).toEqual({
+      title: "Release",
+      body: "Other",
+    })
+    expect(() =>
+      mergePayload(baseline, { ...local, title: "Later" }, next, adopt, reviewed)
+    ).toThrow(/changed after update planning/)
+  })
+
   it("keeps the local edit and takes the disjoint upstream one", () => {
     expect(
       mergePayload(

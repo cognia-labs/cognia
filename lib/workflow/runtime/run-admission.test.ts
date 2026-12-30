@@ -3,12 +3,18 @@ import { countRowsRead, createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflow } from "@/lib/db/workflows"
 import {
   assertWorkflowRunCapacity,
+  createWorkflowDeploymentGraph,
   countUnfinishedWorkflowRuns,
   evaluateWorkflowCapacity,
   listUnfinishedWorkflowRuns,
   WorkflowRunCapacityError,
 } from "./run-admission"
-import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
+import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
+import type {
+  RunStatus,
+  WorkflowNode,
+  WorkflowRunRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)
@@ -16,6 +22,34 @@ beforeEach(fixture.restore)
 afterAll(fixture.dispose)
 
 describe("workflow run admission", () => {
+  it("locks a shared child once and ignores inactive and non-call workflow references", async () => {
+    const child = await createWorkflow({ name: "Shared", nodes: [], edges: [] })
+    const publishedChild = await publishWorkflow(child.id, 1)
+    const nodes = ["left", "right", "disabled", "listener"].map<WorkflowNode>((id) => ({
+      id,
+      type: id === "listener" ? "trigger.workflow.completed" : "flow.subworkflow",
+      typeVersion: 1,
+      position: { x: 0, y: 0 },
+      data: {
+        label: id,
+        disabled: id === "disabled",
+        params: { workflowId: id === "left" || id === "right" ? child.id : "missing" },
+      },
+    }))
+    const root = await createWorkflow({ name: "Root", nodes, edges: [] })
+    const published = await publishWorkflow(root.id, 2)
+    const version = (await getDb().workflowVersions.get(published.versionId))!
+    const indexes = jest.fn(async () => ({ library: "fixed" }))
+    const graph = createWorkflowDeploymentGraph(getDb(), version.accountId, "production", indexes)
+    const lock = await graph.lock(version)
+    expect(Object.keys(lock.workflows)).toEqual(["left", "right"])
+    expect(lock.workflows.left.versionId).toEqual(publishedChild.versionId)
+    expect(lock.workflows.right.dependencyLock?.indexes).toEqual({ library: "fixed" })
+    expect(indexes).toHaveBeenCalledTimes(2)
+    expect(await graph.lock(version)).toBe(lock)
+    expect(indexes).toHaveBeenCalledTimes(2)
+  })
+
   async function row(id: string, workflowId: string, status: RunStatus): Promise<WorkflowRunRow> {
     const workflow = await createWorkflow({ name: "Admission fixture" })
     return {

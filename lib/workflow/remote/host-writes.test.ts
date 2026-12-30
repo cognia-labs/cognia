@@ -1,5 +1,10 @@
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  __resetAccountContentCipherForTesting,
+} from "@/lib/accounts/content-cipher"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { claimNext, markSent, recordFailure } from "@/lib/db/mobile-outbound-queue"
 import {
   clearActiveRuntimeTargetContext,
@@ -41,6 +46,10 @@ const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()
+  activateAccountDatabase(scope.accountId, scope.targetId)
+  activateAccountContentCipher(
+    await AccountContentCipher.createForTesting(scope.accountId, getDb().name)
+  )
   await getDb().mobileOutboundQueue.clear()
   await getDb().workflows.clear()
   await getDb().workflowFolders.clear()
@@ -48,7 +57,12 @@ beforeEach(async () => {
   writeAuthority = "host"
   mockUnsync.mockReset().mockResolvedValue(undefined)
 })
-afterEach(() => clearActiveRuntimeTargetContext())
+afterEach(async () => {
+  clearActiveRuntimeTargetContext()
+  await getDb().delete()
+  clearAccountDatabaseSelection()
+  __resetAccountContentCipherForTesting()
+})
 afterAll(dbFixture.dispose)
 
 function workflow(overrides: Partial<VisualWorkflow> = {}): VisualWorkflow {
@@ -322,12 +336,14 @@ describe("saveWorkflowThroughHost", () => {
     const row = await createAuthoredWorkflow({ name: "Phone draft" })
     const elsewhere = { ...row, description: "From the desktop", updatedAt: row.updatedAt + 5 }
     await getDb().workflows.put(elsewhere)
+    const mirrored = await getDb().workflows.get(row.id)
+    expect(mirrored).toEqual(elsewhere)
     await getDb().mobileOutboundQueue.clear()
     await expect(
       saveWorkflowThroughHost({ ...row, name: "Mine" }, { base: row })
     ).rejects.toMatchObject({
       name: "WorkflowSaveConflictError",
-      currentWorkflow: elsewhere,
+      currentWorkflow: mirrored,
     })
     expect(await getDb().workflows.get(row.id)).toEqual(elsewhere)
     expect(await getDb().mobileOutboundQueue.count()).toBe(0)
@@ -477,4 +493,55 @@ describe("library folders", () => {
     await deleteAuthoredFolder("wff_missing")
     expect(await getDb().mobileOutboundQueue.count()).toBe(0)
   })
+})
+
+it("commits recovery cleanup with the paired mirror and its outgoing save", async () => {
+  const original = await createAuthoredWorkflow({ name: "Original" })
+  const db = getDb()
+  const copy = {
+    workflowId: original.id,
+    workflow: { ...original, name: "Draft" },
+    baseDigest: "base",
+    updatedAt: 3,
+  }
+  await db.workflowUnsavedEdits.put(copy)
+  const save = () =>
+    saveWorkflowThroughHost({ ...original, name: "After" }, { base: original, recovery: copy })
+  clearActiveRuntimeTargetContext()
+  await expect(save()).rejects.toThrow()
+  expect(await db.workflowUnsavedEdits.get(original.id)).toEqual(copy)
+  expect((await db.workflows.get(original.id))?.name).toBe("Original")
+  setActiveRuntimeTargetContext(scope.accountId, scope.targetId)
+  const failEnqueue = () => {
+    throw new Error("Could not queue workflow save")
+  }
+  db.mobileOutboundQueue.hook("creating", failEnqueue)
+  try {
+    await expect(save()).rejects.toThrow("Could not queue workflow save")
+  } finally {
+    db.mobileOutboundQueue.hook("creating").unsubscribe(failEnqueue)
+  }
+  expect(await db.workflowUnsavedEdits.get(original.id)).toEqual(copy)
+  expect((await db.workflows.get(original.id))?.name).toBe("Original")
+  expect((await db.mobileOutboundQueue.toArray()).map((row) => row.command)).toEqual([
+    "workflow_create",
+  ])
+  await save()
+  expect(await db.workflowUnsavedEdits.get(original.id)).toBeUndefined()
+  expect((await db.workflows.get(original.id))?.name).toBe("After")
+  expect(await db.mobileOutboundQueue.count()).toBe(2)
+})
+
+it("does not reroute a pending paired save to the next target", async () => {
+  const row = await createAuthoredWorkflow({ name: "Original" })
+  const pending = saveWorkflowThroughHost(
+    { ...row, name: "Edit for the first target" },
+    { base: row }
+  )
+  setActiveRuntimeTargetContext(scope.accountId, "host-other")
+  await expect(pending).rejects.toThrow("outbound_queue_scope_changed")
+  expect((await getDb().workflows.get(row.id))?.name).toBe("Original")
+  expect((await getDb().mobileOutboundQueue.toArray()).map((item) => item.command)).toEqual([
+    "workflow_create",
+  ])
 })

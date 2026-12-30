@@ -18,8 +18,17 @@
  * one is queued (the same collapse the queue applies to HostState drafts).
  */
 
+import {
+  deleteUnsavedEdits,
+  type WorkflowUnsavedEditsRow,
+} from "@/lib/workflow/editor/unsaved-edits"
 import { getDb } from "@/lib/db/schema"
-import { enqueueOnChannel } from "@/lib/db/mobile-outbound-queue"
+import {
+  captureOutboundQueueScope,
+  enqueueInScope,
+  enqueueOnChannel,
+  type OutboundQueueScope,
+} from "@/lib/db/mobile-outbound-queue"
 import type { MobileOutboundJobRow, MobileOutboundStatus } from "@/lib/db/mobile-outbound-types"
 import {
   createFolder,
@@ -173,22 +182,42 @@ async function copyAuthoredWorkflow(
  */
 export async function saveWorkflowThroughHost(
   workflow: VisualWorkflow,
-  { base }: { base?: VisualWorkflow } = {}
+  { base, recovery }: { base?: VisualWorkflow; recovery?: WorkflowUnsavedEditsRow } = {}
 ): Promise<WorkflowMutationResult> {
+  const scope = captureOutboundQueueScope()
   // Resolved first: a transaction ends while an import is pending.
   const { replaceWorkflowWithPublication } =
     await import("@/lib/workflow/publish/publication-lifecycle")
-  const db = getDb()
-  return db.transaction("rw", db.workflows, db.skills, db.mobileOutboundQueue, async () => {
-    const mirrored = await db.workflows.get(workflow.id)
-    if (base && mirrored && workflowDefinitionDigest(mirrored) !== workflowDefinitionDigest(base)) {
-      throw new WorkflowSaveConflictError(workflow.id, base.updatedAt, mirrored.updatedAt, mirrored)
+  const { db } = scope
+  scope.assertActive()
+  return db.transaction(
+    "rw",
+    db.workflows,
+    db.skills,
+    db.workflowUnsavedEdits,
+    db.mobileOutboundQueue,
+    async () => {
+      const mirrored = await db.workflows.get(workflow.id)
+      if (
+        base &&
+        mirrored &&
+        workflowDefinitionDigest(mirrored) !== workflowDefinitionDigest(base)
+      ) {
+        throw new WorkflowSaveConflictError(
+          workflow.id,
+          base.updatedAt,
+          mirrored.updatedAt,
+          mirrored
+        )
+      }
+      scope.assertActive()
+      const saved = await replaceWorkflowWithPublication(workflow, Date.now(), { monotonic: true })
+      if (!saved) throw new Error(`Workflow ${workflow.id} not found`)
+      if (recovery) await deleteUnsavedEdits(workflow.id, recovery, db)
+      await queueWorkflowSaveOnHost(saved.workflow, saved.workflow.name, scope)
+      return saved
     }
-    const saved = await replaceWorkflowWithPublication(workflow, Date.now(), { monotonic: true })
-    if (!saved) throw new Error(`Workflow ${workflow.id} not found`)
-    await queueWorkflowSaveOnHost(saved.workflow, saved.workflow.name)
-    return saved
-  })
+  )
 }
 
 /** Change some of a workflow's authored fields. Undefined when there is no such workflow. */
@@ -391,15 +420,19 @@ async function queueWorkflowPatchOnHost(
 /** Queue a save of the whole definition to the Host, dropping any unsent older save. */
 export async function queueWorkflowSaveOnHost(
   workflow: VisualWorkflow,
-  label?: string
+  label?: string,
+  scope: OutboundQueueScope = captureOutboundQueueScope()
 ): Promise<MobileOutboundJobRow> {
-  // This save carries everything they did.
-  await dropUnappliedSaves(workflow.id)
-  return enqueueOnChannel({
-    command: "workflow_update",
-    payload: { id: workflow.id, patch: workflowDefinitionPayload(workflow) },
-    channel: workflowHostChannel(workflow.id),
-    ...(label ? { label } : {}),
+  const { db } = scope
+  return db.transaction("rw", db.mobileOutboundQueue, async () => {
+    scope.assertActive()
+    await dropUnappliedSaves(workflow.id)
+    return enqueueInScope(scope, {
+      command: "workflow_update",
+      payload: { id: workflow.id, patch: workflowDefinitionPayload(workflow) },
+      channel: workflowHostChannel(workflow.id),
+      ...(label ? { label } : {}),
+    })
   })
 }
 

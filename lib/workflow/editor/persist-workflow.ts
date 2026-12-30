@@ -1,7 +1,7 @@
 /**
  * Persist the current editor store through the canonical Dexie write path,
- * then mark the store saved and re-validate. `replaceWorkflow` owns trigger
- * projection for every writer, so this helper must not register twice.
+ * then mark the store saved and re-validate. Project local triggers once,
+ * outside the editor's recovery queue so later edits can reach disk.
  *
  * Returns validation and publication outcomes so callers can surface their
  * own toast. Saves are never blocked on validation — a dirty draft is allowed
@@ -21,11 +21,11 @@
  */
 
 import type { WorkflowTriggerProjectionResult } from "@/lib/workflow/runtime/reconcile-trigger-registrations"
-import { replaceWorkflow } from "@/lib/db/workflows"
+import { commitWorkflowDefinition, projectPersistedWorkflowTriggers } from "@/lib/db/workflows"
+import { saveWithRecovery } from "./unsaved-edits"
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import { saveWorkflowThroughHost } from "@/lib/workflow/remote/host-writes"
 import { workflowWriteAuthority } from "@/lib/workflow/remote/write-authority"
-import type { WorkflowMutationResult } from "@/lib/workflow/publish/publication-lifecycle"
 import { validateAllNodes } from "@/lib/workflow/nodes/validate-params"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -82,12 +82,19 @@ export async function persistEditorWorkflow(
   // On a paired client the row on this device is a mirror; the Host owns the
   // workflow and gets the same definition through the durable queue.
   const hostWrite = workflowWriteAuthority() === "host"
-  const persisted: WorkflowMutationResult & {
-    triggerRegistration?: WorkflowTriggerProjectionResult
-  } = hostWrite
-    ? await saveWorkflowThroughHost(wf, options.force ? {} : { base: state.savedWorkflow })
-    : await replaceWorkflow(wf, expectedUpdatedAt === undefined ? undefined : { expectedUpdatedAt })
-  store.getState().markSaved(persisted.workflow, { revision })
+  const persisted = await saveWithRecovery(store, async (recovery) => {
+    const saved = hostWrite
+      ? await saveWorkflowThroughHost(wf, {
+          base: options.force ? undefined : state.savedWorkflow,
+          recovery,
+        })
+      : await commitWorkflowDefinition(wf, { expectedUpdatedAt, recovery })
+    store.getState().markSaved(saved.workflow, { revision })
+    return saved
+  })
+  const triggerRegistration = hostWrite
+    ? undefined
+    : await projectPersistedWorkflowTriggers(persisted.workflow)
   // Re-sync the live caches with CURRENT data — the user may have kept typing
   // while the write was in flight, so this can differ from `savedIssues`.
   store.getState().revalidateAll()
@@ -95,11 +102,10 @@ export async function persistEditorWorkflow(
   return {
     workflow: persisted.workflow,
     issueCount: Object.keys(savedIssues).length,
-    ...(persisted.triggerRegistration
-      ? { triggerRegistration: persisted.triggerRegistration }
-      : {}),
+    ...(triggerRegistration ? { triggerRegistration } : {}),
     publicationInvalidated: persisted.publicationInvalidated,
-    editedDuringSave: store.getState().editRevision !== revision,
+    editedDuringSave:
+      store.getState().dirty || store.getState().savedWorkflow !== persisted.workflow,
     hostWrite,
   }
 }

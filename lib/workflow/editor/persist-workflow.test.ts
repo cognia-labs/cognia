@@ -3,12 +3,17 @@
  */
 import "fake-indexeddb/auto"
 
-const replaceWorkflow = jest.fn(async (workflow: VisualWorkflow) => ({
+const commitWorkflowDefinition = jest.fn(async (workflow: VisualWorkflow) => ({
   workflow: { ...workflow, updatedAt: 99 },
   publicationInvalidated: false,
 }))
+const mockProjection = jest.fn<
+  Promise<{ ok: true } | { ok: false; error: string }>,
+  [VisualWorkflow]
+>(async () => ({ ok: true }))
 jest.mock("@/lib/db/workflows", () => ({
-  replaceWorkflow: (...a: unknown[]) => replaceWorkflow(a[0] as VisualWorkflow),
+  projectPersistedWorkflowTriggers: (workflow: VisualWorkflow) => mockProjection(workflow),
+  commitWorkflowDefinition: (...a: unknown[]) => commitWorkflowDefinition(a[0] as VisualWorkflow),
 }))
 let writeAuthority: "local" | "host" = "local"
 jest.mock("@/lib/workflow/remote/write-authority", () => ({
@@ -56,7 +61,8 @@ function buildWorkflow(nodeType: string): VisualWorkflow {
 }
 
 beforeEach(() => {
-  replaceWorkflow.mockClear()
+  commitWorkflowDefinition.mockClear()
+  mockProjection.mockClear()
   saveWorkflowThroughHost.mockClear()
   writeAuthority = "local"
 })
@@ -69,7 +75,7 @@ describe("persistEditorWorkflow", () => {
 
     const result = await persistEditorWorkflow(store)
 
-    expect(replaceWorkflow).toHaveBeenCalledTimes(1)
+    expect(commitWorkflowDefinition).toHaveBeenCalledTimes(1)
     expect(store.getState().dirty).toBe(false)
     expect(store.getState().baseWorkflow.updatedAt).toBe(99)
     expect(result).toEqual({
@@ -78,7 +84,10 @@ describe("persistEditorWorkflow", () => {
       publicationInvalidated: false,
       editedDuringSave: false,
       hostWrite: false,
+      triggerRegistration: { ok: true },
     })
+    expect(mockProjection).toHaveBeenCalledTimes(1)
+    expect(mockProjection).toHaveBeenCalledWith(result.workflow)
     // The desktop owns its workflows: nothing goes to a Host.
     expect(saveWorkflowThroughHost).not.toHaveBeenCalled()
   })
@@ -99,7 +108,8 @@ describe("persistEditorWorkflow", () => {
         { base: loaded },
       ],
     ])
-    expect(replaceWorkflow).not.toHaveBeenCalled()
+    expect(commitWorkflowDefinition).not.toHaveBeenCalled()
+    expect(mockProjection).not.toHaveBeenCalled()
     expect(store.getState().dirty).toBe(false)
 
     // The next save starts from what this one wrote.
@@ -125,7 +135,7 @@ describe("persistEditorWorkflow", () => {
   it("keeps the editor dirty when the graph changes while the write is in flight", async () => {
     const store = createEditorStore(buildWorkflow("trigger.manual"))
     store.getState().setName("Snapshot captured")
-    replaceWorkflow.mockImplementationOnce(async (workflow: VisualWorkflow) => {
+    commitWorkflowDefinition.mockImplementationOnce(async (workflow: VisualWorkflow) => {
       // The user keeps editing after the snapshot was taken.
       store.getState().setName("Edit during save")
       return { workflow: { ...workflow, updatedAt: 99 }, publicationInvalidated: false }
@@ -134,7 +144,7 @@ describe("persistEditorWorkflow", () => {
     const result = await persistEditorWorkflow(store)
 
     // The row holds the snapshot; the editor holds the later edit.
-    expect(replaceWorkflow.mock.calls[0][0].name).toBe("Snapshot captured")
+    expect(commitWorkflowDefinition.mock.calls[0][0].name).toBe("Snapshot captured")
     expect(store.getState().toWorkflow().name).toBe("Edit during save")
     expect(result.editedDuringSave).toBe(true)
     expect(store.getState().dirty).toBe(true)
@@ -143,7 +153,7 @@ describe("persistEditorWorkflow", () => {
 
     // Saving again carries the later edit and clears the marker.
     const second = await persistEditorWorkflow(store)
-    expect(replaceWorkflow.mock.calls[1][0].name).toBe("Edit during save")
+    expect(commitWorkflowDefinition.mock.calls[1][0].name).toBe("Edit during save")
     expect(second.editedDuringSave).toBe(false)
     expect(store.getState().dirty).toBe(false)
   })
@@ -161,7 +171,7 @@ describe("persistEditorWorkflow", () => {
     const store = createEditorStore(buildWorkflow("ai.prompt"))
     const result = await persistEditorWorkflow(store)
     expect(result.issueCount).toBeGreaterThan(0)
-    expect(replaceWorkflow).toHaveBeenCalledTimes(1)
+    expect(commitWorkflowDefinition).toHaveBeenCalledTimes(1)
   })
 
   it("counts issues from the node data being saved, not a stale validation cache", async () => {
@@ -195,7 +205,7 @@ describe("persistEditorWorkflow", () => {
 
   it("reports the issues of the snapshot it wrote even if params change during the write", async () => {
     const store = createEditorStore(buildWorkflow("ai.prompt"))
-    replaceWorkflow.mockImplementationOnce(async (workflow: VisualWorkflow) => {
+    commitWorkflowDefinition.mockImplementationOnce(async (workflow: VisualWorkflow) => {
       // The user fills the field while the write is in flight.
       store.getState().updateNodeData("n1", { params: { userPrompt: "typed later" } })
       return { workflow: { ...workflow, updatedAt: 99 }, publicationInvalidated: false }
@@ -219,7 +229,7 @@ describe("persistEditorWorkflow", () => {
     store.getState().setSelectedNodes(["n1"])
     store.getState().setName("Edited")
     const historyLength = store.temporal.getState().pastStates.length
-    replaceWorkflow.mockResolvedValueOnce({
+    commitWorkflowDefinition.mockResolvedValueOnce({
       workflow: {
         ...store.getState().toWorkflow(),
         updatedAt: 100,
@@ -243,12 +253,20 @@ describe("persistEditorWorkflow", () => {
 it("marks the persisted editor saved and forwards registration failure separately", async () => {
   const store = createEditorStore(buildWorkflow("trigger.manual"))
   store.getState().setName("Edited")
-  replaceWorkflow.mockResolvedValueOnce({
-    workflow: store.getState().toWorkflow(),
-    publicationInvalidated: false,
-    triggerRegistration: { ok: false, error: "offline" },
-  } as never)
+  mockProjection.mockResolvedValueOnce({ ok: false, error: "offline" })
   const result = await persistEditorWorkflow(store)
   expect(store.getState().dirty).toBe(false)
   expect(result.triggerRegistration).toEqual({ ok: false, error: "offline" })
+})
+
+it("reports the exact saved content as clean after undo and redo during the save", async () => {
+  const store = createEditorStore(buildWorkflow("trigger.manual"))
+  store.getState().setName("Committed")
+  const saving = persistEditorWorkflow(store)
+  store.temporal.getState().undo()
+  store.temporal.getState().redo()
+  const revision = store.getState().editRevision
+  const saved = await saving
+  expect(saved.editedDuringSave).toBe(false)
+  expect(store.getState()).toMatchObject({ dirty: false, editRevision: revision })
 })

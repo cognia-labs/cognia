@@ -17,7 +17,8 @@
  * resume button reads the same state.
  */
 
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, onActiveDatabaseChange } from "@/lib/db/schema"
+import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { WorkflowTriggerProjectionResult } from "./reconcile-trigger-registrations"
 
@@ -61,39 +62,67 @@ export async function setWorkflowTriggerPaused(
   paused: boolean,
   at: number = Date.now()
 ): Promise<WorkflowTriggerProjectionResult> {
+  const { assertActive } = captureDatabaseScope()
+  const { extractWorkflowCronConfig, workflowCronScheduleKey } = await import("./cron-catchup")
+  assertActive()
   const db = getDb()
-  const updated = await db.transaction("rw", db.workflows, async () => {
-    const row = await db.workflows.get(workflowId)
-    if (!row) return undefined
-    const pauses = { ...(row.triggerPauses ?? {}) }
-    if (paused) pauses[triggerId] = pauses[triggerId] ?? at
-    else delete pauses[triggerId]
-    // A pause ends the trigger's claim on every slot up to now: the ones still
-    // owed are dropped, and on resume the ones that passed meanwhile are not
-    // replayed as unplanned downtime.
-    let nextCronState = row.triggerCronState
-    const cronState = row.triggerCronState?.[triggerId]
-    if (cronState) {
-      const { owedSlots: _dropped, ...settled } = cronState
-      void _dropped
-      nextCronState = {
-        ...row.triggerCronState,
-        [triggerId]: { ...settled, watermarkAt: Math.max(settled.watermarkAt, at) },
+  const updated = await db.transaction(
+    "rw",
+    [db.workflows, db.workflowDeployments, db.workflowVersions],
+    async () => {
+      const row = await db.workflows.get(workflowId)
+      assertActive()
+      if (!row) return undefined
+      const pauses = { ...(row.triggerPauses ?? {}) }
+      if (paused) pauses[triggerId] = pauses[triggerId] ?? at
+      else delete pauses[triggerId]
+      // A pause ends the trigger's claim on every slot up to now: the ones still
+      // owed are dropped, and on resume the ones that passed meanwhile are not
+      // replayed as unplanned downtime.
+      let nextCronState = row.triggerCronState
+      let cronState = row.triggerCronState?.[triggerId]
+      const resuming = !paused && isWorkflowTriggerPaused(row, triggerId)
+      if (resuming) {
+        const deployment = await resolveWorkflowDeployment(workflowId)
+        const node = deployment?.workflow.nodes.find((item) => item.id === triggerId)
+        const config = node && extractWorkflowCronConfig(node)
+        if (config) {
+          const scheduleKey = workflowCronScheduleKey(config)
+          if (cronState?.scheduleKey !== scheduleKey) cronState = { watermarkAt: at, scheduleKey }
+        }
       }
+      if (cronState && (paused || resuming)) {
+        const { owedSlots: _dropped, ...settled } = cronState
+        void _dropped
+        nextCronState = {
+          ...row.triggerCronState,
+          [triggerId]: { ...settled, watermarkAt: Math.max(settled.watermarkAt, at) },
+        }
+      }
+      const next: VisualWorkflow = {
+        ...row,
+        triggerPauses: Object.keys(pauses).length > 0 ? pauses : undefined,
+        ...(nextCronState ? { triggerCronState: nextCronState } : {}),
+        updatedAt: Math.max(at, row.updatedAt + 1),
+      }
+      if (next.triggerPauses === undefined) delete next.triggerPauses
+      await db.workflows.put(next)
+      assertActive()
+      return next
     }
-    const next: VisualWorkflow = {
-      ...row,
-      triggerPauses: Object.keys(pauses).length > 0 ? pauses : undefined,
-      ...(nextCronState ? { triggerCronState: nextCronState } : {}),
-      updatedAt: Math.max(at, row.updatedAt + 1),
-    }
-    if (next.triggerPauses === undefined) delete next.triggerPauses
-    await db.workflows.put(next)
-    return next
-  })
+  )
   if (!updated) {
     throw new WorkflowTriggerPauseError("workflow-not-found", `Workflow ${workflowId} not found`)
   }
   const { projectWorkflowTriggerRegistrations } = await import("./reconcile-trigger-registrations")
-  return (await projectWorkflowTriggerRegistrations(updated)) ?? { ok: true }
+  assertActive()
+  const controller = new AbortController()
+  const unsubscribe = onActiveDatabaseChange(() => controller.abort())
+  try {
+    const result = await projectWorkflowTriggerRegistrations(updated, { signal: controller.signal })
+    assertActive()
+    return result ?? { ok: true }
+  } finally {
+    unsubscribe()
+  }
 }

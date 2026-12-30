@@ -7,7 +7,7 @@ import { nanoid } from "nanoid"
 import { generateTraceId } from "@cognia/logging"
 import Dexie from "dexie"
 
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { settleRunInvocation } from "@/lib/db/workflow-invocations"
 import {
   archivedWorkspaceRunMessage,
@@ -16,14 +16,11 @@ import {
 } from "@/lib/workspace/archived-workspace"
 import { isAttendedStart, resolveRunOrigin } from "./run-origin"
 import {
+  hasWorkflowTriggerBinding,
   resolveLockedWorkflowDeployment,
   resolveWorkflowDeployment,
 } from "@/lib/db/workflow-deployments"
-import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
-import {
-  deriveWorkflowDependencyManifest,
-  workflowVersionDigest,
-} from "@/lib/workflow/versioning/version-snapshot"
+import { workflowVersionDigest } from "@/lib/workflow/versioning/version-snapshot"
 import { dependencyLockFields } from "@/lib/workflow/versioning/locked-versions"
 import { knowledgeBaseRevisions } from "./knowledge-revisions"
 import type {
@@ -48,13 +45,15 @@ import type {
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
 import { readSeedOutputs } from "./seed-history"
 import { assertRunnableAlone } from "./step-scope"
-import { startInputsOf } from "./start-inputs"
+import { validateStartInputs } from "./start-inputs"
 import { isWorkflowTriggerPaused, WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
 import { resolveTeamWorkflowKnowledgeBaseIds } from "../nodes/teams/team-runtime-port"
 import { deriveExternalSessionPermission } from "@/lib/ai/agent/external/policy/permission-cascade"
 import type { WorkflowCompletedPayload } from "./workflow-completion-fanout"
 import {
+  createWorkflowDeploymentGraph,
   evaluateWorkflowCapacity,
+  WorkflowDependencyError,
   WorkflowRunCapacityError,
   WorkflowRunQueueFullError,
 } from "./run-admission"
@@ -102,6 +101,8 @@ export function isRetryableWorkflowAdmissionError(error: unknown): boolean {
   return error instanceof WorkflowAdmissionError && error.code === "workflow-concurrency-limit"
 }
 
+export type WorkflowAdmissionCheck = () => Promise<void | (() => void)>
+
 export interface ExecuteDeployedWorkflowInput {
   workflowId: string
   environment?: string
@@ -143,11 +144,17 @@ export interface ExecuteDeployedWorkflowInput {
    * its first delivery started.
    */
   onAdmitted?: (runId: string, reused: boolean) => unknown
+  /** Join the scheduler follow to a new invocation before the run is visible to other hosts. */
+  reserveScheduledRun?: (runId: string) => Promise<void>
   /**
    * Runs inside the same write transaction as the invocation reservation, which
    * also covers usage, deployments and the queue of handoffs to other Hosts.
+   * A returned guard rechecks the owner just before commit.
    */
-  admissionCheck?: (context: { localAccountId: string; now: number }) => Promise<void>
+  admissionCheck?: (context: {
+    localAccountId: string
+    now: number
+  }) => ReturnType<WorkflowAdmissionCheck>
   /** Called after the orchestrator has persisted the WorkflowRun row. */
   onPersisted?: (runId: string) => unknown
 }
@@ -208,8 +215,7 @@ function assertTriggerBinding(
   triggerKind: WorkflowNodeKind
 ): void {
   if (!triggerId) return
-  const triggerNode = workflow.nodes.find((node) => node.id === triggerId)
-  if (!triggerNode || triggerNode.type !== triggerKind || triggerNode.data.disabled === true) {
+  if (!hasWorkflowTriggerBinding(workflow, triggerId, triggerKind)) {
     throw new WorkflowAdmissionError(
       "trigger-binding-invalid",
       `Trigger ${triggerId} is missing, disabled, or not ${triggerKind}`
@@ -242,43 +248,25 @@ export async function createWorkflowDependencyLockForVersion(
   environment = "production",
   ancestors: ReadonlySet<string> = new Set([version.workflowId])
 ): Promise<WorkflowDependencyLock> {
-  const workflows: WorkflowDependencyLock["workflows"] = {}
-  const indexes: WorkflowDependencyLock["indexes"] = {}
-  // Derived from the immutable definition rather than the stored manifest, so
-  // a version published while non-call references (a completion trigger's
-  // source workflow) were still recorded as dependencies locks only its calls.
-  for (const dependency of deriveWorkflowDependencyManifest(version.definition).workflows) {
-    const resolved = await resolveWorkflowDeployment(
-      dependency.workflowId,
-      environment,
-      {},
-      version.accountId
-    )
-    if (!resolved) {
-      throw new WorkflowAdmissionError(
-        "dependency-not-deployed",
-        `Subworkflow ${dependency.workflowId} used by node ${dependency.nodeId} is not deployed`
-      )
-    }
-    const cyclic = ancestors.has(resolved.version.workflowId)
-    if (cyclic) {
-      throw new WorkflowAdmissionError(
-        "dependency-cycle",
-        `Subworkflow dependency cycle reaches ${resolved.version.workflowId} at node ${dependency.nodeId}`
-      )
-    }
-    workflows[dependency.nodeId] = {
-      workflowId: resolved.version.workflowId,
-      versionId: resolved.version.id,
-      deploymentId: resolved.deployment.id,
-      deploymentRevision: resolved.deployment.revision,
-      dependencyLock: await createWorkflowDependencyLockForVersion(
-        resolved.version,
-        environment,
-        new Set([...ancestors, resolved.version.workflowId])
-      ),
-    }
+  const graph = createWorkflowDeploymentGraph(
+    getDb(),
+    version.accountId,
+    environment,
+    resolveWorkflowIndexes
+  )
+  try {
+    return await graph.lock(version, ancestors)
+  } catch (error) {
+    if (error instanceof WorkflowDependencyError)
+      throw new WorkflowAdmissionError(error.code, error.message)
+    throw error
   }
+}
+
+async function resolveWorkflowIndexes(
+  version: WorkflowVersion
+): Promise<WorkflowDependencyLock["indexes"]> {
+  const indexes: WorkflowDependencyLock["indexes"] = {}
   for (const node of version.definition.nodes) {
     if (
       node.type !== "retrieval.search" &&
@@ -319,7 +307,7 @@ export async function createWorkflowDependencyLockForVersion(
       }
     }
   }
-  return { workflows, indexes }
+  return indexes
 }
 
 /** Resolve and freeze the complete production deployment graph for a caller-owned binding. */
@@ -355,6 +343,7 @@ export async function executeDeployedWorkflow(
   input: ExecuteDeployedWorkflowInput
 ): Promise<ExecuteDeployedWorkflowResult> {
   assertScope(input.authorizedScopes)
+  const scope = captureDatabaseScope()
   const inheritedSecurityContext =
     input.triggerKind === "trigger.workflow.completed"
       ? (input.payload as Partial<WorkflowCompletedPayload> | undefined)?.securityContext
@@ -424,25 +413,20 @@ export async function executeDeployedWorkflow(
   const existingInvocation = input.idempotencyKey
     ? await getDb().workflowInvocations.get(id)
     : undefined
+  scope.assertActive()
   if (existingInvocation) {
-    return reuseInvocation(existingInvocation, input.onAdmitted, input.signal)
+    return reuseInvocation(scope, existingInvocation, input.onAdmitted, input.signal)
   }
 
   assertTriggerBinding(resolved.workflow, input.triggerId, input.triggerKind)
 
-  const inputSchema = resolved.version.interface.inputSchema
-  if (inputSchema && Object.keys(inputSchema).length > 0) {
-    const validation = validateAgainstJsonSchema(
-      inputSchema,
-      startInputsOf(input.payload, inputSchema) ?? {}
+  const validation = validateStartInputs(input.payload, resolved.version.interface.inputSchema)
+  if (!validation.ok) {
+    throw new WorkflowAdmissionError(
+      "input-schema-violation",
+      `Workflow input does not match the deployed schema: ${validation.errors.join("; ")}`,
+      { errors: validation.errors }
     )
-    if (!validation.ok) {
-      throw new WorkflowAdmissionError(
-        "input-schema-violation",
-        `Workflow input does not match the deployed schema: ${validation.errors.join("; ")}`,
-        { errors: validation.errors }
-      )
-    }
   }
 
   const dependencyLock =
@@ -533,6 +517,7 @@ export async function executeDeployedWorkflow(
   }
   let admission: { invocation: WorkflowInvocation; reused: boolean; queued: boolean }
   let admissionCheckError: unknown
+  scope.assertActive()
   try {
     const db = getDb()
     let queuedOnAdmission = false
@@ -546,6 +531,7 @@ export async function executeDeployedWorkflow(
           db.workflowDeployments,
           db.workflows,
           db.hostDispatchQueue,
+          ...(input.reserveScheduledRun ? [db.scheduledTasks, db.scheduledTaskRuns] : []),
         ],
         async () => {
           if (input.signal?.aborted) {
@@ -567,9 +553,10 @@ export async function executeDeployedWorkflow(
               throw error
             }
           }
+          let assertOwner: void | (() => void)
           try {
             await assertTriggerNotPaused(input)
-            await input.admissionCheck?.({ localAccountId, now })
+            assertOwner = await input.admissionCheck?.({ localAccountId, now })
           } catch (error) {
             admissionCheckError = error
             throw error
@@ -582,12 +569,24 @@ export async function executeDeployedWorkflow(
             resolved.workflow.settings.concurrency,
             resolved.workflow.settings.overflow
           )
+          const assertCurrent = () => {
+            try {
+              scope.assertActive()
+              assertOwner?.()
+              if (input.signal?.aborted) throw new Error("Workflow admission aborted")
+            } catch (error) {
+              admissionCheckError = error
+              throw error
+            }
+          }
+          assertCurrent()
           queuedOnAdmission = capacity.outcome === "queue"
           if (queuedOnAdmission) pendingRun.queuedAt = now
           await Promise.all([
             db.workflowInvocations.add(invocation),
             db.workflowRuns.add(pendingRun),
           ])
+          await input.reserveScheduledRun?.(proposedRunId)
           // The run it retries points forward to it, however the retry was made.
           if (input.retry) {
             await db.workflowRuns
@@ -597,12 +596,14 @@ export async function executeDeployedWorkflow(
                 row.replayedByRunIds = [...(row.replayedByRunIds ?? []), proposedRunId]
               })
           }
+          assertCurrent()
         }
       )
     )
     admission = { invocation, reused: false, queued: queuedOnAdmission }
   } catch (error) {
     if (admissionCheckError !== undefined) throw admissionCheckError
+    scope.assertActive()
     // Idempotent requests use a deterministic primary key. A concurrent
     // winner may insert between our read and add; the losing add resolves to
     // that durable row rather than starting a second run.
@@ -627,9 +628,10 @@ export async function executeDeployedWorkflow(
     admission = { invocation: existing, reused: true, queued: false }
   }
 
+  scope.assertActive()
   const runId = admission.invocation.runId!
   if (admission.reused) {
-    return reuseInvocation(admission.invocation, input.onAdmitted, input.signal)
+    return reuseInvocation(scope, admission.invocation, input.onAdmitted, input.signal)
   }
   if (admission.queued) {
     void drainWorkflowRunQueue(resolved.workflow.id).catch(() => undefined)
@@ -657,12 +659,14 @@ export async function executeDeployedWorkflow(
         ))
       ) {
         const { cancelWorkflowRun } = await import("./cancel-run")
+        scope.assertActive()
         await cancelWorkflowRun(runId, "Conversation automation cancelled")
         throw new Error("Conversation automation cancelled")
       }
     }
     await input.onAdmitted?.(runId, false)
     return driveInvocation({
+      scope,
       invocation: admission.invocation,
       version: resolved.version,
       workflow: resolved.workflow,
@@ -689,6 +693,7 @@ export async function executeDeployedWorkflow(
 }
 
 interface DriveInvocationInput {
+  scope: DatabaseScopeSnapshot
   invocation: WorkflowInvocation
   version: WorkflowVersion
   workflow: import("@cognia/plugin-contract/types/workflow/visual").VisualWorkflow
@@ -710,30 +715,43 @@ async function driveInvocation(
   input: DriveInvocationInput
 ): Promise<ExecuteDeployedWorkflowResult> {
   const runId = input.invocation.runId!
-  const db = getDb()
   // Guard invocation state transitions against concurrent terminal commits
   // (cancellation while waiting/starting, takeover completion) so a settled
   // `"completed"` invocation is never downgraded back to `"running"` or
   // `"rejected"` (WTA-13, WTA-14).
-  const alreadyTerminal = await Dexie.ignoreTransaction(() =>
-    db.transaction("rw", db.workflowInvocations, db.workflowRuns, async () => {
-      const [inv, run] = await Promise.all([
-        db.workflowInvocations.get(input.invocation.id),
-        db.workflowRuns.get(runId),
-      ])
-      if (run && TERMINAL_RUN_STATUSES.has(run.status)) {
-        await settleRunInvocation(run, Date.now())
-        return run
-      }
-      if (inv && inv.status === "admitted") {
-        await db.workflowInvocations.update(input.invocation.id, {
-          status: "running",
-          updatedAt: Date.now(),
-        })
-      }
-      return undefined
-    })
-  )
+  const transition = <T>(
+    apply: (
+      db: ReturnType<typeof getDb>,
+      invocation: WorkflowInvocation | undefined,
+      run: WorkflowRunRow | undefined
+    ) => Promise<T>
+  ) => {
+    input.scope.assertActive()
+    const db = getDb()
+    return Dexie.ignoreTransaction(() =>
+      db.transaction("rw", db.workflowInvocations, db.workflowRuns, async () => {
+        const [inv, run] = await Promise.all([
+          db.workflowInvocations.get(input.invocation.id),
+          db.workflowRuns.get(runId),
+        ])
+        input.scope.assertActive()
+        return apply(db, inv, run)
+      })
+    )
+  }
+  const alreadyTerminal = await transition(async (db, inv, run) => {
+    if (run && TERMINAL_RUN_STATUSES.has(run.status)) {
+      await settleRunInvocation(run, Date.now())
+      return run
+    }
+    if (inv && inv.status === "admitted") {
+      await db.workflowInvocations.update(input.invocation.id, {
+        status: "running",
+        updatedAt: Date.now(),
+      })
+    }
+    return undefined
+  })
   if (alreadyTerminal) {
     return {
       invocationId: input.invocation.id,
@@ -759,6 +777,7 @@ async function driveInvocation(
             runId,
           })
         : undefined
+    input.scope.assertActive()
     const result = await runWorkflow({
       workflow: input.workflow,
       trigger: input.trigger,
@@ -777,27 +796,21 @@ async function driveInvocation(
     // concurrency quota (WTA-14). Re-read both rows atomically so a terminal
     // cancel/takeover that landed while `runWorkflow` was unwinding is never
     // overwritten back to `"running"`.
-    await Dexie.ignoreTransaction(() =>
-      db.transaction("rw", db.workflowInvocations, db.workflowRuns, async () => {
-        const [inv, run] = await Promise.all([
-          db.workflowInvocations.get(input.invocation.id),
-          db.workflowRuns.get(runId),
-        ])
-        if (!inv || inv.status === "completed") return
-        const ended = [run, result].find((it) => it && TERMINAL_RUN_STATUSES.has(it.status))
-        if (ended) {
-          await settleRunInvocation(
-            { status: ended.status, executionBinding: input.executionBinding },
-            Date.now()
-          )
-        } else if (inv.status !== "running") {
-          await db.workflowInvocations.update(input.invocation.id, {
-            status: "running",
-            updatedAt: Date.now(),
-          })
-        }
-      })
-    )
+    await transition(async (db, inv, run) => {
+      if (!inv || inv.status === "completed") return
+      const ended = [run, result].find((it) => it && TERMINAL_RUN_STATUSES.has(it.status))
+      if (ended) {
+        await settleRunInvocation(
+          { status: ended.status, executionBinding: input.executionBinding },
+          Date.now()
+        )
+      } else if (inv.status !== "running") {
+        await db.workflowInvocations.update(input.invocation.id, {
+          status: "running",
+          updatedAt: Date.now(),
+        })
+      }
+    })
     return {
       invocationId: input.invocation.id,
       runId,
@@ -807,30 +820,25 @@ async function driveInvocation(
       result,
     }
   } catch (error) {
-    await Dexie.ignoreTransaction(() =>
-      db.transaction("rw", db.workflowInvocations, db.workflowRuns, async () => {
-        const [inv, run] = await Promise.all([
-          db.workflowInvocations.get(input.invocation.id),
-          db.workflowRuns.get(runId),
-        ])
-        if (!inv || inv.status === "completed") return
-        if (!run) {
-          await db.workflowInvocations.update(input.invocation.id, {
-            status: "rejected",
-            updatedAt: Date.now(),
-          })
-        } else if (TERMINAL_RUN_STATUSES.has(run.status)) {
-          await settleRunInvocation(run, Date.now())
-        }
-        // Otherwise the run could not even record that it broke. Its row is
-        // still there for the next resume scan, and so is this admission.
-      })
-    )
+    await transition(async (db, inv, run) => {
+      if (!inv || inv.status === "completed") return
+      if (!run) {
+        await db.workflowInvocations.update(input.invocation.id, {
+          status: "rejected",
+          updatedAt: Date.now(),
+        })
+      } else if (TERMINAL_RUN_STATUSES.has(run.status)) {
+        await settleRunInvocation(run, Date.now())
+      }
+      // Otherwise the run could not even record that it broke. Its row is
+      // still there for the next resume scan, and so is this admission.
+    })
     throw error
   }
 }
 
 async function reuseInvocation(
+  scope: DatabaseScopeSnapshot,
   invocation: WorkflowInvocation,
   onAdmitted?: (runId: string, reused: boolean) => unknown,
   signal?: AbortSignal
@@ -859,13 +867,15 @@ async function reuseInvocation(
       `Workflow run ${runId} already ended and its history was deleted`
     )
   }
+  scope.assertActive()
   await onAdmitted?.(runId, true)
+  scope.assertActive()
   const active = activeInvocations.get(invocation.id)
   if (active) {
     const cancel = () => {
-      void import("./cancel-run").then(({ cancelWorkflowRun }) =>
-        cancelWorkflowRun(runId, "Caller cancelled")
-      )
+      void import("./cancel-run").then(({ cancelWorkflowRun }) => {
+        if (scope.isActive()) return cancelWorkflowRun(runId, "Caller cancelled")
+      })
     }
     signal?.addEventListener("abort", cancel, { once: true })
     if (signal?.aborted) cancel()
@@ -880,7 +890,10 @@ async function reuseInvocation(
     // No in-process driver owns this durable admission, and it is NOT waiting
     // in the FIFO overflow queue (WTA-05). This is the recovery path after a
     // process crash between admission and orchestrator startup.
-    return { ...(await recoverAdmittedRun(invocation, version, existingRun, signal)), reused: true }
+    return {
+      ...(await recoverAdmittedRun(scope, invocation, version, existingRun, signal)),
+      reused: true,
+    }
   }
   return {
     invocationId: invocation.id,
@@ -917,6 +930,7 @@ async function reuseInvocation(
  * ended.
  */
 function recoverAdmittedRun(
+  scope: DatabaseScopeSnapshot,
   invocation: WorkflowInvocation,
   version: WorkflowVersion,
   run: WorkflowRunRow,
@@ -959,11 +973,13 @@ function recoverAdmittedRun(
         ))
       ) {
         const { cancelWorkflowRun } = await import("./cancel-run")
+        scope.assertActive()
         await cancelWorkflowRun(runId, "Conversation automation cancelled")
         throw new Error("Conversation automation cancelled")
       }
     }
     return driveInvocation({
+      scope,
       invocation,
       version,
       workflow: version.definition,
@@ -997,19 +1013,22 @@ export async function resumeAdmittedRun(
   runId: string,
   options: { signal?: AbortSignal } = {}
 ): Promise<ExecuteDeployedWorkflowResult | undefined> {
-  const run = await getDb().workflowRuns.get(runId)
+  const scope = captureDatabaseScope()
+  const db = getDb()
+  const run = await db.workflowRuns.get(runId)
   const invocationId = run?.executionBinding?.invocationId
   if (!run || !invocationId) return undefined
-  const invocation = await getDb().workflowInvocations.get(invocationId)
+  const invocation = await db.workflowInvocations.get(invocationId)
   if (!invocation || invocation.runId !== runId) return undefined
-  const version = await getDb().workflowVersions.get(invocation.versionId)
+  const version = await db.workflowVersions.get(invocation.versionId)
+  scope.assertActive()
   if (!version) {
     throw new WorkflowAdmissionError(
       "invocation-version-missing",
       `Workflow invocation ${invocation.id} references missing version ${invocation.versionId}`
     )
   }
-  return recoverAdmittedRun(invocation, version, run, options.signal)
+  return recoverAdmittedRun(scope, invocation, version, run, options.signal)
 }
 
 export interface ExecuteWorkflowVersionInput extends Omit<

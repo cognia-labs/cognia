@@ -21,7 +21,8 @@ import {
   publishWorkflowLifecycle,
   unpublishWorkflowLifecycle,
 } from "@/lib/workflow/publish/publication-lifecycle"
-import { WorkflowAdmissionError } from "./execution-authority"
+import { invocationId, WorkflowAdmissionError } from "./execution-authority"
+import { deterministicTriggerIdempotencyKey } from "./trigger-idempotency"
 import { setWorkflowTriggerPaused } from "./trigger-pauses"
 
 jest.mock("./reconcile-trigger-registrations", () => ({
@@ -156,6 +157,247 @@ describe("extractWorkflowCronConfig", () => {
 })
 
 describe("reconcileWorkflowCronTriggers (cold start / downtime)", () => {
+  it.each([
+    ["04:00", "05:30"],
+    ["06:00", "06:30"],
+  ])(
+    "replays the only New York 01:30 after %s UTC on the fall-back day",
+    async (start, expected) => {
+      const utc = (time: string) => Date.parse(`2026-11-01T${time}:00Z`)
+      const wf = await seedMinutely(
+        "wf_fall",
+        {
+          cron: "30 1 * * *",
+          timezone: "America/New_York",
+          missedRunPolicy: "latest",
+        },
+        { watermarkAt: utc(start) }
+      )
+      const dispatch = jest.fn(async (_event, { onAdmitted }) => onAdmitted())
+      const [result] = await reconcileWorkflowCronTriggers(wf, {
+        now: new Date(utc("08:00")),
+        dispatch,
+      })
+      await settleWorkflowCronReplaysForTest()
+      expect(result).toMatchObject({ missedCount: 1, replaySlots: [utc(expected)] })
+      expect(dispatch.mock.calls.map(([event]) => event.originAt)).toEqual([utc(expected)])
+      expect(await cronState(wf.id)).toMatchObject({
+        lastTriggeredSlotAt: utc(expected),
+        lastMissed: { skippedSlots: [] },
+      })
+    }
+  )
+
+  it.each(["run", "queue"])(
+    "rechecks ownership after capacity lookup before reserving a %s",
+    async (mode) => {
+      const policy = { cron: "* * * * *", timezone: "UTC", missedRunPolicy: "latest" }
+      const wf = makeCronWorkflow("stopped_" + mode, policy, {
+        triggerCronState: {
+          trg_cron: { watermarkAt: ZERO, scheduleKey: workflowCronScheduleKey(policy) },
+        },
+      })
+      wf.settings.overflow = { mode: "queue", maxQueueDepth: 2 }
+      await seedPublishedWorkflow(wf)
+      const db = getDb()
+      if (mode === "queue") {
+        await db.workflowRuns.put({
+          id: "active",
+          workflowId: wf.id,
+          status: "waiting",
+          triggerKind: "trigger.manual",
+          triggerPayload: {},
+          workflowSnapshot: wf,
+          startedAt: 1,
+        })
+      }
+      const owner = new AbortController()
+      const runs = db.workflowRuns
+      const original = runs.where.bind(runs)
+      const where = jest.spyOn(runs, "where").mockImplementation(((index: string) => {
+        if (index === "[workflowId+status]") owner.abort()
+        return original(index)
+      }) as typeof runs.where)
+      try {
+        await reconcileWorkflowCronTriggers(wf, { now: at(3), signal: owner.signal })
+        await settleWorkflowCronReplaysForTest()
+        expect(owner.signal.aborted).toBe(true)
+        expect(await db.workflowInvocations.count()).toBe(0)
+        expect(await runs.count()).toBe(mode === "queue" ? 1 : 0)
+        expect((await cronState(wf.id))?.owedSlots).toEqual([slotAt(3)])
+      } finally {
+        where.mockRestore()
+      }
+      await reconcileWorkflowCronTriggers(wf, { now: at(3) })
+      await settleWorkflowCronReplaysForTest()
+      await reconcileWorkflowCronTriggers(wf, { now: at(3) })
+      await settleWorkflowCronReplaysForTest()
+      const [invocation] = await db.workflowInvocations.toArray()
+      expect(await db.workflowInvocations.count()).toBe(1)
+      const admitted = await runs.get(invocation.runId!)
+      if (mode === "queue") expect(admitted?.queuedAt).toBeDefined()
+      expect((await cronState(wf.id))?.lastTriggeredSlotAt).toBe(slotAt(3))
+      expect((await cronState(wf.id))?.owedSlots).toBeUndefined()
+    }
+  )
+
+  it.each(["local", "handoff"])(
+    "rolls back a %s admission when the owner stops during the write",
+    async (target) => {
+      const wf = await seedMinutely("commit_" + target, { missedRunPolicy: "latest" })
+      if (target === "handoff") {
+        wf.settings.runOn = { mode: "pinned", ref: "fixture-other-host" }
+        await seedPublishedWorkflow(wf)
+      }
+      const db = getDb()
+      const owner = new AbortController()
+      const abort = () => owner.abort()
+      const table = target === "handoff" ? db.hostDispatchQueue : db.workflowInvocations
+      const creating = table.hook.creating
+      creating.subscribe(abort)
+      try {
+        await reconcileWorkflowCronTriggers(wf, { now: at(3), signal: owner.signal })
+        await settleWorkflowCronReplaysForTest()
+        expect(owner.signal.aborted).toBe(true)
+        expect(await db.workflowInvocations.count()).toBe(0)
+        expect(await db.workflowRuns.count()).toBe(0)
+        expect(await db.hostDispatchQueue.count()).toBe(0)
+        expect((await cronState(wf.id))?.owedSlots).toEqual([slotAt(3)])
+      } finally {
+        creating.unsubscribe(abort)
+      }
+      for (let i = 0; i < 2; i++) {
+        await reconcileWorkflowCronTriggers(wf, { now: at(3) })
+        await settleWorkflowCronReplaysForTest()
+      }
+      expect(await table.count()).toBe(1)
+      expect((await cronState(wf.id))?.lastTriggeredSlotAt).toBe(slotAt(3))
+    }
+  )
+
+  it("leaves the next replay owed if its owner aborts during lookup", async () => {
+    const wf = await seedMinutely("wf_aborted", { missedRunPolicy: "latest" })
+    const owner = new AbortController()
+    const dispatch = jest.fn()
+    await reconcileWorkflowCronTriggers(wf, { now: at(3), signal: owner.signal, dispatch })
+    owner.abort()
+    await settleWorkflowCronReplaysForTest()
+    expect(dispatch).not.toHaveBeenCalled()
+    expect((await cronState(wf.id))?.owedSlots).toEqual([slotAt(3)])
+    await reconcileWorkflowCronTriggers(wf, { now: at(3), dispatch })
+    await settleWorkflowCronReplaysForTest()
+    expect(minutesOf(dispatch)).toEqual([3])
+  })
+
+  it("does not create a second 01:30 by jumping into a catch-up window", async () => {
+    const wf = await seedMinutely(
+      "wf_dst_window",
+      {
+        cron: "30 1 * * *",
+        timezone: "America/New_York",
+        missedRunPolicy: "latest",
+        catchupWindowMs: 60 * 60_000,
+      },
+      { watermarkAt: Date.parse("2026-11-01T04:00:00Z") }
+    )
+    const dispatch = jest.fn()
+    const [result] = await reconcileWorkflowCronTriggers(wf, {
+      now: new Date("2026-11-01T07:10:00Z"),
+      dispatch,
+    })
+    await settleWorkflowCronReplaysForTest()
+    expect(result).toMatchObject({ action: "skipped", replaySlots: [] })
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it("advances only the registered cron while retaining failed sibling debt", async () => {
+    const wf = await seedMinutely("wf_partial", { missedRunPolicy: "skip" })
+    wf.nodes.push({ ...wf.nodes[0], id: "failed" })
+    const failed = { ...wf.triggerCronState!.trg_cron, owedSlots: [ZERO] }
+    await getDb().workflows.update(wf.id, { triggerCronState: { ...wf.triggerCronState, failed } })
+    const result = await reconcileWorkflowCronTriggers(wf, {
+      now: at(3),
+      registeredTriggerIds: new Set(["trg_cron"]),
+    })
+    expect(result.map(({ triggerId }) => triggerId)).toEqual(["trg_cron"])
+    expect((await cronState(wf.id))?.watermarkAt).toBe(slotAt(3))
+    expect((await getDb().workflows.get(wf.id))?.triggerCronState?.failed).toEqual(failed)
+  })
+
+  it("rechecks the owner in the actual admission transaction", async () => {
+    const wf = await seedMinutely("wf_admission", { missedRunPolicy: "latest" })
+    const owner = new AbortController()
+    const dispatch = jest.fn(async (_event, options) => {
+      owner.abort()
+      await options.admissionCheck?.()
+      await options.onAdmitted()
+    })
+    await reconcileWorkflowCronTriggers(wf, { now: at(3), signal: owner.signal, dispatch })
+    await settleWorkflowCronReplaysForTest()
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    expect((await cronState(wf.id))?.owedSlots).toEqual([slotAt(3)])
+  })
+
+  it("uses the existing invocation when a crash left its slot unsettled", async () => {
+    const wf = await seedMinutely(
+      "wf_receipt",
+      { missedRunPolicy: "latest" },
+      { owedSlots: [ZERO] }
+    )
+    const key = {
+      accountId: getActiveAccountId(),
+      entrypoint: "trigger" as const,
+      deploymentId: `wfd_${wf.id}`,
+      caller: "trigger.cron",
+      idempotencyKey: deterministicTriggerIdempotencyKey({
+        workflowId: wf.id,
+        triggerKind: "trigger.cron",
+        triggerId: "trg_cron",
+        originAt: ZERO,
+      }),
+    }
+    await getDb().workflowInvocations.put({
+      ...key,
+      id: invocationId(key),
+      deploymentRevision: 1,
+      versionId: `wfv_${wf.id}_1`,
+      runId: "existing",
+      status: "admitted",
+      createdAt: ZERO,
+      updatedAt: ZERO,
+    })
+    const dispatch = jest.fn()
+    await reconcileWorkflowCronTriggers(wf, { now: at(0.25), dispatch })
+    await settleWorkflowCronReplaysForTest()
+    expect(dispatch).not.toHaveBeenCalled()
+    expect((await cronState(wf.id))?.lastTriggeredSlotAt).toBe(ZERO)
+    expect((await cronState(wf.id))?.owedSlots).toBeUndefined()
+  })
+
+  it("backs off writes without dispatching the same slot again when settlement fails", async () => {
+    const wf = await seedMinutely("wf_unsettled", { missedRunPolicy: "latest" })
+    const writes = jest.spyOn(getDb().workflows, "put")
+    const warnings = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+    let attempts = 0
+    const dispatch = jest.fn(async (_event, { onAdmitted }) => {
+      if (++attempts < 5) {
+        for (let i = 0; i < 3; i++) writes.mockRejectedValueOnce(new Error("storage full"))
+      }
+      await onAdmitted()
+    })
+    try {
+      await reconcileWorkflowCronTriggers(wf, { now: at(3), dispatch })
+      await settleWorkflowCronReplaysForTest()
+      expect(minutesOf(dispatch)).toEqual([3])
+      expect(writes).toHaveBeenCalledTimes(4)
+      expect((await cronState(wf.id))?.owedSlots).toEqual([slotAt(3)])
+      expect(warnings).toHaveBeenCalled()
+    } finally {
+      writes.mockRestore()
+      warnings.mockRestore()
+    }
+  })
+
   it("initializes watermark on first projection without replaying historical slots", async () => {
     const wf = makeCronWorkflow("wf_init", {
       cron: "0 * * * *",
@@ -553,7 +795,8 @@ describe("reconcileWorkflowCronTriggers (cold start / downtime)", () => {
     })
     open()
     await settleWorkflowCronReplaysForTest()
-    expect(first.mock.calls.length + second.mock.calls.length).toBe(1)
+    expect(first).not.toHaveBeenCalled()
+    expect(second).toHaveBeenCalledTimes(1)
   })
 
   it("applies the policy once over a slot a crash left owed and the new gap", async () => {
@@ -602,6 +845,100 @@ describe("reconcileLiveWorkflowCronEvent", () => {
     if (decision.kind !== "slots") throw new Error("expected a slot decision")
     return decision
   }
+
+  it.each(["pause", "skip", "pause-before-projection"])(
+    "does not revive decided messages after %s",
+    async (reason) => {
+      const wf = await seedMinutely(`wf_delayed_${reason}`, { missedRunPolicy: "skip" })
+      if (reason === "skip") {
+        await reconcileWorkflowCronTriggers(wf, { now: at(5) })
+      } else {
+        if (reason === "pause-before-projection") {
+          await getDb().workflows.update(wf.id, { triggerCronState: undefined })
+        }
+        await setWorkflowTriggerPaused(wf.id, "trg_cron", true, slotAt(1) + 100)
+        await setWorkflowTriggerPaused(wf.id, "trg_cron", false, slotAt(2) + 100)
+      }
+      const before = await cronState(wf.id)
+      const decision = await accept(liveEvent(wf.id, 1, 1 + 25 / 60_000), { now: at(6) })
+      expect(decision.live).toBeUndefined()
+      expect(await cronState(wf.id)).toEqual(before)
+      const fresh = await accept(liveEvent(wf.id, 7))
+      expect(fresh.live).toBeDefined()
+      await fresh.live?.finished()
+    }
+  )
+
+  it("resumes using the deployed schedule key before registration finishes", async () => {
+    const old = workflowCronScheduleKey({ cron: "*/2 * * * *", timezone: "UTC" })
+    const wf = await seedMinutely("wf_new_deployment", {}, { scheduleKey: old, owedSlots: [ZERO] })
+    const project = jest.requireMock("./reconcile-trigger-registrations")
+      .projectWorkflowTriggerRegistrations as jest.Mock
+    await setWorkflowTriggerPaused(wf.id, "trg_cron", true, slotAt(2) + 100)
+    project.mockResolvedValueOnce({ ok: false, error: "offline" })
+    const result = await setWorkflowTriggerPaused(wf.id, "trg_cron", false, slotAt(3) + 100)
+    expect(result.ok).toBe(false)
+    const previous = await cronState(wf.id)
+    expect(previous?.scheduleKey).toBe(
+      workflowCronScheduleKey({ cron: "* * * * *", timezone: "UTC" })
+    )
+    expect(previous?.watermarkAt).toBe(slotAt(3) + 100)
+    expect(previous?.owedSlots).toBeUndefined()
+    expect((await accept(liveEvent(wf.id, 2))).live).toBeUndefined()
+    expect(await cronState(wf.id)).toEqual(previous)
+    const { live } = await accept(liveEvent(wf.id, 4))
+    expect(live).toBeDefined()
+    await live?.admitted()
+    await live?.finished()
+    expect((await accept(liveEvent(wf.id, 4))).live).toBeUndefined()
+  })
+
+  it.each(["live", "missed"])(
+    "disposing a bridge blocks %s placement during deployment lookup",
+    async (mode) => {
+      const { dispatchTrigger, installTriggerBridge } = await import("./trigger-bridge")
+      const wf = await seedMinutely("disposed_" + mode, { missedRunPolicy: "latest" })
+      let receive!: (raw: unknown) => void
+      const dispatchPlaced = jest.fn().mockResolvedValue({ kind: "local", runId: "unexpected" })
+      const stop = await installTriggerBridge({
+        listen: async (handler) => {
+          receive = handler
+          return () => {}
+        },
+        listenFileWatches: async () => () => {},
+        fileWatchRuns: () => ({ dispose: jest.fn() }) as never,
+        dispatch: (event, opts) => dispatchTrigger(event, opts, { dispatchPlaced }),
+      })
+      const pending = receive(liveEvent(wf.id, 1, mode === "live" ? 1 : 4))
+      stop()
+      await pending
+      await receive(liveEvent(wf.id, 5))
+      await settleWorkflowCronReplaysForTest()
+      expect(dispatchPlaced).not.toHaveBeenCalled()
+      expect((await cronState(wf.id))?.watermarkAt).toBe(ZERO)
+    }
+  )
+
+  it("can finish an owed slot behind the watermark, but only once", async () => {
+    const wf = await seedMinutely("wf_owed", {}, { watermarkAt: slotAt(2), owedSlots: [slotAt(1)] })
+    const event = liveEvent(wf.id, 1)
+    const { live } = await accept(event)
+    expect(live).toBeDefined()
+    await live?.admitted()
+    await live?.finished()
+    expect((await accept(event)).live).toBeUndefined()
+    expect((await cronState(wf.id))?.owedSlots).toBeUndefined()
+  })
+
+  it("invalidates a waiting admission even if a pause has already resumed", async () => {
+    const wf = await seedMinutely("wf_pending")
+    const { live } = await accept(liveEvent(wf.id, 1))
+    await setWorkflowTriggerPaused(wf.id, "trg_cron", true, slotAt(1) + 100)
+    await setWorkflowTriggerPaused(wf.id, "trg_cron", false, slotAt(2))
+    await expect(live?.admissionCheck()).rejects.toThrow()
+    await live?.finished()
+    expect((await cronState(wf.id))?.owedSlots).toBeUndefined()
+  })
 
   it("keeps an on-time slot owed from acceptance to admission (ADV-03)", async () => {
     const wf = await seedMinutely("wf_live_ok")

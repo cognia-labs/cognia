@@ -1,6 +1,6 @@
 jest.mock("./cancel-run", () => ({ cancelWorkflowRun: jest.fn(async () => undefined) }))
 
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { isRunSettled, waitForRunEnd } from "./await-run"
@@ -93,6 +93,59 @@ describe("waitForRunEnd", () => {
     caller.abort(new WorkflowLeaseLostError())
     await failure
     expect(cancelled).not.toHaveBeenCalled()
+  })
+
+  it.each(["committed", "unconfirmed"])(
+    "T013 waits for a driven run to end even when cancellation is %s",
+    async (state) => {
+      await putRun({ status: "running" })
+      if (state === "unconfirmed") cancelled.mockRejectedValueOnce(new Error("write failed"))
+      else cancelled.mockResolvedValueOnce({ cancelled: true, live: true, mode: "aborted" })
+      const caller = new AbortController()
+      let finished = false
+      const waiting = waitForRunEnd("child", caller.signal, undefined, "await-end").finally(() => {
+        finished = true
+      })
+      const failure = expect(waiting).rejects.toBe("user-cancelled")
+      caller.abort("user-cancelled")
+      await getDb().workflowRuns.update("child", { cancelRequestedAt: Date.now() })
+      expect(cancelled).toHaveBeenCalledTimes(1)
+      expect(finished).toBe(false)
+      await getDb().workflowRuns.update("child", { status: "cancelled" })
+      await failure
+    }
+  )
+
+  it.each(["missing", "terminal", "waiting"])(
+    "T013 ends a pre-cancelled observation for a %s workflow",
+    async (state) => {
+      if (state !== "missing") {
+        await putRun({ status: state === "terminal" ? "succeeded" : "waiting" })
+      }
+      const caller = new AbortController()
+      caller.abort("overlap-cancelled")
+      const waiting = waitForRunEnd("child", caller.signal, undefined, "await-end")
+      if (state === "missing") await expect(waiting).rejects.toThrow("no longer exists")
+      else {
+        if (state === "waiting") await getDb().workflowRuns.update("child", { status: "cancelled" })
+        await expect(waiting).rejects.toBe("overlap-cancelled")
+      }
+    }
+  )
+
+  it.each([true, false])("T005 detaches on account change while draining=%s", async (draining) => {
+    await putRun({ status: "running" })
+    const caller = new AbortController()
+    const waiting = waitForRunEnd("child", caller.signal, undefined, "await-end")
+    try {
+      if (draining) caller.abort("user-cancelled")
+      activateAccountDatabase("workflow-away")
+      caller.abort("scheduler-stopped")
+      await expect(waiting).rejects.toThrow("Workflow account changed")
+      expect(cancelled).toHaveBeenCalledTimes(draining ? 1 : 0)
+    } finally {
+      clearAccountDatabaseSelection()
+    }
   })
 
   it.each([

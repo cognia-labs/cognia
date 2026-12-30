@@ -10,7 +10,7 @@
 
 import type { TriggerEvent, VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { derivePublishedInterface } from "../definition/published-interface"
-import { validateAgainstJsonSchema } from "../nodes/ai/schema-validate"
+import { type SchemaValidation, validateAgainstJsonSchema } from "../nodes/ai/schema-validate"
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -26,6 +26,14 @@ export function startInputsOf(payload: unknown, inputSchema?: Record<string, unk
     if (!fits(payload.input) && fits(payload)) return payload
   }
   return payload.input
+}
+
+export function validateStartInputs(
+  payload: unknown,
+  inputSchema?: Record<string, unknown>
+): SchemaValidation {
+  if (!inputSchema || !Object.keys(inputSchema).length) return { ok: true }
+  return validateAgainstJsonSchema(inputSchema, startInputsOf(payload, inputSchema) ?? {})
 }
 
 /**

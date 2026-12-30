@@ -24,7 +24,7 @@
  * Execution Authority checks the pause once more when it admits.
  */
 
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import { bootReplayAllowed, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
 import {
@@ -48,7 +48,9 @@ import type {
   WorkflowCronTriggerRuntimeState,
   WorkflowNode,
 } from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowAdmissionCheck } from "./execution-authority"
 import { isWorkflowTriggerPaused } from "./trigger-pauses"
+import { deterministicTriggerIdempotencyKey } from "./trigger-idempotency"
 
 /**
  * Missed slots are counted one by one up to here; past it the summary says "at
@@ -84,6 +86,7 @@ export interface WorkflowCronReconcileOutcome {
 /** How an accepted live slot reports what became of it. */
 export interface WorkflowCronSlotTicket {
   event: TriggerEvent
+  admissionCheck: WorkflowAdmissionCheck
   /** A run or a handoff is durably reserved for the slot. */
   admitted: () => Promise<void>
   /** The dispatch returned, or threw `error`. Answers whether the slot is still owed. */
@@ -103,7 +106,7 @@ export type LiveWorkflowCronDecision =
 
 type SlotDispatch = (
   event: TriggerEvent,
-  opts: { onAdmitted: () => Promise<void> }
+  opts: { onAdmitted: () => Promise<void>; admissionCheck: WorkflowAdmissionCheck }
 ) => Promise<unknown>
 
 function isMissedRunPolicy(value: unknown): value is TaskMissedRunPolicy {
@@ -204,7 +207,8 @@ function planMissed(
     const next = getNextWorkflowCronTime(
       config.cron,
       new Date(Math.max(cursor, watermark)),
-      config.timezone
+      config.timezone,
+      new Date(watermark)
     )
     return next && next.getTime() <= until ? next.getTime() : undefined
   }
@@ -225,7 +229,13 @@ function planMissed(
     latestSlotAtOrBefore: () => {
       if (gapCount === 0) return new Date(leftover[leftover.length - 1])
       return (
-        getPreviousCronTime(config.cron, new Date(until), config.timezone, "workflow") ?? undefined
+        getPreviousCronTime(
+          config.cron,
+          new Date(until),
+          config.timezone,
+          "workflow",
+          new Date(watermark)
+        ) ?? undefined
       )
     },
   })
@@ -288,7 +298,7 @@ function withOwedSlots(
 }
 
 function triggerKey(workflowId: string, triggerId: string): string {
-  return `${workflowId}\0${triggerId}`
+  return `${captureDatabaseScope().databaseEpoch}\0${workflowId}\0${triggerId}`
 }
 
 /** Slots this process is dispatching: owed, but not missed. */
@@ -309,6 +319,7 @@ function releaseSlot(key: string, slot: number): void {
 
 type AcceptedSlots =
   | { kind: "paused" }
+  | { kind: "up-to-date" }
   | { kind: "initialized" }
   | { kind: "accepted"; missedCount: number; replaySlots: number[] }
 
@@ -322,6 +333,7 @@ async function acceptSlots(
   config: WorkflowCronPolicyConfig,
   input: {
     now: number
+    signal?: AbortSignal
     /** The slot delivered on time; it joins the ledger outside the missed plan. */
     live?: number
     /** Where a trigger seen for the first time starts counting missed slots. */
@@ -332,8 +344,16 @@ async function acceptSlots(
   const scheduleKey = workflowCronScheduleKey(config)
   const dispatching = dispatchingSlots.get(triggerKey(workflowId, triggerId))
   return updateCronState<AcceptedSlots>(workflowId, triggerId, (row, stored) => {
+    if (input.signal?.aborted) return { result: { kind: "up-to-date" } }
     if (isWorkflowTriggerPaused(row, triggerId)) return { result: { kind: "paused" } }
     const previous = stored?.scheduleKey === scheduleKey ? stored : undefined
+    if (live !== undefined && previous && live <= previous.watermarkAt) {
+      return {
+        result: previous.owedSlots?.includes(live)
+          ? { kind: "accepted", missedCount: 0, replaySlots: [] }
+          : { kind: "up-to-date" },
+      }
+    }
     const accountedTo = live ?? now
     const watermark = previous?.watermarkAt ?? input.since ?? accountedTo
     const base: WorkflowCronTriggerRuntimeState = {
@@ -382,11 +402,13 @@ async function acceptSlots(
 async function settleSlot(
   workflowId: string,
   triggerId: string,
+  scheduleKey: string,
   slot: number,
   admitted: boolean
 ): Promise<void> {
   await updateCronState(workflowId, triggerId, (_row, state) => {
-    if (!state?.owedSlots?.includes(slot)) return { result: undefined }
+    if (state?.scheduleKey !== scheduleKey || !state.owedSlots?.includes(slot))
+      return { result: undefined }
     const next = withOwedSlots(
       state,
       state.owedSlots.filter((owed) => owed !== slot)
@@ -414,30 +436,58 @@ async function isDecided(error: unknown, retryWhenBusy: boolean): Promise<boolea
 function openTicket(
   event: TriggerEvent,
   triggerId: string,
-  options: { retryWhenBusy: boolean }
+  options: { retryWhenBusy: boolean; scheduleKey: string; signal?: AbortSignal }
 ): WorkflowCronSlotTicket | undefined {
   const { workflowId, originAt: slot } = event
   const key = triggerKey(workflowId, triggerId)
   if (!claimSlot(key, slot)) return undefined
-  let settled = false
+  const scope = captureDatabaseScope()
+  let decided = false
+  let persisted = false
   const settle = async (admitted: boolean) => {
-    if (settled) return
-    settled = true
-    try {
-      await settleSlot(workflowId, triggerId, slot, admitted)
-    } catch (error) {
-      // The reservation stands. The slot stays owed, and offering it again
-      // resolves to the same invocation.
-      console.warn("workflow cron: could not settle an admitted slot", { workflowId, slot, error })
+    if (decided) return
+    decided = true
+    let failure: unknown
+    for (const delay of [0, 25, 100]) {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+      if (!scope.isActive()) return
+      try {
+        await settleSlot(workflowId, triggerId, options.scheduleKey, slot, admitted)
+        persisted = true
+        return
+      } catch (error) {
+        failure = error
+      }
     }
+    console.warn("workflow cron: could not settle a slot", { workflowId, slot, error: failure })
   }
   return {
     event,
+    admissionCheck: async () => {
+      scope.assertActive()
+      const row = await getDb().workflows.get(workflowId)
+      const state = row?.triggerCronState?.[triggerId]
+      const assertOwner = () => {
+        scope.assertActive()
+        if (
+          options.signal?.aborted ||
+          state?.scheduleKey !== options.scheduleKey ||
+          !state.owedSlots?.includes(slot)
+        )
+          throw new DOMException("Cron slot no longer belongs to this dispatch", "AbortError")
+      }
+      assertOwner()
+      return assertOwner
+    },
     admitted: () => settle(true),
     finished: async (error) => {
-      if (!settled && (await isDecided(error, options.retryWhenBusy))) await settle(false)
-      releaseSlot(key, slot)
-      return !settled
+      try {
+        if (!decided && !options.signal?.aborted && (await isDecided(error, options.retryWhenBusy)))
+          await settle(false)
+        return !persisted
+      } finally {
+        releaseSlot(key, slot)
+      }
     },
   }
 }
@@ -445,6 +495,7 @@ function openTicket(
 export interface ReconcileWorkflowCronOptions {
   now?: Date
   signal?: AbortSignal
+  registeredTriggerIds?: ReadonlySet<string>
   dispatch?: SlotDispatch
   isBootReplayAllowed?: () => boolean
   awaitBootReplay?: () => Promise<void>
@@ -498,6 +549,7 @@ async function replayOwedSlots(
   current: () => ReconcileWorkflowCronOptions
 ): Promise<void> {
   const key = triggerKey(workflowId, triggerId)
+  const scope = captureDatabaseScope()
   if (!(current().isBootReplayAllowed ?? bootReplayAllowed)()) {
     heldReplays.add(key)
     try {
@@ -507,20 +559,27 @@ async function replayOwedSlots(
       heldReplays.delete(key)
     }
   }
-  const dispatch: SlotDispatch =
-    current().dispatch ??
-    (async (event, opts) => (await import("./trigger-bridge")).dispatchTrigger(event, opts))
-
-  while (!current().signal?.aborted) {
-    const firedAt = (current().now ?? new Date()).getTime()
-    const event = await nextReplayEvent(workflowId, triggerId, firedAt)
-    if (!event) return
+  while (scope.isActive() && !current().signal?.aborted) {
+    const owner = current()
+    const { signal } = owner
+    const firedAt = (owner.now ?? new Date()).getTime()
+    const pending = await nextReplayEvent(workflowId, triggerId, firedAt, signal)
+    if (!pending || !scope.isActive() || signal?.aborted || owner !== current()) return
+    const { event, scheduleKey, recovered } = pending
+    const dispatch: SlotDispatch =
+      owner.dispatch ?? (await import("./trigger-bridge")).dispatchTrigger
+    if (!scope.isActive() || signal?.aborted || owner !== current()) return
     // A slot someone else is dispatching settles there.
-    const ticket = openTicket(event, triggerId, { retryWhenBusy: true })
+    const ticket = openTicket(event, triggerId, { retryWhenBusy: true, signal, scheduleKey })
     if (!ticket) return
     try {
-      await dispatch(event, { onAdmitted: ticket.admitted })
-      await ticket.finished()
+      if (recovered) await ticket.admitted()
+      else
+        await dispatch(event, {
+          onAdmitted: ticket.admitted,
+          admissionCheck: ticket.admissionCheck,
+        })
+      if (await ticket.finished()) return
     } catch (error) {
       if (await ticket.finished(error)) throw error
       // Refused for good, or admitted and failed (its run row says how).
@@ -538,15 +597,19 @@ async function replayOwedSlots(
 async function nextReplayEvent(
   workflowId: string,
   triggerId: string,
-  firedAt: number
-): Promise<TriggerEvent | undefined> {
+  firedAt: number,
+  signal?: AbortSignal
+): Promise<{ event: TriggerEvent; scheduleKey: string; recovered: boolean } | undefined> {
+  const scope = captureDatabaseScope()
   const deployed = await resolveWorkflowDeployment(workflowId)
-  const node = deployed?.workflow.nodes.find((candidate) => candidate.id === triggerId)
+  if (!deployed || !scope.isActive() || signal?.aborted) return
+  const node = deployed.workflow.nodes.find((candidate) => candidate.id === triggerId)
   const config = node ? extractWorkflowCronConfig(node) : null
   if (!config) return undefined
   const scheduleKey = workflowCronScheduleKey(config)
   const dispatching = dispatchingSlots.get(triggerKey(workflowId, triggerId))
   const slot = await updateCronState<number | undefined>(workflowId, triggerId, (row, state) => {
+    if (signal?.aborted || !scope.isActive()) return { result: undefined }
     if (!state?.owedSlots || state.scheduleKey !== scheduleKey) return { result: undefined }
     if (isWorkflowTriggerPaused(row, triggerId)) return { result: undefined }
     const waiting = state.owedSlots.filter((owed) => !dispatching?.has(owed))
@@ -569,14 +632,25 @@ async function nextReplayEvent(
     }
     return { state: next, result }
   })
-  if (slot === undefined) return undefined
-  return {
+  if (slot === undefined || signal?.aborted || !scope.isActive()) return undefined
+  const event: TriggerEvent = {
     workflowId,
     kind: "trigger.cron",
     triggerId,
     originAt: slot,
     payload: { triggerId, firedAt, scheduledFor: slot, catchUp: true },
   }
+  const key = deterministicTriggerIdempotencyKey({
+    workflowId,
+    triggerKind: event.kind,
+    triggerId,
+    originAt: slot,
+  })
+  const { findOccurrenceAdmission, triggerOccurrence } = await import("./placed-trigger")
+  scope.assertActive()
+  const receipt =
+    key && (await findOccurrenceAdmission(triggerOccurrence(deployed.deployment, event.kind, key)))
+  return { event, scheduleKey, recovered: !!receipt }
 }
 
 /**
@@ -590,6 +664,7 @@ export async function reconcileWorkflowCronTriggers(
   options: ReconcileWorkflowCronOptions = {}
 ): Promise<WorkflowCronReconcileOutcome[]> {
   if (options.signal?.aborted) return []
+  const scope = captureDatabaseScope()
   const now = (options.now ?? new Date()).getTime()
   const cronNodes = deployed.nodes.filter(
     (node) => node.type === "trigger.cron" && !node.data.disabled
@@ -598,7 +673,8 @@ export async function reconcileWorkflowCronTriggers(
 
   const outcomes: WorkflowCronReconcileOutcome[] = []
   for (const node of cronNodes) {
-    if (options.signal?.aborted) break
+    if (options.signal?.aborted || !scope.isActive()) break
+    if (options.registeredTriggerIds && !options.registeredTriggerIds.has(node.id)) continue
     const report = (
       action: WorkflowCronReconcileOutcome["action"],
       missedCount = 0,
@@ -616,8 +692,11 @@ export async function reconcileWorkflowCronTriggers(
       report("invalid")
       continue
     }
-    const accepted = await acceptSlots(deployed.id, node.id, config, { now })
-    if (!accepted) continue
+    const accepted = await acceptSlots(deployed.id, node.id, config, {
+      now,
+      signal: options.signal,
+    })
+    if (!accepted || options.signal?.aborted || !scope.isActive()) continue
     if (accepted.kind !== "accepted") {
       report(accepted.kind)
       continue
@@ -657,13 +736,15 @@ export async function reconcileLiveWorkflowCronEvent(
   if (event.kind !== "trigger.cron" || !triggerId) return { kind: "passthrough" }
   if (typeof slot !== "number" || payload.catchUp === true) return { kind: "passthrough" }
 
+  const nothing: LiveWorkflowCronDecision = { kind: "slots", startReplay: () => undefined }
+  const scope = captureDatabaseScope()
   const deployed = await resolveWorkflowDeployment(workflowId)
+  if (!scope.isActive() || options.signal?.aborted) return nothing
   const node = deployed?.workflow.nodes.find((candidate) => candidate.id === triggerId)
   const config = node ? extractWorkflowCronConfig(node) : null
   // Execution Authority says why it refuses an undeployed or removed trigger.
   if (!config) return { kind: "passthrough" }
 
-  const nothing: LiveWorkflowCronDecision = { kind: "slots", startReplay: () => undefined }
   if (!isWorkflowCronSlot(config.cron, new Date(slot), config.timezone)) {
     console.warn("workflow cron: ignoring a slot the active version does not schedule", {
       workflowId,
@@ -686,20 +767,25 @@ export async function reconcileLiveWorkflowCronEvent(
 
   const accepted = await acceptSlots(workflowId, triggerId, config, {
     now: firedAt,
+    signal: options.signal,
     ...(missed ? { since: slot - 1 } : { live: slot }),
   })
-  if (!accepted) return { kind: "passthrough" }
-  if (accepted.kind === "paused") return nothing
+  if (accepted?.kind !== "accepted" || options.signal?.aborted || !scope.isActive()) return nothing
 
   const live = missed
     ? undefined
-    : openTicket({ ...event, originAt: slot }, triggerId, { retryWhenBusy: false })
-  const replaying = accepted.kind === "accepted" && accepted.replaySlots.length > 0
+    : openTicket({ ...event, originAt: slot }, triggerId, {
+        retryWhenBusy: false,
+        scheduleKey: workflowCronScheduleKey(config),
+        signal: options.signal,
+      })
+  const replaying = accepted.replaySlots.length > 0
   return {
     kind: "slots",
     ...(live ? { live } : {}),
     startReplay: () => {
-      if (replaying) startReplay(workflowId, triggerId, options)
+      if (replaying && scope.isActive() && !options.signal?.aborted)
+        startReplay(workflowId, triggerId, options)
     },
   }
 }

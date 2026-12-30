@@ -10,9 +10,9 @@ import {
 } from "@/lib/db/characters"
 import { createSkill, getSkill, updateSkill, type SkillDraft } from "@/lib/db/skills"
 import {
+  buildWorkflowRow,
   getWorkflow,
   listWorkflowRuns,
-  updateWorkflow,
   type WorkflowDraft,
   type WorkflowPatch,
 } from "@/lib/db/workflows"
@@ -23,9 +23,16 @@ import {
 } from "@/lib/db/template-platform"
 import { isPublisherTrusted } from "@/lib/db/trusted-publishers"
 import { resolveScopeProjectId } from "@/lib/db/project-scope"
+import { useSettingsStore } from "@/stores/settings/settings-store"
+import { asRecord } from "@/lib/utils/guards"
 import { loadPort } from "@/lib/modules/ports"
-import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
-import { createFullDomainAdapters, type FullDomainTemplatePorts } from "./adapters"
+import { createAuthoredWorkflow, updateAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
+import { workflowDefinitionPayload } from "@/lib/workflow/remote/definition"
+import {
+  createFullDomainAdapters,
+  resolvedUpdatePayload,
+  type FullDomainTemplatePorts,
+} from "./adapters"
 import { type AgentTeamTemplatePort } from "@/types/modules/ports/squad-templates"
 import { templateCatalog, type TemplateCatalog } from "./catalog"
 import type { TemplateJson } from "./contracts"
@@ -115,22 +122,95 @@ function squadTemplatesAgentTeam(): AgentTeamTemplatePort {
   }
 }
 
+function approvalLanguage(source: WorkflowDraft, baseline: WorkflowDraft): string {
+  const approvals = source.nodes?.filter((node) => node.type === "action.approval.request") ?? []
+  if (approvals.length) {
+    const saved = new Map(baseline.nodes?.map((node) => [node.id, node.data.params]))
+    for (const node of approvals) {
+      const params = node.data.params
+      const defaults = asRecord(params?.approvalDefaults)
+      if (!defaults) continue
+      for (const field of ["title", "message"]) {
+        const original = saved.get(node.id)?.[field]
+        if (typeof original !== "string" || params[field] !== asRecord(defaults.en)?.[field])
+          continue
+        const matches = Object.keys(defaults).filter(
+          (key) => asRecord(defaults[key])?.[field] === original
+        )
+        if (matches.length === 1) return matches[0]
+      }
+    }
+  }
+  return useSettingsStore.getState().language
+}
+
+function applyApprovalDefaults<T extends Pick<WorkflowDraft, "nodes">>(
+  draft: T,
+  language: string = useSettingsStore.getState().language
+): T {
+  if (!draft.nodes) return draft
+  const nodes = draft.nodes.map((node) => {
+    if (node.type !== "action.approval.request" || !node.data.params?.approvalDefaults) return node
+    const { approvalDefaults, ...params } = node.data.params
+    const defaults = asRecord(approvalDefaults)
+    const base = asRecord(defaults?.en)
+    const localized = asRecord(defaults?.[language])
+    for (const field of ["title", "message"]) {
+      const value = localized?.[field]
+      if (
+        typeof value === "string" &&
+        typeof params[field] === "string" &&
+        params[field] === base?.[field]
+      ) {
+        params[field] = value
+      }
+    }
+    return { ...node, data: { ...node.data, params } }
+  })
+  return { ...draft, nodes }
+}
+
 export function createProductionTemplatePorts(): FullDomainTemplatePorts {
   return {
     agentTeam: squadTemplatesAgentTeam(),
     workflow: {
       create: async (payload) => {
-        const workflow = await createAuthoredWorkflow(payload as unknown as WorkflowDraft)
+        const draft = applyApprovalDefaults(payload as unknown as WorkflowDraft)
+        const workflow = await createAuthoredWorkflow(draft)
         return { id: workflow.id }
       },
       snapshot: async (resourceIds) => {
         const workflow = await getWorkflow(firstResourceId(resourceIds, "Workflow"))
         if (!workflow) throw new Error("Workflow no longer exists")
-        return json(workflow)
+        return json(workflowDefinitionPayload(workflow))
+      },
+      prepareUpdate(instance, payload) {
+        const baseline = instance.baseline as unknown as ReturnType<typeof buildWorkflowRow>
+        const source = resolvedUpdatePayload(
+          instance.source.snapshot,
+          instance
+        ) as unknown as WorkflowDraft
+        const draft = applyApprovalDefaults(
+          payload as unknown as WorkflowDraft,
+          approvalLanguage(source, baseline)
+        )
+        const next = buildWorkflowRow(draft, firstResourceId(instance.resources, "Workflow"))
+        return {
+          baseline: json(workflowDefinitionPayload(baseline)),
+          next: json(workflowDefinitionPayload(next)),
+        }
       },
       update: async (resourceIds, payload) => {
         const id = firstResourceId(resourceIds, "Workflow")
-        const workflow = await updateWorkflow(id, payload as unknown as WorkflowPatch)
+        const patch = applyApprovalDefaults(
+          Object.fromEntries(
+            Object.entries(payload as WorkflowPatch).map(([key, value]) => [
+              key,
+              value ?? undefined,
+            ])
+          ) as WorkflowPatch
+        )
+        const workflow = await updateAuthoredWorkflow(id, patch)
         if (!workflow) throw new Error(`Workflow ${id} no longer exists`)
         return { id }
       },

@@ -100,6 +100,7 @@ function serializeTriggerOperation(workflowId: string, run: () => Promise<void>)
 
 interface TriggerSyncOptions {
   signal?: AbortSignal
+  onCronRegistered?: (triggerId: string) => void
   /**
    * Trigger ids the operator paused (`VisualWorkflow.triggerPauses` on the
    * draft row). A paused cron or webhook is registered DISABLED — the cron
@@ -170,7 +171,7 @@ async function syncNativeTriggers(
     desired.get(triggerId) === kind ? [] : [triggerId]
   )
   const failures = await settleTriggerOperations(
-    staleIds.map((triggerId) => unregisterWithHealth(workflow.id, triggerId))
+    staleIds.map((triggerId) => unregisterWithHealth(workflow.id, triggerId, options.signal))
   )
   if (options.signal?.aborted) return failures
 
@@ -187,8 +188,12 @@ async function syncNativeTriggers(
               ? await syncOneTrigger(workflow, node, !paused.has(node.id))
               : "skipped"
             if (status === "registered") previous.set(node.id, node.type)
+            if (options.signal?.aborted) return
+            if (status === "registered" && node.type === "trigger.cron")
+              options.onCronRegistered?.(node.id)
             recordTriggerRegistration({ workflowId: workflow.id, triggerId: node.id, status })
           } catch (error) {
+            if (options.signal?.aborted) return
             // The daemon keeps what an earlier version registered when this one is
             // refused, and would go on starting runs on that one's terms. An
             // unarmed trigger that says it failed is the safer state.
@@ -196,6 +201,7 @@ async function syncNativeTriggers(
               () => previous.delete(node.id),
               () => undefined
             )
+            if (options.signal?.aborted) return
             recordTriggerRegistration({
               workflowId: workflow.id,
               triggerId: node.id,
@@ -354,11 +360,18 @@ async function syncOneTrigger(
  * Unregister every trigger node in `workflow`. Called when a workflow is
  * deleted; idempotent for nodes not previously registered.
  */
-export function unsyncWorkflowTriggers(workflow: VisualWorkflow): Promise<void> {
-  return serializeTriggerOperation(workflow.id, () => unsyncWorkflowTriggersNow(workflow))
+export function unsyncWorkflowTriggers(
+  workflow: VisualWorkflow,
+  signal?: AbortSignal
+): Promise<void> {
+  return serializeTriggerOperation(workflow.id, () => unsyncWorkflowTriggersNow(workflow, signal))
 }
 
-async function unsyncWorkflowTriggersNow(workflow: VisualWorkflow): Promise<void> {
+async function unsyncWorkflowTriggersNow(
+  workflow: VisualWorkflow,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) return
   const triggerIds = new Set(
     workflow.nodes.filter((node) => node.type.startsWith("trigger.")).map((node) => node.id)
   )
@@ -366,8 +379,9 @@ async function unsyncWorkflowTriggersNow(workflow: VisualWorkflow): Promise<void
     triggerIds.add(triggerId)
   }
   const failures = await settleTriggerOperations(
-    [...triggerIds].map((triggerId) => unregisterWithHealth(workflow.id, triggerId))
+    [...triggerIds].map((triggerId) => unregisterWithHealth(workflow.id, triggerId, signal))
   )
+  if (signal?.aborted) return
   // What the native plane refused to let go of stays on record for the next pass.
   if (failures.length === 0) syncedTriggersByWorkflow.delete(workflow.id)
   await unsyncPluginTriggerInstances(workflow)
@@ -387,12 +401,18 @@ function throwFailures(failures: readonly unknown[]): void {
   throw new Error(reasons.join("; "), { cause: failures[0] })
 }
 
-async function unregisterWithHealth(workflowId: string, triggerId: string): Promise<void> {
+async function unregisterWithHealth(
+  workflowId: string,
+  triggerId: string,
+  signal?: AbortSignal
+): Promise<void> {
   try {
     await unregisterTrigger(workflowId, triggerId)
     syncedTriggersByWorkflow.get(workflowId)?.delete(triggerId)
-    recordTriggerRegistration({ workflowId, triggerId, status: "unregistered" })
+    if (!signal?.aborted)
+      recordTriggerRegistration({ workflowId, triggerId, status: "unregistered" })
   } catch (error) {
+    if (signal?.aborted) return
     recordTriggerRegistration({
       workflowId,
       triggerId,

@@ -127,7 +127,10 @@ describe("installTriggerBridge", () => {
     off()
 
     expect(warn).toHaveBeenCalledWith("workflow trigger bridge: discarding malformed event", null)
-    expect(dispatch).toHaveBeenCalledWith(event)
+    expect(dispatch).toHaveBeenCalledWith(event, { signal: expect.any(AbortSignal) })
+    expect(dispatch.mock.calls[0][1].signal.aborted).toBe(true)
+    await subscriber?.(event)
+    expect(dispatch).toHaveBeenCalledTimes(1)
     expect(dispose).toHaveBeenCalledTimes(1)
     warn.mockRestore()
   })

@@ -93,6 +93,22 @@ it("carries the workflow run through generic plugin-tool invocation", async () =
   )
 })
 
+it.each([[], null, "literal", 42, undefined].map((args) => ({ args })))(
+  "rejects non-object plugin arguments after substitution ($args)",
+  async ({ args }) => {
+    const { invokePluginTool } = await import("@/lib/plugin/core/invoke-plugin-tool")
+    jest.mocked(invokePluginTool).mockClear()
+    await expect(
+      getExecutor("action.plugin.invoke", 1)!.execute({
+        runId: "wf",
+        params: { pluginId: "integration", toolName: "build", args },
+        signal: new AbortController().signal,
+      } as never)
+    ).rejects.toMatchObject({ retryable: false, message: expect.stringContaining("args") })
+    expect(invokePluginTool).not.toHaveBeenCalled()
+  }
+)
+
 it("runs a plugin tool in the run's workspace, never the one on screen", async () => {
   const { invokePluginTool } = await import("@/lib/plugin/core/invoke-plugin-tool")
   const run = async (projectId?: string) => {

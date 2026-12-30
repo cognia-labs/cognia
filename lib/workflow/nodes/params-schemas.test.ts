@@ -797,6 +797,36 @@ describe("action: twin / connector / mcp / plugin", () => {
     // Mode is constrained to the known discriminators.
     expect(s.safeParse({ pluginId: "p", mode: "bogus" }).success).toBe(false)
   })
+
+  it("accepts structured plugin arguments, expressions and matching legacy JSON", () => {
+    const schema = PARAMS_SCHEMAS["action.plugin.invoke"]
+    const target = { pluginId: "p", mode: "tool", toolName: "echo" }
+    const args = { text: "{{ $trigger.payload.text }}", count: 1 }
+    for (const params of [
+      { args },
+      { args: "{{ $trigger.payload.input }}" },
+      { args, argsJson: '{ "count": 1, "text": "{{ $trigger.payload.text }}" }' },
+    ]) {
+      expect(schema.safeParse({ ...target, ...params }).success).toBe(true)
+    }
+  })
+
+  it.each([
+    { argsJson: "" },
+    { argsJson: "{", args: { old: true } },
+    { argsJson: "{}", args: { old: true } },
+    { argsJson: "[]", args: [] },
+    { args: null },
+    { args: false },
+    { args: "{{ trigger.payload }}" },
+    { args: "{{ $trigger.payload. }}" },
+    { args: "text {{ $trigger.payload }}" },
+    { args: "{{ $trigger.payload }}{{ $trigger.payload }}" },
+  ])("reports a plugin argument error on the editor field for %p", (params) => {
+    const schema = PARAMS_SCHEMAS["action.plugin.invoke"]
+    const result = schema.safeParse({ pluginId: "p", taskId: "apply", ...params })
+    expect(result.error?.issues[0].path).toEqual(["argsJson"])
+  })
 })
 
 describe("action: Desktop automation schemas", () => {

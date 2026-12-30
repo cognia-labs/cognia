@@ -20,13 +20,14 @@ import {
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { UnsavedEdits } from "./unsaved-edits"
 
-jest.mock("sonner", () => ({ toast: { info: jest.fn() } }))
+jest.mock("sonner", () => ({ toast: { info: jest.fn(), dismiss: jest.fn() } }))
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()
   jest.mocked(toast.info).mockClear()
+  jest.mocked(toast.dismiss).mockClear()
 })
 afterAll(dbFixture.dispose)
 
@@ -101,4 +102,34 @@ it("says nothing when nothing was left unsaved", () => {
   show(createEditorStore(workflow("Stored")))
   expect(toast.info).not.toHaveBeenCalled()
   expect(screen.queryByRole("alertdialog")).toBeNull()
+})
+
+it("discards only the recovery copy that was displayed", async () => {
+  const store = createEditorStore(workflow("Saved since"))
+  const edits = editsOn(workflow("Stored"))
+  const user = show(store, edits)
+  const button = await screen.findByText("Discard changes")
+  const later = { ...edits, workflow: workflow("Edited in another window") }
+  await getDb().workflowUnsavedEdits.put(later)
+  await user.click(button)
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+  expect(await readUnsavedEdits("wf_1")).toEqual(later)
+})
+
+it("expires the restore action when editing continues", () => {
+  const store = createEditorStore(workflow("Stored"))
+  const edits = editsOn(workflow("Stored"))
+  restoreUnsavedEdits(store, edits)
+  show(store, edits)
+  const { action } = jest.mocked(toast.info).mock.calls[0][1] as unknown as {
+    action: { onClick: () => void }
+  }
+  store.getState().setName("After recovery")
+  const history = store.temporal.getState().pastStates.length
+  action.onClick()
+  expect(store.getState()).toMatchObject({ dirty: true, baseWorkflow: { name: "After recovery" } })
+  expect(store.temporal.getState().pastStates).toHaveLength(history)
+  expect(toast.dismiss).toHaveBeenCalledWith("workflow-unsaved-edits:wf_1")
+  store.temporal.getState().undo()
+  store.temporal.getState().undo()
 })

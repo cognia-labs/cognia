@@ -25,7 +25,7 @@ import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import {
   continuesStored,
-  deleteUnsavedEdits,
+  discardEditorRecovery,
   keepUnsavedEdits,
   restoreUnsavedEdits,
   type WorkflowUnsavedEditsRow,
@@ -52,13 +52,28 @@ export function UnsavedEdits({
 
   const sayRestored = useStableCallback(() => {
     if (!edits || undecided) return
+    const id = `workflow-unsaved-edits:${edits.workflowId}`
+    const { editRevision, savedWorkflow } = store.getState()
+    let active = true
+    const dismiss = () => {
+      if (!active) return
+      active = false
+      unsubscribe()
+      toast.dismiss(id)
+    }
+    const unsubscribe = store.subscribe((state) => {
+      if (state.editRevision !== editRevision || state.savedWorkflow !== savedWorkflow) dismiss()
+    })
     toast.info(t("restored", { time }), {
-      id: `workflow-unsaved-edits:${edits.workflowId}`,
+      id,
       action: {
         label: t("discard"),
-        onClick: () => store.getState().loadWorkflow(store.getState().savedWorkflow),
+        onClick: () => {
+          if (active) store.getState().loadWorkflow(savedWorkflow)
+        },
       },
     })
+    return dismiss
   })
   useEffect(() => sayRestored(), [sayRestored])
 
@@ -74,7 +89,7 @@ export function UnsavedEdits({
           <AlertDialogCancel
             onClick={() => {
               setUndecided(false)
-              void deleteUnsavedEdits(edits.workflowId)
+              void discardEditorRecovery(store, edits)
             }}
           >
             {t("discard")}

@@ -816,6 +816,7 @@ function editableWorkflowContentKey(wf: VisualWorkflow): string {
     tags: wf.tags ?? [],
     nodes: wf.nodes,
     edges: wf.edges,
+    viewport: wf.viewport,
     settings: wf.settings,
     credentials: wf.credentials ?? null,
     variables: wf.variables ?? null,
@@ -1510,43 +1511,44 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
         },
 
         markSaved: (workflow, options) => {
-          const temporalState = (useStore as EditorStore).temporal.getState()
-          temporalState.pause()
-          set((state) => {
-            const nextBase = workflow
-              ? {
-                  ...state.baseWorkflow,
-                  schemaVersion: workflow.schemaVersion,
-                  interface: workflow.interface,
-                  published: workflow.published,
-                  updatedAt: workflow.updatedAt,
-                }
-              : state.baseWorkflow
-            persistedEnvelope = {
-              schemaVersion: nextBase.schemaVersion,
-              interface: nextBase.interface,
-              published: nextBase.published,
-              updatedAt: nextBase.updatedAt,
-            }
-            const unchangedSinceSnapshot =
-              options?.revision === undefined || state.editRevision === options.revision
-            if (workflow) {
-              savedContentKey = editableWorkflowContentKey(workflow)
-            } else if (unchangedSinceSnapshot) {
-              savedContentKey = editableWorkflowContentKey(
-                reactFlowToWorkflow(nextBase, state.nodes, state.edges, state.viewport)
-              )
-            }
-            return {
-              // An edit since the snapshot means the write did not carry what
-              // the editor now holds: keep the unsaved marker.
-              ...(unchangedSinceSnapshot ? { dirty: false } : {}),
-              baseWorkflow: nextBase,
-              savedAt: workflow?.updatedAt ?? Date.now(),
-              savedWorkflow: workflow ?? state.savedWorkflow,
-            }
+          const state = get()
+          const nextBase = workflow
+            ? {
+                ...state.baseWorkflow,
+                schemaVersion: workflow.schemaVersion,
+                interface: workflow.interface,
+                published: workflow.published,
+                updatedAt: workflow.updatedAt,
+              }
+            : state.baseWorkflow
+          persistedEnvelope = {
+            schemaVersion: nextBase.schemaVersion,
+            interface: nextBase.interface,
+            published: nextBase.published,
+            updatedAt: nextBase.updatedAt,
+          }
+          const unchangedSinceSnapshot =
+            options?.revision === undefined || state.editRevision === options.revision
+          if (workflow) {
+            savedContentKey = editableWorkflowContentKey(workflow)
+          } else if (unchangedSinceSnapshot) {
+            savedContentKey = editableWorkflowContentKey(
+              reactFlowToWorkflow(nextBase, state.nodes, state.edges, state.viewport)
+            )
+          }
+          const dirty =
+            !unchangedSinceSnapshot &&
+            (workflow
+              ? editableWorkflowContentKey(
+                  reactFlowToWorkflow(nextBase, state.nodes, state.edges, state.viewport)
+                ) !== savedContentKey
+              : state.dirty)
+          setOutsideHistory({
+            dirty,
+            baseWorkflow: nextBase,
+            savedAt: workflow?.updatedAt ?? Date.now(),
+            savedWorkflow: workflow ?? state.savedWorkflow,
           })
-          temporalState.resume()
         },
         syncPublication: (published, workflowInterface, draft) => {
           const temporalState = (useStore as EditorStore).temporal.getState()
@@ -1631,7 +1633,9 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
                 }
                 const data: RFWorkflowNode["data"] = {
                   label: (op.data?.label as string | undefined) ?? defaultLabelFor(op.kind),
-                  params: (op.data?.params as Record<string, unknown> | undefined) ?? {},
+                  params:
+                    (op.data?.params as Record<string, unknown> | undefined) ??
+                    defaultParamsFor(op.kind),
                   notes: op.data?.notes,
                   credentialRefs: op.data?.credentialRefs as Record<string, string> | undefined,
                   disabled: op.data?.disabled as boolean | undefined,
@@ -1720,10 +1724,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
                   authoredBy: "ai",
                   ...op.patch,
                 }
-                nodeById.set(op.nodeId, {
-                  ...node,
-                  data: { ...node.data, ...patchWithProvenance },
-                })
+                nodeById.set(op.nodeId, applyNodeDataPatch(node, patchWithProvenance))
                 touchedNodeIds.add(op.nodeId)
                 applied++
                 break
@@ -1743,7 +1744,32 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
             if (!touchedNodeIds.has(edge.source) && !touchedNodeIds.has(edge.target)) continue
             const validation = validateEdge(edge)
             if (!validation.valid) {
-              return reject(`final edge "${edge.id}": ${validation.reason}`)
+              const failedAt = ops.findLastIndex((op) => {
+                if (op.type !== "configure_node") return false
+                switch (validation.reasonKey) {
+                  case "triggerTarget":
+                    return op.nodeId === edge.target && "kind" in op.patch
+                  case "annotation":
+                    return (
+                      (op.nodeId === edge.target || op.nodeId === edge.source) && "kind" in op.patch
+                    )
+                  case "errorHandleDisabled":
+                    return (
+                      op.nodeId === edge.source &&
+                      ("errorHandling" in op.patch || "kind" in op.patch)
+                    )
+                  case "handleRequired":
+                  case "unknownHandle":
+                    return (
+                      op.nodeId === edge.source &&
+                      ("params" in op.patch || "typeVersion" in op.patch || "kind" in op.patch)
+                    )
+                  default:
+                    return false
+                }
+              })
+              const prefix = failedAt < 0 ? "" : `op ${failedAt}: `
+              return reject(`${prefix}final edge "${edge.id}": ${validation.reason}`)
             }
           }
 

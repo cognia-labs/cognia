@@ -34,6 +34,7 @@ import {
 } from "./shared/entity-picker"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import type { PluginCapabilities } from "@/lib/plugin/api/plugin-capability-registry"
+import { parsePluginArguments } from "@/lib/workflow/nodes/integrations/plugin-arguments"
 import { PiiGateField } from "./form-support"
 import type { ConfigProps } from "./form-support"
 
@@ -443,7 +444,13 @@ export function PluginInvokeConfig({ params, onChange }: ConfigProps) {
   const pluginId = readString(params, "pluginId")
   const toolName = readString(params, "toolName")
   const taskId = readString(params, "taskId")
-  const argsJson = readString(params, "argsJson", "{}")
+  const [edited, setEdited] = useState<{ args: unknown; text: string }>()
+  const argsJson =
+    typeof params.argsJson === "string"
+      ? params.argsJson
+      : edited && edited.args === params.args
+        ? edited.text
+        : JSON.stringify(params.args === undefined ? {} : params.args, null, 2)
   const piiGate = readString(params, "piiGate", "block")
   // Mode inference mirrors the executor: explicit discriminator wins, then
   // whichever target field a persisted node carries; new nodes default to
@@ -555,16 +562,11 @@ export function PluginInvokeConfig({ params, onChange }: ConfigProps) {
           id="pi-args"
           value={argsJson}
           onChange={(e) => {
-            const next = patchParam(params, "argsJson", e.target.value) as Record<string, unknown>
-            try {
-              const parsed = JSON.parse(e.target.value)
-              if (parsed && typeof parsed === "object") {
-                ;(next as Record<string, unknown>).args = parsed
-              }
-            } catch {
-              // ignore
-            }
-            onChange(next)
+            const text = e.target.value
+            const args = parsePluginArguments(text)
+            const { args: _previous, argsJson: _legacy, ...next } = params
+            setEdited(args === undefined ? undefined : { args, text })
+            onChange(args === undefined ? { ...next, argsJson: text } : { ...next, args })
           }}
           rows={5}
           className="font-mono text-xs"

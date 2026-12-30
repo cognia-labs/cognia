@@ -14,7 +14,7 @@ import type {
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
-import { WorkflowAdmissionError } from "./execution-authority"
+import { WorkflowAdmissionError, type WorkflowAdmissionCheck } from "./execution-authority"
 import { reconcileLiveWorkflowCronEvent, type WorkflowCronSlotTicket } from "./cron-catchup"
 import { WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
 import { dispatchPlacedWorkflowTrigger, type WorkflowAdmissionReceipt } from "./placed-trigger"
@@ -83,13 +83,16 @@ export async function installTriggerBridge(
   deps: TriggerBridgeInstallDeps = defaultInstallDeps
 ): Promise<TriggerBridgeDisposer> {
   const fileWatchRuns = deps.fileWatchRuns()
+  const owner = new AbortController()
   const onEvent = async (raw: unknown) => {
+    if (owner.signal.aborted) return
     if (!isTriggerEvent(raw)) {
       console.warn("workflow trigger bridge: discarding malformed event", raw)
       return
     }
     try {
       if (raw.kind === "trigger.file.watch") await fileWatchRuns.take(raw, deps.dispatch)
+      else if (raw.kind === "trigger.cron") await deps.dispatch(raw, { signal: owner.signal })
       else await deps.dispatch(raw)
     } catch (err) {
       console.error("workflow trigger bridge: dispatch failed", {
@@ -107,6 +110,7 @@ export async function installTriggerBridge(
     }),
   ])
   const stop = () => {
+    owner.abort()
     fileWatchRuns.dispose()
     if (events.status === "fulfilled") events.value()
     if (statuses.status === "fulfilled") statuses.value()
@@ -132,6 +136,8 @@ export async function installTriggerBridge(
 export async function dispatchTrigger(
   event: TriggerEvent,
   opts?: {
+    signal?: AbortSignal
+    admissionCheck?: WorkflowAdmissionCheck
     /**
      * Run origin persisted onto `WorkflowRunRow.triggeredBy` (ADR-0060) —
      * lets companion-originated manual triggers record `source: "api"` +
@@ -160,7 +166,10 @@ export async function dispatchTrigger(
   if (normalizedEvent.kind === "trigger.cron" && !opts?.triggeredBy) {
     const decision = await (deps.reconcileLiveCron ?? reconcileLiveWorkflowCronEvent)(
       normalizedEvent,
-      { dispatch: (event, slotOpts) => dispatchTrigger(event, slotOpts, deps) }
+      {
+        signal: opts?.signal,
+        dispatch: (event, slotOpts) => dispatchTrigger(event, slotOpts, deps),
+      }
     )
     if (decision.kind === "slots") {
       const { live } = decision
@@ -188,6 +197,7 @@ async function dispatchAcceptedSlot(
     outcome = await dispatchSingleTrigger(
       ticket.event,
       {
+        admissionCheck: ticket.admissionCheck,
         onAdmitted: async (receipt) => {
           await ticket.admitted()
           await opts?.onAdmitted?.(receipt)
@@ -207,6 +217,7 @@ async function dispatchSingleTrigger(
   normalizedEvent: TriggerEvent,
   opts:
     | {
+        admissionCheck?: WorkflowAdmissionCheck
         triggeredBy?: WorkflowTriggeredFrom
         onAdmitted?: (receipt: WorkflowAdmissionReceipt) => unknown
       }
@@ -235,6 +246,7 @@ async function dispatchSingleTrigger(
     const placed = await deps.dispatchPlaced({
       event: normalizedEvent,
       triggeredBy: opts?.triggeredBy ?? AUTOMATIC_TRIGGER_ORIGIN,
+      admissionCheck: opts?.admissionCheck,
       idempotencyKey,
       onAdmitted: async (receipt) => {
         // A redelivered occurrence joins the run its first delivery started;

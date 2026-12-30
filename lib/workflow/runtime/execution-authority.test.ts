@@ -1,7 +1,8 @@
+import Dexie from "dexie"
 import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import "../nodes/triggers"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { listRunEvents } from "@/lib/workflow/runtime/event-log"
 import { createWorkflow, updateWorkflow } from "@/lib/db/workflows"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
@@ -16,6 +17,7 @@ import {
   createWorkflowDependencyLockForVersion,
   createPublishedWorkflowDependencyBinding,
   executeDeployedWorkflow,
+  resumeAdmittedRun,
   retryWorkflowRun,
 } from "./execution-authority"
 
@@ -311,6 +313,120 @@ describe("ExecutionAuthority", () => {
     expect(await db.workflowRuns.count()).toBe(0)
   })
 
+  it("T005 leaves the original reservation pending when activation changes before the driver starts", async () => {
+    const workflow = await createWorkflow({ name: "Scheduled admission", nodes: [], edges: [] })
+    await publishWorkflow(workflow.id, 10)
+    const request = {
+      workflowId: workflow.id,
+      entrypoint: "trigger" as const,
+      caller: "scheduler:run-now",
+      idempotencyKey: "stale-owner",
+      triggerKind: "trigger.manual" as const,
+      payload: {},
+    }
+    const interrupted = {
+      ...request,
+      onAdmitted: () => {
+        activateAccountDatabase("workflow-other")
+        clearAccountDatabaseSelection()
+      },
+    }
+    await expect(executeDeployedWorkflow(interrupted)).rejects.toMatchObject({
+      code: "database_scope_changed",
+    })
+    await expect(executeDeployedWorkflow(interrupted)).rejects.toMatchObject({
+      code: "database_scope_changed",
+    })
+    const [run] = await getDb().workflowRuns.toArray()
+    expect(run?.status).toBe("pending")
+    expect((await getDb().workflowInvocations.toArray())[0]?.status).toBe("admitted")
+    await expect(executeDeployedWorkflow(request)).resolves.toMatchObject({
+      reused: true,
+      runId: run.id,
+      result: { status: "succeeded" },
+    })
+  })
+
+  it("T005 keeps a workflow pending if its activation closes while the driver claims the invocation", async () => {
+    const workflow = await createWorkflow({ name: "Scheduled driver", nodes: [], edges: [] })
+    await publishWorkflow(workflow.id, 10)
+    const invocations = getDb().workflowInvocations
+    const afterClaim = () => {
+      invocations.hook("updating").unsubscribe(afterClaim)
+      Dexie.currentTransaction!.on("complete", () => {
+        activateAccountDatabase("driver-other")
+        clearAccountDatabaseSelection()
+      })
+    }
+    invocations.hook("updating", afterClaim)
+    try {
+      const outcome = await executeDeployedWorkflow({
+        workflowId: workflow.id,
+        entrypoint: "trigger",
+        caller: "scheduler:run-now",
+        triggerKind: "trigger.manual",
+        payload: {},
+      }).catch((error: unknown) => error)
+      const [run] = await getDb().workflowRuns.toArray()
+      expect(run?.status).toBe("pending")
+      expect(outcome).toMatchObject({ code: "database_scope_changed" })
+      await expect(resumeAdmittedRun(run.id)).resolves.toMatchObject({
+        runId: run.id,
+        result: { status: "succeeded" },
+      })
+    } finally {
+      invocations.hook("updating").unsubscribe(afterClaim)
+    }
+  })
+
+  it("does not persist a run whose caller stops during admission", async () => {
+    const workflow = await createWorkflow({
+      name: "Stopped during admission",
+      nodes: [],
+      edges: [],
+    })
+    await publishWorkflow(workflow.id, 10)
+    const owner = new AbortController()
+    await expect(
+      executeDeployedWorkflow({
+        workflowId: workflow.id,
+        entrypoint: "trigger",
+        caller: "trigger.cron",
+        triggerKind: "trigger.manual",
+        payload: {},
+        signal: owner.signal,
+        admissionCheck: async () => owner.abort(),
+      })
+    ).rejects.toThrow(/abort/i)
+    expect(await getDb().workflowInvocations.count()).toBe(0)
+    expect(await getDb().workflowRuns.count()).toBe(0)
+  })
+
+  it("T013 reserves the scheduler follow only for the winning invocation and reuses it on replay", async () => {
+    const workflow = await createWorkflow({ name: "Scheduler reservation", nodes: [], edges: [] })
+    await publishWorkflow(workflow.id, 10)
+    const reserve = jest.fn(async (runId: string) => {
+      expect((await getDb().workflowRuns.get(runId))?.status).toBe("pending")
+    })
+    const request = {
+      workflowId: workflow.id,
+      entrypoint: "schedule" as const,
+      caller: "scheduler:task:report",
+      idempotencyKey: "report-occurrence",
+      triggerKind: "trigger.manual" as const,
+      payload: {},
+      reserveScheduledRun: reserve,
+    }
+    const first = await executeDeployedWorkflow(request)
+    await expect(executeDeployedWorkflow(request)).resolves.toMatchObject({
+      reused: true,
+      runId: first.runId,
+      result: { status: "succeeded" },
+    })
+    expect(reserve).toHaveBeenCalledTimes(1)
+    expect(reserve).toHaveBeenCalledWith(first.runId)
+  })
+
   it("runs admission policy inside the durability transaction and persists nothing when denied", async () => {
     const workflow = await createWorkflow({ name: "Quota guarded", nodes: [], edges: [] })
     await publishWorkflow(workflow.id, 10)
@@ -377,6 +493,7 @@ describe("ExecutionAuthority", () => {
       accountId: "other-account",
     })
     await expect(createWorkflowDependencyLockForVersion(parentVersion)).rejects.toMatchObject({
+      name: "WorkflowAdmissionError",
       code: "dependency-not-deployed",
     })
   })
@@ -697,7 +814,7 @@ describe("ExecutionAuthority", () => {
         triggerKind: "trigger.manual",
         payload: {},
       })
-    ).rejects.toMatchObject({ code: "dependency-cycle" })
+    ).rejects.toMatchObject({ name: "WorkflowAdmissionError", code: "dependency-cycle" })
     expect(await getDb().workflowInvocations.count()).toBe(0)
     expect(await getDb().workflowRuns.count()).toBe(0)
   })
@@ -985,7 +1102,11 @@ describe("ExecutionAuthority", () => {
     })
     await expect(
       executeDeployedWorkflow({ ...request, idempotencyKey: "new-request" })
-    ).rejects.toMatchObject({ code: "input-schema-violation" })
+    ).rejects.toMatchObject({
+      name: "WorkflowAdmissionError",
+      code: "input-schema-violation",
+      detail: { errors: [expect.stringContaining("topic")] },
+    })
   })
 
   it("rejects callers without workflow:run before creating a ledger row", async () => {

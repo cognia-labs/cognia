@@ -205,9 +205,16 @@ export function mergePayload(
   baseline: TemplateJson,
   local: TemplateJson,
   next: TemplateJson,
-  adopt: readonly string[] = []
+  adopt: readonly string[] = [],
+  reviewed?: TemplateDiffResult
 ): TemplateJson {
   const diff = diffPayload(baseline, local, next)
+  if (
+    reviewed &&
+    (!equal(diff.changes, reviewed.changes) || !equal(diff.conflicts, reviewed.conflicts))
+  ) {
+    throw new Error("Template instance changed after update planning")
+  }
   const adopted = new Set(adopt)
   let merged = local
   for (const change of diff.changes) {

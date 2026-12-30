@@ -307,7 +307,14 @@ export function WorkflowApprovalsOpsView() {
                         ) : null}
                       </div>
                       {record.message ? (
-                        <p className="text-xs text-muted-foreground">{record.message}</p>
+                        <div
+                          role="region"
+                          aria-label={record.title}
+                          tabIndex={0}
+                          className="max-h-[min(50dvh,32rem)] min-w-0 select-text overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-muted/40 p-2 font-mono text-xs leading-relaxed focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {record.message}
+                        </div>
                       ) : null}
                       <p className="text-xs text-muted-foreground">
                         {t("rowMeta", {

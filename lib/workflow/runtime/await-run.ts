@@ -4,7 +4,8 @@
  */
 
 import { liveQuery } from "dexie"
-import { getDb } from "@/lib/db/schema"
+import { loggers } from "@cognia/logging"
+import { getDb, onActiveDatabaseChange } from "@/lib/db/schema"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { cancelWorkflowRun } from "./cancel-run"
 import type { RunWorkflowResult } from "./orchestrator"
@@ -25,32 +26,41 @@ export function isRunSettled(run: Pick<WorkflowRunRow, "status">): boolean {
 export function waitForRunEnd(
   runId: string,
   signal: AbortSignal,
-  letGo: (reason: unknown) => boolean = isLeaseLostError
+  letGo: (reason: unknown) => boolean = isLeaseLostError,
+  cancellation: "request" | "await-end" = "request"
 ): Promise<RunWorkflowResult> {
+  const runs = getDb().workflowRuns
   return new Promise((resolve, reject) => {
-    const subscription = liveQuery(() => getDb().workflowRuns.get(runId)).subscribe({
+    const subscription = liveQuery(() => runs.get(runId)).subscribe({
       next: (run) => {
         if (!run) {
-          finish()
-          reject(new Error(`Workflow run ${runId} no longer exists`))
+          fail(new Error(`Workflow run ${runId} no longer exists`))
         } else if (isRunSettled(run)) {
           finish()
-          resolve({ runId, status: run.status, output: run.output, error: run.error })
+          if (signal.aborted) reject(signal.reason)
+          else resolve({ runId, status: run.status, output: run.output, error: run.error })
         }
       },
-      error: (error) => {
-        finish()
-        reject(error)
-      },
+      error: (error) => fail(error),
     })
+    const unsubscribe = onActiveDatabaseChange(() => fail(new Error("Workflow account changed")))
     const onAbort = () => {
-      finish()
-      reject(signal.reason)
-      if (!letGo(signal.reason)) void cancelWorkflowRun(runId, "Caller cancelled")
+      if (!letGo(signal.reason)) {
+        void cancelWorkflowRun(runId, "Caller cancelled").catch((error) =>
+          loggers.scheduler.warn("Workflow cancellation was not confirmed", { runId, error })
+        )
+        if (cancellation === "await-end") return
+      }
+      fail(signal.reason)
     }
     const finish = () => {
       subscription.unsubscribe()
+      unsubscribe()
       signal.removeEventListener("abort", onAbort)
+    }
+    const fail = (error: unknown) => {
+      finish()
+      reject(error)
     }
     if (signal.aborted) onAbort()
     else signal.addEventListener("abort", onAbort, { once: true })

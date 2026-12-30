@@ -232,7 +232,8 @@ describe("dispatchPlacedWorkflowTrigger", () => {
           expectedVersionDigest: "wfv1:abc",
           trigger: event,
         }),
-      })
+      }),
+      undefined
     )
     expect(onAdmitted).toHaveBeenCalledWith({
       kind: "handoff",
@@ -240,6 +241,65 @@ describe("dispatchPlacedWorkflowTrigger", () => {
       targetRef: "cloud-a",
     })
     expect(d.executeLocal).not.toHaveBeenCalled()
+  })
+
+  it("identifies each run-now handoff without changing the receiving Host's authority", async () => {
+    const d = deps(resolved({ mode: "pinned", ref: "cloud-a" }))
+    const input = {
+      event,
+      caller: "scheduler:run-now" as const,
+      triggeredBy: { source: "ui" as const },
+    }
+    await dispatchPlacedWorkflowTrigger(input, d)
+    await dispatchPlacedWorkflowTrigger(input, d)
+    const keys = jest.mocked(d.claimHandoff).mock.calls.map(([, row]) => row.idempotencyKey)
+    expect(new Set(keys).size).toBe(2)
+    for (const key of keys) expect(key).toMatch(/^scheduler:run-now:/)
+  })
+
+  it.each(["colocate", "pinned"] as const)(
+    "checks the final slot claim before a %s admission",
+    async (mode) => {
+      const d = deps(resolved(mode === "pinned" ? { mode, ref: "cloud-a" } : { mode }))
+      const stopped = new Error("stopped")
+      const admissionCheck = jest.fn().mockRejectedValue(stopped)
+      if (mode === "pinned") {
+        d.claimHandoff = jest.fn(async (_occurrence, _input, check) => {
+          await check?.()
+          throw new Error("checkpoint was skipped")
+        })
+      } else {
+        d.executeLocal = jest.fn(async (input) => {
+          await input.admissionCheck?.({ localAccountId: "account-1", now: 0 })
+          throw new Error("checkpoint was skipped")
+        })
+      }
+      await expect(
+        dispatchPlacedWorkflowTrigger({ event, idempotencyKey: "slot", admissionCheck }, d)
+      ).rejects.toBe(stopped)
+      expect(admissionCheck).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("T005 refuses a manual handoff that changed activation before the queue opens", async () => {
+    jest.mocked(getDb).mockReturnValue(fakeDb())
+    jest.mocked(enqueueHostDispatch).mockResolvedValue(queueRow("other-host"))
+    let active = true
+    const admissionCheck = async () => {
+      queueMicrotask(() => {
+        active = false
+      })
+      return () => {
+        if (!active) throw new Error("activation changed")
+      }
+    }
+    await expect(
+      dispatchPlacedWorkflowTrigger(
+        { event, caller: "scheduler:run-now", admissionCheck },
+        { resolveDeployment: async () => resolved({ mode: "pinned", ref: "other-host" }) }
+      )
+    ).rejects.toThrow("activation changed")
+    expect(enqueueHostDispatch).not.toHaveBeenCalled()
   })
 
   it("reports a local admission as a run receipt", async () => {
@@ -409,7 +469,8 @@ describe("dispatchPlacedWorkflowTrigger", () => {
       undefined,
       expect.objectContaining({
         idempotencyKey: expect.stringMatching(/^workflow-handoff:/),
-      })
+      }),
+      undefined
     )
   })
 

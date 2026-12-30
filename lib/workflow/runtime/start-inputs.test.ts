@@ -3,7 +3,7 @@ import type {
   VisualWorkflow,
   WorkflowNodeKind,
 } from "@cognia/plugin-contract/types/workflow/visual"
-import { startInputsOf, withStartInputs } from "./start-inputs"
+import { startInputsOf, validateStartInputs, withStartInputs } from "./start-inputs"
 
 const schema = (name: string, type: string, required = false) => ({
   type: "object",
@@ -23,6 +23,22 @@ const started = (payload: unknown, kind: WorkflowNodeKind = "trigger.manual"): T
   kind,
   payload,
   originAt: 1,
+})
+
+describe("validateStartInputs", () => {
+  it("checks a published interface against both supported payload shapes", () => {
+    const declared = schema("topic", "string", true)
+    expect(validateStartInputs({ topic: "daily" }, declared)).toEqual({ ok: true })
+    expect(validateStartInputs({ input: { topic: "daily" } }, declared)).toEqual({ ok: true })
+    expect(validateStartInputs(undefined, declared)).toEqual({
+      ok: false,
+      errors: [expect.stringContaining("topic")],
+    })
+    expect(validateStartInputs({ input: "direct" }, schema("input", "string", true))).toEqual({
+      ok: true,
+    })
+    expect(validateStartInputs(undefined)).toEqual({ ok: true })
+  })
 })
 
 describe("startInputsOf", () => {

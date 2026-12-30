@@ -31,32 +31,36 @@ export async function projectWorkflowTriggerRegistrations(
   if (options.signal?.aborted) return
   let deploymentResolved = false
   await retryTriggerListener()
+  if (options.signal?.aborted) return
   try {
     const deployed = await resolveWorkflowDeployment(workflow.id)
     if (options.signal?.aborted) return
     deploymentResolved = true
     if (deployed) {
-      await syncWorkflowTriggers(deployed.workflow, {
-        signal: options.signal,
-        pausedTriggerIds: pausedTriggerIdsOf(workflow),
-      })
-      if (options.signal?.aborted) return
-      // Only the Host whose daemon runs the schedule answers for the slots it
-      // missed; a browser or phone opening the workflow has missed nothing.
-      // A catch-up failure is logged rather than misreported as a failed
-      // registration.
+      const registeredTriggerIds = new Set<string>()
       try {
-        if (hasNativeWorkflowPlane()) {
-          await reconcileWorkflowCronTriggers(deployed.workflow, { signal: options.signal })
+        await syncWorkflowTriggers(deployed.workflow, {
+          signal: options.signal,
+          pausedTriggerIds: pausedTriggerIdsOf(workflow),
+          onCronRegistered: (triggerId) => registeredTriggerIds.add(triggerId),
+        })
+      } finally {
+        if (!options.signal?.aborted && hasNativeWorkflowPlane()) {
+          try {
+            await reconcileWorkflowCronTriggers(deployed.workflow, {
+              signal: options.signal,
+              registeredTriggerIds,
+            })
+          } catch (catchupError) {
+            const catchupMsg =
+              catchupError instanceof Error ? catchupError.message : String(catchupError)
+            const note = `workflow cron catch-up reconciliation failed for ${workflow.id}: ${catchupMsg}`
+            if (options.log) options.log("warn", note)
+            else console.warn(note)
+          }
         }
-      } catch (catchupError) {
-        const catchupMsg =
-          catchupError instanceof Error ? catchupError.message : String(catchupError)
-        const note = `workflow cron catch-up reconciliation failed for ${workflow.id}: ${catchupMsg}`
-        if (options.log) options.log("warn", note)
-        else console.warn(note)
       }
-    } else await unsyncWorkflowTriggers(workflow)
+    } else await unsyncWorkflowTriggers(workflow, options.signal)
     if (options.signal?.aborted) return
     return { ok: true }
   } catch (error) {

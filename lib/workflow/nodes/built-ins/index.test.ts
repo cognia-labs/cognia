@@ -87,7 +87,9 @@ import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
 const buildRendererLlmClientMock = buildRendererLlmClient as jest.Mock
 import { __resetPlanRuntimeForTesting } from "@/lib/agent/plan/runtime"
 import { appendPlanEvent, getPlan as getStoredPlan, updatePlan } from "@/lib/db/plans"
+import { NodeTimingDriver } from "@/lib/scheduler/timing/node-driver"
 import {
+  initTaskScheduler,
   registerTaskExecutor,
   schedulerDb,
   stopTaskScheduler,
@@ -183,7 +185,7 @@ function createTestEnvironment(): NonNullable<TeamRunContext["durableEnvironment
 
 async function prepareTeamRun(team: AgentTeam, runId: string) {
   const coordinator = getDurableTeamCoordinator()
-  await coordinator.prepareRun({ ...team, task: team.task ?? "Workflow test" }, runId)
+  await coordinator.prepareRun(team, runId)
   await coordinator.store.updateRun(runId, { status: "running" })
 }
 
@@ -1314,7 +1316,12 @@ describe("action.plan.*", () => {
 })
 
 describe("action.scheduler.task.*", () => {
+  afterEach(() => {
+    stopTaskScheduler()
+    jest.useRealTimers()
+  })
   beforeEach(async () => {
+    await initTaskScheduler(new NodeTimingDriver())
     await saveSettings({
       schedulerPermissionPolicy: { ...DEFAULT_PERMISSION_POLICY, agentAutoCreate: true },
     })
@@ -1554,6 +1561,23 @@ describe("action.scheduler.task.*", () => {
     const taskId = (created.output as { taskId: string }).taskId
     const start = new Date(task.createdAt.getTime() + 1000)
     const end = new Date(task.createdAt.getTime() + 3000)
+    jest.useFakeTimers({
+      now: end.getTime() + 1,
+      doNotFake: [
+        "nextTick",
+        "queueMicrotask",
+        "setImmediate",
+        "clearImmediate",
+        "setTimeout",
+        "clearTimeout",
+      ],
+    })
+
+    // An active task's clock still owns the slots from its next run onwards.
+    await exec(
+      "action.scheduler.task.pause" as WorkflowNodeKind,
+      makeCtx("action.scheduler.task.pause" as WorkflowNodeKind, { taskId })
+    )
 
     const backfilled = await exec(
       "action.scheduler.task.backfill" as WorkflowNodeKind,
@@ -1655,11 +1679,9 @@ describe("action.scheduler.task.*", () => {
       "action.scheduler.status" as WorkflowNodeKind,
       makeCtx("action.scheduler.status" as WorkflowNodeKind, {})
     )
-    // Creating an active task lazily boots the scheduler and arms it through the
-    // timing driver (see `scheduleTask` in lib/scheduler/task-scheduler.ts), so the
-    // status node reports one armed task and nothing running.
     expect(status.output).toEqual({
       initialized: true,
+      failedTaskIds: [],
       runningCount: 0,
       scheduledCount: 1,
     })
@@ -2924,6 +2946,7 @@ describe("action.team.task.dispatch", () => {
       team: {
         id: "team-1",
         name: "Test",
+        task: "Workflow test",
         config: { defaultTimeout: 1_000, workingDir: "/repo" },
       } as never,
       pool,
@@ -3166,7 +3189,8 @@ describe("action.team.task.dispatch", () => {
     ;(ctx as { runId: string }).runId = "run_bb_read"
     await exec("action.team.task.dispatch", ctx)
     const promptArg = (executeAgent as jest.Mock).mock.calls[0][0] as string
-    expect(promptArg).toContain("Upstream results")
+    expect(promptArg).toContain("Finished results of the tasks yours depends on.")
+    expect(promptArg).toContain("### Recon (by Scout)")
     expect(promptArg).toContain("Recon found X.")
   })
 })
@@ -3245,6 +3269,7 @@ describe("action.team.task.review", () => {
       team: {
         id: "team-1",
         name: "Test",
+        task: "Workflow test",
         config: {
           defaultTimeout: 1_000,
           workingDir: "/repo",
@@ -3621,6 +3646,7 @@ describe("action.team.task.dispatch output validation", () => {
         team: {
           id: "team-1",
           name: "Test",
+          task: "Workflow test",
           config: { defaultTimeout: 1_000, workingDir: "/repo" },
         } as never,
         pool,
