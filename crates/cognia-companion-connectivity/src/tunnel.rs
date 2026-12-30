@@ -11,8 +11,10 @@
 //! cloudflared` / `winget install cloudflare.cloudflared` / apt). We don't
 //! ship the binary; we just orchestrate it.
 
+use cognia_core::process_probe::background_command;
 use std::collections::HashMap;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -29,6 +31,13 @@ pub enum TunnelError {
     Io(#[from] std::io::Error),
     #[error("timed out waiting for tunnel URL")]
     Timeout,
+    /// `cloudflared` ended before the tunnel was up: it refused its arguments,
+    /// or the tunnel was stopped while it was starting.
+    #[error("cloudflared ended before the tunnel was ready")]
+    Exited,
+    /// The app is exiting and starts no more tunnels.
+    #[error("tunnels are shut down")]
+    ShutDown,
     /// A quick tunnel is already exposing a *different* local origin.
     ///
     /// One `cloudflared` child per process, two callers that name two
@@ -93,7 +102,7 @@ pub async fn probe_with(path_var: Option<&std::ffi::OsStr>) -> TunnelProbe {
             version: None,
         };
     };
-    let mut cmd = Command::new(&path);
+    let mut cmd = Command::from(background_command(&path));
     cmd.arg("--version")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -130,8 +139,9 @@ pub struct TunnelInfo {
 }
 
 pub struct TunnelHandle {
+    /// `None` once stopped. Dropping the handle also ends the process.
     child: Mutex<Option<Child>>,
-    info: Mutex<Option<TunnelInfo>>,
+    /// Set while the tunnel serves traffic. Closed when `cloudflared` ends.
     info_rx: watch::Receiver<Option<TunnelInfo>>,
 }
 
@@ -145,7 +155,8 @@ pub struct TunnelManagedInfo {
 
 impl TunnelHandle {
     pub fn info(&self) -> Option<TunnelInfo> {
-        self.info.lock().clone()
+        self.child.lock().as_ref()?;
+        self.info_rx.borrow().clone()
     }
 
     /// OS pid of the `cloudflared` child, if it is still held.
@@ -157,16 +168,13 @@ impl TunnelHandle {
         let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(timeout_secs);
         let mut rx = self.info_rx.clone();
         loop {
-            if let Some(info) = rx.borrow().clone() {
+            if let Some(info) = rx.borrow_and_update().clone() {
                 return Ok(info);
             }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                return Err(TunnelError::Timeout);
-            }
-            let remaining = deadline - now;
-            if tokio::time::timeout(remaining, rx.changed()).await.is_err() {
-                return Err(TunnelError::Timeout);
+            match tokio::time::timeout_at(deadline, rx.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return Err(TunnelError::Exited),
+                Err(_) => return Err(TunnelError::Timeout),
             }
         }
     }
@@ -175,8 +183,43 @@ impl TunnelHandle {
         if let Some(mut child) = self.child.lock().take() {
             let _ = child.start_kill();
         }
-        *self.info.lock() = None;
     }
+}
+
+/// Start `cmd` and publish what `ready` reads from its log. The log is read to
+/// its end, so a full pipe never blocks the process.
+fn spawn_tunnel(
+    mut cmd: Command,
+    ready: impl Fn(&str) -> Option<TunnelInfo> + Send + 'static,
+) -> Result<Arc<TunnelHandle>, TunnelError> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            TunnelError::NotInstalled
+        } else {
+            TunnelError::Io(e)
+        }
+    })?;
+    let stderr = child.stderr.take().expect("stderr piped");
+    let (tx, info_rx) = watch::channel::<Option<TunnelInfo>>(None);
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            log::debug!("cloudflared: {line}");
+            if let Some(info) = ready(&line) {
+                let _ = tx.send(Some(info));
+            }
+        }
+        // The process ended by itself or was stopped: it serves nothing now.
+        let _ = tx.send(None);
+    });
+    Ok(Arc::new(TunnelHandle {
+        child: Mutex::new(Some(child)),
+        info_rx,
+    }))
 }
 
 /// Launch `cloudflared tunnel --url <local_url>`. Returns a handle once the
@@ -188,7 +231,7 @@ impl TunnelHandle {
 /// URL is HTTPS. Cloudflare still terminates HTTPS upstream with its own
 /// real cert; the flag only affects the local origin hop.
 pub async fn launch(local_url: &str) -> Result<Arc<TunnelHandle>, TunnelError> {
-    let mut cmd = Command::new("cloudflared");
+    let mut cmd = Command::from(background_command("cloudflared"));
     cmd.arg("tunnel")
         .arg("--no-autoupdate")
         .arg("--url")
@@ -196,55 +239,14 @@ pub async fn launch(local_url: &str) -> Result<Arc<TunnelHandle>, TunnelError> {
     if local_url.starts_with("https://") {
         cmd.arg("--no-tls-verify");
     }
-    cmd.stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            TunnelError::NotInstalled
-        } else {
-            TunnelError::Io(e)
-        }
-    })?;
-
-    let stderr = child.stderr.take().expect("stderr piped");
-    let (tx, rx) = watch::channel::<Option<TunnelInfo>>(None);
-
-    let local_for_task = local_url.to_string();
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(stderr).lines();
-        let url_re = Regex::new(r"(https://[a-z0-9-]+\.trycloudflare\.com)").unwrap();
-        while let Ok(Some(line)) = reader.next_line().await {
-            log::debug!("cloudflared: {line}");
-            if let Some(cap) = url_re.captures(&line) {
-                let info = TunnelInfo {
-                    public_url: cap.get(1).unwrap().as_str().to_string(),
-                    local_url: local_for_task.clone(),
-                };
-                let _ = tx.send(Some(info));
-                // Keep draining so the pipe doesn't block the child.
-            }
-        }
-    });
-
-    let handle = Arc::new(TunnelHandle {
-        child: Mutex::new(Some(child)),
-        info: Mutex::new(None),
-        info_rx: rx,
-    });
-
-    // Mirror watch updates into the handle so `info()` is sync-friendly.
-    let handle_clone = handle.clone();
-    let mut update_rx = handle.info_rx.clone();
-    tokio::spawn(async move {
-        while update_rx.changed().await.is_ok() {
-            let v = update_rx.borrow().clone();
-            *handle_clone.info.lock() = v;
-        }
-    });
-
-    Ok(handle)
+    let local_url = local_url.to_string();
+    let url_re = Regex::new(r"(https://[a-z0-9-]+\.trycloudflare\.com)").unwrap();
+    spawn_tunnel(cmd, move |line| {
+        url_re.captures(line).map(|found| TunnelInfo {
+            public_url: found[1].to_string(),
+            local_url: local_url.clone(),
+        })
+    })
 }
 
 /// Launch `cloudflared tunnel run --token <token>`. The connector registers
@@ -252,60 +254,20 @@ pub async fn launch(local_url: &str) -> Result<Arc<TunnelHandle>, TunnelError> {
 /// We wait for `Registered tunnel connection` in stderr to confirm liveness,
 /// then return a handle with the user-provided `public_url` as the hostname.
 pub async fn launch_named(token: &str, public_url: &str) -> Result<Arc<TunnelHandle>, TunnelError> {
-    let mut cmd = Command::new("cloudflared");
+    let mut cmd = Command::from(background_command("cloudflared"));
     cmd.arg("tunnel")
         .arg("run")
         .arg("--no-autoupdate")
         .arg("--token")
         .arg(token);
-    cmd.stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            TunnelError::NotInstalled
-        } else {
-            TunnelError::Io(e)
-        }
-    })?;
-
-    let stderr = child.stderr.take().expect("stderr piped");
-    let (tx, rx) = watch::channel::<Option<TunnelInfo>>(None);
-    let public_for_task = public_url.to_string();
-
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(stderr).lines();
-        let connected_re = Regex::new(r"Registered tunnel connection").unwrap();
-        while let Ok(Some(line)) = reader.next_line().await {
-            log::debug!("cloudflared: {line}");
-            if connected_re.is_match(&line) {
-                let info = TunnelInfo {
-                    public_url: public_for_task.clone(),
-                    local_url: String::new(), // not used for named tunnels
-                };
-                let _ = tx.send(Some(info));
-                // Keep draining so the pipe doesn't block.
-            }
-        }
-    });
-
-    let handle = Arc::new(TunnelHandle {
-        child: Mutex::new(Some(child)),
-        info: Mutex::new(None),
-        info_rx: rx,
-    });
-
-    let handle_clone = handle.clone();
-    let mut update_rx = handle.info_rx.clone();
-    tokio::spawn(async move {
-        while update_rx.changed().await.is_ok() {
-            let v = update_rx.borrow().clone();
-            *handle_clone.info.lock() = v;
-        }
-    });
-
-    Ok(handle)
+    let public_url = public_url.to_string();
+    spawn_tunnel(cmd, move |line| {
+        line.contains("Registered tunnel connection")
+            .then(|| TunnelInfo {
+                public_url: public_url.clone(),
+                local_url: String::new(), // not used for named tunnels
+            })
+    })
 }
 
 /// Default slot used by the Companion HTTPS remote-access listener.
@@ -313,6 +275,9 @@ pub const COMPANION_TUNNEL_SLOT: &str = "companion";
 /// Independent slot used by the Connectors webhook receiver so starting it
 /// never terminates or collides with the Companion tunnel.
 pub const CONNECTORS_TUNNEL_SLOT: &str = "connectors";
+
+/// How long a start waits for `cloudflared` to report a working tunnel.
+const READY_TIMEOUT_SECS: u64 = 20;
 
 fn normalize_slot(slot: Option<&str>) -> &str {
     match slot.map(str::trim).filter(|s| !s.is_empty()) {
@@ -326,7 +291,13 @@ fn normalize_slot(slot: Option<&str>) -> &str {
 /// independent `cloudflared` child so remote access and webhook ingress never
 /// clobber one another.
 pub struct TunnelState {
+    /// Every tunnel this process holds, from the moment its process starts:
+    /// one that is still starting can be stopped like a running one.
     slots: Mutex<HashMap<String, Arc<TunnelHandle>>>,
+    /// Held through a start, so two starts never race for one slot.
+    companion_start: tokio::sync::Mutex<()>,
+    connectors_start: tokio::sync::Mutex<()>,
+    shut_down: AtomicBool,
     /// Cached named config for the default Companion slot so `current()` can
     /// report the public URL even when the tunnel process was started by a
     /// previous session.
@@ -337,8 +308,66 @@ impl TunnelState {
     pub fn new() -> Self {
         Self {
             slots: Mutex::new(HashMap::new()),
+            companion_start: tokio::sync::Mutex::new(()),
+            connectors_start: tokio::sync::Mutex::new(()),
+            shut_down: AtomicBool::new(false),
             named_config: Mutex::new(None),
         }
+    }
+
+    async fn start_turn(&self, slot: &str) -> tokio::sync::MutexGuard<'_, ()> {
+        match slot {
+            CONNECTORS_TUNNEL_SLOT => self.connectors_start.lock().await,
+            _ => self.companion_start.lock().await,
+        }
+    }
+
+    /// Hold `handle` in `slot` and wait until it serves traffic. Unless it
+    /// does, it is stopped and leaves the slot, also when the wait is dropped.
+    async fn wait_until_ready(
+        &self,
+        slot: &str,
+        handle: Arc<TunnelHandle>,
+        timeout_secs: u64,
+    ) -> Result<TunnelInfo, TunnelError> {
+        struct Starting<'a> {
+            state: &'a TunnelState,
+            slot: &'a str,
+            handle: Arc<TunnelHandle>,
+            ready: bool,
+        }
+        impl Drop for Starting<'_> {
+            fn drop(&mut self) {
+                if self.ready {
+                    return;
+                }
+                self.handle.stop();
+                let mut slots = self.state.slots.lock();
+                if slots
+                    .get(self.slot)
+                    .is_some_and(|held| Arc::ptr_eq(held, &self.handle))
+                {
+                    slots.remove(self.slot);
+                }
+            }
+        }
+        let mut starting = Starting {
+            state: self,
+            slot,
+            handle: Arc::clone(&handle),
+            ready: false,
+        };
+        {
+            let mut slots = self.slots.lock();
+            if self.shut_down.load(Ordering::Acquire) {
+                drop(slots);
+                return Err(TunnelError::ShutDown);
+            }
+            slots.insert(slot.to_string(), Arc::clone(&handle));
+        }
+        let info = handle.wait_for_url(timeout_secs).await?;
+        starting.ready = true;
+        Ok(info)
     }
 
     /// Start a Quick Tunnel (`cloudflared tunnel --url`) in the default
@@ -361,6 +390,7 @@ impl TunnelState {
         replace: bool,
     ) -> Result<TunnelInfo, TunnelError> {
         let slot = normalize_slot(Some(slot));
+        let _turn = self.start_turn(slot).await;
         if let Some(current) = self.current_for_slot(slot) {
             if current.local_url == local_url {
                 return Ok(current);
@@ -374,9 +404,8 @@ impl TunnelState {
         }
         self.stop_slot(slot);
         let handle = launch(local_url).await?;
-        let info = handle.wait_for_url(20).await?;
-        self.slots.lock().insert(slot.to_string(), handle);
-        Ok(info)
+        self.wait_until_ready(slot, handle, READY_TIMEOUT_SECS)
+            .await
     }
 
     /// Start a Named Tunnel (`cloudflared tunnel run --token`) in the default
@@ -398,10 +427,12 @@ impl TunnelState {
         config: &super::tunnel_config::NamedTunnelConfig,
     ) -> Result<TunnelInfo, TunnelError> {
         let slot = normalize_slot(Some(slot));
+        let _turn = self.start_turn(slot).await;
         self.stop_slot(slot);
         let handle = launch_named(token, &config.hostname).await?;
-        let info = handle.wait_for_url(20).await?;
-        self.slots.lock().insert(slot.to_string(), handle);
+        let info = self
+            .wait_until_ready(slot, handle, READY_TIMEOUT_SECS)
+            .await?;
         if slot == COMPANION_TUNNEL_SLOT {
             *self.named_config.lock() = Some(config.clone());
         }
@@ -421,7 +452,13 @@ impl TunnelState {
         }
     }
 
-    /// Stop every running tunnel slot (app shutdown / process-registry kill).
+    /// Stop every tunnel for good: the app is exiting.
+    pub fn shutdown(&self) {
+        self.shut_down.store(true, Ordering::Release);
+        self.stop_all();
+    }
+
+    /// Stop every tunnel slot, including one that is still starting.
     pub fn stop_all(&self) {
         let handles: Vec<Arc<TunnelHandle>> = self.slots.lock().drain().map(|(_, h)| h).collect();
         for handle in handles {
@@ -574,24 +611,37 @@ mod tests {
         assert!(text.contains("https://a.trycloudflare.com"));
     }
 
+    /// A stand-in for `cloudflared`: runs `script` and reads `up <origin>`.
+    #[cfg(unix)]
+    fn stand_in(script: &str) -> Arc<TunnelHandle> {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script]);
+        spawn_tunnel(cmd, |line| {
+            line.strip_prefix("up ").map(|origin| TunnelInfo {
+                public_url: "https://a.trycloudflare.com".into(),
+                local_url: origin.into(),
+            })
+        })
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    async fn wait_until_gone(pid: u32) {
+        // SAFETY: signal zero only asks whether the process exists.
+        while unsafe { libc::kill(pid as i32, 0) } == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn start_refuses_a_second_origin_unless_replacing() {
-        // Seed a "running" tunnel without spawning anything: the handle only
-        // needs an info snapshot for the conflict check.
-        let (_tx, rx) = watch::channel::<Option<TunnelInfo>>(None);
-        let handle = Arc::new(TunnelHandle {
-            child: Mutex::new(None),
-            info: Mutex::new(Some(TunnelInfo {
-                public_url: "https://a.trycloudflare.com".into(),
-                local_url: "http://127.0.0.1:7891".into(),
-            })),
-            info_rx: rx,
-        });
         let state = TunnelState::new();
+        let handle = stand_in("echo 'up http://127.0.0.1:7891' >&2; exec sleep 30");
         state
-            .slots
-            .lock()
-            .insert(COMPANION_TUNNEL_SLOT.to_string(), handle);
+            .wait_until_ready(COMPANION_TUNNEL_SLOT, handle, 10)
+            .await
+            .unwrap();
 
         // Same origin: idempotent, no relaunch.
         let same = state
@@ -614,52 +664,119 @@ mod tests {
         assert!(state.is_running());
 
         // An independent Connectors slot holds its own handle without conflicting with Companion.
-        let (_tx2, rx2) = watch::channel::<Option<TunnelInfo>>(None);
-        let connectors_handle = Arc::new(TunnelHandle {
-            child: Mutex::new(None),
-            info: Mutex::new(Some(TunnelInfo {
-                public_url: "https://webhooks.trycloudflare.com".into(),
-                local_url: "http://127.0.0.1:27891".into(),
-            })),
-            info_rx: rx2,
-        });
+        let connectors = stand_in("echo 'up http://127.0.0.1:27891' >&2; exec sleep 30");
         state
-            .slots
-            .lock()
-            .insert(CONNECTORS_TUNNEL_SLOT.to_string(), connectors_handle);
+            .wait_until_ready(CONNECTORS_TUNNEL_SLOT, connectors, 10)
+            .await
+            .unwrap();
+        let origin = |slot| state.current_for_slot(slot).map(|info| info.local_url);
         assert_eq!(
-            state.current_for_slot(COMPANION_TUNNEL_SLOT).unwrap().public_url,
-            "https://a.trycloudflare.com"
+            origin(COMPANION_TUNNEL_SLOT).as_deref(),
+            Some("http://127.0.0.1:7891")
         );
         assert_eq!(
-            state
-                .current_for_slot(CONNECTORS_TUNNEL_SLOT)
-                .unwrap()
-                .public_url,
-            "https://webhooks.trycloudflare.com"
+            origin(CONNECTORS_TUNNEL_SLOT).as_deref(),
+            Some("http://127.0.0.1:27891")
         );
         state.stop_slot(CONNECTORS_TUNNEL_SLOT);
-        assert!(state.current_for_slot(CONNECTORS_TUNNEL_SLOT).is_none());
-        assert!(state.current_for_slot(COMPANION_TUNNEL_SLOT).is_some());
+        assert!(origin(CONNECTORS_TUNNEL_SLOT).is_none());
+        assert!(origin(COMPANION_TUNNEL_SLOT).is_some());
+        state.stop_all();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_that_times_out_leaves_no_process() {
+        let state = TunnelState::new();
+        let handle = stand_in("exec sleep 30");
+        let pid = handle.pid().unwrap();
+        let result = state
+            .wait_until_ready(COMPANION_TUNNEL_SLOT, handle, 0)
+            .await;
+        assert!(matches!(result, Err(TunnelError::Timeout)), "{result:?}");
+        assert!(!state.is_running());
+        tokio::time::timeout(std::time::Duration::from_secs(5), wait_until_gone(pid))
+            .await
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_abandoned_start_leaves_no_process() {
+        let state = TunnelState::new();
+        let handle = stand_in("exec sleep 30");
+        let pid = handle.pid().unwrap();
+        let start = state.wait_until_ready(COMPANION_TUNNEL_SLOT, handle, 30);
+        let abandoned = tokio::time::timeout(std::time::Duration::from_millis(20), start).await;
+        assert!(abandoned.is_err());
+        assert!(!state.is_running());
+        tokio::time::timeout(std::time::Duration::from_secs(5), wait_until_gone(pid))
+            .await
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exiting_the_app_ends_a_start_in_any_slot_and_refuses_the_next() {
+        let state = Arc::new(TunnelState::new());
+        let handle = stand_in("exec sleep 30");
+        let pid = handle.pid().unwrap();
+        let starting = tokio::spawn({
+            let state = state.clone();
+            async move {
+                state
+                    .wait_until_ready(CONNECTORS_TUNNEL_SLOT, handle, 30)
+                    .await
+            }
+        });
+        while state.managed_snapshots().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        state.shutdown();
+        let ended = starting.await.unwrap();
+        assert!(matches!(ended, Err(TunnelError::Exited)), "{ended:?}");
+        wait_until_gone(pid).await;
+
+        let late = stand_in("exec sleep 30");
+        let late_pid = late.pid().unwrap();
+        let refused = state
+            .wait_until_ready(COMPANION_TUNNEL_SLOT, late, 30)
+            .await;
+        assert!(matches!(refused, Err(TunnelError::ShutDown)), "{refused:?}");
+        wait_until_gone(late_pid).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_that_exits_early_fails_the_start_at_once() {
+        let started = std::time::Instant::now();
+        let result = stand_in("echo 'token is not valid' >&2; exit 1")
+            .wait_for_url(30)
+            .await;
+        assert!(matches!(result, Err(TunnelError::Exited)), "{result:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tunnel_whose_process_ended_is_no_longer_reported() {
+        let handle = stand_in("echo 'up http://127.0.0.1:1' >&2; read -r _ || sleep 0.2");
+        handle.wait_for_url(10).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while handle.info().is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
-    async fn launch_returns_not_installed_when_binary_missing() {
-        // Force PATH to a directory we know has no cloudflared.
-        let original_path = std::env::var_os("PATH");
-        std::env::set_var("PATH", "");
-        let r = launch("https://127.0.0.1:7891").await;
-        if let Some(p) = original_path {
-            std::env::set_var("PATH", p);
-        }
-        // On most OSes ENOENT triggers NotInstalled; if the test environment
-        // happens to have an alternate shell that matches "cloudflared" the
-        // call may succeed — accept either outcome to keep the suite stable.
-        match r {
-            Err(TunnelError::NotInstalled) => {}
-            Err(TunnelError::Io(_)) => {}
-            Ok(_) => {}
-            Err(other) => panic!("unexpected error: {other:?}"),
-        }
+    async fn a_missing_binary_reads_as_not_installed() {
+        let cmd = Command::new("/nonexistent/cloudflared");
+        assert!(matches!(
+            spawn_tunnel(cmd, |_| None),
+            Err(TunnelError::NotInstalled)
+        ));
     }
 }

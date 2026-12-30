@@ -416,7 +416,7 @@ async fn teardown_subsystem(app: &AppHandle, subsystem: ManagedSubsystem) {
         }
         ManagedSubsystem::Tunnel => {
             if let Some(st) = app.try_state::<crate::companion_api::CompanionServerState>() {
-                st.inner().tunnel.stop();
+                st.inner().tunnel.shutdown();
             }
         }
         // App exit reaps every background job, including `detach`ed ones.

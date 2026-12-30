@@ -72,5 +72,8 @@ cognia-secrets = { path = "../cognia-secrets", features = ["test-inmemory"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tempfile.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true
