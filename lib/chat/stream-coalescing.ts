@@ -140,12 +140,21 @@ export function createDebouncedCallback<TArgs extends readonly unknown[]>(
   return { call, flush, cancel }
 }
 
+/**
+ * The messages to write. A function is read when the write happens, for a
+ * stream that shares the conversation with rows written in between.
+ */
+export type StreamedMessages = UIMessage[] | (() => UIMessage[])
+
+const messagesOf = (msgs: StreamedMessages): UIMessage[] =>
+  typeof msgs === "function" ? msgs() : msgs
+
 /** Coalescing handles for one session's streaming commit + persist. */
 export interface SessionCoalescing {
   /** rAF-throttled React store commit (≤1/frame). `call(msgs)`. */
-  commit: RafThrottleHandle<[UIMessage[], MessagePersistOptions?]>
+  commit: RafThrottleHandle<[StreamedMessages, MessagePersistOptions?]>
   /** Debounced checkpoint request with bounded postponement. `call(msgs)`. */
-  persist: DebouncedCallbackHandle<[UIMessage[], MessagePersistOptions?]>
+  persist: DebouncedCallbackHandle<[StreamedMessages, MessagePersistOptions?]>
 }
 
 export interface SessionCoalescingOptions {
@@ -175,15 +184,15 @@ export class SessionCoalescingRegistry {
     const existing = this.map.get(sessionId)
     if (existing) return existing
     const pair: SessionCoalescing = {
-      commit: createRafThrottle<[UIMessage[], MessagePersistOptions?]>((msgs, options) => {
+      commit: createRafThrottle<[StreamedMessages, MessagePersistOptions?]>((msgs, options) => {
         if (options?.shouldPersist?.() === false) return
-        this.opts.onCommit(sessionId, msgs)
+        this.opts.onCommit(sessionId, messagesOf(msgs))
       }),
-      persist: createDebouncedCallback<[UIMessage[], MessagePersistOptions?]>(
+      persist: createDebouncedCallback<[StreamedMessages, MessagePersistOptions?]>(
         (msgs, options) => {
           if (options?.shouldPersist?.() === false) return
-          if (options) this.opts.onPersist(sessionId, msgs, options)
-          else this.opts.onPersist(sessionId, msgs)
+          if (options) this.opts.onPersist(sessionId, messagesOf(msgs), options)
+          else this.opts.onPersist(sessionId, messagesOf(msgs))
         },
         this.opts.persistDelayMs,
         this.opts.persistMaxWaitMs ?? 1000

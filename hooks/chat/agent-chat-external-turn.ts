@@ -71,6 +71,7 @@ import {
   type MessageRunRouteStamp,
 } from "@/lib/chat/message-run-metadata"
 import { closeOpenToolParts } from "@/lib/chat/phantom-run"
+import { steerMetaOf } from "@/lib/chat/steer"
 import {
   isSessionOpen,
   markPendingSteersFailed,
@@ -864,6 +865,16 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     // ExternalAgentEvents arrive via the onEvent callback below.
     const externalStartedAt = behaviorTurnStartedAt.get(sessionId)
     const baseList = store.getState().sessions[sessionId]?.messages ?? []
+    /**
+     * What the person sent while the turn runs. The writes below take it along:
+     * one made from `baseList` alone removed the message from the conversation.
+     */
+    const followUps = () => {
+      const before = new Set(baseList.map((message) => message.id))
+      return (store.getState().sessions[sessionId]?.messages ?? []).filter(
+        (message) => !before.has(message.id) && steerMetaOf(message.metadata)
+      )
+    }
 
     // ADR-0127 §1: the external rail rides the same per-session
     // coalescer as the sidecar rail — ≤1 React commit per frame and a
@@ -896,9 +907,9 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
           },
         },
       }
-      const nextMessages = [...baseList, assistantMsg]
-      coalesce.commit.call(nextMessages)
-      coalesce.persist.call(nextMessages)
+      coalesce.commit.call(() => [...baseList, assistantMsg, ...followUps()])
+      // The reply last: only the last row is written while the others stay.
+      coalesce.persist.call(() => [...baseList, ...followUps(), assistantMsg])
     }
     /**
      * What the agent said when it refused this turn.

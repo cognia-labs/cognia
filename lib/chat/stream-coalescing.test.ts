@@ -237,6 +237,29 @@ describe("SessionCoalescingRegistry", () => {
     expect(onPersist).toHaveBeenCalledWith("A", [msg("a1")])
   })
 
+  it("reads messages given as a function when it writes them, not when it was asked", () => {
+    jest.useFakeTimers()
+    const onCommit = jest.fn()
+    const onPersist = jest.fn()
+    const reg = new SessionCoalescingRegistry({ onCommit, onPersist, persistDelayMs: 100 })
+    const handles = reg.get("A")
+    const realRaf = globalThis.requestAnimationFrame
+    globalThis.requestAnimationFrame = () => 1
+    try {
+      let rows = [msg("reply")]
+      handles.commit.call(() => rows)
+      handles.persist.call(() => rows)
+      rows = [msg("reply"), msg("sent meanwhile")]
+      handles.commit.flush()
+      jest.advanceTimersByTime(100)
+      expect(onCommit.mock.calls).toEqual([["A", rows]])
+      expect(onPersist.mock.calls).toEqual([["A", rows]])
+    } finally {
+      globalThis.requestAnimationFrame = realRaf
+      jest.useRealTimers()
+    }
+  })
+
   it("release(id) cancels pending work and forgets the session", () => {
     const onPersist = jest.fn()
     jest.useFakeTimers()

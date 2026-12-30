@@ -648,18 +648,22 @@ export function createExternalIdleEventConsumer(
         },
       },
     }
-    const current = useChatStore.getState().sessions[chatSessionId]?.messages ?? []
-    let messages = [...current.filter((item) => item.id !== run!.id), message]
+    const conversation = () => [
+      ...(useChatStore.getState().sessions[chatSessionId]?.messages ?? []).filter(
+        (item) => item.id !== message.id
+      ),
+      message,
+    ]
     const coalescer = registry.get(chatSessionId)
     if (event.type !== "done") {
-      coalescer.commit.call(messages)
-      coalescer.persist.call(messages)
+      coalescer.commit.call(conversation)
+      coalescer.persist.call(conversation)
       return
     }
     coalescer.commit.flush()
     coalescer.persist.cancel()
-    messages = attachRunMetadataToLastAssistant(
-      messages,
+    let messages = attachRunMetadataToLastAssistant(
+      conversation(),
       buildCompletedRunMetadata({
         providerId: "external",
         startedAt: run.startedAt,

@@ -1499,6 +1499,35 @@ describe("a turn that breaks off (EA02, EA10, EA11, EA28)", () => {
     useExternalAgentStore.setState({ chatFailurePolicy: previousPolicy })
   })
 
+  it.each([
+    ["completes", { ...failed(), success: true, finalResponse: "half", error: undefined }],
+    ["breaks off", new Error("connection lost")],
+  ])("keeps what the person sent while it ran when it %s", async (_how, end) => {
+    const followUp: UIMessage = {
+      id: "user-2",
+      role: "user",
+      parts: [{ type: "text", text: "and then" }],
+      metadata: { steer: { entryId: "entry", state: "queued" } },
+    }
+    const { messages, checkpoints, reply } = await run({
+      events: [text, (rows) => [...rows, followUp], text],
+      end,
+    })
+    expect(messages.map((message) => message.id)).toEqual([
+      earlier.id,
+      userRow.id,
+      reply!.id,
+      followUp.id,
+    ])
+    // A checkpoint writes its last row, which has to be the reply.
+    expect(checkpoints.at(-1)!.map((message) => message.id)).toEqual([
+      earlier.id,
+      userRow.id,
+      followUp.id,
+      reply!.id,
+    ])
+  })
+
   it("goes to the built-in agent only when the delegated one never took it", async () => {
     const { continuation } = await run({
       delegated: true,
