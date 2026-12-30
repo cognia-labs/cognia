@@ -218,7 +218,7 @@ describe("gateway model plan legacy bytes", () => {
       [
         [
           "claude-code",
-          "021862989e94c3827b9eabebe140ecb45491061ff2f41b3b23e882702f77e2bc",
+          "c7a55e8f26668b7ff1903098c49d69be5b792f8d04ea724a63443634ac298bb6",
         ],
         [
           "codex-app-server",

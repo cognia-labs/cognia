@@ -206,12 +206,14 @@ export function SessionDecisionDock({ sessionId, respondToApproval }: SessionDec
     const hasEmbeddedElicitation = Boolean(approvalElicitationRequest(approval))
     // Never offer a 1-click blind Allow on the collapsed strip when the call
     // requires filling an elicitation form, reviews enforced outbound
-    // recipients, defaults to No, or carries a destructive hint.
+    // recipients, defaults to No, carries a destructive hint, or can only be
+    // granted for good.
     const allowCollapsedQuickAllow =
       !interrupted &&
       !hasEmbeddedElicitation &&
       !approval.outbound?.enforced &&
       approval.defaultToNo !== true &&
+      approval.standingAllowOnly !== true &&
       !isDestructive
     const allowCollapsedQuickDeny = !interrupted && !hasEmbeddedElicitation
 

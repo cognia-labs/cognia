@@ -246,11 +246,11 @@ function LocalExternalAgentSessionPanel({
   externalSession,
   onExecuteCommand,
 }: Props) {
-  const liveSessionLink = useExternalSessionLinkForSession(sessionId)
-  const sessionLink = liveSessionLink ?? externalSession
-  const [focusOpen, setFocusOpen] = useState(false)
+  const sessionLink = useExternalSessionLinkForSession(sessionId, externalSession)
+  // An open dialog belongs to the native session it was opened for: it closes
+  // when the panel moves to another one instead of acting on that.
+  const [dialog, setDialog] = useState<{ kind: "focus" | "undo"; target: string } | null>(null)
   const [focus, setFocus] = useState("")
-  const [providerUndoWarningOpen, setProviderUndoWarningOpen] = useState(false)
   const runtime = useRuntimeRefForSession(sessionId).kind === "builtin" ? "claude-sdk" : "external"
   const t = useTranslations("chat.header")
   const {
@@ -303,11 +303,16 @@ function LocalExternalAgentSessionPanel({
   const canFork =
     Boolean(activeSession) && (!sessionCapabilities || Boolean(sessionCapabilities.fork))
   const sessionBusy = isExecuting || isCompacting || isProviderUndoing
-  const supportsProviderUndo = providerUndoCapability?.status === "supported"
+  const canCompact = Boolean(activeSession) && supportsCompaction
+  const canUndoProvider = Boolean(activeSession) && providerUndoCapability?.status === "supported"
+  const hasToolbar =
+    hasCommands || hasConfigOptions || canFork || canCompact || canUndoProvider || hasPluginToolbar
 
-  // Render when there is native session data OR a plugin contributes a toolbar
-  // control — otherwise the panel chrome would show empty.
-  if (!hasCommands && !hasPlan && !hasConfigOptions && !canFork && !hasPluginToolbar) return null
+  // Without a control or a plan the panel chrome would show empty.
+  if (!hasToolbar && !hasPlan) return null
+
+  const dialogTarget = JSON.stringify([activeAgentId, activeSession?.id])
+  const openDialog = dialog?.target === dialogTarget ? dialog.kind : null
 
   const selectSession = (next: { id: string }) => {
     if (sessionId && activeAgentId)
@@ -352,7 +357,7 @@ function LocalExternalAgentSessionPanel({
     const toastId = toast.loading(t("compactProgress"))
     try {
       await compactSession(activeSession.id, { focus: focus.trim() })
-      setFocusOpen(false)
+      setDialog(null)
       setFocus("")
       toast.success(t("compactSuccess"), { id: toastId })
     } catch (err) {
@@ -384,14 +389,14 @@ function LocalExternalAgentSessionPanel({
       void executeProviderUndo()
       return
     }
-    setProviderUndoWarningOpen(true)
+    setDialog({ kind: "undo", target: dialogTarget })
   }
 
   return (
     <div
       className={cn("flex shrink-0 flex-col gap-2 border-b bg-background/60 px-3 py-2", className)}
     >
-      {(hasCommands || hasConfigOptions || canFork || hasPluginToolbar) && (
+      {hasToolbar && (
         <div className="flex flex-wrap items-center gap-2">
           {hasCommands && (
             <ExternalAgentCommands
@@ -432,7 +437,7 @@ function LocalExternalAgentSessionPanel({
               {t("forkAria")}
             </Button>
           )}
-          {Boolean(activeSession) && supportsCompaction && (
+          {canCompact && (
             <Button
               variant="ghost"
               size="sm"
@@ -447,12 +452,12 @@ function LocalExternalAgentSessionPanel({
               {isCompacting ? t("compactProgress") : t("compactAria")}
             </Button>
           )}
-          {Boolean(activeSession) && supportsCompaction && supportsCompactionFocus && (
+          {canCompact && supportsCompactionFocus && (
             <Button
               variant="ghost"
               size="sm"
               className="h-7 text-xs"
-              onClick={() => setFocusOpen(true)}
+              onClick={() => setDialog({ kind: "focus", target: dialogTarget })}
               disabled={sessionBusy}
               aria-label={t("compactFocusAria")}
               title={t("compactFocusTooltip")}
@@ -461,7 +466,7 @@ function LocalExternalAgentSessionPanel({
               {t("compactFocusAria")}
             </Button>
           )}
-          {Boolean(activeSession) && supportsProviderUndo && (
+          {canUndoProvider && (
             <Button
               variant="ghost"
               size="sm"
@@ -564,7 +569,12 @@ function LocalExternalAgentSessionPanel({
           compact
         />
       )}
-      <Dialog open={focusOpen} onOpenChange={setFocusOpen}>
+      <Dialog
+        open={openDialog === "focus"}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null)
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("compactFocusTitle")}</DialogTitle>
@@ -577,7 +587,7 @@ function LocalExternalAgentSessionPanel({
             aria-label={t("compactFocusInputAria")}
           />
           <DialogFooter>
-            <Button variant="outline" onClick={() => setFocusOpen(false)}>
+            <Button variant="outline" onClick={() => setDialog(null)}>
               {t("cancel")}
             </Button>
             <Button
@@ -589,7 +599,12 @@ function LocalExternalAgentSessionPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <AlertDialog open={providerUndoWarningOpen} onOpenChange={setProviderUndoWarningOpen}>
+      <AlertDialog
+        open={openDialog === "undo"}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null)
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("providerUndoWarningTitle")}</AlertDialogTitle>

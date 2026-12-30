@@ -7,6 +7,7 @@ import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execut
 
 import {
   CanonicalLogCorruptionError,
+  __indexedCanonicalRunsForTesting,
   __resetCanonicalLogForTesting,
   appendCanonicalEnvelopes,
   candidateFromEnvelopes,
@@ -59,6 +60,18 @@ describe("canonical envelope log", () => {
     __resetCanonicalLogForTesting()
     expect(await appendCanonicalEnvelopes("run-b", [envelope(1), envelope(2)])).toBe(1)
     expect((await readCanonicalEnvelopes("run-b")).map((e) => e.sequence)).toEqual([0, 1, 2])
+  })
+
+  it("keeps the identities of the latest runs only and still refuses a replay of an older one", async () => {
+    for (let run = 0; run < 40; run++) {
+      await appendCanonicalEnvelopes(`run-${run}`, [envelope(0)])
+      await appendCanonicalEnvelopes("run-busy", [envelope(run % 10, `attempt-${run}`)])
+    }
+    const indexed = __indexedCanonicalRunsForTesting()
+    expect(indexed).toHaveLength(32)
+    expect(indexed).toContain("run-busy")
+    expect(indexed).not.toContain("run-0")
+    expect(await appendCanonicalEnvelopes("run-0", [envelope(0), envelope(1)])).toBe(1)
   })
 
   it("keeps legacy envelopes whose reused event id belongs to another turn", async () => {

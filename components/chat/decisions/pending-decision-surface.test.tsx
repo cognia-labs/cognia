@@ -151,6 +151,22 @@ describe("<PendingDecisionSurface /> — tool approval", () => {
     expect(always.firstElementChild).toHaveClass("min-w-0", "truncate")
   })
 
+  it("never says once for an agent that only offers an approval it remembers", async () => {
+    const user = userEvent.setup()
+    const onRespond = jest.fn()
+    render(
+      <PendingDecisionSurface
+        decision={{ kind: "tool-approval", approval: { ...approval, standingAllowOnly: true } }}
+        onApprovalRespond={onRespond}
+      />
+    )
+    expect(screen.queryByTestId("decision-allow")).not.toBeInTheDocument()
+    expect(screen.getByTestId("decision-standing-only")).toBeInTheDocument()
+    expect(screen.getByTestId("decision-secondary-actions")).toHaveClass("grid-cols-1")
+    await user.click(screen.getByTestId("decision-allow-always"))
+    expect(onRespond.mock.calls.map(([d]) => d)).toEqual(["allow_always"])
+  })
+
   it("gives deny the full row when no standing grant is offered", () => {
     render(
       <PendingDecisionSurface

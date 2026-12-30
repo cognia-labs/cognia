@@ -601,6 +601,15 @@ export const DIAGNOSTIC_CODES: Readonly<Record<DiagnosticCode, DiagnosticCodeSpe
     actions: [{ kind: "open-settings", section: "external-bridge" }, { kind: "dismiss" }],
     icon: "plug",
   },
+  externalToolsUnavailable: {
+    // The turn runs, with less than the person expects: disclosed like the
+    // substitution above.
+    severity: "warning",
+    retryable: false,
+    persistent: false,
+    actions: [{ kind: "dismiss" }],
+    icon: "server",
+  },
   externalAgentNotSelected: {
     severity: "warning",
     retryable: false,

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { ensureCogniaAccount, setCogniaSettings } from "../helpers/db-reset"
+import { resetCogniaDb } from "../helpers/db-reset"
 
 const ADDED_STRUCTURED_PRESETS = [
   "openclaude",
@@ -51,18 +51,7 @@ async function openPicker(page: Page) {
 }
 
 test.beforeEach(async ({ page }) => {
-  // Each test owns a fresh browser context/database. Seed its registered test
-  // account without deleting an open plugin database or requiring plugin boot.
-  await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
-  await ensureCogniaAccount(page)
-  await page.goto("about:blank")
-  await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
-  await expect(
-    page.getByRole("heading", { name: "Your desktop, with an agent in it.", exact: true })
-  ).toBeVisible()
-  await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-10-27T00:00:00.000Z" },
-  })
+  await resetCogniaDb(page)
   await page.goto("/settings?section=agents", { waitUntil: "domcontentloaded" })
   await expect(page.getByTestId("add-agent-button")).toBeVisible()
 })
@@ -128,7 +117,7 @@ test("new structured presets keep native launch fields and persist configured ag
     await expect(editor.getByLabel("Arguments", { exact: true })).toHaveValue(preset.args)
     if (preset.fixed) await expect(editor.getByLabel("Arguments", { exact: true })).toBeDisabled()
     else await expect(editor.getByLabel("Arguments", { exact: true })).toBeEnabled()
-    await expect(editor.getByLabel("Endpoint", { exact: true })).toHaveCount(0)
+    await expect(editor.getByLabel("Endpoint URL", { exact: true })).toHaveCount(0)
     await editor
       .getByLabel("Working Directory", { exact: true })
       .fill("/tmp/cognia-agent-support-e2e")
@@ -173,6 +162,14 @@ test("new structured presets keep native launch fields and persist configured ag
         },
       })
   }
+
+  // The control the rows above must not have, where an agent does need it.
+  const networkPicker = await openPicker(page)
+  await networkPicker.getByTestId("preset-pick-opencode-remote").click()
+  const networkEditor = page.getByTestId(/^agent-editor-(dialog|drawer)$/)
+  await expect(networkEditor.getByLabel("Endpoint URL", { exact: true })).toBeVisible()
+  await networkEditor.getByRole("button", { name: "Cancel", exact: true }).click()
+  await expect(networkEditor).toBeHidden()
 
   await page.reload({ waitUntil: "domcontentloaded" })
   for (const name of ["E2E oh-my-pi", "E2E codebuff"]) {

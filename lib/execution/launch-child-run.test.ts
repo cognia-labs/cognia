@@ -656,7 +656,12 @@ describe("launchChildRun: external", () => {
       })
     )
     await expect(launched.outcome).resolves.toEqual({ status: "completed", text: "patched" })
-    expect(placeDispatchedAgentMock).toHaveBeenCalledWith("claude-code", "/repo", expect.anything())
+    expect(placeDispatchedAgentMock).toHaveBeenCalledWith(
+      "claude-code",
+      "/repo",
+      expect.anything(),
+      { projectPath: "/repo" }
+    )
     expect(externalExecuteMock).toHaveBeenCalledWith(
       "claude-code",
       "fix it",

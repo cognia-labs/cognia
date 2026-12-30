@@ -21,12 +21,13 @@ const config = (preset: string, protocol = "acp", transport = "stdio") =>
 const ids = (source: ExternalAgentConfig) => gatewayModelSlots(source).map((slot) => slot.id)
 
 describe("gatewayModelSlots", () => {
-  it("declares Claude's child default and the three alias tiers", () => {
+  it("declares Claude's child default and its alias tiers", () => {
     expect(ids(config("claude-code"))).toEqual([
       "subagent.default",
       "tier.haiku",
       "tier.sonnet",
       "tier.opus",
+      "tier.fable",
     ])
   })
 
@@ -37,7 +38,16 @@ describe("gatewayModelSlots", () => {
     ]) {
       const slots = gatewayModelSlots(source)
       expect(slots.map((slot) => slot.id)).toEqual(["subagent.default"])
-      expect(slots[0].reasoningEfforts).toEqual(["minimal", "low", "medium", "high", "xhigh"])
+      expect(slots[0].reasoningEfforts).toEqual([
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+      ])
       expect(slots[0].supportsSpawnModelOverrides).toBe(true)
       expect(slots[0].evidence).toContain(">= 0.145")
       expect(slots[0].evidence).toContain("[agents]")

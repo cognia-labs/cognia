@@ -3,11 +3,11 @@ import {
   abortRunningChatTurn,
   closeChatSession,
   compactChatSession,
-  registerPairedExternalRunStop,
   resetChatRuntime,
   rewindChatFiles,
   setChatSessionModel,
 } from "./agent-chat-session-controls"
+import { registerPairedExternalRunStop } from "@/lib/ai/agent/external/runtimes/remote/paired-run-stops"
 
 const sidecar = {
   closeSession: jest.fn(async (..._args: unknown[]) => undefined),
@@ -99,32 +99,40 @@ it("refuses a rewind when no execution handle holds the checkpoints", async () =
 it("routes Stop to the pinned paired external runId/origin before native session_start (A10)", async () => {
   const gatewayController = new AbortController()
   const cancelPinned = jest.fn(async () => undefined)
-  const unregister = registerPairedExternalRunStop("chat-paired", "rer_pinned_1", cancelPinned)
-  try {
-    await abortRunningChatTurn(
+  const interrupt = jest.fn(async () => undefined)
+  const stop = (gateways: [string, AbortController][]) =>
+    abortRunningChatTurn(
       {
         standaloneAbortRef: { current: new Map() },
-        externalGatewayAbortRef: { current: new Map([["chat-paired", gatewayController]]) },
-        getExecutionHandle: () => undefined,
+        externalGatewayAbortRef: { current: new Map(gateways) },
+        getExecutionHandle: () => ({ interrupt }) as never,
       },
       "chat-paired",
       false
     )
+  const unregister = registerPairedExternalRunStop("chat-paired", cancelPinned)
+  try {
+    await stop([["chat-paired", gatewayController]])
     expect(gatewayController.signal.aborted).toBe(true)
     expect(cancelPinned).toHaveBeenCalledTimes(1)
+    expect(interrupt).not.toHaveBeenCalled()
   } finally {
     unregister()
   }
+  // Once the paired run is over, Stop is for whatever runs the session next.
+  await stop([])
+  expect(interrupt).toHaveBeenCalledTimes(1)
+  expect(cancelPinned).toHaveBeenCalledTimes(1)
 })
 
-it("routes closeChatSession through pairedExternalRunStops before aborting gatewayController (P2-5)", async () => {
+it("routes closeChatSession through the paired run's stop before aborting gatewayController (P2-5)", async () => {
   const order: string[] = []
   const gatewayController = new AbortController()
   gatewayController.signal.addEventListener("abort", () => order.push("abort"))
   const cancelPinned = jest.fn(async () => {
     order.push("cancel")
   })
-  const unregister = registerPairedExternalRunStop("chat-close-paired", "rer_close_1", cancelPinned)
+  const unregister = registerPairedExternalRunStop("chat-close-paired", cancelPinned)
   try {
     await closeChatSession(
       {

@@ -46,11 +46,20 @@ jest.mock("@/lib/ai/agent/external/session/open-native-session-in-chat", () => {
   const actual = jest.requireActual("@/lib/ai/agent/external/session/open-native-session-in-chat")
   return {
     ...actual,
-    createOpenNativeSessionInChatDeps: async (resume: unknown) => ({
-      ...mockOpenDeps,
-      isLive: () => false,
-      resume,
-    }),
+    createOpenNativeSessionInChatDeps: async (
+      resume: (...args: unknown[]) => Promise<{ id: string }>
+    ) => {
+      const live = new Set<string>()
+      return {
+        ...mockOpenDeps,
+        isLive: (_agentId: string, id: string) => live.has(id),
+        resume: async (...args: unknown[]) => {
+          const session = await resume(...args)
+          live.add(session.id)
+          return session
+        },
+      }
+    },
   }
 })
 
@@ -90,9 +99,10 @@ jest.mock("@/hooks/agent-trace", () => ({
 }))
 
 import { toast } from "@/components/ui/sonner"
+import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 jest.mock("@/components/ui/sonner", () => ({
-  toast: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
 }))
 
 jest.mock("@/lib/utils", () => {
@@ -177,8 +187,8 @@ const baseHookValue = () => ({
   planEntries: [],
   planStep: null,
   configOptions: [],
-  addAgent: jest.fn().mockResolvedValue(undefined),
-  removeAgent: jest.fn().mockResolvedValue(undefined),
+  addAgent: jest.fn().mockResolvedValue({ state: "active" }),
+  removeAgent: jest.fn().mockResolvedValue(null),
   connect: jest.fn().mockResolvedValue(undefined),
   disconnect: jest.fn().mockResolvedValue(undefined),
   execute: jest.fn().mockResolvedValue(undefined),
@@ -884,7 +894,7 @@ describe("ExternalAgentManager", () => {
   }
 
   it("removes an agent when the user confirms the alert dialog", async () => {
-    const removeAgent = jest.fn().mockResolvedValue(undefined)
+    const removeAgent = jest.fn().mockResolvedValue(null)
     const agent = makeAgent()
     mockUseExternalAgent.mockReturnValue({ ...baseHookValue(), agents: [agent], removeAgent })
     render(wrap(<ExternalAgentManager />))
@@ -896,6 +906,28 @@ describe("ExternalAgentManager", () => {
       fireEvent.click(within(dialog).getByRole("button", { name: en.common.remove }))
     })
     expect(removeAgent).toHaveBeenCalledWith("agent-1")
+  })
+
+  it("says when a removed agent still has data to clean up, or was not removed", async () => {
+    const removeAgent = jest
+      .fn()
+      .mockResolvedValueOnce({ configId: "agent-1", remaining: ["credentials"] })
+      .mockRejectedValueOnce(new ExternalAgentLifecycleError("storage_failed", "quota"))
+    mockUseExternalAgent.mockReturnValue({ ...baseHookValue(), agents: [makeAgent()], removeAgent })
+    render(wrap(<ExternalAgentManager />))
+    const confirmRemoval = async () => {
+      await clickRemoveIcon()
+      const dialog = await screen.findByRole("alertdialog")
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole("button", { name: en.common.remove }))
+      })
+    }
+
+    await confirmRemoval()
+    expect(toast.warning).toHaveBeenCalledWith(en.externalAgent.settings.agentRemovedPending)
+
+    await confirmRemoval()
+    expect(toast.error).toHaveBeenCalledWith(en.externalAgent.lifecycleErrors.storageFailed)
   })
 
   it("does not remove an agent when the alert dialog is cancelled", async () => {
@@ -1578,13 +1610,94 @@ describe("ExternalAgentManager", () => {
     )
     expect(deleteSession).not.toHaveBeenCalled()
     const dialog = screen.getByRole("alertdialog")
-    expect(dialog).toHaveTextContent(en.externalAgent.manager.deleteNativeSessionConfirm)
+    expect(dialog).toHaveTextContent(/“Native history” from the history Codex keeps/)
+    expect(dialog).toHaveTextContent("s-delete")
     await act(async () => {
       fireEvent.click(
         within(dialog).getByRole("button", { name: en.externalAgent.manager.deleteNativeSession })
       )
     })
     expect(deleteSession).toHaveBeenCalledWith("s-delete")
+  })
+
+  describe("rows belong to the agent they were listed for (EA13)", () => {
+    const named = (id: string, name: string) => {
+      const agent = makeAgent({ id, name })
+      agent.connectionStatus = "connected"
+      return agent
+    }
+    const agents = [named("a", "Agent A"), named("b", "Agent B")]
+    const selected = (activeAgentId: string, extra: Record<string, unknown>) => ({
+      ...baseHookValue(),
+      agents,
+      activeAgentId,
+      activeAgentValidity: {
+        executable: true,
+        sessionExtensions: {},
+        negotiation: { agentCapabilities: { sessionCapabilities: { delete: {} } } },
+      },
+      ...extra,
+    })
+    const deleteButtons = () =>
+      screen.queryAllByRole("button", { name: en.externalAgent.manager.deleteNativeSession })
+
+    it("takes A's rows and A's open confirmation away the moment B is selected", async () => {
+      const deleteSession = jest.fn(async () => undefined)
+      let answerB!: (rows: unknown[]) => void
+      const listSessions = jest.fn((agentId: string) =>
+        agentId === "a"
+          ? Promise.resolve([{ sessionId: "shared-id", title: "From A", cwd: "/work/a" }])
+          : new Promise((resolve) => {
+              answerB = resolve
+            })
+      )
+      mockUseExternalAgent.mockReturnValue(selected("a", { listSessions, deleteSession }))
+      const view = render(wrap(<ExternalAgentManager />))
+      await act(async () => {})
+      fireEvent.click(deleteButtons()[0])
+      expect(screen.getByRole("alertdialog")).toHaveTextContent("Agent A")
+      expect(screen.getByRole("alertdialog")).toHaveTextContent("/work/a")
+
+      mockUseExternalAgent.mockReturnValue(selected("b", { listSessions, deleteSession }))
+      view.rerender(wrap(<ExternalAgentManager />))
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      expect(screen.queryByText("From A")).not.toBeInTheDocument()
+      expect(deleteButtons()).toHaveLength(0)
+
+      // The same id on B is B's own session, and A's confirmation is not it.
+      await act(async () => answerB([{ sessionId: "shared-id", title: "From B" }]))
+      expect(screen.getByText("From B")).toBeInTheDocument()
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      expect(deleteSession).not.toHaveBeenCalled()
+    })
+
+    it("a late action of A does not take B's list request away", async () => {
+      let finishFork!: () => void
+      const forkSession = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finishFork = resolve
+          })
+      )
+      let answerB!: (rows: unknown[]) => void
+      const listSessions = jest.fn((agentId: string) =>
+        agentId === "a"
+          ? Promise.resolve([{ sessionId: "a-1", title: "From A" }])
+          : new Promise((resolve) => {
+              answerB = resolve
+            })
+      )
+      mockUseExternalAgent.mockReturnValue(selected("a", { listSessions, forkSession }))
+      const view = render(wrap(<ExternalAgentManager />))
+      await act(async () => {})
+      fireEvent.click(screen.getByRole("button", { name: en.externalAgent.manager.fork }))
+
+      mockUseExternalAgent.mockReturnValue(selected("b", { listSessions, forkSession }))
+      view.rerender(wrap(<ExternalAgentManager />))
+      await act(async () => finishFork())
+      await act(async () => answerB([{ sessionId: "b-1", title: "From B" }]))
+      expect(screen.getByText("From B")).toBeInTheDocument()
+    })
   })
 
   it("hides native deletion without a negotiated capability", async () => {
@@ -1937,7 +2050,7 @@ describe("ExternalAgentManager", () => {
   })
 
   it("transforms add-agent form data through addAgent", async () => {
-    const addAgent = jest.fn().mockResolvedValue(undefined)
+    const addAgent = jest.fn().mockResolvedValue({ state: "active" })
     mockUseExternalAgent.mockReturnValue({ ...baseHookValue(), addAgent })
     render(wrap(<ExternalAgentManager />))
     fireEvent.click(screen.getAllByRole("button", { name: /add agent/i })[0])

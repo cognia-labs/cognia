@@ -267,6 +267,7 @@ export type DiagnosticCode =
   | "executionFailed"
   | "strictFailure"
   | "fallbackToBuiltin"
+  | "externalToolsUnavailable"
   | "runtimeVersionUnsupported"
   | "sandboxUnavailable"
   | "extensionHandshakeFailed"

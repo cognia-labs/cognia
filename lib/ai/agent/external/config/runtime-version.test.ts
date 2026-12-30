@@ -5,8 +5,7 @@ import {
   parseSemver,
   satisfiesRange,
   truncateProbeOutput,
-  verdictFailsClosed,
-  verdictRunsUnattended,
+  versionVerdictKey,
   MAX_RETAINED_PROBE_OUTPUT,
 } from "./runtime-version"
 
@@ -170,49 +169,43 @@ describe("assessRuntimeVersion", () => {
     expect(result.verdict).toBe("certified")
     expect(result.detectedVersion).toBe("1.2.3")
     expect(result.blockingCode).toBeUndefined()
-    expect(verdictRunsUnattended(result.verdict)).toBe(true)
   })
 
-  it("treats a supported but unlisted version as needing consent", () => {
+  it("reports a supported but unlisted version as untested, with nothing in its way", () => {
     const result = assessRuntimeVersion(
       { runtimeId: "codex-acp", supportedRange: ">=1.0.0", certifiedVersions: ["1.2.3"] },
       { ...observation, output: "codex-acp 1.4.0" }
     )
     expect(result.verdict).toBe("supported-uncertified")
-    expect(result.blockingCode).toBe("version_uncertified")
-    expect(verdictFailsClosed(result.verdict)).toBe(false)
+    expect(result.blockingCode).toBeUndefined()
   })
 
-  it("refuses a version outside the supported range", () => {
+  it("reports a version outside the supported range", () => {
     const result = assessRuntimeVersion(
       { runtimeId: "codex-acp", supportedRange: ">=1.0.0", certifiedVersions: ["1.2.3"] },
       { ...observation, output: "codex-acp 0.9.0" }
     )
     expect(result.verdict).toBe("unsupported")
     expect(result.blockingCode).toBe("version_unsupported")
-    expect(verdictFailsClosed(result.verdict)).toBe(true)
   })
 
-  it("refuses output it cannot read, and keeps the evidence", () => {
+  it("claims nothing about output it cannot read, and keeps the evidence", () => {
     const result = assessRuntimeVersion(
       { runtimeId: "codex-acp", supportedRange: ">=1.0.0" },
       { ...observation, output: "unknown command" }
     )
     expect(result.verdict).toBe("unparseable")
-    expect(result.blockingCode).toBe("version_unsupported")
+    expect(result.blockingCode).toBeUndefined()
     expect(result.rawOutput).toBe("unknown command")
-    expect(verdictFailsClosed(result.verdict)).toBe(true)
   })
 
   it("treats a runtime with no declared range as uncertified, never as unconstrained", () => {
-    // This is the load-bearing asymmetry: missing certification data must not
-    // resolve to a silent pass, which is what the pre-catalog presets did.
+    // Missing certification data must not read as a tested version.
     const result = assessRuntimeVersion(
       { runtimeId: "droid" },
       { ...observation, output: "droid 7.7.7" }
     )
     expect(result.verdict).toBe("supported-uncertified")
-    expect(result.blockingCode).toBe("version_uncertified")
   })
 
   it("carries executable identity through so consent can be bound to it", () => {
@@ -228,5 +221,20 @@ describe("assessRuntimeVersion", () => {
     expect(result.executablePath).toBe("/usr/local/bin/droid")
     expect(result.executableDigest).toBe("a".repeat(64))
     expect(result.checkedAt).toBe(CHECKED_AT)
+  })
+})
+
+describe("versionVerdictKey", () => {
+  it("tells an altered installation from a version outside the range", () => {
+    expect(versionVerdictKey({ verdict: "unsupported", blockingCode: "version_unsupported" })).toBe(
+      "unsupported"
+    )
+    expect(versionVerdictKey({ verdict: "unsupported", blockingCode: "integrity_failed" })).toBe(
+      "damaged"
+    )
+  })
+
+  it("never words an unchecked runtime as tested or as missing", () => {
+    expect(versionVerdictKey({ verdict: "not-checked" })).toBe("notChecked")
   })
 })

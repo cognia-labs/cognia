@@ -73,6 +73,7 @@ import type {
   AcpDynamicMcpConnectionState,
   AcpSessionModelState,
   AcpConfigOption,
+  ExternalAgentTokenUsage,
 } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { AgentTool } from "@/lib/ai/agent"
 import {
@@ -116,7 +117,12 @@ import {
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { registerGatewayTaskAttribution } from "@/lib/gateway/task-attribution"
 import { clampThinkingLevel } from "@cognia/agent-runtime-kit/thinking-levels"
-import { createTurnUsageTracker } from "@cognia/agent-runtime-kit/base-adapter"
+import {
+  createTurnAccumulator,
+  createTurnUsageTracker,
+  isDeliveryUncertain,
+  provesPromptAccepted,
+} from "@cognia/agent-runtime-kit/turn-accumulator"
 import { AgentConnectionCoordinator } from "@cognia/agent-runtime-kit/connection-coordinator"
 import { acquireProcessWriteScope } from "./host/process-write-authority"
 import {
@@ -156,6 +162,7 @@ import { externalAgentProcessPlane, PROCESS_PLANE_COMMANDS } from "./capability/
 import { findRuntimeForConfig } from "./config/install-catalog"
 import { createExternalAgentTraceBridge } from "./session/agent-trace-bridge"
 import {
+  ExternalPromptBlockedError,
   admitExternalAgentPrompt,
   endExternalAgentSession,
   liveExternalAgentHookSessions,
@@ -179,10 +186,10 @@ import {
   getExternalAgentExecutionBlock,
   getExternalAgentEcosystemReadiness,
   getUnsupportedProtocolReason,
-  positiveInteger,
   probeExternalAgentEcosystemReadiness,
   projectExternalAgentReadinessMetadata,
 } from "./config/config-normalizer"
+import { positiveInteger } from "@cognia/agent-runtime-kit/lifecycle/config-update"
 import { adaptPermissionMode } from "./policy/permission-modes"
 import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import { configuredApprovalPolicy } from "./policy/tool-preapproval"
@@ -240,7 +247,8 @@ import {
   createEnvelopeSequencer,
   redactAgentEventEnvelope,
 } from "@/lib/ai/agent/execution/event-envelope"
-import { appendCanonicalEnvelopes } from "@/lib/ai/agent/recovery/canonical-log"
+import { createCanonicalEnvelopeWriter } from "@/lib/ai/agent/recovery/canonical-writer"
+import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
 
 const externalAgentManagerLogger = loggers.agent.child("external-manager")
 
@@ -302,6 +310,51 @@ const DEFAULT_RETRY_MAX_RETRIES = 3
 const DEFAULT_RETRY_DELAY_MS = 1000
 const DEFAULT_RETRY_MAX_DELAY_MS = 30000
 const DEFAULT_EXECUTION_TIMEOUT_MS = 300000
+/** How long a turn waits for a cancel that is still on its way to the agent. */
+const CANCEL_GRACE_MS = 5000
+const MAX_CONCURRENT_HEALTH_PROBES = 4
+
+/** One turn on an agent, from its admission until it is settled exactly once. */
+interface ExternalAgentRun {
+  readonly agentId: string
+  readonly instance: ExternalAgentInstance
+  readonly startedAt: number
+}
+
+/**
+ * What the caller of `execute` learns about its executor. It is separate from
+ * the turn's result: a turn can be over for the caller while the agent still
+ * works, and only this says the agent has stopped.
+ */
+interface ExecutorStopReport {
+  /** An adapter was handed the prompt, so only evidence can confirm from here. */
+  dispatched: boolean
+  confirm: () => void
+}
+
+/**
+ * Events that only grow what is already on screen. Every other one can be acted
+ * on (a tool call, a permission request, the end of the turn), so it is durable
+ * before anyone sees it.
+ */
+const GROWTH_EVENTS: ReadonlySet<ExternalAgentEvent["type"]> = new Set([
+  "message_start",
+  "message_delta",
+  "thinking",
+  "commentary_delta",
+  "content_block_start",
+  "content_block_delta",
+  "content_block_end",
+  "progress",
+  "tool_use_delta",
+  "tool_call_update",
+  "usage_update",
+])
+
+const endedAs = (
+  event: ExternalAgentEvent,
+  reason: Extract<ExternalAgentEvent, { type: "session_end" }>["reason"]
+) => event.type === "session_end" && event.reason === reason
 
 interface RetryRuntimeConfig {
   maxRetries: number
@@ -546,6 +599,8 @@ export class ExternalAgentManager {
   >()
   private adapters: Map<string, ProtocolAdapter> = new Map()
   private pendingRegistrations = new Map<string, { cancelled: boolean }>()
+  /** Agents that asked for a connection and have no connection status to show for it yet. */
+  private openingConnections = new Set<string>()
   private disposed = false
   private nesSessions = new Map<string, Set<string>>()
   private sessionCatalogs = new Map<
@@ -555,6 +610,12 @@ export class ExternalAgentManager {
   private delegationRules: ExternalAgentDelegationRule[] = []
   private healthCheckTimer?: ReturnType<typeof setInterval>
   private sessionCancellations = new Map<string, Promise<void>>()
+  /** The turns in progress on each instance: what makes it `executing`. */
+  private activeRuns = new WeakMap<ExternalAgentInstance, Set<ExternalAgentRun>>()
+  /** How many answers `averageResponseTime` is the mean of. */
+  private timedAnswers = new WeakMap<ExternalAgentInstance, number>()
+  /** Instances whose health is being asked for right now. */
+  private healthProbes = new WeakSet<ExternalAgentInstance>()
   private sessionEventSubscriptions = new Map<string, Map<string, () => void>>()
   private sessionShellApprovals = new Set<string>()
   /**
@@ -2614,11 +2675,18 @@ export class ExternalAgentManager {
     return updated
   }
 
-  async respondToElicitation(agentId: string, response: AcpElicitationResponse): Promise<void> {
+  /** `sessionId` names the session that asked, which may run in a process of its own. */
+  async respondToElicitation(
+    agentId: string,
+    response: AcpElicitationResponse,
+    sessionId?: string
+  ): Promise<void> {
     if (parseGatewaySessionId(response.requestId)) {
       const target = this.sessionTarget(agentId, response.requestId)
       agentId = target.agentId
       response = { ...response, requestId: target.sessionId }
+    } else if (sessionId) {
+      agentId = this.sessionTarget(agentId, sessionId).agentId
     }
     const adapter = this.adapters.get(agentId)
     if (!adapter?.respondToElicitation) {
@@ -2896,6 +2964,7 @@ export class ExternalAgentManager {
       throw createExternalAgentUnsupportedSessionExtensionError("session/resume")
     }
 
+    const releaseCapacity = await this.ensureSessionCapacity(agentId, sessionId)
     try {
       const resumed = await adapter.resumeSession(sessionId, options)
       this.detachSessionEvents(agentId, sessionId)
@@ -2941,6 +3010,8 @@ export class ExternalAgentManager {
         )
       }
       throw error
+    } finally {
+      releaseCapacity()
     }
   }
 
@@ -3330,31 +3401,11 @@ export class ExternalAgentManager {
   }
 
   private isNonRetryableDeliveryFailure(error: unknown): boolean {
-    if (typeof error === "string") {
-      return error.toLowerCase().includes("turn_delivery_uncertain")
-    }
-    if (!error || typeof error !== "object") {
-      return false
-    }
-    const candidate = error as {
-      retryable?: unknown
-      deliveryUncertain?: unknown
-      errorCode?: unknown
-      code?: unknown
-      message?: unknown
-    }
-    if (candidate.retryable === false || candidate.deliveryUncertain === true) {
-      return true
-    }
-    if (
-      candidate.errorCode === "turn_delivery_uncertain" ||
-      candidate.code === "turn_delivery_uncertain"
-    ) {
-      return true
-    }
     return (
-      typeof candidate.message === "string" &&
-      candidate.message.toLowerCase().includes("turn_delivery_uncertain")
+      isDeliveryUncertain(typeof error === "string" ? { message: error } : error) ||
+      (typeof error === "object" &&
+        error !== null &&
+        (error as { retryable?: unknown }).retryable === false)
     )
   }
 
@@ -3405,13 +3456,12 @@ export class ExternalAgentManager {
 
     return new Promise<T>((resolve, reject) => {
       const timeoutId = setTimeout(() => {
-        const settleTimeout = () => reject(new Error(timeoutMessage))
-        if (onTimeout) {
-          void Promise.resolve(onTimeout())
-            .catch(() => undefined)
-            .finally(settleTimeout)
-        } else {
-          settleTimeout()
+        // The deadline is final. What it sets off (cancelling the turn) runs on
+        // its own: it may hang, and an answer that arrives meanwhile is late.
+        try {
+          void Promise.resolve(onTimeout?.()).catch(() => undefined)
+        } finally {
+          reject(new Error(timeoutMessage))
         }
       }, timeoutMs)
 
@@ -3425,6 +3475,28 @@ export class ExternalAgentManager {
           reject(error)
         })
     })
+  }
+
+  /** Wait for `work`, but no longer than `ms`. Says whether it finished. */
+  private async finishedWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        work.then(
+          () => true,
+          () => true
+        ),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), ms)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private assertNotAborted(options: ExternalAgentExecutionOptions | undefined): void {
+    if (options?.signal?.aborted) throw new Error("External agent execution was aborted")
   }
 
   private getSessionExtensionSupport(
@@ -3599,8 +3671,16 @@ export class ExternalAgentManager {
       changed = true
     }
 
-    if (updates.status !== undefined && updates.status !== instance.status) {
-      instance.status = updates.status
+    // A connected agent is busy for as long as any turn runs on it, whatever
+    // just ended beside that turn.
+    const status =
+      updates.status !== undefined &&
+      instance.connectionStatus === "connected" &&
+      this.activeRuns.get(instance)?.size
+        ? "executing"
+        : updates.status
+    if (status !== undefined && status !== instance.status) {
+      instance.status = status
       changed = true
     }
 
@@ -3740,12 +3820,12 @@ export class ExternalAgentManager {
       throw new Error(`Agent already exists: ${config.id}`)
     }
 
-    if (this.instances.size + this.pendingRegistrations.size >= this.config.maxConnections) {
-      throw new Error(`Maximum connections reached: ${this.config.maxConnections}`)
-    }
+    const connects = config.enabled && options.connect !== false
+    if (connects) this.assertConnectionSlot(config.id)
 
     const reservation = { cancelled: false }
     this.pendingRegistrations.set(config.id, reservation)
+    if (connects) this.openingConnections.add(config.id)
 
     let hydratedConfig: ExternalAgentConfig
     let instance: ExternalAgentInstance
@@ -3844,6 +3924,9 @@ export class ExternalAgentManager {
       if (sessionCatalog) this.sessionCatalogs.set(hydratedConfig.id, sessionCatalog)
       this.pendingRegistrations.delete(config.id)
       this.emitLifecycleEvent(hydratedConfig.id, instance)
+    } catch (error) {
+      this.openingConnections.delete(config.id)
+      throw error
     } finally {
       if (this.pendingRegistrations.get(config.id) === reservation) {
         this.pendingRegistrations.delete(config.id)
@@ -3852,7 +3935,11 @@ export class ExternalAgentManager {
 
     // Connect if enabled unless the caller explicitly requested registration only.
     if (hydratedConfig.enabled && options.connect !== false) {
-      await this.connect(hydratedConfig.id)
+      try {
+        await this.connect(hydratedConfig.id)
+      } finally {
+        this.openingConnections.delete(config.id)
+      }
     }
 
     externalAgentManagerLogger.info("Added external agent", {
@@ -3860,6 +3947,56 @@ export class ExternalAgentManager {
       agentName: hydratedConfig.name,
     })
     return instance
+  }
+
+  /**
+   * Refuse a connection past the configured limit.
+   *
+   * Only agents that hold or are opening a connection count. A registered agent
+   * that is switched off or idle has no process and no socket, so any number of
+   * them may be configured.
+   */
+  private assertConnectionSlot(agentId: string): void {
+    const holders = new Set(this.openingConnections)
+    for (const [id, instance] of this.instances) {
+      if (["connecting", "connected", "reconnecting"].includes(instance.connectionStatus)) {
+        holders.add(id)
+      }
+    }
+    holders.delete(agentId)
+    if (holders.size >= this.config.maxConnections) {
+      throw new Error(`Maximum connections reached: ${this.config.maxConnections}`)
+    }
+  }
+
+  /** Is a turn running on this agent, or on an instance made for one of its turns? */
+  isAgentBusy(agentId: string): boolean {
+    const instance = this.instances.get(agentId)
+    if (!instance) return false
+    if (this.activeRuns.get(instance)?.size) return true
+    const adapter = this.adapters.get(agentId)
+    for (const id of instance.sessions.keys()) {
+      if (adapter?.getSession?.(id)?.status === "executing") return true
+    }
+    const children = [...this.isolatedInstances.values(), ...this.workspacePoolInstances.values()]
+    return (
+      children.some((child) => child.parentId === agentId && child.executions > 0) ||
+      [...this.gatewayTasks.values()].some((task) => task.parentId === agentId)
+    )
+  }
+
+  /**
+   * Rename a registered agent in place. What it runs is unchanged, so its
+   * connection and its sessions stay as they are.
+   */
+  updateAgentLabels(
+    agentId: string,
+    labels: Pick<ExternalAgentConfig, "name" | "description" | "tags">
+  ): void {
+    const instance = this.instances.get(agentId)
+    if (!instance) return
+    instance.config = { ...instance.config, ...labels }
+    this.emitLifecycleEvent(agentId, instance)
   }
 
   /**
@@ -3871,6 +4008,7 @@ export class ExternalAgentManager {
       pending.cancelled = true
       this.pendingRegistrations.delete(agentId)
     }
+    this.openingConnections.delete(agentId)
     const profile = readEngineLaunchProfile(this.instances.get(agentId)?.config.process?.env)
     for (const task of [...this.gatewayTasks.values()]) {
       if (task.parentId === agentId) await task.release()
@@ -4068,8 +4206,18 @@ export class ExternalAgentManager {
     if (!instance || !adapter) {
       throw new Error(`Agent not found: ${agentId}`)
     }
+    // The agent can be removed while this waits, and the same id registered
+    // again. Every wait below is followed by this check, so a connect that lost
+    // its instance neither starts a process nor reports on the new one.
+    const assertRegistered = () => {
+      if (this.disposed || this.instances.get(agentId) !== instance) {
+        throw new Error(`Agent registration cancelled: ${agentId}`)
+      }
+    }
 
-    instance.config = await this.enrichConfigWithDynamicReadiness(instance.config)
+    const enriched = await this.enrichConfigWithDynamicReadiness(instance.config)
+    assertRegistered()
+    instance.config = enriched
 
     const blockAssessment = getExternalAgentExecutionBlock(instance.config)
     if (blockAssessment) {
@@ -4093,6 +4241,7 @@ export class ExternalAgentManager {
     // refuses the connection; one it can enforce only by asking makes the
     // adapter ask (`hookChecks` on the launch config below).
     const managedHooks = await this.assessManagedHooks(agentId, instance.config)
+    assertRegistered()
     if (managedHooks.action === "refuse") {
       const reason = managedHookRefusal(instance.config.name || agentId, managedHooks.gaps)
       this.updateInstanceState(agentId, instance, {
@@ -4113,6 +4262,9 @@ export class ExternalAgentManager {
     this.managedEventsByAgent.set(agentId, managedHooks.events)
     if (managedHooks.action === "force-approvals") this.hookCheckedAgents.add(agentId)
     else this.hookCheckedAgents.delete(agentId)
+
+    // Checked with no wait before the status below that takes the slot.
+    this.assertConnectionSlot(agentId)
 
     adapter.clearSessionExtensionSupportCache?.()
     this.updateInstanceState(agentId, instance, {
@@ -4137,6 +4289,7 @@ export class ExternalAgentManager {
       if (this.connectionCoordinator.disconnections.has(agentId)) {
         throw new Error("Codex connection cancelled by disconnect")
       }
+      assertRegistered()
       instance.connectionAttempts++
       instance.lastConnectionAttempt = new Date()
 
@@ -4167,6 +4320,7 @@ export class ExternalAgentManager {
           ? { ...preparedConfig, hookChecks: true }
           : preparedConfig
         const connectTimeout = this.resolveExecutionTimeoutMs(instance)
+        assertRegistered()
         if (protocolAdapterRegistry.runtimePolicy(instance.config.protocol).ownsConnectionTimeout) {
           // Native connect times out its handshake and tears down the child
           // before rejecting. Racing an outer timeout would abandon that
@@ -4179,6 +4333,7 @@ export class ExternalAgentManager {
             `Connection timed out after ${connectTimeout}ms`
           )
         }
+        assertRegistered()
         const deferredHealth = Boolean(
           runtimePolicy.deferredServiceStartup && !instance.config.network?.endpoint
         )
@@ -4224,6 +4379,12 @@ export class ExternalAgentManager {
         externalAgentManagerLogger.info("Connected to external agent", { agentId })
         return
       } catch (error) {
+        if (this.disposed || this.instances.get(agentId) !== instance) {
+          // The removal closed this adapter before the connect had anything to
+          // close. Whatever the connect opened since then is still running.
+          await adapter.disconnect().catch(() => undefined)
+          throw new Error(`Agent registration cancelled: ${agentId}`)
+        }
         lastError = error
         const errorMessage = this.normalizeErrorMessage(error)
         const reasonCode = this.mapConnectionErrorToReasonCode(errorMessage, error)
@@ -4623,7 +4784,15 @@ export class ExternalAgentManager {
         })
       } else {
         try {
-          session = await resumeSession.call(adapter, preferredSessionId, sessionOptions)
+          const releaseCapacity = await this.ensureSessionCapacity(
+            instance.config.id,
+            preferredSessionId
+          )
+          try {
+            session = await resumeSession.call(adapter, preferredSessionId, sessionOptions)
+          } finally {
+            releaseCapacity()
+          }
           this.detachSessionEvents(instance.config.id, preferredSessionId)
           // R2B-5: verify the resumed session's cwd matches `requestedWorkingDir`
           // on non-per-turn-cwd protocols; otherwise fall through to createSession.
@@ -5146,10 +5315,11 @@ export class ExternalAgentManager {
    * Gateway task sessions are not native sessions of this process and do not
    * count.
    */
-  private pendingSessionCreates = new Map<string, number>()
+  private pendingSessions = new Map<string, Set<string | symbol>>()
   private sessionCapacityLocks = new Map<string, Promise<void>>()
 
-  private async ensureSessionCapacity(agentId: string): Promise<() => void> {
+  /** `resuming` names the session a resume opens: it takes one place, not two. */
+  private async ensureSessionCapacity(agentId: string, resuming?: string): Promise<() => void> {
     const previous = this.sessionCapacityLocks.get(agentId) ?? Promise.resolve()
     let releaseLock!: () => void
     const currentLock = new Promise<void>((resolve) => {
@@ -5162,11 +5332,15 @@ export class ExternalAgentManager {
       const limit = positiveInteger(instance?.config.maxConcurrentSessions)
       if (!instance || limit === undefined) return () => {}
 
-      const pending = this.pendingSessionCreates.get(agentId) ?? 0
+      const pending = this.pendingSessions.get(agentId) ?? new Set<string | symbol>()
       const open = this.liveSessions(agentId).filter(
         (session) => !session.id.startsWith("cognia-gateway:")
       )
-      const excess = open.length + pending - limit + 1
+      const isOpen = (id: string | symbol) => open.some((session) => session.id === id)
+      const held = resuming ?? Symbol(agentId)
+      if (isOpen(held) || pending.has(held)) return () => {}
+      const taken = open.length + [...pending].filter((id) => !isOpen(id)).length
+      const excess = taken - limit + 1
       if (excess > 0) {
         const activity = (session: ExternalAgentSession): number => {
           const time = session.lastActivityAt ? new Date(session.lastActivityAt).getTime() : NaN
@@ -5178,7 +5352,7 @@ export class ExternalAgentManager {
         if (idle.length < excess) {
           throw new ExternalAgentLifecycleError(
             "session_limit_reached",
-            `agent ${agentId} already has ${open.length + pending} sessions open (limit ${limit}) and none is idle`,
+            `agent ${agentId} already has ${taken} sessions open (limit ${limit}) and none is idle`,
             { agentId, limit }
           )
         }
@@ -5187,14 +5361,13 @@ export class ExternalAgentManager {
         }
       }
 
-      this.pendingSessionCreates.set(agentId, pending + 1)
-      let released = false
+      pending.add(held)
+      this.pendingSessions.set(agentId, pending)
       return () => {
-        if (released) return
-        released = true
-        const next = (this.pendingSessionCreates.get(agentId) ?? 1) - 1
-        if (next <= 0) this.pendingSessionCreates.delete(agentId)
-        else this.pendingSessionCreates.set(agentId, next)
+        pending.delete(held)
+        if (pending.size === 0 && this.pendingSessions.get(agentId) === pending) {
+          this.pendingSessions.delete(agentId)
+        }
       }
     } finally {
       if (this.sessionCapacityLocks.get(agentId) === currentLock) {
@@ -5563,11 +5736,15 @@ export class ExternalAgentManager {
     }
   }
 
-  private async *executePreparedStreaming(
+  /**
+   * Connect the agent and give one turn its session, for both entry points: a
+   * turn that dies here (a refused model, an abort while connecting) is settled
+   * the same way whichever way it was asked for.
+   */
+  private async openTurn(
     agentId: string,
-    prompt: string,
-    options?: PermissionBoundExternalExecutionOptions
-  ): AsyncIterable<ExternalAgentEvent> {
+    requested: PermissionBoundExternalExecutionOptions | undefined
+  ) {
     const adapter = this.adapters.get(agentId)
     const instance = this.instances.get(agentId)
 
@@ -5576,21 +5753,21 @@ export class ExternalAgentManager {
     }
 
     if (!adapter.isConnected()) {
-      if (options?.cogniaModel === null && instance.config.cogniaModel)
+      if (requested?.cogniaModel === null && instance.config.cogniaModel)
         await this.connectAdapter(agentId)
       else await this.connect(agentId)
     }
 
-    const retainedSource = options?.sessionId
-      ? this.sessionContentPolicies.get(adapter)?.get(options.sessionId)?.personalSource
+    const retainedSource = requested?.sessionId
+      ? this.sessionContentPolicies.get(adapter)?.get(requested.sessionId)?.personalSource
       : undefined
-    const suppliedSource = personalEgressOptionsSource(options)
+    const suppliedSource = personalEgressOptionsSource(requested)
     const personalSource =
       retainedSource && suppliedSource
         ? bindPersonalOperationSources({}, [retainedSource, suppliedSource])
         : (suppliedSource ?? retainedSource)
-    options = enforceExternalPermissionCeiling(
-      options,
+    const options = enforceExternalPermissionCeiling(
+      requested,
       instance.config.protocol,
       instance.capabilities,
       instance.config.defaultPermissionMode,
@@ -5598,53 +5775,49 @@ export class ExternalAgentManager {
     )
     if (personalSource && options) bindPersonalEgressOptions(options, personalSource)
 
-    this.updateInstanceState(agentId, instance, { status: "executing" })
-    instance.stats.totalExecutions++
-    const startTime = Date.now()
-
-    const session = await this.resolveExecutionSession(adapter, instance, options)
-
-    const authoritySteps = externalAuthorityStepGuard(options, (reason) =>
-      this.cancelSessionQuietly(agentId, session.id, reason)
-    )
-    const canonicalRunId = options?.traceContext?.traceId ?? session.id
-    const canonicalEnvelope = createEnvelopeSequencer({
-      sessionId: session.id,
-      runId: canonicalRunId,
-      attemptId: options?.traceContext?.spanId ?? `external:${startTime}`,
-      hostRef: "external-agent-manager",
-      runtime: instance.config.protocol,
-      turnId: options?.traceContext?.turnId ?? `turn:${startTime}`,
-    })
-
-    const effectivePermissionMode = this.resolveEffectivePermissionMode(
-      instance,
-      options?.permissionMode
-    )
-    if (
-      options?.permissionCeiling &&
-      effectivePermissionMode &&
-      session.permissionMode !== effectivePermissionMode &&
-      !adapter.setSessionMode &&
-      !appliesPermissionModeAtPrompt(instance.config.protocol)
-    ) {
-      const error = new Error("External agent cannot apply the permission ceiling to this session")
-      this.recordExecutionFailure(instance, agentId, error)
+    const run = this.beginRun(agentId, instance)
+    try {
+      this.assertNotAborted(options)
+      const session = await this.resolveExecutionSession(adapter, instance, options)
+      const stopping = this.sessionCancellations.get(JSON.stringify([agentId, session.id]))
+      if (stopping && !(await this.finishedWithin(stopping, CANCEL_GRACE_MS))) {
+        throw new Error("The external agent is still stopping this conversation's last turn")
+      }
+      const permissionMode = this.resolveEffectivePermissionMode(instance, options?.permissionMode)
+      if (permissionMode && session.permissionMode !== permissionMode) {
+        if (adapter.setSessionMode) {
+          await adapter.setSessionMode(session.id, permissionMode)
+        } else if (
+          options?.permissionCeiling &&
+          !appliesPermissionModeAtPrompt(instance.config.protocol)
+        ) {
+          throw new Error("External agent cannot apply the permission ceiling to this session")
+        }
+      }
+      const promptOptions = protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
+        .passEffectivePermissionMode
+        ? { ...options, permissionMode }
+        : options
+      return { adapter, instance, options, promptOptions, personalSource, run, session }
+    } catch (error) {
+      this.recordExecutionFailure(run, error)
       throw error
     }
-    if (
-      effectivePermissionMode &&
-      adapter.setSessionMode &&
-      session.permissionMode !== effectivePermissionMode
-    ) {
-      try {
-        await adapter.setSessionMode(session.id, effectivePermissionMode)
-      } catch (error) {
-        this.recordExecutionFailure(instance, agentId, error)
-        throw error
-      }
-    }
+  }
 
+  /**
+   * Run the `UserPromptSubmit` hooks and start the turn's trace. A hook that
+   * blocks ends the turn here; the context one adds is part of what is sent.
+   */
+  private async admitTurn(
+    agentId: string,
+    prompt: string,
+    turn: Pick<
+      Awaited<ReturnType<ExternalAgentManager["openTurn"]>>,
+      "instance" | "options" | "personalSource" | "session"
+    >
+  ) {
+    const { instance, options, personalSource, session } = turn
     const hookCtx: AgentHookContext = {
       credentialContext: personalSource,
       agentId,
@@ -5655,55 +5828,122 @@ export class ExternalAgentManager {
       sessionId: session.id,
       cwd: options?.workingDirectory || instance.config.process?.cwd || undefined,
     }
-    // UserPromptSubmit runs before the agent receives anything: a block ends
-    // the turn here, and added context is part of what it is sent.
     const admittedPrompt = await this.admitPrompt(agentId, session.id, hookCtx, prompt, options)
-
     const traceBridge = this.createTraceBridge(agentId, instance, session, options)
     await traceBridge.onStart(admittedPrompt)
-
-    // Create message
     const message: ExternalAgentMessage = {
       id: `msg_${Date.now()}`,
       role: "user",
       content: promptMessageContent(admittedPrompt, options),
       timestamp: new Date(),
     }
+    return { hookCtx, traceBridge, message }
+  }
+
+  private async *executePreparedStreaming(
+    agentId: string,
+    prompt: string,
+    requested?: PermissionBoundExternalExecutionOptions
+  ): AsyncIterable<ExternalAgentEvent> {
+    const opened = await this.openTurn(agentId, requested)
+    const { adapter, instance, options, promptOptions, run, session } = opened
+
+    const authoritySteps = externalAuthorityStepGuard(options, (reason) =>
+      this.cancelSessionQuietly(agentId, session.id, reason)
+    )
+    const canonicalRunId = options?.traceContext?.traceId ?? session.id
+    const canonicalEnvelope = createEnvelopeSequencer({
+      sessionId: session.id,
+      runId: canonicalRunId,
+      attemptId: options?.traceContext?.spanId ?? `external:${run.startedAt}`,
+      hostRef: "external-agent-manager",
+      runtime: instance.config.protocol,
+      turnId: options?.traceContext?.turnId ?? `turn:${run.startedAt}`,
+    })
+    const journal = createCanonicalEnvelopeWriter(canonicalRunId)
+    const record = async (event: ExternalAgentEvent) => {
+      await journal.push(
+        redactAgentEventEnvelope(
+          canonicalEnvelope(canonicalEventFromExternalEvent(event as unknown as { type: string }))
+        )
+      )
+      if (!GROWTH_EVENTS.has(event.type)) await journal.flush()
+    }
 
     const idleTimeoutMs = this.resolveStreamIdleTimeoutMs(instance, options)
-    let streamSuccess = true
-    let streamError: string | undefined
+    const turn = createTurnAccumulator()
+    const abortSignal = options?.signal
+    const stopAgent = () => this.cancelSessionQuietly(agentId, session.id, "abort")
+    let traceBridge: ReturnType<ExternalAgentManager["createTraceBridge"]> | undefined
+    let stream: AsyncIterator<ExternalAgentEvent> | undefined
+    let settled = false
+    const settle = async ({
+      failure,
+      abandoned = false,
+    }: {
+      failure?: string
+      abandoned?: boolean
+    }) => {
+      settled = true
+      const outcome = turn.outcome()
+      const aborted = abandoned || abortSignal?.aborted === true
+      const error = failure ?? outcome.error
+      const success = outcome.success && failure === undefined && !aborted
+      await traceBridge?.onComplete({
+        success,
+        finalResponse: "",
+        duration: Date.now() - run.startedAt,
+        error,
+        branchReasonCode: success ? "ok" : "execution_failed",
+        branchOutcome: success ? "external" : "fallback",
+      })
+      const spent = turn.usage()
+      this.settleRun(run, adapter, {
+        success,
+        sessionId: session.id,
+        error,
+        stopReason: outcome.stopReason,
+        tokenUsage: spent,
+        aborted,
+        billedTokensObserved:
+          Math.max(
+            spent?.totalTokens ?? 0,
+            adapter.getSession?.(session.id)?.tokenUsage?.totalTokens ?? 0
+          ) > 0,
+      })
+    }
 
     try {
+      const { hookCtx, message, ...admitted } = await this.admitTurn(agentId, prompt, opened)
+      traceBridge = admitted.traceBridge
+      const trace = admitted.traceBridge
+      const publish = (event: ExternalAgentEvent) => {
+        this.emitEvent(agentId, event)
+        options?.onEvent?.(event)
+        void trace.onEvent(event)
+      }
+      // Settings.json (System B) + plugin (System A) hooks. A blocking
+      // PreToolUse hook denies the permission and suppresses the event so the
+      // user is never prompted for a tool the hook already rejected. A
+      // consequential fire is forwarded as a synthetic `hook_fire` event so
+      // the chat shows an inline hook-notice row.
+      const emitHookNotice: EmitHookNotice = (notice) =>
+        publish({ type: "hook_fire", timestamp: new Date(), sessionId: session.id, ...notice })
+
+      this.assertNotAborted(options)
+      abortSignal?.addEventListener("abort", stopAgent, { once: true })
       this.gateExecutionContent(adapter, session.id, message, options)
-      const streamIterator = adapter
-        .prompt(
-          session.id,
-          message,
-          protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
-            .passEffectivePermissionMode
-            ? { ...options, permissionMode: effectivePermissionMode }
-            : options
-        )
-        [Symbol.asyncIterator]()
+      stream = adapter.prompt(session.id, message, promptOptions)[Symbol.asyncIterator]()
 
       while (true) {
         let timedOutAfterStreamDispatch = false
         const nextResult = await this.withTimeout(
-          streamIterator.next(),
+          stream.next(),
           idleTimeoutMs,
           `External agent stream idle timeout after ${idleTimeoutMs}ms`,
-          async () => {
+          () => {
             timedOutAfterStreamDispatch = true
-            try {
-              await this.cancelAdapterSession(agentId, session.id, adapter)
-            } catch (cancelError) {
-              externalAgentManagerLogger.warn("Cancellation failed during stream timeout", {
-                agentId,
-                sessionId: session.id,
-                error: this.normalizeErrorMessage(cancelError),
-              })
-            }
+            return this.cancelSessionQuietly(agentId, session.id, "stream idle timeout")
           }
         ).catch((streamTimeoutErr: unknown) => {
           // R-13 (Supp-1): mark post-dispatch stream idle timeouts as
@@ -5715,43 +5955,18 @@ export class ExternalAgentManager {
         })
 
         if (nextResult.done) {
+          stream = undefined
           break
         }
 
         const event = nextResult.value
+        turn.observe(event)
         await authoritySteps.observe(event)
-        await appendCanonicalEnvelopes(canonicalRunId, [
-          redactAgentEventEnvelope(
-            canonicalEnvelope(canonicalEventFromExternalEvent(event as unknown as { type: string }))
-          ),
-        ])
+        await record(event)
         if (event.type === "session_start" && event.tools) {
           instance.tools = event.tools
         }
 
-        if (event.type === "done") {
-          streamSuccess = event.success
-        } else if (event.type === "error") {
-          streamSuccess = false
-          streamError = event.error
-        }
-
-        // Settings.json (System B) + plugin (System A) hooks. A blocking
-        // PreToolUse hook denies the permission and suppresses the event so the
-        // user is never prompted for a tool the hook already rejected. A
-        // consequential fire is forwarded as a synthetic `hook_fire` event so
-        // the chat shows an inline hook-notice row.
-        const emitHookNotice: EmitHookNotice = (notice) => {
-          const hookEvent: ExternalAgentHookFireEvent = {
-            type: "hook_fire",
-            timestamp: new Date(),
-            sessionId: session.id,
-            ...notice,
-          }
-          this.emitEvent(agentId, hookEvent)
-          options?.onEvent?.(hookEvent)
-          void traceBridge.onEvent(hookEvent)
-        }
         if (event.type === "permission_request") {
           this.dropUnlaunchedHookCheck(agentId, event)
           // A hook-check ask is the host's to answer, never a profile's.
@@ -5794,116 +6009,65 @@ export class ExternalAgentManager {
           void observeExternalAgentEvent(hookCtx, event, emitHookNotice)
         }
 
-        // Emit to listeners
-        this.emitEvent(agentId, event)
-        options?.onEvent?.(event)
-        void traceBridge.onEvent(event)
-
-        // Yield to caller
+        publish(event)
         yield event
       }
 
-      if (authoritySteps.reason) {
-        streamSuccess = false
-        streamError = authoritySteps.reason
-        yield {
-          type: "error",
-          sessionId: session.id,
-          timestamp: new Date(),
-          error: streamError,
-          recoverable: false,
-        }
+      // The agent is done; what it left out, the reader still has to be told.
+      const { status, error, errorCode } = turn.outcome()
+      const stated = { sessionId: session.id, timestamp: new Date() }
+      const closing: ExternalAgentEvent[] = authoritySteps.reason
+        ? [{ type: "error", ...stated, error: authoritySteps.reason, recoverable: false }]
+        : status === "incomplete"
+          ? [{ type: "error", ...stated, error: error!, code: errorCode, recoverable: false }]
+          : []
+      if (!turn.ended) closing.push({ type: "done", ...stated, success: false })
+      for (const event of closing) {
+        await record(event)
+        publish(event)
+        yield event
       }
-      await traceBridge.onComplete({
-        success: streamSuccess,
-        finalResponse: "",
-        duration: Date.now() - startTime,
-        error: streamError,
-        branchReasonCode: streamSuccess ? "ok" : "execution_failed",
-        branchOutcome: streamSuccess ? "external" : "fallback",
-      })
-
-      if (streamSuccess) {
-        const billedTokensObserved =
-          (adapter.getSession?.(session.id)?.tokenUsage?.totalTokens ?? 0) > 0
-        instance.stats.successfulExecutions++
-        this.recordLastRun(instance, {
-          terminalOutcome: "ok",
-          branchReasonCode: "ok",
-          branchOutcome: "external",
-          sessionId: session.id,
-          billedTokensObserved,
-          cancelled: false,
-        })
-        this.updateInstanceState(agentId, instance, {
-          status: "ready",
-          lastError: undefined,
-          validity: {
-            executable: true,
-            source: "execution",
-            checkedAt: new Date(),
-            healthStatus: "healthy",
-            lastHealthCheckAt: new Date(),
-          },
-          branchReasonCode: "ok",
-          branchReason: "External agent streaming execution completed",
-        })
-      } else {
-        const stillConnected = adapter.isConnected()
-        const cancelledOrRefused =
-          options?.signal?.aborted === true ||
-          /cancelled|canceled|aborted|refusal/i.test(streamError ?? "")
-        if (!cancelledOrRefused) {
-          instance.stats.failedExecutions++
-        }
-        this.recordLastRun(instance, {
-          terminalOutcome: "error",
-          branchReasonCode: "execution_failed",
-          branchOutcome: "fallback",
-          sessionId: session.id,
-          diagnosticText: streamError ?? "External agent execution failed",
-          ...(cancelledOrRefused ? { cancelled: true } : {}),
-        })
-        this.updateInstanceState(agentId, instance, {
-          status: stillConnected ? "ready" : "failed",
-          lastError: cancelledOrRefused
-            ? undefined
-            : (streamError ?? "External agent execution failed"),
-          validity: stillConnected
-            ? {
-                executable: true,
-                source: "execution",
-                checkedAt: new Date(),
-                healthStatus: "healthy",
-                lastHealthCheckAt: new Date(),
-                blockingReasonCode: undefined,
-                blockingReason: undefined,
-              }
-            : {
-                executable: false,
-                source: "execution",
-                checkedAt: new Date(),
-                blockingReasonCode: "execution_failed",
-                blockingReason: streamError ?? "External agent execution failed",
-              },
-          branchReasonCode: "execution_failed",
-          branchReason: streamError ?? "External agent execution failed",
-        })
-      }
+      await journal.flush()
+      await settle({ failure: authoritySteps.reason })
       const latestSession = adapter.getSession?.(session.id)
       if (latestSession) {
         instance.sessions.set(latestSession.id, latestSession)
       }
       instance.tools = adapter.tools ?? instance.tools
     } catch (error) {
-      const { timeout } = this.recordExecutionFailure(instance, agentId, error)
-      await traceBridge.onError(
+      settled = true
+      const { timeout } = this.recordExecutionFailure(run, error, turn.usage())
+      await traceBridge?.onError(
         Object.assign(error instanceof Error ? error : new Error(String(error)), {
           branchReasonCode: timeout ? "external_unavailable" : "execution_failed",
           branchOutcome: "fallback",
         })
       )
       throw error
+    } finally {
+      abortSignal?.removeEventListener("abort", stopAgent)
+      // The reader left. Unless the agent had already ended the turn, it goes
+      // on working for nobody, so it is stopped like an aborted one.
+      if (!settled) {
+        if (stream && !turn.ended) {
+          await this.finishedWithin(
+            this.cancelSessionQuietly(agentId, session.id, "the caller stopped reading"),
+            CANCEL_GRACE_MS
+          )
+        }
+        await journal.flush().catch((error: unknown) => {
+          externalAgentManagerLogger.warn("Canonical log of an abandoned turn is incomplete", {
+            agentId,
+            error: this.normalizeErrorMessage(error),
+          })
+        })
+        await settle(
+          turn.ended ? {} : { failure: "The caller stopped reading the turn", abandoned: true }
+        )
+      }
+      // Not awaited: an adapter that is still waiting for its agent answers a
+      // `return` only once that wait is over.
+      void Promise.resolve(stream?.return?.()).catch(() => undefined)
     }
   }
 
@@ -5995,25 +6159,134 @@ export class ExternalAgentManager {
     }
   }
 
+  private beginRun(agentId: string, instance: ExternalAgentInstance): ExternalAgentRun {
+    const run: ExternalAgentRun = { agentId, instance, startedAt: Date.now() }
+    const active = this.activeRuns.get(instance) ?? new Set<ExternalAgentRun>()
+    active.add(run)
+    this.activeRuns.set(instance, active)
+    instance.stats.totalExecutions++
+    this.updateInstanceState(agentId, instance, { status: "executing" })
+    return run
+  }
+
   /**
-   * Book a failed turn against the agent: stats, last-run record, instance
-   * state.
-   *
-   * Shared by the two places a turn can die, which is the point. The
-   * preparation step (session resolution, permission mode) sits outside the
-   * main try and used to leave the instance stuck in `executing` when it threw.
+   * End a run's place among its agent's turns. False when it already ended, or
+   * when the agent was removed or replaced under it: the state now belongs to
+   * someone else.
    */
-  private recordExecutionFailure(
-    instance: ExternalAgentInstance,
-    agentId: string,
-    error: unknown
-  ): { errorMessage: string; timeout: boolean } {
-    const aborted = this.isAbortError(error)
-    if (!aborted) {
-      instance.stats.failedExecutions++
+  private endRun(run: ExternalAgentRun, tokenUsage?: ExternalAgentTokenUsage): boolean {
+    if (!this.activeRuns.get(run.instance)?.delete(run)) return false
+    run.instance.stats.totalTokensUsed += tokenUsage?.totalTokens ?? 0
+    return this.instances.get(run.agentId) === run.instance
+  }
+
+  /** Book a turn that ran to an answer, whatever the answer was. */
+  private settleRun(
+    run: ExternalAgentRun,
+    adapter: ProtocolAdapter,
+    outcome: {
+      success: boolean
+      sessionId: string
+      error?: string
+      stopReason?: string
+      tokenUsage?: ExternalAgentTokenUsage
+      aborted: boolean
+      billedTokensObserved: boolean
     }
+  ): void {
+    const { agentId, instance } = run
+    const { stats } = instance
+    const current = this.endRun(run, outcome.tokenUsage)
+    const cancelled =
+      !outcome.success &&
+      (outcome.aborted ||
+        outcome.stopReason === "cancelled" ||
+        outcome.stopReason === "refusal" ||
+        /cancelled|canceled|aborted|refusal/i.test(outcome.error ?? ""))
+    if (outcome.success) stats.successfulExecutions++
+    else if (!cancelled) stats.failedExecutions++
+    if (!cancelled) {
+      const answers = (this.timedAnswers.get(instance) ?? 0) + 1
+      this.timedAnswers.set(instance, answers)
+      stats.averageResponseTime +=
+        (Date.now() - run.startedAt - stats.averageResponseTime) / answers
+    }
+    if (!current) return
+
+    if (outcome.success) {
+      this.recordLastRun(instance, {
+        terminalOutcome: "ok",
+        branchReasonCode: "ok",
+        branchOutcome: "external",
+        sessionId: outcome.sessionId,
+        billedTokensObserved: outcome.billedTokensObserved,
+        cancelled: false,
+      })
+      this.updateInstanceState(agentId, instance, {
+        status: "ready",
+        lastError: undefined,
+        validity: {
+          executable: true,
+          source: "execution",
+          checkedAt: new Date(),
+          healthStatus: "healthy",
+          lastHealthCheckAt: new Date(),
+        },
+        branchReasonCode: "ok",
+        branchReason: "External agent execution completed",
+      })
+      return
+    }
+
+    const reason = outcome.error ?? "External agent execution failed"
+    this.recordLastRun(instance, {
+      terminalOutcome: "error",
+      branchReasonCode: "execution_failed",
+      branchOutcome: "fallback",
+      sessionId: outcome.sessionId,
+      diagnosticText: reason,
+      ...(cancelled ? { cancelled: true } : {}),
+    })
+    const stillConnected = adapter.isConnected()
+    this.updateInstanceState(agentId, instance, {
+      status: stillConnected ? "ready" : "failed",
+      lastError: cancelled ? undefined : reason,
+      validity: stillConnected
+        ? {
+            executable: true,
+            source: "execution",
+            checkedAt: new Date(),
+            healthStatus: "healthy",
+            lastHealthCheckAt: new Date(),
+            blockingReasonCode: undefined,
+            blockingReason: undefined,
+          }
+        : {
+            executable: false,
+            source: "execution",
+            checkedAt: new Date(),
+            blockingReasonCode: "execution_failed",
+            blockingReason: reason,
+          },
+      branchReasonCode: "execution_failed",
+      branchReason: reason,
+    })
+  }
+
+  /** Book a turn that threw, from its preparation to its last event. */
+  private recordExecutionFailure(
+    run: ExternalAgentRun,
+    error: unknown,
+    tokenUsage?: ExternalAgentTokenUsage
+  ): { errorMessage: string; timeout: boolean } {
+    const { agentId, instance } = run
+    // A prompt a hook refused never reached the agent: nothing about it failed.
+    const aborted = this.isAbortError(error) || error instanceof ExternalPromptBlockedError
     const errorMessage = this.normalizeErrorMessage(error)
     const timeout = this.isTimeoutErrorMessage(errorMessage)
+    const current = this.endRun(run, tokenUsage)
+    if (!aborted) instance.stats.failedExecutions++
+    if (!current) return { errorMessage, timeout }
     const adapter = this.adapters.get(agentId)
     const stillConnected = Boolean(
       adapter?.isConnected() && !(error instanceof RunEnvironmentRefusedError)
@@ -6061,31 +6334,45 @@ export class ExternalAgentManager {
     /** Independent terminal evidence; execute rejection alone never calls this. */
     onExecutorStopped?: () => void
   ): Promise<ExternalAgentResult> {
-    const stopCallback =
+    let stopped =
       onExecutorStopped ??
       (options as { onExecutorStopped?: () => void } | undefined)?.onExecutorStopped
-    const held = await this.beginExternalBudget(agentId, options)
-    if (!held) return this.executeUnbudgeted(agentId, prompt, options, stopCallback)
-    let result: ExternalAgentResult | undefined
+    const executor: ExecutorStopReport = {
+      dispatched: false,
+      confirm: () => {
+        const confirm = stopped
+        stopped = undefined
+        confirm?.()
+      },
+    }
     try {
-      result = await this.executeUnbudgeted(
-        agentId,
-        prompt,
-        held.options,
-        stopCallback,
-        held.evidence
-      )
-      return result
-    } finally {
-      await held.finish(result)
+      const held = await this.beginExternalBudget(agentId, options)
+      if (!held) return await this.executeUnbudgeted(agentId, prompt, options, executor)
+      let result: ExternalAgentResult | undefined
+      try {
+        result = await this.executeUnbudgeted(
+          agentId,
+          prompt,
+          held.options,
+          executor,
+          held.evidence
+        )
+        return result
+      } finally {
+        await held.finish(result)
+      }
+    } catch (error) {
+      // Nothing was ever sent, so there is no executor to wait for.
+      if (!executor.dispatched) executor.confirm()
+      throw error
     }
   }
 
   private async executeUnbudgeted(
     agentId: string,
     prompt: string,
-    options?: PermissionBoundExternalExecutionOptions,
-    onExecutorStopped?: () => void,
+    options: PermissionBoundExternalExecutionOptions | undefined,
+    executor: ExecutorStopReport,
     evidence?: ExternalBudgetEvidence
   ): Promise<ExternalAgentResult> {
     assertExternalAgentContentSafety(prompt, options)
@@ -6112,7 +6399,7 @@ export class ExternalAgentManager {
           isolated.agentId,
           prompt,
           isolated.options,
-          onExecutorStopped,
+          executor,
           evidence
         )
       } finally {
@@ -6126,7 +6413,7 @@ export class ExternalAgentManager {
           pooled.agentId,
           prompt,
           pooled.options,
-          onExecutorStopped,
+          executor,
           evidence
         )
       } finally {
@@ -6150,7 +6437,7 @@ export class ExternalAgentManager {
             gateway.agentId,
             prompt,
             bindPersonalEgressOptions(gateway.options ?? {}, personalContext),
-            onExecutorStopped
+            executor
           )
           if (result.success) gateway.recordResult(result.finalResponse)
           return {
@@ -6171,7 +6458,7 @@ export class ExternalAgentManager {
           agentId,
           prompt,
           bindPersonalEgressOptions(scoped.options ?? {}, personalContext),
-          onExecutorStopped
+          executor
         )
       } finally {
         releaseScope()
@@ -6185,151 +6472,30 @@ export class ExternalAgentManager {
   private async executePrepared(
     agentId: string,
     prompt: string,
-    options?: PermissionBoundExternalExecutionOptions,
-    onExecutorStopped?: () => void
+    requested: PermissionBoundExternalExecutionOptions | undefined,
+    executor: ExecutorStopReport
   ): Promise<ExternalAgentResult> {
-    const adapter = this.adapters.get(agentId)
-    const instance = this.instances.get(agentId)
+    const opened = await this.openTurn(agentId, requested)
+    const { adapter, instance, options, promptOptions, run, session } = opened
 
-    if (!adapter || !instance) {
-      throw new Error(`Agent not found: ${agentId}`)
-    }
-
-    if (!adapter.isConnected()) {
-      if (options?.cogniaModel === null && instance.config.cogniaModel)
-        await this.connectAdapter(agentId)
-      else await this.connect(agentId)
-    }
-
-    const retainedSource = options?.sessionId
-      ? this.sessionContentPolicies.get(adapter)?.get(options.sessionId)?.personalSource
-      : undefined
-    const suppliedSource = personalEgressOptionsSource(options)
-    const personalSource =
-      retainedSource && suppliedSource
-        ? bindPersonalOperationSources({}, [retainedSource, suppliedSource])
-        : (suppliedSource ?? retainedSource)
-    options = enforceExternalPermissionCeiling(
-      options,
-      instance.config.protocol,
-      instance.capabilities,
-      instance.config.defaultPermissionMode,
-      this.getAgentCapabilityProfile(agentId)
-    )
-    if (personalSource && options) bindPersonalEgressOptions(options, personalSource)
-
-    this.updateInstanceState(agentId, instance, { status: "executing" })
-    instance.stats.totalExecutions++
-    const startTime = Date.now()
-
-    // Everything before the trace bridge exists still happens INSIDE a turn the
-    // caller is waiting on, and a throw here used to escape all of the failure
-    // bookkeeping below: the instance stayed `executing` forever, its row kept
-    // a spinner, and the next turn was measured against a run that had already
-    // died. Preparing the session is now accounted for like the turn it is part
-    // of. A refused model (see `applyModelToSession`) is the case that made this
-    // reachable in practice.
-    let session: ExternalAgentSession
-    try {
-      session = await this.resolveExecutionSession(adapter, instance, options)
-
-      const effectivePermissionMode = this.resolveEffectivePermissionMode(
-        instance,
-        options?.permissionMode
-      )
-      if (
-        options?.permissionCeiling &&
-        effectivePermissionMode &&
-        session.permissionMode !== effectivePermissionMode &&
-        !adapter.setSessionMode &&
-        !appliesPermissionModeAtPrompt(instance.config.protocol)
-      )
-        throw new Error("External agent cannot apply the permission ceiling to this session")
-      if (
-        effectivePermissionMode &&
-        adapter.setSessionMode &&
-        session.permissionMode !== effectivePermissionMode
-      ) {
-        await adapter.setSessionMode(session.id, effectivePermissionMode)
-      }
-    } catch (error) {
-      this.recordExecutionFailure(instance, agentId, error)
-      // R2B-3: no adapter attempt was started before session prep threw;
-      // confirm stop immediately so the Host does not stall or taint the root.
-      onExecutorStopped?.()
-      throw error
-    }
-
-    let hookCtx!: AgentHookContext
-    let traceBridge!: ReturnType<ExternalAgentManager["createTraceBridge"]>
-    let message!: ExternalAgentMessage
-    let authoritySteps!: ReturnType<typeof externalAuthorityStepGuard>
-    let retryConfig!: ReturnType<ExternalAgentManager["resolveRetryConfig"]>
-    let executionTimeoutMs!: number
-    let maxExecutionRetries!: number
-    try {
-      hookCtx = {
-        credentialContext: personalSource,
-        agentId,
-        agentKind: "external",
-        agentRef: agentId,
-        managedEvents: this.managedEventsByAgent.get(agentId),
-        nativeClaudeSettings: this.nativeClaudeSettingsForConfig(instance.config),
-        sessionId: session.id,
-        cwd: options?.workingDirectory || instance.config.process?.cwd || undefined,
-      }
-      // UserPromptSubmit runs before the agent receives anything: a block ends
-      // the turn here, and added context is part of what it is sent.
-      const admittedPrompt = await this.admitPrompt(agentId, session.id, hookCtx, prompt, options)
-
-      traceBridge = this.createTraceBridge(agentId, instance, session, options)
-      await traceBridge.onStart(admittedPrompt)
-
-      // Create message
-      message = {
-        id: `msg_${Date.now()}`,
-        role: "user",
-        content: promptMessageContent(admittedPrompt, options),
-        timestamp: new Date(),
-      }
-
-      authoritySteps = externalAuthorityStepGuard(options, (reason) =>
-        this.cancelSessionQuietly(agentId, session.id, reason)
-      )
-      retryConfig = this.resolveRetryConfig(instance)
-      executionTimeoutMs = this.resolveExecutionTimeoutMs(instance, options)
-      // Codex owns response retries inside its native turn. A timeout or failed
-      // response does not prove the turn was rejected or that its tools never
-      // ran, so replaying execute() could duplicate accepted work and requests.
-      maxExecutionRetries = protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
-        .ownsExecutionRetries
-        ? 0
-        : retryConfig.maxRetries
-    } catch (error) {
-      // R3-1: no prompt was sent to the adapter before pre-dispatch threw
-      // (e.g. UserPromptSubmit hook block or trace start error); confirm stop
-      // so callers do not stall 2s or taint the root with StopUnproven.
-      onExecutorStopped?.()
-      throw error
-    }
-
-    let activeAttempts = 0
+    let unsettledAttempts = 0
     let executionFinished = false
     let stopReported = false
     const reportStop = async () => {
-      if (!onExecutorStopped || !executionFinished || activeAttempts !== 0 || stopReported) return
-      // WP1 proves ACP terminal/create TOOL groups, not the agent CLI internals.
-      // Successful turn frames account for attempts, never for Host children.
-      // Adapters without an authoritative process read cannot supply proof.
-      if (!adapter.confirmSessionProcessesStopped) return
+      if (!executionFinished || unsettledAttempts !== 0 || stopReported) return
       stopReported = true
       try {
-        await adapter.stopSessionProcesses?.(session.id)
-        if (!(await adapter.confirmSessionProcessesStopped(session.id))) {
-          stopReported = false
-          return
+        // The agent ending its turn is the completion signal (ADR-0255). An
+        // adapter that can read what the turn left running (ACP terminals) has
+        // the last word: a Host child outlives the turn that started it.
+        if (adapter.confirmSessionProcessesStopped) {
+          await adapter.stopSessionProcesses?.(session.id)
+          if (!(await adapter.confirmSessionProcessesStopped(session.id))) {
+            stopReported = false
+            return
+          }
         }
-        onExecutorStopped()
+        executor.confirm()
       } catch (error) {
         stopReported = false
         externalAgentManagerLogger.warn("External session process stop remains unconfirmed", {
@@ -6339,16 +6505,41 @@ export class ExternalAgentManager {
         })
       }
     }
+    let traceBridge: ReturnType<ExternalAgentManager["createTraceBridge"]> | undefined
     try {
+      const { hookCtx, message, ...admitted } = await this.admitTurn(agentId, prompt, opened)
+      traceBridge = admitted.traceBridge
+      const trace = admitted.traceBridge
+      const authoritySteps = externalAuthorityStepGuard(options, (reason) =>
+        this.cancelSessionQuietly(agentId, session.id, reason)
+      )
+      const retryConfig = this.resolveRetryConfig(instance)
+      const executionTimeoutMs = this.resolveExecutionTimeoutMs(instance, options)
+      // Codex owns response retries inside its native turn. A timeout or failed
+      // response does not prove the turn was rejected or that its tools never
+      // ran, so replaying execute() could duplicate accepted work and requests.
+      const maxExecutionRetries = protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
+        .ownsExecutionRetries
+        ? 0
+        : retryConfig.maxRetries
       let result: ExternalAgentResult | null = null
       let lastError: unknown
 
       for (let attempt = 0; attempt <= maxExecutionRetries; attempt++) {
-        if (options?.signal?.aborted) {
-          throw new Error("External agent execution was aborted")
-        }
+        this.assertNotAborted(options)
 
-        let sawExecutionActivity = false
+        // Once the agent has the prompt, sending it again would do its work
+        // twice, however the first attempt went on to fail.
+        let promptAccepted = false
+        // Open from the moment the adapter is handed the prompt until the
+        // attempt is known to have ended at the agent.
+        let attemptOpen = false
+        const settleAttempt = () => {
+          if (!attemptOpen) return
+          attemptOpen = false
+          unsettledAttempts--
+          void reportStop()
+        }
         try {
           if (!adapter.isConnected()) {
             await this.connect(agentId)
@@ -6364,12 +6555,16 @@ export class ExternalAgentManager {
             this.emitEvent(agentId, hookEvent)
             forwardToConsumer(hookEvent)
           }
-          let attemptStopped = false
+          // The agent reported the end of its own turn, successful or not.
+          let agentEndedTurn = false
           // Events in arrival order, each handed to the consumer once the one
           // before it was; a permission request holds the line until its hook
           // decided. Never rejects: every step catches its own failure.
           let deliverToConsumer: Promise<void> = Promise.resolve()
           const forwardToConsumer = (event: ExternalAgentEvent) => {
+            // The caller has its result: what a timed-out agent still sends
+            // belongs to no turn.
+            if (executionFinished) return
             try {
               options?.onEvent?.(event)
             } catch (error) {
@@ -6378,22 +6573,13 @@ export class ExternalAgentManager {
                 error: this.normalizeErrorMessage(error),
               })
             }
-            void traceBridge.onEvent(event)
+            void trace.onEvent(event)
           }
           const wrappedOptions: ExternalAgentExecutionOptions = {
-            ...options,
+            ...promptOptions,
             // BaseProtocolAdapter otherwise answers independently of the
             // queued permission event, before its hooks have decided.
             onPermissionRequest: undefined,
-            ...(protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
-              .passEffectivePermissionMode
-              ? {
-                  permissionMode: this.resolveEffectivePermissionMode(
-                    instance,
-                    options?.permissionMode
-                  ),
-                }
-              : {}),
             onEvent: (event) => {
               void authoritySteps.observe(event)?.catch((error) => {
                 externalAgentManagerLogger.warn("Authority cancellation failed", {
@@ -6401,38 +6587,16 @@ export class ExternalAgentManager {
                   error: this.normalizeErrorMessage(error),
                 })
               })
-              // Adapters can synthesize failed/cancelled terminal frames on
-              // transport loss, before interruption is acknowledged. Positive
-              // completion proves only the turn ended. Host children require
-              // a separate authoritative process read below.
-              if (
-                !attemptStopped &&
-                (!event.sessionId || event.sessionId === session.id) &&
-                ((event.type === "done" && event.success) ||
-                  (event.type === "session_end" && event.reason === "completed"))
-              ) {
-                attemptStopped = true
-                activeAttempts--
-                void reportStop()
+              if (!event.sessionId || event.sessionId === session.id) {
+                if (event.type === "done" ? event.success : endedAs(event, "completed")) {
+                  settleAttempt()
+                } else if (
+                  event.type === "done" ? event.stopReason !== "cancelled" : endedAs(event, "error")
+                ) {
+                  agentEndedTurn = true
+                }
               }
-              if (
-                event.type === "progress" ||
-                event.type === "permission_request" ||
-                event.type === "elicitation_request" ||
-                event.type === "tool_use_start" ||
-                event.type === "tool_use_end" ||
-                event.type === "tool_result" ||
-                event.type === "message_start" ||
-                (event.type === "message_delta" && event.delta.text.length > 0) ||
-                (event.type === "thinking" && event.thinking.length > 0) ||
-                (event.type === "commentary_delta" && event.text.length > 0) ||
-                ((event.type === "done" || event.type === "message_end") &&
-                  (event.tokenUsage?.totalTokens ?? 0) > 0)
-              ) {
-                // Lifecycle, dialog, generation or tool activity proves the turn
-                // was accepted; replay would duplicate work even if transport fails.
-                sawExecutionActivity = true
-              }
+              if (provesPromptAccepted(event)) promptAccepted = true
               // A permission request reaches the consumer only after the
               // blocking PreToolUse hook has decided, exactly as on the
               // streaming path: shown first, it could be approved natively
@@ -6459,6 +6623,9 @@ export class ExternalAgentManager {
                       () => this.stopTurnForUndeliveredDeny(agentId, session.id)
                     )
                     if (gate !== "allowed") return
+                    if (executionFinished) {
+                      throw new Error("The turn ended before this request was decided")
+                    }
                     if (!event.request.hookCheck && options?.onPermissionRequest) {
                       response = await options.onPermissionRequest(event.request)
                     } else {
@@ -6495,18 +6662,39 @@ export class ExternalAgentManager {
           // common case by far.
           const stopAgent = () => this.cancelSessionQuietly(agentId, session.id, "abort")
           const abortSignal = options?.signal
-          if (abortSignal?.aborted) void stopAgent()
-          abortSignal?.addEventListener("abort", stopAgent, { once: true })
+          this.assertNotAborted(options)
           this.gateExecutionContent(adapter, session.id, message, wrappedOptions)
-          activeAttempts++
+          abortSignal?.addEventListener("abort", stopAgent, { once: true })
+          executor.dispatched = true
+          attemptOpen = true
+          unsettledAttempts++
+          const attemptStartedAt = Date.now()
+          const answer = adapter.execute(session.id, message, wrappedOptions)
+          // Read from the answer itself, also when it comes after the deadline.
+          // A failure proves the end only when the agent reported it: adapters
+          // synthesize failed and cancelled endings for a lost connection.
+          void answer.then(
+            (late) => {
+              if (
+                late.success ||
+                (agentEndedTurn &&
+                  adapter.isConnected() &&
+                  !options?.signal?.aborted &&
+                  !this.isNonRetryableDeliveryFailure(late))
+              ) {
+                settleAttempt()
+              }
+            },
+            () => undefined
+          )
           let timedOutAfterDispatch = false
           const attemptResult = await this.withTimeout(
-            adapter.execute(session.id, message, wrappedOptions),
+            answer,
             executionTimeoutMs,
             `External agent execution timed out after ${executionTimeoutMs}ms`,
-            async () => {
+            () => {
               timedOutAfterDispatch = true
-              await this.cancelSessionQuietly(agentId, session.id, "execution timeout")
+              return this.cancelSessionQuietly(agentId, session.id, "execution timeout")
             }
           )
             .catch((timeoutError: unknown) => {
@@ -6517,15 +6705,27 @@ export class ExternalAgentManager {
             })
             .finally(() => abortSignal?.removeEventListener("abort", stopAgent))
           // Hand the consumer every event of this attempt before its result.
-          await deliverToConsumer
+          // The answer is in, so a consumer that hangs past the deadline loses
+          // the rest of the events and not the answer.
+          if (
+            !(await this.finishedWithin(
+              deliverToConsumer,
+              Math.max(1, executionTimeoutMs - (Date.now() - attemptStartedAt))
+            ))
+          ) {
+            externalAgentManagerLogger.warn("External agent events were not delivered in time", {
+              agentId,
+              sessionId: session.id,
+            })
+          }
 
           if (
             !attemptResult.success &&
             !(options?.signal?.aborted ?? false) &&
             attempt < maxExecutionRetries &&
             !authoritySteps.reason &&
-            !sawExecutionActivity &&
-            attemptResult.errorCode !== "turn_delivery_uncertain" &&
+            !promptAccepted &&
+            !this.isNonRetryableDeliveryFailure(attemptResult) &&
             !attemptResult.toolCalls?.length &&
             !attemptResult.messages?.some((message) => message.role === "assistant") &&
             !attemptResult.finalResponse &&
@@ -6537,6 +6737,7 @@ export class ExternalAgentManager {
               retryConfig.retryOnErrors
             )
           ) {
+            settleAttempt()
             const retryDelay = this.computeRetryDelayMs(retryConfig, attempt + 1)
             lastError = new Error(
               attemptResult.error || attemptResult.errorCode || "External agent execution failed"
@@ -6569,7 +6770,7 @@ export class ExternalAgentManager {
           const shouldRetry =
             attempt < maxExecutionRetries &&
             !authoritySteps.reason &&
-            !sawExecutionActivity &&
+            !promptAccepted &&
             this.isRetryableError(error, retryConfig.retryOnErrors) &&
             !(options?.signal?.aborted ?? false)
 
@@ -6577,6 +6778,9 @@ export class ExternalAgentManager {
             throw error
           }
 
+          // Only a prompt the agent never accepted is sent again, so this
+          // attempt left nothing running.
+          settleAttempt()
           const retryDelay = this.computeRetryDelayMs(retryConfig, attempt + 1)
           externalAgentManagerLogger.warn("Retrying external agent execution after error", {
             agentId,
@@ -6603,98 +6807,31 @@ export class ExternalAgentManager {
           : new Error(`External agent execution failed for ${agentId}`)
       }
 
-      await traceBridge.onComplete({
+      await trace.onComplete({
         ...result,
         branchReasonCode: result.success ? "ok" : "execution_failed",
         branchOutcome: result.success ? "external" : "fallback",
       })
 
-      const responseTime = Date.now() - startTime
-      instance.stats.averageResponseTime =
-        (instance.stats.averageResponseTime * (instance.stats.totalExecutions - 1) + responseTime) /
-        instance.stats.totalExecutions
-
-      if (result.success) {
-        instance.stats.successfulExecutions++
-        this.recordLastRun(instance, {
-          terminalOutcome: "ok",
-          branchReasonCode: "ok",
-          branchOutcome: "external",
-          sessionId: result.sessionId || session.id,
-          billedTokensObserved: (result.tokenUsage?.totalTokens ?? 0) > 0,
-          cancelled: false,
-        })
-        this.updateInstanceState(agentId, instance, {
-          status: "ready",
-          lastError: undefined,
-          validity: {
-            executable: true,
-            source: "execution",
-            checkedAt: new Date(),
-            healthStatus: "healthy",
-            lastHealthCheckAt: new Date(),
-          },
-          branchReasonCode: "ok",
-          branchReason: "External agent execution completed",
-        })
-      } else {
-        const stillConnected = adapter.isConnected()
-        const cancelledOrRefused =
-          options?.signal?.aborted === true ||
-          result.stopReason === "cancelled" ||
-          result.stopReason === "refusal" ||
-          /cancelled|canceled|aborted|refusal/i.test(result.error ?? "")
-        if (!cancelledOrRefused) {
-          instance.stats.failedExecutions++
-        }
-        this.recordLastRun(instance, {
-          terminalOutcome: "error",
-          branchReasonCode: "execution_failed",
-          branchOutcome: "fallback",
-          sessionId: result.sessionId || session.id,
-          diagnosticText: result.error ?? "External agent execution failed",
-          ...(cancelledOrRefused ? { cancelled: true } : {}),
-        })
-        this.updateInstanceState(agentId, instance, {
-          status: stillConnected ? "ready" : "failed",
-          lastError: cancelledOrRefused
-            ? undefined
-            : (result.error ?? "External agent execution failed"),
-          validity: stillConnected
-            ? {
-                executable: true,
-                source: "execution",
-                checkedAt: new Date(),
-                healthStatus: "healthy",
-                lastHealthCheckAt: new Date(),
-                blockingReasonCode: undefined,
-                blockingReason: undefined,
-              }
-            : {
-                executable: false,
-                source: "execution",
-                checkedAt: new Date(),
-                blockingReasonCode: "execution_failed",
-                blockingReason: result.error ?? "External agent execution failed",
-              },
-          branchReasonCode: "execution_failed",
-          branchReason: result.error ?? "External agent execution failed",
-        })
-      }
-
-      // Update stats
+      const sessionId = result.sessionId || session.id
+      this.settleRun(run, adapter, {
+        success: result.success,
+        sessionId,
+        error: result.error,
+        stopReason: result.stopReason,
+        tokenUsage: result.tokenUsage,
+        aborted: options?.signal?.aborted === true,
+        billedTokensObserved: (result.tokenUsage?.totalTokens ?? 0) > 0,
+      })
       instance.tools = adapter.tools ?? instance.tools
-      const latestSession = adapter.getSession?.(result.sessionId || session.id)
+      const latestSession = adapter.getSession?.(sessionId)
       if (latestSession) {
         instance.sessions.set(latestSession.id, latestSession)
       }
-      if (result.tokenUsage) {
-        instance.stats.totalTokensUsed += result.tokenUsage.totalTokens
-      }
       return result
     } catch (error) {
-      const { timeout } = this.recordExecutionFailure(instance, agentId, error)
-      await traceBridge.onError(
+      const { timeout } = this.recordExecutionFailure(run, error)
+      await traceBridge?.onError(
         Object.assign(error instanceof Error ? error : new Error(String(error)), {
           branchReasonCode: timeout ? "external_unavailable" : "execution_failed",
           branchOutcome: "fallback",
@@ -7390,77 +7527,105 @@ export class ExternalAgentManager {
   }
 
   /**
-   * Perform health check on all connected agents
+   * Perform health check on all connected agents.
+   *
+   * An agent that is slow to answer holds up neither the others nor the next
+   * round: it is asked once and left out until it has answered.
    */
   async performHealthCheck(): Promise<void> {
-    for (const [agentId, adapter] of this.adapters) {
-      const instance = this.instances.get(agentId)
-      if (!instance || instance.connectionStatus !== "connected") continue
-
-      const policy = protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
-      if (
-        policy.deferredServiceStartup &&
-        !instance.config.network?.endpoint &&
-        adapter.getSessions().length === 0
-      ) {
-        // Service/bridge is not launched until the first session; keep health
-        // honestly "unknown" instead of claiming "healthy" without a live probe.
-        continue
-      }
-
-      let attemptedReconnect = false
-      try {
-        const healthy = await adapter.healthCheck()
-        const authoritative = policy.authoritativeSessions?.(adapter)
-        if (authoritative) {
-          for (const sessionId of instance.sessions.keys()) {
-            if (!adapter.getSession(sessionId)) instance.sessions.delete(sessionId)
-          }
-        }
-        this.updateInstanceState(agentId, instance, {
-          validity: {
-            source: "health",
-            checkedAt: new Date(),
-            executable: healthy,
-            healthStatus: healthy ? "healthy" : "unhealthy",
-            lastHealthCheckAt: new Date(),
-            blockingReasonCode: healthy ? undefined : "health_check_failed",
-            blockingReason: healthy ? undefined : "External agent health check failed",
-          },
-          branchReasonCode: healthy ? "ok" : "health_check_failed",
-          branchReason: healthy
-            ? "External agent health check succeeded"
-            : "External agent health check failed",
-        })
-        if (!healthy && this.config.autoReconnect) {
-          externalAgentManagerLogger.warn("External agent unhealthy, reconnecting", {
+    await runWithConcurrency(
+      [...this.adapters.keys()],
+      MAX_CONCURRENT_HEALTH_PROBES,
+      async (agentId) => {
+        try {
+          await this.probeHealth(agentId)
+        } catch (error) {
+          externalAgentManagerLogger.warn("External agent could not be reconnected", {
             agentId,
+            error: this.normalizeErrorMessage(error),
           })
-          attemptedReconnect = true
-          await this.reconnect(agentId)
         }
-      } catch (error) {
-        externalAgentManagerLogger.error("External agent health check failed", error, {
-          agentId,
-        })
-        this.updateInstanceState(agentId, instance, {
-          validity: {
-            source: "health",
-            checkedAt: new Date(),
-            executable: false,
-            healthStatus: "unhealthy",
-            lastHealthCheckAt: new Date(),
-            blockingReasonCode: "health_check_failed",
-            blockingReason: this.normalizeErrorMessage(error),
-          },
-          branchReasonCode: "health_check_failed",
-          branchReason: this.normalizeErrorMessage(error),
-        })
-        if (this.config.autoReconnect && !attemptedReconnect) {
-          await this.reconnect(agentId)
-        }
+      }
+    )
+  }
+
+  private async probeHealth(agentId: string): Promise<void> {
+    const adapter = this.adapters.get(agentId)
+    const instance = this.instances.get(agentId)
+    if (!adapter || !instance || instance.connectionStatus !== "connected") return
+    // Service/bridge is not launched until the first session; keep health
+    // honestly "unknown" instead of claiming "healthy" without a live probe.
+    if (this.startsOnFirstSession(adapter, instance)) return
+    if (this.healthProbes.has(instance)) return
+    this.healthProbes.add(instance)
+
+    let healthy = false
+    let failure: string | undefined
+    try {
+      healthy = await adapter.healthCheck()
+    } catch (error) {
+      externalAgentManagerLogger.error("External agent health check failed", error, { agentId })
+      failure = this.normalizeErrorMessage(error)
+    } finally {
+      this.healthProbes.delete(instance)
+    }
+    // Disconnected, removed or replaced while it was being asked: the answer
+    // is about a connection that no longer exists.
+    if (
+      this.instances.get(agentId) !== instance ||
+      this.adapters.get(agentId) !== adapter ||
+      instance.connectionStatus !== "connected"
+    ) {
+      return
+    }
+
+    if (
+      failure === undefined &&
+      protocolAdapterRegistry
+        .runtimePolicy(instance.config.protocol)
+        .authoritativeSessions?.(adapter)
+    ) {
+      for (const sessionId of instance.sessions.keys()) {
+        if (!adapter.getSession(sessionId)) instance.sessions.delete(sessionId)
       }
     }
+    this.recordHealth(agentId, instance, healthy, failure)
+    if (!healthy && this.config.autoReconnect) {
+      externalAgentManagerLogger.warn("External agent unhealthy, reconnecting", { agentId })
+      await this.reconnect(agentId)
+    }
+  }
+
+  private startsOnFirstSession(adapter: ProtocolAdapter, instance: ExternalAgentInstance): boolean {
+    const { deferredServiceStartup } = protocolAdapterRegistry.runtimePolicy(
+      instance.config.protocol
+    )
+    return Boolean(
+      deferredServiceStartup &&
+      !instance.config.network?.endpoint &&
+      adapter.getSessions().length === 0
+    )
+  }
+
+  private recordHealth(
+    agentId: string,
+    instance: ExternalAgentInstance,
+    healthy: boolean,
+    failure = "External agent health check failed"
+  ): void {
+    this.updateInstanceState(agentId, instance, {
+      validity: {
+        source: "health",
+        checkedAt: new Date(),
+        executable: healthy,
+        healthStatus: healthy ? "healthy" : "unhealthy",
+        lastHealthCheckAt: new Date(),
+        blockingReasonCode: healthy ? undefined : "health_check_failed",
+        blockingReason: healthy ? undefined : failure,
+      },
+      branchReasonCode: healthy ? "ok" : "health_check_failed",
+      branchReason: healthy ? "External agent health check succeeded" : failure,
+    })
   }
 
   /**
@@ -7471,15 +7636,7 @@ export class ExternalAgentManager {
     const instance = this.instances.get(agentId)
     if (!adapter) return false
 
-    const policy = instance
-      ? protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
-      : undefined
-    if (
-      instance &&
-      policy?.deferredServiceStartup &&
-      !instance.config.network?.endpoint &&
-      adapter.getSessions().length === 0
-    ) {
+    if (instance && this.startsOnFirstSession(adapter, instance)) {
       this.updateInstanceState(agentId, instance, {
         validity: {
           source: "health",
@@ -7495,44 +7652,17 @@ export class ExternalAgentManager {
       return false
     }
 
+    let healthy = false
+    let failure: string | undefined
     try {
-      const healthy = await adapter.healthCheck()
-      if (instance) {
-        this.updateInstanceState(agentId, instance, {
-          validity: {
-            source: "health",
-            checkedAt: new Date(),
-            executable: healthy,
-            healthStatus: healthy ? "healthy" : "unhealthy",
-            lastHealthCheckAt: new Date(),
-            blockingReasonCode: healthy ? undefined : "health_check_failed",
-            blockingReason: healthy ? undefined : "External agent health check failed",
-          },
-          branchReasonCode: healthy ? "ok" : "health_check_failed",
-          branchReason: healthy
-            ? "External agent health check succeeded"
-            : "External agent health check failed",
-        })
-      }
-      return healthy
+      healthy = await adapter.healthCheck()
     } catch (error) {
-      if (instance) {
-        this.updateInstanceState(agentId, instance, {
-          validity: {
-            source: "health",
-            checkedAt: new Date(),
-            executable: false,
-            healthStatus: "unhealthy",
-            lastHealthCheckAt: new Date(),
-            blockingReasonCode: "health_check_failed",
-            blockingReason: this.normalizeErrorMessage(error),
-          },
-          branchReasonCode: "health_check_failed",
-          branchReason: this.normalizeErrorMessage(error),
-        })
-      }
-      return false
+      failure = this.normalizeErrorMessage(error)
     }
+    if (instance && this.instances.get(agentId) === instance) {
+      this.recordHealth(agentId, instance, healthy, failure)
+    }
+    return healthy
   }
 
   // ============================================================================

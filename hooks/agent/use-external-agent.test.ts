@@ -33,13 +33,9 @@ jest.mock("@cognia/logging", () => {
   }
 })
 
-// Removing an agent moves the threads that ran on it back to the builtin lane
-// on their rows. The row write is `lib/db/sessions`' own; here it is observed,
-// so this suite opens no database before the R10 case installs its own.
-const releaseSessions = jest.fn(async (..._args: unknown[]) => [] as string[])
-jest.mock("@/lib/db/sessions", () => ({
-  ...jest.requireActual("@/lib/db/sessions"),
-  releaseSessionsFromExternalAgent: (...args: unknown[]) => releaseSessions(...args),
+const forgetNativeSession = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/ai/agent/external/session/forget-native-session", () => ({
+  forgetNativeSession: (...args: unknown[]) => forgetNativeSession(...args),
 }))
 
 const dispatchConnect = jest.fn()
@@ -57,23 +53,10 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   }),
 }))
 
-const normalizeMock = jest.fn((...args: unknown[]) => {
-  const input = args[0]
-  return {
-    protocol: (input as { protocol?: string })?.protocol ?? "acp",
-    transport: (input as { transport?: string })?.transport ?? "stdio",
-    metadata: (input as { metadata?: unknown })?.metadata,
-  }
-})
-const isExecutableMock = jest.fn().mockReturnValue(true)
 const getBlockReasonMock = jest.fn().mockReturnValue(null)
-const getBlockMock = jest.fn().mockReturnValue(null)
 
 jest.mock("@/lib/ai/agent/external/config/config-normalizer", () => ({
-  normalizeExternalAgentConfigInput: (...args: unknown[]) => normalizeMock(...args),
-  isExternalAgentExecutable: (...args: unknown[]) => isExecutableMock(...args),
   getExternalAgentExecutionBlockReason: (...args: unknown[]) => getBlockReasonMock(...args),
-  getExternalAgentExecutionBlock: (...args: unknown[]) => getBlockMock(...args),
 }))
 
 const isUnsupportedForMethodMock = jest.fn().mockReturnValue(false)
@@ -109,14 +92,8 @@ const storeStateRef: { current: StoreState } = {
     defaultPermissionMode: "default",
   },
 }
-const storeAddAgent = jest.fn((cfg: { id: string; name: string; protocol: string }) => {
-  storeStateRef.current.agents[cfg.id] = cfg
-  return cfg.id
-})
-const storeRemoveAgent = jest.fn((id: string) => {
-  delete storeStateRef.current.agents[id]
-  delete storeStateRef.current.connectionStatus[id]
-})
+const storeAddAgent = jest.fn()
+const storeRemoveAgent = jest.fn()
 const storeSetConnectionStatus = jest.fn((id: string, status: string) => {
   storeStateRef.current.connectionStatus[id] = status
 })
@@ -310,6 +287,12 @@ function makeManager(): FakeManager {
   }
 }
 
+const createConfig = jest.fn()
+const removeConfig = jest.fn()
+jest.mock("@/lib/ai/agent/external/lifecycle/service", () => ({
+  getExternalAgentLifecycleService: async () => ({ createConfig, removeConfig }),
+}))
+
 jest.mock("@/lib/ai/agent/external/manager", () => ({
   getExternalAgentManager: () => fakeManager,
 }))
@@ -338,10 +321,7 @@ beforeEach(() => {
   storeGetBenchmarkCapabilities.mockClear()
   storeSetActiveAgent.mockClear()
   storeUpdateAgent.mockClear()
-  normalizeMock.mockClear()
-  isExecutableMock.mockReset().mockReturnValue(true)
   getBlockReasonMock.mockReset().mockReturnValue(null)
-  getBlockMock.mockReset().mockReturnValue(null)
   isUnsupportedForMethodMock.mockReset().mockReturnValue(false)
   fakeManager = makeManager()
   logError.mockClear()
@@ -595,58 +575,33 @@ describe("useExternalAgent core actions", () => {
     expect(storeSetActiveAgent).toHaveBeenCalledWith("a1")
   })
 
-  it("addAgent: success path forwards to manager", async () => {
-    fakeManager.addAgent.mockResolvedValueOnce({
-      config: { id: "a1", name: "A1", protocol: "acp" },
-      connectionStatus: "connected",
-      validity: undefined,
-    })
+  it("addAgent: creates through the lifecycle service and answers what became of it", async () => {
+    const activation = { state: "connect-failed" as const, reason: "spawn ENOENT" }
+    createConfig.mockResolvedValueOnce({ id: "a1", activation })
     const { result } = renderHook(() => useExternalAgent())
     await flush()
+    const input = { name: "A1", protocol: "acp", transport: "stdio" } as const
     let added: unknown
     await act(async () => {
-      added = await result.current.addAgent({
-        id: "a1",
-        name: "A1",
-        protocol: "acp",
-      } as never)
+      added = await result.current.addAgent(input)
     })
-    expect(added).toMatchObject({ connectionStatus: "connected" })
-    expect(fakeManager.addAgent).toHaveBeenCalled()
-  })
-
-  it("addAgent: short-circuits non-executable configs and surfaces blockingReason", async () => {
-    isExecutableMock.mockReturnValue(false)
-    getBlockMock.mockReturnValue({ code: "missing-binary", reason: "needs cli" })
-    const { result } = renderHook(() => useExternalAgent())
-    await flush()
-    let added: unknown
-    await act(async () => {
-      added = await result.current.addAgent({
-        id: "blocked",
-        name: "B",
-        protocol: "acp",
-      } as never)
-    })
+    expect(createConfig).toHaveBeenCalledWith(input)
+    // Saved, so a caller must not offer to add it a second time.
+    expect(added).toEqual(activation)
+    expect(result.current.error).toBeNull()
+    // One path: nothing is written or registered beside the service.
+    expect(storeAddAgent).not.toHaveBeenCalled()
     expect(fakeManager.addAgent).not.toHaveBeenCalled()
-    expect(storeSetAgentValidity).toHaveBeenCalled()
-    expect((added as { config: { id: string } }).config.id).toBe("blocked")
   })
 
-  it("addAgent: rethrows manager errors", async () => {
-    fakeManager.addAgent.mockRejectedValueOnce(new Error("boom"))
+  it("addAgent: rejects when nothing was saved", async () => {
+    createConfig.mockRejectedValueOnce(new Error("boom"))
     const { result } = renderHook(() => useExternalAgent())
     await flush()
     await act(async () => {
-      try {
-        await result.current.addAgent({
-          id: "x",
-          name: "X",
-          protocol: "acp",
-        } as never)
-      } catch (err) {
-        expect((err as Error).message).toBe("boom")
-      }
+      await expect(
+        result.current.addAgent({ name: "X", protocol: "acp", transport: "stdio" })
+      ).rejects.toThrow("boom")
     })
     await flush()
     expect(result.current.error).toBe("boom")
@@ -719,51 +674,20 @@ describe("useExternalAgent core actions", () => {
     expect(storeSetConnectionStatus).toHaveBeenCalledWith("a1", "error")
   })
 
-  it("removeAgent: clears active session when removing the active agent", async () => {
+  it("removeAgent: removes through the lifecycle service and answers what is left", async () => {
     seedAgent("a1")
-    fakeManager.getAgent.mockReturnValue({
-      config: { id: "a1", name: "A1", protocol: "acp" },
-    })
+    const left = { configId: "a1", name: "A1", requestedAt: "now", remaining: ["credentials"] }
+    removeConfig.mockResolvedValueOnce(left)
     const { result } = renderHook(() => useExternalAgent())
     await flush()
+    let answer: unknown
     await act(async () => {
-      await result.current.removeAgent("a1")
+      answer = await result.current.removeAgent("a1")
     })
-    expect(fakeManager.removeAgent).toHaveBeenCalledWith("a1")
-    expect(storeSetActiveAgent).toHaveBeenCalledWith(null)
-  })
-
-  // A deleted agent must not survive as an id in the store chat dispatch reads,
-  // or the next external turn is handed a record that no longer exists.
-  it("removeAgent drops the runtime store's dangling selection", async () => {
-    seedAgent("a1")
-    fakeManager.getAgent.mockReturnValue({ config: { id: "a1", name: "A1", protocol: "acp" } })
-    useAgentRuntimeStore.getState().setRuntimeRef({ kind: "external", agentId: "a1" })
-    const { result } = renderHook(() => useExternalAgent())
-    await flush()
-    await act(async () => {
-      await result.current.removeAgent("a1")
-    })
-    expect(useAgentRuntimeStore.getState().runtimeRef).toEqual({
-      kind: "builtin",
-      engine: "claude-agent-sdk",
-    })
-    expect(releaseSessions).toHaveBeenCalledWith("a1", {
-      kind: "builtin",
-      engine: "claude-agent-sdk",
-    })
-  })
-
-  it("removeAgent leaves a selection that names a different agent", async () => {
-    seedAgent("a1")
-    fakeManager.getAgent.mockReturnValue({ config: { id: "a1", name: "A1", protocol: "acp" } })
-    useAgentRuntimeStore.getState().setRuntimeRef({ kind: "external", agentId: "a2" })
-    const { result } = renderHook(() => useExternalAgent())
-    await flush()
-    await act(async () => {
-      await result.current.removeAgent("a1")
-    })
-    expect(useAgentRuntimeStore.getState().runtimeRef).toEqual({ kind: "external", agentId: "a2" })
+    expect(removeConfig).toHaveBeenCalledWith("a1")
+    expect(answer).toBe(left)
+    expect(storeRemoveAgent).not.toHaveBeenCalled()
+    expect(fakeManager.removeAgent).not.toHaveBeenCalled()
   })
 
   it("createSession requires an active agent", async () => {
@@ -811,7 +735,116 @@ describe("useExternalAgent core actions", () => {
       await result.current.deleteSession("sess-1")
     })
     expect(fakeManager.deleteSession).toHaveBeenLastCalledWith("a1", "sess-1")
+    expect(forgetNativeSession).toHaveBeenLastCalledWith(["a1"], "sess-1")
     expect(result.current.activeSession).toBeNull()
+  })
+
+  describe("an answer that arrives after the agent was left (EA14)", () => {
+    type SessionOperation = "createSession" | "forkSession" | "cloneSession" | "resumeSession"
+    const operations: Array<[SessionOperation, string[]]> = [
+      ["createSession", []],
+      ["forkSession", ["a-session"]],
+      ["cloneSession", ["a-session"]],
+      ["resumeSession", ["a-session"]],
+    ]
+
+    async function leaveWhile(
+      operation: [SessionOperation, string[]],
+      answer: { ok: true } | { ok: false },
+      path: string[]
+    ) {
+      seedAgent("b1")
+      seedAgent("a1")
+      const [name, args] = operation
+      let settle!: () => void
+      fakeManager[name].mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            settle = () =>
+              answer.ok ? resolve({ id: "a-late", agentId: "a1" }) : reject(new Error("a1 refused"))
+          })
+      )
+      const { result, rerender } = renderHook(() => useExternalAgent())
+      await flush()
+      let late!: Promise<unknown>
+      await act(async () => {
+        late = (result.current[name] as (...values: unknown[]) => Promise<unknown>)(...args)
+        late.catch(() => undefined)
+      })
+      for (const agentId of path) {
+        storeStateRef.current.activeAgentId = agentId
+        rerender()
+        await flush()
+      }
+      await act(async () => {
+        settle()
+        await late.catch(() => undefined)
+      })
+      return result
+    }
+
+    it.each(operations)("%s binds nothing to the agent selected now", async (...operation) => {
+      const result = await leaveWhile(operation, { ok: true }, ["b1"])
+      expect(result.current.activeAgentId).toBe("b1")
+      expect(result.current.activeSession).toBeNull()
+      await act(async () => {
+        await result.current.execute("/status")
+      })
+      expect(fakeManager.execute).toHaveBeenLastCalledWith(
+        "b1",
+        "/status",
+        expect.objectContaining({ sessionId: undefined })
+      )
+    })
+
+    it.each(operations)("%s stays unbound after coming back", async (...operation) => {
+      const result = await leaveWhile(operation, { ok: true }, ["b1", "a1"])
+      expect(result.current.activeAgentId).toBe("a1")
+      expect(result.current.activeSession).toBeNull()
+    })
+
+    it.each(operations)(
+      "%s does not report its failure as the new agent's",
+      async (...operation) => {
+        const result = await leaveWhile(operation, { ok: false }, ["b1"])
+        expect(result.current.error).toBeNull()
+      }
+    )
+
+    it("a turn does not hand its session to the next agent's command", async () => {
+      seedAgent("b1")
+      seedAgent("a1")
+      let finish!: () => void
+      fakeManager.execute.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve({ success: true, sessionId: "a-turn", finalResponse: "" })
+          })
+      )
+      fakeManager.getSession.mockReturnValue({ id: "a-turn", agentId: "a1" })
+      const { result, rerender } = renderHook(() => useExternalAgent())
+      await flush()
+      let turn!: Promise<unknown>
+      await act(async () => {
+        turn = result.current.execute("work")
+      })
+      storeStateRef.current.activeAgentId = "b1"
+      rerender()
+      await flush()
+      await act(async () => {
+        finish()
+        await turn
+      })
+      expect(result.current.activeSession).toBeNull()
+      await act(async () => {
+        await result.current.execute("/status")
+      })
+      expect(fakeManager.execute).toHaveBeenLastCalledWith(
+        "b1",
+        "/status",
+        expect.objectContaining({ sessionId: undefined })
+      )
+    })
   })
 
   it("rejects unsupported native deletion without locally closing history", async () => {
@@ -1098,6 +1131,35 @@ describe("useExternalAgent core actions", () => {
     act(() =>
       listener?.({ type: "done", sessionId: "sess-1", delivery: "out_of_band", success: true })
     )
+    expect(result.current.isExecuting).toBe(false)
+  })
+
+  it("a turn the agent runs on its own does not end the one the chat is running", async () => {
+    seedAgent("a1")
+    let listener: ((event: Record<string, unknown>) => void) | undefined
+    fakeManager.addEventListener.mockImplementation((_id, callback) => {
+      listener = callback
+      return () => undefined
+    })
+    fakeManager.getSession.mockReturnValue({ id: "sess-1", agentId: "a1" })
+    const scope = { agentId: "a1", sessionId: "sess-1" }
+    const { result } = renderHook(() => useExternalAgent(scope))
+    await flush()
+    await flush()
+    expect(result.current.activeSession?.id).toBe("sess-1")
+    const emit = (event: Record<string, unknown>) =>
+      act(() => listener?.({ sessionId: "sess-1", ...event }))
+
+    emit({ type: "session_start" })
+    emit({ type: "session_start", delivery: "out_of_band" })
+    emit({ type: "done", success: true, delivery: "out_of_band" })
+    expect(result.current.isExecuting).toBe(true)
+
+    emit({ type: "session_start", delivery: "out_of_band" })
+    emit({ type: "done", success: true })
+    // The one still running on its own is shown once the chat's has ended.
+    expect(result.current.isExecuting).toBe(true)
+    emit({ type: "done", success: true, delivery: "out_of_band" })
     expect(result.current.isExecuting).toBe(false)
   })
 

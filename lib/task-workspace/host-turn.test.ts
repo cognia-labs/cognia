@@ -204,3 +204,72 @@ it("supports abort() and reports executorStopUnproven when stop proof is not con
     jest.useRealTimers()
   }
 })
+
+it.each([
+  {
+    kind: "single workspace",
+    input: { observeInPlace: true },
+    opened: [
+      {
+        taskId: "task",
+        runId: "run-late",
+        executionRoot: "/source",
+        isolationKind: "observed",
+      },
+    ],
+    settle: "task_workspace_settle",
+    target: { runId: "run-late" },
+    settled: [],
+  },
+  {
+    kind: "workspace bundle",
+    input: { executorStopRequired: true },
+    opened: [
+      { bundleId: "bundle" },
+      {
+        bundleTurnId: "turn-late",
+        primaryAlias: "/worktree",
+        runs: [{ run: { taskId: "task", runId: "run-late", executionRoot: "/worktree" } }],
+      },
+    ],
+    settle: "task_workspace_bundle_turn_settle",
+    target: { bundleTurnId: "turn-late" },
+    settled: { resources: [] },
+  },
+])(
+  "keeps a $kind locked until the agent is proved gone, however late the proof comes",
+  async ({ input, opened, settle, target, settled }) => {
+    jest.useFakeTimers()
+    try {
+      const call = jest.fn()
+      for (const answer of opened) call.mockResolvedValueOnce(answer)
+      call.mockResolvedValue(settled)
+      const lease = await openHostTaskWorkspaceTurn(
+        {
+          runId: "run-late",
+          chatSessionId: "chat-late",
+          agentId: "agent",
+          workingDirectory: "/source",
+          ...input,
+        },
+        { call }
+      )
+      let stopped!: () => void
+      const done = lease.settle("ready", new Promise<void>((resolve) => (stopped = resolve)))
+      await jest.advanceTimersByTimeAsync(2_500)
+      await done
+      const settles = () => call.mock.calls.filter(([command]) => command === settle)
+      expect(settles()).toEqual([
+        [settle, { ...target, finalState: "ready", executorStopUnproven: true }],
+      ])
+      stopped()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(settles()).toEqual([
+        [settle, { ...target, finalState: "ready", executorStopUnproven: true }],
+        [settle, { ...target, finalState: "ready", executorStopUnproven: false }],
+      ])
+    } finally {
+      jest.useRealTimers()
+    }
+  }
+)

@@ -29,7 +29,7 @@ import {
   externalTurnPrompt,
   executePersonalExternalTurn,
   redirectSendToBundleAliases,
-  resolveNativeExternalSessionId,
+  resolveNativeTurnTarget,
   createExternalIdleEventConsumer,
 } from "./agent-chat-turn-helpers"
 
@@ -275,34 +275,62 @@ describe("native external session continuation", () => {
     })
   })
 
-  it("continues the selected fork instead of the original tool-host session", () => {
-    useAgentRuntimeStore
-      .getState()
-      .setSessionExternalLink("chat", { agentId: "pi", sessionId: "forked-native" })
-    expect(
-      resolveNativeExternalSessionId("chat", "pi", {
-        agentId: "pi",
-        nativeSessionId: "original-native",
-      })
-    ).toBe("forked-native")
+  const link = (sessionId: string, agentId = "pi") =>
+    useAgentRuntimeStore.getState().setSessionExternalLink("chat", { agentId, sessionId })
+  const resolve = (
+    input: Partial<Parameters<typeof resolveNativeTurnTarget>[0]> = {}
+  ): ReturnType<typeof resolveNativeTurnTarget> =>
+    resolveNativeTurnTarget({
+      chatSessionId: "chat",
+      agentId: "pi",
+      canResume: async () => true,
+      ...input,
+    })
+  const hosted = { agentId: "pi", nativeSessionId: "original-native" }
+
+  it("continues the selected fork, whatever older bindings say", async () => {
+    link("forked-native")
+    await expect(
+      resolve({ hosted, open: "opened", stored: "stored", imported: "imported" })
+    ).resolves.toEqual({ sessionId: "forked-native", imported: false })
   })
 
-  it("retains the native lane when the most recent link names a gateway task", () => {
-    useAgentRuntimeStore
-      .getState()
-      .setSessionExternalLink("chat", { agentId: "pi", sessionId: "cognia-gateway:task:session" })
-    expect(
-      resolveNativeExternalSessionId("chat", "pi", {
-        agentId: "pi",
-        nativeSessionId: "original-native",
-      })
-    ).toBe("original-native")
-    expect(
-      resolveNativeExternalSessionId("chat", "codex", {
-        agentId: "pi",
-        nativeSessionId: "original-native",
-      })
-    ).toBeUndefined()
+  it("falls back through the tool host, the open session, the stored one and the import", async () => {
+    link("cognia-gateway:task:session")
+    const rest = { open: "opened", stored: "stored", imported: "imported" }
+    await expect(resolve({ hosted, ...rest })).resolves.toMatchObject({
+      sessionId: "original-native",
+    })
+    await expect(
+      resolve({ hosted: { ...hosted, agentId: "codex" }, ...rest })
+    ).resolves.toMatchObject({ sessionId: "opened" })
+    await expect(resolve({ ...rest, open: undefined })).resolves.toMatchObject({
+      sessionId: "stored",
+      imported: false,
+    })
+    await expect(resolve({ imported: "imported" })).resolves.toEqual({
+      sessionId: "imported",
+      imported: true,
+    })
+    await expect(resolve({ stored: "cognia-gateway:task:session" })).resolves.toEqual({
+      imported: false,
+    })
+  })
+
+  it("still counts as the import once a turn has stored its session", async () => {
+    await expect(resolve({ stored: "imported", imported: "imported" })).resolves.toEqual({
+      sessionId: "imported",
+      imported: true,
+    })
+  })
+
+  it("answers none when that session is gone, instead of an older one", async () => {
+    link("deleted")
+    const canResume = jest.fn(async (id: string) => id !== "deleted")
+    await expect(
+      resolve({ hosted, stored: "stored", imported: "imported", canResume })
+    ).resolves.toEqual({ imported: false })
+    expect(canResume.mock.calls).toEqual([["deleted", "live"]])
   })
 })
 

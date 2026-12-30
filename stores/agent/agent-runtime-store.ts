@@ -401,10 +401,21 @@ export function externalSessionLinkForSession(
   return selectExternalSessionLinkForSession(useAgentRuntimeStore.getState(), sessionId)
 }
 
+/**
+ * The native session controls for a conversation act on: the live link, else
+ * `stored`, the one its row remembers. Either has to belong to the runtime the
+ * conversation is on now. The row keeps the last agent's session until another
+ * agent answers, and undoing or forking that one is not what the person asked.
+ */
 export function useExternalSessionLinkForSession(
-  sessionId: string | undefined
+  sessionId: string | undefined,
+  stored?: ExternalSessionLink
 ): ExternalSessionLink | undefined {
-  return useAgentRuntimeStore((state) => selectExternalSessionLinkForSession(state, sessionId))
+  const live = useAgentRuntimeStore((state) =>
+    selectExternalSessionLinkForSession(state, sessionId)
+  )
+  const ref = useRuntimeRefForSession(sessionId)
+  return live ?? (linkMatchesRuntime(stored, ref) ? stored : undefined)
 }
 
 function selectExternalSessionLinkForSession(

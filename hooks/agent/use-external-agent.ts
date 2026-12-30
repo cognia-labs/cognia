@@ -59,12 +59,7 @@ import type {
 import type { AgentTool } from "@/lib/ai/agent"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
-import {
-  getExternalAgentExecutionBlockReason,
-  getExternalAgentExecutionBlock,
-  isExternalAgentExecutable,
-  normalizeExternalAgentConfigInput,
-} from "@/lib/ai/agent/external/config/config-normalizer"
+import { getExternalAgentExecutionBlockReason } from "@/lib/ai/agent/external/config/config-normalizer"
 
 import {
   createExternalAgentUiState,
@@ -75,10 +70,10 @@ const externalAgentLogger = loggers.agent.child("external-agent-hook")
 import { isExternalAgentSessionExtensionUnsupportedForMethod } from "@cognia/agent-runtime-kit/session-extension-errors"
 import { normalizeExternalAgentValiditySnapshot } from "@/lib/ai/agent/external/canonical-contract"
 import { describeExternalAgentFailure } from "@/lib/ai/agent/external/agent-failure"
-import {
-  clearExternalAgentSelectionIfActive,
-  selectExternalAgent,
-} from "@/lib/agent/external-agent-selection"
+import { selectExternalAgent } from "@/lib/agent/external-agent-selection"
+import type { ConfigActivation } from "@/lib/ai/agent/external/lifecycle/service"
+import type { ExternalAgentPendingRemoval } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
+import { sharedStateSiblings } from "@/lib/ai/agent/external/config/instance-family"
 import type {
   SessionCreateOptions,
   SessionListOptions,
@@ -91,6 +86,27 @@ import type {
   ExternalAgentProviderUndoCapability,
 } from "@cognia/agent-contracts/session-operations"
 import type { ExternalAgentCapabilityProfileV1 } from "@cognia/agent-config-types/external-agent-capability"
+
+/** Loaded on use, like the manager it drives. */
+async function getLifecycleService() {
+  const { getExternalAgentLifecycleService } =
+    await import("@/lib/ai/agent/external/lifecycle/service")
+  return getExternalAgentLifecycleService()
+}
+
+/** The history is gone either way: a pointer left behind is reported, not a failed deletion. */
+async function forgetDeletedSession(agentId: string, sessionId: string): Promise<void> {
+  try {
+    const { forgetNativeSession } =
+      await import("@/lib/ai/agent/external/session/forget-native-session")
+    const configs = useExternalAgentStore.getState().getAllAgents()
+    const own = configs.find((config) => config.id === agentId)
+    const sharing = own ? sharedStateSiblings(own, configs).map((config) => config.id) : []
+    await forgetNativeSession([agentId, ...sharing], sessionId)
+  } catch (error) {
+    externalAgentLogger.error("Failed to forget a deleted native session", error)
+  }
+}
 
 interface ResumedInteractions {
   sessionId: string
@@ -256,10 +272,10 @@ export interface UseExternalAgentState {
  * External agent hook actions
  */
 export interface UseExternalAgentActions {
-  /** Add a new external agent configuration */
-  addAgent: (config: CreateExternalAgentInput) => Promise<ExternalAgentInstance>
-  /** Remove an external agent */
-  removeAgent: (agentId: string) => Promise<void>
+  /** Save a new external agent configuration. Rejects only when nothing was saved. */
+  addAgent: (config: CreateExternalAgentInput) => Promise<ConfigActivation>
+  /** Remove an external agent; answers with the cleanup that is still to be done. */
+  removeAgent: (agentId: string) => Promise<ExternalAgentPendingRemoval | null>
   /** Connect to an external agent */
   connect: (agentId: string) => Promise<void>
   /** Disconnect from an external agent */
@@ -431,18 +447,15 @@ function getExternalAgentErrorMessage(error: unknown): string {
  *   isExecuting,
  *   execute,
  *   addAgent,
- *   connect,
  * } = useExternalAgent();
  *
- * // Add and connect to an agent
- * const agent = await addAgent({
- *   id: 'claude-code',
+ * // Add an agent; it connects by itself
+ * await addAgent({
  *   name: 'Claude Code',
  *   protocol: 'acp',
  *   transport: 'stdio',
  *   process: { command: 'npx', args: ['@anthropics/claude-code'] },
  * });
- * await connect(agent.config.id);
  *
  * // Execute a prompt
  * const result = await execute('Fix the bug in App.tsx');
@@ -456,8 +469,6 @@ export function useExternalAgent(scope?: {
   const storeActiveAgentId = useExternalAgentStore((state) => state.activeAgentId)
   const storeGetAllAgents = useExternalAgentStore((state) => state.getAllAgents)
   const storeGetConnectionStatus = useExternalAgentStore((state) => state.getConnectionStatus)
-  const storeAddAgent = useExternalAgentStore((state) => state.addAgent)
-  const storeRemoveAgent = useExternalAgentStore((state) => state.removeAgent)
   const storeSetConnectionStatus = useExternalAgentStore((state) => state.setConnectionStatus)
   const storeRecordFailure = useExternalAgentStore((state) => state.recordAgentFailure)
   const storeClearFailure = useExternalAgentStore((state) => state.clearAgentFailure)
@@ -540,17 +551,31 @@ export function useExternalAgent(scope?: {
   const managerRef = useRef<ExternalAgentManagerType | null>(null)
   const commandOperationCountRef = useRef(0)
   const pendingAutonomousEventsRef = useRef<ExternalAgentEvent[]>([])
+  /** A turn of the scoped session that its chat drives, not this hook. */
+  const foreignTurnRef = useRef(false)
   const permissionResolveRef = useRef<((response: AcpPermissionResponse) => void) | null>(null)
   const elicitationResolveRef = useRef<((response: AcpElicitationResponse) => void) | null>(null)
   const resumedInteractionsRef = useRef<ResumedInteractions | null>(null)
   const executingSessionIdRef = useRef<string | null>(null)
   const activeAgentIdRef = useRef<string | null>(activeAgentId)
   const previousActiveAgentIdRef = useRef<string | null>(activeAgentId)
+  const selectionGenerationRef = useRef(0)
   const compactionInProgressRef = useRef(false)
   const providerUndoInProgressRef = useRef(false)
   const executionInProgressRef = useRef(false)
   const sessionMutationCountRef = useRef(0)
   const providerUndoAcknowledgedRef = useRef(providerUndoAcknowledged)
+
+  /**
+   * Started with an operation, answers whether the agent it is for has stayed
+   * selected since. Leaving the agent drops its session, so an answer that
+   * arrives after that updates nothing here, not even when the person has come
+   * back to the same agent meanwhile.
+   */
+  const trackSelection = useCallback(() => {
+    const generation = selectionGenerationRef.current
+    return () => selectionGenerationRef.current === generation
+  }, [])
 
   const clearResumedInteractions = useCallback(() => {
     if (!resumedInteractionsRef.current) return
@@ -589,6 +614,11 @@ export function useExternalAgent(scope?: {
   useEffect(() => {
     if (resumedInteractionsRef.current?.sessionId !== activeSession?.id) clearResumedInteractions()
   }, [activeSession?.id, clearResumedInteractions])
+
+  useEffect(() => {
+    foreignTurnRef.current = false
+    pendingAutonomousEventsRef.current = []
+  }, [activeAgentId, activeSession?.id])
 
   useEffect(() => {
     providerUndoAcknowledgedRef.current = providerUndoAcknowledged
@@ -845,6 +875,7 @@ export function useExternalAgent(scope?: {
   useEffect(() => {
     activeAgentIdRef.current = activeAgentId
     if (previousActiveAgentIdRef.current !== activeAgentId) {
+      selectionGenerationRef.current += 1
       setActiveSession(null)
       executingSessionIdRef.current = null
       if (activeAgentId) {
@@ -969,7 +1000,8 @@ export function useExternalAgent(scope?: {
         if (scopedSessionId && event.sessionId !== scopedSessionId) return
         if (activeSession && event.sessionId && event.sessionId !== activeSession.id) return
         if (event.delivery === "out_of_band" && event.sessionId === activeSession?.id) {
-          if (abortControllerRef.current) pendingAutonomousEventsRef.current.push(event)
+          if (abortControllerRef.current || foreignTurnRef.current)
+            pendingAutonomousEventsRef.current.push(event)
           else applyAutonomousPresentation(event)
         }
         if (
@@ -987,14 +1019,22 @@ export function useExternalAgent(scope?: {
           }
           return
         }
-        if (scopedSessionId && event.sessionId === scopedSessionId) {
+        if (
+          scopedSessionId &&
+          event.sessionId === scopedSessionId &&
+          event.delivery !== "out_of_band"
+        ) {
           if (event.type === "message_start" || event.type === "session_start") {
+            foreignTurnRef.current = !abortControllerRef.current
             setIsExecuting(true)
             executionInProgressRef.current = true
           }
           if (event.type === "done" || event.type === "session_end") {
+            foreignTurnRef.current = false
             setIsExecuting(false)
             executionInProgressRef.current = false
+            if (!abortControllerRef.current)
+              pendingAutonomousEventsRef.current.splice(0).forEach(applyAutonomousPresentation)
           }
         }
         if (
@@ -1147,79 +1187,15 @@ export function useExternalAgent(scope?: {
   }, [activeAgentId, activeSession?.id, getManager])
 
   const addAgent = useCallback(
-    async (input: CreateExternalAgentInput): Promise<ExternalAgentInstance> => {
+    async (input: CreateExternalAgentInput): Promise<ConfigActivation> => {
       setIsLoading(true)
       setError(null)
 
       try {
-        const defaultPermissionMode = useExternalAgentStore.getState().defaultPermissionMode
-        const normalized = normalizeExternalAgentConfigInput(input, {
-          defaultPermissionMode,
-        })
-        const createdAgentId = storeAddAgent({
-          ...input,
-          protocol: normalized.protocol,
-          transport: normalized.transport,
-          metadata: normalized.metadata,
-        })
-        const storedConfig = useExternalAgentStore.getState().getAgent(createdAgentId)
-        if (!storedConfig) {
-          throw new Error("Failed to persist external agent configuration.")
-        }
-
-        if (!isExternalAgentExecutable(storedConfig)) {
-          const blockAssessment = getExternalAgentExecutionBlock(storedConfig)
-          if (blockAssessment) {
-            storeSetAgentValidity(createdAgentId, {
-              executable: false,
-              checkedAt: new Date(),
-              source: "config",
-              blockingReasonCode: blockAssessment.code,
-              blockingReason: blockAssessment.reason,
-              healthStatus: "unknown",
-              sessionExtensions: {
-                "session/list": { state: "unknown" },
-                "session/fork": { state: "unknown" },
-                "session/resume": { state: "unknown" },
-              },
-              negotiation: {
-                protocol: storedConfig.protocol,
-              },
-              lastBranchReasonCode: blockAssessment.code,
-              lastBranchReason: blockAssessment.reason,
-              lastBranchAt: new Date(),
-            })
-          }
-          storeSetConnectionStatus(
-            createdAgentId,
-            storedConfig.protocol === "acp" ? "disconnected" : "error"
-          )
-          await refresh()
-          return {
-            config: storedConfig,
-            connectionStatus: storeGetConnectionStatus(createdAgentId),
-            status: "idle",
-            sessions: new Map(),
-            validity: storeGetAgentValidity(createdAgentId),
-            connectionAttempts: 0,
-            stats: {
-              totalExecutions: 0,
-              successfulExecutions: 0,
-              failedExecutions: 0,
-              totalTokensUsed: 0,
-              averageResponseTime: 0,
-            },
-          }
-        }
-
-        const manager = await getManager()
-        const instance = await manager.addAgent(storedConfig)
-        storeSetConnectionStatus(createdAgentId, instance.connectionStatus)
-        if (instance.validity) {
-          storeSetAgentValidity(createdAgentId, instance.validity)
-        }
+        const lifecycle = await getLifecycleService()
+        const { activation } = await lifecycle.createConfig(input)
         await refresh()
-        return instance
+        return activation
       } catch (err) {
         const message = getExternalAgentErrorMessage(err)
         setError(message)
@@ -1228,36 +1204,20 @@ export function useExternalAgent(scope?: {
         setIsLoading(false)
       }
     },
-    [
-      getManager,
-      refresh,
-      storeAddAgent,
-      storeSetConnectionStatus,
-      storeGetConnectionStatus,
-      storeSetAgentValidity,
-      storeGetAgentValidity,
-    ]
+    [refresh]
   )
 
   const removeAgent = useCallback(
-    async (agentId: string): Promise<void> => {
+    async (agentId: string): Promise<ExternalAgentPendingRemoval | null> => {
       setIsLoading(true)
       setError(null)
 
       try {
-        const manager = await getManager()
-        const runtimeAgent = manager.getAgent(agentId)
-        if (runtimeAgent) {
-          await manager.removeAgent(agentId)
-        }
-        storeRemoveAgent(agentId)
-
-        // Clears BOTH selection stores, so the runtime store cannot keep a
-        // dangling id that chat dispatch would still hand to the manager.
-        clearExternalAgentSelectionIfActive(agentId)
+        const lifecycle = await getLifecycleService()
+        const left = await lifecycle.removeConfig(agentId)
         if (activeAgentId === agentId) setActiveSession(null)
-
         await refresh()
+        return left
       } catch (err) {
         const message = getExternalAgentErrorMessage(err)
         setError(message)
@@ -1266,7 +1226,7 @@ export function useExternalAgent(scope?: {
         setIsLoading(false)
       }
     },
-    [getManager, refresh, activeAgentId, storeRemoveAgent]
+    [refresh, activeAgentId]
   )
 
   // Connect to an agent
@@ -1406,6 +1366,7 @@ export function useExternalAgent(scope?: {
         throw new Error("Cannot create a session while provider undo is in progress")
       }
 
+      const isStillSelected = trackSelection()
       sessionMutationCountRef.current += 1
       setIsLoading(true)
       setError(null)
@@ -1413,12 +1374,13 @@ export function useExternalAgent(scope?: {
       try {
         const manager = await getManager()
         const session = await manager.createSession(activeAgentId, options)
-        setActiveSession(session)
-        executingSessionIdRef.current = session.id
+        if (isStillSelected()) {
+          setActiveSession(session)
+          executingSessionIdRef.current = session.id
+        }
         return session
       } catch (err) {
-        const message = getExternalAgentErrorMessage(err)
-        setError(message)
+        if (isStillSelected()) setError(getExternalAgentErrorMessage(err))
         storeRecordFailure(describeExternalAgentFailure(activeAgentId, "session", err))
         throw err
       } finally {
@@ -1426,7 +1388,7 @@ export function useExternalAgent(scope?: {
         setIsLoading(false)
       }
     },
-    [getManager, activeAgentId, storeRecordFailure]
+    [getManager, trackSelection, activeAgentId, storeRecordFailure]
   )
 
   const closeSession = useCallback(
@@ -1441,6 +1403,7 @@ export function useExternalAgent(scope?: {
         throw new Error("Cannot close a session while provider undo is in progress")
       }
 
+      const isStillSelected = trackSelection()
       sessionMutationCountRef.current += 1
       setIsLoading(true)
       setError(null)
@@ -1449,13 +1412,13 @@ export function useExternalAgent(scope?: {
         const manager = await getManager()
         await manager.closeSession(activeAgentId, sessionId)
 
-        if (activeSession?.id === sessionId) {
+        if (isStillSelected() && activeSession?.id === sessionId) {
           setActiveSession(null)
           executingSessionIdRef.current = null
         }
       } catch (err) {
         const message = getExternalAgentErrorMessage(err)
-        setError(message)
+        if (isStillSelected()) setError(message)
         storeRecordFailure(describeExternalAgentFailure(activeAgentId, "session", err))
         throw err
       } finally {
@@ -1463,7 +1426,7 @@ export function useExternalAgent(scope?: {
         setIsLoading(false)
       }
     },
-    [getManager, activeAgentId, activeSession, storeRecordFailure]
+    [getManager, trackSelection, activeAgentId, activeSession, storeRecordFailure]
   )
 
   const deleteSession = useCallback(
@@ -1488,6 +1451,7 @@ export function useExternalAgent(scope?: {
           throw new Error("Agent does not support native session deletion")
         }
         await manager.deleteSession(activeAgentId, sessionId)
+        await forgetDeletedSession(activeAgentId, sessionId)
         if (activeAgentIdRef.current === activeAgentId) {
           if (executingSessionIdRef.current === sessionId) {
             executingSessionIdRef.current = null
@@ -1584,17 +1548,20 @@ export function useExternalAgent(scope?: {
       if (providerUndoInProgressRef.current) {
         throw new Error("Cannot fork a session while provider undo is in progress")
       }
+      const isStillSelected = trackSelection()
       sessionMutationCountRef.current += 1
       let manager: ExternalAgentManagerType | null = null
       try {
         manager = await getManager()
         const forked = await manager.forkSession(activeAgentId, sessionId, options)
-        setActiveSession(forked)
-        executingSessionIdRef.current = forked.id
+        if (isStillSelected()) {
+          setActiveSession(forked)
+          executingSessionIdRef.current = forked.id
+        }
         return forked
       } catch (err) {
         const unsupported = isExternalAgentSessionExtensionUnsupportedForMethod(err, "session/fork")
-        if (!unsupported) {
+        if (!unsupported && isStillSelected()) {
           setError(getExternalAgentErrorMessage(err))
         }
         throw err
@@ -1603,7 +1570,7 @@ export function useExternalAgent(scope?: {
         syncActiveAgentValidityFromRuntime(activeAgentId, manager)
       }
     },
-    [getManager, activeAgentId, syncActiveAgentValidityFromRuntime]
+    [getManager, trackSelection, activeAgentId, syncActiveAgentValidityFromRuntime]
   )
 
   const cloneSession = useCallback(
@@ -1617,25 +1584,26 @@ export function useExternalAgent(scope?: {
       ) {
         throw new Error("Cannot clone a session while the agent is busy")
       }
+      const isStillSelected = trackSelection()
       sessionMutationCountRef.current += 1
       let manager: ExternalAgentManagerType | null = null
       try {
         manager = await getManager()
         const cloned = await manager.cloneSession(activeAgentId, sessionId, options)
-        if (activeAgentIdRef.current === activeAgentId) {
+        if (isStillSelected()) {
           setActiveSession(cloned)
           executingSessionIdRef.current = cloned.id
         }
         return cloned
       } catch (err) {
-        setError(getExternalAgentErrorMessage(err))
+        if (isStillSelected()) setError(getExternalAgentErrorMessage(err))
         throw err
       } finally {
         sessionMutationCountRef.current -= 1
         syncActiveAgentValidityFromRuntime(activeAgentId, manager)
       }
     },
-    [getManager, activeAgentId, syncActiveAgentValidityFromRuntime]
+    [getManager, trackSelection, activeAgentId, syncActiveAgentValidityFromRuntime]
   )
 
   const executeSessionCommand = useCallback(
@@ -1829,11 +1797,13 @@ export function useExternalAgent(scope?: {
       if (providerUndoInProgressRef.current) {
         throw new Error("Cannot resume a session while provider undo is in progress")
       }
+      const isStillSelected = trackSelection()
       sessionMutationCountRef.current += 1
       let manager: ExternalAgentManagerType | null = null
       try {
         manager = await getManager()
         const resumed = await manager.resumeSession(activeAgentId, sessionId, options)
+        if (!isStillSelected()) return resumed
         setActiveSession(resumed)
         executingSessionIdRef.current = resumed.id
         const interactions = readResumedInteractions(resumed)
@@ -1847,7 +1817,7 @@ export function useExternalAgent(scope?: {
           err,
           "session/resume"
         )
-        if (!unsupported) {
+        if (!unsupported && isStillSelected()) {
           setError(getExternalAgentErrorMessage(err))
         }
         throw err
@@ -1856,7 +1826,7 @@ export function useExternalAgent(scope?: {
         syncActiveAgentValidityFromRuntime(activeAgentId, manager)
       }
     },
-    [getManager, activeAgentId, syncActiveAgentValidityFromRuntime]
+    [getManager, trackSelection, activeAgentId, syncActiveAgentValidityFromRuntime]
   )
 
   // Execute a prompt
@@ -1876,6 +1846,7 @@ export function useExternalAgent(scope?: {
         throw new Error("Cannot send while a provider session operation is in progress")
       }
 
+      const isStillSelected = trackSelection()
       executionInProgressRef.current = true
       setIsExecuting(true)
       setError(null)
@@ -1954,12 +1925,10 @@ export function useExternalAgent(scope?: {
 
         setLastResult(result)
         const nextSessionId = result.sessionId || resolvedSessionId || null
-        executingSessionIdRef.current = nextSessionId
-        if (nextSessionId) {
-          const latestSession = manager.getSession(activeAgentId, nextSessionId)
-          if (latestSession) {
-            setActiveSession(latestSession)
-          }
+        if (isStillSelected()) {
+          executingSessionIdRef.current = nextSessionId
+          const latestSession = nextSessionId && manager.getSession(activeAgentId, nextSessionId)
+          if (latestSession) setActiveSession(latestSession)
         }
 
         getPluginEventHooks().dispatchExternalAgentExecutionComplete(
@@ -1973,7 +1942,7 @@ export function useExternalAgent(scope?: {
         return result
       } catch (err) {
         const message = getExternalAgentErrorMessage(err)
-        setError(message)
+        if (isStillSelected()) setError(message)
         storeRecordFailure(describeExternalAgentFailure(activeAgentId, "execute", err))
 
         // Dispatch external agent error hook with the same producing run.
@@ -1989,7 +1958,14 @@ export function useExternalAgent(scope?: {
         pendingAutonomousEventsRef.current.splice(0).forEach(applyAutonomousPresentation)
       }
     },
-    [getManager, activeAgentId, activeSession, applyAutonomousPresentation, storeRecordFailure]
+    [
+      getManager,
+      trackSelection,
+      activeAgentId,
+      activeSession,
+      applyAutonomousPresentation,
+      storeRecordFailure,
+    ]
   )
 
   const executeStreaming = useCallback(
@@ -2008,6 +1984,7 @@ export function useExternalAgent(scope?: {
         throw new Error("Cannot send while a provider session operation is in progress")
       }
 
+      const isStillSelected = trackSelection()
       executionInProgressRef.current = true
       setIsExecuting(true)
       setError(null)
@@ -2040,11 +2017,12 @@ export function useExternalAgent(scope?: {
           prompt,
           source ? bindPersonalEgressOptions(streamingOptions, source) : streamingOptions
         )) {
-          if ("sessionId" in event && typeof event.sessionId === "string") {
-            executingSessionIdRef.current = event.sessionId ?? null
+          const owned = isStillSelected()
+          if (owned && "sessionId" in event && typeof event.sessionId === "string") {
+            executingSessionIdRef.current = event.sessionId
           }
 
-          if (event.type === "session_start" && typeof event.sessionId === "string") {
+          if (owned && event.type === "session_start" && typeof event.sessionId === "string") {
             const latestSession = manager.getSession(activeAgentId, event.sessionId)
             if (latestSession) {
               setActiveSession(latestSession)
@@ -2057,7 +2035,7 @@ export function useExternalAgent(scope?: {
         }
       } catch (err) {
         const message = getExternalAgentErrorMessage(err)
-        setError(message)
+        if (isStillSelected()) setError(message)
         storeRecordFailure(describeExternalAgentFailure(activeAgentId, "execute", err))
         throw err
       } finally {
@@ -2071,6 +2049,7 @@ export function useExternalAgent(scope?: {
     },
     [
       getManager,
+      trackSelection,
       activeAgentId,
       activeSession,
       applyStreamPresentation,

@@ -388,17 +388,43 @@ export async function buildPersonalAsideContext(
   }
 }
 
-/** A UI-created fork/clone takes precedence over the tool host's previous native session. */
-export function resolveNativeExternalSessionId(
-  chatSessionId: string,
-  agentId: string,
+/**
+ * Which of the agent's own sessions a native turn continues.
+ *
+ * The conversation is bound to the first of these that exists: the session the
+ * user is on (a fork or clone picked in the panel moves it), the one its tool
+ * host serves, the one the agent has open for it, the one stored with it, and
+ * for an imported conversation nothing has moved yet, the session it came from.
+ *
+ * Only that one is asked about. When the agent cannot resume it the answer is
+ * none, and the turn starts a new session with the transcript handed over: an
+ * older binding would silently drop what was said since.
+ */
+export async function resolveNativeTurnTarget(input: {
+  chatSessionId: string
+  agentId: string
   hosted?: { agentId: string; nativeSessionId?: string }
-): string | undefined {
-  const link = externalSessionLinkForSession(chatSessionId)
-  if (link?.agentId === agentId && !isGatewaySessionLink(link.sessionId)) return link.sessionId
-  return hosted?.agentId === agentId && !isGatewaySessionLink(hosted.nativeSessionId)
-    ? hosted.nativeSessionId
-    : undefined
+  /** The session the agent has open for this conversation. */
+  open?: string
+  /** The session stored with the conversation. */
+  stored?: string
+  /** Where a verified import came from. */
+  imported?: string
+  canResume: (nativeSessionId: string, binding: "live" | "stored") => Promise<boolean>
+}): Promise<{ sessionId?: string; imported: boolean }> {
+  const { agentId, imported } = input
+  const link = externalSessionLinkForSession(input.chatSessionId)
+  const live = [
+    link?.agentId === agentId ? link.sessionId : undefined,
+    input.hosted?.agentId === agentId ? input.hosted.nativeSessionId : undefined,
+    input.open,
+  ].find((id) => id && !isGatewaySessionLink(id))
+  const stored = isGatewaySessionLink(input.stored) ? undefined : input.stored
+  const bound = live ?? stored ?? imported
+  if (!bound || !(await input.canResume(bound, live ? "live" : "stored"))) {
+    return { imported: false }
+  }
+  return { sessionId: bound, imported: bound === imported }
 }
 
 /** Consume runtime-owned turns through the same parts, approval and durable
@@ -466,7 +492,7 @@ export function createExternalIdleEventConsumer(
     )
       return
     const {
-      externalApprovalRequestId,
+      forgetSettledExternalApprovals,
       hasStructuredUserInput,
       registerExternalApproval,
       registerExternalElicitation,
@@ -539,10 +565,8 @@ export function createExternalIdleEventConsumer(
     }
     if (event.type === "permission_response" && event.response?.requestId) {
       useExternalElicitationStore.getState().remove(chatSessionId, event.response.requestId)
-      state.clearApproval(
-        externalApprovalRequestId(agentId, event.response.requestId),
-        chatSessionId
-      )
+      for (const requestId of forgetSettledExternalApprovals(chatSessionId, agentId, event))
+        state.clearApproval(requestId, chatSessionId)
     }
     if (event.type === "session_start" && !run) {
       run = { id: crypto.randomUUID(), startedAt: Date.now(), parts: [] }

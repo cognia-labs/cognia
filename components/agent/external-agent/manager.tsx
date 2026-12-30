@@ -124,6 +124,9 @@ import {
 } from "@/lib/ai/agent/external/session/open-native-session-in-chat"
 import { useAddAgentForm } from "@/hooks/agent/use-add-agent-form"
 import { useAddAgentProblemMessage } from "@/hooks/agent/use-add-agent-problem-message"
+import { useActivationToast } from "@/hooks/agent/use-activation-toast"
+import { lifecycleErrorMessage } from "@/lib/ai/agent/external/lifecycle/error-messages"
+import { isExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import { buildCreateExternalAgentInput } from "@/lib/ai/agent/external/config/add-agent-form"
 import { ConnectionFields } from "./add-agent/connection-fields"
 import {
@@ -364,6 +367,7 @@ interface AddAgentDialogProps {
 function AddAgentDialog({ open, onOpenChange, onAdd }: AddAgentDialogProps) {
   const tSettings = useTranslations("externalAgent.settings")
   const tManager = useTranslations("externalAgent.manager")
+  const tErrors = useTranslations("externalAgent.lifecycleErrors")
   const tCommon = useTranslations("common")
   // Where the child would actually start. Not `isTauri()`: a browser paired to
   // a Host runs stdio agents perfectly well, and telling that user to install
@@ -397,7 +401,9 @@ function AddAgentDialog({ open, onOpenChange, onAdd }: AddAgentDialogProps) {
     } catch (error) {
       const message =
         error instanceof Error && error.message ? error.message : tManager("addAgentFailed")
-      toast.error(message)
+      toast.error(
+        isExternalAgentLifecycleError(error) ? lifecycleErrorMessage(error, tErrors) : message
+      )
     } finally {
       setIsSubmitting(false)
     }
@@ -522,6 +528,15 @@ function relativeTime(value: string | undefined, locale: string): string {
   return new Date(at).toLocaleDateString(locale)
 }
 
+const NO_LISTED_SESSIONS: never[] = []
+
+/** One row of the session list, as the agent it was asked of reported it. */
+type ListedSession = NativeSessionEntry & {
+  createdAt?: string
+  updatedAt?: string
+  archived?: boolean
+}
+
 export function ExternalAgentManager({
   className,
   headerActions,
@@ -532,6 +547,8 @@ export function ExternalAgentManager({
   const tSettings = useTranslations("externalAgent.settings")
   const tManager = useTranslations("externalAgent.manager")
   const tDiag = useTranslations("externalAgent.manager.diagnostics")
+  const tErrors = useTranslations("externalAgent.lifecycleErrors")
+  const reportActivation = useActivationToast()
   const locale = useLocale()
   const router = useRouter()
   const tCommon = useTranslations("common")
@@ -540,23 +557,16 @@ export function ExternalAgentManager({
   /** Agent queued for removal; drives the confirmation AlertDialog. */
   const [removeConfirmId, setRemoveConfirmId] = useState<string | null>(null)
   const [deleteSessionTarget, setDeleteSessionTarget] = useState<{
-    agentId: string
-    sessionId: string
+    owner: string
+    entry: ListedSession
   } | null>(null)
   const [isDeletingSession, setIsDeletingSession] = useState(false)
   const [isAuthenticating, setIsAuthenticating] = useState(false)
   const sessionListRequest = useRef(0)
-  const [sessionList, setSessionList] = useState<
-    Array<{
-      sessionId: string
-      cwd?: string
-      additionalDirectories?: string[]
-      title?: string
-      createdAt?: string
-      updatedAt?: string
-      archived?: boolean
-    }>
-  >([])
+  const [listedSessions, setListedSessions] = useState<{
+    owner: string
+    entries: ListedSession[]
+  }>({ owner: "", entries: [] })
   const [isLoadingSessions, setIsLoadingSessions] = useState(false)
   /**
    * Which agent's session list is fully expanded — keyed by id so selecting a
@@ -642,9 +652,9 @@ export function ExternalAgentManager({
   const handleAddAgent = useCallback(
     async (data: AddAgentFormData) => {
       const config = buildCreateExternalAgentInput(data)
-      await addAgent(config)
+      reportActivation(await addAgent(config))
     },
-    [addAgent]
+    [addAgent, reportActivation]
   )
 
   const getErrorMessage = useCallback((err: unknown, fallback: string) => {
@@ -692,12 +702,17 @@ export function ExternalAgentManager({
     if (!agentId) return
     setRemoveConfirmId(null)
     try {
-      await removeAgent(agentId)
-      toast.success(tSettings("agentRemoved"))
+      const left = await removeAgent(agentId)
+      if (left) toast.warning(tSettings("agentRemovedPending"))
+      else toast.success(tSettings("agentRemoved"))
     } catch (err) {
-      toast.error(getErrorMessage(err, tManager("removeAgentFailed")))
+      toast.error(
+        isExternalAgentLifecycleError(err)
+          ? lifecycleErrorMessage(err, tErrors)
+          : getErrorMessage(err, tManager("removeAgentFailed"))
+      )
     }
-  }, [removeConfirmId, removeAgent, tManager, tSettings, getErrorMessage])
+  }, [removeConfirmId, removeAgent, tErrors, tManager, tSettings, getErrorMessage])
 
   const handleCommandExecute = useCallback(
     async (command: string, args?: string) => {
@@ -742,6 +757,14 @@ export function ExternalAgentManager({
   const listSupport = activeAgentValidity?.sessionExtensions["session/list"]
   const forkSupport = activeAgentValidity?.sessionExtensions["session/fork"]
   const resumeSupport = activeAgentValidity?.sessionExtensions["session/resume"]
+  const configuredCwd = String(activeAgent?.config.process?.cwd ?? "")
+  // Rows and the dialogs opened from them belong to the agent and folder they
+  // were listed for. Another agent's rows are gone the moment it is no longer
+  // selected, not when its successor answers: an id means nothing to, or names
+  // a different session of, the agent an action would now reach.
+  const sessionListOwner = JSON.stringify([activeAgentId, configuredCwd])
+  const sessionList =
+    listedSessions.owner === sessionListOwner ? listedSessions.entries : NO_LISTED_SESSIONS
   const canUseSessionActions =
     !!activeAgentId &&
     isActiveAgentConnected &&
@@ -783,22 +806,17 @@ export function ExternalAgentManager({
         }
       : null
 
-  const configuredCwd = String(activeAgent?.config.process?.cwd ?? "")
-  const refreshSessions = useCallback(async () => {
+  const loadSessions = useCallback(async () => {
     const request = ++sessionListRequest.current
     const isCurrent = () =>
       selectedAgentRef.current === activeAgentId && sessionListRequest.current === request
     const clearSessionListIfNeeded = () => {
-      setSessionList((prev) => (prev.length === 0 ? prev : []))
+      setListedSessions((prev) => (prev.entries.length === 0 ? prev : { owner: "", entries: [] }))
     }
 
-    if (
-      !activeAgentId ||
-      !isActiveAgentConnected ||
-      !isActiveAgentExecutable ||
-      listSupport?.state === "unsupported"
-    ) {
+    if (!activeAgentId || !canUseSessionActions) {
       clearSessionListIfNeeded()
+      setIsLoadingSessions(false)
       return
     }
     setIsLoadingSessions(true)
@@ -807,7 +825,7 @@ export function ExternalAgentManager({
         activeAgentId,
         configuredCwd ? { cwd: configuredCwd } : undefined
       )
-      if (isCurrent()) setSessionList(sessions)
+      if (isCurrent()) setListedSessions({ owner: sessionListOwner, entries: sessions })
     } catch (err) {
       if (!isCurrent()) return
       const unsupported = isExternalAgentSessionExtensionUnsupportedForMethod(err, "session/list")
@@ -821,13 +839,21 @@ export function ExternalAgentManager({
   }, [
     activeAgentId,
     configuredCwd,
-    isActiveAgentConnected,
-    isActiveAgentExecutable,
-    listSupport?.state,
+    sessionListOwner,
+    canUseSessionActions,
     listSessions,
     getErrorMessage,
     refreshSessionsFailedMessage,
   ])
+
+  /**
+   * Load the list again after an action. One that outlived its agent's
+   * selection must not take the turn of the request that is loading the agent
+   * now on screen.
+   */
+  const refreshSessions = useCallback(async () => {
+    if (selectedAgentRef.current === activeAgentId) await loadSessions()
+  }, [activeAgentId, loadSessions])
 
   /** An archived native session comes back into the list before it can be opened. */
   const handleUnarchiveSession = useCallback(
@@ -839,13 +865,16 @@ export function ExternalAgentManager({
       } catch (err) {
         toast.error(getErrorMessage(err, tManager("resumeSessionFailed")))
       } finally {
-        setIsLoadingSessions(false)
+        if (selectedAgentRef.current === activeAgentId) setIsLoadingSessions(false)
       }
     },
-    [unarchiveSession, refreshSessions, tManager, getErrorMessage]
+    [activeAgentId, unarchiveSession, refreshSessions, tManager, getErrorMessage]
   )
 
-  const [openingSessionId, setOpeningSessionId] = useState<string | null>(null)
+  const [openingSession, setOpeningSession] = useState<{
+    owner: string
+    sessionId: string
+  } | null>(null)
   /**
    * Continue an agent-side session as a Cognia conversation. Resuming it inside
    * this dialog alone changed nothing the user could see; the conversation is
@@ -854,7 +883,7 @@ export function ExternalAgentManager({
   const handleOpenInChat = useCallback(
     async (entry: NativeSessionEntry) => {
       if (!activeAgentId) return
-      setOpeningSessionId(entry.sessionId)
+      setOpeningSession({ owner: sessionListOwner, sessionId: entry.sessionId })
       try {
         const deps = await createOpenNativeSessionInChatDeps((sessionId, options) =>
           resumeSession(sessionId, options)
@@ -871,49 +900,58 @@ export function ExternalAgentManager({
         }
         toast.error(getErrorMessage(err, tManager("openInChatFailed")))
       } finally {
-        setOpeningSessionId(null)
+        setOpeningSession(null)
       }
     },
-    [activeAgentId, resumeSession, onOpenedInChat, router, tDiag, tManager, getErrorMessage]
+    [
+      activeAgentId,
+      sessionListOwner,
+      resumeSession,
+      onOpenedInChat,
+      router,
+      tDiag,
+      tManager,
+      getErrorMessage,
+    ]
   )
 
   const handleForkSession = useCallback(
-    async (sessionId: string) => {
+    async (source: NativeSessionEntry) => {
       try {
-        const source = sessionList.find((session) => session.sessionId === sessionId)
-        const options = source?.cwd
+        const options = source.cwd
           ? { cwd: source.cwd, additionalDirectories: source.additionalDirectories }
           : undefined
-        await forkSession(sessionId, options)
+        await forkSession(source.sessionId, options)
         await refreshSessions()
       } catch (err) {
         const unsupported = isExternalAgentSessionExtensionUnsupportedForMethod(err, "session/fork")
         if (unsupported) {
-          setSessionList((prev) => (prev.length === 0 ? prev : []))
+          setListedSessions((prev) =>
+            prev.owner === sessionListOwner ? { owner: "", entries: [] } : prev
+          )
           return
         }
         toast.error(getErrorMessage(err, tManager("forkSessionFailed")))
       }
     },
-    [forkSession, refreshSessions, sessionList, tManager, getErrorMessage]
+    [forkSession, refreshSessions, sessionListOwner, tManager, getErrorMessage]
   )
 
   const handleDeleteSession = async () => {
-    if (
-      !deleteSessionTarget ||
-      deleteSessionTarget.agentId !== activeAgentId ||
-      !canDeleteNativeSession
-    )
-      return
+    if (deleteSessionTarget?.owner !== sessionListOwner || !canDeleteNativeSession) return
+    const { owner, entry: target } = deleteSessionTarget
     setIsDeletingSession(true)
     try {
-      const targetAgentId = deleteSessionTarget.agentId
-      await deleteSession(deleteSessionTarget.sessionId)
-      if (selectedAgentRef.current !== targetAgentId) return
-      setSessionList((current) =>
-        current.filter((entry) => entry.sessionId !== deleteSessionTarget.sessionId)
+      await deleteSession(target.sessionId)
+      setListedSessions((current) =>
+        current.owner === owner
+          ? {
+              owner,
+              entries: current.entries.filter((entry) => entry.sessionId !== target.sessionId),
+            }
+          : current
       )
-      setDeleteSessionTarget(null)
+      setDeleteSessionTarget((current) => (current === deleteSessionTarget ? null : current))
       toast.success(tManager("deleteNativeSessionSuccess"))
       await refreshSessions()
     } catch (err) {
@@ -1010,15 +1048,9 @@ export function ExternalAgentManager({
   }, [pendingPermission])
 
   useEffect(() => {
-    if (!activeAgentId || !canUseSessionActions) {
-      // Noop when already empty; otherwise clear stale entries when the
-      // active agent becomes ineligible for session listing.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setSessionList((prev) => (prev.length === 0 ? prev : []))
-      return
-    }
-    void refreshSessions()
-  }, [activeAgentId, canUseSessionActions, refreshSessions])
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the read when an agent is selected; its results land after the await
+    void loadSessions()
+  }, [loadSessions])
 
   const sessionActionsBusy = isExecuting || isLoading || isAuthenticating || isDeletingSession
   const sessionsBlockedMessage = !isActiveAgentExecutable
@@ -1287,7 +1319,9 @@ export function ExternalAgentManager({
                             session.cwd ?? "",
                           ].filter(Boolean)
                           const isLive = activeSession?.id === session.sessionId
-                          const opening = openingSessionId === session.sessionId
+                          const opening =
+                            openingSession?.owner === sessionListOwner &&
+                            openingSession.sessionId === session.sessionId
                           return (
                             <li
                               key={session.sessionId}
@@ -1337,7 +1371,7 @@ export function ExternalAgentManager({
                                         onClick={() => handleOpenInChat(session)}
                                         disabled={
                                           sessionActionsBusy ||
-                                          openingSessionId !== null ||
+                                          openingSession !== null ||
                                           !isActiveAgentExecutable ||
                                           !isActiveAgentConnected ||
                                           (!isLive && resumeSupport?.state === "unsupported")
@@ -1364,7 +1398,7 @@ export function ExternalAgentManager({
                                       variant="ghost"
                                       size="icon-sm"
                                       aria-label={tManager("fork")}
-                                      onClick={() => handleForkSession(session.sessionId)}
+                                      onClick={() => handleForkSession(session)}
                                       disabled={
                                         sessionActionsBusy ||
                                         !isActiveAgentExecutable ||
@@ -1387,8 +1421,8 @@ export function ExternalAgentManager({
                                         aria-label={tManager("deleteNativeSession")}
                                         onClick={() =>
                                           setDeleteSessionTarget({
-                                            agentId: activeAgentId,
-                                            sessionId: session.sessionId,
+                                            owner: sessionListOwner,
+                                            entry: session,
                                           })
                                         }
                                         disabled={
@@ -1528,7 +1562,7 @@ export function ExternalAgentManager({
       <AddAgentDialog open={addDialogOpen} onOpenChange={setAddDialogOpen} onAdd={handleAddAgent} />
 
       <AlertDialog
-        open={deleteSessionTarget !== null && deleteSessionTarget.agentId === activeAgentId}
+        open={deleteSessionTarget?.owner === sessionListOwner}
         onOpenChange={(open) => {
           if (!open && !isDeletingSession) setDeleteSessionTarget(null)
         }}
@@ -1537,9 +1571,16 @@ export function ExternalAgentManager({
           <AlertDialogHeader>
             <AlertDialogTitle>{tManager("deleteNativeSession")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {tManager("deleteNativeSessionConfirm")}
+              {tManager("deleteNativeSessionConfirm", {
+                agent: activeAgent?.config.name ?? "",
+                session: deleteSessionTarget?.entry.title || tManager("untitledSession"),
+              })}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <div className="space-y-0.5 font-mono text-xs break-all text-muted-foreground">
+            {deleteSessionTarget?.entry.cwd && <p>{deleteSessionTarget.entry.cwd}</p>}
+            <p>{deleteSessionTarget?.entry.sessionId}</p>
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={isDeletingSession}>{tCommon("cancel")}</AlertDialogCancel>
             <AlertDialogAction

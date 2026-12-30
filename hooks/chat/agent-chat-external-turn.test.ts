@@ -9,14 +9,21 @@ import {
   type ExternalAgentTurnContext,
 } from "./agent-chat-external-turn"
 import { CODEX_THREAD_APP_NOTE } from "@cognia/agent-codex/runtime-policy"
+import { subscribeDiagnostic } from "@/lib/diagnostics/bus"
+import type { CogniaDiagnostic } from "@cognia/diagnostics"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { RemoteExternalAgentResult } from "@/lib/ai/agent/external/runtimes/remote/remote-execute"
 import { useSessionContextStore } from "@/stores/chat/session-context-store"
+import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 
 jest.mock("@/lib/db/session-usage", () => ({
   recordExternalAgentUsage: jest.fn(async () => undefined),
 }))
 
+jest.mock("@/lib/plugin/messaging/message-bus", () => ({
+  ...jest.requireActual("@/lib/plugin/messaging/message-bus"),
+  emitSystemBusEvent: jest.fn(),
+}))
 jest.mock("@/lib/i18n/runtime-translator", () => ({
   getRuntimeTranslator: async () => (key: string) => `worded: ${key}`,
 }))
@@ -51,6 +58,7 @@ jest.mock("@/lib/db/sessions", () => ({
   getSession: jest.fn(async () => undefined),
   touchSession: jest.fn(async () => undefined),
   updateEngineSession: jest.fn(async () => undefined),
+  updateSession: jest.fn(async () => undefined),
 }))
 jest.mock("@/lib/execution/personal-visibility", () => ({
   preparePersonalHistory: jest.fn(async (_sid: string, msgs: unknown[]) => ({
@@ -146,6 +154,16 @@ function lane(overrides: Partial<ExternalAgentTurnContext> = {}) {
     ...overrides,
   }
   return { ctx, replaceSessionMessages, refuseTurn }
+}
+
+function quietRegistry() {
+  return {
+    get: () => ({
+      commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+      persist: { call: jest.fn(), cancel: jest.fn() },
+    }),
+    release: jest.fn(),
+  } as unknown as SessionCoalescingRegistry
 }
 
 beforeEach(() => {
@@ -1071,5 +1089,424 @@ describe("runExternalAgentTurn project-coordinator settle hooks", () => {
       expect.objectContaining({ outcome: "error" })
     )
     expect(drainSessionPeerMessagesMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("what a native turn continues (EA07, EA08, EA44)", () => {
+  const kept: UIMessage[] = [
+    { id: "user-0", role: "user", parts: [{ type: "text", text: "first" }] },
+    {
+      id: "assistant-0",
+      role: "assistant",
+      parts: [{ type: "text", text: "before" }],
+      metadata: { engineEntry: { sessionId: "thread-1", entryId: "turn-a", agentId: "codex" } },
+    } as UIMessage,
+  ]
+  const links = () => useAgentRuntimeStore.getState()
+
+  async function send(input: {
+    manager?: Record<string, unknown>
+    session?: Record<string, unknown>
+    callOptions?: ExternalAgentTurnContext["callOptions"]
+    answeredBy: string
+  }) {
+    ensureExternalAgentReady.mockResolvedValue({ ok: true })
+    executeOnExternalAgentMock.mockReset()
+    executeOnExternalAgentMock.mockResolvedValue({
+      success: true,
+      sessionId: input.answeredBy,
+      finalResponse: "again",
+      messages: [],
+      steps: [],
+      toolCalls: [],
+      duration: 5,
+    })
+    const { listMessages } = jest.requireMock("@/lib/db/messages") as { listMessages: jest.Mock }
+    listMessages.mockResolvedValue([...kept, userRow])
+    getExternalAgentManagerMock.mockReturnValue({
+      getAgent: () => ({
+        config: { id: "codex", protocol: "codex-app-server", metadata: { preset: "codex" } },
+      }),
+      resolveConversationSessionId: () => undefined,
+      canResumeSession: jest.fn(async () => true),
+      getAgentCapabilityProfile: () => ({
+        effective: { "session.resume": { level: "native" }, mcp: { level: "unsupported" } },
+      }),
+      ...input.manager,
+    })
+    const sessionId = (input.session?.id as string | undefined) ?? "chat"
+    const diagnostics: unknown[] = []
+    const { ctx } = lane({
+      sessionId,
+      callOptions: input.callOptions,
+      previousMessages: kept,
+      next: [...kept, userRow],
+      registry: quietRegistry(),
+      store: {
+        getState: () => ({
+          replaceSessionMessages: jest.fn(),
+          setSessionStatus: jest.fn(),
+          setSessionDiagnostic: (_id: string, value: unknown) => void diagnostics.push(value),
+          clearApproval: jest.fn(),
+          sessions: {},
+        }),
+      } as unknown as typeof useChatStore,
+      session: {
+        id: sessionId,
+        ...input.session,
+      } as unknown as ExternalAgentTurnContext["session"],
+    })
+    await expect(runExternalAgentTurn(ctx)).resolves.toBe(true)
+    expect(diagnostics).toEqual([])
+    return executeOnExternalAgentMock.mock.calls[0]![1]
+  }
+
+  beforeEach(() => {
+    useAgentRuntimeStore.setState({
+      runtimeRef: { kind: "external", agentId: "codex" },
+      sessionRuntimeRefs: {},
+      sessionExternalLinks: {},
+    })
+  })
+
+  const threadOne = {
+    engineSession: {
+      engine: "external",
+      agentId: "codex",
+      nativeId: "thread-1",
+      personalVisibilityDigest: "vis-1",
+      rewindable: ["thread-1"],
+    },
+  }
+
+  it("a rewind goes to the fork although the conversation is still linked to its parent", async () => {
+    links().setSessionExternalLink("chat", { agentId: "codex", sessionId: "thread-1" })
+    const sent = await send({
+      callOptions: { regenerateBranch: { anchorId: "user-1" } } as never,
+      session: threadOne,
+      manager: { forkSession: jest.fn(async () => ({ id: "thread-forked" })) },
+      answeredBy: "thread-forked",
+    })
+    expect(sent).toMatchObject({ sessionId: "thread-forked" })
+    expect(links().sessionExternalLinks.chat).toMatchObject({ sessionId: "thread-forked" })
+  })
+
+  const imported = {
+    id: "import:codex:1",
+    importOwnership: "native-bound",
+    importRuntimeBinding: { presetId: "codex", nativeSessionId: "thread-1" },
+    composition: { verifiedNativeResume: true, verifiedNativeResumeAgentId: "codex" },
+  }
+
+  it("a verified import continues where it came from until the user moves it", async () => {
+    const first = await send({ session: imported, answeredBy: "thread-1" })
+    expect(first.sessionId).toBe("thread-1")
+    expect(first.context.custom.conversationHistory).toBeUndefined()
+
+    links().setSessionExternalLink(imported.id, { agentId: "codex", sessionId: "thread-child" })
+    const next = await send({ session: imported, answeredBy: "thread-child" })
+    expect(next).toMatchObject({ sessionId: "thread-child" })
+    expect(links().sessionExternalLinks[imported.id]).toMatchObject({ sessionId: "thread-child" })
+  })
+
+  it("a session that is gone is not sent to, and the transcript goes along", async () => {
+    links().setSessionExternalLink("chat", { agentId: "codex", sessionId: "thread-1" })
+    const sent = await send({
+      session: threadOne,
+      manager: { canResumeSession: jest.fn(async () => false) },
+      answeredBy: "thread-new",
+    })
+    expect(sent.sessionId).toBeUndefined()
+    expect(sent.context.custom.conversationHistory).toContain("before")
+    expect(links().sessionExternalLinks.chat).toMatchObject({ sessionId: "thread-new" })
+  })
+})
+
+describe("a turn that breaks off (EA02, EA10, EA11, EA28)", () => {
+  const { driveInSessionPlanAfterTurn, haltInSessionPlanOnTurnFailure } = jest.requireMock(
+    "@/hooks/chat/plan-turn-settle"
+  ) as { driveInSessionPlanAfterTurn: jest.Mock; haltInSessionPlanOnTurnFailure: jest.Mock }
+  const { recordExternalAgentUsage } = jest.requireMock("@/lib/db/session-usage") as {
+    recordExternalAgentUsage: jest.Mock
+  }
+  const text = { type: "message_delta", delta: { type: "text", text: "half" } }
+  const toolDone = [
+    { type: "tool_use_start", toolUseId: "t", toolName: "Edit", rawInput: { path: "a" } },
+    { type: "tool_result", toolUseId: "t", result: "written" },
+  ]
+  const usage = { promptTokens: 90, completionTokens: 9, totalTokens: 99 }
+  const failed = (fields: Record<string, unknown> = {}) => ({
+    success: false,
+    sessionId: "native",
+    finalResponse: "",
+    messages: [],
+    steps: [],
+    toolCalls: [],
+    duration: 5,
+    error: "connection lost",
+    ...fields,
+  })
+  const planStep = { planId: "plan", stepId: "step", generationId: "gen" }
+
+  async function run(input: {
+    events?: Record<string, unknown>[]
+    end: Record<string, unknown> | Error
+    host?: boolean
+    delegated?: boolean
+    abort?: boolean
+    toolsUnavailable?: boolean
+  }) {
+    ensureExternalAgentReady.mockResolvedValue({ ok: true })
+    getExternalAgentManagerMock.mockReturnValue({
+      getAgent: () => ({ config: { id: "codex", protocol: "codex-app-server" } }),
+      resolveConversationSessionId: () => undefined,
+      canResumeSession: jest.fn(async () => false),
+      getAgentCapabilityProfile: () => ({
+        effective: { "session.resume": { level: "native" }, mcp: { level: "unsupported" } },
+      }),
+    })
+    getRemoteHostConfigMock.mockResolvedValue(null)
+    const execute = async (
+      _prompt: unknown,
+      options: {
+        onEvent?: (event: unknown) => void
+        onDispatching?: (origin: { kind: "local" }) => void
+        onStarted?: () => void
+        onToolsUnavailable?: () => void
+      }
+    ) => {
+      options.onDispatching?.({ kind: "local" })
+      options.onStarted?.()
+      if (input.toolsUnavailable) options.onToolsUnavailable?.()
+      for (const event of input.events ?? []) {
+        options.onEvent?.({ sessionId: "native", timestamp: new Date(), ...event })
+      }
+      if (input.abort) ctx.externalGatewayAbortRef.current.get("chat")?.abort()
+      if (input.end instanceof Error) throw input.end
+      return input.end
+    }
+    executeOnExternalAgentMock.mockReset().mockImplementation(execute)
+    executeOnRemoteHostAgentMock.mockReset().mockImplementation(execute)
+    const continuation = jest.fn(async () => undefined)
+    const settleDurableTurn = jest.fn(async () => undefined)
+    let messages: UIMessage[] = [earlier, userRow]
+    const diagnostics: Array<{ code?: string }> = []
+    const statuses: unknown[] = []
+    const { ctx } = lane({
+      ownedContinuationRef: { current: continuation },
+      settleDurableTurn,
+      callOptions: { planStep } as never,
+      registry: {
+        get: () => ({
+          commit: {
+            call: (next: UIMessage[]) => void (messages = next),
+            flush: jest.fn(),
+            cancel: jest.fn(),
+          },
+          persist: { call: jest.fn(), cancel: jest.fn() },
+        }),
+        release: jest.fn(),
+      } as unknown as SessionCoalescingRegistry,
+      store: {
+        getState: () => ({
+          replaceSessionMessages: (_id: string, next: UIMessage[]) => void (messages = next),
+          setSessionError: jest.fn(),
+          setSessionStatus: (_id: string, _status: string, options: unknown) =>
+            void statuses.push(options),
+          setSessionDiagnostic: (_id: string, value: { code?: string }) =>
+            void diagnostics.push(value),
+          clearApproval: jest.fn(),
+          sessions: { chat: { messages } },
+        }),
+      } as unknown as typeof useChatStore,
+      ...(input.host
+        ? {
+            routedExternalAgentId: "eac_1",
+            turnRuntimeRef: {
+              kind: "host",
+              configId: "eac_1",
+              revision: "r",
+              lifecycleGeneration: 1,
+              name: "Host agent",
+            } as never,
+          }
+        : {}),
+      ...(input.delegated
+        ? {
+            delegation: {
+              shouldDelegate: true,
+              targetAgentId: "codex",
+              matchedRuleId: "rule",
+              matchedRuleName: "auto",
+              filteredPrompt: "hello",
+            } as never,
+          }
+        : {}),
+    })
+    await expect(runExternalAgentTurn(ctx)).resolves.toBe(true)
+    return {
+      continuation,
+      durable: settleDurableTurn.mock.calls[0],
+      user: messages.find((message) => message.id === userRow.id),
+      reply: messages.find((message) => message.role === "assistant" && message.id !== earlier.id),
+      diagnostics,
+      statuses,
+    }
+  }
+
+  let previousPolicy: "fallback" | "strict"
+  beforeEach(async () => {
+    const { useExternalAgentStore } = await import("@/stores/agent/external-agent-store")
+    previousPolicy = useExternalAgentStore.getState().chatFailurePolicy
+    useExternalAgentStore.setState({ chatFailurePolicy: "fallback" })
+    driveInSessionPlanAfterTurn.mockClear()
+    haltInSessionPlanOnTurnFailure.mockClear()
+    recordExternalAgentUsage.mockClear()
+  })
+  afterEach(async () => {
+    const { useExternalAgentStore } = await import("@/stores/agent/external-agent-store")
+    useExternalAgentStore.setState({ chatFailurePolicy: previousPolicy })
+  })
+
+  it("goes to the built-in agent only when the delegated one never took it", async () => {
+    const { continuation } = await run({
+      delegated: true,
+      events: [{ type: "error", error: "not signed in" }],
+      end: failed({ error: "not signed in" }),
+    })
+    expect(continuation).toHaveBeenCalledTimes(1)
+  })
+
+  it.each<[string, Parameters<typeof run>[0]]>([
+    ["ran a tool", { events: toolDone, end: failed() }],
+    ["said something", { events: [text], end: new Error("connection lost") }],
+    ["reported tokens only", { end: failed({ tokenUsage: usage }) }],
+    ["cannot say whether it did", { end: failed({ errorCode: "turn_delivery_uncertain" }) }],
+    ["never reported an ending", { end: failed({ errorCode: "turn_incomplete" }) }],
+    [
+      "ran out of time",
+      { end: Object.assign(new Error("timed out"), { deliveryUncertain: true }) },
+    ],
+  ])("never goes there when the agent %s", async (_why, input) => {
+    const { continuation, durable } = await run({ delegated: true, ...input })
+    expect(continuation).not.toHaveBeenCalled()
+    expect(durable).toEqual(["failed", "external_turn_failed"])
+  })
+
+  it.each(["result", "throw"] as const)("keeps what it did and what it cost (%s)", async (form) => {
+    const streamed = { type: "message_end", tokenUsage: usage }
+    const { reply, user, diagnostics, statuses } = await run({
+      events: [
+        ...toolDone,
+        text,
+        { type: "tool_use_start", toolUseId: "open", toolName: "Bash" },
+        streamed,
+      ],
+      end: form === "result" ? failed({ tokenUsage: usage }) : new Error("connection lost"),
+    })
+    const parts = JSON.stringify(reply?.parts)
+    expect(parts).toContain("half")
+    expect(parts).toContain("written")
+    expect(parts).not.toContain("input-available")
+    expect(reply?.metadata).toMatchObject({ run: { finishReason: "error_incomplete_stream" } })
+    // The turn did run, so its message is not marked as one that did not.
+    expect(user?.metadata).toBeUndefined()
+    expect(recordExternalAgentUsage).toHaveBeenCalledTimes(1)
+    expect(recordExternalAgentUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ usage: expect.objectContaining({ totalTokens: 99 }) })
+    )
+    expect(diagnostics).toHaveLength(1)
+    expect(statuses).toEqual([{ turnOutcome: "failed" }])
+    expect(haltInSessionPlanOnTurnFailure).toHaveBeenCalledTimes(1)
+    expect(driveInSessionPlanAfterTurn).not.toHaveBeenCalled()
+  })
+
+  it("marks the message as not run when there is nothing to keep", async () => {
+    const { reply, user } = await run({ end: failed() })
+    expect(reply).toBeUndefined()
+    expect(user?.metadata).toMatchObject({ turnAdmission: { state: "failed" } })
+  })
+
+  it.each([
+    ["with text", [text]],
+    ["with nothing", []],
+  ])(
+    "a Host reply with missing frames (%s) halts the plan and reports no completion",
+    async (_name, events) => {
+      const { SystemEvents, emitSystemBusEvent } =
+        await import("@/lib/plugin/messaging/message-bus")
+      jest.mocked(emitSystemBusEvent).mockClear()
+      const { diagnostics, durable, statuses } = await run({
+        host: true,
+        events,
+        end: failed({ failureReason: "incomplete", runId: "rer" }),
+      })
+      expect(diagnostics).toEqual([expect.objectContaining({ code: "externalReplyIncomplete" })])
+      expect(durable).toEqual(["failed", "incomplete_reply"])
+      expect(statuses).toEqual([{ turnOutcome: "failed" }])
+      expect(emitSystemBusEvent).not.toHaveBeenCalledWith(
+        SystemEvents.AGENT_COMPLETED,
+        expect.anything()
+      )
+      expect(driveInSessionPlanAfterTurn).not.toHaveBeenCalled()
+      expect(haltInSessionPlanOnTurnFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ step: planStep, cause: "turn_failed" })
+      )
+    }
+  )
+
+  it("says so when the Host runs the turn without Cognia's tools", async () => {
+    const notices: CogniaDiagnostic[] = []
+    const unsubscribe = subscribeDiagnostic(({ diagnostic }) => notices.push(diagnostic))
+    const ending = {
+      host: true,
+      events: [text],
+      end: failed({ success: true, error: undefined }),
+    }
+    try {
+      await run(ending)
+      expect(notices).toEqual([])
+      const { statuses, diagnostics } = await run({ ...ending, toolsUnavailable: true })
+      expect(notices).toEqual([
+        expect.objectContaining({
+          code: "externalToolsUnavailable",
+          meta: expect.objectContaining({ sessionId: "chat" }),
+        }),
+      ])
+      expect(diagnostics).toEqual([])
+      expect(statuses).toEqual([{ turnOutcome: "completed" }])
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it("moves the plan on once when it completes", async () => {
+    await run({ host: true, events: [text], end: failed({ success: true, error: undefined }) })
+    expect(driveInSessionPlanAfterTurn).toHaveBeenCalledTimes(1)
+    expect(haltInSessionPlanOnTurnFailure).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["the Host answers it", failed({ failureReason: "owner_aborted", runId: "rer" })],
+    ["the send throws", new Error("aborted")],
+  ])("Stop ends the same way when %s", async (_form, end) => {
+    const { durable, user } = await run({ host: true, abort: true, end })
+    expect(durable).toEqual(["cancelled", undefined])
+    expect(user?.metadata).toMatchObject({ turnAdmission: { state: "outcome_unknown" } })
+    expect(haltInSessionPlanOnTurnFailure).toHaveBeenCalledTimes(1)
+    expect(driveInSessionPlanAfterTurn).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["the Host lane says so", failed({ failureReason: "control_lost", runId: "rer" })],
+    ["the send throws", new Error("socket closed")],
+  ])("lost control halts the plan and keeps the outcome open when %s", async (_form, end) => {
+    const { durable, user, continuation } = await run({ host: true, delegated: true, end })
+    expect(durable).toEqual(["failed", "control_lost"])
+    expect(user?.metadata).toMatchObject({ turnAdmission: { state: "outcome_unknown" } })
+    expect(haltInSessionPlanOnTurnFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ cause: "turn_failed" })
+    )
+    expect(continuation).not.toHaveBeenCalled()
   })
 })

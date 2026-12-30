@@ -362,12 +362,19 @@ describe("releaseExternalAgentChoices", () => {
   it("moves every pick naming the removed agent to the device's builtin lane", async () => {
     const store = useAgentRuntimeStore.getState()
     store.setRuntimeRef(COGNIA_LOOP)
+    const other = { kind: "external", agentId: "other" } as const
     store.setProjectRuntimeRef("p1", CODEX)
-    store.rememberSessionChoices([{ id: "s1", runtimeRef: CODEX }])
+    store.setProjectRuntimeRef("p2", other)
+    store.rememberSessionChoices([
+      { id: "s1", runtimeRef: CODEX },
+      { id: "s2", runtimeRef: other },
+    ])
     await releaseExternalAgentChoices("codex")
     const state = useAgentRuntimeStore.getState()
     expect(state.projectRuntimeRefs.p1).toEqual(COGNIA_LOOP)
+    expect(state.projectRuntimeRefs.p2).toEqual(other)
     expect(state.sessionRuntimeRefs.s1).toEqual(COGNIA_LOOP)
+    expect(state.sessionRuntimeRefs.s2).toEqual(other)
     expect(mockRelease).toHaveBeenCalledWith("codex", COGNIA_LOOP)
   })
 

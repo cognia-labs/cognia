@@ -40,8 +40,13 @@ function isEnvelopePayload(payload: unknown): payload is EnvelopePayload {
   )
 }
 
-/** Per-run cache of already-persisted envelope identities (idempotency without rescans). */
+/**
+ * Already-persisted envelope identities of the runs written to most recently,
+ * so an append needs no rescan. The log itself holds the constraint: a run
+ * dropped from here is read back once if anything is appended to it again.
+ */
 const seenByRun = new Map<string, Set<string>>()
+const MAX_INDEXED_RUNS = 32
 /** Serialize appends per run so concurrent snapshot effects cannot race dedupe. */
 const appendTailByRun = new Map<string, Promise<unknown>>()
 
@@ -84,6 +89,11 @@ function notifyAppended(envelopes: readonly AgentEventEnvelope[]): void {
   }
 }
 
+/** Test-only: the runs whose envelope identities are held in memory. */
+export function __indexedCanonicalRunsForTesting(): string[] {
+  return [...seenByRun.keys()]
+}
+
 /** Test-only: drop the idempotency cache so suites start cold. */
 export function __resetCanonicalLogForTesting(): void {
   seenByRun.clear()
@@ -100,15 +110,20 @@ function attemptSequenceKey(envelope: AgentEventEnvelope): string {
 }
 
 async function seenEnvelopeKeys(runId: string): Promise<Set<string>> {
-  let seen = seenByRun.get(runId)
-  if (!seen) {
-    seen = new Set(
+  const seen =
+    seenByRun.get(runId) ??
+    new Set(
       (await listRunEvents(runId))
         .map((row) => row.payload)
         .filter(isEnvelopePayload)
         .map((payload) => envelopeIdentityKey(payload.envelope))
     )
-    seenByRun.set(runId, seen)
+  // Most recently used last, so the first key is the one to drop.
+  seenByRun.delete(runId)
+  seenByRun.set(runId, seen)
+  for (const oldest of seenByRun.keys()) {
+    if (seenByRun.size <= MAX_INDEXED_RUNS) break
+    seenByRun.delete(oldest)
   }
   return seen
 }

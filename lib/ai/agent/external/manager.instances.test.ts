@@ -176,8 +176,8 @@ describe("launch preparation", () => {
       return input
     })
 
-    const first = manager.addAgent(config({ id: "agent-1" }), { connect: false })
-    const second = manager.addAgent(config({ id: "agent-2" }), { connect: false })
+    const first = manager.addAgent(config({ id: "agent-1" }))
+    const second = manager.addAgent(config({ id: "agent-2" }))
 
     await expect(second).rejects.toThrow("Maximum connections reached: 1")
     releaseFirst()
@@ -192,12 +192,8 @@ describe("launch preparation", () => {
       if (input.id === "agent-fail") throw new Error("prepare boom")
       return input
     })
-    await expect(
-      manager.addAgent(config({ id: "agent-fail" }), { connect: false })
-    ).rejects.toThrow("prepare boom")
-    await expect(
-      manager.addAgent(config({ id: "agent-3" }), { connect: false })
-    ).resolves.toBeDefined()
+    await expect(manager.addAgent(config({ id: "agent-fail" }))).rejects.toThrow("prepare boom")
+    await expect(manager.addAgent(config({ id: "agent-3" }))).resolves.toBeDefined()
     expect(manager.getAllAgents().map((item) => item.config.id)).toEqual(["agent-3"])
   })
 

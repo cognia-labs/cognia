@@ -28,8 +28,13 @@ import type { AcpElicitationRequest } from "@cognia/plugin-contract/types/agent/
 export interface PendingExternalElicitation {
   /** The chat session whose pane shows the dialog. */
   chatSessionId: string
-  /** Manager agent id — `respondToElicitation`'s only routing argument. */
+  /** Manager agent id. */
   agentId: string
+  /**
+   * The agent's own session that asked. One configuration may run several
+   * processes at once, and each answers only its own questions.
+   */
+  externalSessionId?: string
   request: AcpElicitationRequest
   /**
    * Set when the agent runs on a paired host: the answer travels as an RPC

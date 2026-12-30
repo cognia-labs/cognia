@@ -56,6 +56,13 @@ export function pendingSessionChoice(sessionId: string): Promise<void> | undefin
 
 type ChoicePatch = Partial<Pick<ChatSession, "runtimeRef" | "composition" | "engineMode">>
 
+/** A choice as its row stores it: a team composition also names its squad there. */
+export function sessionChoiceRow(patch: ChoicePatch): ChoicePatch & Pick<ChatSession, "squadId"> {
+  if (!patch.composition) return patch
+  const { orchestration, orchestrationRef } = patch.composition
+  return { ...patch, squadId: orchestration === "team" ? orchestrationRef : undefined }
+}
+
 /**
  * Write a thread's lane, composition, engine mode or any of them in one row
  * update, cache first so the renderer follows at once.
@@ -104,13 +111,7 @@ export async function chooseSessionChoices(
   pendingWrites.set(sessionId, queue)
   const write = queue.tail.then(async (): Promise<ChoiceSync> => {
     const { updateSession } = await import("@/lib/db/sessions")
-    const policy = patch.composition?.orchestration
-    await updateSession(sessionId, {
-      ...patch,
-      ...(patch.composition
-        ? { squadId: policy === "team" ? patch.composition?.orchestrationRef : undefined }
-        : {}),
-    })
+    await updateSession(sessionId, sessionChoiceRow(patch))
     queue.committed = { ...queue.committed, ...patch }
     if (options.local) return "local"
     return shareWithHost(sessionId, patch)

@@ -14,6 +14,7 @@ import {
   __resetExternalApprovalsForTests,
   externalApprovalRequestId,
   extractPermissionAnswersFromElicitation,
+  forgetSettledExternalApprovals,
   getExternalApprovalTarget,
   hasStructuredUserInput,
   isExternalAgentApprovalRequestId,
@@ -25,7 +26,6 @@ import {
   registerExternalUserInputPermission,
   releaseExternalApprovals,
   resolveExternalApproval,
-  resolveExternalElicitation,
   resolveExternalQuestion,
   toPermissionResponse,
 } from "./chat-decision-bridge"
@@ -61,7 +61,11 @@ describe("request id namespacing", () => {
   // answered in-renderer and must never reach `approveTool`, which has no
   // waiter for them and would leave both the dialog and the agent hanging.
   it("marks its ids and rejects foreign ones", () => {
-    const id = externalApprovalRequestId("agent-a", "req-1")
+    const id = externalApprovalRequestId({
+      agentId: "agent-a",
+      externalSessionId: "s",
+      responseRequestId: "req-1",
+    })
     expect(id.startsWith(EXTERNAL_AGENT_APPROVAL_PREFIX)).toBe(true)
     expect(isExternalAgentApprovalRequestId(id)).toBe(true)
     expect(isExternalAgentApprovalRequestId("realtime-tool:x")).toBe(false)
@@ -69,8 +73,83 @@ describe("request id namespacing", () => {
   })
 
   it("is stable for the same agent + request, so a re-emit does not stack a second dialog", () => {
-    expect(externalApprovalRequestId("a", "r")).toBe(externalApprovalRequestId("a", "r"))
-    expect(externalApprovalRequestId("a", "r")).not.toBe(externalApprovalRequestId("b", "r"))
+    const ask = { agentId: "a", externalSessionId: "s", responseRequestId: "1", toolCallId: "t" }
+    const id = externalApprovalRequestId(ask)
+    expect(externalApprovalRequestId({ ...ask })).toBe(id)
+    for (const other of [
+      { agentId: "b" },
+      { externalSessionId: "s2" },
+      { responseRequestId: "2" },
+      { toolCallId: "t2" },
+      { agentId: "a:s", externalSessionId: "" },
+    ])
+      expect(externalApprovalRequestId({ ...ask, ...other })).not.toBe(id)
+  })
+
+  // Two processes of one configuration each number their requests from 1.
+  it("answers the session that asked when two of them ask the same request number", async () => {
+    const first = registerExternalApproval({
+      agentId: "a",
+      chatSessionId: "chat-A",
+      event: event({ id: "1" }, "native-A"),
+    })!
+    const second = registerExternalApproval({
+      agentId: "a",
+      chatSessionId: "chat-B",
+      event: event({ id: "1" }, "native-B"),
+      remoteDecisionId: "run-B:1",
+    })!
+    expect(first.requestId).not.toBe(second.requestId)
+    const respond = jest.fn(async () => undefined)
+    await expect(resolveExternalApproval(first.requestId, "deny", respond)).resolves.toBe(true)
+    expect(respond).toHaveBeenCalledWith(
+      "a",
+      "native-A",
+      expect.objectContaining({ requestId: "1", granted: false })
+    )
+    expect(getExternalApprovalTarget(second.requestId)?.remoteDecisionId).toBe("run-B:1")
+    // Answered once only.
+    await expect(resolveExternalApproval(first.requestId, "allow", respond)).resolves.toBe(false)
+    expect(respond).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not let the card of a lost connection answer the new one's request", async () => {
+    const ask = (toolCallId: string) =>
+      registerExternalApproval({
+        agentId: "a",
+        chatSessionId: "chat-1",
+        event: event({ id: "1", toolCallId }),
+      })!
+    const old = ask("call-before")
+    releaseExternalApprovals("chat-1")
+    const current = ask("call-after")
+    const respond = jest.fn(async () => undefined)
+    await expect(resolveExternalApproval(old.requestId, "allow", respond)).resolves.toBe(false)
+    expect(respond).not.toHaveBeenCalled()
+    expect(getExternalApprovalTarget(current.requestId)).toBeDefined()
+  })
+
+  it("takes down only the card whose request the agent settled", () => {
+    const ask = (chatSessionId: string, sessionId: string, id = "1") =>
+      registerExternalApproval({
+        agentId: "a",
+        chatSessionId,
+        event: event({ id, toolCallId: `call-${id}` }, sessionId),
+      })!.requestId
+    const settled = ask("chat-1", "s1")
+    const other = ask("chat-1", "s1", "2")
+    const elsewhere = ask("chat-2", "s2")
+    expect(
+      forgetSettledExternalApprovals("chat-1", "a", {
+        type: "permission_response",
+        timestamp: new Date(),
+        sessionId: "s1",
+        response: { requestId: "1", granted: true },
+      })
+    ).toEqual([settled])
+    expect(getExternalApprovalTarget(settled)).toBeUndefined()
+    expect(getExternalApprovalTarget(other)).toBeDefined()
+    expect(getExternalApprovalTarget(elsewhere)).toBeDefined()
   })
 })
 
@@ -117,6 +196,24 @@ describe("registerExternalApproval", () => {
       expect(approval?.input).toEqual({ command: "echo hi" })
       expect(approval?.toolName).toBe("Bash")
       expect(approval?.description).toBe("Requesting approval to Running: echo hi")
+    }
+  })
+
+  it("promises only the scopes the agent offers", () => {
+    const cardFor = (kinds: AcpPermissionOption["kind"][]) =>
+      registerExternalApproval({
+        agentId: "a",
+        chatSessionId: "chat-1",
+        event: event({ options: kinds.map((kind) => ({ optionId: kind, name: kind, kind })) }),
+      })!
+    expect(cardFor(["allow_always", "reject_once"]).standingAllowOnly).toBe(true)
+    const once = cardFor(["allow_once", "reject_once"])
+    expect(once.standingAllowOnly).toBeUndefined()
+    expect(once.suppressAlwaysAllowRule).toBe(true)
+    for (const kinds of [[], ["allow_once", "allow_always"]] as AcpPermissionOption["kind"][][]) {
+      const both = cardFor(kinds)
+      expect(both.standingAllowOnly).toBeUndefined()
+      expect(both.suppressAlwaysAllowRule).toBeUndefined()
     }
   })
 
@@ -205,12 +302,22 @@ describe("pickPermissionOptionId", () => {
     expect(pickPermissionOptionId("deny", OPTIONS)).toBe("o-reject-once")
   })
 
-  it("prefers an allow the agent marked as its default", () => {
+  it("never turns a one-time answer into the remembered default", () => {
     const withDefault: AcpPermissionOption[] = [
       { optionId: "o1", name: "Allow once", kind: "allow_once" },
       { optionId: "o2", name: "Always", kind: "allow_always", isDefault: true },
     ]
-    expect(pickPermissionOptionId("allow", withDefault)).toBe("o2")
+    expect(pickPermissionOptionId("allow", withDefault)).toBe("o1")
+    expect(pickPermissionOptionId("allow_always", withDefault)).toBe("o2")
+  })
+
+  it("takes a remembered option for a one-time answer only when nothing else is offered", () => {
+    expect(
+      pickPermissionOptionId("allow", [
+        { optionId: "always", name: "Always", kind: "allow_always" },
+        { optionId: "no", name: "No", kind: "reject_once" },
+      ])
+    ).toBe("always")
   })
 
   // Losing the "always" nuance is better than losing the approval: the user
@@ -389,12 +496,12 @@ describe("registerExternalElicitation", () => {
     expect(pending).toEqual({
       chatSessionId: "chat-1",
       agentId: "agent-a",
+      externalSessionId: "ext-session",
       request: expect.objectContaining({ id: "q1" }),
     })
   })
 
-  // A question with no id could never be answered — `respondToElicitation`
-  // correlates purely by requestId — so surfacing it would pin a dialog the
+  // A question with no id could never be answered, so surfacing it would pin a dialog the
   // agent can never be told about.
   it("refuses a question with no id", () => {
     expect(
@@ -406,23 +513,16 @@ describe("registerExternalElicitation", () => {
     ).toBeNull()
   })
 
-  it("routes by agent alone — no session id travels with the answer", async () => {
+  it("sends the answer to the session that asked", async () => {
     const pending = registerExternalElicitation({
       agentId: "agent-a",
       chatSessionId: "chat-1",
       event: elicitation("q1"),
     })!
-    const respond = jest.fn(async () => undefined)
-    await resolveExternalElicitation(
-      pending,
-      { requestId: "q1", action: "accept", content: { ok: true } },
-      respond
-    )
-    expect(respond).toHaveBeenCalledWith("agent-a", {
-      requestId: "q1",
-      action: "accept",
-      content: { ok: true },
-    })
+    expect(pending.externalSessionId).toBe("ext-session")
+    const response = { requestId: "q1", action: "accept" as const, content: { ok: true } }
+    await expect(deliverExternalElicitation(pending, response)).resolves.toBe(true)
+    expect(mockLocalElicitation).toHaveBeenCalledWith("agent-a", response, "ext-session")
   })
 })
 
@@ -443,7 +543,13 @@ describe("async question targets (requestUserInput isBlocking:false)", () => {
       chatSessionId: "chat-1",
       event: questionsEvent("wire-9"),
     })
-    expect(requestId).toBe(externalApprovalRequestId("agent-a", "wire-9"))
+    expect(requestId).toBe(
+      externalApprovalRequestId({
+        agentId: "agent-a",
+        externalSessionId: "ext-session",
+        responseRequestId: "wire-9",
+      })
+    )
     expect(getExternalApprovalTarget(requestId!)).toMatchObject({
       agentId: "agent-a",
       externalSessionId: "ext-session",
@@ -862,7 +968,7 @@ describe("elicitation delivery failures", () => {
         kind: "remote",
         hostId: "host-A",
       })
-    else expect(mockLocalElicitation).toHaveBeenCalledWith("agent", response)
+    else expect(mockLocalElicitation).toHaveBeenCalledWith("agent", response, undefined)
   })
   it.each(["host-changed", "host-unreachable"])(
     "surfaces %s through strict delivery",

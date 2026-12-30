@@ -310,20 +310,16 @@ describe("engine MCP configuration files", () => {
           }
         },
       })
-      if (kind === "failure") {
+      if (kind === "failure" || kind === "spawn-error") {
         await expect(backend.invoke("spawn_external_agent", { config: config() })).rejects.toThrow(
-          "fixture launch failure"
+          kind === "failure" ? "fixture launch failure" : "ENOENT"
         )
       } else {
         const exited = new Promise<void>((resolve) => {
-          const off = backend.listen(
-            kind === "spawn-error" ? "external-agent://state-change" : "external-agent://exit",
-            (event) => {
-              if (kind === "spawn-error" && (event as { state: string }).state !== "Failed") return
-              off()
-              resolve()
-            }
-          )
+          const off = backend.listen("external-agent://exit", () => {
+            off()
+            resolve()
+          })
         })
         await backend.invoke("spawn_external_agent", { config: config() })
         if (kind === "kill") await backend.invoke("kill_external_agent", { agentId: "test" })

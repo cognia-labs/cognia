@@ -1846,12 +1846,11 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
   ref
 ) {
   const runtimeRef = useRuntimeRefForSession(session?.id)
-  const liveExternalLink = useExternalSessionLinkForSession(session?.id)
-  const retainedLink = liveExternalLink ?? externalPanelLink(session?.engineSession)
-  const externalSessionLink =
-    runtimeRef.kind === "external" && retainedLink?.agentId === runtimeRef.agentId
-      ? retainedLink
-      : undefined
+  const nativeSessionLink = useExternalSessionLinkForSession(
+    session?.id,
+    externalPanelLink(session?.engineSession)
+  )
+  const externalSessionLink = runtimeRef.kind === "external" ? nativeSessionLink : undefined
   const tCommands = useTranslations("chat.composer.commands")
   const tToolbar = useTranslations("chat.composer.toolbar")
   // The welcome's More menu: the host's rows, then this composer's voice

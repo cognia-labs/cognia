@@ -50,7 +50,11 @@ jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-client", () => ({
 }))
 
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  useExternalSessionLinkForSession: () => mockSessionLink(),
+  useExternalSessionLinkForSession: (_sessionId: string, stored?: { agentId: string }) =>
+    mockSessionLink() ??
+    (stored?.agentId === (mockAgentRuntime() as { agentId?: string })?.agentId
+      ? stored
+      : undefined),
   useAgentRuntimeStore: { getState: () => ({ setSessionExternalLink: mockSetSessionLink }) },
   useRuntimeRefForSession: () =>
     mockAgentRuntime()?.runtime === "host"
@@ -350,6 +354,68 @@ describe("ExternalAgentSessionPanel", () => {
     })
     render(wrap(<ExternalAgentSessionPanel />))
     expect(screen.queryByTestId("provider-undo-button")).not.toBeInTheDocument()
+  })
+
+  describe("which session the controls act on (EA43, EA49)", () => {
+    const undoable = (agentId: string, nativeId: string) => ({
+      ...baseAgentState,
+      activeAgentId: agentId,
+      activeSession: { id: nativeId },
+      // The agent says it can neither fork nor do anything else.
+      activeAgentValidity: {
+        negotiation: { agentCapabilities: { sessionCapabilities: {} } },
+      },
+      providerUndoCapability: { status: "supported", command: "undo" },
+      undoLastProviderChange: jest.fn(async () => {}),
+    })
+    const panel = () => (
+      <ExternalAgentSessionPanel
+        sessionId="chat"
+        externalSession={{ agentId: "a", sessionId: "parent-A" }}
+      />
+    )
+
+    it("offers no undo for the thread of the agent the conversation left", () => {
+      mockAgentRuntime.mockReturnValue({ runtime: "external", agentId: "a" })
+      useExternalAgentMock.mockReturnValue(undoable("a", "parent-A"))
+      const view = render(wrap(panel()))
+      fireEvent.click(screen.getByTestId("provider-undo-button"))
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument()
+
+      mockAgentRuntime.mockReturnValue({ runtime: "external", agentId: "b" })
+      view.rerender(wrap(panel()))
+      expect(screen.queryByTestId("provider-undo-button")).not.toBeInTheDocument()
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    })
+
+    it("closes a confirmation when the conversation moves to another thread", () => {
+      mockAgentRuntime.mockReturnValue({ runtime: "external", agentId: "a" })
+      useExternalAgentMock.mockReturnValue(undoable("a", "parent-A"))
+      const view = render(wrap(panel()))
+      fireEvent.click(screen.getByTestId("provider-undo-button"))
+
+      const forked = undoable("a", "fork-A")
+      mockSessionLink.mockReturnValue({ agentId: "a", sessionId: "fork-A" })
+      useExternalAgentMock.mockReturnValue(forked)
+      view.rerender(wrap(panel()))
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      expect(forked.undoLastProviderChange).not.toHaveBeenCalled()
+      mockSessionLink.mockReturnValue(undefined)
+    })
+
+    it.each([
+      ["undo", { providerUndoCapability: { status: "supported" } }, "provider-undo-button"],
+      ["compaction", { supportsCompaction: true }, "session-compact-button"],
+    ])("shows the panel when %s is all the agent can do", (_name, able, testId) => {
+      mockAgentRuntime.mockReturnValue({ runtime: "external", agentId: "a" })
+      useExternalAgentMock.mockReturnValue({
+        ...undoable("a", "parent-A"),
+        providerUndoCapability: { status: "unsupported" },
+        ...able,
+      })
+      render(wrap(panel()))
+      expect(screen.getByTestId(testId)).toBeInTheDocument()
+    })
   })
 
   it("renders the execution plan when entries are available", () => {

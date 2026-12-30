@@ -331,6 +331,21 @@ describe("<SessionDecisionDock />", () => {
     expect(screen.queryByTestId("dock-quick-allow")).toBeNull()
     expect(screen.getByTestId("dock-quick-deny")).toBeInTheDocument()
 
+    act(() => {
+      useChatStore.getState().clearApproval("req-danger", "s1")
+      useChatStore.getState().pushApproval({
+        sessionId: "s1",
+        requestId: "req-standing",
+        toolUseID: "tu-standing",
+        toolName: "bash",
+        input: { command: "ls" },
+        standingAllowOnly: true,
+      })
+    })
+    if (screen.queryByTestId("dock-collapse")) await user.click(screen.getByTestId("dock-collapse"))
+    expect(screen.queryByTestId("dock-quick-allow")).toBeNull()
+    act(() => useChatStore.getState().clearApproval("req-standing", "s1"))
+
     // Embedded MCP elicitation inside tool approval must require expanding before answering
     act(() => {
       useChatStore.getState().clear()

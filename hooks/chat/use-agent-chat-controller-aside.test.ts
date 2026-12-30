@@ -18,8 +18,8 @@ jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-execute", () => ({
   executeOnRemoteHostAgent: jest.fn(),
   remoteApprovalDecisionId: (run: string, request: string) => `${run}:${request}`,
 }))
-jest.mock("@/lib/claude/build-options", () => {
-  const actual = jest.requireActual("@/lib/claude/build-options")
+jest.mock("@/lib/claude/session-aside-prompt", () => {
+  const actual = jest.requireActual("@/lib/claude/session-aside-prompt")
   return {
     ...actual,
     resolvedSessionAsideRuntime: (options: unknown) =>

@@ -1592,6 +1592,108 @@ describe("addAgent / removeAgent / connect", () => {
     )
   })
 
+  // EA51: ten switched-off agents used every slot, so the eleventh could not load.
+  it("counts connections rather than registered agents against maxConnections", async () => {
+    ExternalAgentManager.resetInstance()
+    const m = ExternalAgentManager.getInstance({ healthCheckInterval: 0, maxConnections: 1 })
+    protocolAdapterRegistry.register("acp", () => new MockAdapter() as never)
+    for (const id of ["off-1", "off-2"]) {
+      await m.addAgent(buildBaseConfig({ id, enabled: false }), { connect: false })
+    }
+    for (const id of ["on-1", "on-2"]) {
+      await m.addAgent(buildBaseConfig({ id }), { connect: false })
+    }
+
+    await m.connect("on-1")
+    await expect(m.connect("on-2")).rejects.toThrow("Maximum connections reached: 1")
+    expect(m.getAgent("on-2")?.connectionStatus).toBe("disconnected")
+
+    await m.disconnect("on-1")
+    await m.connect("on-2")
+    expect(m.getAgent("on-2")?.connectionStatus).toBe("connected")
+    // Reconnecting the agent that holds the slot is not a second connection.
+    await m.reconnect("on-2")
+    expect(m.getAgent("on-2")?.connectionStatus).toBe("connected")
+  })
+
+  it("lets only one of two agents connecting at once take the last slot", async () => {
+    ExternalAgentManager.resetInstance()
+    const m = ExternalAgentManager.getInstance({ healthCheckInterval: 0, maxConnections: 1 })
+    protocolAdapterRegistry.register("acp", () => new MockAdapter() as never)
+    await m.addAgent(buildBaseConfig({ id: "a" }), { connect: false })
+    await m.addAgent(buildBaseConfig({ id: "b" }), { connect: false })
+    const outcomes = await Promise.allSettled([m.connect("a"), m.connect("b")])
+    expect(outcomes.map((outcome) => outcome.status).sort()).toEqual(["fulfilled", "rejected"])
+  })
+
+  // EA06: the adapter had nothing to close yet, so the connect went on alone.
+  it("closes what a pending connect opened after its agent was removed", async () => {
+    const m = freshManager()
+    let finishConnect!: () => void
+    const removed = new MockAdapter()
+    removed.connectImpl.mockImplementation(
+      () => new Promise<void>((resolve) => (finishConnect = resolve))
+    )
+    const close = jest.spyOn(removed, "disconnect")
+    const next = new MockAdapter()
+    const adapters = [removed, next]
+    protocolAdapterRegistry.register("acp", () => adapters.shift() as never)
+    const events: string[] = []
+    m.addLifecycleListener((event) => events.push(event.connectionStatus))
+
+    await m.addAgent(buildBaseConfig(), { connect: false })
+    const connecting = m.connect("agent-1")
+    const settled = expect(connecting).rejects.toThrow("Agent registration cancelled: agent-1")
+    while (removed.connectImpl.mock.calls.length === 0) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    await m.removeAgent("agent-1")
+    const closedByRemoval = close.mock.calls.length
+
+    // The same id is registered again before the old connect comes back.
+    await m.addAgent(buildBaseConfig(), { connect: false })
+    events.length = 0
+    finishConnect()
+    await settled
+
+    expect(close.mock.calls.length).toBe(closedByRemoval + 1)
+    expect(m.getAgent("agent-1")?.connectionStatus).toBe("disconnected")
+    expect(events).toEqual([])
+    expect(next.connectImpl).not.toHaveBeenCalled()
+  })
+
+  it("renames a connected agent without touching its connection or sessions", async () => {
+    const m = freshManager()
+    await m.addAgent(buildBaseConfig())
+    const before = m.getAgent("agent-1")!
+    before.sessions.set("s", { id: "s" } as never)
+    m.updateAgentLabels("agent-1", { name: "Renamed", description: "d", tags: ["t"] })
+    expect(m.getAgent("agent-1")).toBe(before)
+    expect(before.config).toMatchObject({ name: "Renamed", description: "d", tags: ["t"] })
+    expect(before.sessions.size).toBe(1)
+    expect(currentMock.connectImpl).toHaveBeenCalledTimes(1)
+    m.updateAgentLabels("ghost", { name: "x" })
+  })
+
+  it("is busy only while a turn runs on the agent", async () => {
+    const m = freshManager()
+    await m.addAgent(buildBaseConfig())
+    let finish!: (result: ExternalAgentResult) => void
+    currentMock.executeImpl = jest.fn(
+      () => new Promise<ExternalAgentResult>((resolve) => (finish = resolve))
+    )
+    expect(m.isAgentBusy("agent-1")).toBe(false)
+    const turn = m.execute("agent-1", "hi")
+    while (!currentMock.executeImpl.mock.calls.length) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    expect(m.isAgentBusy("agent-1")).toBe(true)
+    finish({ success: true, sessionId: "s_1", finalResponse: "ok" } as ExternalAgentResult)
+    await turn
+    expect(m.isAgentBusy("agent-1")).toBe(false)
+    expect(m.isAgentBusy("ghost")).toBe(false)
+  })
+
   it("rejects unknown protocols", async () => {
     const m = freshManager()
     // Unregister the http protocol if any, then attempt to add with one that
@@ -2969,7 +3071,7 @@ describe("execution stop observation", () => {
     }
   )
 
-  it("withholds proof when the adapter cannot read its session processes", async () => {
+  it("takes the agent's own ending as proof when the adapter cannot read its processes", async () => {
     const manager = freshManager()
     await manager.addAgent(buildBaseConfig())
     currentMock.confirmSessionProcessesStopped = undefined
@@ -2987,7 +3089,7 @@ describe("execution stop observation", () => {
       }
     })
     await manager.execute("agent-1", "work", undefined, stopped)
-    expect(stopped).not.toHaveBeenCalled()
+    expect(stopped).toHaveBeenCalledTimes(1)
   })
 
   it.each([false, true])(
@@ -3961,14 +4063,16 @@ describe("executeStreaming", () => {
         delta: { type: "text", text: "alice@example.com" },
         timestamp: new Date(),
       },
+      { type: "done", success: true, timestamp: new Date() },
     ]
 
     for await (const _event of m.executeStreaming("agent-1", "hi")) {
       // drain
     }
 
-    expect(appendCanonicalEnvelopesMock).toHaveBeenCalledTimes(1)
-    const envelope = appendCanonicalEnvelopesMock.mock.calls[0][1][0]
+    const written = appendCanonicalEnvelopesMock.mock.calls.flatMap(([, batch]) => batch)
+    expect(written).toHaveLength(2)
+    const envelope = written[0]
     expect(envelope.event.kind).toBe("text-delta")
     expect(JSON.stringify(envelope.event)).not.toContain("alice@example.com")
   })

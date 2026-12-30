@@ -51,6 +51,7 @@ import type {
   ExternalAgentAsyncQuestionsEvent,
   ExternalAgentElicitationRequestEvent,
   ExternalAgentPermissionRequestEvent,
+  ExternalAgentPermissionResponseEvent,
 } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { PendingExternalElicitation } from "@/stores/agent/external-elicitation-store"
 import type { ApprovalDecision, PendingApproval } from "@cognia/agent-config-types"
@@ -97,12 +98,63 @@ const targets = new Map<string, ExternalApprovalTarget>()
 /**
  * The chat-side requestId for one external request.
  *
- * The agent's own id is embedded rather than replaced by a random one so a
- * duplicate request (an adapter that re-emits after a reconnect) collapses onto
- * the same pending entry instead of stacking a second identical dialog.
+ * Agents number their requests per connection, so one configuration open in two
+ * conversations asks "request 1" twice: the session that asked is part of the
+ * id, or the second card would take over the first one's answer. The tool call
+ * is too, because a reconnected agent counts from 1 again in the same session
+ * and an old card must not answer the new question. A request an adapter
+ * re-emits names the same call and still collapses onto one card.
  */
-export function externalApprovalRequestId(agentId: string, responseRequestId: string): string {
-  return `${EXTERNAL_AGENT_APPROVAL_PREFIX}${agentId}:${responseRequestId}`
+export function externalApprovalRequestId(ask: {
+  agentId: string
+  /** The agent's own session id. */
+  externalSessionId: string
+  responseRequestId: string
+  toolCallId?: string
+}): string {
+  const parts = [ask.agentId, ask.externalSessionId, ask.responseRequestId]
+  if (ask.toolCallId) parts.push(ask.toolCallId)
+  return `${EXTERNAL_AGENT_APPROVAL_PREFIX}${parts.map(encodeURIComponent).join(":")}`
+}
+
+/**
+ * Forget the requests of a chat an agent says are settled, and name the cards to
+ * take down. The event carries the agent's request id only.
+ */
+export function forgetSettledExternalApprovals(
+  chatSessionId: string,
+  agentId: string,
+  event: ExternalAgentPermissionResponseEvent
+): string[] {
+  const settled: string[] = []
+  for (const [requestId, target] of targets) {
+    if (
+      target.chatSessionId !== chatSessionId ||
+      target.agentId !== agentId ||
+      target.responseRequestId !== event.response.requestId ||
+      (event.sessionId && target.externalSessionId !== event.sessionId)
+    )
+      continue
+    targets.delete(requestId)
+    settled.push(requestId)
+  }
+  return settled
+}
+
+/**
+ * What a card may promise for an agent's own options: a button that says "once"
+ * needs an option that is once, and one that says "always" needs a standing one.
+ * An agent that names no options takes the plain yes or no with either.
+ */
+export function offeredAllowScopes(options?: AcpPermissionOption[]): {
+  once: boolean
+  always: boolean
+} {
+  if (!options?.length) return { once: true, always: true }
+  return {
+    once: options.some((option) => option.kind === "allow_once"),
+    always: options.some((option) => option.kind === "allow_always"),
+  }
 }
 
 /**
@@ -110,9 +162,11 @@ export function externalApprovalRequestId(agentId: string, responseRequestId: st
  *
  * ACP agents advertise their own option ids and some adapters require one; when
  * the agent offers no options at all the boolean `granted` carries the answer.
- * `allow_always` falls back to `allow_once` rather than to nothing: the user
- * asked to proceed, and losing the "always" nuance is better than losing the
- * approval.
+ * `allow` is a one-time approval, so an option the agent marked as its default
+ * is taken only when it is one-time too. An agent that offers nothing but a
+ * standing approval gets that one: a card says so before anybody clicks (see
+ * {@link offeredAllowScopes}). `allow_always` falls back to `allow_once` rather
+ * than to nothing: losing the "always" is better than losing the approval.
  */
 export function pickPermissionOptionId(
   decision: ApprovalDecision,
@@ -127,9 +181,8 @@ export function pickPermissionOptionId(
   if (decision === "allow_always") {
     return byKind("allow_always") ?? byKind("allow_once")
   }
-  // A default-marked allow is the agent's own recommendation; prefer it.
-  const defaultAllow = options.find((opt) => opt.isDefault && opt.kind.startsWith("allow"))
-  return defaultAllow?.optionId ?? byKind("allow_once") ?? byKind("allow_always")
+  const defaultOnce = options.find((opt) => opt.isDefault && opt.kind === "allow_once")
+  return defaultOnce?.optionId ?? byKind("allow_once") ?? byKind("allow_always")
 }
 
 /** The response to hand `respondToPermission` for a decision. */
@@ -185,12 +238,19 @@ export function registerExternalApproval(params: {
   const responseRequestId = request.requestId || request.id
   if (!responseRequestId) return null
 
-  const requestId = externalApprovalRequestId(agentId, responseRequestId)
+  // `event.sessionId` is the agent's session; fall back to the request's own
+  // copy before the chat id, which would be the wrong process entirely.
+  const externalSessionId = event.sessionId || request.sessionId || chatSessionId
+  const requestId = externalApprovalRequestId({
+    agentId,
+    externalSessionId,
+    responseRequestId,
+    toolCallId: request.toolCallId,
+  })
+  const scopes = offeredAllowScopes(request.options)
   targets.set(requestId, {
     agentId,
-    // `event.sessionId` is the agent's session; fall back to the request's own
-    // copy before the chat id, which would be the wrong process entirely.
-    externalSessionId: event.sessionId || request.sessionId || chatSessionId,
+    externalSessionId,
     responseRequestId,
     chatSessionId,
     options: request.options,
@@ -215,7 +275,10 @@ export function registerExternalApproval(params: {
           requiresPerCallApproval: true,
           suppressAlwaysAllowRule: true,
         }
-      : {}),
+      : {
+          ...(scopes.always ? {} : { suppressAlwaysAllowRule: true }),
+          ...(scopes.always && !scopes.once ? { standingAllowOnly: true } : {}),
+        }),
   }
 }
 
@@ -244,10 +307,15 @@ export function registerExternalQuestionTarget(params: {
 }): string | null {
   const { agentId, chatSessionId, event, remoteDecisionId } = params
   if (!event.requestId) return null
-  const requestId = externalApprovalRequestId(agentId, event.requestId)
+  const externalSessionId = event.sessionId || chatSessionId
+  const requestId = externalApprovalRequestId({
+    agentId,
+    externalSessionId,
+    responseRequestId: event.requestId,
+  })
   targets.set(requestId, {
     agentId,
-    externalSessionId: event.sessionId || chatSessionId,
+    externalSessionId,
     responseRequestId: event.requestId,
     chatSessionId,
     ...(remoteDecisionId ? { remoteDecisionId } : {}),
@@ -719,27 +787,14 @@ export function registerExternalElicitation(params: {
 }): PendingExternalElicitation | null {
   const { agentId, chatSessionId, event, remoteDecisionId } = params
   if (!event.request?.id) return null
+  const externalSessionId = event.sessionId || event.request.sessionId
   return {
     chatSessionId,
     agentId,
+    ...(externalSessionId ? { externalSessionId } : {}),
     request: event.request,
     ...(remoteDecisionId ? { remoteDecisionId } : {}),
   }
-}
-
-/**
- * Answer one question.
- *
- * A dismissal is a `cancel`, never a `decline` — the agent reads decline as a
- * deliberate "no" and cancel as "the user walked away". The dialog already
- * makes that distinction; this only has to preserve it.
- */
-export async function resolveExternalElicitation(
-  entry: PendingExternalElicitation,
-  response: AcpElicitationResponse,
-  respond: (agentId: string, response: AcpElicitationResponse) => Promise<void>
-): Promise<void> {
-  await respond(entry.agentId, response)
 }
 
 /**
@@ -749,6 +804,9 @@ export async function resolveExternalElicitation(
  * manager themselves: the branch is one fact — is this agent in this process
  * or on a paired host — and having it in two places is how the two shells
  * would eventually disagree.
+ *
+ * A dismissal is a `cancel`, never a `decline`: the agent reads decline as a
+ * deliberate "no" and cancel as "the user walked away".
  *
  * Lifecycle cleanup stays best effort: the agent may already be gone. Explicit
  * user responses opt into strict delivery so the UI keeps the question and
@@ -807,7 +865,11 @@ export async function deliverExternalElicitation(
       return false
     }
     const { getExternalAgentManager } = await import("../manager")
-    await getExternalAgentManager().respondToElicitation(entry.agentId, response)
+    await getExternalAgentManager().respondToElicitation(
+      entry.agentId,
+      response,
+      entry.externalSessionId
+    )
     return true
   } catch (error) {
     if (options.strict) throw error

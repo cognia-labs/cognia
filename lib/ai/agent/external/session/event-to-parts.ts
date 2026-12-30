@@ -251,6 +251,8 @@ export function buildPartsFromExternalAgentEvents(
 // ---- per-event helpers ---------------------------------------------------
 
 function applyMessageDelta(parts: readonly Part[], event: ExternalAgentMessageDeltaEvent): Part[] {
+  // The user's own words, echoed: they are the message above, not the reply.
+  if (event.role === "user") return parts as Part[]
   if (!event.delta || typeof event.delta.text !== "string") return parts as Part[]
   if (event.delta.type === "thinking") {
     return appendToOrCreateLast(parts, "reasoning", event.delta.text)

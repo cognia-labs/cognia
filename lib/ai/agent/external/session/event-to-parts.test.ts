@@ -48,6 +48,14 @@ it("replaces artifact snapshots in place and preserves downloadable binary conte
 })
 
 describe("applyExternalAgentEventToParts — text deltas", () => {
+  it("leaves the person's own words, echoed by the agent, out of the reply (EA30)", () => {
+    const parts = buildPartsFromExternalAgentEvents([
+      ev({ type: "message_delta", role: "user", delta: { type: "text", text: "the question" } }),
+      ev({ type: "message_delta", delta: { type: "text", text: "the answer" } }),
+    ])
+    expect(parts).toMatchObject([{ type: "text", text: "the answer" }])
+  })
+
   it("creates a text part on the first delta and concatenates further deltas", () => {
     let parts = applyExternalAgentEventToParts(
       [],

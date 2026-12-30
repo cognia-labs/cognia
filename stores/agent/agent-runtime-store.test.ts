@@ -273,6 +273,29 @@ describe("device-local external session links", () => {
     expect(useAgentRuntimeStore.getState().sessionExternalLinks).toEqual({})
   })
 
+  it("reads the row's remembered session only for the agent it belongs to (EA43)", () => {
+    const store = useAgentRuntimeStore.getState()
+    const stored = { agentId: "pi", sessionId: "row-native" }
+    store.rememberSessionChoices([{ id: "chat", runtimeRef: { kind: "external", agentId: "pi" } }])
+    const { result } = renderHook(() => useExternalSessionLinkForSession("chat", stored))
+    expect(result.current).toEqual(stored)
+    act(() => store.setSessionExternalLink("chat", { agentId: "pi", sessionId: "native-2" }))
+    expect(result.current?.sessionId).toBe("native-2")
+
+    act(() =>
+      store.rememberSessionChoices([
+        { id: "chat", runtimeRef: { kind: "external", agentId: "codex" } },
+      ])
+    )
+    expect(result.current).toBeUndefined()
+    act(() =>
+      store.rememberSessionChoices([
+        { id: "chat", runtimeRef: { kind: "external", agentId: "pi" } },
+      ])
+    )
+    expect(result.current).toEqual(stored)
+  })
+
   it("retargets default conversations without touching an explicitly bound conversation", () => {
     const store = useAgentRuntimeStore.getState()
     store.setRuntimeRef({ kind: "external", agentId: "pi" })

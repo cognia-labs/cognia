@@ -243,6 +243,11 @@ function ApprovalDecisionBody({
     <>
       <ToolDecisionContent approval={approval} mode={mode} hideToolHeader={framed} />
       {outbound ? <OutboundRecipients targets={outbound.targets} fenceNotice={actionable} /> : null}
+      {actionable && approval.standingAllowOnly ? (
+        <p className="text-xs text-muted-foreground" data-testid="decision-standing-only">
+          {t("standingAllowOnly")}
+        </p>
+      ) : null}
       {framed && actionable && reasonOpen ? (
         <DenyWithReasonForm
           reason={reasonText}
@@ -508,6 +513,9 @@ function ApprovalActions({
   const t = useTranslations("chat.toolApproval")
   // A per-call tool (ADR-0201) or a withheld grant never offers a standing rule.
   const offerAlways = !approval.suppressAlwaysAllowRule && !approval.requiresPerCallApproval
+  // An agent whose only approval is one it remembers: that is the primary answer,
+  // under its own name, and nothing here says "once".
+  const standingOnly = offerAlways && approval.standingAllowOnly === true
   // An outbound ask is never always-allowed; its widest grant is the request.
   const offerRequest = !offerAlways && onAllowForRequest !== undefined
   const cancellableRunId =
@@ -524,17 +532,17 @@ function ApprovalActions({
       <Button
         size={buttonSize}
         disabled={responding}
-        onClick={onAllowOnce}
-        data-testid="decision-allow"
+        onClick={standingOnly ? onAllowAlways : onAllowOnce}
+        data-testid={standingOnly ? "decision-allow-always" : "decision-allow"}
         className="w-full sm:w-auto"
       >
-        {t("allowOnce")}
+        {t(standingOnly ? "allowAlways" : "allowOnce")}
       </Button>
       <div
         data-testid="decision-secondary-actions"
         className={cn(
           "grid gap-2 sm:flex sm:flex-row-reverse",
-          offerAlways || offerRequest ? "grid-cols-2" : "grid-cols-1"
+          (offerAlways && !standingOnly) || offerRequest ? "grid-cols-2" : "grid-cols-1"
         )}
       >
         {offerRequest && (
@@ -549,7 +557,7 @@ function ApprovalActions({
             <span className="min-w-0 truncate">{t("allowForRequest")}</span>
           </Button>
         )}
-        {offerAlways && (
+        {offerAlways && !standingOnly && (
           <Button
             size={buttonSize}
             variant="outline"

@@ -108,6 +108,8 @@ describe("agentStateWritableRoots", () => {
     expect(agentStateWritableRoots("opencode")).toEqual([
       ".config/opencode",
       ".local/share/opencode",
+      ".local/state/opencode",
+      ".cache/opencode",
     ])
   })
 
