@@ -1,13 +1,13 @@
 "use client"
 
-import { useEffect, useSyncExternalStore } from "react"
+import { useEffect } from "react"
 import { loggers } from "@cognia/logging"
 
 import {
-  getBootCapabilitySnapshot,
-  isBootCapabilityReady,
-  subscribeBootCapabilities,
-} from "@/lib/boot/capabilities"
+  getPluginRuntimeRevision,
+  usePluginRuntimeRevision,
+} from "@/hooks/plugins/use-plugin-runtime-revision"
+import { registerRuntimeTargetCleanup } from "@/lib/runtime/runtime-target-lifecycle"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { useAccountStore } from "@/stores/account/account-store"
 
@@ -24,19 +24,27 @@ import { useAccountStore } from "@/stores/account/account-store"
  * cogset tables are the host's, synced down.
  */
 export function PluginCogsetInitializer() {
-  useSyncExternalStore(
-    subscribeBootCapabilities,
-    getBootCapabilitySnapshot,
-    getBootCapabilitySnapshot
-  )
-  const runtimeReady = isBootCapabilityReady("plugin-runtime")
+  const revision = usePluginRuntimeRevision()
   const localAccountId = useAccountStore((state) => state.unlockedAccountId)
 
   useEffect(() => {
-    if (!runtimeReady || !localAccountId || isMirroredPluginClient()) return
+    if (revision === null || !localAccountId || isMirroredPluginClient()) return
     let cancelled = false
-    const stops: Array<() => void> = []
-    void (async () => {
+    const current = () =>
+      !cancelled &&
+      getPluginRuntimeRevision() === revision &&
+      useAccountStore.getState().unlockedAccountId === localAccountId &&
+      !isMirroredPluginClient()
+    const assertCurrent = () => {
+      if (!current()) throw new DOMException("Cogset owner changed", "AbortError")
+    }
+    const stops: Array<() => Promise<void>> = []
+    const stopStarted = () =>
+      stops
+        .splice(0)
+        .reverse()
+        .map((stop) => stop())
+    const starting = (async () => {
       try {
         const [
           { ensureDefaultCogsetOnHost },
@@ -47,24 +55,34 @@ export function PluginCogsetInitializer() {
           import("@/lib/plugin/cogset/write-through"),
           import("@/lib/plugin/cogset/follower"),
         ])
-        await ensureDefaultCogsetOnHost()
-        if (cancelled) return
-        const writeThrough = await startDefaultCogsetWriteThrough()
-        stops.push(writeThrough.stop)
-        if (cancelled) return
-        const follower = await startDefaultCogsetFollower()
-        stops.push(follower.stop)
+        assertCurrent()
+        await ensureDefaultCogsetOnHost(assertCurrent)
+        assertCurrent()
+        stops.push((await startDefaultCogsetWriteThrough(assertCurrent)).stop)
+        assertCurrent()
+        stops.push((await startDefaultCogsetFollower(assertCurrent)).stop)
+        assertCurrent()
       } catch (error) {
-        loggers.plugin.warn("cogsets failed to start", {
-          error: error instanceof Error ? error.message : String(error),
-        })
+        await Promise.all(stopStarted())
+        if (current()) {
+          loggers.plugin.warn("cogsets failed to start", {
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
       }
     })()
-    return () => {
+
+    let draining: Promise<void> | undefined
+    const unregister = registerRuntimeTargetCleanup(stop)
+    function stop() {
       cancelled = true
-      for (const stop of stops.splice(0)) stop()
+      draining ??= Promise.all([starting, ...stopStarted()]).then(() => unregister())
+      return draining
     }
-  }, [runtimeReady, localAccountId])
+    return () => {
+      void stop()
+    }
+  }, [revision, localAccountId])
 
   return null
 }

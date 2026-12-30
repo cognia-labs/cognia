@@ -40,7 +40,7 @@ registerHeadlessRuntime({
       // A brain host names its partition in `backupFilesystem.installationId`;
       // the device id is the fallback, as on the desktop.
       deviceId: getDeviceId,
-      log: (_level, message) => ctx.log("warn", `backup scheduler tick failed: ${message}`),
+      log: (level, message) => ctx.log(level, message),
     })
     return () => {
       removeHost()

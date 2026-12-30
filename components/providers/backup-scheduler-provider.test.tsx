@@ -5,7 +5,9 @@
 import type { BackupPackageV3 } from "@/lib/data/types"
 
 const appendBackupHistoryMock = jest.fn(async (..._a: unknown[]) => ({}) as never)
-const getSettingsMock = jest.fn(async (..._a: unknown[]) => ({ webdavSync: {} }) as never)
+const getSettingsMock = jest.fn(async (..._a: unknown[]) => ({
+  webdavSync: { enabled: true, baseUrl: "https://backup.example.test", username: "fixture" },
+}))
 const saveSettingsMock = jest.fn(async (..._a: unknown[]) => {})
 const uploadMock = jest.fn(
   async (..._a: unknown[]): Promise<{ ok: boolean; remotePath?: string; error?: string }> => ({
@@ -33,6 +35,10 @@ jest.mock("@/lib/data/destinations/webdav", () => ({
 jest.mock("@/lib/data/retrieval-key-backup", () => ({
   attachPortableRetrievalKeys: async (pkg: unknown) => pkg,
 }))
+jest.mock("@/lib/keyring", () => ({
+  ...jest.requireActual("@/lib/keyring"),
+  getSecret: async () => "test",
+}))
 jest.mock("@/lib/webdav/passphrase-cache", () => ({
   hasSyncPassphrase: () => hasPass,
   getSyncPassphrase: () => syncPass,
@@ -41,14 +47,16 @@ jest.mock("@/lib/webdav/passphrase-cache", () => ({
 jest.mock("@/lib/data/backup-scheduler", () => ({
   ...jest.requireActual("@/lib/data/backup-scheduler"),
   runScheduledBackupOnce: jest.fn(async () => true),
+  runScheduledBackupDetailed: jest.fn(async () => ({ status: "skipped", reason: "disabled" })),
 }))
 jest.mock("@/lib/headless/i18n", () => ({
   loadMessageResolver: async () => (key: string) => key,
 }))
 
-import { runScheduledBackupOnce } from "@/lib/data/backup-scheduler"
+import { runScheduledBackupOnce, runScheduledBackupDetailed } from "@/lib/data/backup-scheduler"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { getDeviceId } from "@/lib/device/device-identity"
-import { maybeUploadToWebDav, runOnce } from "./backup-scheduler-provider"
+import { maybeUploadToWebDav, runOnce, runOnceDetailed } from "./backup-scheduler-provider"
 
 const pkg = {
   version: "3.0",
@@ -94,6 +102,7 @@ describe("maybeUploadToWebDav", () => {
     syncPass = "p"
     await maybeUploadToWebDav(true, pkg, "plain")
     expect(uploadMock).toHaveBeenCalledTimes(1)
+    expect(appendBackupHistoryMock).toHaveBeenCalledTimes(1)
     expect(appendBackupHistoryMock).toHaveBeenCalledWith(
       expect.objectContaining({ success: true, encryption: "passphrase" })
     )
@@ -117,6 +126,9 @@ describe("maybeUploadToWebDav", () => {
 })
 
 describe("runOnce", () => {
+  it("preserves the detailed result for the scheduler", async () => {
+    await expect(runOnceDetailed()).resolves.toEqual({ status: "skipped", reason: "disabled" })
+  })
   it("names the backup's owner with the device module's per-install id", async () => {
     await expect(runOnce()).resolves.toBe(true)
     expect(runScheduledBackupOnce).toHaveBeenCalledWith(
@@ -124,3 +136,26 @@ describe("runOnce", () => {
     )
   })
 })
+
+it.each(["summary", "detailed", "webdav"])(
+  "cannot dispatch a %s backup to the account active after loading labels",
+  async (mode) => {
+    jest.mocked(runScheduledBackupOnce).mockClear()
+    jest.mocked(runScheduledBackupDetailed).mockClear()
+    const run =
+      mode === "summary"
+        ? runOnce()
+        : mode === "detailed"
+          ? runOnceDetailed()
+          : maybeUploadToWebDav(true, pkg, "{}")
+    activateAccountDatabase("new-backup-account")
+    try {
+      await expect(run).rejects.toMatchObject({ code: "database_scope_changed" })
+      expect(runScheduledBackupOnce).not.toHaveBeenCalled()
+      expect(runScheduledBackupDetailed).not.toHaveBeenCalled()
+      expect(appendBackupHistoryMock).not.toHaveBeenCalled()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  }
+)

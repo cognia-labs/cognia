@@ -8,10 +8,9 @@
  * Without the bridges the rows never reach the backup export pipeline, and — for
  * artifacts, which Dexie now owns outright — never survive a reload at all.
  *
- * Both bridges are keyed on `accountRevision` so unlocking, switching or
- * locking an account restarts them. A bridge started against one account's
- * database must not keep mirroring into another's, and only a restart re-runs
- * hydration against the database that is actually selected now.
+ * Account storage can change without a new database, and pairing can change
+ * the database without a new account. Detach both writers before resetting
+ * the working copy so the reset cannot be mirrored as a deletion.
  *
  * Monaco loader configuration stays inside `lib/canvas/monaco-loader.ts`
  * (invoked when an editor chunk loads) so `@monaco-editor/react` does not enter
@@ -21,19 +20,44 @@
 import { useEffect } from "react"
 import { startCanvasDexieBridge } from "@/lib/canvas/dexie-bridge"
 import { startArtifactDexieBridge } from "@/lib/artifacts/dexie-bridge"
+import {
+  activeDatabaseSignal,
+  LEGACY_COGNIA_DB_NAME,
+  onActiveDatabaseChange,
+} from "@/lib/db/schema"
 import { useAccountStore } from "@/stores/account/account-store"
+
+function bindBridges() {
+  // The database signal aborts before the stores receive the change.
+  const lifetime = activeDatabaseSignal()
+  const stopCanvas = startCanvasDexieBridge()
+  const stopArtifacts = startArtifactDexieBridge()
+  const stop = () => {
+    stopCanvas()
+    stopArtifacts()
+  }
+  lifetime.addEventListener("abort", stop, { once: true })
+  return () => {
+    lifetime.removeEventListener("abort", stop)
+    if (!lifetime.aborted) stop()
+  }
+}
 
 export function CanvasBridgeProvider({ children }: { children: React.ReactNode }) {
   const accountRevision = useAccountStore((state) => state.accountRevision)
+  const locked = useAccountStore((state) => state.locked)
 
   useEffect(() => {
-    const disposeCanvas = startCanvasDexieBridge()
-    const disposeArtifacts = startArtifactDexieBridge()
+    if (locked) return
+    let stop: (() => void) | undefined = bindBridges()
+    const unsubscribe = onActiveDatabaseChange((next) => {
+      stop = next === LEGACY_COGNIA_DB_NAME ? undefined : bindBridges()
+    })
     return () => {
-      disposeCanvas()
-      disposeArtifacts()
+      unsubscribe()
+      stop?.()
     }
-  }, [accountRevision])
+  }, [accountRevision, locked])
 
   return <>{children}</>
 }

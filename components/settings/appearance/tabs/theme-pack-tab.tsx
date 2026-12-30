@@ -4,7 +4,7 @@
 // enabled plugins (ADR-0029/0030) and applies a one-click bundle (theme +
 // fonts + wallpaper + density + radius + motion) via `applyThemePack`.
 
-import { useEffect, useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { useTheme } from "next-themes"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -47,31 +47,20 @@ export function ThemePackTab() {
   )
   const settings = useSettingsStore((s) => s.settings)
   const save = useSettingsStore((s) => s.save)
-  const setActiveWallpaper = useSettingsStore((s) => s.setActiveWallpaper)
-  const setActiveCustomTheme = useSettingsStore((s) => s.setActiveCustomTheme)
-  const createCustomTheme = useSettingsStore((s) => s.createCustomTheme)
+  const [applying, setApplying] = useState(false)
   const activeThemePackId = settings?.activeThemePackId ?? null
 
-  const onApply = (pack: RegisteredThemePack) => {
-    const result = applyThemePack(pack, {
-      settings: {
-        typographyExt: settings?.typographyExt,
-        radius: settings?.radius,
-        motion: settings?.motion,
-        density: settings?.density,
-        customThemes: settings?.customThemes,
-        background: settings?.background,
-        componentStyles: settings?.componentStyles,
-        cursor: settings?.cursor,
-        seasonalEffects: settings?.seasonalEffects,
-        messageDisplay: settings?.messageDisplay,
-      },
-      pluginThemes,
-      save,
-      setActiveWallpaper,
-      setActiveCustomTheme,
-      createCustomTheme,
-    })
+  const onApply = async (pack: RegisteredThemePack) => {
+    setApplying(true)
+    let result
+    try {
+      result = await applyThemePack(pack, { settings: settings ?? {}, pluginThemes, save })
+    } catch {
+      toast.error(t("applyFailed", { name: pack.name }))
+      return
+    } finally {
+      setApplying(false)
+    }
 
     if (result.applied.length === 0 && result.skipped.length > 0) {
       toast.warning(
@@ -150,7 +139,8 @@ export function ThemePackTab() {
               <Button
                 size="sm"
                 className="mt-auto self-start"
-                onClick={() => onApply(pack)}
+                disabled={applying}
+                onClick={() => void onApply(pack)}
                 aria-label={`${t("apply")}: ${pack.name}`}
               >
                 {t("apply")}

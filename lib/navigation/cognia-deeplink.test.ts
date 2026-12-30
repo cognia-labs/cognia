@@ -65,6 +65,20 @@ describe("parseCogniaDeeplink", () => {
   })
 
   it("carries the OS-promotion wake token on scheduler task links", () => {
+    expect(
+      parseCogniaDeeplink("cognia://scheduler/task/%E0%A4%A?taskId=other&run=a%2Fb")
+    ).toMatchObject({
+      kind: "open_scheduler_task",
+      taskId: "%E0%A4%A",
+      runToken: "a/b",
+    })
+    const id = "job: a%2Fb/c "
+    for (const target of [`/task/${encodeURIComponent(id)}`, `?taskId=${encodeURIComponent(id)}`]) {
+      expect(parseCogniaDeeplink("cognia://scheduler" + target)).toMatchObject({
+        kind: "open_scheduler_task",
+        taskId: id,
+      })
+    }
     expect(parseCogniaDeeplink("cognia://scheduler/task/task-1?run=abc_DEF-9")).toMatchObject({
       kind: "open_scheduler_task",
       taskId: "task-1",

@@ -1,6 +1,7 @@
 /** Headless registration for the live Node PluginManager (ADR-0059). */
 
-import type { HeadlessPluginChange } from "@/lib/headless/types"
+import type { HeadlessPluginChange, HeadlessTeardown } from "@/lib/headless/types"
+import { setHeadlessPluginRuntimeReady } from "@/lib/plugin/lifecycle/runtime-state"
 
 import { registerHeadlessRuntime } from "../registry"
 
@@ -32,6 +33,7 @@ registerHeadlessRuntime({
   criticality: "required",
   hosts: ["brain"],
   start: async (ctx) => {
+    setHeadlessPluginRuntimeReady(false)
     const runtime = ctx.pluginRuntime
     if (!runtime) throw new Error("plugin-runtime requires a Node plugin host adapter")
     const [
@@ -47,9 +49,45 @@ registerHeadlessRuntime({
       import("@/lib/sandbox/os-exec-bridge"),
       import("@/lib/sandbox/microvm-bridge"),
     ])
-    const stopHookSources = startPluginHookSources()
+    const stops: HeadlessTeardown[] = [startPluginHookSources()]
+    const warnOnCleanup = (error: unknown) =>
+      ctx.log(
+        "warn",
+        `plugin runtime cleanup failed: ${error instanceof Error ? error.message : String(error)}`
+      )
+    const release = async (from = 0) => {
+      const owners = stops.splice(from).reverse()
+      const results = await Promise.allSettled(owners.map(async (stop) => stop()))
+      for (const [i, result] of results.entries()) {
+        if (result.status === "rejected") {
+          stops.push(owners[i])
+          warnOnCleanup(result.reason)
+        }
+      }
+      return results.find((result) => result.status === "rejected")
+    }
+    let pending = Promise.resolve()
+    let started = false
+    const shutdown = async (closing: boolean) => {
+      setHeadlessPluginRuntimeReady(false)
+      const failure = await release()
+      await pending
+      try {
+        if (started) {
+          if (closing) emitSystemBusEvent(SystemEvents.APP_CLOSING, {})
+          await runtime.stop?.()
+          started = false
+        }
+      } finally {
+        // The adapter can register either provider before startup completes.
+        await Promise.allSettled([disposeMicrovmAdapters(), disposeOsSandboxExec()])
+      }
+      if (failure) throw failure.reason
+    }
+
     try {
       await runtime.start()
+      started = true
 
       // Providers registered during start; finish disconnects a crash
       // interrupted (ADR-0246 §5), in the background.
@@ -68,16 +106,16 @@ registerHeadlessRuntime({
       // stale the moment a pack was added or removed (ADR-0059).
       const { installPackWarningRefreshWiring } =
         await import("@/lib/plugin/character-pack/warning-refresh-wiring")
-      const disposePackWarnings = installPackWarningRefreshWiring()
+      stops.push(installPackWarningRefreshWiring())
       const { installPluginRuntimeLogBridge } =
         await import("@/lib/plugin/devtools/plugin-log-bridge")
-      const disposePluginLogs = installPluginRuntimeLogBridge()
+      stops.push(installPluginRuntimeLogBridge())
 
       // Cogsets (ADR-0209). A headless host owns its plugin runtime, so it owns
       // the cogset state too: a paired client's switch arrives here as
       // `plugin_cogset_activate` and the follower applies it. Best effort — a
       // cogset failure must not take the plugin runtime down with it.
-      const cogsetStops: Array<() => void> = []
+      const beforeCogsets = stops.length
       try {
         const [
           { ensureDefaultCogsetOnHost },
@@ -89,16 +127,16 @@ registerHeadlessRuntime({
           import("@/lib/plugin/cogset/follower"),
         ])
         await ensureDefaultCogsetOnHost()
-        cogsetStops.push((await startDefaultCogsetWriteThrough()).stop)
-        cogsetStops.push((await startDefaultCogsetFollower()).stop)
+        stops.push((await startDefaultCogsetWriteThrough()).stop)
+        stops.push((await startDefaultCogsetFollower()).stop)
       } catch (error) {
+        await release(beforeCogsets)
         ctx.log(
           "warn",
           `cogsets failed to start: ${error instanceof Error ? error.message : String(error)}`
         )
       }
 
-      let pending = Promise.resolve()
       const unsubscribe = transport.subscribe<unknown>("plugin://runtime-changed", (payload) => {
         const change = parsePluginChange(payload)
         if (!change) {
@@ -118,25 +156,11 @@ registerHeadlessRuntime({
           })
       })
 
-      return async () => {
-        stopHookSources()
-        unsubscribe()
-        for (const stop of cogsetStops.splice(0)) stop()
-        disposePackWarnings()
-        disposePluginLogs()
-        await pending
-        emitSystemBusEvent(SystemEvents.APP_CLOSING, {})
-        try {
-          await runtime.stop?.()
-        } finally {
-          // Both sandbox tiers are registered by the plugin bootstrap, so both
-          // are withdrawn here. Settled rather than sequenced: one provider
-          // refusing to close must not leave the other registered.
-          await Promise.allSettled([disposeMicrovmAdapters(), disposeOsSandboxExec()])
-        }
-      }
+      stops.push(unsubscribe)
+      setHeadlessPluginRuntimeReady(true)
+      return () => shutdown(true)
     } catch (error) {
-      stopHookSources()
+      await shutdown(false).catch(warnOnCleanup)
       throw error
     }
   },

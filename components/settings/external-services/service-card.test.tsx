@@ -6,6 +6,11 @@ jest.mock("next-intl", () => ({
     params ? `${key}:${JSON.stringify(params)}` : key,
 }))
 
+const mockTranslate = jest.fn((key: string) => key)
+jest.mock("@/lib/plugin/api/use-plugin-translations", () => ({
+  usePluginTranslations: () => mockTranslate,
+}))
+
 import { ServiceCard } from "./service-card"
 import type { ServiceProviderView, ServiceView } from "@/lib/external-services/service-view"
 
@@ -45,6 +50,14 @@ function renderCard(view: ServiceView, onToggleProvider = jest.fn()) {
 }
 
 describe("ServiceCard", () => {
+  it("uses the plugin’s localized service description when registered", () => {
+    mockTranslate.mockReturnValueOnce("请在同一台电脑上启用本地 MCP 服务器。")
+    renderCard(service())
+    expect(mockTranslate).toHaveBeenCalledWith("service.figma.description")
+    expect(screen.getByText("请在同一台电脑上启用本地 MCP 服务器。")).toBeVisible()
+    expect(screen.queryByText("Design context.")).not.toBeInTheDocument()
+  })
+
   it("renders one card per service with its providers nested inside", () => {
     renderCard(
       service({
@@ -101,6 +114,25 @@ describe("ServiceCard", () => {
     expect(button).toHaveTextContent("services.action.blockedUpstream")
   })
 
+  it("cannot test or change a pending vendor's provisioned row", () => {
+    renderCard(
+      service({
+        providers: [
+          provider({
+            providerId: "remote",
+            availability: "vendor-pending",
+            action: { kind: "blocked-upstream" },
+            connection: { enabledSurfaces: ["chat"] } as ServiceProviderView["connection"],
+            mcp: { gateway: "missing", state: "blocked" },
+          }),
+        ],
+      })
+    )
+    expect(screen.getByText("services.gateway.missing")).toBeVisible()
+    expect(screen.queryByRole("button", { name: "actions.pause" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "services.action.test" })).not.toBeInTheDocument()
+  })
+
   it("renders no primary button when there is genuinely nothing to do", () => {
     renderCard(service({ providers: [provider({ action: { kind: "none" } })] }))
     expect(
@@ -113,6 +145,37 @@ describe("ServiceCard", () => {
     expect(
       screen.queryByTestId("external-service-provider-figma-desktop-toggle")
     ).not.toBeInTheDocument()
+  })
+
+  it("does not offer to resume a disabled integration account", () => {
+    const target = provider({
+      state: "suspended",
+      action: { kind: "resume" },
+      connection: {
+        enabledSurfaces: ["chat"],
+        status: "suspended",
+        providerRef: { kind: "integration", accountId: "disabled" },
+      } as ServiceProviderView["connection"],
+    })
+    renderCard(service({ providers: [target] }))
+    expect(screen.getByRole("button", { name: "actions.resume" })).toBeDisabled()
+  })
+
+  it("does not offer to resume while its owning plugin is suspended", async () => {
+    const target = provider({
+      state: "suspended",
+      action: { kind: "resume" },
+      connection: {
+        enabledSurfaces: ["chat"],
+        status: "suspended",
+        suspendedBy: "plugin",
+      } as ServiceProviderView["connection"],
+    })
+    const { onToggleProvider } = renderCard(service({ providers: [target] }))
+    const button = screen.getByRole("button", { name: "actions.resume" })
+    expect(button).toBeDisabled()
+    await userEvent.click(button)
+    expect(onToggleProvider).not.toHaveBeenCalled()
   })
 
   it("hands the toggled provider back to the caller", async () => {

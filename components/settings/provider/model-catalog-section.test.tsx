@@ -1,4 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { loggers } from "@cognia/logging"
+import { bumpProviderCatalogRevision } from "@cognia/provider-core/providers/catalog-revision"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 const snapshot = {
   revision: { id: "r1" },
@@ -42,9 +46,6 @@ const searchModels = jest.fn((..._args: unknown[]) => [
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
-jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: (query: () => unknown) => query(),
-}))
 jest.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
     getTotalSize: () => count * 76,
@@ -57,14 +58,9 @@ jest.mock("@tanstack/react-virtual", () => ({
       })),
   }),
 }))
-let mockActiveRevision = "r1"
 const mockGetCatalogSnapshot = jest.fn(async (_id: string) => snapshot)
 jest.mock("@/lib/db/provider-catalog", () => ({
-  getCatalogState: () => ({
-    id: "singleton",
-    activeRevisionId: mockActiveRevision,
-    stagedRevisionIds: [],
-  }),
+  ...jest.requireActual("@/lib/db/provider-catalog"),
   getCatalogSnapshot: (id: string) => mockGetCatalogSnapshot(id),
   providerCatalogRepository: {
     listProviders: () => [
@@ -84,11 +80,90 @@ import {
   SETTINGS_PANE_TIERS,
 } from "../common/settings-master-detail"
 
+const restoreDb = setupDbTestFixture()
+
+async function setActiveRevision(activeRevisionId: string) {
+  await getDb().providerCatalogState.put({
+    id: "singleton",
+    activeRevisionId,
+    stagedRevisionIds: [],
+  })
+}
+
 describe("ModelCatalogSection", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await restoreDb()
+    await setActiveRevision("r1")
     searchModels.mockClear()
-    mockActiveRevision = "r1"
     mockGetCatalogSnapshot.mockClear()
+  })
+
+  it("reads the active revision again when a plugin upgrade aborts the initial read", async () => {
+    const abort = Object.assign(new Error("plugin upgrade"), { name: "AbortError" })
+    const read = jest.spyOn(getDb().providerCatalogState, "get").mockRejectedValueOnce(abort)
+    try {
+      render(<ModelCatalogSection />)
+      await screen.findByText("GPT Test")
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(mockGetCatalogSnapshot.mock.calls).toEqual([["r1"]])
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it("loads a fresh snapshot for each target, even with the same active revision id", async () => {
+    const { unmount } = render(<ModelCatalogSection />)
+    await screen.findByText("GPT Test")
+    let release!: (value: typeof snapshot) => void
+    mockGetCatalogSnapshot.mockImplementationOnce(
+      () =>
+        new Promise<typeof snapshot>((resolve) => {
+          release = resolve
+        })
+    )
+    try {
+      act(() => activateAccountDatabase("catalog-views", "paired"))
+      expect(screen.queryByText("GPT Test")).not.toBeInTheDocument()
+      expect(screen.getByText("loading")).toBeInTheDocument()
+      await setActiveRevision("r1")
+      await waitFor(() => expect(mockGetCatalogSnapshot).toHaveBeenCalledTimes(2))
+      act(() => clearAccountDatabaseSelection())
+      await screen.findByText("GPT Test")
+      expect(mockGetCatalogSnapshot.mock.calls).toEqual([["r1"], ["r1"], ["r1"]])
+      const reads = searchModels.mock.calls.length
+      await act(async () => release({ ...snapshot, aliases: [] }))
+      expect(searchModels).toHaveBeenCalledTimes(reads)
+      expect(screen.getByText("GPT Test")).toBeInTheDocument()
+    } finally {
+      unmount()
+      activateAccountDatabase("catalog-views", "paired")
+      await getDb().delete()
+      clearAccountDatabaseSelection()
+      mockGetCatalogSnapshot.mockReset().mockResolvedValue(snapshot)
+    }
+  })
+
+  it("shows a newly hydrated index without rereading an unchanged revision", async () => {
+    searchModels.mockReturnValueOnce([])
+    render(<ModelCatalogSection />)
+    await screen.findByText("emptyTitle")
+    act(() => bumpProviderCatalogRevision())
+    await screen.findByText("GPT Test")
+    expect(mockGetCatalogSnapshot).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows recovery and reports a snapshot failure in the active target", async () => {
+    const warn = jest.spyOn(loggers.store, "warn").mockImplementation(() => undefined)
+    const error = new Error("snapshot read failed")
+    mockGetCatalogSnapshot.mockRejectedValueOnce(error)
+    try {
+      render(<ModelCatalogSection />)
+      await screen.findByText("recoveryTitle")
+      expect(warn).toHaveBeenCalledWith("Provider catalog snapshot read failed", { error })
+      expect(mockGetCatalogSnapshot).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it("renders the virtualized catalog, filters, and routed offering id", async () => {
@@ -168,8 +243,7 @@ describe("ModelCatalogSection", () => {
     rerender(<ModelCatalogSection />)
     expect(mockGetCatalogSnapshot.mock.calls).toEqual([["r1"]])
 
-    mockActiveRevision = "r2"
-    rerender(<ModelCatalogSection />)
+    await setActiveRevision("r2")
     await waitFor(() => expect(mockGetCatalogSnapshot.mock.calls).toEqual([["r1"], ["r2"]]))
     // The old catalog stays on screen while the next one is read.
     expect(screen.getByText("GPT Test")).toBeInTheDocument()

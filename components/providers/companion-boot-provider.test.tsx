@@ -10,6 +10,8 @@ import { openOnPushHost } from "@/lib/companion/push-host"
 import { CompanionBootProvider } from "./companion-boot-provider"
 import { buildLocalHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
 import { updateRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
+import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
+import { restartMobileHostBindings } from "@/lib/companion/mobile-host-binding-lifecycle"
 import {
   __resetMobileBootForTesting,
   getMobileBootSnapshot,
@@ -81,15 +83,27 @@ jest.mock("@/lib/companion/host-orchestration", () => ({
 }))
 const activateAccountDatabaseMock = jest.fn()
 jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({ settings: { get: () => getSettingsMock() } }),
+  withDbReadRetry: (read: () => Promise<unknown>) => read(),
+  LEGACY_COGNIA_DB_NAME: "legacy",
   activateAccountDatabase: (...args: unknown[]) => activateAccountDatabaseMock(...args),
+  captureDatabaseScope: () => {
+    const revision = activateAccountDatabaseMock.mock.calls.length
+    return {
+      databaseName: accountProfileMock.accounts.length === 0 ? "legacy" : "selected",
+      isActive: () => revision === activateAccountDatabaseMock.mock.calls.length,
+    }
+  },
 }))
 const setActiveRuntimeTargetContextMock = jest.fn()
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
   ...jest.requireActual("@/lib/runtime/runtime-target-context"),
   setActiveRuntimeTargetContext: (...args: unknown[]) => setActiveRuntimeTargetContextMock(...args),
 }))
+const releasePreviousRuntimeTargetMock = jest.fn(async (..._args: unknown[]) => {})
 const registerCompanionRuntimeTargetMock = jest.fn().mockResolvedValue({ id: "host-a" })
 jest.mock("@/lib/runtime/account-runtime-target", () => ({
+  releasePreviousRuntimeTarget: (...args: unknown[]) => releasePreviousRuntimeTargetMock(...args),
   registerCompanionRuntimeTarget: (...args: unknown[]) =>
     registerCompanionRuntimeTargetMock(...args),
 }))
@@ -105,6 +119,7 @@ jest.mock("@/lib/runtime/runtime-snapshot-store", () => ({
   updateRuntimeSnapshot: jest.fn(),
 }))
 jest.mock("@/lib/runtime/runtime-target-lifecycle", () => ({
+  ...jest.requireActual("@/lib/runtime/runtime-target-lifecycle"),
   registerRuntimeTargetSubscriptionStopper: () => jest.fn(),
 }))
 const classifyWsHostMock = jest.fn((_url: string): string => "ws-lan")
@@ -141,9 +156,9 @@ jest.mock("@/lib/tauri/transport-instance", () => ({
     return mockTransport
   },
 }))
-const installCapabilityReporterMock = jest.fn((..._args: unknown[]) => jest.fn())
+const createCapabilityReportMock = jest.fn((..._args: unknown[]) => jest.fn())
 jest.mock("@/lib/companion/capability-reporter", () => ({
-  installCapabilityReporter: (...args: unknown[]) => installCapabilityReporterMock(...args),
+  createCapabilityReport: (...args: unknown[]) => createCapabilityReportMock(...args),
 }))
 
 const closeReceiverMock = jest.fn()
@@ -165,8 +180,10 @@ jest.mock("@/lib/sync/host-state-service", () => ({
 }))
 
 const getSettingsMock = jest.fn(async () => ({}) as Record<string, unknown>)
+const saveSettingsMock = jest.fn(async (_patch: Record<string, unknown>, _options?: unknown) => {})
 jest.mock("@/lib/db/settings", () => ({
-  getSettings: () => getSettingsMock(),
+  saveSettings: (patch: Record<string, unknown>, options?: unknown) =>
+    saveSettingsMock(patch, options),
 }))
 
 const runSyncDownMock = jest.fn()
@@ -196,11 +213,11 @@ jest.mock("@/lib/sync/companion-sync", () => ({
     }
   },
   installBehindTableRetry: (opts: unknown) => installBehindTableRetryMock(opts),
-  installForegroundSync: () => installForegroundSyncMock(),
-  installEventDrivenSync: () => installEventDrivenSyncMock(),
-  installWorkflowRunStatusSync: () => installWorkflowRunStatusSyncMock(),
-  installNetworkSync: () => installNetworkSyncMock(),
-  installResumeSync: () => installResumeSyncMock(),
+  installForegroundSync: (...args: []) => installForegroundSyncMock(...args),
+  installEventDrivenSync: (...args: []) => installEventDrivenSyncMock(...args),
+  installWorkflowRunStatusSync: (...args: []) => installWorkflowRunStatusSyncMock(...args),
+  installNetworkSync: (...args: []) => installNetworkSyncMock(...args),
+  installResumeSync: (...args: []) => installResumeSyncMock(...args),
 }))
 
 const registerPushMock = jest.fn()
@@ -362,6 +379,7 @@ beforeEach(() => {
   pathnameMock.mockReset().mockReturnValue("/")
   hydrateMock.mockReset()
   getSettingsMock.mockReset().mockResolvedValue({})
+  saveSettingsMock.mockReset().mockResolvedValue(undefined)
   runSyncDownMock.mockReset().mockResolvedValue([])
   installForegroundSyncMock.mockReset().mockReturnValue(() => {})
   installEventDrivenSyncMock.mockReset().mockReturnValue(() => {})
@@ -398,6 +416,7 @@ beforeEach(() => {
   syncStatusBarMock.mockClear()
   syncNavBarMock.mockClear()
   transportCallMock.mockReset().mockResolvedValue({ schemaVersion: 2 })
+  releasePreviousRuntimeTargetMock.mockReset().mockResolvedValue(undefined)
   registerCompanionRuntimeTargetMock.mockReset().mockResolvedValue({ id: "host-a" })
   installHostStateSyncMock.mockClear()
   hostStateStopMock.mockClear()
@@ -420,7 +439,7 @@ beforeEach(() => {
   activateAccountDatabaseMock.mockClear()
   setActiveRuntimeTargetContextMock.mockClear()
   setRuntimeSnapshotMock.mockClear()
-  installCapabilityReporterMock.mockClear()
+  createCapabilityReportMock.mockClear()
   openReceiverMock.mockClear()
   closeReceiverMock.mockClear()
   delete mockTransport.getConnectionState
@@ -879,11 +898,19 @@ describe("<CompanionBootProvider /> — unpaired", () => {
 
     await waitFor(() => expect(notificationPermissionHandler).not.toBeNull())
     await waitFor(() => expect(hydrateMock).toHaveBeenCalledTimes(1))
-    notificationPermissionHandler?.()
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/pair"))
+    await act(async () => {
+      notificationPermissionHandler?.()
+    })
+    expect(registerPushMock).not.toHaveBeenCalled()
+    expect(reportPushTokenMock).not.toHaveBeenCalled()
 
+    await act(async () => restartMobileHostBindings())
     await waitFor(() =>
       expect(reportPushTokenMock).toHaveBeenCalledWith("tok-after-pair", "android")
     )
+    expect(registerPushMock).toHaveBeenCalledTimes(1)
+    expect(reportPushTokenMock).toHaveBeenCalledTimes(1)
     expect(registerPushMock).toHaveBeenCalledWith({ requestPermission: false })
   })
 
@@ -924,7 +951,12 @@ describe("<CompanionBootProvider /> — unpaired", () => {
       )
       expect(runSyncDownMock).not.toHaveBeenCalled()
       expect(installHostStateSyncMock).not.toHaveBeenCalled()
+      expect(notificationPermissionHandler).not.toBeNull()
+      await act(async () => {
+        notificationPermissionHandler?.()
+      })
       expect(registerPushMock).not.toHaveBeenCalled()
+      expect(reportPushTokenMock).not.toHaveBeenCalled()
       expect(updateSnapshotMock).not.toHaveBeenCalledWith(
         expect.objectContaining({ connectionState: "online" })
       )
@@ -1515,6 +1547,256 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     )
   }
 
+  describe("plugin ownership when a paired phone switches runtime mode", () => {
+    const accountId = "acct_mobile_selected"
+    const hostId = "host-a"
+    const route = jest.requireActual<typeof import("@/lib/runtime/runtime-target-context")>(
+      "@/lib/runtime/runtime-target-context"
+    )
+    const phone = route.UNNAMED_PHONE_TARGET_ID
+    const records = new Map<string, Record<string, unknown>>()
+    let database: string
+
+    beforeEach(() => {
+      setMobile()
+      accountProfileMock = {
+        accounts: [{ id: accountId }],
+        activeAccountId: accountId,
+        unlockedAccountId: accountId,
+      }
+      activeAccountNamespaceMock = accountId
+      database = hostId
+      route.setActiveRuntimeTargetContext(accountId, hostId)
+      records.set(hostId, { mobileRuntimeMode: "standalone", title: "Host" })
+      records.set(phone, { mobileRuntimeMode: "paired", title: "Phone" })
+      setActiveRuntimeTargetContextMock.mockImplementation(route.setActiveRuntimeTargetContext)
+      activateAccountDatabaseMock.mockImplementation((_account: string, target?: string) => {
+        database = target ?? phone
+      })
+      getSettingsMock.mockImplementation(async () => ({ ...records.get(database) }))
+      saveSettingsMock.mockImplementation(async (patch) => {
+        records.set(database, { ...records.get(database), ...patch })
+      })
+      getActiveHostMock.mockResolvedValue({ hostId, endpoints: { baseUrl: "http://host.invalid" } })
+      hydrateMock.mockResolvedValue({ ...pairedConfig, accountId, targetId: hostId })
+    })
+
+    afterEach(() => {
+      activateAccountDatabaseMock.mockReset()
+      setActiveRuntimeTargetContextMock.mockReset()
+      route.clearActiveRuntimeTargetContext()
+      records.clear()
+    })
+
+    it("restores the phone database and local plugin authority before receiving a handoff", async () => {
+      expect(isMirroredPluginClient()).toBe(true)
+      mount()
+      await waitFor(() => expect(openReceiverMock).toHaveBeenCalledTimes(1))
+      expect(activateAccountDatabaseMock).toHaveBeenCalledWith(accountId)
+      expect(route.getActiveRuntimeTargetContext()).toMatchObject({ accountId, targetId: phone })
+      expect(database).toBe(phone)
+      expect(isMirroredPluginClient()).toBe(false)
+      expect(records.get(phone)).toEqual({ mobileRuntimeMode: "standalone", title: "Phone" })
+      expect(records.get(hostId)).toEqual({ mobileRuntimeMode: "standalone", title: "Host" })
+      expect(saveSettingsMock).toHaveBeenCalledTimes(1)
+      expect(saveSettingsMock).toHaveBeenCalledWith(
+        { mobileRuntimeMode: "standalone" },
+        { mirrorToHost: false }
+      )
+      expect(setRuntimeSnapshotMock.mock.invocationCallOrder[0]).toBeGreaterThan(
+        setActiveRuntimeTargetContextMock.mock.invocationCallOrder[0]
+      )
+      expect(registerCompanionRuntimeTargetMock).not.toHaveBeenCalled()
+      expect(runSyncDownMock).not.toHaveBeenCalled()
+      await act(async () => restartMobileHostBindings())
+      expect(releasePreviousRuntimeTargetMock).toHaveBeenCalledTimes(1)
+      expect(activateAccountDatabaseMock).toHaveBeenCalledTimes(1)
+      expect(saveSettingsMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("leaves a provisional Host database before publishing a phone with no prior route", async () => {
+      route.clearActiveRuntimeTargetContext()
+      mount()
+      await waitFor(() => expect(openReceiverMock).toHaveBeenCalledTimes(1))
+      expect(database).toBe(phone)
+      expect(route.getActiveRuntimeTargetContext()?.targetId).toBe(phone)
+      expect(records.get(phone)).toEqual({ mobileRuntimeMode: "standalone", title: "Phone" })
+    })
+
+    it("retains phone authority when a legacy standalone choice is first read from Host settings", async () => {
+      database = phone
+      records.set(phone, { title: "Phone" })
+      route.setActiveRuntimeTargetContext(accountId, phone)
+      mount()
+      await waitFor(() => expect(openReceiverMock).toHaveBeenCalledTimes(1))
+      expect(database).toBe(phone)
+      expect(route.getActiveRuntimeTargetContext()?.targetId).toBe(phone)
+      expect(isMirroredPluginClient()).toBe(false)
+      expect(records.get(phone)).toEqual({ mobileRuntimeMode: "standalone", title: "Phone" })
+      expect(setRuntimeSnapshotMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ target: expect.objectContaining({ kind: "companion" }) })
+      )
+      expect(registerCompanionRuntimeTargetMock).not.toHaveBeenCalled()
+    })
+
+    it("keeps only the current phone mode when switching back to a paired Host", async () => {
+      database = phone
+      route.setActiveRuntimeTargetContext(accountId, phone)
+      mount()
+      await waitFor(() => expect(runSyncDownMock).toHaveBeenCalled())
+      expect(route.getActiveRuntimeTargetContext()?.targetId).toBe(hostId)
+      expect(database).toBe(hostId)
+      expect(isMirroredPluginClient()).toBe(true)
+      expect(records.get(hostId)).toEqual({ mobileRuntimeMode: "paired", title: "Host" })
+      expect(records.get(phone)).toEqual({ mobileRuntimeMode: "paired", title: "Phone" })
+      await act(async () => restartMobileHostBindings())
+      expect(isMirroredPluginClient()).toBe(true)
+      expect(releasePreviousRuntimeTargetMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("retains the latest choice if it was saved while a different database was opening", async () => {
+      database = phone
+      route.setActiveRuntimeTargetContext(accountId, phone)
+      records.set(hostId, { mobileRuntimeMode: "paired", title: "Host" })
+      const lookup = Promise.withResolvers<{ hostId: string; endpoints: { baseUrl: string } }>()
+      getActiveHostMock.mockReturnValueOnce(lookup.promise)
+      mount()
+      await waitFor(() => expect(getActiveHostMock).toHaveBeenCalled())
+      records.set(phone, { mobileRuntimeMode: "standalone", title: "Phone" })
+      const newer = restartMobileHostBindings({ accountId, mode: "standalone" })
+      lookup.resolve({ hostId, endpoints: { baseUrl: "http://host.invalid" } })
+      await act(async () => newer)
+      expect(route.getActiveRuntimeTargetContext()?.targetId).toBe(phone)
+      expect(database).toBe(phone)
+      expect(records.get(phone)).toEqual({ mobileRuntimeMode: "standalone", title: "Phone" })
+      expect(records.get(hostId)).toEqual({ mobileRuntimeMode: "standalone", title: "Host" })
+      expect(isMirroredPluginClient()).toBe(false)
+    })
+
+    it("restores the original database and allows retry if the destination rejects the mode write", async () => {
+      records.set(hostId, { mobileRuntimeMode: "paired", title: "Host" })
+      mount()
+      await waitFor(() => expect(runSyncDownMock).toHaveBeenCalled())
+      records.set(hostId, { mobileRuntimeMode: "standalone", title: "Host" })
+      saveSettingsMock.mockRejectedValueOnce(new Error("Mode write failed"))
+      await act(async () => {
+        await expect(restartMobileHostBindings()).rejects.toThrow("Mode write failed")
+      })
+      expect(database).toBe(hostId)
+      expect(route.getActiveRuntimeTargetContext()?.targetId).toBe(hostId)
+      expect(isMirroredPluginClient()).toBe(true)
+      expect(openReceiverMock).not.toHaveBeenCalled()
+      await act(async () => restartMobileHostBindings())
+      expect(database).toBe(phone)
+      expect(route.getActiveRuntimeTargetContext()?.targetId).toBe(phone)
+      expect(openReceiverMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("settles without reading a previous account's mobile settings", async () => {
+      route.setActiveRuntimeTargetContext("acct_previous", hostId)
+      mount()
+      await waitFor(() => expect(getMobileBootSnapshot().settled).toBe(true))
+      expect(getMobileBootSnapshot().stages.companion.status).toBe("failed")
+      expect(getSettingsMock).not.toHaveBeenCalled()
+      expect(activateAccountDatabaseMock).not.toHaveBeenCalled()
+      expect(setActiveRuntimeTargetContextMock).not.toHaveBeenCalled()
+      expect(runSyncDownMock).not.toHaveBeenCalled()
+    })
+
+    it("settles a failed mode read without binding to the wrong Host", async () => {
+      getSettingsMock.mockRejectedValueOnce(new Error("Mode unavailable"))
+      mount()
+      await waitFor(() => expect(getMobileBootSnapshot().settled).toBe(true))
+      expect(getMobileBootSnapshot().stages.companion.status).toBe("failed")
+      expect(getActiveHostMock).not.toHaveBeenCalled()
+      expect(setRuntimeSnapshotMock).not.toHaveBeenCalled()
+      expect(runSyncDownMock).not.toHaveBeenCalled()
+    })
+
+    it("holds the prior Host partition until pending writes finish", async () => {
+      const { registerPendingAccountWriteFlusher } =
+        await import("@/lib/accounts/pending-write-flush")
+      const flush = Promise.withResolvers<void>()
+      const started = jest.fn(() => flush.promise)
+      const stop = registerPendingAccountWriteFlusher(started)
+      try {
+        mount()
+        await waitFor(() => expect(started).toHaveBeenCalledTimes(1))
+        expect(releasePreviousRuntimeTargetMock).toHaveBeenCalledWith(accountId, phone)
+        expect(database).toBe(hostId)
+        expect(setRuntimeSnapshotMock).not.toHaveBeenCalled()
+        flush.resolve()
+        await waitFor(() => expect(openReceiverMock).toHaveBeenCalled())
+        expect(database).toBe(phone)
+      } finally {
+        flush.resolve()
+        stop()
+      }
+    })
+
+    it.each([false, true])(
+      "leaves the database aligned with the last owner on unmount (replaced=%s)",
+      async (replaced) => {
+        const reading = Promise.withResolvers<Record<string, unknown>>()
+        getSettingsMock
+          .mockResolvedValueOnce({ mobileRuntimeMode: "standalone" })
+          .mockReturnValueOnce(reading.promise)
+        const view = mount()
+        await waitFor(() => expect(database).toBe(phone))
+        view.unmount()
+        if (replaced) {
+          activateAccountDatabaseMock(accountId, "host-b")
+          route.setActiveRuntimeTargetContext(accountId, "host-b")
+        }
+        await act(async () => reading.resolve({ mobileRuntimeMode: "paired" }))
+        expect(database).toBe(replaced ? "host-b" : hostId)
+        expect(database).toBe(route.getActiveRuntimeTargetContext()?.targetId)
+        expect(saveSettingsMock).not.toHaveBeenCalled()
+        expect(setRuntimeSnapshotMock).not.toHaveBeenCalled()
+      }
+    )
+
+    it("drops a stale transition if the profile locks during plugin cleanup", async () => {
+      const cleanup = Promise.withResolvers<void>()
+      releasePreviousRuntimeTargetMock.mockReturnValueOnce(cleanup.promise)
+      mount()
+      try {
+        await waitFor(() => expect(releasePreviousRuntimeTargetMock).toHaveBeenCalled())
+        accountProfileMock = { ...accountProfileMock, unlockedAccountId: null }
+      } finally {
+        await act(async () => cleanup.resolve())
+      }
+      expect(activateAccountDatabaseMock).not.toHaveBeenCalled()
+      expect(setActiveRuntimeTargetContextMock).not.toHaveBeenCalled()
+      expect(setRuntimeSnapshotMock).not.toHaveBeenCalled()
+      expect(saveSettingsMock).not.toHaveBeenCalled()
+    })
+  })
+
+  it("waits for plugin and subscription cleanup before switching the active database", async () => {
+    setMobile()
+    getActiveHostMock.mockResolvedValue({
+      hostId: "host-a",
+      endpoints: { baseUrl: "ws://192.168.1.10:7890" },
+    })
+    let finish!: () => void
+    releasePreviousRuntimeTargetMock.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve
+      })
+    )
+    hydrateMock.mockResolvedValue(pairedConfig)
+    mount()
+    await waitFor(() =>
+      expect(releasePreviousRuntimeTargetMock).toHaveBeenCalledWith("local_acct_a", "host-a")
+    )
+    expect(activateAccountDatabaseMock).not.toHaveBeenCalled()
+    finish()
+    await waitFor(() =>
+      expect(activateAccountDatabaseMock).toHaveBeenCalledWith("local_acct_a", "host-a")
+    )
+  })
+
   it("restores the active companion host before hydrating: database, target context, connecting snapshot", async () => {
     setMobile()
     getActiveHostMock.mockResolvedValue({
@@ -1579,7 +1861,9 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     expect(activateAccountDatabaseMock).toHaveBeenCalledWith("acct_mobile_second", "host-a")
     expect(setActiveRuntimeTargetContextMock).toHaveBeenCalledWith("acct_mobile_second", "host-a")
     expect(registerCompanionRuntimeTargetMock).toHaveBeenCalledWith(
-      expect.objectContaining({ accountId: "acct_mobile_second" })
+      expect.objectContaining({ accountId: "acct_mobile_second" }),
+      undefined,
+      expect.any(Function)
     )
   })
 
@@ -1624,7 +1908,9 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
       "mobile-companion"
     )
     expect(registerCompanionRuntimeTargetMock).toHaveBeenCalledWith(
-      expect.objectContaining({ accountId: "local_acct_a" })
+      expect.objectContaining({ accountId: "local_acct_a" }),
+      undefined,
+      expect.any(Function)
     )
   })
 
@@ -1719,6 +2005,246 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
       expect(states()).toHaveLength(published)
     })
 
+    it("retires Host services on a restricted manifest and starts a fresh set when grants return", async () => {
+      setMobile()
+      hydrateMock.mockResolvedValue(pairedConfig)
+      transportCallMock.mockResolvedValue(
+        buildLocalHostFeatureManifest({ platform: "tauri", hostId: "host-a" })
+      )
+      const setPlanes = observePlanes()
+      const stopEvents = jest.fn()
+      installEventDrivenSyncMock.mockReturnValueOnce(stopEvents)
+      const view = mount()
+      await waitFor(() => expect(registerPushMock).toHaveBeenCalledTimes(1))
+      const previousToken = pushTokenChangeHandler
+      const signal = runSyncDownMock.mock.calls[0][0].signal as AbortSignal
+      const first = transportCallMock.mock.calls.length
+      hostSnapshotMock.mockReturnValue({
+        compatible: true,
+        operations: ["fs_workspace_roots"],
+        grants: [],
+      })
+      await act(async () => {
+        setPlanes({ rpc: "unavailable", events: "idle" })
+        setPlanes({ rpc: "ready" })
+      })
+      await waitFor(() => expect(transportCallMock.mock.calls.length).toBeGreaterThan(first))
+      await waitFor(() => expect(states().at(-1)).toBe("online"))
+      await act(async () => {
+        notificationPermissionHandler?.()
+        previousToken?.({ platform: "android", token: "late", provider: "hms" })
+      })
+      expect(registerPushMock).toHaveBeenCalledTimes(1)
+      expect(reportPushTokenMock).not.toHaveBeenCalled()
+      expect(pushTokenChangeUnsubMock).toHaveBeenCalledTimes(1)
+      expect(createCapabilityReportMock.mock.results[0].value).toHaveBeenCalledTimes(1)
+      expect(hostStateStopMock).toHaveBeenCalledTimes(1)
+      expect(signal.aborted).toBe(true)
+      expect(stopEvents).toHaveBeenCalledTimes(1)
+
+      hostSnapshotMock.mockReturnValue({
+        compatible: true,
+        operations: ["agent_send"],
+        grants: ["claude.chat"],
+      })
+      registerPushMock.mockResolvedValueOnce({
+        kind: "registered",
+        platform: "android",
+        token: "restored",
+      })
+      await act(async () => {
+        setPlanes({ rpc: "unavailable" })
+        setPlanes({ rpc: "ready" })
+      })
+      await waitFor(() => expect(reportPushTokenMock).toHaveBeenCalledWith("restored", "android"))
+      expect(runSyncDownMock).toHaveBeenCalledTimes(2)
+      expect(installHostStateSyncMock).toHaveBeenCalledTimes(2)
+      expect(createCapabilityReportMock).toHaveBeenCalledTimes(2)
+      await act(async () => {
+        previousToken?.({ platform: "android", token: "late", provider: "hms" })
+      })
+      expect(reportPushTokenMock).toHaveBeenCalledTimes(1)
+      view.unmount()
+      expect(stopEvents).toHaveBeenCalledTimes(1)
+      expect(createCapabilityReportMock.mock.results[0].value).toHaveBeenCalledTimes(1)
+      expect(createCapabilityReportMock.mock.results[1].value).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not reopen a mobile mirror for a manifest that arrived after authentication ended", async () => {
+      setMobile()
+      hydrateMock.mockResolvedValue(pairedConfig)
+      const request = Promise.withResolvers<unknown>()
+      const setPlanes = observePlanes()
+      mount()
+      await waitFor(() => expect(registerPushMock).toHaveBeenCalledTimes(1))
+      transportCallMock.mockReturnValueOnce(request.promise)
+      act(() => setPlanes({ events: "connecting" }))
+      await waitFor(() => expect(transportCallMock).toHaveBeenCalledTimes(2))
+      act(() => setPlanes({ rpc: "unauthenticated" }))
+      await act(async () => {
+        request.resolve(buildLocalHostFeatureManifest({ platform: "tauri", hostId: "host-a" }))
+      })
+      expect(states().at(-1)).toBe("offline")
+      expect(installHostStateSyncMock).not.toHaveBeenCalled()
+      expect(installEventDrivenSyncMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not report while the new manifest is unresolved or refused", async () => {
+      setMobile()
+      hydrateMock.mockResolvedValue(pairedConfig)
+      const setPlanes = observePlanes()
+      mount()
+      await waitFor(() => expect(registerPushMock).toHaveBeenCalledTimes(1))
+      const oldListener = pushTokenChangeHandler
+      const manifest = Promise.withResolvers<unknown>()
+      transportCallMock.mockReturnValueOnce(manifest.promise)
+      await act(async () => {
+        setPlanes({ events: "connecting" })
+        setPlanes({ events: "ready" })
+        notificationPermissionHandler?.()
+        oldListener?.({ platform: "android", token: "paused", provider: "hms" })
+      })
+      expect(registerPushMock).toHaveBeenCalledTimes(1)
+      expect(reportPushTokenMock).not.toHaveBeenCalled()
+      await act(async () => {
+        manifest.reject(
+          Object.assign(new Error("lost grants"), { code: "grant_revoked", retryable: false })
+        )
+      })
+      await waitFor(() => expect(states().at(-1)).toBe("offline"))
+      expect(pushTokenChangeUnsubMock).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        oldListener?.({ platform: "android", token: "revoked", provider: "hms" })
+        notificationPermissionHandler?.()
+      })
+      expect(registerPushMock).toHaveBeenCalledTimes(1)
+      expect(reportPushTokenMock).not.toHaveBeenCalled()
+    })
+
+    it.each(["network", "resume"])(
+      "does not start later services after teardown during %s installation",
+      async (phase) => {
+        setMobile()
+        hydrateMock.mockResolvedValue(pairedConfig)
+        const gate = Promise.withResolvers<() => void>()
+        const cleanup = jest.fn()
+        const installer = phase === "network" ? installNetworkSyncMock : installResumeSyncMock
+        installer.mockReturnValueOnce(gate.promise)
+        const view = mount()
+        await waitFor(() => expect(installer).toHaveBeenCalledTimes(1))
+        view.unmount()
+        await act(async () => gate.resolve(cleanup))
+        expect(cleanup).toHaveBeenCalledTimes(1)
+        if (phase === "network") expect(installResumeSyncMock).not.toHaveBeenCalled()
+        expect(createCapabilityReportMock).not.toHaveBeenCalled()
+        expect(remoteStepServerOptionsMock).not.toHaveBeenCalled()
+        expect(subscribePushTokenChangesMock).not.toHaveBeenCalled()
+      }
+    )
+
+    it("rereads an interrupted first sync without installing duplicate listeners", async () => {
+      setMobile()
+      hydrateMock.mockResolvedValue(pairedConfig)
+      const setPlanes = observePlanes()
+      const critical = Promise.withResolvers<unknown[]>()
+      runSyncDownMock.mockReturnValueOnce(critical.promise)
+      mount()
+      await waitFor(() => expect(runSyncDownMock).toHaveBeenCalledTimes(1))
+      await act(async () => {
+        setPlanes({ rpc: "unavailable" })
+        setPlanes({ rpc: "ready" })
+        critical.resolve([])
+      })
+      await waitFor(() => expect(states().at(-1)).toBe("online"), { timeout: 2500 })
+      expect(runSyncDownMock).toHaveBeenCalledTimes(2)
+      expect(installEventDrivenSyncMock).toHaveBeenCalledTimes(1)
+      expect(installWorkflowRunStatusSyncMock).toHaveBeenCalledTimes(1)
+      expect(installForegroundSyncMock).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(["initial", "rotated"])(
+      "reports a distinct rotation while a failed report is in flight (%s)",
+      async (next) => {
+        setMobile()
+        hydrateMock.mockResolvedValue(pairedConfig)
+        registerPushMock.mockResolvedValue({
+          kind: "registered",
+          token: "initial",
+          platform: "android",
+          provider: "hms",
+        })
+        const first = Promise.withResolvers<{ ok: false; reason: string }>()
+        reportPushTokenMock.mockReturnValueOnce(first.promise)
+        mount()
+        await waitFor(() =>
+          expect(reportPushTokenMock).toHaveBeenCalledWith("initial", "android", "hms")
+        )
+        ;(toast.error as jest.Mock).mockClear()
+        await act(async () => {
+          pushTokenChangeHandler?.({ platform: "android", provider: "hms", token: next })
+          first.resolve({ ok: false, reason: "temporarily refused" })
+        })
+        expect(registerPushMock).toHaveBeenCalledTimes(1)
+        if (next === "initial") {
+          expect(reportPushTokenMock).toHaveBeenCalledTimes(1)
+          expect(toast.error).toHaveBeenCalledTimes(1)
+        } else {
+          expect(reportPushTokenMock).toHaveBeenCalledTimes(2)
+          expect(reportPushTokenMock).toHaveBeenLastCalledWith("rotated", "android", "hms")
+          expect(toast.error).not.toHaveBeenCalled()
+        }
+      }
+    )
+
+    it("retries the newest rotation after the previous token succeeded during reconnect", async () => {
+      setMobile()
+      hydrateMock.mockResolvedValue(pairedConfig)
+      const setPlanes = observePlanes()
+      registerPushMock.mockResolvedValue({
+        kind: "registered",
+        token: "initial",
+        platform: "android",
+      })
+      const first = Promise.withResolvers<{ ok: true }>()
+      const manifest = Promise.withResolvers<unknown>()
+      reportPushTokenMock.mockReturnValueOnce(first.promise)
+      mount()
+      await waitFor(() => expect(reportPushTokenMock).toHaveBeenCalledWith("initial", "android"))
+      transportCallMock.mockReturnValueOnce(manifest.promise)
+      await act(async () => {
+        setPlanes({ events: "connecting" })
+        pushTokenChangeHandler?.({ platform: "android", provider: "hms", token: "newest" })
+        first.resolve({ ok: true })
+      })
+      expect(reportPushTokenMock).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        manifest.resolve({ schemaVersion: 2 })
+      })
+      await waitFor(() => expect(states().at(-1)).toBe("online"))
+      expect(reportPushTokenMock).toHaveBeenCalledTimes(2)
+      expect(reportPushTokenMock).toHaveBeenLastCalledWith("newest", "android", "hms")
+      expect(registerPushMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("passes the same grant signal to foreground, event and native sync installers", async () => {
+      setMobile()
+      hydrateMock.mockResolvedValue(pairedConfig)
+      const view = mount()
+      await waitFor(() => expect(registerPushMock).toHaveBeenCalled())
+      const signal = runSyncDownMock.mock.calls[0][0].signal as AbortSignal
+      for (const installer of [
+        installEventDrivenSyncMock,
+        installWorkflowRunStatusSyncMock,
+        installNetworkSyncMock,
+        installForegroundSyncMock,
+        installResumeSyncMock,
+      ]) {
+        expect(installer).toHaveBeenCalledWith({ signal })
+      }
+      view.unmount()
+      expect(signal.aborted).toBe(true)
+    })
+
     it("re-cuts the Host state it has instead of installing a second mirror", async () => {
       setMobile()
       hydrateMock.mockResolvedValue(pairedConfig)
@@ -1740,7 +2266,7 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     setMobile()
     hydrateMock.mockResolvedValue(pairedConfig)
     mount()
-    await waitFor(() => expect(installCapabilityReporterMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(createCapabilityReportMock).toHaveBeenCalledTimes(1))
   })
 
   it("restarts host bindings when the companion config changes, and survives a restart failure", async () => {
@@ -1874,6 +2400,50 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     expect(reportPushTokenMock).not.toHaveBeenCalledWith("stale", "android", "hms")
   })
 
+  it.each(["listener", "registration", "report"] as const)(
+    "finishes pairing before push %s settles and ignores work after teardown",
+    async (phase) => {
+      setMobile()
+      hydrateMock.mockResolvedValueOnce(null).mockResolvedValue(pairedConfig)
+      getSettingsMock.mockResolvedValue({ mobileRuntimeMode: "paired" })
+      const gate = Promise.withResolvers<void>()
+      const token = { kind: "registered", token: "late", platform: "android" }
+      registerPushMock.mockResolvedValue(token)
+      if (phase === "listener") {
+        subscribePushTokenChangesMock.mockImplementationOnce(async () => {
+          await gate.promise
+          return pushTokenChangeUnsubMock
+        })
+      } else if (phase === "registration") {
+        registerPushMock.mockReturnValueOnce(gate.promise.then(() => token))
+      } else {
+        reportPushTokenMock.mockReturnValueOnce(gate.promise.then(() => ({ ok: true })))
+      }
+
+      const view = mount()
+      await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/pair"))
+      const paired = jest.fn()
+      const binding = restartMobileHostBindings().then(paired)
+      try {
+        await waitFor(() => expect(subscribePushTokenChangesMock).toHaveBeenCalledTimes(1))
+        if (phase !== "listener")
+          await waitFor(() => expect(registerPushMock).toHaveBeenCalledTimes(1))
+        if (phase === "report")
+          await waitFor(() => expect(reportPushTokenMock).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(paired).toHaveBeenCalledTimes(1))
+        expect(runSyncDownMock).toHaveBeenCalledTimes(1)
+        expect(installForegroundSyncMock).toHaveBeenCalledTimes(1)
+      } finally {
+        view.unmount()
+        gate.resolve()
+        await binding
+      }
+      await waitFor(() => expect(pushTokenChangeUnsubMock).toHaveBeenCalledTimes(1))
+      expect(registerPushMock).toHaveBeenCalledTimes(phase === "listener" ? 0 : 1)
+      expect(reportPushTokenMock).toHaveBeenCalledTimes(phase === "report" ? 1 : 0)
+    }
+  )
+
   it("registers push once: a later permission grant is a no-op after success, and de-dupes a concurrent grant", async () => {
     setMobile()
     hydrateMock.mockResolvedValue(pairedConfig)
@@ -1928,6 +2498,30 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
       expect(reportPushTokenMock).toHaveBeenLastCalledWith("tok-1", "ios")
       // The same token: the phone is not registered a second time.
       expect(registerPushMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("updates the language without replacing a newer token waiting for the Host", async () => {
+      const setPlanes = observePlanes()
+      const view = render(tree)
+      await waitFor(() => expect(mockReportedLocales).toEqual(["en"]))
+      const manifest = Promise.withResolvers<unknown>()
+      transportCallMock.mockReturnValueOnce(manifest.promise)
+      await act(async () => {
+        setPlanes({ events: "connecting" })
+        pushTokenChangeHandler?.({ platform: "android", provider: "hms", token: "fresh" })
+      })
+      useLocaleSpy.mockReturnValue("zh-CN")
+      view.rerender(
+        <CompanionBootProvider>
+          <div>child</div>
+        </CompanionBootProvider>
+      )
+      expect(mockReportedLocales).toEqual(["en"])
+      await act(async () => {
+        manifest.resolve({ schemaVersion: 2 })
+      })
+      expect(mockReportedLocales).toEqual(["en", "zh-CN"])
+      expect(reportPushTokenMock).toHaveBeenLastCalledWith("fresh", "android", "hms")
     })
 
     it("sends the new one after a report that was on its way", async () => {
@@ -2542,8 +3136,12 @@ describe("<CompanionBootProvider /> — a device that holds no Host capability (
     expect(installWorkflowRunStatusSyncMock).not.toHaveBeenCalled()
     expect(installNetworkSyncMock).not.toHaveBeenCalled()
     expect(installResumeSyncMock).not.toHaveBeenCalled()
-    expect(installCapabilityReporterMock).not.toHaveBeenCalled()
+    expect(createCapabilityReportMock).not.toHaveBeenCalled()
     expect(remoteStepServerOptionsMock).not.toHaveBeenCalled()
+    expect(notificationPermissionHandler).not.toBeNull()
+    await act(async () => {
+      notificationPermissionHandler?.()
+    })
     expect(registerPushMock).not.toHaveBeenCalled()
     expect(reportPushTokenMock).not.toHaveBeenCalled()
   })

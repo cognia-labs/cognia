@@ -55,6 +55,8 @@ it("boots the shared backup scheduler with the Node host filesystem and translat
 
   expect(result.failed).toEqual([])
   expect(result.started).toEqual(["backup-scheduler"])
+  mockStart.mock.calls[0][0].log?.("warn", "backup_receipt_unrecorded")
+  expect(ctx.log).toHaveBeenCalledWith("warn", "backup_receipt_unrecorded")
   expect(mockStart).toHaveBeenCalledWith(
     expect.objectContaining({
       filesystem,

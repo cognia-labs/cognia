@@ -136,6 +136,20 @@ describe("ScheduledTasksSection — runtime status card", () => {
     expect(screen.getByTestId("scheduler-runtime-status")).toHaveTextContent(/running/i)
   })
 
+  it("shows a degraded runtime even though the scheduler remains initialized", () => {
+    useSchedulerStore.setState({ isInitialized: true, schedulerStatus: "degraded" })
+    render(<ScheduledTasksSection />)
+    expect(screen.getByTestId("scheduler-runtime-status")).toHaveTextContent(
+      "Some schedules unavailable"
+    )
+  })
+
+  it("distinguishes a failed boot from a scheduler that has never started", () => {
+    useSchedulerStore.setState({ isInitialized: false, schedulerStatus: "stopped" })
+    render(<ScheduledTasksSection />)
+    expect(screen.getByText("Stopped")).toBeInTheDocument()
+  })
+
   it("renders 'Stopped' once initialised and status is stopped", () => {
     useSchedulerStore.setState({ isInitialized: true, schedulerStatus: "stopped" })
     render(<ScheduledTasksSection />)

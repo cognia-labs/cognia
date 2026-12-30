@@ -5,6 +5,7 @@ import {
   isMacOs,
   osFamilyFrom,
   readOsProbe,
+  scriptInterpreterForPlatform,
 } from "./os"
 
 const MAC_UA =
@@ -137,4 +138,17 @@ describe("readOsProbe / detectOsFamily", () => {
     expect(detectDesktopOsFamily()).toBe("linux")
     expect(isLinuxOs()).toBe(true)
   })
+})
+
+it.each([
+  ["windows", "python", "python"],
+  ["windows", "powershell", "powershell"],
+  ["windows", "python3", "python3"],
+  ["windows", "pwsh", "pwsh"],
+  ["macos", "python", "python3"],
+  ["linux", "powershell", "pwsh"],
+  ["other", "python", "python3"],
+  ["unknown", "powershell", "pwsh"],
+] as const)("selects the %s interpreter for %s", (platform, language, expected) => {
+  expect(scriptInterpreterForPlatform(language, platform)).toBe(expected)
 })

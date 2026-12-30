@@ -4,6 +4,12 @@ import { render, waitFor } from "@testing-library/react"
 import { PluginRuntimeInitializer } from "./plugin-runtime-initializer"
 import { detectPlatform } from "@/lib/platform/detect"
 import { requestPluginNavigation } from "@/lib/plugin/api/navigation-request"
+import { setActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+
+jest.mock("@/lib/runtime/document-navigation", () => ({
+  __esModule: true,
+  ...jest.requireActual("@/lib/runtime/document-navigation"),
+}))
 
 // Preserve the real module's other exports (isTauri/isCapacitor/…) so any
 // transitive importer keeps working; only `detectPlatform` is driven per-test.
@@ -37,6 +43,12 @@ jest.mock("@/lib/tauri/recovery", () => ({
   beginStartupBoot: (...args: unknown[]) => mockBeginStartupBoot(...args),
   markPluginActivation: (...args: unknown[]) => mockMarkPluginActivation(...args),
   finishStartupBoot: (...args: unknown[]) => mockFinishStartupBoot(...args),
+}))
+
+const mockSeedBundledPluginsOnHost = jest.fn()
+jest.mock("@/lib/plugin/distribution/seed-bundled-plugins", () => ({
+  seedBundledPluginsOnHost: (currentOwner: () => boolean) =>
+    mockSeedBundledPluginsOnHost(currentOwner),
 }))
 
 const mockInitializeManager = jest.fn()
@@ -137,9 +149,11 @@ describe("PluginRuntimeInitializer", () => {
     jest.clearAllMocks()
     jest.mocked(sweepTombstoned).mockResolvedValue(undefined)
     mockInitializeManager.mockResolvedValue(undefined)
+    mockSeedBundledPluginsOnHost.mockResolvedValue({ seeded: [], upToDate: [], failed: {} })
     mockInstallPackWarningRefreshWiring.mockReturnValue(warningRefreshTeardown)
     mockPluginRuntimeRequested = true
     mockUnlockedAccountId = "acct_test"
+    setActiveRuntimeTargetContext("acct_test", "local-host")
     mockAccountRevision = 1
     process.env.NEXT_PUBLIC_E2E = originalE2E
     delete (window as typeof window & { __cogniaPluginRuntimeReady?: boolean })
@@ -305,6 +319,173 @@ describe("PluginRuntimeInitializer", () => {
     expect(warningRefreshTeardown).toHaveBeenCalledTimes(1)
   })
 
+  it.each(["cancelled", "registry", "cleanup"])(
+    "boots the original target after a %s pairing releases its manager",
+    async (failure) => {
+      const routing = await import("@/lib/runtime/runtime-target-context")
+      const { registerRuntimeTargetCleanup } =
+        await import("@/lib/runtime/runtime-target-lifecycle")
+      const { registerCompanionRuntimeTarget } =
+        await import("@/lib/runtime/account-runtime-target")
+      const { act } = await import("@testing-library/react")
+      mockDetectPlatform.mockReturnValue("mobile")
+      mockResolveBootstrap.mockReturnValue({
+        shouldInitialize: true,
+        config: { runtimeProfile: "mobile", pluginDirectory: "", enablePython: false },
+      })
+      routing.setActiveRuntimeTargetContext("acct_test", "host-old")
+      let current = true
+      const released = jest.fn(() => {
+        if (failure === "cancelled") current = false
+        if (failure === "cleanup") throw new Error("cleanup failed")
+      })
+      const unregister = registerRuntimeTargetCleanup(released)
+      const activateDatabase = jest.fn()
+      const page = render(<PluginRuntimeInitializer />)
+      try {
+        await waitFor(() => expect(mockInitializeManager).toHaveBeenCalledTimes(1))
+        await act(async () => {
+          const registering = registerCompanionRuntimeTarget(
+            {
+              targetId: "host-new",
+              baseUrl: "https://test.example",
+              deviceId: "device",
+              serverVersion: "2",
+            },
+            {
+              getContext: routing.getActiveRuntimeTargetContext,
+              registry: {
+                upsertAndActivateCompanionTarget: async () => {
+                  throw new Error("registry failed")
+                },
+              },
+              activateDatabase,
+              setContext: routing.setActiveRuntimeTargetContext,
+            },
+            () => current
+          )
+          if (failure === "cancelled") await expect(registering).resolves.toBeNull()
+          else await expect(registering).rejects.toThrow(`${failure} failed`)
+        })
+        expect(released).toHaveBeenCalledTimes(1)
+        expect(activateDatabase).not.toHaveBeenCalled()
+        expect(routing.getActiveRuntimeTargetContext()?.targetId).toBe("host-old")
+        expect(mockInitializeManager).toHaveBeenCalledTimes(2)
+        expect(mockMarkBootCapabilityReady).toHaveBeenCalledTimes(2)
+      } finally {
+        unregister()
+        page.unmount()
+        routing.clearActiveRuntimeTargetContext()
+      }
+    }
+  )
+
+  it("holds the manager through a provisional route and boots only the rolled-back owner", async () => {
+    const routing = await import("@/lib/runtime/runtime-target-context")
+    const { runRuntimeTargetTransition } = await import("@/lib/runtime/runtime-target-lifecycle")
+    const { act } = await import("@testing-library/react")
+    mockDetectPlatform.mockReturnValue("mobile")
+    mockResolveBootstrap.mockReturnValue({
+      shouldInitialize: true,
+      config: { runtimeProfile: "mobile", pluginDirectory: "", enablePython: false },
+    })
+    routing.setActiveRuntimeTargetContext("acct_test", "host-old")
+    const owners: (string | undefined)[] = []
+    mockInitializeManager.mockImplementation(async () => {
+      owners.push(routing.getActiveRuntimeTargetContext()?.targetId)
+    })
+    const page = render(<PluginRuntimeInitializer />)
+    const gate = Promise.withResolvers<void>()
+    try {
+      await waitFor(() => expect(mockInitializeManager).toHaveBeenCalledTimes(1))
+      let switching!: Promise<void>
+      await act(async () => {
+        switching = runRuntimeTargetTransition(async () => {
+          routing.setActiveRuntimeTargetContext("acct_test", "host-provisional")
+          await gate.promise
+          routing.setActiveRuntimeTargetContext("acct_test", "host-old")
+        })
+      })
+      const provisional = [...owners]
+      await act(async () => {
+        gate.resolve()
+        await switching
+      })
+      expect(provisional).toEqual(["host-old"])
+      expect(owners).toEqual(["host-old", "host-old"])
+      expect(mockMarkBootCapabilityReady).toHaveBeenCalledTimes(2)
+      await act(async () => {
+        await runRuntimeTargetTransition(async () => routing.clearActiveRuntimeTargetContext())
+      })
+      expect(owners).toEqual(["host-old", "host-old"])
+    } finally {
+      gate.resolve()
+      page.unmount()
+      routing.clearActiveRuntimeTargetContext()
+    }
+  })
+
+  it("boots the new target at the same account revision and ignores the obsolete boot result", async () => {
+    const { setActiveRuntimeTargetContext, clearActiveRuntimeTargetContext } =
+      await import("@/lib/runtime/runtime-target-context")
+    const { act } = await import("@testing-library/react")
+    mockDetectPlatform.mockReturnValue("mobile")
+    mockResolveBootstrap.mockReturnValue({
+      shouldInitialize: true,
+      config: { runtimeProfile: "mobile", pluginDirectory: "", enablePython: false },
+    })
+    let release!: () => void
+    mockInitializeManager.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        release = resolve
+      })
+    )
+    setActiveRuntimeTargetContext("acct_test", "mobile-companion")
+    const page = render(<PluginRuntimeInitializer />)
+    try {
+      await waitFor(() => expect(mockInitializeManager).toHaveBeenCalledTimes(1))
+      act(() => setActiveRuntimeTargetContext("acct_test", "host-next"))
+      await waitFor(() => expect(mockInitializeManager).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(mockMarkBootCapabilityReady).toHaveBeenCalledTimes(1))
+      await act(async () => release())
+      expect(mockMarkBootCapabilityReady).toHaveBeenCalledTimes(1)
+      expect(mockMarkBootCapabilityFailed).not.toHaveBeenCalled()
+    } finally {
+      page.unmount()
+      clearActiveRuntimeTargetContext()
+    }
+  })
+
+  it("does not publish readiness when a pending boot loses its document", async () => {
+    const { act } = await import("@testing-library/react")
+    const navigation = await import("@/lib/runtime/document-navigation")
+    const owner = new AbortController()
+    const current = jest.spyOn(navigation, "getDocumentNavigation").mockReturnValue({
+      signal: owner.signal,
+      wait: () => undefined,
+    })
+    mockDetectPlatform.mockReturnValue("mobile")
+    mockResolveBootstrap.mockReturnValue({
+      shouldInitialize: true,
+      config: { runtimeProfile: "mobile", pluginDirectory: "", enablePython: false },
+    })
+    const started = Promise.withResolvers<void>()
+    mockInitializeManager.mockReturnValueOnce(started.promise)
+    const page = render(<PluginRuntimeInitializer />)
+    try {
+      await waitFor(() => expect(mockInitializeManager).toHaveBeenCalledTimes(1))
+      owner.abort()
+      await act(async () => started.resolve())
+      expect(window.__cogniaPluginRuntimeReady).toBe(false)
+      expect(mockMarkBootCapabilityReady).not.toHaveBeenCalled()
+      expect(mockMarkBootCapabilityFailed).not.toHaveBeenCalled()
+      expect(mockEmitBus).not.toHaveBeenCalledWith("system:app:ready", {})
+    } finally {
+      page.unmount()
+      current.mockRestore()
+    }
+  })
+
   it("boots the manager with the mobile profile in the Capacitor shell", async () => {
     mockDetectPlatform.mockReturnValue("mobile")
     mockResolveBootstrap.mockReturnValue({
@@ -329,6 +510,96 @@ describe("PluginRuntimeInitializer", () => {
     // Mobile has no Tauri bridge — the window/path APIs stay untouched.
     expect(mockGetCurrentWindow).not.toHaveBeenCalled()
     expect(mockInvoke).not.toHaveBeenCalledWith("plugin_get_directory")
+  })
+
+  it.each(["before", "during"])(
+    "cancels a desktop boot whose target changes %s bundled seeding",
+    async (phase) => {
+      const { act } = await import("@testing-library/react")
+      const { clearActiveRuntimeTargetContext } =
+        await import("@/lib/runtime/runtime-target-context")
+      mockDetectPlatform.mockReturnValue("tauri")
+      mockGetCurrentWindow.mockReturnValue({ label: "main" })
+      mockInvoke.mockResolvedValue("/data/cognia/plugins")
+      const pending = Promise.withResolvers<void>()
+      mockResolveBootstrap.mockImplementationOnce(() => {
+        if (phase === "before")
+          queueMicrotask(() => setActiveRuntimeTargetContext("acct_other", "local-host"))
+        return {
+          shouldInitialize: true,
+          config: { runtimeProfile: "tauri", pluginDirectory: "/data/cognia/plugins" },
+        }
+      })
+      if (phase === "during")
+        mockSeedBundledPluginsOnHost.mockImplementationOnce(async () => {
+          await pending.promise
+          return { seeded: [], upToDate: [], failed: {} }
+        })
+      const page = render(<PluginRuntimeInitializer />)
+      try {
+        await waitFor(() => expect(mockResolveBootstrap).toHaveBeenCalledTimes(1))
+        if (phase === "during") {
+          await waitFor(() => expect(mockSeedBundledPluginsOnHost).toHaveBeenCalledTimes(1))
+          act(() => setActiveRuntimeTargetContext("acct_other", "local-host"))
+        }
+        await act(async () => {
+          pending.resolve()
+        })
+        expect(mockSeedBundledPluginsOnHost).toHaveBeenCalledTimes(phase === "before" ? 0 : 1)
+        expect(mockBeginStartupBoot).not.toHaveBeenCalled()
+        expect(mockInitializeManager).not.toHaveBeenCalled()
+        expect(mockMarkBootCapabilityReady).not.toHaveBeenCalled()
+        expect(mockMarkBootCapabilityFailed).not.toHaveBeenCalled()
+      } finally {
+        pending.resolve()
+        page.unmount()
+        clearActiveRuntimeTargetContext()
+      }
+    }
+  )
+
+  it("waits for the old install receipt before handing the directory to the next owner", async () => {
+    const { act } = await import("@testing-library/react")
+    const { runRuntimeTargetTransition, stopRuntimeTargetSubscriptions } =
+      await import("@/lib/runtime/runtime-target-lifecycle")
+    const { clearActiveRuntimeTargetContext } = await import("@/lib/runtime/runtime-target-context")
+    mockDetectPlatform.mockReturnValue("tauri")
+    mockGetCurrentWindow.mockReturnValue({ label: "main" })
+    mockInvoke.mockResolvedValue("/data/cognia/plugins")
+    mockResolveBootstrap.mockReturnValue({
+      shouldInitialize: true,
+      config: { runtimeProfile: "tauri", pluginDirectory: "/data/cognia/plugins" },
+    })
+    const receipt = Promise.withResolvers<void>()
+    const order: string[] = []
+    mockSeedBundledPluginsOnHost.mockImplementationOnce(async () => {
+      await receipt.promise
+      order.push("receipt")
+      return { seeded: [], upToDate: [], failed: {} }
+    })
+    const page = render(<PluginRuntimeInitializer />)
+    try {
+      await waitFor(() => expect(mockSeedBundledPluginsOnHost).toHaveBeenCalledTimes(1))
+      const active = mockSeedBundledPluginsOnHost.mock.calls[0][0] as () => boolean
+      expect(active()).toBe(true)
+      await act(async () => {
+        const switching = runRuntimeTargetTransition(async () => {
+          await stopRuntimeTargetSubscriptions()
+          order.push("handover")
+          setActiveRuntimeTargetContext("acct_other", "local-host")
+        })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        receipt.resolve()
+        await switching
+      })
+      expect(order).toEqual(["receipt", "handover"])
+      expect(active()).toBe(false)
+      expect(mockBeginStartupBoot).not.toHaveBeenCalled()
+    } finally {
+      receipt.resolve()
+      page.unmount()
+      clearActiveRuntimeTargetContext()
+    }
   })
 
   it("resolves window label + plugin directory on Tauri before booting", async () => {
@@ -412,6 +683,7 @@ describe("PluginRuntimeInitializer", () => {
     // cannot be put on disk costs the user that plugin, and must never cost
     // them the plugin runtime. Removing the guard around it makes every Tauri
     // case in this file hang instead of failing here alone.
+    mockSeedBundledPluginsOnHost.mockRejectedValueOnce(new Error("bundle resource unavailable"))
     mockDetectPlatform.mockReturnValue("tauri")
     mockGetCurrentWindow.mockReturnValue({ label: "main" })
     mockInvoke.mockResolvedValue("/data/cognia/plugins")
@@ -423,6 +695,7 @@ describe("PluginRuntimeInitializer", () => {
     render(<PluginRuntimeInitializer />)
 
     await waitFor(() => expect(mockInitializeManager).toHaveBeenCalledTimes(1))
+    expect(mockSeedBundledPluginsOnHost).toHaveBeenCalledTimes(1)
     expect(mockMarkBootCapabilityFailed).not.toHaveBeenCalled()
   })
 

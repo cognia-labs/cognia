@@ -78,6 +78,7 @@ jest.mock("@/lib/terminal/ssh-exec-jobs", () => ({
 
 const toastSuccess = jest.fn()
 const toastError = jest.fn()
+const toastInfo = jest.fn()
 const pushMock = jest.fn()
 const selectTask = jest.fn()
 jest.mock("@/stores/scheduler/scheduler-store", () => ({
@@ -86,6 +87,7 @@ jest.mock("@/stores/scheduler/scheduler-store", () => ({
 
 const resolveScheduledTaskNames = jest.fn(async () => new Map())
 jest.mock("@/lib/scheduler/task-processes", () => ({
+  ...jest.requireActual("@/lib/scheduler/task-processes"),
   resolveScheduledTaskNames: (...args: unknown[]) => resolveScheduledTaskNames(...(args as [])),
 }))
 
@@ -97,6 +99,7 @@ jest.mock("sonner", () => ({
   toast: {
     success: (...args: unknown[]) => toastSuccess(...args),
     error: (...args: unknown[]) => toastError(...args),
+    info: (...args: unknown[]) => toastInfo(...args),
   },
 }))
 
@@ -131,6 +134,7 @@ beforeEach(() => {
   clearSettledBackgroundTasks.mockReset()
   toastSuccess.mockReset()
   toastError.mockReset()
+  toastInfo.mockReset()
   useClientLiveQuery.mockReturnValue([
     row({ runId: "run-live", subagentId: "reviewer", status: "running" }),
     row({
@@ -173,8 +177,8 @@ beforeEach(() => {
   listBackgroundJobs.mockResolvedValue([])
   listBackgroundMonitors.mockResolvedValue([])
   readBackgroundJobTail.mockResolvedValue({ data: "build ready" })
-  killBackgroundJob.mockResolvedValue({})
-  cancelBackgroundMonitor.mockResolvedValue({})
+  killBackgroundJob.mockResolvedValue({ status: "killed", stopInitiated: true })
+  cancelBackgroundMonitor.mockResolvedValue({ status: "cancelled", stopInitiated: true })
   tauriDesktop = false
   listSshExecJobs.mockReset().mockResolvedValue([])
   readSshExecJobTail.mockReset().mockResolvedValue({ data: "tick-1\n" })
@@ -399,20 +403,21 @@ it("shows live executions under the Running tab and counts them in the badge", a
   expect(screen.getByRole("tab", { name: /Running/ })).toBeInTheDocument()
 })
 
-it("shows supervised jobs and monitors with log and cancellation controls", async () => {
-  const user = userEvent.setup()
-  listBackgroundJobs.mockResolvedValue([
-    {
-      id: "job-1",
-      command: "pnpm build",
-      cwd: "/workspace",
-      owner: { kind: "session", sessionId: "session-1" },
-      status: "running",
-      startedAtMs: Date.now() - 2_000,
-      totalOutputBytes: 42,
-      droppedOutputBytes: 0,
-    },
-  ])
+function supervisedJob(status = "running") {
+  return {
+    id: "job-1",
+    command: "pnpm build",
+    cwd: "/workspace",
+    owner: { kind: "session", sessionId: "session-1" },
+    status,
+    startedAtMs: Date.now() - 2_000,
+    totalOutputBytes: 42,
+    droppedOutputBytes: 0,
+  }
+}
+
+async function openSupervisorControls(user = userEvent.setup()) {
+  listBackgroundJobs.mockResolvedValue([supervisedJob()])
   listBackgroundMonitors.mockResolvedValue([
     {
       id: "monitor-1",
@@ -428,6 +433,11 @@ it("shows supervised jobs and monitors with log and cancellation controls", asyn
   await user.click(screen.getByTestId("status-job-center"))
   await user.click(screen.getByRole("tab", { name: /Processes/ }))
 
+  return user
+}
+
+it("shows supervised jobs and monitors with log and cancellation controls", async () => {
+  const user = await openSupervisorControls()
   expect(screen.getByText("pnpm build")).toBeInTheDocument()
   expect(screen.getByText("jobExit")).toBeInTheDocument()
 
@@ -436,9 +446,24 @@ it("shows supervised jobs and monitors with log and cancellation controls", asyn
 
   await user.click(screen.getByRole("button", { name: "Stop" }))
   expect(killBackgroundJob).toHaveBeenCalledWith("job-1")
+  expect(toastSuccess).toHaveBeenCalledWith("Background job stopped.")
 
   await user.click(screen.getByRole("button", { name: "Cancel" }))
   expect(cancelBackgroundMonitor).toHaveBeenCalledWith("monitor-1")
+  expect(toastSuccess).toHaveBeenCalledWith("Monitor cancelled.")
+})
+
+it("does not announce a stop after a natural exit or unconfirmed cancellation", async () => {
+  const user = await openSupervisorControls()
+  killBackgroundJob.mockResolvedValueOnce({ status: "exited" })
+  cancelBackgroundMonitor.mockResolvedValueOnce({ status: "waiting" })
+  await user.click(screen.getByRole("button", { name: "Stop" }))
+  expect(toastInfo).toHaveBeenCalledWith("It had already finished before the stop request.")
+  await user.click(screen.getByRole("button", { name: "Cancel" }))
+  expect(toastError).toHaveBeenCalledWith(
+    "The host has not confirmed the stop. Check the latest status."
+  )
+  expect(toastSuccess).not.toHaveBeenCalled()
 })
 
 function sshJob(overrides: Record<string, unknown> = {}) {
@@ -583,13 +608,15 @@ describe("commands on SSH hosts", () => {
 // user can act on, and there was no way back to the schedule that started it.
 it("names a scheduled task that owns a job, and links back to its schedule", async () => {
   const user = userEvent.setup()
-  resolveScheduledTaskNames.mockResolvedValue(new Map([["task-7", "Nightly build"]]))
+  resolveScheduledTaskNames.mockResolvedValue(
+    new Map([["owner-key", { id: "task-7", name: "Nightly build" }]])
+  )
   listBackgroundJobs.mockResolvedValue([
     {
       id: "job-1",
       command: "pnpm build",
       cwd: "/workspace",
-      owner: { kind: "scheduledTask", taskId: "task-7" },
+      owner: { kind: "scheduledTask", taskId: "owner-key" },
       status: "running",
       startedAtMs: Date.now() - 2_000,
       totalOutputBytes: 0,
@@ -603,8 +630,11 @@ it("names a scheduled task that owns a job, and links back to its schedule", asy
   await user.click(screen.getByRole("tab", { name: /Processes/ }))
 
   const owner = await screen.findByTestId("job-owner-scheduled-task")
-  expect(owner).toHaveTextContent("Nightly build")
+  await waitFor(() => expect(owner).toHaveTextContent("Nightly build"))
 
+  resolveScheduledTaskNames.mockResolvedValueOnce(new Map())
+  await user.click(owner)
+  expect(selectTask).not.toHaveBeenCalled()
   await user.click(owner)
   // Selection is store state on /scheduler rather than a URL param, so it has
   // to be set before the navigation, not after.
@@ -636,6 +666,10 @@ it("falls back to the task id when the schedule is gone", async () => {
   await user.click(screen.getByRole("tab", { name: /Processes/ }))
 
   expect(await screen.findByTestId("job-owner-scheduled-task")).toHaveTextContent("task-gone")
+  expect(screen.getByTestId("job-owner-scheduled-task")).toBeDisabled()
+  await user.click(screen.getByTestId("job-owner-scheduled-task"))
+  expect(selectTask).not.toHaveBeenCalled()
+  expect(pushMock).not.toHaveBeenCalled()
 })
 
 it("defaults to the Active tab and reaches Running on demand when nothing is live", async () => {
@@ -812,6 +846,46 @@ describe("polling is scoped to the sheet", () => {
       }
     }
   )
+
+  it.each([
+    ["supervisor", "success"],
+    ["supervisor", "failure"],
+    ["SSH", "success"],
+    ["SSH", "failure"],
+  ])("T044 ignores a stale %s poll (%s) after a confirmed stop", async (source, outcome) => {
+    tauriDesktop = true
+    const user = await openSupervisorControls(
+      userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    )
+    const read = source === "SSH" ? listSshExecJobs : listBackgroundJobs
+    const before = read.mock.calls.length
+    let finish!: () => void
+    read.mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        finish = () => {
+          if (outcome === "failure") reject(new Error("older request failed"))
+          else resolve(source === "SSH" ? [] : [supervisedJob()])
+        }
+      })
+    )
+    await act(async () => jest.advanceTimersByTimeAsync(2_000))
+    expect(read).toHaveBeenCalledTimes(before + 1)
+    listBackgroundJobs.mockResolvedValue([supervisedJob("killed")])
+    listBackgroundMonitors.mockResolvedValue([])
+    listSshExecJobs.mockResolvedValue([sshJob({ status: "killed" })])
+    await user.click(screen.getByRole("button", { name: "Stop" }))
+    await act(async () => jest.advanceTimersByTimeAsync(0))
+    expect(killBackgroundJob).toHaveBeenCalledWith("job-1")
+    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument()
+    expect(screen.getByTestId("ssh-job-row")).toBeInTheDocument()
+    const readsAfterStop = listSshExecJobs.mock.calls.length
+    await act(async () => finish())
+    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument()
+    expect(screen.getByText("pnpm build")).toBeInTheDocument()
+    expect(screen.getByTestId("ssh-job-row")).toBeInTheDocument()
+    expect(listSshExecJobs).toHaveBeenCalledTimes(readsAfterStop)
+  })
 
   it("drops a late supervisor read before it can start a stale SSH lookup", async () => {
     tauriDesktop = true

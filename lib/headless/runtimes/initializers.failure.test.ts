@@ -9,9 +9,14 @@ import type { HeadlessRuntime, HeadlessRuntimeContext } from "../types"
 
 jest.mock("@/stores/scheduler", () => ({
   useSchedulerStore: {
-    getState: () => ({ initialize: mockInitialize, setSchedulerStatus: mockStatus }),
+    getState: () => ({
+      initialize: mockInitialize,
+      setSchedulerStatus: mockStatus,
+      schedulerStatus: mockRuntimeStatus,
+    }),
   },
 }))
+let mockRuntimeStatus = "running"
 const mockInitialize = jest.fn()
 const mockStatus = jest.fn()
 const mockStopScheduler = jest.fn()
@@ -94,11 +99,29 @@ beforeAll(async () => {
 })
 beforeEach(() => {
   jest.clearAllMocks()
+  mockRuntimeStatus = "running"
   __resetHeadlessRuntimesForTesting()
 })
 function select(name: string) {
   registerHeadlessRuntime(runtimes.find((runtime) => runtime.name === name)!)
 }
+
+it("reports degraded headless maintenance without overriding the local scheduler", async () => {
+  select("scheduler")
+  mockInitialize.mockImplementationOnce(async () => {
+    mockRuntimeStatus = "degraded"
+  })
+  const result = await bootstrapHeadlessRuntimes(context)
+  try {
+    expect(result.status()[0]).toMatchObject({ state: "running" })
+    expect(mockStatus).not.toHaveBeenCalled()
+    expect(context.log).toHaveBeenCalledWith("warn", expect.stringContaining("degraded"))
+    expect(mockStopScheduler).not.toHaveBeenCalled()
+  } finally {
+    await result.stop()
+  }
+  expect(mockStatus).toHaveBeenCalledWith("stopped")
+})
 
 it("cleans up and reports a scheduler installation failure, then recovers on restart", async () => {
   select("scheduler")

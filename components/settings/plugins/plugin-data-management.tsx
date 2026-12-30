@@ -1,43 +1,13 @@
 "use client"
 
-/**
- * PluginDataManagement — the Dexie tables a plugin owns, and "Delete data".
- *
- * Renders plugins with declared Dexie tables or Host-managed sync data.
- * "Delete data" purges both while keeping the plugin installed.
- *
- * "Delete data" used to call `uninstallPlugin(id, { purgeData: true })`
- * directly. That uninstalled the plugin (runtime, files, permissions,
- * secrets) behind a dialog promising the opposite, skipped the shared
- * uninstall path's guards and cascades (`hooks/plugins/use-plugin-uninstall`),
- * and reported failure only to the console. The dialog's promise is the
- * intent, so the action is now a real data purge (`clearPluginTables`):
- * nothing is unloaded or removed, the tables stay registered, and only their
- * rows go. Uninstalling, with or without data, stays on the shared path.
- *
- * A mirrored client (paired phone, web companion) owns no plugin runtime and
- * the plugin's data lives on the host, so the action is refused there with the
- * reason shown inline. The builtin refusal that applies to uninstall does not
- * apply here: clearing a bundled plugin's data does not remove the plugin.
- *
- * Two modes:
- *   - List mode (no `pluginId` prop): renders every plugin with a
- *     `pluginDexieMeta` row or sync state. A global maintenance surface.
- *   - Single mode (`pluginId` prop): renders only the matching plugin's
- *     row, used inside the plugin detail pane's Data tab.
- *
- * Flat by design: the Data tab draws the section heading and the hairline, so
- * this renders a divided list with no box of its own.
- */
-
-import { useState } from "react"
+import { useEffect, useMemo, useReducer, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import type Dexie from "dexie"
 import { DatabaseIcon, Loader2Icon, Trash2Icon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { NativeSelect } from "@/components/ui/native-select"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   AlertDialog,
@@ -51,14 +21,21 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
 import { getDb } from "@/lib/db/schema"
-import { clearPluginTables } from "@/lib/plugin/dexie/bridge"
+import { subscribeAccountScopeChanged } from "@/lib/accounts/active-account-id"
+import { usePluginStorageEstimate } from "@/hooks/plugins/use-plugin-storage-estimate"
+import { formatBytesCompact } from "@/lib/observability/format-utils"
+import { inspectPluginBrowserData, type PluginBrowserData } from "@/lib/plugin/api/storage-api"
+import {
+  capturePluginDataScope,
+  pluginCanWriteBack,
+  PluginDataResetError,
+  resetPluginData,
+  type PluginDataTarget,
+} from "@/lib/plugin/lifecycle/plugin-data-reset"
 import { fromNamespacedTableName } from "@/lib/plugin/dexie/namespace"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 
 interface Props {
-  /** When provided, only render the row for this plugin (used inside the
-   * plugin detail pane). When omitted, render every plugin with a
-   * `pluginDexieMeta` row or sync state (global maintenance surface). */
   pluginId?: string
 }
 
@@ -68,21 +45,57 @@ function logicalTableName(name: string): string {
 }
 
 export function PluginDataManagement({ pluginId }: Props = {}) {
+  const [scope, refresh] = useReducer(capturePluginDataScope, undefined, capturePluginDataScope)
+  useEffect(() => {
+    const unsubscribe = subscribeAccountScopeChanged(refresh)
+    window.addEventListener("storage", refresh)
+    window.addEventListener("focus", refresh)
+    return () => {
+      unsubscribe()
+      window.removeEventListener("storage", refresh)
+      window.removeEventListener("focus", refresh)
+    }
+  }, [])
+  // Dexie's live query retains its previous result until a new subscription emits.
+  return (
+    <AccountPluginData
+      key={`${scope.identity}:${pluginId ?? ""}`}
+      scope={scope}
+      refresh={refresh}
+      pluginId={pluginId}
+    />
+  )
+}
+
+function AccountPluginData({
+  pluginId,
+  scope,
+  refresh,
+}: Props & {
+  scope: ReturnType<typeof capturePluginDataScope>
+  refresh: () => void
+}) {
   const t = useTranslations("settings.plugins.dataManagement")
   const td = useTranslations("plugins.detailData.dataManagement")
   const [pending, setPending] = useState<string | null>(null)
   const mirrored = isMirroredPluginClient()
+  const browser = useMemo(() => {
+    if (mirrored || !scope.isCurrent()) return []
+    try {
+      return inspectPluginBrowserData(pluginId)
+    } catch {
+      return null
+    }
+  }, [mirrored, scope, pluginId])
 
   const registrations = useLiveQuery(async () => {
     const db = getDb()
     const table = db.pluginDexieMeta
     const [metas, syncs] = await Promise.all([
       pluginId ? table.where("pluginId").equals(pluginId).toArray() : table.toArray(),
-      db.externalSyncCursors
-        .filter((row) =>
-          pluginId ? row.owner === `plugin:${pluginId}` : row.owner.startsWith("plugin:")
-        )
-        .toArray(),
+      pluginId
+        ? db.externalSyncCursors.where("owner").equals(`plugin:${pluginId}`).toArray()
+        : db.externalSyncCursors.where("owner").startsWith("plugin:").toArray(),
     ])
     const rows = new Map<string, { pluginId: string; tableNames: string[]; syncCount: number }>(
       metas.map((meta) => [
@@ -108,7 +121,16 @@ export function PluginDataManagement({ pluginId }: Props = {}) {
     )
   }
 
-  if (registrations.length === 0) {
+  if (!mirrored && !scope.isCurrent()) return <p role="alert">{t("scopeChanged")}</p>
+
+  const rows = new Map<
+    string,
+    { registered?: (typeof registrations)[number]; local?: PluginBrowserData }
+  >()
+  for (const registered of registrations) rows.set(registered.pluginId, { registered })
+  for (const local of browser ?? [])
+    rows.set(local.pluginId, { ...rows.get(local.pluginId), local })
+  if (!mirrored && rows.size === 0 && browser !== null) {
     return (
       <p className="@container flex items-center gap-2 text-xs text-muted-foreground">
         <DatabaseIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -117,103 +139,232 @@ export function PluginDataManagement({ pluginId }: Props = {}) {
     )
   }
 
-  const handlePurge = async (id: string) => {
+  const handlePurge = async (id: string, target: PluginDataTarget) => {
     setPending(id)
     try {
-      await clearPluginTables(() => getDb() as unknown as Dexie, id)
-      toast.success(t("purged", { pluginId: id }))
+      await resetPluginData(scope, id, target)
+      const message =
+        target.kind === "registered"
+          ? "purged"
+          : target.kind === "entry"
+            ? "entryRemoved"
+            : "preferencesReset"
+      toast.success(t(message, { pluginId: id }))
     } catch (error) {
-      toast.error(td("purgeFailed", { pluginId: id }), {
-        description: error instanceof Error ? error.message : String(error),
-      })
+      if (error instanceof PluginDataResetError) {
+        toast.error(error.code === "mirroredBlocked" ? td(error.code) : t(error.code))
+      } else {
+        toast.error(td("purgeFailed", { pluginId: id }), {
+          description: error instanceof Error ? error.message : String(error),
+        })
+      }
     } finally {
       setPending(null)
+      refresh()
     }
   }
 
   return (
     <div
-      className="@container space-y-2"
+      className="@container space-y-2 text-xs"
       data-testid={pluginId ? "plugin-data-management-single" : "plugin-data-management-list"}
     >
-      {mirrored && (
+      {mirrored ? (
         <p
-          className="border-l-2 border-amber-500 pl-2 text-xs text-muted-foreground"
+          className="border-l-2 border-amber-500 pl-2 text-muted-foreground"
           data-testid="plugin-data-management-blocked"
         >
           {td("mirroredBlocked")}
         </p>
+      ) : (
+        <p className="break-all text-muted-foreground">
+          {t("account", { account: scope.accountId })}
+        </p>
       )}
+      {browser === null && <p role="alert">{t("unavailable")}</p>}
       <ul className="divide-y">
-        {registrations.map((meta) => {
-          const busy = pending === meta.pluginId
+        {Array.from(rows, ([id, { registered, local }]) => {
+          const running = local && pluginCanWriteBack(id)
+          const action = (target: PluginDataTarget) => (
+            <ResetButton
+              key={target.kind === "entry" ? target.key : target.kind}
+              target={target}
+              id={id}
+              account={scope.accountId}
+              busy={pending === id}
+              disabled={mirrored || pending !== null || (!!running && target.kind !== "registered")}
+              onConfirm={() => void handlePurge(id, target)}
+            />
+          )
           return (
-            <li
-              key={meta.pluginId}
-              className="flex flex-col gap-2 py-2 first:pt-0 last:pb-0 @sm:flex-row @sm:items-start @sm:justify-between"
-            >
-              <div className="min-w-0 flex-1 space-y-1">
-                <p className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                  {/* Single mode sits under the plugin's own pane, so the id
-                      would only repeat the header. */}
-                  {!pluginId && <span className="font-medium break-all">{meta.pluginId}</span>}
-                  <span className="text-muted-foreground">
-                    {td("tableCount", { count: meta.tableNames.length })}
-                  </span>
-                  {meta.syncCount > 0 && (
-                    <span className="text-muted-foreground">
-                      {t("syncCount", { count: meta.syncCount })}
-                    </span>
-                  )}
-                </p>
-                <ul className="flex flex-wrap gap-x-3 gap-y-0.5">
-                  {meta.tableNames.map((name) => (
-                    <li key={name} className="font-mono text-[11px] break-all" title={name}>
-                      {logicalTableName(name)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <AlertDialog>
-                <AlertDialogTrigger asChild>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="shrink-0 self-start text-destructive hover:text-destructive pointer-coarse:h-10"
-                    disabled={busy || mirrored}
-                    data-testid={`delete-data-${meta.pluginId}`}
-                  >
-                    {busy ? (
-                      <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Trash2Icon className="size-3.5" aria-hidden="true" />
-                    )}
-                    {busy ? td("deleting") : t("deleteButton")}
-                  </Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>{t("deleteDialog.title")}</AlertDialogTitle>
-                    <AlertDialogDescription>
-                      {t("deleteDialog.description", { pluginId: meta.pluginId })}
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel>{t("deleteDialog.cancel")}</AlertDialogCancel>
-                    <AlertDialogAction
-                      variant="destructive"
-                      onClick={() => void handlePurge(meta.pluginId)}
-                    >
-                      {t("deleteDialog.confirm")}
-                    </AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
+            <li key={id} className="space-y-3 py-3 first:pt-0 last:pb-0">
+              {!pluginId && <p className="font-medium break-all">{id}</p>}
+              {registered && (
+                <div className={ROW_CLASS}>
+                  <div className="min-w-0 flex-1 space-y-1 text-muted-foreground">
+                    <p className="flex flex-wrap gap-x-2">
+                      <span>{td("tableCount", { count: registered.tableNames.length })}</span>
+                      {registered.syncCount > 0 && (
+                        <span>{t("syncCount", { count: registered.syncCount })}</span>
+                      )}
+                      {!mirrored && registered.tableNames.length > 0 && <RegisteredUsage id={id} />}
+                    </p>
+                    <ul className="flex flex-wrap gap-x-3 gap-y-0.5">
+                      {registered.tableNames.map((name) => (
+                        <li key={name} className="font-mono text-[11px] break-all" title={name}>
+                          {logicalTableName(name)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  {action({ kind: "registered" })}
+                </div>
+              )}
+              {local && local.entries.length > 0 && <SavedEntries data={local} action={action} />}
+              {local && local.settingsBytes > 0 && (
+                <div className={ROW_CLASS}>
+                  <p>{t("preferences", { size: formatBytesCompact(local.settingsBytes) })}</p>
+                  {action({ kind: "preferences" })}
+                </div>
+              )}
+              {running && <p className="text-muted-foreground">{t("disableFirst")}</p>}
             </li>
           )
         })}
       </ul>
     </div>
+  )
+}
+
+const ROW_CLASS = "flex flex-col gap-2 @sm:flex-row @sm:items-center @sm:justify-between"
+
+function RegisteredUsage({ id }: { id: string }) {
+  const t = useTranslations("settings.plugins.dataManagement")
+  const { estimate } = usePluginStorageEstimate(id)
+  if (!estimate) return null
+  const bytes = estimate.tables
+    .filter(
+      (row) =>
+        row.kind === "plugin" ||
+        row.table === "pluginDataSnapshots" ||
+        row.table === "pluginDataSnapshotRows"
+    )
+    .reduce((total, row) => total + row.estimatedBytes, 0)
+  return (
+    <span>
+      {t(estimate.unavailableTables.length ? "registeredPartial" : "registeredSize", {
+        size: formatBytesCompact(bytes),
+      })}
+    </span>
+  )
+}
+
+function SavedEntries({
+  data,
+  action,
+}: {
+  data: PluginBrowserData
+  action: (target: PluginDataTarget) => React.ReactNode
+}) {
+  const t = useTranslations("settings.plugins.dataManagement")
+  const [selection, setSelection] = useState<string>()
+  const entry = data.entries.find((item) => item.key === selection) ?? data.entries[0]!
+  const label = (item: typeof entry) =>
+    t(item.encrypted ? "encryptedEntry" : "entry", {
+      key: item.key || t("unnamed"),
+      size: formatBytesCompact(item.bytes),
+    })
+  return (
+    <div className={ROW_CLASS}>
+      <div className="min-w-0 flex-1 space-y-1">
+        <p>
+          {t("savedEntries", { count: data.entries.length, size: formatBytesCompact(data.bytes) })}
+        </p>
+        {data.entries.length === 1 ? (
+          <p className="font-mono text-muted-foreground break-all">{label(entry)}</p>
+        ) : (
+          <NativeSelect
+            size="sm"
+            native
+            aria-label={t("selectEntry")}
+            wrapperClassName="max-w-full"
+            value={entry.key}
+            onChange={(event) => setSelection(event.currentTarget.value)}
+          >
+            {data.entries.map((item) => (
+              <option key={item.key} value={item.key}>
+                {label(item)}
+              </option>
+            ))}
+          </NativeSelect>
+        )}
+      </div>
+      {action({ kind: "entry", key: entry.key })}
+    </div>
+  )
+}
+
+function ResetButton({
+  id,
+  account,
+  target,
+  disabled,
+  busy,
+  onConfirm,
+}: {
+  id: string
+  account: string
+  target: PluginDataTarget
+  disabled: boolean
+  busy: boolean
+  onConfirm: () => void
+}) {
+  const t = useTranslations("settings.plugins.dataManagement")
+  const td = useTranslations("plugins.detailData.dataManagement")
+  const button =
+    target.kind === "registered"
+      ? "deleteButton"
+      : target.kind === "entry"
+        ? "deleteEntry"
+        : "resetPreferences"
+  const context = { pluginId: id, account }
+  const description =
+    target.kind === "entry"
+      ? t("deleteDialog.entry", { ...context, key: target.key || t("unnamed") })
+      : t(
+          target.kind === "registered" ? "deleteDialog.description" : "deleteDialog.preferences",
+          context
+        )
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button
+          variant="outline"
+          size="sm"
+          className="shrink-0 self-start text-destructive hover:text-destructive pointer-coarse:h-10"
+          disabled={disabled}
+          data-testid={target.kind === "registered" ? `delete-data-${id}` : undefined}
+        >
+          {busy ? (
+            <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Trash2Icon className="size-3.5" aria-hidden="true" />
+          )}
+          {busy ? td("deleting") : t(button)}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("deleteDialog.title")}</AlertDialogTitle>
+          <AlertDialogDescription className="break-words">{description}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("deleteDialog.cancel")}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={onConfirm}>
+            {t("deleteDialog.confirm")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }

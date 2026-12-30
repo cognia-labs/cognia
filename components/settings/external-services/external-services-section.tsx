@@ -1,11 +1,11 @@
 "use client"
 
-import { useMemo, useState, useSyncExternalStore } from "react"
-import { useLiveQuery } from "dexie-react-hooks"
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { CableIcon, GlobeIcon, PauseIcon, PlayIcon, PlusIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { canToggleServiceConnection } from "@/lib/external-services/suspension"
 import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -22,23 +22,12 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
-import {
-  getExternalServiceCatalogRevision,
-  listExternalServices,
-  subscribeExternalServiceCatalog,
-} from "@/lib/external-services/catalog"
-import {
-  listServiceConnections,
-  resumePluginServiceConnections,
-  updateServiceConnectionStatus,
-} from "@/lib/db/external-services"
+import { useServiceViews } from "@/hooks/external-services/use-service-views"
+import { useSurfaceReach } from "@/hooks/platform/use-surface-reach"
+import { useExternalServiceRuntimeProfile } from "@/hooks/plugins/use-external-service-runtime-profile"
 import { connectBrowserSite } from "@/lib/external-services/providers/browser"
 import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
-import {
-  buildServiceViews,
-  orphanServiceConnections,
-  type ServiceProviderView,
-} from "@/lib/external-services/service-view"
+import type { ServiceProviderView } from "@/lib/external-services/service-view"
 import { ServiceCard } from "./service-card"
 import { ConnectionsPanel } from "./connections-panel"
 
@@ -46,16 +35,13 @@ const INSTALL_STEPS = ["install", "connect", "discover", "validate", "enable", "
 
 export function ExternalServicesSection() {
   const t = useTranslations("settings.externalServices")
-  const catalogRevision = useSyncExternalStore(
-    subscribeExternalServiceCatalog,
-    getExternalServiceCatalogRevision,
-    getExternalServiceCatalogRevision
+  const context = useExternalServiceRuntimeProfile()
+  const testReach = useSurfaceReach({ capability: "sidecar", requirement: "desktop-shell" })
+  const gateway = testReach.available ? "local" : context.gateway === "tauri" ? "paired" : "missing"
+  const { serviceViews, orphans, testProvider, toggleConnection, error } = useServiceViews(
+    true,
+    gateway
   )
-  const connections = useLiveQuery(() => listServiceConnections(), [], [])
-  const services = useMemo(() => {
-    void catalogRevision
-    return listExternalServices()
-  }, [catalogRevision])
   const [dialogOpen, setDialogOpen] = useState(false)
   const [name, setName] = useState("")
   const [domains, setDomains] = useState("")
@@ -63,19 +49,7 @@ export function ExternalServicesSection() {
   const [allowUploads, setAllowUploads] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
-  // One entry per service with its providers merged in, rather than the old
-  // pair of disjoint lists. "Available services" excluded any service that had
-  // a connection row, and reconciliation creates one per MCP provider at
-  // install time, so a bundled service was never available and never
-  // actionable. See `lib/external-services/service-view.ts`.
-  const serviceViews = useMemo(
-    () => buildServiceViews(services, connections),
-    [services, connections]
-  )
-  const orphans = useMemo(
-    () => orphanServiceConnections(services, connections),
-    [services, connections]
-  )
+  if (error) throw error
 
   const resetForm = () => {
     setName("")
@@ -109,23 +83,12 @@ export function ExternalServicesSection() {
     }
   }
 
-  const toggleProvider = async (provider: ServiceProviderView) => {
-    if (provider.connection) await toggleConnection(provider.connection)
+  const toggle = (connection: ServiceConnection) => {
+    void toggleConnection(connection).catch(() => toast.error(t("connections.failed")))
   }
 
-  const toggleConnection = async (connection: ServiceConnection) => {
-    if (connection.status === "suspended") {
-      if (connection.pluginId && connection.pluginId !== "user") {
-        await resumePluginServiceConnections(connection.pluginId)
-      } else {
-        await updateServiceConnectionStatus(
-          connection.id,
-          connection.suspendedFromStatus ?? "pending"
-        )
-      }
-    } else {
-      await updateServiceConnectionStatus(connection.id, "suspended")
-    }
+  const toggleProvider = (provider: ServiceProviderView) => {
+    if (provider.connection) toggle(provider.connection)
   }
 
   return (
@@ -231,7 +194,8 @@ export function ExternalServicesSection() {
               <ServiceCard
                 key={service.key}
                 service={service}
-                onToggleProvider={(provider) => void toggleProvider(provider)}
+                onToggleProvider={toggleProvider}
+                onTestProvider={(provider) => void testProvider(provider)}
               />
             ))}
           </div>
@@ -255,7 +219,7 @@ export function ExternalServicesSection() {
               <ConnectionCard
                 key={connection.id}
                 connection={connection}
-                onToggle={() => void toggleConnection(connection)}
+                onToggle={() => toggle(connection)}
               />
             ))}
           </div>
@@ -300,7 +264,12 @@ function ConnectionCard({
             </Badge>
           ))}
         </div>
-        <Button variant="outline" size="sm" onClick={onToggle}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onToggle}
+          disabled={!canToggleServiceConnection(connection)}
+        >
           {suspended ? (
             <PlayIcon className="mr-1 size-3.5" />
           ) : (

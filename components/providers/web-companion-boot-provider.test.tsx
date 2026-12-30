@@ -13,8 +13,10 @@ jest.mock("@/hooks/use-platform", () => ({
 }))
 
 const hydrateMock = jest.fn()
+let mockTransportSuspended = false
 jest.mock("@/lib/tauri/transport-companion", () => ({
   hydrateCompanionConfig: (...args: unknown[]) => hydrateMock(...args),
+  isCompanionTransportSuspended: () => mockTransportSuspended,
 }))
 
 const transportCallMock = jest.fn()
@@ -96,9 +98,9 @@ jest.mock("@/lib/sync/companion-sync", () => ({
   },
   installBehindTableRetry: (opts: unknown) => installBehindTableRetryMock(opts),
   installForegroundSync: () => foregroundTeardown,
-  installEventDrivenSync: () => installEventDrivenSyncMock(),
-  installWorkflowRunStatusSync: () => installWorkflowRunStatusSyncMock(),
-  installNetworkSync: () => installNetworkSyncMock(),
+  installEventDrivenSync: (...args: []) => installEventDrivenSyncMock(...args),
+  installWorkflowRunStatusSync: (...args: []) => installWorkflowRunStatusSyncMock(...args),
+  installNetworkSync: (...args: []) => installNetworkSyncMock(...args),
 }))
 
 const hostStateStopMock = jest.fn()
@@ -117,6 +119,7 @@ import { WebCompanionBootProvider } from "./web-companion-boot-provider"
 import {
   __resetRuntimeSnapshotForTesting,
   getRuntimeSnapshot,
+  setRuntimeSnapshot,
 } from "@/lib/runtime/runtime-snapshot-store"
 import { stopRuntimeTargetSubscriptions } from "@/lib/runtime/runtime-target-lifecycle"
 import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
@@ -127,6 +130,7 @@ const ENV_KEY = "NEXT_PUBLIC_COGNIA_SERVER_URL"
 
 beforeEach(() => {
   platformValue = "web"
+  mockTransportSuspended = false
   pathnameValue = "/"
   process.env[ENV_KEY] = "https://cloud.example.com:7890"
   hydrateMock.mockResolvedValue(null)
@@ -301,6 +305,56 @@ describe("WebCompanionBootProvider", () => {
     expect(getRuntimeSnapshot().target).toMatchObject({ kind: "standalone" })
     expect(hydrateMock).not.toHaveBeenCalled()
   })
+
+  it.each([false, true])(
+    "keeps a failed rollback offline until the next activation (stored pairing: %s)",
+    async (paired) => {
+      const hostId = "companion-cloud"
+      hydrateMock.mockResolvedValue({ baseUrl: "https://cloud.example.com", targetId: hostId })
+      render(<WebCompanionBootProvider>{null}</WebCompanionBootProvider>)
+      await waitFor(() => expect(installNetworkSyncMock).toHaveBeenCalledTimes(1))
+
+      delete process.env[ENV_KEY]
+      if (paired) {
+        window.localStorage.setItem(
+          "cognia.companion.hosts.v2",
+          JSON.stringify({
+            version: 2,
+            hosts: { [hostId]: { hostId, deviceKeyThumbprint: "thumbprint" } },
+          })
+        )
+      }
+      const offline = {
+        target: null,
+        vaultState: "unavailable",
+        connectionState: "offline",
+      } as const
+      mockTransportSuspended = true
+      await act(async () => {
+        window.dispatchEvent(new Event("cognia:companion-config-changed"))
+        setRuntimeSnapshot(offline)
+      })
+      expect(getRuntimeSnapshot()).toEqual(offline)
+      expect(hydrateMock).toHaveBeenCalledTimes(1)
+      expect(networkTeardown).toHaveBeenCalledTimes(1)
+      expect(planeHealthListeners.size).toBe(0)
+
+      let restarting!: Promise<void>
+      act(() => {
+        restarting = restartWebHostBindings()
+      })
+      await expect(restarting).rejects.toThrow("Web Host transport is suspended.")
+      expect(getRuntimeSnapshot()).toEqual(offline)
+
+      mockTransportSuspended = false
+      await act(async () => {
+        window.dispatchEvent(new Event("cognia:companion-config-changed"))
+      })
+      await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
+      expect(getRuntimeSnapshot().target?.id).toBe(paired ? hostId : "web-standalone")
+      expect(hydrateMock).toHaveBeenCalledTimes(paired ? 2 : 1)
+    }
+  )
 
   it("paired: runs sync-down and installs the sync listeners", async () => {
     hydrateMock.mockResolvedValue({
@@ -627,6 +681,25 @@ describe("WebCompanionBootProvider", () => {
       } finally {
         jest.useRealTimers()
       }
+    })
+
+    it("rejects a workspace-only Host switch when RPC has already lost authentication", async () => {
+      pairRestricted()
+      transportCallMock.mockResolvedValue(restrictedManifest())
+      planeHealthValue = { rpc: "ready", events: "idle" }
+      render(
+        <WebCompanionBootProvider>
+          <div />
+        </WebCompanionBootProvider>
+      )
+      await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
+      planeHealthValue = { rpc: "unauthenticated", events: "idle" }
+      let restarting!: Promise<void>
+      act(() => {
+        restarting = restartWebHostBindings()
+      })
+      await expect(restarting).rejects.toThrow("Host authentication is required")
+      expect(getRuntimeSnapshot().connectionState).toBe("offline")
     })
 
     it("completes a Host switch once the manifest is in", async () => {
@@ -969,6 +1042,14 @@ describe("WebCompanionBootProvider", () => {
     await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("offline"))
     expect(connectionStateListeners.size).toBe(0)
     expect(runSyncDownMock).not.toHaveBeenCalled()
+    act(() => {
+      planeHealthValue = { rpc: "ready", events: "ready" }
+      for (const listener of planeHealthListeners) listener(planeHealthValue)
+    })
+    await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
+    expect(transportCallMock).toHaveBeenCalledTimes(2)
+    expect(installEventDrivenSyncMock).toHaveBeenCalledTimes(2)
+    expect(runSyncDownMock).toHaveBeenCalledTimes(1)
   })
 
   it("stops manifest retry after unmounting during backoff", async () => {
@@ -1068,6 +1149,109 @@ describe("WebCompanionBootProvider", () => {
         planeHealthValue = health
         for (const listener of [...planeHealthListeners]) listener(health)
       })
+
+    it("stops all mirror work on grant loss and waits for replay on restoration", async () => {
+      const full = buildLocalHostFeatureManifest({ platform: "headless", hostId: "host-cloud" })
+      transportCallMock.mockResolvedValue(full)
+      await boot()
+      await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
+      const { signal } = runSyncDownMock.mock.calls[0][0]
+      transportCallMock.mockResolvedValue({ ...full, deviceGrants: [] })
+      setPlanes({ rpc: "ready", events: "replaying" })
+      setPlanes({ rpc: "ready", events: "ready" })
+      await waitFor(() => expect(getRuntimeSnapshot().host?.grants).toEqual([]))
+      expect(signal.aborted).toBe(true)
+      for (const stop of [
+        foregroundTeardown,
+        eventTeardown,
+        workflowRunStatusTeardown,
+        networkTeardown,
+        hostStateStopMock,
+      ]) {
+        expect(stop).toHaveBeenCalledTimes(1)
+      }
+      expect(remoteEventResyncCoordinator.hasResolverForEvent("host-state:changed")).toBe(false)
+      expect(runSyncDownMock).toHaveBeenCalledTimes(1)
+
+      setPlanes({ rpc: "ready", events: "idle" })
+      expect(getRuntimeSnapshot().connectionState).toBe("online")
+      setPlanes({ rpc: "unavailable", events: "idle" })
+      transportCallMock.mockResolvedValue(full)
+      setPlanes({ rpc: "ready", events: "idle" })
+      await waitFor(() => expect(installEventDrivenSyncMock).toHaveBeenCalledTimes(2))
+      expect(getRuntimeSnapshot().connectionState).toBe("connecting")
+      expect(runSyncDownMock).toHaveBeenCalledTimes(1)
+      setPlanes({ rpc: "ready", events: "ready" })
+      await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
+      expect(runSyncDownMock).toHaveBeenCalledTimes(2)
+      expect(installHostStateSyncMock).toHaveBeenCalledTimes(2)
+      expect(installNetworkSyncMock).toHaveBeenCalledTimes(2)
+      const next = runSyncDownMock.mock.calls[1][0].signal
+      expect(next).not.toBe(signal)
+      expect(next.aborted).toBe(false)
+      expect(installWorkflowRunStatusSyncMock).toHaveBeenLastCalledWith({ signal: next })
+      expect(installEventDrivenSyncMock).toHaveBeenLastCalledWith({ signal: next })
+      expect(installNetworkSyncMock).toHaveBeenLastCalledWith({ signal: next })
+    })
+
+    it("retires the original Host namespace when its account changes on reconnect", async () => {
+      const full = buildLocalHostFeatureManifest({ platform: "headless", hostId: "host-cloud" })
+      const snapshot = (accountId: string) => ({
+        ...full,
+        hostStateScope: { accountId, runtimeTargetId: "desktop" },
+      })
+      transportCallMock.mockResolvedValue(snapshot("a"))
+      await boot()
+      await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
+      expect(installHostStateSyncMock).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: "a" })
+      )
+      transportCallMock.mockResolvedValue(snapshot("b"))
+      setPlanes({ rpc: "ready", events: "replaying" })
+      setPlanes({ rpc: "ready", events: "ready" })
+      await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
+      expect(hostStateStopMock).toHaveBeenCalledTimes(1)
+      expect(hostStateResyncMock).not.toHaveBeenCalled()
+      expect(installHostStateSyncMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ accountId: "b" })
+      )
+    })
+
+    it("retires a Host state subscription that finishes after the provider unmounts", async () => {
+      const gate = Promise.withResolvers<unknown>()
+      transportCallMock.mockResolvedValue(
+        buildLocalHostFeatureManifest({ platform: "headless", hostId: "host-cloud" })
+      )
+      installHostStateSyncMock.mockReturnValueOnce(gate.promise)
+      await boot()
+      await waitFor(() => expect(installHostStateSyncMock).toHaveBeenCalledTimes(1))
+      await act(async () => {
+        await stopRuntimeTargetSubscriptions()
+        gate.resolve({ stop: hostStateStopMock, resync: hostStateResyncMock })
+      })
+      expect(hostStateStopMock).toHaveBeenCalledTimes(1)
+      expect(remoteEventResyncCoordinator.hasResolverForEvent("host-state:changed")).toBe(false)
+      expect(runSyncDownMock).not.toHaveBeenCalled()
+    })
+
+    it("does not reopen a Web mirror for a manifest that arrived after authentication ended", async () => {
+      const request = Promise.withResolvers<unknown>()
+      await boot()
+      await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
+      transportCallMock.mockReturnValueOnce(request.promise)
+      setPlanes({ rpc: "ready", events: "replaying" })
+      setPlanes({ rpc: "ready", events: "ready" })
+      await waitFor(() => expect(transportCallMock).toHaveBeenCalledTimes(2))
+      setPlanes({ rpc: "unauthenticated", events: "idle" })
+      await act(async () => {
+        request.resolve(
+          buildLocalHostFeatureManifest({ platform: "headless", hostId: "host-cloud" })
+        )
+      })
+      expect(getRuntimeSnapshot().connectionState).toBe("offline")
+      expect(installHostStateSyncMock).not.toHaveBeenCalled()
+      expect(installEventDrivenSyncMock).toHaveBeenCalledTimes(1)
+    })
 
     it("stays offline when a sync from before the refusal returns (C07)", async () => {
       let finish: () => void = () => undefined

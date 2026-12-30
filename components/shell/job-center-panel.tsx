@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react"
 import {
   BriefcaseBusinessIcon,
   ExternalLinkIcon,
@@ -12,6 +12,9 @@ import {
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { useVisibilityAwareInterval } from "@/hooks/ui/use-visibility-aware-interval"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import { useProcessStop } from "@/components/scheduler/task-process-panel"
+import { activeDatabaseEpoch } from "@/lib/db/schema"
 import { toast } from "sonner"
 
 import type {
@@ -172,17 +175,20 @@ export function JobCenterPanel({
     fireOnVisible: true,
   })
 
+  const supervisorRevision = useRef(0)
   const refreshSupervisor = useCallback(async (signal?: AbortSignal) => {
+    const revision = ++supervisorRevision.current
+    const current = () => !signal?.aborted && revision === supervisorRevision.current
     try {
       const [nextJobs, nextMonitors] = await Promise.all([
         listBackgroundJobs(),
         listBackgroundMonitors(),
       ])
-      if (signal?.aborted) return
+      if (!current()) return
       setJobs(nextJobs)
       setMonitors(nextMonitors)
     } catch {
-      if (signal?.aborted) return
+      if (!current()) return
       // Web-only builds have no native supervisor. Keep this surface empty;
       // an active remote transport starts returning rows without remounting.
       setJobs([])
@@ -195,9 +201,9 @@ export function JobCenterPanel({
     void refreshPersistentProcesses().catch(() => undefined)
     try {
       const nextSshJobs = await listSshExecJobs()
-      if (!signal?.aborted) setSshJobs(nextSshJobs)
+      if (current()) setSshJobs(nextSshJobs)
     } catch {
-      if (!signal?.aborted) setSshJobs([])
+      if (current()) setSshJobs([])
     }
   }, [])
 
@@ -409,35 +415,37 @@ function SupervisorList({
   now: number
   onChanged: () => Promise<void>
   /** Injected in tests, so the suite needs no scheduler database. */
-  resolveTaskNames?: (taskIds: readonly string[]) => Promise<Map<string, string>>
+  resolveTaskNames?: typeof resolveScheduledTaskNames
 }) {
   const t = useTranslations("desktop.jobCenter")
   const router = useRouter()
   const [tails, setTails] = useState<Record<string, string>>({})
 
-  // A `scheduledTask` owner arrives as a bare id. This list is the only place
-  // these processes can be stopped, and "scheduledTask xR9k2…" is not a thing
-  // a user can act on, so the schedule's own name is fetched for the label.
-  const [taskNames, setTaskNames] = useState<Map<string, string>>(new Map())
+  const epoch = useActiveDatabaseEpoch()
+  const requestStop = useProcessStop(epoch)
+  const [taskNames, setTaskNames] = useState<{
+    epoch: number
+    owners: Awaited<ReturnType<typeof resolveScheduledTaskNames>>
+  }>()
   const scheduledOwnerIds = [...jobs, ...monitors]
     .map((row) => (row.owner.kind === "scheduledTask" ? row.owner.taskId : null))
     .filter((id): id is string => id !== null)
-  const scheduledOwnerKey = Array.from(new Set(scheduledOwnerIds)).sort().join(",")
+  const scheduledOwnerKey = JSON.stringify(Array.from(new Set(scheduledOwnerIds)).sort())
 
   useEffect(() => {
-    const ids = scheduledOwnerKey ? scheduledOwnerKey.split(",") : []
+    const ids: string[] = JSON.parse(scheduledOwnerKey)
     // No eager clear when the list empties. Setting state synchronously here
     // would cascade a render, and a stale name is unreachable anyway: the map
     // is only consulted for owner ids that are currently on screen.
     if (ids.length === 0) return
     let cancelled = false
-    void resolveTaskNames(ids).then((names) => {
-      if (!cancelled) setTaskNames(names)
+    void resolveTaskNames(ids).then((owners) => {
+      if (!cancelled) setTaskNames({ epoch, owners })
     })
     return () => {
       cancelled = true
     }
-  }, [scheduledOwnerKey, resolveTaskNames])
+  }, [scheduledOwnerKey, resolveTaskNames, epoch])
 
   /**
    * The owner label, and for a schedule a way back to it.
@@ -452,28 +460,30 @@ function SupervisorList({
           <Badge variant="outline">{t("supervisor.owner.session", { id: owner.sessionId })}</Badge>
         )
       case "scheduledTask": {
-        const taskId = owner.taskId
-        const name = taskNames.get(taskId)
+        const key = owner.taskId
+        const task = taskNames?.epoch === epoch ? taskNames.owners.get(key) : undefined
         return (
           <Badge
             variant="outline"
             asChild
-            className="cursor-pointer hover:bg-accent"
+            className={task ? "cursor-pointer hover:bg-accent" : undefined}
             data-testid="job-owner-scheduled-task"
           >
             <button
               type="button"
-              onClick={() => {
-                // Selection is store state on /scheduler rather than a URL
-                // param, so it is set before navigating, the same way
-                // `run-artifact-links` opens a session.
-                void import("@/stores/scheduler/scheduler-store").then(({ useSchedulerStore }) => {
-                  useSchedulerStore.getState().selectTask(taskId)
-                  router.push("/scheduler")
-                })
+              disabled={!task}
+              onClick={async () => {
+                if (!task || activeDatabaseEpoch() !== epoch) return
+                const [{ useSchedulerStore }, owners] = await Promise.all([
+                  import("@/stores/scheduler/scheduler-store"),
+                  resolveTaskNames([key]),
+                ])
+                if (activeDatabaseEpoch() !== epoch || owners.get(key)?.id !== task.id) return
+                useSchedulerStore.getState().selectTask(task.id)
+                router.push("/scheduler")
               }}
             >
-              {t("supervisor.owner.scheduledTask", { id: name ?? taskId })}
+              {t("supervisor.owner.scheduledTask", { id: task?.name ?? key })}
             </button>
           </Badge>
         )
@@ -515,13 +525,12 @@ function SupervisorList({
   }
 
   const stopJob = async (jobId: string) => {
-    try {
-      await killBackgroundJob(jobId)
-      await onChanged()
-      toast.success(t("toast.jobStopped"))
-    } catch (error) {
-      toast.error(t("toast.jobStopFailed", { error: errorMessage(error) }))
-    }
+    const received = await requestStop(
+      () => killBackgroundJob(jobId),
+      t("toast.jobStopped"),
+      (error) => t("toast.jobStopFailed", { error: errorMessage(error) })
+    )
+    if (received) await onChanged()
   }
 
   const showSshTail = async (job: SshExecJobRecord) => {
@@ -551,13 +560,12 @@ function SupervisorList({
   }
 
   const stopMonitor = async (monitorId: string) => {
-    try {
-      await cancelBackgroundMonitor(monitorId)
-      await onChanged()
-      toast.success(t("toast.monitorCancelled"))
-    } catch (error) {
-      toast.error(t("toast.monitorCancelFailed", { error: errorMessage(error) }))
-    }
+    const received = await requestStop(
+      () => cancelBackgroundMonitor(monitorId),
+      t("toast.monitorCancelled"),
+      (error) => t("toast.monitorCancelFailed", { error: errorMessage(error) })
+    )
+    if (received) await onChanged()
   }
 
   return (

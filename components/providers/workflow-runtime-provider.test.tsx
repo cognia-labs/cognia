@@ -130,10 +130,12 @@ describe("WorkflowRuntimeProvider", () => {
     // Nothing paused: every trigger of the published version is armed.
     expect(syncWorkflowTriggersMock).toHaveBeenCalledWith(expect.objectContaining({ id: "wf_a" }), {
       signal: expect.any(AbortSignal),
+      onCronRegistered: expect.any(Function),
       pausedTriggerIds: new Set(),
     })
     expect(syncWorkflowTriggersMock).toHaveBeenCalledWith(expect.objectContaining({ id: "wf_b" }), {
       signal: expect.any(AbortSignal),
+      onCronRegistered: expect.any(Function),
       pausedTriggerIds: new Set(),
     })
 
@@ -149,14 +151,20 @@ describe("WorkflowRuntimeProvider", () => {
     listWorkflowsMock.mockResolvedValue([draft])
     resolveWorkflowDeploymentMock.mockResolvedValue(undefined)
 
-    render(
+    const { unmount } = render(
       <WorkflowRuntimeProvider>
         <div />
       </WorkflowRuntimeProvider>
     )
 
-    await waitFor(() => expect(unsyncWorkflowTriggersMock).toHaveBeenCalledWith(draft))
+    await waitFor(() =>
+      expect(unsyncWorkflowTriggersMock).toHaveBeenCalledWith(draft, expect.any(AbortSignal))
+    )
     expect(syncWorkflowTriggersMock).not.toHaveBeenCalled()
+    const signal = unsyncWorkflowTriggersMock.mock.calls[0][1] as AbortSignal
+    expect(signal.aborted).toBe(false)
+    unmount()
+    expect(signal.aborted).toBe(true)
   })
 
   it("does not sync template or built-in gallery workflows on mount", async () => {
@@ -177,7 +185,11 @@ describe("WorkflowRuntimeProvider", () => {
     await waitFor(() => expect(syncWorkflowTriggersMock).toHaveBeenCalledTimes(1))
     expect(syncWorkflowTriggersMock).toHaveBeenCalledWith(
       expect.objectContaining({ id: "wf_active" }),
-      { signal: expect.any(AbortSignal), pausedTriggerIds: new Set() }
+      {
+        signal: expect.any(AbortSignal),
+        onCronRegistered: expect.any(Function),
+        pausedTriggerIds: new Set(),
+      }
     )
   })
 

@@ -5,6 +5,7 @@
  */
 import { parseShareId } from "@/lib/capacitor/share-intent"
 import { parseFilesViewParams, type ParsedFilesView } from "@/lib/filespace/link-params"
+import { decodeLinkSegment, parseSchedulerTaskLink } from "@/lib/scheduler/page-query"
 import { defaultShareBaseUrl } from "@/lib/share/default-endpoint"
 
 export type CogniaDeeplinkRoute =
@@ -249,16 +250,8 @@ export function parseCogniaDeeplink(raw: string): CogniaDeeplinkRoute {
   if (host === "im") {
     return { kind: "open_im", conversationKey: params.get("conversationKey") ?? undefined, raw }
   }
-  if (host === "scheduler") {
-    const parts = path.split("/").filter(Boolean)
-    const runToken = params.get("run")
-    return {
-      kind: "open_scheduler_task",
-      taskId: parts[0] === "task" ? parts[1] : (params.get("taskId") ?? undefined),
-      runToken: runToken && runToken.length > 0 ? runToken : undefined,
-      raw,
-    }
-  }
+  const scheduler = parseSchedulerTaskLink(url)
+  if (scheduler) return { kind: "open_scheduler_task", ...scheduler, raw }
   if (host === "settings") {
     return { kind: "open_settings", settingsTab: params.get("tab") ?? undefined, raw }
   }
@@ -280,12 +273,7 @@ export function parseCogniaDeeplink(raw: string): CogniaDeeplinkRoute {
  * the right answer for an id nobody minted.
  */
 function firstSegment(path: string): string {
-  const segment = path.split("/").filter(Boolean)[0] ?? ""
-  try {
-    return decodeURIComponent(segment)
-  } catch {
-    return segment
-  }
+  return decodeLinkSegment(path.split("/").filter(Boolean)[0] ?? "")
 }
 
 /** Session ids the path form can carry verbatim (what `newId` mints). */

@@ -5,7 +5,9 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
-import { getDb, type ModelsDevCatalogRow } from "@/lib/db/schema"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import { getModelsDevCatalog, type ModelsDevCatalogRow } from "@/lib/db/models-dev-catalog"
+import { activeDatabaseEpoch, withDbReadRetry } from "@/lib/db/schema"
 import {
   getCachedModelsDevCatalog,
   primeModelsDevCatalogCache,
@@ -29,36 +31,46 @@ export interface UseModelsDevCatalogResult {
 }
 
 export function useModelsDevCatalog(): UseModelsDevCatalogResult {
+  const epoch = useActiveDatabaseEpoch()
   // Wrapped in an object so `undefined` unambiguously means "query pending":
   // a resolved-but-absent row comes back as `{ row: undefined }`.
-  const resolved = useLiveQuery(
-    async () => ({ row: await getDb().modelsDevCatalog.get("singleton") }),
-    []
+  const read = useLiveQuery(
+    async () => ({ epoch, row: await withDbReadRetry(getModelsDevCatalog) }),
+    [epoch]
   )
+  const resolved = read?.epoch === epoch ? read : undefined
   const row = resolved?.row
-  const [isSyncing, setIsSyncing] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [refresh, setRefresh] = useState<{
+    epoch: number
+    pending: boolean
+    error: string | null
+  }>()
+  const current = refresh?.epoch === epoch ? refresh : undefined
 
   // A sync in this window primes the synchronous cache itself. This follows one
   // that ran in another window. The pending query and a row read again are not
   // news, and priming them would make every reader rebuild.
   useEffect(() => {
-    if (row && row.fetchedAt !== getCachedModelsDevCatalog()?.fetchedAt) {
+    if (
+      row &&
+      activeDatabaseEpoch() === epoch &&
+      row.fetchedAt !== getCachedModelsDevCatalog()?.fetchedAt
+    ) {
       primeModelsDevCatalogCache(row)
     }
-  }, [row])
+  }, [epoch, row])
 
   const sync = useCallback(async () => {
-    setIsSyncing(true)
-    setError(null)
+    if (activeDatabaseEpoch() !== epoch) return
+    setRefresh({ epoch, pending: true, error: null })
+    let error: string | null = null
     try {
       await syncModelsDevCatalog()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setIsSyncing(false)
+      error = e instanceof Error ? e.message : String(e)
     }
-  }, [])
+    if (activeDatabaseEpoch() === epoch) setRefresh({ epoch, pending: false, error })
+  }, [epoch])
 
   const providers = row?.providers ?? {}
   const providerCount = Object.keys(providers).length
@@ -68,9 +80,9 @@ export function useModelsDevCatalog(): UseModelsDevCatalogResult {
     row,
     providerCount,
     modelCount,
-    isSyncing,
+    isSyncing: current?.pending ?? false,
     isLoading: resolved === undefined,
-    error,
+    error: current?.error ?? null,
     sync,
   }
 }

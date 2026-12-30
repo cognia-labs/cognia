@@ -29,7 +29,7 @@ registerHeadlessRuntime({
   name: "scheduler",
   criticality: "required",
   hosts: ["brain"],
-  start: async () => {
+  start: async (ctx) => {
     const [{ useSchedulerStore }, { stopSchedulerSystem }, { installExecutionEventBridge }] =
       await Promise.all([
         import("@/stores/scheduler"),
@@ -39,7 +39,9 @@ registerHeadlessRuntime({
     const teardownBridge = installExecutionEventBridge()
     try {
       await useSchedulerStore.getState().initialize()
-      useSchedulerStore.getState().setSchedulerStatus("running")
+      if (useSchedulerStore.getState().schedulerStatus === "degraded") {
+        ctx.log("warn", "Scheduler started with degraded scheduling or maintenance")
+      }
     } catch (error) {
       teardownBridge()
       stopSchedulerSystem()

@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 let resolvedTheme = "dark"
 
@@ -16,18 +16,20 @@ jest.mock("next-intl", () => ({
 const toastSuccess = jest.fn()
 const toastInfo = jest.fn()
 const toastWarning = jest.fn()
+const toastError = jest.fn()
 jest.mock("sonner", () => ({
   toast: {
+    error: (...a: unknown[]) => toastError(...a),
     success: (...a: unknown[]) => toastSuccess(...a),
     info: (...a: unknown[]) => toastInfo(...a),
     warning: (...a: unknown[]) => toastWarning(...a),
   },
 }))
 
-const save = jest.fn()
-const setActiveWallpaper = jest.fn()
-const setActiveCustomTheme = jest.fn()
-const createCustomTheme = jest.fn(() => "ct1")
+const persisted = jest.fn()
+const save = jest.fn(async (edit: (current: Record<string, unknown>) => unknown) => {
+  persisted(edit(mockSettings))
+})
 let mockSettings: Record<string, unknown> = {}
 
 jest.mock("@/stores/settings", () => ({
@@ -35,9 +37,6 @@ jest.mock("@/stores/settings", () => ({
     selector({
       settings: mockSettings,
       save,
-      setActiveWallpaper,
-      setActiveCustomTheme,
-      createCustomTheme,
     }),
 }))
 
@@ -60,7 +59,30 @@ describe("ThemePackTab", () => {
     expect(screen.getByText("empty")).toBeInTheDocument()
   })
 
-  it("lists registered packs and applies one on click", () => {
+  it("reports failed persistence and never acknowledges or double-applies while saving", async () => {
+    registerThemePack({
+      pluginId: "demo",
+      pack: { id: "aurora", name: "Aurora", applies: { themeId: "ocean", wallpaperId: "wall" } },
+    })
+    let fail!: (error: Error) => void
+    const pending = new Promise<void>((_, reject) => {
+      fail = reject
+    })
+    save.mockReturnValueOnce(pending)
+    render(<ThemePackTab />)
+    const button = screen.getByRole("button", { name: "apply: Aurora" })
+    fireEvent.click(button)
+    expect(toastSuccess).not.toHaveBeenCalled()
+    expect(button).toBeDisabled()
+    fireEvent.click(button)
+    expect(save).toHaveBeenCalledTimes(1)
+    fail(new Error("write failed"))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("applyFailed"))
+    expect(toastSuccess).not.toHaveBeenCalled()
+    expect(button).toBeEnabled()
+  })
+
+  it("lists registered packs and applies one on click", async () => {
     registerThemePack({
       pluginId: "demo",
       pluginName: "Demo",
@@ -76,17 +98,17 @@ describe("ThemePackTab", () => {
     fireEvent.click(screen.getByRole("button", { name: "apply: Sunset" }))
     // "sunset" is a host colour preset → single batched save with colorTheme, radius, and canonical pack id.
     expect(save).toHaveBeenCalledTimes(1)
-    expect(save).toHaveBeenCalledWith(
+    expect(persisted).toHaveBeenCalledWith(
       expect.objectContaining({
         colorTheme: "sunset",
         radius: expect.objectContaining({ base: 0.5 }),
         activeThemePackId: "demo.sunset",
       })
     )
-    expect(toastSuccess).toHaveBeenCalledWith("applySuccess")
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("applySuccess"))
   })
 
-  it("shows active badge and surfaces partial-apply feedback when fields are skipped (首轮 8)", () => {
+  it("shows active badge and surfaces partial-apply feedback when fields are skipped (首轮 8)", async () => {
     mockSettings = { activeThemePackId: "partial" }
     registerThemePack({
       pluginId: "demo",
@@ -100,7 +122,7 @@ describe("ThemePackTab", () => {
     render(<ThemePackTab />)
     expect(screen.getByText("active")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "apply: Partial Pack" }))
-    expect(toastInfo).toHaveBeenCalledWith("applyPartial")
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledWith("applyPartial"))
   })
 
   it("renders the preview matching the resolved app theme", () => {

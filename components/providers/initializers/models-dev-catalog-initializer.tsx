@@ -1,22 +1,24 @@
 "use client"
 
-// Fires once on app boot. Seeds the bundled models.dev snapshot on first run so
-// the provider catalog is never empty, then background-refreshes from the live
-// API if the cache is stale (>7d). Failures are swallowed — the bundled/older
-// catalog stays in place. See `lib/ai/providers/models-dev-sync.ts`.
-
 import { useEffect, useRef } from "react"
+import { loggers } from "@cognia/logging"
 
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 import { initializeProviderCatalog } from "@/lib/ai/providers/models-dev-sync"
+import { DatabaseScopeChangedError } from "@/lib/db/schema"
 
 export function ModelsDevCatalogInitializer() {
-  const hasInitialized = useRef(false)
+  const epoch = useActiveDatabaseEpoch()
+  const started = useRef<number | null>(null)
 
   useEffect(() => {
-    if (hasInitialized.current) return
-    hasInitialized.current = true
-    void initializeProviderCatalog()
-  }, [])
+    if (started.current === epoch) return
+    started.current = epoch
+    void initializeProviderCatalog().catch((error) => {
+      if (error instanceof DatabaseScopeChangedError) return
+      loggers.store.warn("Provider catalog initialization failed", { error })
+    })
+  }, [epoch])
 
   return null
 }

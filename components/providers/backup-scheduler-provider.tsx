@@ -7,13 +7,17 @@ import { useTranslations } from "next-intl"
 
 import { createLogger } from "@cognia/logging"
 import { isTauri } from "@/lib/tauri"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { createTauriBackupFilesystem } from "@/lib/data/backup-host-filesystem"
 import { getDeviceId } from "@/lib/device/device-identity"
 import {
   maybeUploadToWebDav as maybeUploadShared,
   runScheduledBackupOnce,
+  runScheduledBackupDetailed,
   startBackupScheduler,
   type BackupFilesystem,
   type ScheduledBackupMessages,
+  type ScheduledBackupOptions,
 } from "@/lib/data/backup-scheduler"
 import { loadMessageResolver } from "@/lib/headless/i18n"
 import type { BackupPackageV3 } from "@/lib/data/types"
@@ -21,38 +25,7 @@ import type { BackupPackageV3 } from "@/lib/data/types"
 let activeMessages: ScheduledBackupMessages | null = null
 
 function tauriBackupFilesystem(): BackupFilesystem | null {
-  if (!isTauri()) return null
-  return {
-    async writeStream(path, source, assertActive) {
-      return (await import("@/lib/files/file-bridge")).writeBackupStreamFile(
-        path,
-        source,
-        assertActive
-      )
-    },
-    async writeTextFile(path, contents) {
-      const { writeTextFile } = await import("@tauri-apps/plugin-fs")
-      await writeTextFile(path, contents)
-    },
-    async readDirNames(path) {
-      const { readDir } = await import("@tauri-apps/plugin-fs")
-      const entries = await readDir(path)
-      return entries.flatMap((entry) => (entry.name ? [entry.name] : []))
-    },
-    async remove(path) {
-      const { remove } = await import("@tauri-apps/plugin-fs")
-      await remove(path)
-    },
-    async statSize(path) {
-      try {
-        const { stat } = await import("@tauri-apps/plugin-fs")
-        const info = await stat(path)
-        return typeof info.size === "number" ? info.size : null
-      } catch {
-        return null
-      }
-    },
-  }
+  return isTauri() ? createTauriBackupFilesystem() : null
 }
 
 async function fallbackMessages(): Promise<ScheduledBackupMessages> {
@@ -85,10 +58,7 @@ export function BackupSchedulerProvider({ children }: { children: React.ReactNod
       filesystem: tauriBackupFilesystem(),
       messages,
       deviceId: getDeviceId,
-      log: (_level, message) =>
-        backupLog.warn("Scheduled backup check failed; will retry on the next interval.", {
-          reason: message,
-        }),
+      log: (_level, message) => backupLog.warn(message),
     })
     return () => {
       stop()
@@ -99,13 +69,19 @@ export function BackupSchedulerProvider({ children }: { children: React.ReactNod
   return <>{children}</>
 }
 
-/** Manual/scheduler-source entry preserved for existing callers. */
+async function withBackupOptions<T>(run: (options: ScheduledBackupOptions) => Promise<T>) {
+  const { assertActive } = captureDatabaseScope()
+  const messages = activeMessages ?? (await fallbackMessages())
+  assertActive()
+  return run({ filesystem: tauriBackupFilesystem(), messages, deviceId: getDeviceId })
+}
+
 export async function runOnce(): Promise<boolean> {
-  return runScheduledBackupOnce({
-    filesystem: tauriBackupFilesystem(),
-    messages: activeMessages ?? (await fallbackMessages()),
-    deviceId: getDeviceId,
-  })
+  return withBackupOptions(runScheduledBackupOnce)
+}
+
+export async function runOnceDetailed() {
+  return withBackupOptions(runScheduledBackupDetailed)
 }
 
 /** Compatibility export used by existing focused tests and callers. */
@@ -114,6 +90,7 @@ export async function maybeUploadToWebDav(
   pkg: BackupPackageV3,
   plaintext: string
 ): Promise<void> {
+  const { assertActive } = captureDatabaseScope()
   const messages = activeMessages ?? (await fallbackMessages())
-  return maybeUploadShared(enabled, pkg, plaintext, messages)
+  return maybeUploadShared(enabled, pkg, plaintext, messages, assertActive)
 }

@@ -2,6 +2,7 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
+import auth from "@/i18n/messages/en/plugins/auth.json"
 import en from "@/i18n/messages/en/settings/externalServices.json"
 import type { ConnectionView } from "@/lib/external-services/connection-view"
 import { ConnectionRow } from "./connection-row"
@@ -50,7 +51,10 @@ it("shows metadata and grouped grant operations, and disables destructive action
     onDisconnect = jest.fn(),
     onRevokeConsumer = jest.fn()
   const content = (busy: boolean, blocked = false) => (
-    <NextIntlClientProvider locale="en" messages={{ settings: { externalServices: en } }}>
+    <NextIntlClientProvider
+      locale="en"
+      messages={{ settings: { externalServices: en }, plugins: { auth } }}
+    >
       <ConnectionRow
         view={view}
         busy={busy}
@@ -77,7 +81,10 @@ it("shows metadata and grouped grant operations, and disables destructive action
   expect(onReconnect).toHaveBeenCalledTimes(1)
   rerender(content(false, true))
   expect(screen.getByRole("button", { name: "Reconnect" })).toBeDisabled()
-  expect(screen.getByText("reasons.confidential-exchange-unavailable")).toBeVisible()
+  expect(
+    screen.getByText(auth.runtimeSupport.reasons["confidential-exchange-unavailable"])
+  ).toBeVisible()
+  expect(screen.queryByText("reasons.confidential-exchange-unavailable")).not.toBeInTheDocument()
   rerender(content(true))
   expect(screen.getByRole("button", { name: "Disconnect" })).toBeDisabled()
   expect(screen.getByRole("button", { name: "Revoke access for Business" })).toBeDisabled()

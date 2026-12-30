@@ -68,13 +68,7 @@ import {
 } from "@/lib/notifications/inbound-push"
 import {
   assertMirrorAnswered,
-  installBehindTableRetry,
-  installEventDrivenSync,
-  installForegroundSync,
-  installNetworkSync,
   installResumeSync,
-  installWorkflowRunStatusSync,
-  recoverMirror,
   runStagedSyncDown,
   runSyncDown,
 } from "@/lib/sync/companion-sync"
@@ -82,7 +76,8 @@ import type { SyncOutcome } from "@/lib/sync/types"
 import { hydrateCompanionConfig } from "@/lib/tauri/transport-companion"
 import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
 import { adoptMobileCompanionHosts } from "@/lib/companion/mobile-host-adoption"
-import { activeAccountNamespace, companionCredentialBook } from "@/lib/companion/credential-book"
+import { companionCredentialBook } from "@/lib/companion/credential-book"
+import { mobileCompanionAccountId } from "@/lib/companion/mobile-account"
 import { switchCompanionHost } from "@/lib/companion/host-orchestration"
 import {
   openOnPushHost,
@@ -92,29 +87,39 @@ import {
   type PushTapRouter,
 } from "@/lib/companion/push-host"
 import { classifyWsHost } from "@/lib/connectivity/lan-classify"
-import { activateAccountDatabase } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  captureDatabaseScope,
+  clearAccountDatabaseSelection,
+  getDb,
+  LEGACY_COGNIA_DB_NAME,
+  withDbReadRetry,
+} from "@/lib/db/schema"
 import { settlePendingAccountWrites } from "@/lib/accounts/pending-write-flush"
-import { registerCompanionRuntimeTarget } from "@/lib/runtime/account-runtime-target"
+import {
+  registerCompanionRuntimeTarget,
+  releasePreviousRuntimeTarget,
+} from "@/lib/runtime/account-runtime-target"
 import {
   runtimeHostSnapshotFromManifest,
   setRuntimeSnapshot,
   updateRuntimeSnapshot,
 } from "@/lib/runtime/runtime-snapshot-store"
 import {
+  getActiveRuntimeTargetContext,
+  getRuntimeTargetContextRevision,
   setActiveRuntimeTargetContext,
   UNNAMED_PHONE_TARGET_ID,
 } from "@/lib/runtime/runtime-target-context"
-import { registerRuntimeTargetSubscriptionStopper } from "@/lib/runtime/runtime-target-lifecycle"
 import {
-  grantScopedConnectionState,
-  hostSnapshotGrantsNothing,
-} from "@/lib/runtime/operation-availability"
-import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
+  registerRuntimeTargetSubscriptionStopper,
+  runRuntimeTargetTransition,
+} from "@/lib/runtime/runtime-target-lifecycle"
+import { hostSnapshotGrantsNothing } from "@/lib/runtime/operation-availability"
 import { transport } from "@/lib/tauri/transport-instance"
-import { installCapabilityReporter } from "@/lib/companion/capability-reporter"
+import { createCapabilityReport } from "@/lib/companion/capability-reporter"
 import {
   asPlaneHealthSource,
-  onHostReachable,
   startHostLink,
   type PlaneHealthSource,
 } from "@/lib/companion/host-link"
@@ -124,16 +129,14 @@ import { installRemoteStepServer } from "@/lib/companion/remote-step-server"
 import { loadCompanionConfig } from "@/lib/tauri/transport-companion"
 import type { ConnectionState, TransportTier } from "@/lib/tauri/transport-companion"
 import { createWakeableSleep, waitForHostManifest } from "@/lib/companion/host-manifest-retry"
-import { getSettings } from "@/lib/db/settings"
+import { saveSettings } from "@/lib/db/settings"
 import { parseHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
-import {
-  installHostStateSyncForTarget,
-  type InstalledHostStateSync,
-} from "@/lib/sync/host-state-service"
+import { openHostMirror, type HostMirrorScope } from "@/lib/sync/host-mirror"
 import { loggers } from "@cognia/logging"
 import {
   registerMobileHostBindingController,
   restartMobileHostBindings,
+  type MobileModeChange,
 } from "@/lib/companion/mobile-host-binding-lifecycle"
 
 // Onboarding routes where the boot provider must NOT redirect (the chooser /
@@ -160,22 +163,72 @@ const pushTopic: PushTopicResolver = (data) => {
   return href ? { href } : null
 }
 
-type AccountProfile = Pick<
-  ReturnType<typeof useAccountStore.getState>,
-  "activeAccountId" | "unlockedAccountId" | "accounts"
->
+function selectMobileDatabase(accountId: string, targetId: string) {
+  if (targetId === UNNAMED_PHONE_TARGET_ID) activateAccountDatabase(accountId)
+  else activateAccountDatabase(accountId, targetId)
+  return captureDatabaseScope()
+}
 
-/**
- * The local account whose pairings the phone uses: the unlocked one, or for a
- * profile from before local accounts the historical namespace. Null while the
- * active account is locked.
- */
-function mobileCompanionAccountId(profile: AccountProfile): string | null {
-  const legacyMobileProfile = !profile.activeAccountId && profile.accounts.length === 0
-  return (
-    profile.unlockedAccountId ??
-    (legacyMobileProfile ? (activeAccountNamespace() ?? DEFAULT_LOCAL_ACCOUNT_ID) : null)
-  )
+async function selectMobileTarget(
+  accountId: string,
+  change: MobileModeChange | undefined,
+  isStale: () => boolean
+) {
+  const previous = getActiveRuntimeTargetContext()
+  if (previous && previous.accountId !== accountId) return null
+  const revision = getRuntimeTargetContextRevision()
+  const source = captureDatabaseScope()
+  let partition = source
+  const ownsPartition = () => partition.isActive() && getRuntimeTargetContextRevision() === revision
+  const superseded = () => isStale() || !ownsPartition()
+  const readMode = async () =>
+    (await withDbReadRetry(() => getDb().settings.get("singleton")))?.mobileRuntimeMode
+  const savedMode = await readMode()
+  if (superseded()) return null
+  const preferred = change?.accountId === accountId ? change.mode : savedMode
+  if (preferred && preferred !== savedMode) {
+    await saveSettings({ mobileRuntimeMode: preferred }, { mirrorToHost: false })
+    if (superseded()) return null
+  }
+
+  const activeHost =
+    preferred === "standalone" ? null : await companionCredentialBook().getActive(accountId)
+  if (superseded()) return null
+  const targetId = activeHost?.hostId ?? UNNAMED_PHONE_TARGET_ID
+  if (previous?.targetId === targetId) return { mode: preferred, activeHost }
+
+  return runRuntimeTargetTransition(async () => {
+    await releasePreviousRuntimeTarget(accountId, targetId)
+    if (superseded()) return null
+    await settlePendingAccountWrites()
+    if (superseded()) return null
+    if (!previous && !activeHost && source.databaseName === LEGACY_COGNIA_DB_NAME) {
+      setActiveRuntimeTargetContext(accountId, UNNAMED_PHONE_TARGET_ID)
+      return { mode: preferred, activeHost }
+    }
+
+    let committed = false
+    partition = selectMobileDatabase(accountId, targetId)
+    try {
+      const stored = await readMode()
+      if (superseded()) return null
+      const mode = preferred ?? stored
+      const selectedId = mode === "standalone" ? UNNAMED_PHONE_TARGET_ID : targetId
+      if (selectedId !== targetId) partition = selectMobileDatabase(accountId, selectedId)
+      if (mode && (mode !== stored || selectedId !== targetId)) {
+        await saveSettings({ mobileRuntimeMode: mode }, { mirrorToHost: false })
+        if (superseded()) return null
+      }
+      setActiveRuntimeTargetContext(accountId, selectedId)
+      committed = true
+      return { mode, activeHost: mode === "standalone" ? null : activeHost }
+    } finally {
+      if (!committed && ownsPartition()) {
+        if (source.databaseName === LEGACY_COGNIA_DB_NAME) clearAccountDatabaseSelection()
+        else selectMobileDatabase(accountId, previous?.targetId ?? UNNAMED_PHONE_TARGET_ID)
+      }
+    }
+  })
 }
 
 /**
@@ -233,7 +286,6 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
     () => getMobileBootSnapshot().overlayVisible,
     () => getServerMobileBootSnapshot().overlayVisible
   )
-  const reportPushForActiveHostRef = useRef<() => Promise<void>>(async () => undefined)
   // The Host writes the lock-screen text, so it has to hear about a change of
   // the app's language. Nothing to do until a token was reported: that report
   // carries the language of its moment.
@@ -306,6 +358,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
     const hostCleanup: Array<() => void | Promise<void>> = []
     let hostGeneration = 0
     let pushBridgeReady: Promise<void> | undefined
+    let reportPushForActiveHost: (() => Promise<void>) | undefined
 
     const dispose = (fn: () => void | Promise<void>) => {
       try {
@@ -328,7 +381,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
 
     const stopHostBindings = async () => {
       hostGeneration += 1
-      reportPushForActiveHostRef.current = async () => undefined
+      reportPushForActiveHost = undefined
       reportPushLanguageRef.current = () => undefined
       const pending = hostCleanup.splice(0)
       await Promise.allSettled(
@@ -338,11 +391,9 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       )
     }
 
-    const startHostBindings = async () => {
+    const startHostBindings = async (change?: MobileModeChange) => {
       const generation = ++hostGeneration
       const profile = useAccountStore.getState()
-      const syncAbort = new AbortController()
-      hostCleanup.push(() => syncAbort.abort())
       const isStale = () => {
         const current = useAccountStore.getState()
         return (
@@ -356,87 +407,6 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       const addHostCleanup = (fn: () => void | Promise<void>) => {
         if (isStale()) dispose(fn)
         else hostCleanup.push(fn)
-      }
-
-      let pushRegistered = false
-      let pushRegistration: Promise<void> | null = null
-      let pendingPush: PushRegistration | null = null
-      let reportedPush: { push: PushRegistration; key: string; locale: string } | null = null
-      const registerAndReportPush = async (changed?: PushRegistration) => {
-        if (isStale()) return
-        if (changed) {
-          pendingPush = changed
-          pushRegistered = false
-        }
-        if (pushRegistered) return
-        if (pushRegistration) return pushRegistration
-        const attempt = (async () => {
-          // Only push registration depends on its listener. Pairing, sync and
-          // navigation must not wait for an optional plugin.
-          await pushBridgeReady
-          if (isStale()) return
-          do {
-            let push = pendingPush
-            pendingPush = null
-            if (!push) {
-              const registered = await registerPushNotifications({ requestPermission: false })
-              if (isStale()) return
-              if (registered.kind !== "registered") {
-                log.info("companion: push registration outcome", { kind: registered.kind })
-                return
-              }
-              push = registered
-            }
-            const key = `${push.provider ?? push.platform}:${push.token}`
-            const pushLocale = localeRef.current
-            if (key !== reportedPush?.key || pushLocale !== reportedPush.locale) {
-              const sent = await reportPushTokenToDesktop(
-                push.token,
-                push.platform,
-                transport,
-                push.provider,
-                pushLocale
-              )
-              if (isStale()) return
-              if (!sent.ok) {
-                // Retain the newest token for the next permission/reconnect
-                // attempt. A failed refresh must not leave the old token final.
-                pendingPush ??= push
-                pushRegistered = false
-                log.warn("companion: failed to report push token", { reason: sent.reason })
-                // The Host still reaches this phone when only the language of
-                // the text could not be updated.
-                if (key !== reportedPush?.key) {
-                  toast.error(tRef.current("pushTokenFailed", { reason: sent.reason }))
-                }
-                return
-              }
-              reportedPush = { push, key, locale: pushLocale }
-              // Switched while the report was on its way.
-              if (localeRef.current !== pushLocale) pendingPush ??= push
-              log.info("companion: push token reported", {
-                platform: push.platform,
-                provider: push.provider,
-              })
-            }
-            pushRegistered = true
-          } while (pendingPush && !isStale())
-        })()
-        pushRegistration = attempt
-        try {
-          await attempt
-        } finally {
-          if (pushRegistration === attempt) pushRegistration = null
-        }
-      }
-      reportPushForActiveHostRef.current = registerAndReportPush
-      reportPushLanguageRef.current = () => {
-        if (!reportedPush || reportedPush.locale === localeRef.current) return
-        void registerAndReportPush(reportedPush.push).catch((error) => {
-          log.warn("companion: push language report failed", {
-            error: error instanceof Error ? error.message : String(error),
-          })
-        })
       }
 
       // A phone that runs on its own keeps its pairing for one thing: taking
@@ -464,67 +434,22 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       // show the outcome and dismiss on it rather than on a stopwatch.
       beginMobileBootStage("companion")
 
-      const legacyMobileProfile = !profile.activeAccountId && profile.accounts.length === 0
       const localAccountId = mobileCompanionAccountId(profile)
-      if (!localAccountId) {
+      // Pre-account hosts belong to the historical account. Never migrate
+      // those secrets or their database while another local profile is active.
+      if (localAccountId === DEFAULT_LOCAL_ACCOUNT_ID) await adoptMobileCompanionHosts()
+      if (isStale()) return
+      const selection = localAccountId
+        ? await selectMobileTarget(localAccountId, change, isStale)
+        : null
+      if (isStale()) return
+      if (!localAccountId || !selection) {
         endMobileBootStage("companion", { status: "failed", detail: "unavailable" })
         skipMobileBootStagesAfter("companion")
         markMobileBootSettled()
         return
       }
-      // Pre-account hosts belong to the historical account. Never migrate
-      // those secrets or their database while another local profile is active.
-      if (localAccountId === DEFAULT_LOCAL_ACCOUNT_ID) await adoptMobileCompanionHosts()
-      if (isStale()) return
-      // Check standalone mode BEFORE activating any prior paired Host's
-      // database or companion snapshot so a phone switched from paired to
-      // standalone BYOK never boots against the old Host partition (#11).
-      const preHostMode = (await getSettings().catch(() => null))?.mobileRuntimeMode
-      if (isStale()) return
-      if (preHostMode === "standalone") {
-        setRuntimeSnapshot({
-          target: { id: "mobile-standalone", kind: "standalone", platform: "mobile" },
-          vaultState: "unavailable",
-          connectionState: "offline",
-        })
-        endMobileBootStage("companion", { detail: "standalone" })
-        skipMobileBootStagesAfter("companion")
-        markMobileBootSettled()
-        await receiveHandoffs()
-        return
-      }
-
-      const activeHost = await companionCredentialBook().getActive(localAccountId)
-      if (isStale()) return
-      if (activeHost) {
-        // Commit pending edits to the database being replaced before switching.
-        await settlePendingAccountWrites()
-        if (isStale()) return
-        activateAccountDatabase(localAccountId, activeHost.hostId)
-        setActiveRuntimeTargetContext(localAccountId, activeHost.hostId)
-        setRuntimeSnapshot({
-          target: {
-            id: activeHost.hostId,
-            kind: "companion",
-            platform: "mobile",
-            hostKind:
-              classifyWsHost(activeHost.endpoints.baseUrl) === "ws-lan" ? "desktop" : "cloud",
-          },
-          vaultState: "unlocked",
-          connectionState: "connecting",
-        })
-      }
-
-      if (!activeHost && legacyMobileProfile) {
-        setActiveRuntimeTargetContext(localAccountId, UNNAMED_PHONE_TARGET_ID)
-      }
-      const config = await hydrateCompanionConfig()
-      if (isStale()) return
-      const mode =
-        activeHost && preHostMode === undefined
-          ? (await getSettings().catch(() => null))?.mobileRuntimeMode
-          : preHostMode
-      if (isStale()) return
+      const { mode, activeHost } = selection
       if (mode === "standalone") {
         setRuntimeSnapshot({
           target: { id: "mobile-standalone", kind: "standalone", platform: "mobile" },
@@ -538,6 +463,21 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         return
       }
 
+      if (activeHost) {
+        setRuntimeSnapshot({
+          target: {
+            id: activeHost.hostId,
+            kind: "companion",
+            platform: "mobile",
+            hostKind:
+              classifyWsHost(activeHost.endpoints.baseUrl) === "ws-lan" ? "desktop" : "cloud",
+          },
+          vaultState: "unlocked",
+          connectionState: "connecting",
+        })
+      }
+      const config = await hydrateCompanionConfig()
+      if (isStale()) return
       if (!config) {
         endMobileBootStage("companion", { detail: "unpaired" })
         skipMobileBootStagesAfter("companion")
@@ -555,11 +495,15 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
 
       endMobileBootStage("companion", { detail: "paired" })
       beginMobileBootStage("host")
-      const registeredTarget = await registerCompanionRuntimeTarget({
-        ...config,
-        accountId: localAccountId,
-        targetId: config.targetId,
-      })
+      const registeredTarget = await registerCompanionRuntimeTarget(
+        {
+          ...config,
+          accountId: localAccountId,
+          targetId: config.targetId,
+        },
+        undefined,
+        () => !isStale()
+      )
       if (isStale()) return
       // Local only (Dexie upsert + a digest), so unlike the manifest below
       // there is no link to wait for here.
@@ -586,16 +530,29 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
 
       // ADR-0245: the manifest said this device holds no Host capability.
       let manifestGrantsNothing = false
-      let hostStateSync: InstalledHostStateSync | null = null
-      const loadManifest = async (): Promise<boolean> => {
+      const planes = asPlaneHealthSource(transport) ?? UNOBSERVED_PLANES
+      let access: ReturnType<typeof openHostAccess> | null = null
+      const closeHostAccess = () => {
+        const previous = access
+        access = null
+        reportPushForActiveHost = undefined
+        reportPushLanguageRef.current = () => undefined
+        return previous?.stop()
+      }
+      addHostCleanup(closeHostAccess)
+      const loadManifest = async (isCancelled?: () => boolean): Promise<boolean> => {
         const manifestValue = await transport.call("host_feature_manifest", {})
-        if (isStale()) return false
+        if (isStale() || isCancelled?.()) return false
         const manifest = parseHostFeatureManifest(manifestValue)
         const host = runtimeHostSnapshotFromManifest(manifestValue, {
           hostStateWriteEnabled: false,
         })
         updateRuntimeSnapshot({ host })
         manifestGrantsNothing = hostSnapshotGrantsNothing(host)
+        if (!host.compatible || manifestGrantsNothing) {
+          await closeHostAccess()
+          if (isStale() || isCancelled?.()) return false
+        }
         if (!host.compatible) {
           // Also replaces an earlier `offline` outcome: a Host that answered
           // and needs an update is the more useful thing to show.
@@ -609,33 +566,22 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         // A device that holds no Host capability can read no host-state:
         // every host-state command needs a grant it does not hold.
         if (manifestGrantsNothing) return true
-        if (manifest?.features["session.state-sync"]?.version !== 1) return true
-        if (hostStateSync) {
-          // Read again after the link was lost: a Host that restarted has a new
-          // generation, and writes against the old one's are refused.
-          await hostStateSync.resync()
-          if (isStale()) return false
-        } else {
-          // See the web provider: the Host owns the host-state namespace and
-          // `registeredTarget.id` is only our name for the pairing.
-          const hostStateScope = manifest.schemaVersion === 2 ? manifest.hostStateScope : undefined
-          const installed = await installHostStateSyncForTarget({
-            transport,
-            accountId: hostStateScope?.accountId ?? DEFAULT_LOCAL_ACCOUNT_ID,
-            runtimeTargetId: hostStateScope?.runtimeTargetId ?? registeredTarget.id,
-          })
-          if (isStale()) {
-            installed.stop()
-            return false
-          }
-          hostStateSync = installed
-          addHostCleanup(() => installed.stop())
-          addHostCleanup(
-            remoteEventResyncCoordinator.register("host-state", () => installed.resync(), {
-              owner: transport,
-            })
-          )
+        const declared = manifest?.schemaVersion === 2 ? manifest.hostStateScope : undefined
+        const scope =
+          manifest?.features["session.state-sync"]?.version === 1
+            ? {
+                accountId: declared?.accountId ?? DEFAULT_LOCAL_ACCOUNT_ID,
+                runtimeTargetId: declared?.runtimeTargetId ?? registeredTarget.id,
+              }
+            : undefined
+        if (access && !access.mirror.matches(scope)) {
+          await closeHostAccess()
+          if (isStale() || isCancelled?.()) return false
         }
+        const current = (access ??= openHostAccess(scope))
+        await current.mirror.refresh()
+        if (current.closed()) return false
+        if (!scope) return true
         updateRuntimeSnapshot({ host: runtimeHostSnapshotFromManifest(manifestValue) })
         return true
       }
@@ -720,36 +666,150 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         }
         if (outcome.kind !== "loaded" || !outcome.value) return
 
+        endMobileBootStage("host", { detail: "linked" })
         if (manifestGrantsNothing) {
-          bootGrantScoped()
-          return
+          skipMobileBootStagesAfter("host")
+          markMobileBootSettled()
         }
 
-        const planes = asPlaneHealthSource(transport) ?? UNOBSERVED_PLANES
-        addHostCleanup(
-          remoteEventResyncCoordinator.register(
-            "*",
-            () => recoverMirror({ signal: syncAbort.signal }),
-            { owner: transport }
-          )
-        )
-        // Listening before the first table is read: the Host sends its
-        // invalidations to every subscriber of the stream, and one that came
-        // while nothing here listened moved the cursor past itself for good.
-        addHostCleanup(installEventDrivenSync())
-        addHostCleanup(installWorkflowRunStatusSync())
-        addHostCleanup(
-          installBehindTableRetry({
-            signal: syncAbort.signal,
-            canPull: () => planes.getPlaneHealth().rpc === "ready",
+        // `start()` waits for the first round only. A round that keeps failing
+        // is retried behind it, like the manifest above.
+        await new Promise<void>((settled) => {
+          const link = startHostLink({
+            planes,
+            requiresEvents: false,
+            loadManifest,
+            isGrantScoped: () => manifestGrantsNothing,
+            catchUp: () => access?.catchUp() ?? Promise.resolve(),
+            publish: (connectionState) => {
+              if (isStale()) return
+              if (connectionState !== "online") access?.pause()
+              updateRuntimeSnapshot({ connectionState })
+              if (manifestGrantsNothing) settled()
+            },
+            onOnline: async () => {
+              await access?.online()
+              settled()
+            },
+            onRefused: (refusal) => {
+              void closeHostAccess()
+              updateRuntimeSnapshot({ host: { compatible: false, operations: [], grants: [] } })
+              settled()
+              log.warn("companion: host refused the manifest", {
+                code: refusal.code,
+                error: refusal.message,
+              })
+            },
+            onRetry: ({ error, delayMs }) => {
+              log.warn("companion: connection recovery failed", {
+                error: error instanceof Error ? error.message : String(error),
+                retryInMs: delayMs,
+              })
+              settled()
+            },
+            onUnauthenticated: () => {
+              void closeHostAccess()
+              settled()
+            },
           })
-        )
-        // The host is linked: that is the outcome the splash waits for. The
-        // first sync is shown live but never holds the overlay — see `AppSplash`.
-        endMobileBootStage("host", { detail: "linked" })
+          addHostCleanup(() => {
+            link.stop()
+            settled()
+          })
+        })
+      }
+
+      // A pairing can outlive its Host grants. Keep its link while replacing
+      // all grant-dependent state together, including in-flight callbacks.
+      function openHostAccess(scope?: HostMirrorScope) {
+        const mirror = openHostMirror(transport, planes, scope)
+        const { signal } = mirror
+        const cleanup: Array<() => void | Promise<void>> = []
+        const closed = () => signal.aborted || isStale()
+        const onClose = (fn: () => void | Promise<void>) => {
+          if (closed()) dispose(fn)
+          else cleanup.push(fn)
+        }
+        const stop = async () => {
+          mirror.stop()
+          await Promise.allSettled(cleanup.splice(0).map(async (remove) => remove()))
+        }
+
+        let connected = false
+        let pushRegistration: Promise<void> | null = null
+        const pushKey = (push: PushRegistration) =>
+          `${push.provider ?? push.platform}:${push.token}`
+        let pendingPush: PushRegistration | null = null
+        let reportedPush: { push: PushRegistration; key: string; locale: string } | null = null
+        const registerAndReportPush = async (changed?: PushRegistration) => {
+          if (closed()) return
+          if (changed) pendingPush = changed
+          if (!connected) return
+          if (!pendingPush && reportedPush?.locale === localeRef.current) return
+          if (pushRegistration) return pushRegistration
+          const attempt = (async () => {
+            // Only push registration depends on its listener. Pairing, sync and
+            // navigation must not wait for an optional plugin.
+            await pushBridgeReady
+            if (closed() || !connected) return
+            do {
+              let push = pendingPush ?? reportedPush?.push
+              pendingPush = null
+              if (!push) {
+                const registered = await registerPushNotifications({ requestPermission: false })
+                if (closed()) return
+                if (registered.kind !== "registered") {
+                  log.info("companion: push registration outcome", { kind: registered.kind })
+                  return
+                }
+                push = registered
+              }
+              if (!connected) {
+                pendingPush ??= push
+                return
+              }
+              const key = pushKey(push)
+              const pushLocale = localeRef.current
+              if (key !== reportedPush?.key || pushLocale !== reportedPush.locale) {
+                const sent = await reportPushTokenToDesktop(
+                  push.token,
+                  push.platform,
+                  transport,
+                  push.provider,
+                  pushLocale
+                )
+                if (closed()) return
+                if (!sent.ok) {
+                  log.warn("companion: failed to report push token", { reason: sent.reason })
+                  if (pendingPush && pushKey(pendingPush) !== key) continue
+                  pendingPush = push
+                  // The Host still reaches this phone when only the language of
+                  // the text could not be updated.
+                  if (key !== reportedPush?.key) {
+                    toast.error(tRef.current("pushTokenFailed", { reason: sent.reason }))
+                  }
+                  return
+                }
+                reportedPush = { push, key, locale: pushLocale }
+                // Switched while the report was on its way.
+                if (localeRef.current !== pushLocale) pendingPush ??= push
+                log.info("companion: push token reported", {
+                  platform: push.platform,
+                  provider: push.provider,
+                })
+              }
+            } while (pendingPush && connected && !closed())
+          })()
+          pushRegistration = attempt
+          try {
+            await attempt
+          } finally {
+            if (pushRegistration === attempt) pushRegistration = null
+          }
+        }
 
         const reportSync = (outcomes: SyncOutcome[]) => {
-          if (isStale()) return
+          if (closed()) return
           const failed = outcomes.flatMap((o) => (o.ok ? [] : [o.failure.table]))
           if (failed.length === 0) {
             endMobileBootStage("sync", { detail: "synced" })
@@ -765,16 +825,13 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
               action: {
                 label: tRef.current("retryFailedTables"),
                 onClick: () => {
-                  if (isStale()) return
+                  if (closed()) return
                   beginMobileBootStage("sync")
                   markMobileBootSettled()
-                  void runSyncDown({ only: failed, signal: syncAbort.signal }).then(
-                    reportSync,
-                    () => {
-                      if (!isStale())
-                        endMobileBootStage("sync", { status: "failed", detail: "syncFailed" })
-                    }
-                  )
+                  void runSyncDown({ only: failed, signal }).then(reportSync, () => {
+                    if (!closed())
+                      endMobileBootStage("sync", { status: "failed", detail: "syncFailed" })
+                  })
                 },
               },
             }
@@ -795,11 +852,11 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
           beginMobileBootStage("sync")
           markMobileBootSettled()
           try {
-            const critical = await runStagedSyncDown({ signal: syncAbort.signal }).critical
+            const critical = await runStagedSyncDown({ signal }).critical
             assertMirrorAnswered(critical)
             reportSync(critical)
           } catch (error) {
-            if (!isStale()) {
+            if (!closed()) {
               endMobileBootStage("sync", { status: "failed", detail: "syncFailed" })
               log.warn("companion: initial sync-down failed", {
                 error: error instanceof Error ? error.message : String(error),
@@ -809,106 +866,85 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
           }
         }
 
-        // `start()` waits for the first round only. A round that keeps failing
-        // is retried behind it, like the manifest above.
-        await new Promise<void>((settled) => {
-          const link = startHostLink({
-            planes,
-            requiresEvents: false,
-            loadManifest,
-            // Later rounds have nothing to read: the stream replays what it
-            // missed from its cursor, or announces the gap, which
-            // `recoverMirror` answers.
-            catchUp: ({ first }) => (first ? readFirstTables() : Promise.resolve()),
-            publish: (connectionState) => {
-              if (!isStale()) updateRuntimeSnapshot({ connectionState })
-            },
-            onOnline: async ({ first }) => {
-              if (first) await installHostServices(planes)
-              settled()
-            },
-            onRefused: (refusal) => {
-              log.warn("companion: host refused the manifest", {
-                code: refusal.code,
-                error: refusal.message,
-              })
-            },
-            onRetry: ({ error, delayMs }) => {
-              log.warn("companion: connection recovery failed", {
-                error: error instanceof Error ? error.message : String(error),
-                retryInMs: delayMs,
-              })
-              settled()
-            },
-            onUnauthenticated: settled,
-          })
-          addHostCleanup(() => {
-            link.stop()
-            settled()
-          })
-        })
-      }
+        let installation: Promise<void> | undefined
+        const catchUp = async () => {
+          if (!installation && !closed()) await readFirstTables()
+        }
 
-      /** What the phone offers and asks of a Host it is linked to; installed once. */
-      const installHostServices = async (planes: PlaneHealthSource) => {
-        if (isStale()) return
-        addHostCleanup(installForegroundSync())
-        addHostCleanup(await installNetworkSync())
-        addHostCleanup(await installResumeSync())
-
-        addHostCleanup(installCapabilityReporter({ call: transport.call.bind(transport), planes }))
-        addHostCleanup(
-          installRemoteStepServer({
-            transport,
-            getDeviceId: () => loadCompanionConfig()?.deviceId,
-          })
-        )
-        const retryPush = (registration?: PushRegistration) => {
-          void registerAndReportPush(registration).catch((error) => {
-            log.warn("companion: push token refresh failed", {
+        let reportCapabilities: (() => Promise<void>) | undefined
+        const installHostServices = async () => {
+          if (closed()) return
+          await mirror.startBackground()
+          if (closed()) return
+          onClose(await installResumeSync({ signal }))
+          if (closed()) return
+          reportCapabilities = createCapabilityReport({ call: transport.call.bind(transport) })
+          if (connected) void reportCapabilities()
+          onClose(
+            installRemoteStepServer({
+              transport,
+              getDeviceId: () => loadCompanionConfig()?.deviceId,
+            })
+          )
+          if (closed()) return
+          void installPushReporting().catch((error) => {
+            log.warn("companion: push reporting unavailable", {
               error: error instanceof Error ? error.message : String(error),
             })
           })
         }
-        try {
-          addHostCleanup(await subscribeToPushTokenChanges(retryPush))
-        } catch (error) {
-          log.warn("companion: push token listener unavailable", {
-            error: error instanceof Error ? error.message : String(error),
-          })
-        }
-        if (isStale()) return
-        addHostCleanup(onHostReachable(planes, () => retryPush()))
-        await registerAndReportPush()
-      }
-      // ADR-0245: a restricted device holds no Host capability. The event
-      // socket's ticket needs `host.observe`, every table sync-down reads
-      // needs a grant, and the capability report, the remote step server and
-      // push registration are Host calls it may not make, so the sync stage
-      // and every installer after it are skipped instead of collecting
-      // refusals. What it can reach — its granted workspaces, through the
-      // workspace file commands — is plain RPC, so it is online whenever the
-      // RPC plane is; a phone transport without plane health stays online
-      // and each call reports its own failure.
-      function bootGrantScoped() {
-        hostStageSettled = true
-        endMobileBootStage("host", { detail: "linked" })
-        skipMobileBootStagesAfter("host")
-        markMobileBootSettled()
-        const planeTransport = asPlaneHealthSource(transport)
-        if (planeTransport) {
-          updateRuntimeSnapshot({
-            connectionState: grantScopedConnectionState(planeTransport.getPlaneHealth().rpc),
-          })
-          addHostCleanup(
-            planeTransport.onPlaneHealthChange((health) => {
-              updateRuntimeSnapshot({ connectionState: grantScopedConnectionState(health.rpc) })
+
+        const installPushReporting = async () => {
+          const retryPush = (registration?: PushRegistration) => {
+            void registerAndReportPush(registration).catch((error) => {
+              log.warn("companion: push token refresh failed", {
+                error: error instanceof Error ? error.message : String(error),
+              })
             })
-          )
-        } else {
-          updateRuntimeSnapshot({ connectionState: "online" })
+          }
+          try {
+            onClose(await subscribeToPushTokenChanges(retryPush))
+          } catch (error) {
+            log.warn("companion: push token listener unavailable", {
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+          if (closed()) return
+          reportPushForActiveHost = registerAndReportPush
+          reportPushLanguageRef.current = () => {
+            if (!reportedPush || reportedPush.locale === localeRef.current) return
+            void registerAndReportPush().catch((error) => {
+              log.warn("companion: push language report failed", {
+                error: error instanceof Error ? error.message : String(error),
+              })
+            })
+          }
+          retryPush()
         }
-        log.info("companion: device holds no Host capability; booted on its workspace grants")
+
+        return {
+          closed,
+          stop,
+          mirror,
+          catchUp,
+          pause: () => {
+            connected = false
+          },
+          online: () => {
+            connected = true
+            if (!installation) {
+              installation = installHostServices()
+            } else {
+              void reportCapabilities?.()
+              void reportPushForActiveHost?.().catch((error) => {
+                log.warn("companion: push token refresh failed", {
+                  error: error instanceof Error ? error.message : String(error),
+                })
+              })
+            }
+            return installation
+          },
+        }
       }
 
       const linking = linkHost()
@@ -929,12 +965,19 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
     })
     addNativeCleanup(unregisterController)
 
-    const onConfigChanged = () => {
-      void restartMobileHostBindings().catch((error) => {
-        log.warn("companion: failed to restart Host bindings", {
-          error: error instanceof Error ? error.message : String(error),
-        })
+    const reportBindingFailure = (error: unknown) => {
+      if (cancelled) return
+      if (getMobileBootSnapshot().active === "companion") {
+        endMobileBootStage("companion", { status: "failed", detail: "unavailable" })
+        skipMobileBootStagesAfter("companion")
+        markMobileBootSettled()
+      }
+      log.warn("companion: failed to restart Host bindings", {
+        error: error instanceof Error ? error.message : String(error),
       })
+    }
+    const onConfigChanged = () => {
+      void restartMobileHostBindings().catch(reportBindingFailure)
     }
     window.addEventListener("cognia:companion-config-changed", onConfigChanged)
     addNativeCleanup(() =>
@@ -943,7 +986,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
 
     let permissionGranted = false
     const onPermissionGranted = () => {
-      void reportPushForActiveHostRef.current().catch((error) => {
+      void reportPushForActiveHost?.().catch((error) => {
         log.warn("companion: permission-triggered push registration failed", {
           error: error instanceof Error ? error.message : String(error),
         })
@@ -1253,7 +1296,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         }
       })
       addNativeCleanup(backUnsub)
-      await restartMobileHostBindings()
+      await restartMobileHostBindings().catch(reportBindingFailure)
     })().finally(markBootSettled)
 
     return () => {

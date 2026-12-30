@@ -630,8 +630,34 @@ it("runs the local queue without invoking companion-only HostState RPCs on Tauri
   )
   await act(async () => {})
   expect(createRunner).toHaveBeenCalled()
-  expect(transportCall).not.toHaveBeenCalledWith("host_feature_manifest", {})
+  expect(transportCall.mock.calls.map(([command]) => command)).not.toContain(
+    "host_feature_manifest"
+  )
   expect(installHostStateSync).not.toHaveBeenCalled()
+})
+
+it("revokes a pending desktop HostState installation on unmount", async () => {
+  activeRemoteTransport = { call: transportCall, subscribe: transportSubscribe }
+  const installing = Promise.withResolvers<{ stop: () => void }>()
+  installHostStateSync.mockReturnValueOnce(installing.promise)
+  const { unmount } = render(
+    <CompanionOutboundRunnerProvider
+      dispatcher={dispatcher}
+      platformOverride="tauri"
+      scopeOverride={scope}
+    />
+  )
+  await waitFor(() => expect(installHostStateSync).toHaveBeenCalledTimes(1))
+  const { signal } = installHostStateSync.mock.calls[0][0]
+  expect(transportCall).toHaveBeenCalledWith("host_feature_manifest", {}, { signal })
+  const before = signal?.aborted
+  unmount()
+  const after = signal?.aborted
+  await act(async () => installing.resolve({ stop: stopHostStateSync }))
+  expect(before).toBe(false)
+  expect(after).toBe(true)
+  expect(stopHostStateSync).toHaveBeenCalledTimes(1)
+  expect(updateRuntimeSnapshot).toHaveBeenLastCalledWith({ host: undefined })
 })
 
 it("installs HostState synchronization when Tauri switches to a remote host and stops on return", async () => {

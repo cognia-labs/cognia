@@ -403,7 +403,7 @@ describe("useTauriEvents", () => {
       await flushPromises()
 
       expect(selectScheduledTask).toHaveBeenCalledWith("task-42")
-      expect(routerPush).toHaveBeenCalledWith("/scheduler")
+      expect(routerPush).toHaveBeenCalledWith("/scheduler?taskId=task-42")
       // A bare link (no promotion token) never executes.
       expect(runPromotedTask).not.toHaveBeenCalled()
     })

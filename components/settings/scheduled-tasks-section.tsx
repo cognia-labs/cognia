@@ -356,7 +356,7 @@ export function ScheduledTasksSection() {
 // ---------------------------------------------------------------------------
 
 interface RuntimeStatusCardProps {
-  schedulerStatus: "idle" | "running" | "stopped"
+  schedulerStatus: import("@/stores/scheduler").SchedulerStatus
   isInitialized: boolean
   activeCount: number
   totalCount: number
@@ -370,15 +370,10 @@ function RuntimeStatusCard({
   totalCount,
   tStatus,
 }: RuntimeStatusCardProps) {
-  const statusLabel = !isInitialized
-    ? tStatus("uninitialized")
-    : schedulerStatus === "running"
-      ? tStatus("running")
-      : schedulerStatus === "stopped"
-        ? tStatus("stopped")
-        : tStatus("idle")
+  const uninitialized = !isInitialized && schedulerStatus === "idle"
+  const statusLabel = tStatus(uninitialized ? "uninitialized" : schedulerStatus)
 
-  const statusVariant: "default" | "secondary" | "outline" | "destructive" = !isInitialized
+  const statusVariant: "default" | "secondary" | "outline" | "destructive" = uninitialized
     ? "outline"
     : schedulerStatus === "running"
       ? "default"

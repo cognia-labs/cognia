@@ -142,3 +142,13 @@ export function parseOsVersionFromUserAgent(userAgent: string | undefined): stri
   if (ios) return ios[1].replaceAll("_", ".")
   return undefined
 }
+
+export function scriptInterpreterForPlatform(
+  language: "python" | "python3" | "powershell" | "pwsh",
+  platform: DesktopOsFamily | "other"
+) {
+  if (platform === "windows") return language
+  if (language === "python") return "python3"
+  if (language === "powershell") return "pwsh"
+  return language
+}

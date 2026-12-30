@@ -7,7 +7,7 @@
  */
 import { installFakeIndexedDb } from "../node-indexeddb"
 import { bootstrapHeadlessRuntimes } from "../bootstrap"
-import { __resetHeadlessRuntimesForTesting } from "../registry"
+import { __resetHeadlessRuntimesForTesting, listHeadlessRuntimes } from "../registry"
 import type { HeadlessRuntimeContext, RuntimeBridge } from "../types"
 import {
   getPluginTrigger,
@@ -16,7 +16,8 @@ import {
 } from "@/lib/workflow/triggers/registry"
 import type { PluginTriggerDef } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
 import { createWorkflow } from "@/lib/db/workflows"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { __resetDbForTesting, activateAccountDatabase, getDb, whenSeeded } from "@/lib/db/schema"
+import { DEFAULT_EXECUTION_CONFIG, DEFAULT_NOTIFICATION_CONFIG } from "@/types/scheduler"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import {
   claimRunLease,
@@ -239,11 +240,66 @@ describe("initializer batch headless smoke", () => {
       __resetDbForTesting()
     }
   }, 60_000)
+
+  it("keeps the scheduler degraded and warns when a maintenance task ID is occupied", async () => {
+    await installFakeIndexedDb()
+    const ctx = { ...makeCtx(), log: jest.fn() }
+    const { AccountContentCipher, activateAccountContentCipher, lockAccountContentCipher } =
+      await import("@/lib/accounts/content-cipher")
+    activateAccountDatabase(ctx.localAccountId)
+    try {
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting(ctx.localAccountId, getDb().name)
+      )
+      const { schedulerDb } = await import("@/lib/scheduler/scheduler-db")
+      await whenSeeded()
+      await schedulerDb.createTask({
+        id: "system:provider-diagnostics-refresh",
+        name: "Unrelated task",
+        type: "test",
+        trigger: { type: "interval", intervalMs: 60_000 },
+        status: "disabled",
+        config: DEFAULT_EXECUTION_CONFIG,
+        notification: DEFAULT_NOTIFICATION_CONFIG,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        runCount: 0,
+        successCount: 0,
+        failureCount: 0,
+      })
+      await import("./initializers")
+      const { useSchedulerStore } = await import("@/stores/scheduler")
+      const { getTaskScheduler } = await import("@/lib/scheduler")
+      const runtime = listHeadlessRuntimes().find((item) => item.name === "scheduler")!
+      const stop = await runtime.start(ctx)
+      const scheduler = getTaskScheduler()
+      try {
+        expect(scheduler.getStatus().initialized).toBe(true)
+        expect(useSchedulerStore.getState()).toMatchObject({
+          isInitialized: true,
+          schedulerStatus: "degraded",
+          schedulerHealth: { maintenance: { "provider-diagnostics-refresh": "failed" } },
+        })
+        expect(ctx.log).toHaveBeenCalledWith("warn", expect.stringContaining("degraded"))
+      } finally {
+        if (typeof stop === "function") await stop()
+      }
+      expect(scheduler.getStatus().initialized).toBe(false)
+      expect(useSchedulerStore.getState()).toMatchObject({
+        isInitialized: false,
+        schedulerStatus: "stopped",
+        schedulerHealth: null,
+      })
+    } finally {
+      getDb().close()
+      __resetDbForTesting()
+      lockAccountContentCipher()
+    }
+  }, 60_000)
 })
 
 it("starts only the terminal listener for an opted-in person brain", async () => {
   const { initializePersonChat } = await import("../person-chat")
-  const { listHeadlessRuntimes } = await import("../registry")
   const terminal = await import("@/lib/work-submission/terminal-events")
   const subscribe = jest.mocked(terminal.startWorkSubmissionTerminalEvents)
   subscribe.mockClear().mockReturnValueOnce(() => {})

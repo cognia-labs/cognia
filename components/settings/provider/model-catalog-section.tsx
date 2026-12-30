@@ -5,6 +5,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslations } from "next-intl"
 import { ArrowLeft, SearchIcon, XIcon } from "lucide-react"
+import { loggers } from "@cognia/logging"
 import type {
   CatalogModality,
   CatalogModelCapabilities,
@@ -25,6 +26,9 @@ import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { ProviderIcon } from "@/components/providers/ai/provider-icon"
+import { useProviderCatalogRevision } from "@/hooks/ai/use-provider-availability"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import { DatabaseScopeChangedError, withDbReadRetry } from "@/lib/db/schema"
 import { cn } from "@/lib/utils"
 import {
   getCatalogSnapshot,
@@ -84,14 +88,21 @@ type CatalogResult = ReturnType<typeof providerCatalogRepository.searchModels>[n
  * A revision never changes once active, so it is read once per id. A live
  * query would read all of it again after every batch of the next revision.
  */
-function useCatalogSnapshot(revisionId: string | undefined): CatalogSnapshot | undefined {
-  const [snapshot, setSnapshot] = useState<CatalogSnapshot>()
+function useCatalogSnapshot(revisionId: string | undefined) {
+  const [snapshot, setSnapshot] = useState<CatalogSnapshot | null>()
   useEffect(() => {
     if (!revisionId) return
     let current = true
-    void getCatalogSnapshot(revisionId).then((next) => {
-      if (current && next) setSnapshot(next)
-    })
+    void withDbReadRetry(() => getCatalogSnapshot(revisionId)).then(
+      (next) => {
+        if (current) setSnapshot(next ?? null)
+      },
+      (error) => {
+        if (!current || error instanceof DatabaseScopeChangedError) return
+        loggers.store.warn("Provider catalog snapshot read failed", { error })
+        setSnapshot(null)
+      }
+    )
     return () => {
       current = false
     }
@@ -100,9 +111,15 @@ function useCatalogSnapshot(revisionId: string | undefined): CatalogSnapshot | u
 }
 
 export function ModelCatalogSection() {
+  const epoch = useActiveDatabaseEpoch()
+  return <TargetModelCatalog key={epoch} />
+}
+
+function TargetModelCatalog() {
   const t = useTranslations("modelCatalog")
-  const state = useLiveQuery(() => getCatalogState(), [])
+  const state = useLiveQuery(() => withDbReadRetry(getCatalogState), [])
   const snapshot = useCatalogSnapshot(state?.activeRevisionId)
+  const revision = useProviderCatalogRevision()
   const [advanced, setAdvanced] = useState(false)
   const [query, setQuery] = useState("")
   const [modality, setModality] = useState<(typeof MODALITIES)[number]>("all")
@@ -111,12 +128,14 @@ export function ModelCatalogSection() {
   const [selectedId, setSelectedId] = useState<string>()
 
   const providers = useMemo(() => {
+    void revision
     if (!snapshot) return new Map()
     return new Map(
       providerCatalogRepository.listProviders().map((provider) => [provider.id, provider])
     )
-  }, [snapshot])
+  }, [revision, snapshot])
   const results = useMemo(() => {
+    void revision
     if (!snapshot) return []
     return providerCatalogRepository.searchModels({
       tiers: advanced ? undefined : ["certified"],
@@ -124,7 +143,7 @@ export function ModelCatalogSection() {
       modalities: modality === "all" ? undefined : [modality],
       capabilities: capabilities.length > 0 ? capabilities : undefined,
     })
-  }, [advanced, capabilities, lifecycle, modality, snapshot])
+  }, [advanced, capabilities, lifecycle, modality, revision, snapshot])
   const aliasesByModel = useMemo(() => {
     const offeringToModel = new Map(
       (snapshot?.offerings ?? []).map((offering) => [offering.id, offering.modelRef])
@@ -201,7 +220,7 @@ export function ModelCatalogSection() {
     )
   }
 
-  if (!state.activeRevisionId) {
+  if (!state.activeRevisionId || snapshot === null) {
     return (
       <div className="flex min-h-64 flex-col items-center justify-center gap-2 text-center">
         <p className="font-medium">{t("recoveryTitle")}</p>

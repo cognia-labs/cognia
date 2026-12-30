@@ -20,10 +20,12 @@ import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { ExternalLinkIcon, PauseIcon, PlayIcon, ShieldCheckIcon } from "lucide-react"
 
+import { canToggleServiceConnection } from "@/lib/external-services/suspension"
 import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { usePluginTranslations } from "@/lib/plugin/api/use-plugin-translations"
 import { mcpHref } from "@/lib/settings/deep-link"
 import { cn } from "@/lib/utils"
 import type { ServiceProviderView, ServiceView } from "@/lib/external-services/service-view"
@@ -32,10 +34,15 @@ export interface ServiceCardProps {
   service: ServiceView
   /** Pause or resume the connection behind one provider row. */
   onToggleProvider: (provider: ServiceProviderView) => void
+  onTestProvider?: (provider: ServiceProviderView) => void
 }
 
-export function ServiceCard({ service, onToggleProvider }: ServiceCardProps) {
+export function ServiceCard({ service, onToggleProvider, onTestProvider }: ServiceCardProps) {
   const t = useTranslations("settings.externalServices")
+  const translate = usePluginTranslations(service.pluginId)
+  const key = `service.${service.serviceId}.description`
+  const localized = translate(key)
+  const description = localized === key ? service.description : localized
 
   return (
     <Card data-testid={`external-service-${service.serviceId}`}>
@@ -67,9 +74,7 @@ export function ServiceCard({ service, onToggleProvider }: ServiceCardProps) {
                 </Badge>
               ) : null}
             </CardTitle>
-            {service.description ? (
-              <p className="text-muted-foreground text-xs">{service.description}</p>
-            ) : null}
+            {description ? <p className="text-muted-foreground text-xs">{description}</p> : null}
             {service.skillIds.length > 0 ? (
               <p className="text-muted-foreground text-[11px]">
                 {t("services.skills", { count: service.skillIds.length })}
@@ -88,6 +93,7 @@ export function ServiceCard({ service, onToggleProvider }: ServiceCardProps) {
             service={service}
             provider={provider}
             onToggle={() => onToggleProvider(provider)}
+            onTest={onTestProvider}
           />
         ))}
       </CardContent>
@@ -99,17 +105,22 @@ function ProviderRow({
   service,
   provider,
   onToggle,
+  onTest,
 }: {
   service: ServiceView
   provider: ServiceProviderView
   onToggle: () => void
+  onTest: ServiceCardProps["onTestProvider"]
 }) {
   const t = useTranslations("settings.externalServices")
   const label = provider.connection?.accountLabel ?? provider.providerId
+  const { mcp } = provider
   const stateLabel =
-    provider.state === "not-connected"
-      ? t("services.state.not-connected")
-      : t(`status.${provider.state}` as "status.pending")
+    provider.state === "pending" && mcp && mcp.state !== "review"
+      ? t("services.check.untested")
+      : provider.state === "not-connected"
+        ? t("services.state.not-connected")
+        : t(`status.${provider.state}` as "status.pending")
   const testId = `external-service-provider-${service.serviceId}-${provider.providerId}`
 
   // The hint explains a state the user cannot otherwise interpret. `pending` on
@@ -128,7 +139,7 @@ function ProviderRow({
       data-state={provider.state}
       data-action={provider.action.kind}
     >
-      <div className="min-w-0 flex-1 space-y-1">
+      <div className="min-w-0 grow basis-52 space-y-1">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="truncate text-sm">{label}</span>
           <Badge variant="outline" className="text-[10px]">
@@ -146,6 +157,18 @@ function ProviderRow({
             {stateLabel}
           </Badge>
         </div>
+        {mcp ? (
+          <div className="text-muted-foreground space-y-1 text-xs">
+            <p>{t(`services.gateway.${mcp.gateway}`)}</p>
+            {mcp.state !== "blocked" && mcp.state !== "review" && mcp.state !== "untested" ? (
+              <p role="status">
+                {mcp.state === "verified"
+                  ? t("services.check.verified", { count: mcp.count! })
+                  : t(`services.check.${mcp.state}`)}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
         {hint ? <p className="text-muted-foreground text-[11px]">{hint}</p> : null}
         {provider.connection ? (
           <div className="flex flex-wrap gap-1">
@@ -158,13 +181,24 @@ function ProviderRow({
         ) : null}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {mcp?.testKey && onTest ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={mcp.state === "checking"}
+            onClick={() => onTest(provider)}
+          >
+            {t("services.action.test")}
+          </Button>
+        ) : null}
         <PrimaryAction provider={provider} testId={`${testId}-primary`} />
-        {provider.connection ? (
+        {provider.connection && provider.action.kind !== "blocked-upstream" ? (
           <Button
             variant="ghost"
             size="sm"
             onClick={onToggle}
+            disabled={!canToggleServiceConnection(provider.connection)}
             data-testid={`${testId}-toggle`}
             aria-label={provider.state === "suspended" ? t("actions.resume") : t("actions.pause")}
           >

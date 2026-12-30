@@ -357,15 +357,16 @@ export function CompanionOutboundRunnerProvider({
     // Local desktop owns this database. HostState snapshots are companion RPCs,
     // not Tauri commands; only a desktop driving a remote host needs a mirror.
     if (platform !== "tauri" || !scope || !remoteTransport) return
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     let stopSync = () => {}
     let unregisterResync = () => {}
 
     void (async () => {
       const manifest = parseHostFeatureManifest(
-        await remoteTransport.call("host_feature_manifest", {})
+        await remoteTransport.call("host_feature_manifest", {}, { signal })
       )
-      if (cancelled || !manifest) return
+      if (signal.aborted || !manifest) return
       updateRuntimeSnapshot({
         host: runtimeHostSnapshotFromManifest(manifest, { hostStateWriteEnabled: false }),
       })
@@ -374,8 +375,9 @@ export function CompanionOutboundRunnerProvider({
         transport: remoteTransport,
         accountId: scope.accountId,
         runtimeTargetId: scope.targetId,
+        signal,
       })
-      if (cancelled) {
+      if (signal.aborted) {
         installed.stop()
         return
       }
@@ -387,11 +389,12 @@ export function CompanionOutboundRunnerProvider({
         { owner: remoteTransport }
       )
     })().catch((error) => {
+      if (signal.aborted) return
       console.warn("desktop-host-state: initialization failed; retaining legacy writes", error)
     })
 
     return () => {
-      cancelled = true
+      controller.abort()
       unregisterResync()
       stopSync()
       // The manifest published above describes THIS remote host. Leaving it in

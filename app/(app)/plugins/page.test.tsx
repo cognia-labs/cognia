@@ -2,18 +2,23 @@
  * @jest-environment jsdom
  */
 
-import { render, screen } from "@testing-library/react"
-import { TooltipProvider } from "@/components/ui/tooltip"
-import type { PluginRow } from "@/lib/db/plugin-types"
+import "fake-indexeddb/auto"
 
-jest.mock("next-intl", () => ({
-  useLocale: () => "en",
-  useFormatter: () => ({
-    dateTime: (value: Date | number) => new Date(value).toISOString(),
-    number: (value: number) => String(value),
-    relativeTime: (value: Date | number) => new Date(value).toISOString(),
-  }),
-  useTranslations: () => (key: string) => key,
+import { fireEvent, render, screen } from "@testing-library/react"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { usePluginsStore } from "@/stores/plugins"
+import PluginsRoutePage from "./page"
+
+let mockCompact = false
+let mockQuery = "section=library"
+jest.mock("@/hooks/ui/use-compact-layout", () => ({
+  useCompactLayout: () => mockCompact,
+}))
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: jest.fn(), push: jest.fn() }),
+  usePathname: () => "/plugins",
+  useSearchParams: () => new URLSearchParams(mockQuery),
 }))
 
 // FeaturePageShell uses `useIsMobile()` which calls `matchMedia` — jsdom
@@ -26,32 +31,15 @@ jest.mock("@/hooks/ui", () => ({
   useBreakpoint: () => "desktop",
 }))
 
-const mockRows: PluginRow[] = []
-
-jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: () => mockRows,
-}))
-
-jest.mock("@/lib/db/plugins", () => ({
-  listPlugins: jest.fn(() => Promise.resolve(mockRows)),
-  setPluginEnabled: jest.fn(),
-  deletePlugin: jest.fn(),
-  getPlugin: jest.fn(() => Promise.resolve(undefined)),
-}))
-
-jest.mock("@/lib/db/schema", () => ({
-  onActiveDatabaseChange: () => () => {},
-  getDb: () => ({
-    pluginAnalytics: {
-      orderBy: () => ({ reverse: () => ({ toArray: async () => [] }) }),
-    },
-    pluginPermissions: {
-      where: () => ({ equals: () => ({ delete: async () => undefined }) }),
-    },
-  }),
-}))
-
-import PluginsRoutePage from "./page"
+const db = createDbTestFixture()
+beforeAll(db.initialize)
+beforeEach(async () => {
+  await db.restore()
+  mockCompact = false
+  mockQuery = "section=library"
+  usePluginsStore.setState({ activeSection: "discover", detailPluginId: null, detailOpen: false })
+})
+afterAll(db.dispose)
 
 describe("PluginsRoutePage", () => {
   it("renders the PluginPanel's 3-pane shell inside the page container", async () => {
@@ -66,5 +54,53 @@ describe("PluginsRoutePage", () => {
       await screen.findByTestId("plugin-nav-library", undefined, { timeout: 10_000 })
     ).toBeInTheDocument()
     expect(container.querySelector("[data-bg-target='chat']")).toBeInTheDocument()
+  })
+
+  const renderPage = () => (
+    <TooltipProvider>
+      <PluginsRoutePage />
+    </TooltipProvider>
+  )
+
+  it("keeps detail open across layout changes until leaving the workspace", async () => {
+    mockQuery = "plugin=cognia-browser-tools&subtab=configure"
+    const { rerender, unmount } = render(renderPage())
+    await screen.findByTestId("plugin-nav-library")
+    const selected = { detailPluginId: "cognia-browser-tools", detailSubTab: "configure" }
+    expect(usePluginsStore.getState()).toMatchObject({ ...selected, detailOpen: true })
+
+    mockQuery = ""
+    mockCompact = true
+    rerender(renderPage())
+    await screen.findByTestId("plugins-mobile-body")
+    expect(usePluginsStore.getState()).toMatchObject({ ...selected, detailOpen: true })
+    expect(await screen.findByRole("dialog")).toBeVisible()
+
+    mockCompact = false
+    rerender(renderPage())
+    await screen.findByTestId("plugin-nav-library")
+    expect(usePluginsStore.getState()).toMatchObject({ ...selected, detailOpen: true })
+    unmount()
+    expect(usePluginsStore.getState()).toMatchObject({ ...selected, detailOpen: false })
+  })
+
+  it("keeps the selected section when the layout changes under the same link", async () => {
+    const { rerender } = render(renderPage())
+    const governance = await screen.findByRole("button", { name: "Governance" })
+    fireEvent.click(governance)
+    expect(await screen.findByTestId("plugin-governance-pane")).toBeInTheDocument()
+
+    mockCompact = true
+    rerender(renderPage())
+    expect(await screen.findByRole("radio", { name: "Governance" })).toBeChecked()
+    expect(screen.getByTestId("plugin-governance-pane")).toBeInTheDocument()
+
+    mockCompact = false
+    rerender(renderPage())
+    expect(await screen.findByRole("button", { name: "Governance" })).toHaveAttribute(
+      "aria-current",
+      "page"
+    )
+    expect(usePluginsStore.getState().activeSection).toBe("governance")
   })
 })

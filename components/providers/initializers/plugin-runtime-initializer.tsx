@@ -3,6 +3,14 @@
 import { useEffect, useRef, useSyncExternalStore } from "react"
 import { useRouter } from "next/navigation"
 
+import { getDocumentNavigation } from "@/lib/runtime/document-navigation"
+import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import {
+  getSettledRuntimeTargetRevision,
+  registerRuntimeTargetCleanup,
+  subscribeRuntimeTargetTransitions,
+} from "@/lib/runtime/runtime-target-lifecycle"
+import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { detectPlatform } from "@/lib/platform/detect"
 import { installPackWarningRefreshWiring } from "@/lib/plugin/character-pack/warning-refresh-wiring"
 import { installPluginRuntimeLogBridge } from "@/lib/plugin/devtools/plugin-log-bridge"
@@ -74,10 +82,17 @@ export function PluginRuntimeInitializer({
     typeof window !== "undefined" &&
     window.location.pathname.startsWith("/e2e/plugin-ui-surfaces")
   const shouldRun = onlyForPluginSurfaceE2E ? isPluginSurfaceE2E : requested
+  const targetRevision = useSyncExternalStore(
+    subscribeRuntimeTargetTransitions,
+    getSettledRuntimeTargetRevision,
+    () => 0
+  )
   const runtimeOwnerKey = isPluginSurfaceE2E
     ? "e2e:plugin-ui-surfaces"
-    : unlockedAccountId
-      ? `${unlockedAccountId}:${accountRevision}`
+    : unlockedAccountId &&
+        getActiveRuntimeTargetContext()?.accountId === unlockedAccountId &&
+        targetRevision !== null
+      ? `${unlockedAccountId}:${accountRevision}:${targetRevision}`
       : null
 
   // Dependency warnings involving theme packs must stay current in every
@@ -113,9 +128,17 @@ export function PluginRuntimeInitializer({
   }, [shouldRun])
 
   useEffect(() => {
-    if (!shouldRun || !runtimeOwnerKey) return
+    if (!shouldRun || !runtimeOwnerKey) {
+      initializedForAccount.current = null
+      return
+    }
     if (initializedForAccount.current === runtimeOwnerKey) return
     initializedForAccount.current = runtimeOwnerKey
+    const page = getDocumentNavigation()
+    const currentOwner = () =>
+      !page?.signal.aborted &&
+      initializedForAccount.current === runtimeOwnerKey &&
+      getSettledRuntimeTargetRevision() === targetRevision
     window.__cogniaPluginRuntimeReady = false
 
     const initialize = async () => {
@@ -141,6 +164,7 @@ export function PluginRuntimeInitializer({
         }
 
         const { resolvePluginRuntimeBootstrap } = await import("@/lib/plugin/core/bootstrap")
+        if (!currentOwner()) return
         const resolution = resolvePluginRuntimeBootstrap({
           isTauri: tauri,
           isMobile: mobile,
@@ -179,13 +203,19 @@ export function PluginRuntimeInitializer({
           try {
             const { seedBundledPluginsOnHost } =
               await import("@/lib/plugin/distribution/seed-bundled-plugins")
-            const seeded = await seedBundledPluginsOnHost()
+            if (!currentOwner()) return
+            const installing = seedBundledPluginsOnHost(currentOwner)
+            const unregister = registerRuntimeTargetCleanup(async () => {
+              await Promise.allSettled([installing])
+            })
+            const seeded = await installing.finally(unregister)
             if (seeded.seeded.length > 0 || Object.keys(seeded.failed).length > 0) {
               log.info("plugin-runtime: bundled plugin seed", { ...seeded })
             }
           } catch (seedError) {
             log.warn("plugin-runtime: bundled plugin seed unavailable", { seedError })
           }
+          if (!currentOwner()) return
         }
 
         // ADR-0260: claim this boot's startup decision before any plugin code
@@ -193,15 +223,21 @@ export function PluginRuntimeInitializer({
         // previous one is held now. Off-desktop there is no policy.
         const startupAdmission = tauri ? await desktopStartupAdmission() : undefined
         const { initializePluginManager } = await import("@/lib/plugin/core/manager")
+        if (!currentOwner()) return
         await initializePluginManager({ ...resolution.config, startupAdmission })
+        if (!currentOwner()) return
         // Providers have registered during manager boot; recover interrupted
         // disconnects in the background so a slow vendor revoke never delays
         // the plugin runtime becoming ready.
-        void import("@/lib/plugin/auth/connection-manager")
-          .then(({ sweepTombstoned }) => sweepTombstoned())
-          .catch((error) =>
-            log.warn("plugin-runtime: auth tombstone cleanup unavailable", { error })
-          )
+        if (!isMirroredPluginClient()) {
+          void import("@/lib/plugin/auth/connection-manager")
+            .then(({ sweepTombstoned }) => {
+              if (currentOwner()) return sweepTombstoned()
+            })
+            .catch((error) =>
+              log.warn("plugin-runtime: auth tombstone cleanup unavailable", { error })
+            )
+        }
         window.__cogniaPluginRuntimeReady = true
         markBootCapabilityReady("plugin-runtime")
         log.info("plugin-runtime: initialized", { profile: resolution.config.runtimeProfile })
@@ -210,6 +246,7 @@ export function PluginRuntimeInitializer({
         // it). Best-effort; no payload (ids-only convention, nothing to carry).
         emitSystemBusEvent(SystemEvents.APP_READY, {})
       } catch (err) {
+        if (!currentOwner()) return
         initializedForAccount.current = null
         markBootCapabilityFailed("plugin-runtime", err)
         log.warn("plugin-runtime: boot threw", { err })
@@ -217,7 +254,7 @@ export function PluginRuntimeInitializer({
     }
 
     void initialize()
-  }, [runtimeOwnerKey, shouldRun])
+  }, [runtimeOwnerKey, shouldRun, targetRevision])
 
   // Emit `APP_CLOSING` on page unload so plugins can flush state / cancel
   // in-flight work. The handler must be synchronous (a dynamic import wouldn't

@@ -13,20 +13,8 @@ import {
   updateRuntimeSnapshot,
 } from "@/lib/runtime/runtime-snapshot-store"
 import { registerRuntimeTargetSubscriptionStopper } from "@/lib/runtime/runtime-target-lifecycle"
-import {
-  grantScopedConnectionState,
-  hostSnapshotGrantsNothing,
-} from "@/lib/runtime/operation-availability"
-import {
-  assertMirrorAnswered,
-  installBehindTableRetry,
-  installEventDrivenSync,
-  installForegroundSync,
-  installNetworkSync,
-  installWorkflowRunStatusSync,
-  recoverMirror,
-  runStagedSyncDown,
-} from "@/lib/sync/companion-sync"
+import { hostSnapshotGrantsNothing } from "@/lib/runtime/operation-availability"
+import { assertMirrorAnswered, runStagedSyncDown } from "@/lib/sync/companion-sync"
 import {
   describeCompanionCredentialDiagnosis,
   diagnoseCompanionCredential,
@@ -35,14 +23,13 @@ import {
 // refuses to install as a routing context. Producer and consumer share the
 // constant so a rename cannot silently un-guard the consumer.
 import { PLACEHOLDER_WEB_COMPANION_TARGET_ID } from "@/lib/runtime/runtime-target"
-import { hydrateCompanionConfig } from "@/lib/tauri/transport-companion"
-import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
+import {
+  hydrateCompanionConfig,
+  isCompanionTransportSuspended,
+} from "@/lib/tauri/transport-companion"
 import { transport } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
-import {
-  installHostStateSyncForTarget,
-  type InstalledHostStateSync,
-} from "@/lib/sync/host-state-service"
+import { openHostMirror } from "@/lib/sync/host-mirror"
 import {
   notifyWebHostBindingsFailed,
   notifyWebHostBindingsReady,
@@ -92,6 +79,10 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
 
   useEffect(() => {
     if (platform !== "web") return
+    if (isCompanionTransportSuspended()) {
+      notifyWebHostBindingsFailed(new Error("Web Host transport is suspended."))
+      return
+    }
 
     const companionConfigured = hasWebCompanionTarget()
     // A build-time `NEXT_PUBLIC_COGNIA_SERVER_URL` makes this browser a thin
@@ -129,14 +120,12 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
     })
 
     let cancelled = false
-    const syncAbort = new AbortController()
     const cleanup: Array<() => void> = []
     let disposed = false
     const disposeSubscriptions = () => {
       if (disposed) return
       disposed = true
       cancelled = true
-      syncAbort.abort()
       for (const dispose of cleanup) {
         try {
           dispose()
@@ -224,16 +213,22 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
       }
 
       let bindingsReady = false
-      let hostStateSync: InstalledHostStateSync | null = null
+      let mirror: ReturnType<typeof openHostMirror> | undefined
+      const stopMirror = () => {
+        mirror?.stop()
+        mirror = undefined
+      }
+      cleanup.push(stopMirror)
 
-      const loadManifest = async (): Promise<boolean> => {
+      const loadManifest = async (isCancelled?: () => boolean): Promise<boolean> => {
         const manifestValue = await transport.call("host_feature_manifest", {})
-        if (cancelled) return false
+        if (cancelled || isCancelled?.()) return false
         const manifest = parseHostFeatureManifest(manifestValue)
         if (
           manifest?.schemaVersion !== 2 ||
           manifest.transportCapabilities?.eventStreamReady !== 1
         ) {
+          stopMirror()
           updateRuntimeSnapshot({
             connectionState: "offline",
             host: { compatible: false, operations: [], grants: [] },
@@ -246,46 +241,32 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
         const host = runtimeHostSnapshotFromManifest(manifest, { hostStateWriteEnabled: false })
         updateRuntimeSnapshot({ host })
         manifestGrantsNothing = hostSnapshotGrantsNothing(host)
-        if (manifestGrantsNothing) {
-          // A device that holds no Host capability can read no host-state:
-          // every host-state command needs a grant it does not hold, so
-          // installing the mirror would only collect refusals.
-          return true
+        if (!host.compatible || manifestGrantsNothing) {
+          stopMirror()
+          return host.compatible
         }
-        if (manifest.features["session.state-sync"]?.version === 1 && hostStateSync) {
-          // A restarted Host can have a new generation without broadcasting
-          // another action. Re-cut the existing mirrors before enabling writes
-          // with their hostGeneration/baseRevision, even when replay had no gap.
-          await hostStateSync.resync()
-          if (cancelled) return false
-          updateRuntimeSnapshot({ host: runtimeHostSnapshotFromManifest(manifest) })
-        } else if (manifest.features["session.state-sync"]?.version === 1) {
-          // Host-state is addressed in the HOST's namespace, not ours.
-          // `config.targetId` is the id we filed this pairing under; the Host
-          // writes its channels under its own active runtime target and
-          // refuses anything else. Fall back to our id only for a Host too old
-          // to declare one.
-          const scope = manifest.hostStateScope
-          hostStateSync = await installHostStateSyncForTarget({
-            transport,
-            accountId: scope?.accountId ?? config.accountId ?? "local-default",
-            runtimeTargetId:
-              scope?.runtimeTargetId ?? config.targetId ?? PLACEHOLDER_WEB_COMPANION_TARGET_ID,
-          })
-          updateRuntimeSnapshot({ host: runtimeHostSnapshotFromManifest(manifest) })
-          cleanup.push(() => hostStateSync?.stop())
-          cleanup.push(
-            remoteEventResyncCoordinator.register(
-              "host-state",
-              () => hostStateSync?.resync() ?? Promise.resolve(),
-              { owner: transport }
-            )
-          )
-        }
+        // The Host declares its own namespace, independently of our pairing ID.
+        const scope =
+          manifest.features["session.state-sync"]?.version === 1
+            ? {
+                accountId:
+                  manifest.hostStateScope?.accountId ?? config.accountId ?? "local-default",
+                runtimeTargetId:
+                  manifest.hostStateScope?.runtimeTargetId ??
+                  config.targetId ??
+                  PLACEHOLDER_WEB_COMPANION_TARGET_ID,
+              }
+            : undefined
+        if (mirror && !mirror.matches(scope)) stopMirror()
+        const current = (mirror ??= openHostMirror(transport, planeTransport, scope))
+        await current.refresh()
+        if (cancelled || current.signal.aborted) return false
+        if (scope) updateRuntimeSnapshot({ host: runtimeHostSnapshotFromManifest(manifest) })
         return true
       }
 
       const reportRefusal = (refusal: HostRefusal) => {
+        stopMirror()
         updateRuntimeSnapshot({
           connectionState: "offline",
           host: { compatible: false, operations: [], grants: [] },
@@ -325,55 +306,16 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
       if (!(await waitForManifest()) || cancelled) return
       linkOwned = true
 
-      if (manifestGrantsNothing) {
-        // ADR-0245: a restricted device holds no Host capability. The event
-        // socket's ticket needs `host.observe` and every table sync-down reads
-        // needs a grant, so none of the steps below can succeed for it; it
-        // would sit on "connecting" waiting for an event stream the Host will
-        // never open. What it can reach — its granted workspaces, through the
-        // workspace file commands — is plain RPC, so it is online whenever the
-        // RPC plane is.
-        cleanup.push(
-          planeTransport.onPlaneHealthChange((health) => {
-            updateRuntimeSnapshot({ connectionState: grantScopedConnectionState(health.rpc) })
-          })
-        )
-        updateRuntimeSnapshot({
-          connectionState: grantScopedConnectionState(planeTransport.getPlaneHealth().rpc),
-        })
+      const bindingsAvailable = () => {
+        if (cancelled || bindingsReady) return
+        bindingsReady = true
         notifyWebHostBindingsReady()
-        log.info("web companion: device holds no Host capability; booted on its workspace grants")
-        return
-      }
-
-      cleanup.push(
-        remoteEventResyncCoordinator.register(
-          "*",
-          () => recoverMirror({ signal: syncAbort.signal }),
-          { owner: transport }
-        )
-      )
-      // Subscribe before the authoritative sync so invalidations cannot fall
-      // into a sync-complete/subscription-not-yet-open race window.
-      cleanup.push(installEventDrivenSync())
-      cleanup.push(installWorkflowRunStatusSync())
-      cleanup.push(
-        installBehindTableRetry({
-          signal: syncAbort.signal,
-          canPull: () => planeTransport.getPlaneHealth().rpc === "ready",
-        })
-      )
-
-      const installBackgroundSync = async () => {
-        cleanup.push(installForegroundSync())
-        const teardownNetworkSync = await installNetworkSync()
-        if (cancelled) teardownNetworkSync()
-        else cleanup.push(teardownNetworkSync)
       }
 
       const link = startHostLink({
         planes: planeTransport,
         requiresEvents: true,
+        isGrantScoped: () => manifestGrantsNothing,
         loadManifest,
         // Only the `critical` stage gates "online": preferences, characters,
         // the chat list and its per-conversation state. `interactive` and
@@ -382,19 +324,22 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
         // table that failed on the way stays behind, says so
         // (`useMirrorCatchUp`) and is pulled again.
         catchUp: async () => {
-          // A grant taken away since the boot leaves nothing to read.
-          if (manifestGrantsNothing) return
-          assertMirrorAnswered(await runStagedSyncDown({ signal: syncAbort.signal }).critical)
+          if (mirror)
+            assertMirrorAnswered(await runStagedSyncDown({ signal: mirror.signal }).critical)
         },
-        publish: (connectionState) => updateRuntimeSnapshot({ connectionState }),
-        onOnline: async ({ first }) => {
-          if (first) await installBackgroundSync()
-          if (cancelled || bindingsReady) return
-          bindingsReady = true
-          notifyWebHostBindingsReady()
+        publish: (connectionState) => {
+          updateRuntimeSnapshot({ connectionState })
+          if (manifestGrantsNothing && connectionState === "online") bindingsAvailable()
+        },
+        onOnline: async () => {
+          const current = mirror
+          if (!current) return
+          await current.startBackground()
+          if (!current.signal.aborted) bindingsAvailable()
         },
         onRefused: reportRefusal,
         onUnauthenticated: () => {
+          stopMirror()
           if (!bindingsReady) {
             notifyWebHostBindingsFailed(new Error("Host authentication is required."))
           }

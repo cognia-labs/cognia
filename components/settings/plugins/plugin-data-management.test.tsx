@@ -9,7 +9,13 @@ jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: jest.fn(),
 }))
 
+jest.mock("@/lib/accounts/active-account-id", () => ({
+  getActiveAccountId: () => "acct-a",
+  subscribeAccountScopeChanged: () => () => {},
+}))
+
 jest.mock("@/lib/db/schema", () => ({
+  captureDatabaseScope: () => ({ databaseEpoch: 1, isActive: () => true }),
   getDb: jest.fn(() => ({
     pluginDexieMeta: {
       toArray: jest.fn(),
@@ -18,6 +24,20 @@ jest.mock("@/lib/db/schema", () => ({
       })),
     },
   })),
+}))
+
+jest.mock("@/hooks/plugins/use-plugin-storage-estimate", () => ({
+  usePluginStorageEstimate: () => ({
+    estimate: {
+      tables: [
+        { kind: "plugin", table: "github-delivery:events", estimatedBytes: 24 },
+        { kind: "host", table: "pluginDataSnapshots", estimatedBytes: 26 },
+        { kind: "host", table: "pluginAuditLog", estimatedBytes: 701 },
+      ],
+      unavailableTables: [],
+    },
+    loading: false,
+  }),
 }))
 
 jest.mock("@/lib/plugin/dexie/bridge", () => ({
@@ -49,6 +69,9 @@ import { clearPluginTables } from "@/lib/plugin/dexie/bridge"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { getPluginManager } from "@/lib/plugin/core/manager"
 import { getDb } from "@/lib/db/schema"
+import { createStorageAPI, pluginSettingsStorageKey } from "@/lib/plugin/api/storage-api"
+import { activatePluginRuntimeAccount } from "@/lib/plugin/security/account-runtime-gate"
+import { installPluginRecordReader } from "@/lib/plugin/registries/plugin-liveness"
 
 const useLiveQueryMock = useLiveQuery as jest.Mock
 const clearPluginTablesMock = clearPluginTables as jest.Mock
@@ -63,6 +86,9 @@ const githubMeta = {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  localStorage.clear()
+  activatePluginRuntimeAccount("acct-a")
+  installPluginRecordReader(() => ({ status: "disabled", source: "builtin" }))
   isMirroredMock.mockReturnValue(false)
 })
 
@@ -86,9 +112,17 @@ describe("PluginDataManagement", () => {
       jest.mocked(getDb).mockReturnValueOnce({
         pluginDexieMeta: { ...table, where: () => ({ equals: () => table }) },
         externalSyncCursors: {
-          filter: (predicate: (row: (typeof cursors)[number]) => boolean) => ({
-            toArray: async () => cursors.filter(predicate),
-          }),
+          where: (field: string) => {
+            expect(field).toBe("owner")
+            return {
+              equals: (owner: string) => ({
+                toArray: async () => cursors.filter((row) => row.owner === owner),
+              }),
+              startsWith: (prefix: string) => ({
+                toArray: async () => cursors.filter((row) => row.owner.startsWith(prefix)),
+              }),
+            }
+          },
         },
       } as never)
       useLiveQueryMock.mockReturnValue([])
@@ -147,6 +181,7 @@ describe("PluginDataManagement", () => {
     expect(screen.getByText("events")).toBeInTheDocument()
     expect(screen.getByText("another-plugin")).toBeInTheDocument()
     expect(screen.getByText('tableCount:{"count":2}')).toBeInTheDocument()
+    expect(screen.getAllByText('registeredSize:{"size":"50B"}')).toHaveLength(2)
   })
 
   it("uses the single-mode testid and omits the repeated plugin id", () => {
@@ -229,4 +264,139 @@ describe("PluginDataManagement", () => {
     )
     expect(screen.queryByText("emptyForAll")).not.toBeInTheDocument()
   })
+})
+
+describe("account data resets for built-ins", () => {
+  const id = "cognia-glance-example"
+  const key = "focus-state"
+  const prefs = pluginSettingsStorageKey("acct-a", id)
+  const api = createStorageAPI(id)
+  async function mount() {
+    await api.set(key, "hidden-goal")
+    localStorage.setItem(prefs, '{"theme":"private-theme"}')
+    await createStorageAPI("other").set("irrelevant", "hidden")
+    useLiveQueryMock.mockReturnValue([])
+    const user = userEvent.setup()
+    render(<PluginDataManagement pluginId={id} />)
+    return user
+  }
+  it("lists only this plugin's storage types, bytes and account without rendering values", async () => {
+    await mount()
+    expect(screen.queryByText("emptyForPlugin")).not.toBeInTheDocument()
+    expect(screen.getByText(/acct-a/)).toBeInTheDocument()
+    expect(screen.getByText(/savedEntries:.*size/)).toHaveTextContent(/B/)
+    expect(screen.getByText(/preferences:.*size/)).toHaveTextContent(/B/)
+    expect(screen.queryByText(/hidden-goal|private-theme|irrelevant/)).not.toBeInTheDocument()
+    expect(screen.queryByTestId(`delete-data-${id}`)).not.toBeInTheDocument()
+  })
+  it("resets the selected state only after a focused confirmation and refreshes both categories", async () => {
+    const user = await mount()
+    await user.click(screen.getByRole("button", { name: /deleteEntry/ }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent("acct-a")
+    expect(dialog).toHaveTextContent(key)
+    expect(await api.get(key)).toBe("hidden-goal")
+    await user.click(within(dialog).getByRole("button", { name: "deleteDialog.confirm" }))
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /deleteEntry/ })).not.toBeInTheDocument()
+    )
+    expect(await api.has(key)).toBe(false)
+    expect(localStorage.getItem(prefs)).not.toBeNull()
+    expect(clearPluginTables).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "resetPreferences" }))
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "deleteDialog.confirm",
+      })
+    )
+    await waitFor(() => expect(screen.getByText("emptyForPlugin")).toBeInTheDocument())
+    expect(localStorage.getItem(prefs)).toBeNull()
+    expect(clearPluginTables).not.toHaveBeenCalled()
+    expect(getPluginManager).not.toHaveBeenCalled()
+  })
+  it("does not act on a stale confirmation after switching accounts", async () => {
+    const user = await mount()
+    await user.click(screen.getByRole("button", { name: "resetPreferences" }))
+    const dialog = await screen.findByRole("alertdialog")
+    activatePluginRuntimeAccount("acct-b")
+    await user.click(within(dialog).getByRole("button", { name: "deleteDialog.confirm" }))
+    expect(localStorage.getItem(prefs)).not.toBeNull()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalled()
+  })
+  it("separates registered, preference and saved entry actions in list mode", async () => {
+    await createStorageAPI("github-delivery").set("cursor", "private token")
+    localStorage.setItem(prefs, "{ }")
+    useLiveQueryMock.mockReturnValue([githubMeta])
+    clearPluginTablesMock.mockResolvedValue([])
+    render(<PluginDataManagement />)
+    expect(screen.getByText(id)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "resetPreferences" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: /deleteEntry/ })).toBeEnabled()
+    await confirmDelete("github-delivery")
+    expect(await createStorageAPI("github-delivery").has("cursor")).toBe(true)
+    expect(localStorage.getItem(prefs)).not.toBeNull()
+  })
+  it("deletes exactly the selected key and keeps the other entries", async () => {
+    await api.set("first", "other state")
+    await api.set("last", "more state")
+    const user = await mount()
+    await user.selectOptions(screen.getByRole("combobox", { name: "selectEntry" }), "last")
+    await user.click(screen.getByRole("button", { name: /deleteEntry/ }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent("last")
+    await user.click(within(dialog).getByRole("button", { name: "deleteDialog.confirm" }))
+    await waitFor(() => expect(screen.queryByRole("option", { name: /last/ })).toBeNull())
+    expect(await api.has("last")).toBe(false)
+    expect(await api.get(key)).toBe("hidden-goal")
+    expect(await api.get("first")).toBe("other state")
+  })
+
+  it("blocks deleting a value that a running plugin can still write back", async () => {
+    installPluginRecordReader(() => ({ status: "enabled", source: "builtin" }))
+    await mount()
+    expect(screen.getByText("disableFirst")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /deleteEntry/ })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "resetPreferences" })).toBeDisabled()
+  })
+})
+
+it("does not show a previous query's deletion button while the next plugin loads", () => {
+  let firstResult: (typeof githubMeta)[] | undefined = [githubMeta]
+  const useCurrentQuery = () => React.useState(() => firstResult)[0]
+  useLiveQueryMock.mockImplementation(useCurrentQuery)
+  try {
+    const view = render(<PluginDataManagement pluginId="github-delivery" />)
+    expect(screen.getByTestId("delete-data-github-delivery")).toBeInTheDocument()
+    firstResult = undefined
+    view.rerender(<PluginDataManagement pluginId="cognia-glance-example" />)
+    expect(screen.queryByTestId("delete-data-github-delivery")).not.toBeInTheDocument()
+    expect(screen.getByTestId("plugin-data-management-loading")).toBeInTheDocument()
+  } finally {
+    useLiveQueryMock.mockReset()
+  }
+})
+
+it("does not present mirrored storage as empty when the mirror has no registrations", () => {
+  isMirroredMock.mockReturnValue(true)
+  useLiveQueryMock.mockReturnValue([])
+  render(<PluginDataManagement pluginId="cognia-glance-example" />)
+  expect(screen.getByText("mirroredBlocked")).toBeInTheDocument()
+  expect(screen.queryByText("emptyForPlugin")).not.toBeInTheDocument()
+})
+
+it("shows a browser inventory error without hiding registered table controls", () => {
+  useLiveQueryMock.mockReturnValue([githubMeta])
+  const storage = jest.spyOn(Storage.prototype, "key")
+  localStorage.setItem("unrelated", "1")
+  storage.mockImplementationOnce(() => {
+    throw new Error("unavailable")
+  })
+  try {
+    render(<PluginDataManagement pluginId="github-delivery" />)
+    expect(screen.getByRole("alert")).toHaveTextContent("unavailable")
+    expect(screen.getByTestId("delete-data-github-delivery")).toBeEnabled()
+  } finally {
+    storage.mockRestore()
+  }
 })
