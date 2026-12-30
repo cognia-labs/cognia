@@ -1,4 +1,9 @@
-import { applyExternalAgentEventToParts, buildPartsFromExternalAgentEvents } from "./event-to-parts"
+import {
+  applyExternalAgentEventToParts,
+  buildPartsFromExternalAgentEvents,
+  hasVisibleReply,
+  withFinalAnswer,
+} from "./event-to-parts"
 import type { ExternalAgentEvent } from "@cognia/plugin-contract/types/agent/external-agent"
 
 const at = (millis = 0): Date => new Date(millis)
@@ -902,5 +907,27 @@ describe("A08 rich MCP tool result projection on external agents", () => {
       }),
     ]) as Array<Record<string, unknown>>
     expect(malformed[0].mcpContent).toBeUndefined()
+  })
+})
+
+describe("the final answer of a turn", () => {
+  const thinking = { type: "reasoning", text: "Let me see.", state: "done" } as const
+  const text = (value: string) => ({ type: "text", text: value, state: "done" }) as const
+  const picture = {
+    type: "file",
+    mediaType: "image/png",
+    url: "data:image/png;base64,aGk=",
+  } as const
+
+  it("is needed only where the events showed nothing to read", () => {
+    expect(hasVisibleReply([])).toBe(false)
+    expect(hasVisibleReply([thinking, text("")])).toBe(false)
+    expect(hasVisibleReply([thinking, text("Done.")])).toBe(true)
+    expect(hasVisibleReply([picture])).toBe(true)
+  })
+
+  it("is added behind the work, and not said twice", () => {
+    expect(withFinalAnswer([thinking], "Done.")).toEqual([thinking, text("Done.")])
+    expect(withFinalAnswer([text("Done.")], "Done.")).toEqual([text("Done.")])
   })
 })

@@ -1,10 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import type { UIMessage } from "ai"
 
-import {
-  CompanionTranscriptMessages,
-  selectActiveTurnMessages,
-} from "./companion-transcript-messages"
+import { CompanionTranscriptMessages } from "./companion-transcript-messages"
 
 const mockPageTurn = jest.fn()
 const mockTimeline: { items: unknown[]; revision: number | null } = { items: [], revision: null }
@@ -102,19 +99,6 @@ const messages: UIMessage[] = [
   { id: "u2", role: "user", parts: [{ type: "text", text: "new" }] },
   { id: "a2", role: "assistant", parts: [{ type: "text", text: "typing" }] },
 ]
-
-describe("selectActiveTurnMessages", () => {
-  it("retains only the unfinished turn while streaming", () => {
-    expect(selectActiveTurnMessages(messages, "streaming").map((message) => message.id)).toEqual([
-      "u2",
-      "a2",
-    ])
-  })
-
-  it("retains no completed tail while idle", () => {
-    expect(selectActiveTurnMessages(messages, "idle")).toEqual([])
-  })
-})
 
 describe("<CompanionTranscriptMessages />", () => {
   it("keeps local refused messages mounted even while the confirmed transcript is idle", () => {
@@ -224,6 +208,37 @@ describe("<CompanionTranscriptMessages />", () => {
       />
     )
     expect(surfaceProps[0]?.liveMessages).toEqual([])
+  })
+
+  it("keeps an external agent's reply on screen until the timeline has read it", () => {
+    const external = messages.map((message) =>
+      message.id === "a2" ? { ...message, metadata: { run: { providerId: "external" } } } : message
+    )
+    mockTimeline.revision = 1
+    const props = { sessionId: "s1", messages: external, onCopy: jest.fn() }
+    const { rerender } = render(<CompanionTranscriptMessages {...props} status="streaming" />)
+    rerender(<CompanionTranscriptMessages {...props} status="idle" />)
+    const drawn = () =>
+      (surfaceProps.at(-1)?.liveMessages as UIMessage[]).map((message) => message.id)
+    expect(drawn()).toEqual(["u2", "a2"])
+
+    mockTimeline.items = [
+      {
+        kind: "completed-turn",
+        itemKey: "turn:u2",
+        turnKey: "turn:u2",
+        revision: 2,
+        detailRevision: 2,
+        status: "completed",
+        userMessages: [{ id: "u2", role: "user", text: "new", createdAt: 1 }],
+        finalResponse: { id: "a2", role: "assistant", text: "typing", createdAt: 2 },
+        collapsed: { exists: false, messageCount: 2, trailingCount: 0, mediaCount: 0 },
+        startedAt: 1,
+      },
+    ]
+    rerender(<CompanionTranscriptMessages {...props} messages={[...external]} status="idle" />)
+    expect(drawn()).toEqual([])
+    expect(surfaceProps.at(-1)?.items).toEqual(mockTimeline.items)
   })
 
   it("leaves AI rewrite actions absent when the conversation does not support them", () => {

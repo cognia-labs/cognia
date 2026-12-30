@@ -8,6 +8,7 @@ import type { Character } from "@cognia/agent-config-types"
 import { SessionMediaProvider } from "@/hooks/chat/session-media-provider"
 import { useTranscriptController } from "@/hooks/chat/use-transcript-controller"
 import { useTranscriptLiveTurn } from "@/hooks/chat/use-transcript-live-turn"
+import { useTranscriptTail } from "@/hooks/chat/use-transcript-tail"
 import { withLiveTurn } from "@/lib/chat/transcript/live-turn-view"
 import { useRefusedHostMessages } from "@/hooks/chat/use-refused-host-messages"
 import { withoutRefusedHostMessages } from "@/lib/chat/refused-host-message"
@@ -32,16 +33,6 @@ type ChatStatus = "idle" | "streaming" | "awaiting_approval" | "error"
 const companionTranscriptSource = createRemoteTranscriptSource(() => transport, {
   onTransportChange,
 })
-
-/** Keep only the unfinished tail beside folded, host-projected history. */
-export function selectActiveTurnMessages(messages: UIMessage[], status: ChatStatus): UIMessage[] {
-  if (status !== "streaming" && status !== "awaiting_approval") return []
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index]?.role === "user") return messages.slice(index)
-  }
-  const last = messages.at(-1)
-  return last ? [last] : []
-}
 
 export interface CompanionTranscriptMessagesProps {
   sessionId: string
@@ -109,14 +100,20 @@ export function CompanionTranscriptMessages({
     (liveReply.state === "settled" || status === "streaming" || status === "awaiting_approval")
       ? liveReply
       : null
+  const tail = useTranscriptTail({
+    items: transcript.snapshot.items,
+    loaded: transcript.snapshot.revision !== null,
+    messages,
+    active: drawnReply !== null || status === "streaming" || status === "awaiting_approval",
+  })
   const view = useMemo(
     () =>
       withLiveTurn({
         items: withoutRefusedHostMessages(transcript.snapshot.items, refused.hiddenIds),
-        tail: selectActiveTurnMessages(messages, drawnReply ? "streaming" : status),
+        tail,
         live: drawnReply,
       }),
-    [transcript.snapshot.items, messages, status, drawnReply, refused.hiddenIds]
+    [transcript.snapshot.items, tail, drawnReply, refused.hiddenIds]
   )
   const liveMessages = view.liveMessages
   const mutableMessageIds = useMemo(

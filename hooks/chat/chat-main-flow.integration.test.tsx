@@ -191,6 +191,7 @@ jest.mock("@/lib/ai/agent/external/manager", () => ({
   }),
 }))
 jest.mock("@/lib/ai/agent/external/session/event-to-parts", () => ({
+  ...jest.requireActual("@/lib/ai/agent/external/session/event-to-parts"),
   applyExternalAgentEventToParts: (parts: unknown) => parts ?? [],
 }))
 // Title generation is a detached fire-and-forget task in send's tail; skip it

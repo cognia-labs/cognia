@@ -12,6 +12,10 @@
 import type { UIMessage } from "ai"
 import type { TranscriptTimelineItem } from "@cognia/agent-config-types"
 
+import { continuationRuntimeOf } from "@/lib/chat/continuation"
+import { runMetadataOf } from "@/lib/chat/message-run-metadata"
+import { steerMetaOf } from "@/lib/chat/steer"
+import { turnAdmissionMetaOf } from "@/lib/chat/turn-admission"
 import type { TranscriptLiveTurn } from "./live-frames"
 
 /** Whether a timeline item is the turn that answers `userMessageId`. */
@@ -32,6 +36,69 @@ export function transcriptHasMessage(
   messageId: string
 ): boolean {
   return items.some((item) => isTurnOf(item, messageId))
+}
+
+/**
+ * The rows of the chat store's newest turn, from its question on. A follow-up
+ * sent into a running turn, or waiting behind it, is part of that turn until a
+ * reply of its own comes after it.
+ */
+export function newestTurn(messages: UIMessage[]): UIMessage[] {
+  let start = -1
+  let answered = false
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message.role === "assistant") answered = true
+    if (message.role !== "user") continue
+    start = index
+    if (answered || !steerMetaOf(message.metadata)) break
+  }
+  return start < 0 ? messages.slice(-1) : messages.slice(start)
+}
+
+/**
+ * Whether this page keeps a copy of the turn that says more than the Host's
+ * until the Host's has the reply: an external agent answered it, or it was
+ * sent to one and has no answer.
+ */
+export function isExternalTurn(turn: readonly UIMessage[]): boolean {
+  if (turn.some((message) => runMetadataOf(message)?.providerId === "external")) return true
+  const kind = continuationRuntimeOf(turn[0]?.metadata)?.kind
+  return isUnsettledQuestion(turn[0]) && (kind === "external" || kind === "host")
+}
+
+/** Whether the question says that its turn failed, or that nobody knows how it ended. */
+export function isUnsettledQuestion(question: UIMessage | undefined): boolean {
+  const state = turnAdmissionMetaOf(question?.metadata)?.state
+  return state === "failed" || state === "outcome_unknown"
+}
+
+/** How much of a turn the timeline has: not even its question, no reply yet, or its reply. */
+export type TimelineHold = "nothing" | "question" | "reply"
+
+export function timelineHoldOf(
+  items: readonly TranscriptTimelineItem[],
+  turn: readonly UIMessage[]
+): TimelineHold {
+  const reply = turn.findLast((message) => message.role === "assistant")
+  const asked = turn.findLast((message) => message.role === "user")
+  const holdsReply =
+    reply !== undefined &&
+    items.some((item) => {
+      if (item.kind === "system") return false
+      if (item.kind === "active-turn")
+        return item.messages.some((message) => message.id === reply.id)
+      if (item.finalResponse?.id === reply.id || item.visibleResult?.id === reply.id) return true
+      // A reply that says nothing has no preview, only a detail to open.
+      return (
+        !item.finalResponse &&
+        item.collapsed.exists &&
+        asked !== undefined &&
+        isTurnOf(item, asked.id)
+      )
+    })
+  if (holdsReply) return "reply"
+  return turn[0] && transcriptHasMessage(items, turn[0].id) ? "question" : "nothing"
 }
 
 function withoutReply(item: TranscriptTimelineItem, replyId: string): TranscriptTimelineItem {
@@ -109,7 +176,7 @@ export interface LiveTurnView {
 
 /**
  * The timeline and live tail to draw. `tail` is the chat store's unfinished
- * tail (`selectActiveTurnMessages`); `live` is the reply to draw, or `null`.
+ * tail (`useTranscriptTail`); `live` is the reply to draw, or `null`.
  */
 export function withLiveTurn(input: {
   items: TranscriptTimelineItem[]

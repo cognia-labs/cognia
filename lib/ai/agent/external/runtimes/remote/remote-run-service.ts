@@ -72,6 +72,7 @@ import { externalAgentWorkspaceCaptureSupport } from "@/lib/task-workspace/captu
 import { mountHostConfigAgent, resetHostConfigMountsForTests } from "../../config/host-config-mount"
 import type { RunEnvironmentRefusedError } from "@/lib/sandbox/run-environment"
 import { holdPersonSpawn } from "@/lib/sandbox/spawn-placement-registry"
+import { loggers } from "@cognia/logging"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import { admitExternalAgentRun, releaseExternalAgentRun } from "../../policy/run-admission"
 import type { RunAdmissionRefusal } from "../../policy/run-admission"
@@ -82,6 +83,13 @@ import {
   type ExternalAgentModelSurface,
   type ExternalAgentThinkingSurface,
 } from "../../session/session-models"
+import type { RunRecord } from "./run-record"
+import type {
+  openAgentTurnKeeper,
+  openRunTranscript,
+  RunTranscript,
+  RunTranscriptFailure,
+} from "./run-transcript"
 
 /** The channel every frame of a remote external run is published on. */
 export const EXTERNAL_RUN_EVENT_TOPIC = "external-agent://session-event"
@@ -200,6 +208,8 @@ export interface RemoteRunRequest {
    * service, and there the caller's word for its own work is taken.
    */
   origin?: ExecutionOrigin
+  /** Lets this Host keep the turn in its own copy of the conversation. */
+  record?: RunRecord
 }
 
 /**
@@ -567,6 +577,10 @@ interface ActiveRun {
   finalOutcome?: "completed" | "failed" | "cancelled"
   executorStop?: Promise<void>
   confirmExecutorStop?: () => void
+  /** This Host's own copy of the turn; absent when the caller asked for none. */
+  transcript?: RunTranscript
+  /** The run that carries this turn's personal sources, once it has begun. */
+  executionRunId?: string
 }
 
 const runs = new Map<string, ActiveRun>()
@@ -735,6 +749,10 @@ export interface RemoteRunDeps {
     chatSessionId: string,
     runId: string
   ) => Promise<RecordedRunOutcome | null>
+  openTranscript: typeof openRunTranscript
+  openAgentTurnKeeper: (
+    input: Parameters<typeof openAgentTurnKeeper>[0]
+  ) => Promise<ReturnType<typeof openAgentTurnKeeper>>
 }
 
 /** The slice of `ExternalAgentManager` this module uses. */
@@ -980,7 +998,12 @@ const defaultDeps: RemoteRunDeps = {
   forgetPersistedSessionOwner: defaultForgetPersistedSessionOwner,
   persistRunOutcome: defaultPersistRunOutcome,
   loadPersistedRunOutcome: defaultLoadPersistedRunOutcome,
+  openTranscript: async (input) => (await import("./run-transcript")).openRunTranscript(input),
+  openAgentTurnKeeper: async (input) =>
+    (await import("./run-transcript")).openAgentTurnKeeper(input),
 }
+
+const transcriptLogger = loggers.agent.child("remote-run-transcript")
 
 type SessionWithExternalOwners = {
   remoteExternalOwners?: Record<string, { deviceId?: string; revision: string; updatedAt: number }>
@@ -1374,6 +1397,8 @@ export function __resetRemoteRunStateForTests(): void {
     if (owner.timer) clearTimeout(owner.timer)
   }
   sessionOwners.clear()
+  for (const keeper of agentTurnKeepers.values()) keeper.stop()
+  agentTurnKeepers.clear()
   recentRunOutcomes.clear()
   startingRuns.clear()
   runs.clear()
@@ -1746,7 +1771,8 @@ async function settle(
   run: ActiveRun,
   terminal: Exclude<RemoteRunFrame["terminal"], undefined>,
   error?: string,
-  errorCode?: string
+  errorCode?: string,
+  cause?: unknown
 ): Promise<"completed" | "failed" | "cancelled"> {
   if (run.settled) return run.finalOutcome ?? terminal
   run.settled = true
@@ -1774,6 +1800,9 @@ async function settle(
     run.finalOutcome = finalTerminal
     run.seq += 1
     const tokenUsage = run.tokenUsage ?? run.reply.usage()
+    // Ahead of the terminal frame: a client that sees the turn end reads the
+    // conversation from here next.
+    await keepReply(run, finalTerminal, finalError, tokenUsage, cause)
     const outcome: RecordedRunOutcome = {
       runId: run.runId,
       chatSessionId: run.chatSessionId,
@@ -1826,6 +1855,95 @@ async function settle(
     .catch(() => undefined)
     .finally(() => retransmitTerminal(terminalFrame))
   return finalTerminal
+}
+
+/** One listener per conversation this Host keeps, on the agent session it is on now. */
+const agentTurnKeepers = new Map<string, { agentId: string; sessionId: string; stop(): void }>()
+
+/**
+ * Keep the turns the agent starts by itself after this one, too. A page that
+ * reads the conversation from this Host would not find them otherwise.
+ */
+function keepAgentTurns(manager: ExternalRunManager, run: ActiveRun): void {
+  const { agentId, chatSessionId, externalSessionId: sessionId } = run
+  if (!run.transcript || !sessionId) return
+  const kept = agentTurnKeepers.get(chatSessionId)
+  if (kept?.agentId === agentId && kept.sessionId === sessionId) return
+  kept?.stop()
+  const keeper = deps.openAgentTurnKeeper({ chatSessionId, agentId, now: deps.now })
+  let written: Promise<void> = Promise.resolve()
+  const stop = manager.addEventListener?.(agentId, (event) => {
+    if (event.sessionId !== sessionId || event.delivery !== "out_of_band") return
+    written = written
+      .then(async () => (await keeper)(event))
+      .catch((error) => {
+        transcriptLogger.warn("a turn of the agent's own is not kept on this Host", {
+          chatSessionId,
+          error,
+        })
+      })
+  })
+  if (stop) agentTurnKeepers.set(chatSessionId, { agentId, sessionId, stop })
+}
+
+/** Keep a message the running turn took in, where this Host keeps that turn. */
+async function keepFollowUp(
+  chatSessionId: string,
+  externalSessionId: string,
+  message: unknown
+): Promise<void> {
+  const run = [...runs.values()].find(
+    (candidate) =>
+      candidate.chatSessionId === chatSessionId && candidate.externalSessionId === externalSessionId
+  )
+  if (!run?.transcript || message === undefined) return
+  try {
+    const { runRecordMessageSchema } = await import("./run-transcript")
+    await run.transcript.follow(runRecordMessageSchema.parse(message))
+  } catch (error) {
+    // The agent has the message already, so the caller must not send it again.
+    transcriptLogger.warn("a follow-up is not kept on this Host", { runId: run.runId, error })
+  }
+}
+
+/** Write the reply, or why there is none, into this Host's copy of the conversation. */
+async function keepReply(
+  run: ActiveRun,
+  terminal: "completed" | "failed" | "cancelled",
+  error: string | undefined,
+  tokenUsage: ExternalAgentTokenUsage | undefined,
+  cause: unknown
+): Promise<void> {
+  if (!run.transcript) return
+  const finalResponse = run.settledResponse ?? run.reply.text
+  try {
+    await run.transcript.settle({
+      outcome: terminal === "failed" ? await failureOf(run, error, cause) : terminal,
+      ...(finalResponse ? { finalResponse } : {}),
+      ...(tokenUsage ? { tokenUsage } : {}),
+      ...(run.externalSessionId ? { externalSessionId: run.externalSessionId } : {}),
+      ...(run.executionRunId ? { executionRunId: run.executionRunId } : {}),
+    })
+  } catch (failure) {
+    transcriptLogger.warn("the reply is not kept on this Host", {
+      runId: run.runId,
+      error: failure,
+    })
+  }
+}
+
+async function failureOf(
+  run: ActiveRun,
+  error: string | undefined,
+  cause: unknown
+): Promise<RunTranscriptFailure> {
+  const [{ agentFailure }, { classifyExternalTurnFailure }] = await Promise.all([
+    import("./run-transcript"),
+    import("../../turn-failure"),
+  ])
+  const told = agentFailure(error ?? "The agent could not run this turn.")
+  const code = run.refusedPlace ? "runPlaceRefused" : classifyExternalTurnFailure(cause)
+  return code ? { ...told, code } : told
 }
 
 /** What the run answered so far, within what one session keeps for its runs. */
@@ -2164,9 +2282,12 @@ async function deliverableRunImages(
   return verdict.delivered
 }
 
-/** Everything a start request asks for, except the id it is asked under. */
+/**
+ * Everything a start request asks for, except the id it is asked under and the
+ * messages it brings along, which do not change what runs.
+ */
 function requestDigest(request: RemoteRunRequest): string {
-  const { runId: _runId, ...asked } = request
+  const { runId: _runId, record: _record, ...asked } = request
   return sha256Hex(stableJson(asked))
 }
 
@@ -2337,6 +2458,27 @@ async function acceptRemoteExternalRun(
     runs.set(run.runId, run)
     leaseOwnedByRun = true
     startHeartbeat(run)
+    // Before the answer, so a caller that was told the turn runs can read the
+    // question back from this Host.
+    if (request.record) {
+      const { record: turn } = request
+      run.transcript = await deps
+        .openTranscript({
+          runId: run.runId,
+          chatSessionId: run.chatSessionId,
+          agentId,
+          ...(request.cogniaModel !== undefined ? { cogniaModel: request.cogniaModel } : {}),
+          record: turn,
+          now: deps.now,
+          decisionId: (requestId) => remoteDecisionId(request.runId, requestId),
+        })
+        .then((transcript) => transcript ?? undefined)
+        .catch((error: unknown) => {
+          // The person waits for the turn, not for its copy.
+          transcriptLogger.warn("the turn is not kept on this Host", { runId: run.runId, error })
+          return undefined
+        })
+    }
   } finally {
     startingRuns.delete(request.runId)
     if (!leaseOwnedByRun) releasePersonHold?.()
@@ -2353,6 +2495,7 @@ async function acceptRemoteExternalRun(
     let personalRun: Awaited<ReturnType<typeof beginRemotePersonalRun>> | undefined
     try {
       personalRun = await deps.beginPersonalRun(request.chatSessionId)
+      run.executionRunId = personalRun.executionRunId
       if (
         !request.resetExternalSession &&
         request.externalSessionId &&
@@ -2583,11 +2726,13 @@ async function acceptRemoteExternalRun(
                 if (run.settled) return
                 if (event.sessionId && event.sessionId !== run.externalSessionId) {
                   run.externalSessionId = event.sessionId
+                  keepAgentTurns(manager, run)
                 }
                 if (event.sessionId && !usedSessions.has(event.sessionId)) {
                   adoptSession(event.sessionId)
                 }
                 run.reply.observe(event)
+                run.transcript?.observe(event)
                 // Nobody is asked anything about a turn that was told to stop.
                 if (controller.signal.aborted && asksForDecision(event)) return
                 trackDecision(run, event)
@@ -2608,6 +2753,7 @@ async function acceptRemoteExternalRun(
         // Again, so the turn's own session is newer than any child session
         // whose events it carried.
         adoptSession(completedSessionId)
+        keepAgentTurns(manager, run)
       }
       // The manager's settled figure rides the terminal frame, so a client that
       // lost a usage frame still books what the turn cost.
@@ -2655,7 +2801,8 @@ async function acceptRemoteExternalRun(
           ? errorCode
           : isDeliveryUncertain(cause)
             ? TURN_DELIVERY_UNCERTAIN_ERROR_CODE
-            : undefined
+            : undefined,
+        cause
       )
     } finally {
       releasePersonHold?.()
@@ -2999,7 +3146,14 @@ const sessionOperationSchema = z.discriminatedUnion("operation", [
     .strict(),
   z.object({ operation: z.literal("unwatch"), watchId: z.string().min(1) }).strict(),
   z.object({ operation: z.literal("rename"), name: z.string().trim().min(1) }).strict(),
-  z.object({ operation: z.literal("steer"), text: z.string().min(1) }).strict(),
+  z
+    .object({
+      operation: z.literal("steer"),
+      text: z.string().min(1),
+      /** The message as the caller shows it, for this Host's copy of the running turn. */
+      message: z.unknown().optional(),
+    })
+    .strict(),
   z.object({ operation: z.literal("commandExecution"), command: z.string().min(1) }).strict(),
   z
     .object({
@@ -3282,6 +3436,7 @@ export async function executeRemoteSessionOperation(
         break
       case "steer":
         value = await call("steerSession", action.text)
+        await keepFollowUp(request.chatSessionId, sid, action.message)
         break
       case "commandExecution":
         value = await call("executeSessionCommand", action.command)

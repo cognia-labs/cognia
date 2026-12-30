@@ -102,6 +102,9 @@ export const HOST_CONFIG_CAPABILITIES = Object.freeze({
   // `external_agent_run_turn` takes `origin`: whether a person waits on the
   // turn, which orders the sandbox starts it causes (ADR-0269 §4).
   runTurnOrigin: "external_agent_run_turn_origin",
+  // `external_agent_run_turn` takes `record` and a `steer` takes `message`: the
+  // Host keeps the turn in its own copy of the conversation (`run-record.ts`).
+  runTurnRecord: "external_agent_run_turn_record",
   // An active run heartbeats on the run topic; its silence means lost control.
   runHeartbeat: "external_agent_run_heartbeat",
   // `external_agent_resolve_decision` accepts structured `answers` and
@@ -525,6 +528,11 @@ export function hostSupportsSessionResetTurns(): boolean {
  */
 export function hostSupportsOriginTurns(): boolean {
   return hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.runTurnOrigin).ok
+}
+
+/** Does the active Host store the turns a page runs on it? An older one leaves them to the page. */
+export function hostSupportsRunRecords(): boolean {
+  return hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.runTurnRecord).ok
 }
 
 /**

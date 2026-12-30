@@ -1233,6 +1233,13 @@ export interface HostStateService {
    */
   sweep(): Promise<void>
   projectRuntimeEnvelope(envelope: AgentEventEnvelope): Promise<HostStateAppliedAction | null>
+  /**
+   * Title a conversation whose turn this Host stored without a
+   * `message.enqueue`: a paired page ran it on an external agent. Given the
+   * conversation's `first` message, its opening words replace the placeholder;
+   * without one, a completed first turn gets the model-written title.
+   */
+  titleStoredTurn(sessionId: string, first?: { id: string; text: string }): Promise<void>
 }
 
 export interface InstalledHostStateSync {
@@ -2499,6 +2506,12 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       return sweepDue()
     },
 
+    async titleStoredTurn(sessionId, first) {
+      if (!first) return titleAfterFirstTurn(sessionId)
+      const channel = sessionStateChannel(options.runtimeTargetId, sessionId)
+      await nameFromWords(channel, first.id, first.text)
+    },
+
     async projectRuntimeEnvelope(envelope) {
       if (generation === null) throw new Error("host_state_lease_missing")
       // A subagent's text is not the answer the person is waiting for.
@@ -2648,18 +2661,23 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
    * does, and the message is still queued. True when this call renamed.
    */
   async function nameFromFirstMessage(action: HostStateAction): Promise<boolean> {
-    if (generation === null || action.action.kind !== "message.enqueue") return false
+    if (action.action.kind !== "message.enqueue") return false
+    return nameFromWords(action.channel, action.actionId, action.action.text)
+  }
+
+  async function nameFromWords(channel: string, sourceId: string, text: string): Promise<boolean> {
+    if (generation === null) return false
     // The person's words, not the context envelope in front of them (audit D02).
-    const title = instantSessionTitle(stripPromptPreamble(action.action.text))
+    const title = instantSessionTitle(stripPromptPreamble(text))
     if (!title) return false
-    const envelopeId = `instant-title:${action.actionId}`
+    const envelopeId = `instant-title:${sourceId}`
     const committed = await commitHostStateRuntimeProjection({
       hostId: options.hostId,
       hostGeneration: generation,
       ownerId: options.ownerId,
-      channel: action.channel,
+      channel,
       envelopeId,
-      envelopeDigest: hostStateDigest({ actionId: action.actionId, title }),
+      envelopeDigest: hostStateDigest({ actionId: sourceId, title }),
       mutation: (state) =>
         state.kind === "session" && isPlaceholderTitle(state.title)
           ? { kind: "session.renamed", title, revision: state.revision + 1 }
@@ -2672,7 +2690,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       if (row) await processRow(row)
     } catch (error) {
       hostStateLog.warn("first-message title left for the sweep", {
-        actionId: action.actionId,
+        actionId: sourceId,
         error: error instanceof Error ? error.message : String(error),
       })
     }

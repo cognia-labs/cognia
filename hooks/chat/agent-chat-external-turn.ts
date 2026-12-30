@@ -67,6 +67,7 @@ import {
   attachUsageToLastAssistant,
   buildCompletedRunMetadata,
   buildRoutingRunMetadata,
+  type MessageRunMetadata,
   type MessageRunRouteStamp,
 } from "@/lib/chat/message-run-metadata"
 import { closeOpenToolParts } from "@/lib/chat/phantom-run"
@@ -91,6 +92,7 @@ import { captureDatabaseScope } from "@/lib/db/schema"
 import { commitMessageDelta, listMessages, persistMessages } from "@/lib/db/messages"
 import { advanceResourceAsideExternalSession } from "@/lib/db/resource-workbench-sessions"
 import { recordExternalAgentUsage } from "@/lib/db/session-usage"
+import { invalidateSessionHistory } from "@/lib/sync/session-history"
 import { useSessionContextStore } from "@/stores/chat/session-context-store"
 import {
   clearBranchSeed,
@@ -820,7 +822,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     const { remoteRunSupportsDecisionAnswers } = hostSelection
       ? await import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")
       : { remoteRunSupportsDecisionAnswers: null }
-    const { applyExternalAgentEventToParts } =
+    const { applyExternalAgentEventToParts, hasVisibleReply, withFinalAnswer } =
       await import("@/lib/ai/agent/external/session/event-to-parts")
     const {
       deliverExternalApproval,
@@ -1881,14 +1883,64 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         at: Date.now(),
       }).catch((error) => chatLog.warn("recordExternalAgentUsage failed", { error }))
     }
+    /** What the reply says about its turn from the start; how the turn went is added at its end. */
+    const plannedRun = (): MessageRunMetadata => {
+      const externalAgentName =
+        useExternalAgentStore.getState().agents[extAgentId]?.name ??
+        (turnRuntimeRef?.kind === "host" ? turnRuntimeRef.name : undefined)
+      const externalRunModelId = externalModel ?? cogniaModel?.modelId
+      const routing = buildRoutingRunMetadata(sendOptions)
+      return {
+        // Keep `providerId: "external"` — load-bearing for `laneMemoryOf` and
+        // `getLatestRunProviderId` (external-agent compaction & handoff gates).
+        providerId: "external",
+        ...(externalRunModelId ? { modelId: externalRunModelId } : {}),
+        ...(externalStartedAt !== undefined ? { startedAt: externalStartedAt } : {}),
+        ...(routing ? { routing } : {}),
+        // The agent that answered, not the conversation's agent mode: the
+        // reply header named every Kimi Code turn "Standard".
+        agent: externalAgentName
+          ? { ...turnAgentStamp(sendOptions.execution), name: externalAgentName }
+          : turnAgentStamp(sendOptions.execution),
+        ...(routeStamp ? { route: routeStamp } : {}),
+      }
+    }
+    /** The turn as the Host keeps it in its own copy of the conversation, where it keeps one. */
+    let handedHistoryOver = false
+    const recordForHost = async () => {
+      const questionId = turnMessageId(next, skipAppend ? null : userMsg.id)
+      if (!questionId) return undefined
+      const { prepareRunRecord } =
+        await import("@/lib/ai/agent/external/runtimes/remote/run-record")
+      const edited = callOptions?.branchTag?.edit?.messageId
+      try {
+        const prepared = await prepareRunRecord({
+          chatSessionId: sessionId,
+          questionId,
+          ...(callOptions?.regenerateBranch
+            ? { branch: { kind: "regenerate" as const } }
+            : edited
+              ? { branch: { kind: "edit" as const, editsMessageId: edited } }
+              : {}),
+          activeBranches: store.getState().sessions[sessionId]?.activeBranchByGroup,
+          reply: {
+            messageId: assistantId,
+            metadata: { ...(delegatedMeta ?? {}), run: plannedRun() },
+          },
+        })
+        handedHistoryOver = prepared?.wholeHistory ?? false
+        return prepared?.record
+      } catch (error) {
+        // The turn goes on without it and stays on this device alone.
+        chatLog.warn("the Host cannot keep this turn", { error })
+        return undefined
+      }
+    }
     sealReply = async ({ result, failure }) => {
       sealCoalescer()
       // Persist this session's final list. The slice already holds the
       // live writes (keyed by session), so read it back; fall back to a
       // locally-assembled list if the slice was somehow cleared.
-      const externalAgentName =
-        useExternalAgentStore.getState().agents[extAgentId]?.name ??
-        (turnRuntimeRef?.kind === "host" ? turnRuntimeRef.name : undefined)
       const finalAssistant: UIMessage = {
         id: assistantId,
         role: "assistant",
@@ -1899,26 +1951,13 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
           run: { providerId: "external", startedAt: externalStartedAt },
         },
       }
-      const completedAt = Date.now()
-      const externalRunModelId = externalModel ?? cogniaModel?.modelId
       const withRun = attachRunMetadataToLastAssistant(
         store.getState().sessions[sessionId]?.messages ?? [...baseList, finalAssistant],
         buildCompletedRunMetadata({
-          // Keep `providerId: "external"` — load-bearing for `laneMemoryOf` and
-          // `getLatestRunProviderId` (external-agent compaction & handoff gates).
-          providerId: "external",
-          ...(externalRunModelId ? { modelId: externalRunModelId } : {}),
-          startedAt: externalStartedAt,
-          completedAt,
+          ...plannedRun(),
+          completedAt: Date.now(),
           reportedDurationMs: result?.duration,
           ...(failure !== undefined ? { finishReason: "error_incomplete_stream" } : {}),
-          routing: buildRoutingRunMetadata(sendOptions),
-          // The agent that answered, not the conversation's agent mode: the
-          // reply header named every Kimi Code turn "Standard".
-          agent: externalAgentName
-            ? { ...turnAgentStamp(sendOptions.execution), name: externalAgentName }
-            : turnAgentStamp(sendOptions.execution),
-          ...(routeStamp ? { route: routeStamp } : {}),
           // Which of the agent's memories answered, so the route resumed
           // next can be told what this one said.
           externalAgent: {
@@ -2013,7 +2052,10 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
               remoteRunAccepted = true
               ctx.recordStartedMode?.()
               persistExternalSession(pendingRemoteSessionId)
+              // The Host holds the conversation now: read it from there.
+              if (handedHistoryOver) invalidateSessionHistory(sessionId)
             },
+            record: recordForHost,
             workspaceCapture: {
               runId: chatRunId,
               assistantMessageId: assistantId,
@@ -2138,11 +2180,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       return true
     }
 
-    const hasVisibleText = assistantParts.some(
-      (p) => (p as { type?: string }).type === "text" && (p as { text?: string }).text
-    )
-    const hasVisibleMedia = assistantParts.some((p) => (p as { type?: string }).type === "file")
-    const hasVisibleContent = hasVisibleText || hasVisibleMedia
+    const hasVisibleContent = hasVisibleReply(assistantParts)
 
     // An agent that reported an error and produced nothing did not
     // complete: it was refused, and the provider's own words are the
@@ -2161,10 +2199,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     if (!hasVisibleContent) {
       const hasNonEmptyFinal =
         typeof result.finalResponse === "string" && result.finalResponse.trim().length > 0
-      assistantParts = [
-        ...(assistantParts as unknown as Array<Record<string, unknown>>),
-        { type: "text", text: result.finalResponse, state: "done" },
-      ] as unknown as UIMessage["parts"]
+      assistantParts = withFinalAnswer(assistantParts, result.finalResponse)
       if (hasNonEmptyFinal) {
         chatTurnPerformance.markFirstTextArrived(sessionId)
       }

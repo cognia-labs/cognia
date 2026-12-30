@@ -885,6 +885,46 @@ describe("HostStateService", () => {
     await service.stop()
   })
 
+  // A paired page runs an external agent itself, so no `message.enqueue` ever
+  // named its conversation, and the page leaves titles to the Host.
+  it("titles a conversation whose turns were stored without being queued", async () => {
+    await getDb().sessions.update("session-1", { title: "New conversation" })
+    const generateTitle = jest.fn(async () => "A short greeting")
+    const service = createHostStateService({
+      ...scope,
+      hostId,
+      ownerId: "brain-a",
+      now: () => 100,
+      dispatchRuntime: jest.fn(async () => ({ correlationId: "turn-1" })),
+      publish: jest.fn(async () => undefined),
+      generateTitle,
+    })
+    await service.start({ now: 0, heartbeat: false })
+    const title = async () => (await getDb().sessions.get("session-1"))?.title
+    const { replaceSessionTranscript: replace } = await import("@/lib/db/messages")
+    const question = { type: "text" as const, text: "Say hello in five words" }
+    await replace("session-1", [{ id: "q1", role: "user", parts: [question] }])
+
+    await service.titleStoredTurn("session-1", { id: "q1", text: question.text })
+    expect(await title()).toBe("Say hello in five words")
+    await service.titleStoredTurn("session-1", { id: "q1", text: question.text })
+    await service.titleStoredTurn("session-1", { id: "q2", text: "Something else" })
+    expect(await title()).toBe("Say hello in five words")
+
+    await replace("session-1", [
+      { id: "q1", role: "user", parts: [question] },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [{ type: "text", text: "Hello there, nice to meet!" }],
+      },
+    ])
+    await service.titleStoredTurn("session-1")
+    await service.titleStoredTurn("session-1")
+    expect(await title()).toBe("A short greeting")
+    await service.stop()
+  })
+
   it("queues the first message even when its title's broadcast fails", async () => {
     await getDb().sessions.update("session-1", { title: "New conversation" })
     let failRename = true

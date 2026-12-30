@@ -1,7 +1,7 @@
 import type { UIMessage } from "ai"
 import type { SendOptions } from "@cognia/agent-config-types"
 import { sessionExternalLane, setSessionExternalLane } from "@/lib/chat/steer-runtime"
-import type { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
+import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import type { useChatStore } from "@/stores/chat"
 import {
   resolveHostThreadSystemPrompt,
@@ -12,7 +12,10 @@ import { CODEX_THREAD_APP_NOTE } from "@cognia/agent-codex/runtime-policy"
 import { subscribeDiagnostic } from "@/lib/diagnostics/bus"
 import type { CogniaDiagnostic } from "@cognia/diagnostics"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import type { RemoteExternalAgentResult } from "@/lib/ai/agent/external/runtimes/remote/remote-execute"
+import type {
+  executeOnRemoteHostAgent,
+  RemoteExternalAgentResult,
+} from "@/lib/ai/agent/external/runtimes/remote/remote-execute"
 import { useSessionContextStore } from "@/stores/chat/session-context-store"
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 
@@ -46,6 +49,16 @@ const executeOnRemoteHostAgentMock = jest.fn()
 jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-execute", () => ({
   ...jest.requireActual("@/lib/ai/agent/external/runtimes/remote/remote-execute"),
   executeOnRemoteHostAgent: (...args: unknown[]) => executeOnRemoteHostAgentMock(...args),
+}))
+const prepareRunRecordMock = jest.fn()
+jest.mock("@/lib/ai/agent/external/runtimes/remote/run-record", () => ({
+  ...jest.requireActual("@/lib/ai/agent/external/runtimes/remote/run-record"),
+  prepareRunRecord: (...args: unknown[]) => prepareRunRecordMock(...args),
+}))
+const invalidateSessionHistoryMock = jest.fn()
+jest.mock("@/lib/sync/session-history", () => ({
+  ...jest.requireActual("@/lib/sync/session-history"),
+  invalidateSessionHistory: (...args: unknown[]) => invalidateSessionHistoryMock(...args),
 }))
 jest.mock("@/lib/db/messages", () => ({
   listMessages: jest.fn(async () => []),
@@ -751,6 +764,125 @@ it("holds the turn's run on the agent while the turn runs", async () => {
 
 // ADR-0269 §4: on the Host lane the turn tells the Host whose it is, so a
 // sandbox the Host starts for it queues in that band.
+/** What a turn on the Host lane hands to the Host, with `read` run right before it is sent. */
+async function hostTurn<T>(
+  overrides: Partial<ExternalAgentTurnContext>,
+  read: (options: Parameters<typeof executeOnRemoteHostAgent>[1]) => T | Promise<T>,
+  accepted: () => void = () => {}
+): Promise<T> {
+  ensureExternalAgentReady.mockResolvedValue({ ok: true })
+  getRemoteHostConfigMock.mockResolvedValue(null)
+  executeOnRemoteHostAgentMock.mockReset()
+  let seen!: T
+  executeOnRemoteHostAgentMock.mockImplementationOnce(
+    async (_prompt: string, options: Parameters<typeof executeOnRemoteHostAgent>[1]) => {
+      seen = await read(options)
+      options.onDispatching?.({ kind: "local" })
+      options.onStarted?.()
+      accepted()
+      return {
+        failureReason: "control_lost",
+        runId: "rer_1",
+        success: false,
+        sessionId: "",
+        finalResponse: "",
+        messages: [],
+        steps: [],
+        toolCalls: [],
+        duration: 1,
+        error: "stop here",
+      }
+    }
+  )
+  const coalescer = {
+    commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+    persist: { call: jest.fn(), cancel: jest.fn() },
+  }
+  const { ctx } = lane({
+    registry: {
+      get: () => coalescer,
+      release: jest.fn(),
+    } as unknown as SessionCoalescingRegistry,
+    store: {
+      getState: () => ({
+        replaceSessionMessages: jest.fn(),
+        setSessionError: jest.fn(),
+        setSessionStatus: jest.fn(),
+        setSessionDiagnostic: jest.fn(),
+        clearApproval: jest.fn(),
+        sessions: { chat: { messages: [], activeBranchByGroup: { "user-0": "assistant-0" } } },
+      }),
+    } as unknown as typeof useChatStore,
+    routedExternalAgentId: "eac_1",
+    delegation: {
+      shouldDelegate: true,
+      targetAgentId: "eac_1",
+      matchedRuleId: "rule-1",
+      matchedRuleName: "auto",
+      filteredPrompt: "hello",
+    } as unknown as ExternalAgentTurnContext["delegation"],
+    turnRuntimeRef: {
+      kind: "host",
+      configId: "eac_1",
+      revision: "eacr_1",
+      lifecycleGeneration: 1,
+      name: "Remote Pi",
+    } as unknown as ExternalAgentTurnContext["turnRuntimeRef"],
+    ...overrides,
+  })
+  await runExternalAgentTurn(ctx)
+  return seen
+}
+
+describe("the copy a Host keeps of the page's turn", () => {
+  const record = { messages: [], questionId: "user-1", reply: { messageId: "a", metadata: {} } }
+  beforeEach(() => {
+    prepareRunRecordMock.mockReset().mockResolvedValue({ record, wholeHistory: false })
+    invalidateSessionHistoryMock.mockReset()
+  })
+
+  it("names the question and says whose reply this will be", async () => {
+    await expect(hostTurn({}, (options) => options.record?.())).resolves.toBe(record)
+    const [asked] = prepareRunRecordMock.mock.calls[0]
+    expect(asked).toMatchObject({
+      chatSessionId: "chat",
+      questionId: "user-1",
+      activeBranches: { "user-0": "assistant-0" },
+      reply: { metadata: { run: { providerId: "external", agent: { name: "Remote Pi" } } } },
+    })
+    expect(asked).not.toHaveProperty("branch")
+    expect(asked.reply.messageId).toEqual(expect.any(String))
+  })
+
+  it.each([
+    [{ regenerateBranch: { groupId: "user-1", index: 1 } }, { kind: "regenerate" }],
+    [{ branchTag: { edit: { messageId: "user-0" } } }, { kind: "edit", editsMessageId: "user-0" }],
+  ])("says what the turn replaces (%j)", async (callOptions, branch) => {
+    await hostTurn(
+      { callOptions: callOptions as unknown as ExternalAgentTurnContext["callOptions"] },
+      (options) => options.record?.()
+    )
+    expect(prepareRunRecordMock.mock.calls[0][0]).toHaveProperty("branch", branch)
+  })
+
+  it("reads the conversation from the Host once the Host took all of it", async () => {
+    prepareRunRecordMock.mockResolvedValue({ record, wholeHistory: true })
+    await hostTurn({}, async (options) => {
+      await options.record?.()
+      expect(invalidateSessionHistoryMock).not.toHaveBeenCalled()
+    })
+    expect(invalidateSessionHistoryMock.mock.calls).toEqual([["chat"]])
+  })
+
+  it("goes on reading its own copy where the Host kept nothing", async () => {
+    prepareRunRecordMock.mockResolvedValue(null)
+    await expect(hostTurn({}, (options) => options.record?.())).resolves.toBeUndefined()
+    prepareRunRecordMock.mockRejectedValue(new Error("offline"))
+    await expect(hostTurn({}, (options) => options.record?.())).resolves.toBeUndefined()
+    expect(invalidateSessionHistoryMock).not.toHaveBeenCalled()
+  })
+})
+
 describe("the origin a Host-lane turn declares", () => {
   const declared = async (callOptions: ExternalAgentTurnContext["callOptions"]) => {
     ensureExternalAgentReady.mockResolvedValue({ ok: true })
@@ -1249,7 +1381,8 @@ describe("a turn that breaks off (EA02, EA10, EA11, EA28)", () => {
   const planStep = { planId: "plan", stepId: "step", generationId: "gen" }
 
   async function run(input: {
-    events?: Record<string, unknown>[]
+    /** What the agent reports, and rows other writers add to the conversation meanwhile. */
+    events?: Array<Record<string, unknown> | ((rows: UIMessage[]) => UIMessage[])>
     end: Record<string, unknown> | Error
     host?: boolean
     delegated?: boolean
@@ -1279,7 +1412,8 @@ describe("a turn that breaks off (EA02, EA10, EA11, EA28)", () => {
       options.onStarted?.()
       if (input.toolsUnavailable) options.onToolsUnavailable?.()
       for (const event of input.events ?? []) {
-        options.onEvent?.({ sessionId: "native", timestamp: new Date(), ...event })
+        if (typeof event === "function") messages = event(messages)
+        else options.onEvent?.({ sessionId: "native", timestamp: new Date(), ...event })
       }
       if (input.abort) ctx.externalGatewayAbortRef.current.get("chat")?.abort()
       if (input.end instanceof Error) throw input.end
@@ -1290,23 +1424,18 @@ describe("a turn that breaks off (EA02, EA10, EA11, EA28)", () => {
     const continuation = jest.fn(async () => undefined)
     const settleDurableTurn = jest.fn(async () => undefined)
     let messages: UIMessage[] = [earlier, userRow]
+    const checkpoints: UIMessage[][] = []
     const diagnostics: Array<{ code?: string }> = []
     const statuses: unknown[] = []
     const { ctx } = lane({
       ownedContinuationRef: { current: continuation },
       settleDurableTurn,
       callOptions: { planStep } as never,
-      registry: {
-        get: () => ({
-          commit: {
-            call: (next: UIMessage[]) => void (messages = next),
-            flush: jest.fn(),
-            cancel: jest.fn(),
-          },
-          persist: { call: jest.fn(), cancel: jest.fn() },
-        }),
-        release: jest.fn(),
-      } as unknown as SessionCoalescingRegistry,
+      registry: new SessionCoalescingRegistry({
+        onCommit: (_id, next) => void (messages = next),
+        onPersist: (_id, next) => void checkpoints.push(next),
+        persistDelayMs: 0,
+      }),
       store: {
         getState: () => ({
           replaceSessionMessages: (_id: string, next: UIMessage[]) => void (messages = next),
@@ -1346,6 +1475,8 @@ describe("a turn that breaks off (EA02, EA10, EA11, EA28)", () => {
     await expect(runExternalAgentTurn(ctx)).resolves.toBe(true)
     return {
       continuation,
+      messages,
+      checkpoints,
       durable: settleDurableTurn.mock.calls[0],
       user: messages.find((message) => message.id === userRow.id),
       reply: messages.find((message) => message.role === "assistant" && message.id !== earlier.id),

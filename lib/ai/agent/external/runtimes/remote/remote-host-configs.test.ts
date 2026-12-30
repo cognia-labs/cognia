@@ -9,6 +9,7 @@ import {
   fetchHostCogniaModels,
   hostSupportsCogniaModelTurns,
   hostSupportsAttachmentTurns,
+  hostSupportsRunRecords,
   hostSupportsSessionResetTurns,
   admitRemoteExternalRun,
   callApprovedHostConfigCommand,
@@ -601,6 +602,18 @@ describe("run-turn images", () => {
     setup({ isRemoteHostActive: () => true, activeHostFeatureManifest: () => manifest() })
     expect(hostSupportsAttachmentTurns()).toBe(false)
   })
+})
+
+it("leaves the turns of a page to it on a Host that does not say it keeps them", () => {
+  const on = (operations?: string[]) =>
+    setup({
+      isRemoteHostActive: () => true,
+      activeHostFeatureManifest: () => manifest(operations),
+    })
+  on([...ALL_OPS, HOST_CONFIG_CAPABILITIES.runTurnRecord])
+  expect(hostSupportsRunRecords()).toBe(true)
+  on()
+  expect(hostSupportsRunRecords()).toBe(false)
 })
 
 describe("Cognia model turns", () => {

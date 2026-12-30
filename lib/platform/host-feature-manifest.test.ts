@@ -732,6 +732,7 @@ describe("external-agent.host-configs", () => {
       "external_agent_run_turn_attachments",
       "external_agent_run_turn_reset_session",
       "external_agent_run_turn_origin",
+      "external_agent_run_turn_record",
       "external_agent_run_heartbeat",
       "external_agent_resolve_decision_answers",
       "external_agent_run_status_query",

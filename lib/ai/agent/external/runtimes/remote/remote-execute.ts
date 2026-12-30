@@ -72,6 +72,7 @@ import {
 } from "./remote-host-configs"
 import { recordReportedAgentModelSurface } from "../../capability/model-surface-cache"
 import { hostConfigCatalogMountIsLocal } from "../../config/host-config-mount"
+import type { RunRecord } from "./run-record"
 import {
   resolveExternalAgentModels,
   resolveExternalAgentThinking,
@@ -150,6 +151,11 @@ export interface RemoteExecuteOptions {
   onAttachmentsWithheld?: (withheld: RemoteAttachmentsWithheld) => void
   /** The Host could not offer Cognia's own tools, so the turn runs without them. */
   onToolsUnavailable?: () => void
+  /**
+   * Lets the Host keep this turn (`prepareRunRecord`). Read right before the
+   * turn is sent, so it holds what the page has stored by then.
+   */
+  record?: () => Promise<RunRecord | undefined>
   /** Injected in tests. */
   newRunId?: () => string
   /** Immutable turn identity allocated by the caller before the remote stream starts. */
@@ -646,6 +652,8 @@ export async function executeOnRemoteHostAgent(
       finished.then(() => false),
     ])
     if (!ready || ended) return await finished
+    const record = await options.record?.()
+    if (ended) return await finished
     // Only a chat turn has a transcript to recover into later.
     if (options.workspaceCapture) {
       recordPendingRemoteRun({
@@ -688,6 +696,7 @@ export async function executeOnRemoteHostAgent(
           : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(options.executionOrigin ? { executionOrigin: options.executionOrigin } : {}),
+        ...(record ? { record } : {}),
       })
       started = await Promise.race([startRpcPromise, abandoned.then(() => undefined)])
     } catch (error) {

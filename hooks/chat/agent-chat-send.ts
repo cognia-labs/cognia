@@ -1513,7 +1513,9 @@ async function sendChatTurn(
                 : mgr.supportsSteering(externalAgentId))
             if (link && canSteer) {
               steeringAttempted = true
-              await (remoteClient ?? mgr).steerSession(externalAgentId, link.sessionId, text)
+              if (remoteClient)
+                await remoteClient.steerSession(externalAgentId, link.sessionId, text, optimistic)
+              else await mgr.steerSession(externalAgentId, link.sessionId, text)
               mergeSteerWebSearchIntoLastSend(sessionId, callOptions?.webSearchContext)
               setSteerMessageState(sessionId, entryId, "accepted")
               return true

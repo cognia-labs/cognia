@@ -16,6 +16,12 @@ import {
   externalAgentRouteKey,
   isGatewaySessionLink,
 } from "@/lib/ai/agent/external/session/session-models"
+import {
+  agentTurnId,
+  agentTurnInputId,
+  isAgentTurnInput,
+  withAgentTurnInput,
+} from "@/lib/ai/agent/external/session/agent-turn"
 import { type ExternalTurnImage } from "@/lib/ai/agent/external/session/turn-images"
 import {
   attachRunMetadataToLastAssistant,
@@ -43,10 +49,7 @@ import { externalSessionLinkForSession } from "@/stores/agent/agent-runtime-stor
 import { useChatStore, type selectComposerPendingCommandOverrides } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import { type SendContent, type SendOptions, type MessageReplyTo } from "@cognia/agent-config-types"
-import {
-  automatedTurnMetadata,
-  type AutomatedTurnProducer,
-} from "@cognia/agent-config-types/automated-turn"
+import { type AutomatedTurnProducer } from "@cognia/agent-config-types/automated-turn"
 import { createDiagnostic, type CogniaDiagnostic } from "@cognia/diagnostics"
 import type { UIMessage } from "ai"
 import { type AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
@@ -569,38 +572,17 @@ export function createExternalIdleEventConsumer(
         state.clearApproval(requestId, chatSessionId)
     }
     if (event.type === "session_start" && !run) {
-      run = { id: crypto.randomUUID(), startedAt: Date.now(), parts: [] }
+      run = { id: agentTurnId(event), startedAt: Date.now(), parts: [] }
       state.setSessionStatus(chatSessionId, "streaming")
       setSessionExternalLane(chatSessionId, agentId)
     }
     if (!run) return
-    if (event.type === "content_block_start" && event.role === "user") {
-      const id = event.messageId ?? `external-user:${run.id}`
+    if (isAgentTurnInput(event)) {
+      const id = agentTurnInputId(run.id, event)
       const current = useChatStore.getState().sessions[chatSessionId]?.messages ?? []
       const existing = current.find((message) => message.id === id)
-      const block = event.block
-      const part =
-        block.type === "text"
-          ? { type: "text" as const, text: block.text }
-          : block.type === "image"
-            ? {
-                type: "file" as const,
-                mediaType: block.mimeType,
-                url: `data:${block.mimeType};base64,${block.data}`,
-              }
-            : undefined
-      if (!part) return
-      // Reported by the external runtime, not typed here: never the
-      // requester's instruction (ADR-0239).
-      const message: UIMessage = {
-        id,
-        role: "user",
-        parts: [...(existing?.parts ?? []), part],
-        metadata: {
-          ...((existing?.metadata as Record<string, unknown> | undefined) ?? {}),
-          ...automatedTurnMetadata("external-runtime"),
-        },
-      }
+      const message = withAgentTurnInput(existing, run.id, event)
+      if (!message) return
       const messages = existing
         ? current.map((item) => (item.id === id ? message : item))
         : [...current, message]

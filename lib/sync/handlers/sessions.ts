@@ -119,6 +119,11 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
                     }
                   : {}),
                 ...(lane ? { runtimeRef: lane } : {}),
+                // The agent session this device resumes on that lane; the source
+                // Host's row knows none.
+                ...(lane && lane.kind !== "builtin" && local?.engineSession
+                  ? { engineSession: local.engineSession }
+                  : {}),
                 ...(local?.hostBinding ? { hostBinding: local.hostBinding } : {}),
                 ...(local?.externalAgentModels
                   ? { externalAgentModels: local.externalAgentModels }

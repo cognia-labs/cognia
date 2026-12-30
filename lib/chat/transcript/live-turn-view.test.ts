@@ -3,8 +3,11 @@ import type { TranscriptTimelineItem } from "@cognia/agent-config-types"
 
 import type { TranscriptLiveTurn } from "./live-frames"
 import {
+  isExternalTurn,
   lastUserMessageOf,
+  newestTurn,
   settledReplyCaughtUp,
+  timelineHoldOf,
   transcriptHasMessage,
   withLiveReply,
   withLiveTurn,
@@ -259,5 +262,86 @@ describe("withLiveReply (ADR-0241)", () => {
       metadata: { model: "m" },
     } as UIMessage
     expect(withLiveReply([user, stored], turn)).toEqual([user, { ...stored, parts: turn.parts }])
+  })
+})
+
+describe("newestTurn", () => {
+  const row = (id: string, role: UIMessage["role"], metadata: object = {}): UIMessage => ({
+    id,
+    role,
+    parts: [],
+    metadata,
+  })
+  const steer = { steer: { entryId: "e", state: "accepted" } }
+  const ids = (messages: UIMessage[]) => newestTurn(messages).map((message) => message.id)
+
+  it("starts at the last question", () => {
+    expect(ids([row("q1", "user"), row("a1", "assistant"), row("q2", "user")])).toEqual(["q2"])
+  })
+
+  // The reply being written vanished from the page when a follow-up was sent.
+  it("keeps the running reply when a follow-up is sent into the turn", () => {
+    expect(ids([row("q1", "user"), row("a1", "assistant"), row("s1", "user", steer)])).toEqual([
+      "q1",
+      "a1",
+      "s1",
+    ])
+  })
+
+  it("starts at a follow-up that got a turn of its own", () => {
+    expect(
+      ids([
+        row("q1", "user"),
+        row("a1", "assistant"),
+        row("s1", "user", steer),
+        row("a2", "assistant"),
+      ])
+    ).toEqual(["s1", "a2"])
+  })
+
+  it("falls back to the last row of a conversation nobody asked anything in", () => {
+    expect(ids([row("a0", "assistant"), row("a1", "assistant")])).toEqual(["a1"])
+  })
+})
+
+describe("isExternalTurn", () => {
+  const question = (kind: string, state: string): UIMessage => ({
+    id: "q",
+    role: "user",
+    parts: [],
+    metadata: {
+      continuationRuntime: { kind, agentId: "codex", engine: "ai-sdk" },
+      turnAdmission: { state, code: "x", runId: "r", at: 1 },
+    },
+  })
+
+  it("knows an unanswered turn by where it was sent", () => {
+    expect(isExternalTurn([question("external", "failed")])).toBe(true)
+    expect(isExternalTurn([question("external", "outcome_unknown")])).toBe(true)
+    expect(isExternalTurn([question("builtin", "failed")])).toBe(false)
+    expect(isExternalTurn([question("external", "none")])).toBe(false)
+  })
+})
+
+describe("timelineHoldOf", () => {
+  const local: UIMessage[] = [
+    { id: "u1", role: "user", parts: [] },
+    { id: "a-silent", role: "assistant", parts: [] },
+  ]
+
+  it("finds a reply without words by the detail it left", () => {
+    const { finalResponse: _none, ...silent } = earlier as Extract<
+      TranscriptTimelineItem,
+      { kind: "completed-turn" }
+    >
+    expect(timelineHoldOf([silent], local)).toBe("question")
+    expect(
+      timelineHoldOf([{ ...silent, collapsed: { ...silent.collapsed, exists: true } }], local)
+    ).toBe("reply")
+  })
+
+  it("does not take another variant's reply for this one", () => {
+    expect(timelineHoldOf([earlier], local)).toBe("question")
+    expect(timelineHoldOf([], local)).toBe("nothing")
   })
 })

@@ -103,7 +103,11 @@ import { getDb } from "@/lib/db/schema"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import type { AppSettings, PendingApproval, StoredMessage } from "@cognia/agent-config-types"
+import type { UIMessage } from "ai"
+import { loggers } from "@cognia/logging"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { onHostExternalTurnEnded } from "@/lib/ai/agent/external/session/external-turn-events"
+import { extractPlainText } from "@/lib/chat/message-text"
 import { enqueueIngestJob } from "@/lib/twin/ingest/enqueue"
 import { registerTwinSource } from "@/lib/twin/ingest/source-registration"
 import { isTriggerEvent } from "@/lib/workflow/runtime/trigger-event"
@@ -224,7 +228,12 @@ interface TauriBridge {
   invoke(name: string, args: Record<string, unknown>): Promise<unknown>
 }
 
-let hostStateAuthority: { key: string; service: HostStateService } | null = null
+let hostStateAuthority: {
+  key: string
+  service: HostStateService
+  /** Stops titling the conversations whose turns external agents ran here. */
+  stopTitles: () => void
+} | null = null
 let hostStateProjection = Promise.resolve()
 const hostStateOwnerId = `brain-${crypto.randomUUID()}`
 const hostStateRuntimeDispatcher = createAgentRpcHostStateDispatcher()
@@ -1089,7 +1098,20 @@ async function importThreadHandoffSession(
 export async function stopHostStateAuthority(): Promise<void> {
   const authority = hostStateAuthority
   hostStateAuthority = null
+  authority?.stopTitles()
   await authority?.service.stop()
+}
+
+/** The Host names the conversations it holds; a paired page leaves their titles to it. */
+async function titleStoredTurn(
+  sessionId: string,
+  first?: { id: string; text: string }
+): Promise<void> {
+  try {
+    await hostStateAuthority?.service.titleStoredTurn(sessionId, first)
+  } catch (error) {
+    loggers.app.warn("a conversation is not titled", { sessionId, error })
+  }
 }
 
 async function resolveHostStateService(
@@ -1125,7 +1147,7 @@ async function resolveHostStateService(
   }
   const key = `${active.accountId}:${active.targetId}:${authoritativeHostId}:${authorization}`
   if (hostStateAuthority?.key === key) return hostStateAuthority.service
-  if (hostStateAuthority) await hostStateAuthority.service.stop()
+  await stopHostStateAuthority()
   // ADR-0253 §7: a member's brain finishes what a Host restart interrupted.
   const hostRestart =
     authorization === "person-partition"
@@ -1155,7 +1177,8 @@ async function resolveHostStateService(
     },
   })
   await service.start()
-  hostStateAuthority = { key, service }
+  const stopTitles = onHostExternalTurnEnded((sessionId) => void titleStoredTurn(sessionId))
+  hostStateAuthority = { key, service, stopTitles }
   return service
 }
 
@@ -4451,12 +4474,18 @@ async function externalAgentRunTurn(payload: Record<string, unknown>): Promise<{
   if (resetExternalSession !== undefined && typeof resetExternalSession !== "boolean") {
     throw new Error("external_agent_run_turn.resetExternalSession must be a boolean")
   }
-  const { parseRemoteRunAttachments, parseRemoteRunOrigin, startRemoteExternalRun } =
-    await import("@/lib/ai/agent/external/runtimes/remote/remote-run-service")
+  const [
+    { parseRemoteRunAttachments, parseRemoteRunOrigin, startRemoteExternalRun },
+    { parseRunRecord },
+  ] = await Promise.all([
+    import("@/lib/ai/agent/external/runtimes/remote/remote-run-service"),
+    import("@/lib/ai/agent/external/runtimes/remote/run-transcript"),
+  ])
   // Refs to images staged through the upload plane; the bytes are resolved
   // inside the run, against this run's own upload scopes and the caller.
   const attachments = parseRemoteRunAttachments(payload.attachments)
   const origin = parseRemoteRunOrigin(payload.origin)
+  const record = parseRunRecord(payload.record)
   const result = await startRemoteExternalRun({
     runId,
     chatSessionId,
@@ -4474,6 +4503,7 @@ async function externalAgentRunTurn(payload: Record<string, unknown>): Promise<{
     ...(cogniaModel !== undefined ? { cogniaModel } : {}),
     ...(attachments?.length ? { attachments } : {}),
     ...(origin ? { origin } : {}),
+    ...(record ? { record } : {}),
     callerDeviceId: payload.callerDeviceId as string | undefined,
     ownerTurn: payload.pairedReader === "owner",
     stamp: {
@@ -4485,6 +4515,12 @@ async function externalAgentRunTurn(payload: Record<string, unknown>): Promise<{
   if (!result.started) {
     return { started: false, refusal: { ...result.refusal, current: undefined } }
   }
+  const first = record?.messages.find((message) => message.role === "user")
+  if (first)
+    void titleStoredTurn(chatSessionId, {
+      id: first.id,
+      text: extractPlainText(first as UIMessage),
+    })
   return { started: true, runId: result.runId, agentId: result.agentId }
 }
 

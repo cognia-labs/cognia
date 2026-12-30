@@ -124,6 +124,20 @@ export function applyExternalAgentEventToParts(
   }
 }
 
+/** Whether a reply gives its reader something: text, or a rendered file. */
+export function hasVisibleReply(parts: readonly Part[]): boolean {
+  return parts.some((part) => {
+    const { type, text } = part as MutablePart
+    return type === "file" || (type === "text" && Boolean(text))
+  })
+}
+
+/** The reply's parts, with the agent's final answer where its events showed nothing to read. */
+export function withFinalAnswer(parts: readonly Part[], finalAnswer: string): Part[] {
+  if (hasVisibleReply(parts)) return parts as Part[]
+  return [...parts, { type: "text", text: finalAnswer, state: "done" } as Part]
+}
+
 function partFromAcpContentBlock(
   block: AcpContentBlock,
   meta: { externalArtifactId?: string; name?: string; complete?: boolean } = {}

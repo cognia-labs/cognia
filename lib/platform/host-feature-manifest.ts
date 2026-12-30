@@ -834,6 +834,10 @@ export function buildLocalHostFeatureManifest({
         // Host runs this service, and there any caller's word for its own
         // work is taken; a multi-user Host refuses the run plane itself.
         "external_agent_run_turn_origin",
+        // A capability marker: `external_agent_run_turn` accepts `record`, and
+        // a `steer` accepts `message`, so the Host keeps the turn in its own
+        // copy of the conversation (ADR-0090).
+        "external_agent_run_turn_record",
         // A capability marker: an active run publishes heartbeat frames on
         // `external-agent://session-event` (frame `seq` 0, which older
         // clients discard), so a client may treat their absence as lost

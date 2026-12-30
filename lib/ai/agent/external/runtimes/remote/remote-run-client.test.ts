@@ -1247,6 +1247,23 @@ describe("starting a turn", () => {
     }
   )
 
+  it("sends the record the page prepared", async () => {
+    reply = { started: true, runId: "run-1" }
+    const record = {
+      messages: [{ id: "q1", role: "user" as const, parts: [], metadata: {} }],
+      questionId: "q1",
+      reply: { messageId: "a1", metadata: {} },
+    }
+    await startRemoteExternalTurn({
+      runId: "run-1",
+      chatSessionId: "chat-1",
+      stamp,
+      prompt: "hi",
+      record,
+    })
+    expect(calls[0]?.payload).toHaveProperty("record", record)
+  })
+
   it("sends the stamp and the chat session", async () => {
     reply = { started: true, runId: "run-1", agentId: "eac_1" }
     await expect(
@@ -1858,6 +1875,42 @@ describe("remote native session facade", () => {
       code: "host-update-required",
     })
     expect(calls).toHaveLength(0)
+  })
+  it("gives a follow-up's row only to a Host that keeps the turn", async () => {
+    const row = {
+      id: "s1",
+      role: "user" as const,
+      parts: [{ type: "text" as const, text: "hello" }],
+      metadata: { createdAt: 1 },
+      local: "of the page",
+    }
+    const steered = async (markers: string[]) => {
+      restoreDeps?.()
+      restoreDeps = __setRemoteHostConfigDepsForTests({
+        hasLocalAuthority: () => false,
+        isRemoteHostActive: () => true,
+        activeHostFeatureManifest: () =>
+          ({
+            schemaVersion: 1,
+            features: {
+              "external-agent.host-configs": {
+                version: 1,
+                operations: ["external_agent_session_mutate", ...markers],
+              },
+            },
+          }) as HostFeatureManifest,
+      })
+      reply = { value: null }
+      await createRemoteSessionOperationsClient(target).steerSession("host", "native", "hello", row)
+      return [...calls, ...localCalls].at(-1)?.payload
+    }
+    expect(await steered([])).toHaveProperty("action", { operation: "steer", text: "hello" })
+    const { local: _local, ...sent } = row
+    expect(await steered(["external_agent_run_turn_record"])).toHaveProperty("action", {
+      operation: "steer",
+      text: "hello",
+      message: sent,
+    })
   })
   it("uses the same exact session and preserves turn fork boundaries through the mutation command", async () => {
     reply = { value: { id: "fork" } }

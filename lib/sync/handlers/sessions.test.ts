@@ -391,6 +391,41 @@ describe("syncSessions managed workspace boundary", () => {
     })
   })
 
+  // The Host's row moves with every turn it stores, and named no agent session:
+  // the next message started the agent without its memory.
+  it("keeps the agent session of this device's own lane, not one of a lane it left", async () => {
+    const engineSession = { engine: "external", agentId: "cfg-1", nativeId: "native-1" } as const
+    const lane = {
+      kind: "host",
+      configId: "cfg-1",
+      revision: "r1",
+      lifecycleGeneration: 1,
+    } as const
+    await getDb().sessions.bulkPut([
+      { id: "agent", title: "A", createdAt: 1, updatedAt: 10, runtimeRef: lane, engineSession },
+      {
+        id: "builtin",
+        title: "B",
+        createdAt: 1,
+        updatedAt: 10,
+        runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+        engineSession,
+      },
+    ])
+    await syncSessions(
+      transportFor(
+        ["agent", "builtin"].map((id) => ({ id, title: "Titled", createdAt: 1, updatedAt: 20 }))
+      ),
+      { since: 0 }
+    )
+    await expect(getDb().sessions.get("agent")).resolves.toMatchObject({
+      title: "Titled",
+      runtimeRef: lane,
+      engineSession,
+    })
+    expect(await getDb().sessions.get("builtin")).not.toHaveProperty("engineSession")
+  })
+
   it("never adopts an agent local to the source Host as this device's lane", async () => {
     await getDb().sessions.put({
       id: "mine",

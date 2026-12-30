@@ -52,6 +52,7 @@ import {
 } from "./remote-run-service"
 import { RunEnvironmentRefusedError } from "@/lib/sandbox/run-environment"
 import { resolveExternalAgentModels } from "../../session/session-models"
+import { agentFailure, type RunTranscript, type RunTranscriptEnd } from "./run-transcript"
 
 // Accepted means queued. Let the admitted Host-run preparation and placement
 // settle their microtasks before tests drive the mock agent's event channel.
@@ -1094,6 +1095,206 @@ describe("the run's images", () => {
       /attachments\[0\] must be \{ ref, name, mediaType \}/
     )
     expect(() => parseRemoteRunAttachments([{ ref: "", name: "a", mediaType: "x" }])).toThrow()
+  })
+})
+
+describe("the Host's copy of the turn", () => {
+  const turn = {
+    messages: [{ id: "q", role: "user" as const, parts: [{ type: "text" as const, text: "go" }] }],
+    questionId: "q",
+    reply: { messageId: "a", metadata: {} },
+  }
+  const asked = {
+    runId: "run-1",
+    chatSessionId: "chat-1",
+    stamp: STAMP,
+    prompt: "go",
+    callerDeviceId: "phone",
+  }
+
+  /** The service's side of `openRunTranscript`, and the order it uses it in. */
+  function keep(over: Partial<RunTranscript> = {}) {
+    const calls: string[] = []
+    const transcript = {
+      observe: jest.fn((event: ExternalAgentEvent) => void calls.push(`observe ${event.type}`)),
+      follow: jest.fn(async () => void calls.push("follow")),
+      settle: jest.fn(async (_end: RunTranscriptEnd) => void calls.push("settle")),
+      ...(over as object),
+    }
+    const openTranscript = jest.fn(async () => {
+      calls.push("open")
+      return transcript as RunTranscript
+    })
+    const undo = __setRemoteRunDepsForTests({
+      openTranscript: openTranscript as unknown as RemoteRunDeps["openTranscript"],
+      publish: async (_topic, payload) => {
+        const frame = payload as RemoteRunFrame
+        h.frames.push(frame)
+        if (frame.terminal) calls.push("terminal frame")
+      },
+    })
+    const previous = restore
+    restore = () => {
+      undo()
+      previous?.()
+    }
+    return { calls, transcript, openTranscript }
+  }
+
+  it("holds the question before the caller hears that the turn runs", async () => {
+    const { calls, openTranscript } = keep()
+
+    const receipt = await startRemoteExternalRunImpl({ ...asked, record: turn })
+
+    expect(receipt.started).toBe(true)
+    expect(calls).toEqual(["open"])
+    expect(openTranscript).toHaveBeenCalledWith(
+      expect.objectContaining({ chatSessionId: "chat-1", agentId: "eac_1", record: turn })
+    )
+  })
+
+  it("holds the reply before the caller hears that the turn ended", async () => {
+    const { calls, transcript } = keep()
+    await startRemoteExternalRun({ ...asked, record: turn })
+
+    h.emit(evt({ type: "message_delta", sessionId: "native-1" }))
+    h.finish({
+      success: true,
+      sessionId: "native-1",
+      finalResponse: "Done",
+      tokenUsage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 },
+    })
+    await flush()
+
+    expect(calls).toEqual(["open", "observe message_delta", "settle", "terminal frame"])
+    expect(transcript.settle).toHaveBeenCalledWith({
+      outcome: "completed",
+      finalResponse: "Done",
+      tokenUsage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 },
+      externalSessionId: "native-1",
+      executionRunId: "personal-run",
+    })
+  })
+
+  it("holds why a turn failed", async () => {
+    const { transcript } = keep()
+    await startRemoteExternalRun({ ...asked, record: turn })
+
+    h.fail("the agent exited")
+    await flush()
+
+    expect(transcript.settle).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: agentFailure("the agent exited") })
+    )
+  })
+
+  it("holds that a turn was refused its place", async () => {
+    const { transcript } = keep()
+    const undo = __setRemoteRunDepsForTests({
+      placeRun: async () => {
+        throw new RunEnvironmentRefusedError("size_class_unknown", "No such size.")
+      },
+    })
+    await startRemoteExternalRun({ ...asked, record: turn })
+    await flush()
+    undo()
+
+    const [end] = transcript.settle.mock.calls[0]
+    expect(end.outcome).toMatchObject({ code: "runPlaceRefused" })
+  })
+
+  it("holds that a turn was stopped", async () => {
+    const { transcript } = keep()
+    await startRemoteExternalRun({ ...asked, record: turn })
+
+    await cancelRemoteExternalRun("run-1", "phone")
+    h.fail("aborted")
+    await flush()
+
+    expect(transcript.settle).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: "cancelled" })
+    )
+  })
+
+  it("runs the turn and ends it when its copy cannot be written", async () => {
+    keep({ settle: jest.fn(async () => Promise.reject(new Error("disk full"))) })
+    await startRemoteExternalRun({ ...asked, record: turn })
+    h.finish({ success: true, sessionId: "native-1", finalResponse: "Done" })
+    await flush()
+    expect(h.frames.at(-1)).toMatchObject({ terminal: "completed", finalResponse: "Done" })
+
+    __setRemoteRunDepsForTests({
+      openTranscript: async () => Promise.reject(new Error("disk full")),
+    })
+    const receipt = await startRemoteExternalRun({ ...asked, runId: "run-2", record: turn })
+    expect(receipt.started).toBe(true)
+    expect(h.manager.executed).toHaveLength(2)
+  })
+
+  // A page that reads the conversation from this Host found no trace of them.
+  it("keeps the turns the agent starts by itself afterwards", async () => {
+    keep()
+    const listeners = new Set<(event: ExternalAgentEvent) => void>()
+    h.manager.addEventListener = jest.fn((_id, listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    })
+    const kept: Array<[string, string]> = []
+    const undo = __setRemoteRunDepsForTests({
+      openAgentTurnKeeper: async ({ chatSessionId }) => {
+        return async (event) => {
+          if (event.type === "error") throw new Error("disk full")
+          kept.push([chatSessionId, event.type])
+        }
+      },
+    })
+    const emit = async (event: Partial<ExternalAgentEvent>) => {
+      for (const listener of [...listeners]) listener(evt(event as never))
+      await flush()
+    }
+    const mine = { sessionId: "native-1", delivery: "out_of_band" as const }
+
+    // Without a record there is no copy to add them to.
+    await startRemoteExternalRun(asked)
+    h.emit(evt({ type: "message_delta", sessionId: "native-1" }))
+    h.finish({ success: true, sessionId: "native-1", finalResponse: "Done" })
+    await flush()
+    await emit({ type: "session_start", ...mine })
+    expect(kept).toEqual([])
+
+    await startRemoteExternalRun({ ...asked, runId: "run-2", record: turn })
+    h.emit(evt({ type: "message_delta", sessionId: "native-1" }))
+    h.finish({ success: true, sessionId: "native-1", finalResponse: "Done" })
+    await flush()
+    await emit({ type: "session_start", ...mine })
+    await emit({ type: "session_start", ...mine, sessionId: "child" })
+    await emit({ type: "message_delta", sessionId: "native-1" })
+    await emit({ type: "error", ...mine })
+    await emit({ type: "done", ...mine })
+    expect(kept).toEqual([
+      ["chat-1", "session_start"],
+      ["chat-1", "done"],
+    ])
+    undo()
+  })
+
+  it("keeps nothing for a caller that sends no record", async () => {
+    const { openTranscript } = keep()
+
+    await startRemoteExternalRun(asked)
+
+    expect(openTranscript).not.toHaveBeenCalled()
+  })
+
+  // A page that lost the answer sends the turn again, with what it holds by then.
+  it("takes the same turn with other messages for the same request", async () => {
+    keep()
+    const first = await startRemoteExternalRun({ ...asked, record: turn })
+
+    await expect(
+      startRemoteExternalRun({ ...asked, record: { ...turn, messages: [] } })
+    ).resolves.toEqual(first)
+    expect(h.manager.executed).toHaveLength(1)
   })
 })
 
@@ -2438,6 +2639,53 @@ describe("owned remote session operations", () => {
       false
     )
     expect(h.manager.steerSession).toHaveBeenCalledWith("eac_1", "native-1", "Continue")
+  })
+  describe("a follow-up the caller shows", () => {
+    const message = { id: "s-1", role: "user", parts: [{ type: "text", text: "Continue" }] }
+    const steer = (over = {}) =>
+      executeRemoteSessionOperation(
+        {
+          ...target,
+          requestId: "steer",
+          action: { operation: "steer", text: "Continue", message, ...over },
+        },
+        false
+      )
+    const running = async (follow: jest.Mock) => {
+      __setRemoteRunDepsForTests({
+        openTranscript: async () => ({
+          observe: () => undefined,
+          follow,
+          settle: async () => undefined,
+        }),
+      })
+      await startRemoteExternalRun({
+        runId: "run-1",
+        chatSessionId: target.chatSessionId,
+        stamp: STAMP,
+        prompt: "go",
+        externalSessionId: target.externalSessionId,
+        callerDeviceId: "phone",
+        record: { messages: [], questionId: "q", reply: { messageId: "a", metadata: {} } },
+      })
+    }
+
+    it("is kept with the turn that took it", async () => {
+      const follow = jest.fn(async () => undefined)
+      await running(follow)
+
+      await steer()
+
+      expect(follow).toHaveBeenCalledWith(message)
+    })
+
+    it("counts as delivered although it cannot be kept", async () => {
+      await running(jest.fn(async () => Promise.reject(new Error("disk full"))))
+
+      await expect(steer()).resolves.toBeDefined()
+      await expect(steer({ message: { id: 1 } })).resolves.toBeDefined()
+      expect(h.manager.steerSession).toHaveBeenCalledTimes(2)
+    })
   })
   it("accepts shell promptly, keeps approval on its own watch, and publishes the awaited result", async () => {
     const result = { output: "ok", exitCode: 0, cancelled: false, truncated: false }

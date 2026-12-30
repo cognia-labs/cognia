@@ -84,6 +84,12 @@ import {
   callHostConfigCommandAtOrigin,
 } from "./remote-host-configs"
 import { registerPairedExternalRunStop } from "./paired-run-stops"
+import {
+  hostKeepsRunRecords,
+  toRunRecordMessage,
+  type RunRecord,
+  type RunRecordMessage,
+} from "./run-record"
 
 export { EXTERNAL_RUN_EVENT_TOPIC }
 export type {
@@ -1699,6 +1705,8 @@ export async function startRemoteExternalTurn(input: {
    * person wait.
    */
   executionOrigin?: ExecutionOrigin
+  /** Lets the Host keep the turn. Built only for a Host that takes it (`prepareRunRecord`). */
+  record?: RunRecord
 }): Promise<RemoteTurnStart> {
   const origin = input.origin ?? runOrigins.get(input.runId)?.origin ?? captureTaskWorkspaceOrigin()
   const pin = runOrigins.get(input.runId)
@@ -1751,6 +1759,7 @@ export async function startRemoteExternalTurn(input: {
       ...(input.executionOrigin && hostSupportsOriginTurns()
         ? { origin: input.executionOrigin }
         : {}),
+      ...(input.record ? { record: input.record } : {}),
     },
     origin,
     pin ? await pin.target : undefined
@@ -1913,8 +1922,15 @@ export type RemoteSessionOperationsClient = Pick<
   | "executeSessionShell"
   | "abortSessionShell"
   | "cancel"
-  | "steerSession"
->
+> & {
+  /** `message` is the row the page shows for `text`: the Host keeps it with the turn. */
+  steerSession(
+    agentId: string,
+    sessionId: string | undefined,
+    text: string,
+    message?: RunRecordMessage
+  ): Promise<void>
+}
 
 export async function callRemoteSessionOperation<T>(
   target: RemoteSessionTarget,
@@ -2083,9 +2099,13 @@ export function createRemoteSessionOperationsClient(
     exportSessionHtml: (a, s) => call(a, s, { operation: "exportHtml" }),
     abortSessionShell: (a, s) => call(a, s, { operation: "abortShell" }),
     cancel: (a, s) => call(a, s, { operation: "cancel" }),
-    steerSession: (a, s, text) =>
+    steerSession: (a, s, text, message) =>
       s
-        ? call(a, s, { operation: "steer", text })
+        ? call(a, s, {
+            operation: "steer",
+            text,
+            ...(message && hostKeepsRunRecords() ? { message: toRunRecordMessage(message) } : {}),
+          })
         : Promise.reject(new Error("A native session id is required for steering")),
     executeSessionShell: async (a, s, command, options) => {
       if (!sameTaskWorkspaceOrigin(origin, captureTaskWorkspaceOrigin()))

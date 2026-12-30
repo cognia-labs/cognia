@@ -130,6 +130,7 @@ const mockHostStateService = {
   submit: jest.fn().mockResolvedValue({ protocolVersion: 1, receipts: [] }),
   status: jest.fn().mockReturnValue({ protocolVersion: 1, hostSeq: 0 }),
   projectRuntimeEnvelope: jest.fn().mockResolvedValue(undefined),
+  titleStoredTurn: jest.fn().mockResolvedValue(undefined),
 }
 const mockCreateHostStateService = jest.fn((_options: unknown) => mockHostStateService)
 jest.mock("@/lib/sync/host-state-service", () => ({
@@ -4065,6 +4066,78 @@ describe("external_agent_run_turn: the turn's origin", () => {
       dispatchCommand("external_agent_run_turn", { ...base, origin: "operator" })
     ).rejects.toThrow('external_agent_run_turn.origin must be "person" or "derived"')
     expect(remoteRunStartMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("external_agent_run_turn: the Host's copy of the turn", () => {
+  const row = (id: string, role: string, text: string) => ({
+    id,
+    role,
+    parts: [{ type: "text", text }],
+    metadata: { createdAt: 1 },
+  })
+  const record = {
+    messages: [row("a0", "assistant", "welcome"), row("q1", "user", "Fix the build")],
+    questionId: "q1",
+    reply: { messageId: "a1", metadata: { run: { providerId: "external" } } },
+  }
+  const base = {
+    runId: "run",
+    chatSessionId: "chat",
+    prompt: "wrapped: Fix the build",
+    stamp: { configId: "cfg", revision: "rev", lifecycleGeneration: 1 },
+  }
+  const { titleStoredTurn } = mockHostStateService
+  beforeEach(async () => {
+    remoteRunStartMock.mockClear()
+    await dispatchCommand("host_state_status", {
+      protocolVersion: 1,
+      accountId: "local-default",
+      callerAccountId: "local-default",
+      runtimeTargetId: "target-a",
+      authoritativeHostId: "host-a",
+    })
+    titleStoredTurn.mockReset().mockResolvedValue(undefined)
+  })
+
+  it("is kept from the record the page sent, and titled by its first message", async () => {
+    await dispatchCommand("external_agent_run_turn", { ...base, record })
+    expect(remoteRunStartMock.mock.calls[0][0]).toHaveProperty("record", record)
+    expect(titleStoredTurn.mock.calls).toEqual([["chat", { id: "q1", text: "Fix the build" }]])
+  })
+
+  it("is not kept, nor titled, without one", async () => {
+    await dispatchCommand("external_agent_run_turn", base)
+    expect(remoteRunStartMock.mock.calls[0][0]).not.toHaveProperty("record")
+    expect(titleStoredTurn).not.toHaveBeenCalled()
+  })
+
+  it("is refused with a record that is none, before anything runs", async () => {
+    await expect(
+      dispatchCommand("external_agent_run_turn", { ...base, record: { messages: "all" } })
+    ).rejects.toThrow()
+    expect(remoteRunStartMock).not.toHaveBeenCalled()
+  })
+
+  it("leaves a turn the Host refused untitled", async () => {
+    remoteRunStartMock.mockResolvedValueOnce({
+      started: false,
+      refusal: { kind: "config", reason: "unknown-config" },
+    } as never)
+    await dispatchCommand("external_agent_run_turn", { ...base, record })
+    expect(titleStoredTurn).not.toHaveBeenCalled()
+  })
+
+  it("gives a conversation its title when its turn ends, for as long as this process is its Host", async () => {
+    const { emitHostExternalTurnEnded } =
+      await import("@/lib/ai/agent/external/session/external-turn-events")
+    titleStoredTurn.mockRejectedValueOnce(new Error("no model"))
+    emitHostExternalTurnEnded("chat")
+    expect(titleStoredTurn.mock.calls).toEqual([["chat", undefined]])
+
+    await stopHostStateAuthority()
+    emitHostExternalTurnEnded("chat")
+    expect(titleStoredTurn).toHaveBeenCalledTimes(1)
   })
 })
 

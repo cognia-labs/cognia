@@ -658,6 +658,15 @@ jest.mock("@/lib/agent/ensure-external-agent-ready", () => ({
   ensureExternalAgentReady: (...args: unknown[]) => ensureExternalAgentReadyMock(...args),
 }))
 
+const mockRemoteOperationsClient = jest.fn(
+  jest.requireActual<typeof import("@/lib/ai/agent/external/runtimes/remote/remote-run-client")>(
+    "@/lib/ai/agent/external/runtimes/remote/remote-run-client"
+  ).createRemoteSessionOperationsClient
+)
+jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-client", () => ({
+  ...jest.requireActual("@/lib/ai/agent/external/runtimes/remote/remote-run-client"),
+  createRemoteSessionOperationsClient: (target: never) => mockRemoteOperationsClient(target),
+}))
 jest.mock("@/lib/ai/agent/external/manager", () => ({
   executeOnExternalAgent: (...a: unknown[]) => executeOnExternalAgentMock(...(a as [])),
   getExternalAgentManager: () => ({
@@ -729,6 +738,7 @@ jest.mock("@/lib/ai/agent/external/session/event-to-parts", () => {
     typeof import("@/lib/ai/agent/external/session/event-to-parts")
   >("@/lib/ai/agent/external/session/event-to-parts")
   return {
+    ...actual,
     applyExternalAgentEventToParts: (parts: unknown, event: unknown, options?: unknown) => {
       const type = (event as { type?: string } | undefined)?.type
       // Delegate to the real projection so the inlineQuestions gate and the
@@ -1264,6 +1274,7 @@ import {
   clearSubagentApprovalRoute,
   registerSubagentApprovalRoute,
 } from "@/lib/ai/agent/execution/delegation/subagent-approval-routes"
+import { agentTurnId } from "@/lib/ai/agent/external/session/agent-turn"
 import { answerChatApproval, stopChatTurn } from "./chat-control-bridge"
 import {
   AgentExecutionHandleProvider,
@@ -6541,6 +6552,8 @@ describe("useAgentChat — actions", () => {
         true
       )
       expect(messages.some((message) => message.parts.some((part) => part.text === "x"))).toBe(true)
+      // The name a Host that keeps this turn too gives it.
+      expect(messages.at(-1)).toHaveProperty("id", agentTurnId({ ...base, type: "session_start" }))
     })
     expect(rendererToolHostPauseMock).not.toHaveBeenCalled()
   })
@@ -14502,6 +14515,55 @@ describe("precise external steering ownership", () => {
         ])
       )
       expect(executeOnExternalAgentMock).not.toHaveBeenCalled()
+    } finally {
+      setSessionExternalLane("sess-1", null)
+      unmount()
+    }
+  })
+  it("gives a paired Host the row the page shows for the follow-up", async () => {
+    const { setSessionExternalLane } = await import("@/lib/chat/steer-runtime")
+    const steerSession = jest.fn(async (..._args: unknown[]) => {})
+    mockRemoteOperationsClient.mockReturnValueOnce({
+      getSessionOperationCapabilities: async () => ({ steering: "supported" }),
+      steerSession,
+    } as unknown as ReturnType<typeof mockRemoteOperationsClient>)
+    const host = { configId: "ext-1", revision: "r1", lifecycleGeneration: 1 }
+    useAgentRuntimeStore
+      .getState()
+      .rememberSessionChoices([{ id: "sess-1", runtimeRef: { kind: "host", ...host } }])
+    useAgentRuntimeStore
+      .getState()
+      .setSessionExternalLink("sess-1", { agentId: "ext-1", sessionId: "native", host })
+    getSessionMock.mockResolvedValue({
+      id: "sess-1",
+      runtimeRef: { kind: "host", ...host },
+      engineSession: {
+        engine: "external",
+        agentId: "ext-1",
+        nativeId: "native",
+        personalVisibilityDigest: EMPTY_VISIBILITY_DIGEST,
+      },
+    })
+    setSessionExternalLane("sess-1", "ext-1")
+    const { result, unmount } = renderHook(() => useAgentChat())
+    await flush()
+    // The background watch finds no Host here and says so on the session.
+    chatState.status = "streaming"
+    try {
+      await act(async () => {
+        await expect(result.current.send("Use Vitest")).resolves.toBe(true)
+      })
+      expect(steerSession).toHaveBeenCalledWith(
+        "ext-1",
+        "native",
+        "Use Vitest",
+        expect.objectContaining({
+          id: expect.any(String),
+          role: "user",
+          parts: [{ type: "text", text: "Use Vitest" }],
+        })
+      )
+      expect(steerExternalSessionMock).not.toHaveBeenCalled()
     } finally {
       setSessionExternalLane("sess-1", null)
       unmount()
