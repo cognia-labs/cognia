@@ -165,7 +165,7 @@ test("new structured presets keep native launch fields and persist configured ag
 
   // The control the rows above must not have, where an agent does need it.
   const networkPicker = await openPicker(page)
-  await networkPicker.getByTestId("preset-pick-opencode-remote").click()
+  await networkPicker.getByTestId("preset-pick-opencode-v2-service").click()
   const networkEditor = page.getByTestId(/^agent-editor-(dialog|drawer)$/)
   await expect(networkEditor.getByLabel("Endpoint URL", { exact: true })).toBeVisible()
   await networkEditor.getByRole("button", { name: "Cancel", exact: true }).click()
