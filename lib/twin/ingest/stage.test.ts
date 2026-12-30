@@ -7,6 +7,7 @@
  */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { File as NodeFile } from "node:buffer"
 import JSZip from "jszip"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import {
@@ -151,6 +152,19 @@ describe("stageFile", () => {
       origin: "file",
     })
     expect(await listTwinSourcesByTwin(TWIN)).toHaveLength(0)
+  })
+
+  it("reads a file where there is no FileReader, as in a server Host", async () => {
+    const browserReader = globalThis.FileReader
+    Reflect.deleteProperty(globalThis, "FileReader")
+    try {
+      const file = new NodeFile(["\uFEFFFrom a phone"], "notes.txt") as unknown as File
+      const { staged, error } = await stageFile(file, TWIN)
+      expect(error).toBeUndefined()
+      expect(staged.map((source) => source.text)).toEqual(["From a phone"])
+    } finally {
+      globalThis.FileReader = browserReader
+    }
   })
 
   it("flags unknown extensions", async () => {

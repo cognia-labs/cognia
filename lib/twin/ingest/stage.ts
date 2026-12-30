@@ -59,6 +59,7 @@ import {
 } from "@/lib/retrieval/ingest/importers/chat-export/wechat"
 import { parseGitRepo } from "@/lib/retrieval/ingest/importers/code-repo/git-repo"
 import { BINARY_TWIN_FORMATS, detectSourceFormat } from "@/lib/retrieval/ingest/dispatch"
+import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
 import { fetchUrlAsRawSource } from "@/lib/twin/ingest/url-fetcher"
 import { throwIfRequestAborted } from "@/lib/network/request-abort"
 import {
@@ -270,30 +271,6 @@ function stagedFromRaws(
   }))
 }
 
-async function readFileAsText(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const result = reader.result
-      resolve(typeof result === "string" ? result : "")
-    }
-    reader.onerror = () => reject(reader.error ?? new Error("FileReader failed"))
-    reader.readAsText(file)
-  })
-}
-
-async function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const result = reader.result
-      resolve(result instanceof ArrayBuffer ? result : new ArrayBuffer(0))
-    }
-    reader.onerror = () => reject(reader.error ?? new Error("FileReader failed"))
-    reader.readAsArrayBuffer(file)
-  })
-}
-
 // ---------------------------------------------------------------------------
 // Stage: file
 // ---------------------------------------------------------------------------
@@ -316,7 +293,7 @@ export async function stageFile(file: File, twinId: string): Promise<StageResult
   if (BINARY_TWIN_FORMATS.has(detected)) {
     let buffer: ArrayBuffer
     try {
-      buffer = await readFileAsArrayBuffer(file)
+      buffer = await readBlobAsArrayBuffer(file)
       // The admission an attachment upload gets, before any parser runs.
       inspectUploadContent({
         name: file.name,
@@ -370,7 +347,7 @@ export async function stageFile(file: File, twinId: string): Promise<StageResult
     return fail("formatUnsupported", { format: detected })
   }
 
-  const text = await readFileAsText(file)
+  const text = new TextDecoder().decode(await readBlobAsArrayBuffer(file))
   if (!text.trim()) return fail("fileEmpty")
 
   // JSON files: detect chat-export shape and dispatch to the right importer.
