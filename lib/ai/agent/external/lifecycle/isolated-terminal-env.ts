@@ -35,7 +35,10 @@ export async function resolveIsolatedTerminalEnv(
     kind: "isolated",
     env: {
       ...Object.fromEntries(
-        Object.entries(rule.env).map(([key, directory]) => [key, `${base}${separator}${directory}`])
+        Object.entries(rule.env).map(([key, directory]) => [
+          key,
+          [base, ...directory.split("/")].join(separator),
+        ])
       ),
       ...rule.setEnv,
     },

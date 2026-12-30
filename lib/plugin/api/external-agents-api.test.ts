@@ -78,9 +78,10 @@ beforeEach(() => {
   jest.clearAllMocks()
   resetPermissionGuard()
   state().reset()
-  mockService.createConfig.mockImplementation(async (input: CreateExternalAgentInput) =>
-    state().addAgent(input)
-  )
+  mockService.createConfig.mockImplementation(async (input: CreateExternalAgentInput) => ({
+    id: state().addAgent(input),
+    activation: { state: "active" },
+  }))
   mockService.updateConfig.mockImplementation(async (id: string, patch: object) =>
     state().updateAgent(id, patch)
   )
@@ -174,12 +175,6 @@ describe("projection never carries a secret", () => {
       name: "Leaky",
       description: "legacy config",
       transport: "http",
-      process: {
-        command: "agent",
-        args: ["--api-key", SECRETS[6], "--model", "opus", `--token=${SECRETS[7]}`, "-v"],
-        cwd: "/work",
-        env: { OPENAI_API_KEY: SECRETS[3], PLAIN_FLAG: "1" },
-      },
       network: {
         endpoint: `https://user:${SECRETS[8]}@agents.example.com/rpc?token=${SECRETS[9]}&mode=fast`,
         apiKey: SECRETS[0],
@@ -189,6 +184,16 @@ describe("projection never carries a secret", () => {
       },
       metadata: { preset: "claude-code", serverPassword: SECRETS[5], createdByPluginId: "other" },
       tags: ["work"],
+    })
+    // A row saved before the launch and the address excluded each other.
+    state().replaceAgentConfig(id, {
+      ...state().getAgent(id)!,
+      process: {
+        command: "agent",
+        args: ["--api-key", SECRETS[6], "--model", "opus", `--token=${SECRETS[7]}`, "-v"],
+        cwd: "/work",
+        env: { OPENAI_API_KEY: SECRETS[3], PLAIN_FLAG: "1" },
+      },
     })
     state().patchLifecycle(id, {
       credentialRefs: { bearerToken: `${id}:bearerToken` },
@@ -214,8 +219,7 @@ describe("projection never carries a secret", () => {
       transport: "http",
       presetId: "claude-code",
       createdByPluginId: "other",
-      // A CLI that documents no home has nothing to isolate.
-      stateIsolation: "shared",
+      stateIsolation: "isolated",
       process: {
         command: "agent",
         args: [

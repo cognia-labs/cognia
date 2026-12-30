@@ -28,7 +28,7 @@ jest.mock("@/lib/ai/agent/external/runtimes/acp/acp-dynamic-mcp-controller", () 
 }))
 
 const agentsInManager = new Map<string, FakeInstance>()
-const addAgentMock = jest.fn(async (config: ExternalAgentConfig) => {
+const addAgentMock = jest.fn(async (config: ExternalAgentConfig, _options?: unknown) => {
   const inst: FakeInstance = {
     config,
     connectionStatus: "disconnected",
@@ -65,11 +65,29 @@ jest.mock("@/lib/ai/agent/external/manager", () => ({
 
 const getBlockReasonMock = jest.fn<string | null, [ExternalAgentConfig]>(() => null)
 const isExecutableMock = jest.fn(() => true)
-const isSupportedMock = jest.fn((p: string) => p === "acp" || p === "opencode")
 jest.mock("@/lib/ai/agent/external/config/config-normalizer", () => ({
   getExternalAgentExecutionBlockReason: (c: ExternalAgentConfig) => getBlockReasonMock(c),
   isExternalAgentExecutable: () => isExecutableMock(),
-  isSupportedExternalAgentProtocol: (p: string) => isSupportedMock(p),
+}))
+
+// Stands in for the lifecycle service: registers a config the way it does, with
+// the manager that is current when it is asked.
+const restoreMock = jest.fn(async (id: string) => {
+  const config = storeState.getAgent(id)
+  if (!config?.enabled) return undefined
+  if (config.protocol.includes(":") && !hasMock(config.protocol)) {
+    return { status: "blocked", reasonCode: "adapter_unavailable" }
+  }
+  const manager = currentManager as typeof fakeManager
+  if (!manager.getAgent(id)) await manager.addAgent(config, { connect: false })
+  return { status: "ready" }
+})
+const resumeRemovalsMock = jest.fn(async () => {})
+jest.mock("@/lib/ai/agent/external/lifecycle/service", () => ({
+  getExternalAgentLifecycleService: async () => ({
+    restore: restoreMock,
+    resumeRemovals: resumeRemovalsMock,
+  }),
 }))
 
 const hasMock = jest.fn<boolean, [string]>(() => false)
@@ -88,6 +106,8 @@ const setStateMock = jest.fn()
 let storeState: {
   autoConnectOnStartup: boolean
   getAllAgents: () => ExternalAgentConfig[]
+  getAgent: (id: string) => ExternalAgentConfig | undefined
+  pendingRemovals: Record<string, unknown>
   setConnectionStatus: (id: string, status: string) => void
 }
 jest.mock("@/stores/agent/external-agent-store", () => ({
@@ -126,12 +146,13 @@ beforeEach(() => {
   registryListener = null
   lifecycleListener = null
   hasMock.mockReturnValue(false)
-  isSupportedMock.mockImplementation((p: string) => p === "acp" || p === "opencode")
   isExecutableMock.mockReturnValue(true)
   getBlockReasonMock.mockReturnValue(null)
   storeState = {
     autoConnectOnStartup: true,
     getAllAgents: () => [],
+    getAgent: (id) => storeState.getAllAgents().find((agent) => agent.id === id),
+    pendingRemovals: {},
     setConnectionStatus: setConnectionStatusMock,
   }
 })
@@ -182,7 +203,7 @@ describe("ExternalAgentInitializer", () => {
     // answers with a new, empty manager. StrictMode's second effect run with
     // the swap in the cleanup between is the same sequence.
     const replacementAgents = new Map<string, FakeInstance>()
-    const replacementAdd = jest.fn(async (config: ExternalAgentConfig) => {
+    const replacementAdd = jest.fn(async (config: ExternalAgentConfig, _options?: unknown) => {
       const inst: FakeInstance = {
         config,
         connectionStatus: "disconnected",
@@ -351,6 +372,32 @@ describe("ExternalAgentInitializer", () => {
       lifecycleListener?.({ agentId: "a1", connectionStatus: "error" })
     })
     expect(setConnectionStatusMock).toHaveBeenLastCalledWith("a1", "error")
+  })
+
+  it("keeps no status of an agent whose deletion is still being cleaned up", async () => {
+    storeState.pendingRemovals = { a1: { configId: "a1" } }
+    await act(async () => {
+      render(<ExternalAgentInitializer />)
+    })
+    lifecycleListener?.({ agentId: "a1", connectionStatus: "disconnected" })
+    expect(setConnectionStatusMock).not.toHaveBeenCalled()
+  })
+
+  it("continues deletions an earlier session left unfinished, with no agent left", async () => {
+    storeState.pendingRemovals = { a1: { configId: "a1" } }
+    await act(async () => {
+      render(<ExternalAgentInitializer />)
+    })
+    await waitFor(() => expect(resumeRemovalsMock).toHaveBeenCalledTimes(1))
+  })
+
+  it("does not register an agent that is switched off", async () => {
+    storeState.getAllAgents = () => [makeAgent({ enabled: false })]
+    await act(async () => {
+      render(<ExternalAgentInitializer />)
+    })
+    await waitFor(() => expect(setConnectionStatusMock).toHaveBeenCalledWith("a1", "disconnected"))
+    expect(addAgentMock).not.toHaveBeenCalled()
   })
 
   it("stops projecting once unmounted", async () => {

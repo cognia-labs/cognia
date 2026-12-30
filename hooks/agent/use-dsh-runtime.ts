@@ -9,6 +9,7 @@ import {
 import {
   buildDshChannelManifest,
   doctorDshRuntime,
+  parseDshManifest,
   type DshDoctorReport,
   type DshRecoveryInfo,
 } from "@cognia/agent-dsh/install"
@@ -84,30 +85,9 @@ export interface UseDshRuntimeResult {
   recover: (target: DshRecoveryTarget) => Promise<void>
 }
 
-/**
- * A runtime is "installed" when doctor had a manifest to judge.
- *
- * `channel-malformed` is what doctor returns when nothing is installed at all,
- * so its absence means a runtime exists even if otherwise unhealthy — which is
- * what decides whether the UI offers Install or Reinstall.
- */
-function isInstalled(report: DshDoctorReport | undefined): boolean | undefined {
-  if (!report) return undefined
-  return !report.findings.some((finding) => finding.code === "channel-malformed")
-}
-
 /** Turn host facts into a verdict using the shared policy. */
 function verdictFrom(facts: DshHostFacts, profileId: DshProfileId): DshDoctorReport {
-  let manifest: unknown = null
-  if (facts.manifestJson) {
-    try {
-      manifest = JSON.parse(facts.manifestJson)
-    } catch {
-      // Leave it null; the schema check reports `channel-malformed`.
-      manifest = null
-    }
-  }
-  return doctorDshRuntime(manifest, facts, profileId)
+  return doctorDshRuntime(parseDshManifest(facts.manifestJson), facts, profileId)
 }
 
 export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
@@ -315,7 +295,9 @@ export function useDshRuntime(profileId: DshProfileId): UseDshRuntimeResult {
     report,
     busy,
     error,
-    installed: isInstalled(report),
+    // A manifest this build cannot use (written by another version of Cognia)
+    // still belongs to an installation, which can be repaired and removed.
+    installed: current?.facts ? Boolean(current.facts.manifestJson) : undefined,
     hasDurableData,
     referencingAgentCount,
     recovery,

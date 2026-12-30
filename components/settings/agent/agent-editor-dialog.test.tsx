@@ -109,22 +109,11 @@ jest.mock("@/lib/subscription/core/hooks", () => ({
   })),
 }))
 
-jest.mock("@/lib/ai/agent/external/lifecycle/service", () => {
-  const clearCredentialSlot = jest.fn(async () => undefined)
-  return {
-    __clearCredentialSlot: clearCredentialSlot,
-    getExternalAgentLifecycleService: jest.fn(async () => ({ clearCredentialSlot })),
-  }
-})
-
 import { toast } from "@/components/ui/sonner"
 import { useIsMobile } from "@/hooks/ui/use-mobile"
 import { isTauri } from "@/lib/platform/detect"
 import { useAccounts } from "@/lib/subscription/core/hooks"
-import * as lifecycleModule from "@/lib/ai/agent/external/lifecycle/service"
 
-const clearCredentialSlotMock = (lifecycleModule as unknown as { __clearCredentialSlot: jest.Mock })
-  .__clearCredentialSlot
 const useIsMobileMock = useIsMobile as jest.Mock
 const isTauriMock = isTauri as jest.Mock
 const useAccountsMock = useAccounts as jest.Mock
@@ -132,7 +121,6 @@ const toastErrorMock = toast.error as jest.Mock
 
 beforeEach(() => {
   mockExtraAgents = []
-  clearCredentialSlotMock.mockClear()
   toastErrorMock.mockClear()
   useIsMobileMock.mockReturnValue(false)
   isTauriMock.mockReturnValue(false)
@@ -1434,11 +1422,10 @@ describe("AgentEditorDialog", () => {
         // and slot removal travels atomically with the edit payload (A12).
         expect(input.metadata).not.toHaveProperty("serverPassword")
         expect(input.clearCredentialSlots).toEqual(["serverPassword"])
-        expect(clearCredentialSlotMock).not.toHaveBeenCalled()
       })
     })
 
-    it("does not remove anything when the save fails", async () => {
+    it("stays open for another try when the save fails", async () => {
       await withAgent(opencodeV2, async () => {
         const onSave = jest.fn().mockResolvedValue(false)
         render(
@@ -1452,7 +1439,6 @@ describe("AgentEditorDialog", () => {
         await userEvent.click(screen.getByRole("button", { name: /remove saved value/i }))
         await userEvent.click(screen.getByRole("button", { name: /^save$/i }))
         await waitFor(() => expect(screen.getByRole("button", { name: /^save$/i })).toBeEnabled())
-        expect(clearCredentialSlotMock).not.toHaveBeenCalled()
       })
     })
 
@@ -1477,7 +1463,6 @@ describe("AgentEditorDialog", () => {
         )
         expect(onSave.mock.calls[0][0].clearCredentialSlots).toBeUndefined()
         await waitFor(() => expect(onSave).toHaveBeenCalled())
-        expect(clearCredentialSlotMock).not.toHaveBeenCalled()
       })
     })
 
@@ -1492,6 +1477,73 @@ describe("AgentEditorDialog", () => {
           />
         )
         expect(screen.getByTestId("opencode-v2-server-password-not-saved")).toBeInTheDocument()
+      })
+    })
+  })
+
+  // EA05: port, model and address of the old side stayed in the saved config.
+  describe("moving OpenCode between a server at an address and one Cognia starts", () => {
+    const remote = {
+      protocol: "opencode",
+      transport: "sse",
+      process: undefined,
+      network: { endpoint: "https://remote.example" },
+      metadata: {
+        preset: "opencode-server",
+        autoSpawnServer: false,
+        port: 9000,
+        hostname: "remote.example",
+        serverUsername: "ops",
+        model: "a/b",
+      },
+      credentialRefs: { serverPassword: "ref-1" },
+    }
+    const open = (onSave: jest.Mock) =>
+      render(
+        <AgentEditorDialog open editingAgentId="agent-1" onOpenChange={jest.fn()} onSave={onSave} />
+      )
+    const autoSpawn = () => screen.getByRole("switch", { name: /auto/i })
+
+    it("sends a launch, clears emptied fields and stops claiming the old password", async () => {
+      await withAgent(remote, async () => {
+        const onSave = jest.fn().mockResolvedValue(true)
+        open(onSave)
+        expect(screen.getByTestId("opencode-server-password-saved")).toBeInTheDocument()
+        await userEvent.click(autoSpawn())
+        expect(screen.getByTestId("opencode-server-password-not-saved")).toBeInTheDocument()
+        await userEvent.clear(screen.getByLabelText(/default model/i))
+        await userEvent.clear(screen.getByLabelText(/port/i))
+        await userEvent.clear(screen.getByLabelText(/hostname/i))
+        await userEvent.click(screen.getByRole("button", { name: /^save$/i }))
+        const input = onSave.mock.calls[0][0]
+        expect(input.process).toMatchObject({ command: "opencode" })
+        expect(input).not.toHaveProperty("network")
+        expect(input.metadata).toMatchObject({
+          autoSpawnServer: true,
+          port: null,
+          hostname: null,
+          model: null,
+        })
+      })
+    })
+
+    it("sends no port or hostname for a server at an address", async () => {
+      const local = {
+        ...remote,
+        process: { command: "opencode", args: [] },
+        network: undefined,
+        metadata: { ...remote.metadata, autoSpawnServer: true },
+      }
+      await withAgent(local, async () => {
+        const onSave = jest.fn().mockResolvedValue(true)
+        open(onSave)
+        await userEvent.click(autoSpawn())
+        await userEvent.type(screen.getByLabelText(/endpoint/i), "https://other.example")
+        await userEvent.click(screen.getByRole("button", { name: /^save$/i }))
+        const input = onSave.mock.calls[0][0]
+        expect(input).not.toHaveProperty("process")
+        expect(input.network).toMatchObject({ endpoint: "https://other.example" })
+        expect(input.metadata).toMatchObject({ autoSpawnServer: false, port: null, hostname: null })
       })
     })
   })

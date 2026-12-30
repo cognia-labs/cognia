@@ -33,6 +33,8 @@ import { protocolAdapterRegistry } from "../protocol-adapter"
 import { stateIsolationBlockReason } from "../lifecycle/launch-preparation"
 import { defaultAgentStateIsolation } from "../policy/engine-launch"
 import { normalizeAgentModelRoleOverrides } from "@cognia/agent-contracts/external-agent"
+import { positiveInteger } from "@cognia/agent-runtime-kit/lifecycle/config-update"
+import { exclusiveConnection } from "@cognia/agent-runtime-kit/lifecycle/connection"
 import { normalizeCogniaModelBinding } from "./gateway-task"
 
 // The protocols with a built-in adapter registered by
@@ -688,11 +690,6 @@ export function isExternalAgentExecutable(
   return getExternalAgentExecutionBlockReason(config, runtimeIsTauri) === null
 }
 
-/** A whole number above zero, or `undefined` for anything else. */
-export function positiveInteger(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined
-}
-
 export function normalizeExternalAgentConfigInput(
   input: CreateExternalAgentInput,
   options?: {
@@ -705,10 +702,14 @@ export function normalizeExternalAgentConfigInput(
 ): ExternalAgentConfig {
   validateExternalAgentSandboxPolicy(input.sandboxPolicy)
   const now = options?.now ?? new Date()
-  const protocol = input.protocol
-  const metadata: Record<string, unknown> = {
-    ...(input.metadata ?? {}),
-  }
+  const { protocol, transport, process, network, ...connection } = exclusiveConnection({
+    protocol: input.protocol,
+    transport: input.transport,
+    process: input.process,
+    network: input.network,
+    metadata: input.metadata,
+  })
+  const metadata: Record<string, unknown> = { ...connection.metadata }
 
   if (!isSupportedExternalAgentProtocol(protocol)) {
     metadata.unsupported = true
@@ -728,12 +729,12 @@ export function normalizeExternalAgentConfigInput(
     name: input.name.trim(),
     description: input.description,
     protocol,
-    transport: input.transport,
+    transport,
     enabled: options?.enabled ?? input.enabled ?? true,
     // A configuration created now owns its runtime state unless the caller
     // says otherwise (ADR-0216) or its engine runs on the person's own
     // sign-in by default (ADR-0268 §3). Only creation reaches this normalizer.
-    stateIsolation: input.stateIsolation ?? defaultAgentStateIsolation(input.process),
+    stateIsolation: input.stateIsolation ?? defaultAgentStateIsolation(process),
     ...(input.subscriptionAccountId ? { subscriptionAccountId: input.subscriptionAccountId } : {}),
     ...(input.duplicatedFromAgentId ? { duplicatedFromAgentId: input.duplicatedFromAgentId } : {}),
     ...(positiveInteger(input.maxConcurrentSessions) !== undefined
@@ -742,8 +743,8 @@ export function normalizeExternalAgentConfigInput(
     ...(positiveInteger(input.sessionIdleTimeout) !== undefined
       ? { sessionIdleTimeout: positiveInteger(input.sessionIdleTimeout) }
       : {}),
-    process: input.process,
-    network: input.network,
+    process,
+    network,
     // Clamp the stored default to a mode this protocol can actually enforce so
     // a persisted config never carries a backend-incompatible mode (e.g. Codex
     // has no `dontAsk`). The runtime applies the same adaptation per session.

@@ -11246,7 +11246,8 @@
         "resume-unverified": "The connected Agent has not verified session/resume support.",
         "runtime-ambiguous": "Several connected agents match this source. Choose which one resumes it.",
         "runtime-isolated": "Every matching agent keeps its own engine state, so none of them can see this session. Resume it with an agent that shares the engine's state.",
-        "runtime-unavailable": "The matching external Agent is not connected or executable."
+        "runtime-unavailable": "The matching external Agent is not connected or executable.",
+        "session-locked": "This conversation is being handed off to another device and is read-only until that ends. Try again then."
       },
       "resumeNative": "Verify the original Agent and resume this exact native session",
       "resumeReady": "Native session resumed. The external Agent is selected for the next turn.",
@@ -12549,6 +12550,7 @@
       "showParameters": "Table",
       "sourceMcp": "{server} · MCP",
       "sourcePluginTools": "Plugin Tools · MCP",
+      "standingAllowOnly": "This agent only offers an approval it remembers. The agent decides how long it lasts.",
       "supersededNotice": "Superseded by a new instruction — the tool was already denied.",
       "titleFallback": "Allow {tool}?",
       "toolLabel": "Tool",
@@ -20297,6 +20299,10 @@
         "hint": "The agent finished on the paired Host, but part of its reply never reached this device. What arrived is shown; open the conversation on the Host to see the rest.",
         "label": "Reply incomplete"
       },
+      "externalToolsUnavailable": {
+        "hint": "The paired Host could not start Cognia's tools for this turn, so the agent worked with its own tools only. Send again to retry with them.",
+        "label": "Ran without Cognia's tools"
+      },
       "fallbackToBuiltin": {
         "hint": "The external agent couldn't take this turn, so it ran on the built-in agent instead.",
         "label": "Ran on the built-in agent"
@@ -22601,6 +22607,10 @@
     "themeLabel": "Theme"
   },
   "externalAgent": {
+    "activation": {
+      "notConnected": "Saved, but the agent could not connect",
+      "switchedOff": "Saved, but the agent cannot run here, so it was switched off"
+    },
     "authentication": {
       "agentCompleted": "Signed in",
       "authState": {
@@ -22967,8 +22977,8 @@
       "runtimeReferenced": "Another agent still uses this engine, so it was not removed.",
       "sessionLimitReached": "This agent already has as many sessions open as it allows. Close one, or raise its session limit.",
       "stateIsolationUnsupported": "This agent's engine cannot keep its state separate. Switch the agent to share the engine's own state, then try again.",
+      "storageFailed": "This device could not save the change, so nothing was changed. Free up some storage, then try again.",
       "unknown": "Something went wrong. Nothing was changed.",
-      "versionUncertified": "This version has not been certified. Review the details and confirm before running it.",
       "versionUnsupported": "The installed version is not supported. Update the engine and try again."
     },
     "manage": "Manage",
@@ -23073,7 +23083,7 @@
       "defaultModel": "Default model",
       "defaultModelHint": "Optional. \"provider/model\" id used for every turn unless overridden (e.g. anthropic/claude-sonnet-4-5).",
       "deleteNativeSession": "Delete native history",
-      "deleteNativeSessionConfirm": "Permanently delete this session from the agent’s stored history? This cannot be undone. Project files are kept.",
+      "deleteNativeSessionConfirm": "Permanently delete “{session}” from the history {agent} keeps? This cannot be undone. Project files are kept.",
       "deleteNativeSessionFailed": "Failed to delete native history",
       "deleteNativeSessionSuccess": "Native history deleted",
       "detectionRetry": "Check again",
@@ -23290,6 +23300,18 @@
       "firstAgentTitle": "Add your first agent",
       "off": "Off",
       "suggestions": "Suggestions"
+    },
+    "pendingRemovals": {
+      "finished": "{name} is fully removed",
+      "retry": "Try again",
+      "stage": {
+        "credentials": "Its saved keys could not be deleted: {detail}",
+        "runtime": "Its process could not be stopped: {detail}",
+        "selections": "Chats that used it could not be switched over: {detail}",
+        "stateRoot": "Its private folder could not be deleted: {detail}"
+      },
+      "stillPending": "{name} still needs cleaning up",
+      "title": "Deleted agents that still need cleaning up"
     },
     "picker": {
       "availableSection": "Available",
@@ -23572,32 +23594,50 @@
       "emptyDescription": "Engines appear here once you configure an agent that uses one.",
       "emptyTitle": "No engines to check yet",
       "executable": "Program",
+      "guidance": {
+        "managed": "Install, repair or remove it with its card below.",
+        "remote": "It runs on a server, so there is nothing to install here. Connecting to the agent shows whether the server is reachable.",
+        "system": "You install and update this engine yourself. Cognia checks it but never changes it."
+      },
       "hostCannotInspect": "This device cannot see installed engines. Open Cognia on your desktop to check them.",
-      "noSupportedRange": "Not yet certified by Cognia",
+      "noSupportedRange": "None on record",
       "openDocs": "Installation and update instructions",
+      "otherProgram": "{count, plural, one {# agent starts} other {# agents start}} a different program. The version above does not describe it.",
       "ownership": {
         "managed": "Installed by Cognia",
         "remote": "Runs remotely",
         "system": "Installed by you"
       },
       "refresh": "Re-check",
+      "resume": {
+        "history-replay": "No, Cognia sends the conversation again",
+        "native": "Yes, from the engine’s own history",
+        "negotiated": "Known once the agent connects",
+        "relaunch-with-session": "Yes, by restarting the engine on that session",
+        "unsupported": "No, a new session starts empty"
+      },
+      "resumeLabel": "Continue a closed session",
       "supportedRange": "Supported versions",
       "title": "Installed engines",
       "unpinnedLaunch": "This engine is fetched fresh from the package registry every time it starts, so the version above describes the last run and can change without asking you.",
       "usedBy": "Used by agents",
       "verdict": {
         "certified": "Certified",
+        "damaged": "Damaged",
         "missing": "Not installed",
+        "notChecked": "Not checked",
         "supportedUncertified": "Not certified",
         "unparseable": "Version unreadable",
         "unsupported": "Unsupported"
       },
       "verdictHelp": {
         "certified": "Cognia has tested this exact version with this agent.",
+        "damaged": "It is installed, but it did not pass Cognia’s check, so agents that use it may not start. Repair it, then re-check.",
         "missing": "Cognia could not find this engine on this device. Install it, then re-check.",
+        "notChecked": "Cognia could not read a version, so it does not know whether this one has been tested.",
         "supportedUncertified": "Cognia has not tested this version. It will run, but problems with it are not covered.",
         "unparseable": "The engine did not report a version Cognia could read, so it cannot be checked.",
-        "unsupported": "This version is outside the range this agent supports. Update it before relying on it."
+        "unsupported": "This version is outside the range Cognia supports. Cognia still tries to start it, but the agent may refuse or work incorrectly. Switch to a supported version."
       },
       "versionUnknown": "Not detected"
     },
@@ -23806,6 +23846,7 @@
       "agentNamePlaceholder": "e.g., Claude Code",
       "agentNotFound": "This agent no longer exists.",
       "agentRemoved": "Agent removed successfully",
+      "agentRemovedPending": "Agent removed, but some of its data could not be cleaned up yet",
       "agentUpdated": "Agent updated successfully",
       "aiderEnvironment": "Provider environment variables",
       "aiderEnvironmentKey": "Variable name",
@@ -23946,7 +23987,7 @@
         "experimentalBadge": "Experimental",
         "experimentalNotice": "Upstream is a developer preview and warns of compatibility-breaking changes. Cognia pins an exact version and refuses to start on drift.",
         "findings": {
-          "channelMalformed": "No engine is installed, or its manifest is unreadable.",
+          "channelMalformed": "The installed engine belongs to another version of Cognia, or its manifest is unreadable. Reinstall it.",
           "compositionDigestMismatch": "The engine composition on disk was modified after certification.",
           "dependenciesMissing": "Required DeepSeek Harness packages or entrypoint are missing from node_modules.",
           "lockfileDigestMismatch": "Installed packages no longer match the certified lockfile.",

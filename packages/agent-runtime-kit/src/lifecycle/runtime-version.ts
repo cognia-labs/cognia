@@ -16,10 +16,8 @@
  */
 
 import type {
-  ExternalAgentLifecycleErrorCode,
   ExternalAgentVersionAssessment,
   ExternalAgentVersionParserId,
-  ExternalAgentVersionVerdict,
 } from "@cognia/agent-contracts/external-agent-lifecycle"
 
 // ============================================================================
@@ -190,9 +188,8 @@ const SEMVER_ANYWHERE = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/
 /**
  * Read a version out of a probe's stdout.
  *
- * Returns `undefined` rather than guessing: an unreadable probe is a fail-closed
- * verdict, because "we could not tell which version this is" and "this version
- * is fine" are not the same answer.
+ * Returns `undefined` rather than guessing: "we could not tell which version
+ * this is" and "this version is fine" are not the same answer.
  */
 export function parseProbeVersion(
   parser: ExternalAgentVersionParserId,
@@ -258,27 +255,12 @@ export interface RuntimeProbeObservation {
   checkedAt: string
 }
 
-const VERDICT_BLOCKING_CODE: Partial<
-  Record<ExternalAgentVersionVerdict, ExternalAgentLifecycleErrorCode>
-> = {
-  missing: "runtime_missing",
-  unsupported: "version_unsupported",
-  // Not a hard failure: it is the code a caller raises when consent is absent.
-  "supported-uncertified": "version_uncertified",
-  // An unreadable version cannot be certified, so it is refused as unsupported
-  // rather than silently treated as "probably fine".
-  unparseable: "version_unsupported",
-}
-
 /**
- * Decide whether the probed runtime may launch.
+ * Compare the version found on this device with what the catalog knows of it.
  *
- * The policy has one deliberate asymmetry: a runtime with NO `supportedRange`
- * is uncertified by policy rather than unconstrained, so every parseable
- * version lands on `supported-uncertified` and needs one explicit consent. That
- * is the honest reading of "Cognia has never certified a version of this CLI" —
- * the alternative, treating missing certification data as approval, is what
- * shipping these presets without a catalog already did.
+ * The result is information (see {@link versionVerdictKey}). A runtime with
+ * no `supportedRange` lands on `supported-uncertified` for every readable
+ * version: a missing record must not read as a tested version.
  */
 export function assessRuntimeVersion(
   policy: RuntimeCertificationPolicy,
@@ -293,26 +275,16 @@ export function assessRuntimeVersion(
   }
 
   if (observation.output === undefined) {
-    return { ...base, verdict: "missing", blockingCode: VERDICT_BLOCKING_CODE.missing }
+    return { ...base, verdict: "missing", blockingCode: "runtime_missing" }
   }
 
   const detected = parseProbeVersion(observation.parser, observation.output)
-  if (!detected) {
+  const parsed = detected ? parseSemver(detected) : undefined
+  if (!detected || !parsed) {
     return {
       ...base,
       verdict: "unparseable",
       rawOutput: truncateProbeOutput(observation.output),
-      blockingCode: VERDICT_BLOCKING_CODE.unparseable,
-    }
-  }
-
-  const parsed = parseSemver(detected)
-  if (!parsed) {
-    return {
-      ...base,
-      verdict: "unparseable",
-      rawOutput: truncateProbeOutput(observation.output),
-      blockingCode: VERDICT_BLOCKING_CODE.unparseable,
     }
   }
 
@@ -321,27 +293,52 @@ export function assessRuntimeVersion(
       ...base,
       verdict: "unsupported",
       detectedVersion: detected,
-      blockingCode: VERDICT_BLOCKING_CODE.unsupported,
+      blockingCode: "version_unsupported",
     }
   }
 
   const certified = (policy.certifiedVersions ?? []).includes(detected)
-  return certified
-    ? { ...base, verdict: "certified", detectedVersion: detected }
-    : {
-        ...base,
-        verdict: "supported-uncertified",
-        detectedVersion: detected,
-        blockingCode: VERDICT_BLOCKING_CODE["supported-uncertified"],
-      }
+  return {
+    ...base,
+    verdict: certified ? "certified" : "supported-uncertified",
+    detectedVersion: detected,
+  }
 }
 
-/** May this verdict launch without any further user decision? */
-export function verdictRunsUnattended(verdict: ExternalAgentVersionVerdict): boolean {
-  return verdict === "certified"
-}
+/** Names the wording for a verdict; every surface that shows one looks it up by this. */
+export type VersionVerdictKey =
+  | "certified"
+  | "supportedUncertified"
+  | "unsupported"
+  | "damaged"
+  | "unparseable"
+  | "missing"
+  | "notChecked"
 
-/** Does this verdict fail closed regardless of consent? */
-export function verdictFailsClosed(verdict: ExternalAgentVersionVerdict): boolean {
-  return verdict === "unsupported" || verdict === "unparseable" || verdict === "missing"
+/**
+ * The one statement of the version policy.
+ *
+ * A verdict never stops a launch and never asks for consent. A version that
+ * cannot work is refused by the adapter that speaks to it, with its own reason
+ * (Pi's `runtime_version_unsupported`, ADR-0119); a missing program fails at
+ * start. The only launch that waits for consent is an unsandboxed one on
+ * Windows, and that is about the sandbox, not the version.
+ */
+export function versionVerdictKey(
+  assessment: Pick<ExternalAgentVersionAssessment, "verdict" | "blockingCode">
+): VersionVerdictKey {
+  switch (assessment.verdict) {
+    case "certified":
+      return "certified"
+    case "supported-uncertified":
+      return "supportedUncertified"
+    case "unsupported":
+      return assessment.blockingCode === "integrity_failed" ? "damaged" : "unsupported"
+    case "unparseable":
+      return "unparseable"
+    case "missing":
+      return "missing"
+    case "not-checked":
+      return "notChecked"
+  }
 }

@@ -28,6 +28,8 @@ it("persists credential references and tears down a changed runtime through supp
     disconnect: jest.fn(async () => {}),
     getAgent: () => (registered ? { sessions: new Map<string, unknown>() } : undefined),
     closeSession: jest.fn(async () => {}),
+    isAgentBusy: () => false,
+    updateAgentLabels: jest.fn(),
   }
   const deps: LifecycleDependencies = {
     store: {
@@ -50,6 +52,13 @@ it("persists credential references and tears down a changed runtime through supp
         configs.delete(id)
       },
       setConnectionStatus: jest.fn(),
+      setConnectFailure: jest.fn(),
+      writeFailure: () => null,
+      beginRemoval: (id) => {
+        configs.delete(id)
+      },
+      settleRemoval: jest.fn(),
+      getPendingRemovals: () => [],
     },
     manager,
     keyring: {
@@ -68,13 +77,14 @@ it("persists credential references and tears down a changed runtime through supp
       throw new Error("not requested")
     },
     discoverRegistry: async () => ({ result: undefined, runtimes: [] }),
+    releaseSelections: async () => {},
     platform: "darwin",
     hostId: "host-1",
     policyRevision: 1,
     now: () => new Date("2026-11-01T00:00:00Z"),
   }
   const service = new ExternalAgentLifecycleService(deps)
-  const id = await service.createConfig({
+  const { id } = await service.createConfig({
     name: "Example",
     protocol: "acp",
     transport: "stdio",

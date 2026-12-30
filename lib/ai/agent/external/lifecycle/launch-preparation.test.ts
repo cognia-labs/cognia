@@ -192,3 +192,32 @@ describe("prepareExternalAgentLaunchWithDefaults", () => {
     expect(prepared.network?.bearerToken).toBe("token")
   })
 })
+
+// EA05: rows saved before a move replaced the whole connection part.
+describe("a configuration saved with both sides of its connection", () => {
+  const damaged = config({
+    protocol: "opencode",
+    transport: "sse",
+    process: { command: "opencode", args: [] },
+    network: { endpoint: "https://remote.invalid" },
+    metadata: { autoSpawnServer: true },
+  })
+
+  it("launches the local service it was last set to, not the old address", async () => {
+    const direct = await prepareExternalAgentLaunch(damaged, { keyring: keyring({}) })
+    const defaulted = await prepareExternalAgentLaunchWithDefaults(damaged)
+    for (const prepared of [direct, defaulted]) {
+      expect(prepared.network).toBeUndefined()
+      expect(prepared.process?.command).toBe("opencode")
+    }
+  })
+
+  it("reaches the address it was last set to, and launches nothing", async () => {
+    const prepared = await prepareExternalAgentLaunchWithDefaults({
+      ...damaged,
+      metadata: { autoSpawnServer: false },
+    })
+    expect(prepared.process).toBeUndefined()
+    expect(prepared.network?.endpoint).toBe("https://remote.invalid")
+  })
+})

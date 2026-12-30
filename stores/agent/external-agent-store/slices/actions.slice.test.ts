@@ -30,6 +30,7 @@ jest.mock("@/lib/native/external-agent", () => {
   }
 })
 
+import { createAgentFromPreset } from "@/lib/ai/agent/external/config/presets"
 import { useExternalAgentStore } from "../store"
 
 jest.mock("@cognia/logging", () => {
@@ -131,10 +132,10 @@ describe("useExternalAgentStore CRUD", () => {
 
   it("gives a new configuration its own state root and keeps lineage and limits", () => {
     const id = useExternalAgentStore.getState().addAgent({
-      name: "Codex copy",
-      protocol: "codex-app-server",
+      name: "Pi copy",
+      protocol: "pi-rpc",
       transport: "stdio",
-      process: { command: "codex", args: ["app-server"] },
+      process: { command: "pi", args: ["--mode", "rpc"] },
       enabled: false,
       duplicatedFromAgentId: "source-1",
       subscriptionAccountId: "acct-work",
@@ -339,24 +340,22 @@ describe("useExternalAgentStore addAgent extras", () => {
   })
 })
 
-describe("useExternalAgentStore addAgentFromPreset", () => {
+describe("useExternalAgentStore adding a preset's configuration", () => {
   beforeEach(() => reset())
 
   it("creates a new stored agent from a known preset id", () => {
-    const id = useExternalAgentStore.getState().addAgentFromPreset("claude-code")
-    expect(id).toBeTruthy()
-    const agent = useExternalAgentStore.getState().getAgent(id!)
-    expect(agent).toBeDefined()
-    expect(useExternalAgentStore.getState().connectionStatus[id!]).toBe("disconnected")
-  })
-
-  it("returns null for an unknown preset id", () => {
-    expect(useExternalAgentStore.getState().addAgentFromPreset("does-not-exist")).toBeNull()
+    const id = useExternalAgentStore.getState().addAgent(createAgentFromPreset("claude-code")!)
+    expect(useExternalAgentStore.getState().getAgent(id)).toMatchObject({
+      id,
+      enabled: true,
+      metadata: { preset: "claude-code" },
+    })
+    expect(useExternalAgentStore.getState().connectionStatus[id]).toBe("disconnected")
   })
 
   it("keeps Codex options and the Cognia model binding a variant was created with", () => {
     const cogniaModel = { providerId: "openai", modelId: "gpt-5" }
-    const id = useExternalAgentStore.getState().addAgentFromPreset("codex", {
+    const variant = createAgentFromPreset("codex", {
       name: "Codex (strict)",
       sandboxPolicy: {
         network: "allowlist",
@@ -366,6 +365,7 @@ describe("useExternalAgentStore addAgentFromPreset", () => {
       codexOptions: { sandboxMode: "readOnly" },
       cogniaModel,
     })
+    const id = useExternalAgentStore.getState().addAgent(variant!)
     const agent = useExternalAgentStore.getState().getAgent(id!)
     expect(agent?.name).toBe("Codex (strict)")
     expect(agent?.sandboxPolicy).toEqual({
@@ -411,7 +411,8 @@ describe("useExternalAgentStore addAgentFromPreset", () => {
   })
 
   it("normalizes an already-attached validity snapshot", () => {
-    const id = useExternalAgentStore.getState().addAgentFromPreset("claude-code", {
+    const id = useExternalAgentStore.getState().addAgent({
+      ...createAgentFromPreset("claude-code")!,
       validitySnapshot: {
         executable: true,
         checkedAt: new Date(),
@@ -839,21 +840,65 @@ describe("useExternalAgentStore updateAgent branch coverage", () => {
   beforeEach(() => reset())
 
   it("merges updates.process / updates.network on top of the stored config", () => {
-    const id = useExternalAgentStore.getState().addAgent({
+    const store = useExternalAgentStore.getState()
+    const local = store.addAgent({
       name: "U",
       protocol: "acp",
       transport: "stdio",
       process: { command: "old", args: ["a"] },
-      network: { endpoint: "http://old" } as never,
-    } as never)
-    useExternalAgentStore.getState().updateAgent(id, {
-      process: { command: "new" } as never,
-      network: { endpoint: "http://new" } as never,
-    } as never)
-    const stored = useExternalAgentStore.getState().agents[id]
-    expect(stored.process?.command).toBe("new")
-    expect(stored.process?.args).toEqual(["a"])
-    expect(stored.network?.endpoint).toBe("http://new")
+    })
+    store.updateAgent(local, { process: { command: "new" } })
+    expect(useExternalAgentStore.getState().agents[local].process).toEqual({
+      command: "new",
+      args: ["a"],
+    })
+
+    const remote = store.addAgent({
+      name: "R",
+      protocol: "acp",
+      transport: "http",
+      network: { endpoint: "http://old", headers: { "x-team": "a" } },
+    })
+    store.updateAgent(remote, { network: { endpoint: "http://new" } })
+    expect(useExternalAgentStore.getState().agents[remote].network).toEqual({
+      endpoint: "http://new",
+      headers: { "x-team": "a" },
+    })
+  })
+
+  // EA05: the old address survived the move and every adapter prefers it.
+  it("leaves nothing of the old connection when a configuration changes side", () => {
+    const store = useExternalAgentStore.getState()
+    const id = store.addAgent({
+      name: "OpenCode",
+      protocol: "opencode",
+      transport: "sse",
+      network: { endpoint: "https://remote.example", headers: { "x-team": "a" } },
+      metadata: {
+        preset: "opencode-server",
+        autoSpawnServer: false,
+        serverUsername: "ops",
+        model: "a/b",
+      },
+    })
+    store.updateAgent(id, {
+      process: { command: "opencode", args: [], env: {} },
+      metadata: { preset: "opencode-server", autoSpawnServer: true, model: null },
+    })
+    const local = useExternalAgentStore.getState().getAgent(id)!
+    expect(local.network).toBeUndefined()
+    expect(local.process).toEqual({ command: "opencode", args: [], env: {} })
+    expect(local.metadata).toMatchObject({ autoSpawnServer: true })
+    expect(local.metadata).not.toHaveProperty("serverUsername")
+    expect(local.metadata).not.toHaveProperty("model")
+
+    store.updateAgent(id, {
+      network: { endpoint: "https://other.example" },
+      metadata: { autoSpawnServer: false },
+    })
+    const remote = useExternalAgentStore.getState().getAgent(id)!
+    expect(remote.process).toBeUndefined()
+    expect(remote.network).toEqual({ endpoint: "https://other.example" })
   })
 
   it("merges updates.retryConfig on top of the stored config", () => {
@@ -1208,17 +1253,6 @@ describe("replaceAgentConfig", () => {
   })
 })
 
-it("retains role overrides when adding from a preset", () => {
-  const modelRoles = {
-    version: 1 as const,
-    slots: { "subagent.default": { kind: "inherit-primary" as const } },
-  }
-  const id = useExternalAgentStore
-    .getState()
-    .addAgentFromPreset("codex", { cogniaModel: { providerId: "p", modelId: "m" }, modelRoles })!
-  expect(useExternalAgentStore.getState().getAgent(id)?.modelRoles).toEqual(modelRoles)
-})
-
 it("retains nonsecret model roles in import/export and drops orphaned roles", () => {
   const modelRoles = {
     version: 1 as const,
@@ -1248,4 +1282,78 @@ it("retains nonsecret model roles in import/export and drops orphaned roles", ()
       .importAgents([{ ...exported, id: "bad-import", modelRoles: { version: 2 } as never }])
   ).toThrow(/model role/)
   expect(useExternalAgentStore.getState().getAgent("bad-import")).toBeUndefined()
+})
+
+// EA52 / EA53: what a deletion leaves to clean up is stored with the deletion.
+describe("useExternalAgentStore removals", () => {
+  beforeEach(() => reset())
+  afterEach(() => jest.restoreAllMocks())
+
+  const stored = () => {
+    const raw = window.localStorage.getItem("cognia-external-agents")
+    return (JSON.parse(raw!) as { state: Record<string, Record<string, unknown>> }).state
+  }
+  const add = (name: string) =>
+    useExternalAgentStore.getState().addAgent({
+      name,
+      protocol: "acp",
+      transport: "stdio",
+      process: { command: "x" },
+    })
+
+  it("stores the removal together with the cleanup it leaves", () => {
+    const id = add("Gone")
+    const kept = add("Kept")
+    useExternalAgentStore.getState().beginRemoval(id)
+    expect(Object.keys(stored().agents)).toEqual([kept])
+    expect(stored().pendingRemovals[id]).toMatchObject({
+      configId: id,
+      name: "Gone",
+      remaining: ["runtime", "credentials", "state-root", "selections"],
+    })
+
+    const record = useExternalAgentStore.getState().pendingRemovals[id]
+    useExternalAgentStore
+      .getState()
+      .settleRemoval(id, { ...record, remaining: ["state-root"], failures: { "state-root": "x" } })
+    expect(stored().pendingRemovals[id]).toMatchObject({ remaining: ["state-root"] })
+    useExternalAgentStore.getState().settleRemoval(id, null)
+    expect(stored().pendingRemovals).toEqual({})
+  })
+
+  it("puts everything back when the device refuses to store the removal", () => {
+    const id = add("Stays")
+    const store = useExternalAgentStore.getState()
+    store.setActiveAgent(id)
+    store.addDelegationRule({
+      name: "r",
+      targetAgentId: id,
+      condition: "always",
+      matcher: "",
+      priority: 1,
+      enabled: true,
+    } as never)
+    const before = useExternalAgentStore.getState()
+    jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError")
+    })
+    expect(() => useExternalAgentStore.getState().beginRemoval(id)).toThrow(
+      expect.objectContaining({ code: "storage_failed" })
+    )
+    const after = useExternalAgentStore.getState()
+    expect(after.agents[id]).toBe(before.agents[id])
+    expect(after.activeAgentId).toBe(id)
+    expect(after.delegationRules).toBe(before.delegationRules)
+    expect(after.pendingRemovals).toEqual({})
+    expect(Object.keys(stored().agents)).toEqual([id])
+  })
+
+  it("forgets the old cleanup when an import brings the configuration back", () => {
+    const id = add("Back")
+    const saved = useExternalAgentStore.getState().getAgent(id)!
+    useExternalAgentStore.getState().beginRemoval(id)
+    useExternalAgentStore.getState().importAgents([saved])
+    expect(useExternalAgentStore.getState().pendingRemovals).toEqual({})
+    expect(useExternalAgentStore.getState().getAgent(id)?.name).toBe("Back")
+  })
 })

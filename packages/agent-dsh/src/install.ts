@@ -1,4 +1,5 @@
 import type { AgentOutboundGate } from "@cognia/agent-contracts/host"
+import type { ManagedInstallState } from "@cognia/agent-runtime-kit/lifecycle/runtime-host"
 import {
   DSH_PLATFORMS,
   dshNativeReasoningEffort,
@@ -139,6 +140,15 @@ export interface DshDoctorFinding {
 export interface DshDoctorReport {
   healthy: boolean
   findings: DshDoctorFinding[]
+}
+
+/** The installed channel manifest, or `null` when there is none to read. */
+export function parseDshManifest(manifestJson: string | null): unknown {
+  try {
+    return JSON.parse(manifestJson ?? "null")
+  } catch {
+    return null
+  }
 }
 
 /** Parse `v26.3.1` / `26.3.1` into a major number. */
@@ -288,6 +298,25 @@ export function doctorDshRuntime(
   }
 
   return { healthy: !findings.some((finding) => finding.severity === "error"), findings }
+}
+
+/**
+ * Whether the runtime is installed and intact, whichever profile an agent uses.
+ *
+ * `cognia-acp` is the profile with no demand of its own: it needs no toolchain,
+ * and a stray patch layer is only a warning on it.
+ */
+export function dshInstallState(
+  facts: DshInstalledRuntimeFacts & { manifestJson: string | null }
+): ManagedInstallState {
+  if (!facts.manifestJson) return { state: "absent" }
+  const manifest = parseDshManifest(facts.manifestJson)
+  const parsed = dshRuntimeChannelSchema.safeParse(manifest)
+  if (!parsed.success) return { state: "damaged" }
+  const version = parsed.data.upstreamVersion
+  return doctorDshRuntime(manifest, facts, "cognia-acp").healthy
+    ? { state: "ready", version }
+    : { state: "damaged", version }
 }
 
 /**

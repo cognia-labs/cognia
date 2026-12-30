@@ -6,12 +6,16 @@ import type {
   ExternalAgentProtocol,
   UpdateExternalAgentInput,
 } from "@cognia/plugin-contract/types/agent/external-agent"
-import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
+import {
+  EXTERNAL_AGENT_CLEANUP_STAGES,
+  ExternalAgentLifecycleError,
+  type ExternalAgentPendingRemoval,
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
+import { mergeConfigUpdate } from "@cognia/agent-runtime-kit/lifecycle/config-update"
 import { resetAcpRegistryCacheForTests } from "@cognia/agent-acp/registry"
 
 import {
   ExternalAgentLifecycleService,
-  isRuntimeAffectingUpdate,
   type LifecycleAdapterRegistry,
   type LifecycleConfigStore,
   type LifecycleDependencies,
@@ -26,10 +30,18 @@ import type { LifecycleAgentConfig } from "./credentials"
 
 function fakeStore(seed: LifecycleAgentConfig[] = []) {
   const agents = new Map(seed.map((config) => [config.id, { ...config }]))
+  const pending = new Map<string, ExternalAgentPendingRemoval>()
   let counter = 0
 
-  const store: LifecycleConfigStore & { agents: Map<string, LifecycleAgentConfig> } = {
+  const store: LifecycleConfigStore & {
+    agents: Map<string, LifecycleAgentConfig>
+    pending: Map<string, ExternalAgentPendingRemoval>
+    /** What storage answers to every write from now on. */
+    refusal: Error | null
+  } = {
     agents,
+    pending,
+    refusal: null,
     getAgent: (id) => agents.get(id),
     getAllAgents: () => [...agents.values()],
     addAgent: (input: CreateExternalAgentInput) => {
@@ -40,7 +52,7 @@ function fakeStore(seed: LifecycleAgentConfig[] = []) {
     },
     updateAgent: (id, updates: UpdateExternalAgentInput) => {
       const existing = agents.get(id)
-      if (existing) agents.set(id, { ...existing, ...updates } as LifecycleAgentConfig)
+      if (existing) agents.set(id, mergeConfigUpdate(existing, updates))
     },
     removeAgent: (id) => {
       agents.delete(id)
@@ -59,19 +71,48 @@ function fakeStore(seed: LifecycleAgentConfig[] = []) {
       agents.set(id, next as unknown as LifecycleAgentConfig)
     },
     setConnectionStatus: jest.fn(),
+    setConnectFailure: jest.fn(),
+    writeFailure: () => store.refusal,
+    beginRemoval: (id) => {
+      if (store.refusal) {
+        throw new ExternalAgentLifecycleError("storage_failed", store.refusal.message)
+      }
+      const config = agents.get(id)
+      if (!config) return
+      agents.delete(id)
+      pending.set(id, {
+        configId: id,
+        name: config.name,
+        requestedAt: "2026-12-30T00:00:00.000Z",
+        remaining: [...EXTERNAL_AGENT_CLEANUP_STAGES],
+      })
+    },
+    settleRemoval: (id, record) => {
+      if (record) pending.set(id, record)
+      else pending.delete(id)
+    },
+    getPendingRemovals: () => [...pending.values()],
   }
   return store
 }
 
+interface FakeInstance {
+  sessions: Map<string, unknown>
+  connectionStatus?: string
+  name?: string
+}
+
 function fakeManager() {
-  const instances = new Map<string, { sessions: Map<string, unknown> }>()
+  const instances = new Map<string, FakeInstance>()
   const calls: string[] = []
 
   const manager: LifecycleRuntimeManager & {
-    instances: Map<string, { sessions: Map<string, unknown> }>
+    instances: Map<string, FakeInstance>
     calls: string[]
+    busy: Set<string>
     failNextAdd?: Error
   } = {
+    busy: new Set(),
     instances,
     calls,
     addAgent: jest.fn(async (config) => {
@@ -82,7 +123,11 @@ function fakeManager() {
         throw error
       }
       calls.push(`addAgent:${config.id}`)
-      instances.set(config.id, { sessions: new Map() })
+      instances.set(config.id, {
+        sessions: new Map(),
+        connectionStatus: "disconnected",
+        name: config.name,
+      })
       return instances.get(config.id)
     }),
     removeAgent: jest.fn(async (id) => {
@@ -91,6 +136,13 @@ function fakeManager() {
     }),
     connect: jest.fn(async (id) => {
       calls.push(`connect:${id}`)
+      const instance = instances.get(id)
+      if (instance) instance.connectionStatus = "connected"
+    }),
+    isAgentBusy: (id) => manager.busy.has(id),
+    updateAgentLabels: jest.fn((id, labels) => {
+      const instance = instances.get(id)
+      if (instance) instance.name = labels.name
     }),
     disconnect: jest.fn(async (id) => {
       calls.push(`disconnect:${id}`)
@@ -137,6 +189,7 @@ function build(overrides: Partial<LifecycleDependencies> = {}, seed: LifecycleAg
     keyring,
     platform: "darwin",
     hostId: "host-1",
+    releaseSelections: jest.fn(async () => {}),
     policyRevision: 1,
     now: () => new Date("2026-08-22T12:00:00.000Z"),
     ...overrides,
@@ -172,15 +225,14 @@ describe("assessReadiness and version certification", () => {
   it("stays ready on an uncertified runtime version — certification is informational", () => {
     // DELIBERATE, and pinned here so it is not "fixed" by accident.
     //
-    // `assessRuntimeVersion` fails closed on `missing`, and `missing` is what a
-    // runtime whose binary is not on PATH reports. Feeding the version verdict
-    // into readiness would therefore block EVERY agent on any machine that has
-    // not installed that particular CLI, which is far worse than the problem it
-    // would solve. So the verdict drives the governance panel and the consent
-    // receipt, never admission.
+    // `missing` is what a runtime whose binary is not on PATH reports. Feeding
+    // the version verdict into readiness would therefore block EVERY agent on
+    // any machine that has not installed that particular CLI, which is far worse
+    // than the problem it would solve. So the verdict drives the governance
+    // panel and the consent receipt, never admission.
     //
-    // The one thing that DOES gate is `verdictFailsClosed`, applied where a
-    // launch is actually attempted — not here.
+    // A runtime that needs a minimum version says so itself, in the adapter
+    // that starts it.
     return build()
       .service.assessReadiness(stdioConfig())
       .then((verdict) => {
@@ -189,36 +241,11 @@ describe("assessReadiness and version certification", () => {
   })
 })
 
-describe("isRuntimeAffectingUpdate", () => {
-  it("rebuilds the adapter when its Pi extension policy changes", () => {
-    expect(isRuntimeAffectingUpdate({ metadata: { piExtensionPolicy: "global" } })).toBe(true)
-    expect(isRuntimeAffectingUpdate({ metadata: { piPackages: ["latex-workbench/latex"] } })).toBe(
-      true
-    )
-    expect(isRuntimeAffectingUpdate({ metadata: { label: "New label" } })).toBe(false)
-  })
-  it("treats launch-shaping fields as runtime-affecting", () => {
-    expect(isRuntimeAffectingUpdate({ process: { command: "x" } })).toBe(true)
-    expect(isRuntimeAffectingUpdate({ network: { endpoint: "https://a" } })).toBe(true)
-    expect(isRuntimeAffectingUpdate({ timeout: 5 })).toBe(true)
-    expect(isRuntimeAffectingUpdate({ retryConfig: { maxRetries: 2 } })).toBe(true)
-  })
-
-  it("does not tear down the runtime for cosmetic edits", () => {
-    expect(isRuntimeAffectingUpdate({ name: "New name" })).toBe(false)
-    expect(isRuntimeAffectingUpdate({ description: "d", tags: ["t"] })).toBe(false)
-  })
-
-  it("detects a field that is present but undefined", () => {
-    expect(isRuntimeAffectingUpdate({ process: undefined })).toBe(true)
-  })
-})
-
 describe("createConfig", () => {
   it("registers an enabled agent with the runtime immediately", async () => {
     const { service, manager } = build()
 
-    const id = await service.createConfig(stdioConfig() as unknown as CreateExternalAgentInput)
+    const { id } = await service.createConfig(stdioConfig() as unknown as CreateExternalAgentInput)
 
     // The bug this replaces: Settings persisted the config and the manager did
     // not learn about it until the next app restart.
@@ -238,7 +265,7 @@ describe("createConfig", () => {
   it("moves an inline secret to the keyring before persisting the config", async () => {
     const { service, store, keyring } = build()
 
-    const id = await service.createConfig({
+    const { id } = await service.createConfig({
       ...stdioConfig({
         transport: "http",
         network: { endpoint: "https://a.test", apiKey: "sk-secret" },
@@ -254,7 +281,7 @@ describe("createConfig", () => {
     const { service, store, manager } = build()
     manager.failNextAdd = new Error("spawn ENOENT")
 
-    const id = await service.createConfig(stdioConfig() as unknown as CreateExternalAgentInput)
+    const { id } = await service.createConfig(stdioConfig() as unknown as CreateExternalAgentInput)
 
     const saved = store.getAgent(id)
     expect(saved).toBeDefined()
@@ -262,6 +289,42 @@ describe("createConfig", () => {
     expect(saved?.lifecycleStatus).toBe("blocked")
     expect(saved?.lifecycleReason).toContain("spawn ENOENT")
     expect(store.setConnectionStatus).toHaveBeenCalledWith(id, "error")
+  })
+
+  it("keeps the agent on and registered when only its connection fails", async () => {
+    const { service, store, manager } = build()
+    const refused = new Error("connection refused")
+    ;(manager.connect as jest.Mock).mockRejectedValueOnce(refused)
+
+    const { id, activation } = await service.createConfig(
+      stdioConfig() as unknown as CreateExternalAgentInput
+    )
+
+    expect(activation).toEqual({ state: "connect-failed", reason: "connection refused" })
+
+    // A restart would register it and show it as on, so this session must too.
+    expect(store.getAgent(id)?.enabled).toBe(true)
+    expect(manager.getAgent(id)).toBeDefined()
+    expect(store.setConnectionStatus).toHaveBeenLastCalledWith(id, "error")
+    expect(store.setConnectFailure).toHaveBeenLastCalledWith(id, refused)
+  })
+
+  it("creates nothing when this device cannot store it", async () => {
+    const { service, store, manager, keyring } = build()
+    store.refusal = new Error("quota exceeded")
+
+    await expect(
+      service.createConfig({
+        ...stdioConfig({
+          transport: "http",
+          network: { endpoint: "https://a.test", apiKey: "sk" },
+        }),
+      } as unknown as CreateExternalAgentInput)
+    ).rejects.toMatchObject({ code: "storage_failed" })
+
+    expect(store.getAllAgents()).toEqual([])
+    expect(manager.addAgent).not.toHaveBeenCalled()
+    expect(keyring.entries.size).toBe(0)
   })
 })
 
@@ -271,7 +334,7 @@ describe("duplicateConfig", () => {
       // Seeded under its own id: the fake store mints `agent-<n>` for new rows.
       stdioConfig({ id: "source", codexOptions: { sandboxMode: "readOnly" }, tags: ["review"] }),
     ])
-    await service.setCredentials("source", { apiKey: "sk-secret" })
+    await service.updateConfig("source", { network: { apiKey: "sk-secret" } })
 
     const copyId = await service.duplicateConfig("source", "Codex copy")
 
@@ -364,80 +427,195 @@ describe("removeConfig and the state root", () => {
     expect(remove).toHaveBeenCalledWith("agent-1")
   })
 
-  it("still removes the configuration when the folder cannot be deleted", async () => {
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
-    const remove = jest.fn(async () => {
-      throw new Error("busy")
-    })
+  it("keeps a folder that cannot be deleted on record, and tries it again", async () => {
+    const remove = jest.fn<Promise<unknown>, [string]>().mockRejectedValueOnce(new Error("busy"))
     const { service, store } = build({ stateRoots: { remove } }, [stdioConfig()])
-    await expect(service.removeConfig("agent-1")).resolves.toBeUndefined()
+
+    await expect(service.removeConfig("agent-1")).resolves.toMatchObject({
+      configId: "agent-1",
+      name: "Codex",
+      remaining: ["state-root"],
+      failures: { "state-root": "busy" },
+    })
     expect(store.getAgent("agent-1")).toBeUndefined()
-    expect(warn).toHaveBeenCalled()
-    warn.mockRestore()
-  })
-})
+    expect([...store.pending.keys()]).toEqual(["agent-1"])
 
-describe("clearCredentialSlot", () => {
-  it("removes one secret, keeps the rest, and rebuilds a registered runtime", async () => {
-    const { service, store, manager, keyring } = build({}, [stdioConfig()])
-    await service.setCredentials("agent-1", { apiKey: "sk", serverPassword: "pw" })
-    await service.connect("agent-1")
-    manager.calls.length = 0
-
-    await service.clearCredentialSlot("agent-1", "serverPassword")
-
-    expect(keyring.entries.has("agent-1:serverPassword")).toBe(false)
-    expect(keyring.entries.get("agent-1:apiKey")).toBe("sk")
-    expect(store.getAgent("agent-1")?.credentialRefs).toEqual({ apiKey: "agent-1:apiKey" })
-    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
-  })
-
-  it("does nothing for a slot that holds nothing", async () => {
-    const { service, manager } = build({}, [stdioConfig()])
-    await service.connect("agent-1")
-    manager.calls.length = 0
-    await service.clearCredentialSlot("agent-1", "bearerToken")
-    expect(manager.calls).toEqual([])
+    remove.mockResolvedValueOnce(true)
+    await expect(service.retryRemoval("agent-1")).resolves.toBeNull()
+    expect(remove).toHaveBeenCalledTimes(2)
+    expect(store.pending.size).toBe(0)
   })
 })
 
 describe("updateConfig", () => {
   it.each<UpdateExternalAgentInput>([
-    { protocol: "a2a" },
-    { transport: "http" },
-    { protocol: "a2a", transport: "http" },
+    { protocol: "a2a", transport: "http", network: { endpoint: "https://a.test" } },
     { sandboxPolicy: { network: "off", readableScope: "workspace" } },
+    { process: { command: "codex", args: ["--acp"] } },
+    { timeout: 5 },
+    { metadata: { piExtensionPolicy: "global" } },
   ])("persists and rebuilds the adapter for %j", async (updates) => {
     const { service, manager, store } = build({}, [stdioConfig()])
     await service.connect("agent-1")
     manager.calls.length = 0
-    await service.updateConfig("agent-1", updates)
+    await expect(service.updateConfig("agent-1", updates)).resolves.toEqual({ state: "active" })
     expect(store.getAgent("agent-1")).toMatchObject(updates)
-    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
-    expect(manager.addAgent).toHaveBeenLastCalledWith(expect.objectContaining(updates), {})
+    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1", "connect:agent-1"])
+    expect(manager.addAgent).toHaveBeenLastCalledWith(expect.objectContaining(updates), {
+      connect: false,
+    })
   })
 
-  it("rebuilds the runtime for a launch-shaping edit, tearing down before persisting", async () => {
+  it("leaves an agent that was not connected unconnected after a rebuild", async () => {
+    const { service, manager } = build({}, [stdioConfig()])
+    await service.restore("agent-1")
+    manager.calls.length = 0
+
+    await service.updateConfig("agent-1", { timeout: 5 })
+
+    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
+  })
+
+  it("renames the live agent in place when the editor sends its complete form", async () => {
+    const saved = stdioConfig({ timeout: 300_000, defaultPermissionMode: "default" })
+    const { service, manager, store } = build({}, [saved])
+    await service.connect("agent-1")
+    const instance = manager.getAgent("agent-1")!
+    instance.sessions.set("s1", {})
+    manager.calls.length = 0
+
+    // Everything the dialog submits, of which only the name is new.
+    await service.updateConfig("agent-1", {
+      name: "Renamed",
+      protocol: "acp",
+      transport: "stdio",
+      process: { command: "codex", args: ["app-server"] },
+      timeout: 300_000,
+      defaultPermissionMode: "default",
+      autoApprovePatterns: [],
+      metadata: {},
+    })
+
+    expect(store.getAgent("agent-1")?.name).toBe("Renamed")
+    expect(manager.calls).toEqual([])
+    expect(manager.getAgent("agent-1")).toBe(instance)
+    expect(instance).toMatchObject({ name: "Renamed", connectionStatus: "connected" })
+    expect([...instance.sessions.keys()]).toEqual(["s1"])
+  })
+
+  it("renames an agent that is running a turn", async () => {
     const { service, manager, store } = build({}, [stdioConfig()])
     await service.connect("agent-1")
-    manager.calls.length = 0
-
-    await service.updateConfig("agent-1", { process: { command: "codex", args: ["--acp"] } })
-
-    // Order matters: the old adapter must be gone before the new config is
-    // persisted, or the store and the live adapter disagree.
-    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
-    expect(store.getAgent("agent-1")?.process?.args).toEqual(["--acp"])
+    manager.busy.add("agent-1")
+    await service.updateConfig("agent-1", { name: "Renamed" })
+    expect(store.getAgent("agent-1")?.name).toBe("Renamed")
   })
 
-  it("leaves the runtime alone for a cosmetic edit", async () => {
-    const { service, manager } = build({}, [stdioConfig()])
+  it("refuses to rebuild an agent under a running turn, saving nothing", async () => {
+    const { service, manager, store, keyring } = build({}, [stdioConfig()])
     await service.connect("agent-1")
+    manager.busy.add("agent-1")
     manager.calls.length = 0
 
-    await service.updateConfig("agent-1", { name: "Renamed" })
+    await expect(service.updateConfig("agent-1", { timeout: 5 })).rejects.toMatchObject({
+      code: "active_sessions",
+    })
+    await expect(
+      service.updateConfig("agent-1", { network: { apiKey: "sk" } })
+    ).rejects.toMatchObject({ code: "active_sessions" })
 
+    expect(store.getAgent("agent-1")).toEqual(stdioConfig({ lifecycleStatus: "ready" }))
+    expect(keyring.entries.size).toBe(0)
     expect(manager.calls).toEqual([])
+  })
+
+  it("switches an agent off even while a turn runs on it", async () => {
+    const { service, manager } = build({}, [stdioConfig()])
+    await service.connect("agent-1")
+    manager.busy.add("agent-1")
+    await service.updateConfig("agent-1", { enabled: false })
+    expect(manager.getAgent("agent-1")).toBeUndefined()
+  })
+
+  it("leaves the running agent alone when this device cannot store the edit", async () => {
+    const { service, manager, store, keyring } = build({}, [stdioConfig()])
+    await service.connect("agent-1")
+    manager.calls.length = 0
+    store.refusal = new Error("quota exceeded")
+
+    await expect(
+      service.updateConfig("agent-1", {
+        process: { command: "codex", args: ["--acp"], env: { API_KEY: "sk" } },
+      })
+    ).rejects.toMatchObject({ code: "storage_failed" })
+
+    // A restart reads the old configuration, so the old process must still run.
+    expect(manager.calls).toEqual([])
+    expect(store.getAgent("agent-1")?.process?.args).toEqual(["app-server"])
+    expect(keyring.entries.size).toBe(0)
+  })
+
+  it("puts the configuration back when the old process will not stop", async () => {
+    const { service, manager, store } = build({}, [stdioConfig()])
+    await service.connect("agent-1")
+    ;(manager.removeAgent as jest.Mock).mockRejectedValueOnce(new Error("still running"))
+
+    await expect(service.updateConfig("agent-1", { timeout: 5 })).rejects.toThrow("still running")
+
+    expect(store.getAgent("agent-1")?.timeout).toBeUndefined()
+    expect(manager.getAgent("agent-1")).toBeDefined()
+  })
+
+  it("says that a saved edit could not reconnect, and keeps the agent on", async () => {
+    const { service, manager, store } = build({}, [stdioConfig()])
+    await service.connect("agent-1")
+    ;(manager.connect as jest.Mock).mockRejectedValueOnce(new Error("spawn ENOENT"))
+
+    await expect(
+      service.updateConfig("agent-1", { process: { command: "missing-binary" } })
+    ).resolves.toEqual({ state: "connect-failed", reason: "spawn ENOENT" })
+
+    expect(store.getAgent("agent-1")).toMatchObject({
+      enabled: true,
+      process: { command: "missing-binary" },
+    })
+    expect(manager.getAgent("agent-1")).toBeDefined()
+  })
+
+  it("disconnects without waiting for a connect that hangs", async () => {
+    const { service, manager } = build({}, [stdioConfig()])
+    let release!: () => void
+    jest.mocked(manager.connect).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        })
+    )
+    const connecting = service.connect("agent-1")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await service.disconnect("agent-1")
+    expect(manager.disconnect).toHaveBeenCalledWith("agent-1")
+    release()
+    await connecting
+  })
+
+  it("says that a saved edit cannot run here, and switches the agent off", async () => {
+    const { service, manager, store } = build(
+      { adapters: { isProtocolAvailable: (protocol) => protocol === "acp" } },
+      [stdioConfig()]
+    )
+    await service.connect("agent-1")
+
+    await expect(
+      service.updateConfig("agent-1", {
+        protocol: "a2a",
+        transport: "http",
+        network: { endpoint: "https://a.test" },
+      })
+    ).resolves.toMatchObject({ state: "blocked", code: "adapter_unavailable" })
+
+    expect(store.getAgent("agent-1")).toMatchObject({ enabled: false, lifecycleStatus: "blocked" })
+    expect(manager.getAgent("agent-1")).toBeUndefined()
   })
 
   it("tears the runtime down when the agent is disabled", async () => {
@@ -468,8 +646,59 @@ describe("updateConfig", () => {
 
     await service.updateConfig("agent-1", { network: { bearerToken: "tok" } })
 
-    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
+    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1", "connect:agent-1"])
     expect(keyring.entries.get("agent-1:bearerToken")).toBe("tok")
+  })
+
+  it("moves OpenCode from a server to a local launch with nothing of the server left", async () => {
+    const { service, manager, store, keyring } = build({}, [
+      stdioConfig({
+        protocol: "opencode",
+        transport: "http",
+        process: undefined,
+        network: { endpoint: "https://old.test", headers: { "x-team": "a" } },
+        metadata: { preset: "opencode", autoSpawnServer: false, serverUsername: "sam" },
+        credentialRefs: { serverPassword: "agent-1:serverPassword" },
+        runtimeBinding: { runtimeId: "opencode", ownership: "remote" },
+      }),
+    ])
+    keyring.entries.set("agent-1:serverPassword", "pw")
+
+    await service.updateConfig("agent-1", {
+      process: { command: "opencode", args: ["serve"] },
+      metadata: { autoSpawnServer: true },
+    })
+
+    const saved = store.getAgent("agent-1")
+    expect(saved?.network).toBeUndefined()
+    expect(saved?.process).toEqual({ command: "opencode", args: ["serve"] })
+    expect(saved?.metadata).toEqual({ preset: "opencode", autoSpawnServer: true })
+    expect(saved?.credentialRefs).toEqual({})
+    expect(keyring.entries.size).toBe(0)
+    // Sessions of the local program must not be counted against the server.
+    expect(saved?.runtimeBinding).not.toEqual({ runtimeId: "opencode", ownership: "remote" })
+    expect((manager.addAgent as jest.Mock).mock.lastCall?.[0].network).toBeUndefined()
+  })
+
+  it("runs changes to one agent one after another", async () => {
+    const { service, manager, store } = build({}, [stdioConfig()])
+    await service.connect("agent-1")
+    manager.calls.length = 0
+
+    await Promise.all([
+      service.updateConfig("agent-1", { timeout: 5 }),
+      service.updateConfig("agent-1", { enabled: false }),
+      service.updateConfig("agent-1", { enabled: true, timeout: 7 }),
+    ])
+
+    expect(store.getAgent("agent-1")).toMatchObject({ enabled: true, timeout: 7 })
+    expect(manager.calls.filter((call) => call !== "connect:agent-1")).toEqual([
+      "removeAgent:agent-1",
+      "addAgent:agent-1",
+      "removeAgent:agent-1",
+      "removeAgent:agent-1",
+      "addAgent:agent-1",
+    ])
   })
 
   it("refuses an unknown agent with a stable code", async () => {
@@ -481,24 +710,97 @@ describe("updateConfig", () => {
 })
 
 describe("removeConfig", () => {
-  it("ends sessions, drops the manager state, then deletes the record and secrets", async () => {
-    const { service, store, manager, keyring } = build({}, [stdioConfig()])
+  const withSecret = () => {
+    const built = build({ stateRoots: { remove: jest.fn(async () => true) } }, [
+      stdioConfig({ credentialRefs: { apiKey: "agent-1:apiKey" } }),
+    ])
+    built.keyring.entries.set("agent-1:apiKey", "sk-secret")
+    return built
+  }
+
+  it("ends sessions and the process, then clears secrets, folder and selections", async () => {
+    const { service, store, manager, keyring, deps } = withSecret()
     await service.connect("agent-1")
-    await service.setCredentials("agent-1", { apiKey: "sk-secret" })
     manager.instances.get("agent-1")!.sessions.set("s1", {})
     manager.instances.get("agent-1")!.sessions.set("s2", {})
     manager.calls.length = 0
 
-    await service.removeConfig("agent-1")
+    await expect(service.removeConfig("agent-1")).resolves.toBeNull()
 
-    // The old path deleted the record first and left the process running.
     expect(manager.calls).toEqual([
       "closeSession:agent-1:s1",
       "closeSession:agent-1:s2",
       "removeAgent:agent-1",
     ])
     expect(store.getAgent("agent-1")).toBeUndefined()
+    expect(store.pending.size).toBe(0)
     expect(keyring.entries.size).toBe(0)
+    expect(deps.stateRoots?.remove).toHaveBeenCalledWith("agent-1")
+    expect(deps.releaseSelections).toHaveBeenCalledWith("agent-1")
+  })
+
+  it("cleans nothing up when the deletion cannot be stored", async () => {
+    const { service, store, manager, keyring, deps } = withSecret()
+    await service.connect("agent-1")
+    manager.calls.length = 0
+    store.refusal = new Error("quota exceeded")
+
+    await expect(service.removeConfig("agent-1")).rejects.toMatchObject({ code: "storage_failed" })
+
+    // The agent comes back on the next start, with its login still there.
+    expect(store.getAgent("agent-1")).toBeDefined()
+    expect(manager.calls).toEqual([])
+    expect(keyring.entries.get("agent-1:apiKey")).toBe("sk-secret")
+    expect(deps.stateRoots?.remove).not.toHaveBeenCalled()
+    expect(deps.releaseSelections).not.toHaveBeenCalled()
+  })
+
+  it("keeps every later stage back while the process is still running", async () => {
+    const { service, manager, keyring, deps } = withSecret()
+    await service.connect("agent-1")
+    ;(manager.removeAgent as jest.Mock).mockRejectedValue(new Error("still running"))
+
+    await expect(service.removeConfig("agent-1")).resolves.toMatchObject({
+      remaining: ["runtime", "credentials", "state-root", "selections"],
+      failures: { runtime: "still running" },
+    })
+    expect(keyring.entries.size).toBe(1)
+    expect(deps.stateRoots?.remove).not.toHaveBeenCalled()
+  })
+
+  it("finishes after a restart what an earlier session could not", async () => {
+    const { service, store, keyring, deps } = withSecret()
+    const reallyDelete = keyring.delete
+    keyring.delete = jest.fn(async () => {
+      throw new Error("keychain locked")
+    })
+    await expect(service.removeConfig("agent-1")).resolves.toMatchObject({
+      remaining: ["credentials"],
+      failures: { credentials: "keychain locked" },
+    })
+
+    keyring.delete = reallyDelete
+    const restarted = new ExternalAgentLifecycleService({ ...deps, manager: fakeManager() })
+    await restarted.resumeRemovals()
+
+    expect(keyring.entries.size).toBe(0)
+    expect(store.pending.size).toBe(0)
+    // The stages that were done are not done again.
+    expect(deps.stateRoots?.remove).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves an agent that came back under the same id alone", async () => {
+    const { service, store, keyring, deps } = withSecret()
+    deps.stateRoots!.remove = jest.fn().mockRejectedValue(new Error("busy"))
+    await service.removeConfig("agent-1")
+    store.agents.set("agent-1", stdioConfig())
+    keyring.entries.set("agent-1:apiKey", "new-secret")
+
+    await expect(service.retryRemoval("agent-1")).resolves.toBeNull()
+
+    expect(deps.stateRoots?.remove).toHaveBeenCalledTimes(1)
+    expect(keyring.entries.get("agent-1:apiKey")).toBe("new-secret")
+    expect(store.pending.size).toBe(0)
   })
 
   it("still tears the runtime down when a session refuses to close", async () => {
@@ -519,6 +821,29 @@ describe("removeConfig", () => {
     const { service, store } = build({}, [stdioConfig({ enabled: false })])
     await service.removeConfig("agent-1")
     expect(store.getAgent("agent-1")).toBeUndefined()
+  })
+
+  it("ends a registration that is still under way, leaving no trace of it", async () => {
+    const { service, store, manager } = build()
+    let cancel: (error: Error) => void = () => {}
+    ;(manager.addAgent as jest.Mock).mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (cancel = reject))
+    )
+    ;(manager.removeAgent as jest.Mock).mockImplementationOnce(async () => {
+      cancel(new Error("registration cancelled"))
+    })
+    const created = service.createConfig(stdioConfig() as unknown as CreateExternalAgentInput)
+    while (!(manager.addAgent as jest.Mock).mock.calls.length) await Promise.resolve()
+
+    await expect(service.removeConfig("agent-1")).resolves.toBeNull()
+
+    await expect(created).resolves.toEqual({
+      id: "agent-1",
+      activation: { state: "superseded" },
+    })
+    expect(store.getAllAgents()).toEqual([])
+    expect(manager.connect).not.toHaveBeenCalled()
+    expect(store.setConnectionStatus).not.toHaveBeenCalledWith("agent-1", "error")
   })
 })
 
@@ -546,48 +871,72 @@ describe("connect", () => {
     })
   })
 
-  it("does not double-connect an enabled agent that addAgent already connected", async () => {
+  it("registers first and connects once", async () => {
     const { service, manager } = build({}, [stdioConfig()])
     await service.connect("agent-1")
-    expect(manager.connect).not.toHaveBeenCalled()
+    expect(manager.calls).toEqual(["addAgent:agent-1", "connect:agent-1"])
+  })
+
+  it("does not start an agent that is switched off", async () => {
+    const { service, manager } = build({}, [stdioConfig({ enabled: false })])
+    await expect(service.connect("agent-1")).rejects.toThrow("disabled")
+    expect(manager.calls).toEqual([])
   })
 })
 
-describe("reconcile", () => {
-  it("disables and explains rather than auto-connecting an agent it cannot start", async () => {
-    const { service, store, manager } = build({ adapters: { isProtocolAvailable: () => false } }, [
-      stdioConfig({ protocol: "plugin:gone" as ExternalAgentProtocol }),
-    ])
-
-    const verdicts = await service.reconcile()
-
-    expect(verdicts.get("agent-1")?.reasonCode).toBe("adapter_unavailable")
-    expect(store.getAgent("agent-1")?.enabled).toBe(false)
-    expect(manager.addAgent).not.toHaveBeenCalled()
+describe("restore", () => {
+  it("registers an enabled agent without connecting it", async () => {
+    const { service, manager } = build({}, [stdioConfig()])
+    await expect(service.restore("agent-1")).resolves.toEqual({ status: "ready" })
+    expect(manager.calls).toEqual(["addAgent:agent-1"])
   })
 
-  it("stops a live agent whose config has since become invalid", async () => {
-    let available = true
-    const { service, manager } = build({ adapters: { isProtocolAvailable: () => available } }, [
+  it("does not register an agent that is switched off or gone", async () => {
+    const { service, manager } = build({}, [stdioConfig({ enabled: false })])
+    await expect(service.restore("agent-1")).resolves.toBeUndefined()
+    await expect(service.restore("deleted")).resolves.toBeUndefined()
+    expect(manager.calls).toEqual([])
+  })
+
+  it("leaves an agent that is already running alone", async () => {
+    const { service, manager } = build({}, [stdioConfig()])
+    await service.connect("agent-1")
+    manager.calls.length = 0
+    await service.restore("agent-1")
+    expect(manager.calls).toEqual([])
+  })
+
+  it("keeps the switch on while the plugin with its adapter has not loaded", async () => {
+    const { service, manager, store } = build({ adapters: { isProtocolAvailable: () => false } }, [
       stdioConfig(),
     ])
-    await service.connect("agent-1")
-    expect(manager.getAgent("agent-1")).toBeDefined()
-
-    available = false
-    await service.reconcile()
-
-    expect(manager.getAgent("agent-1")).toBeUndefined()
+    await expect(service.restore("agent-1")).resolves.toMatchObject({
+      reasonCode: "adapter_unavailable",
+    })
+    expect(store.getAgent("agent-1")).toMatchObject({ enabled: true, lifecycleStatus: "blocked" })
+    expect(manager.calls).toEqual([])
   })
 
-  it("registers enabled agents that are not yet live", async () => {
-    const { service, manager } = build({}, [stdioConfig(), stdioConfig({ id: "agent-2" })])
+  it("counts an agent a turn registered first as restored", async () => {
+    const { service, manager } = build({}, [stdioConfig()])
+    manager.failNextAdd = new Error("Agent already exists: agent-1")
+    await expect(service.restore("agent-1")).resolves.toEqual({ status: "ready" })
+  })
 
-    const verdicts = await service.reconcile()
+  it("passes on why a ready agent could not be registered", async () => {
+    const { service, manager, store } = build({}, [stdioConfig()])
+    manager.failNextAdd = new Error("no home directory to isolate")
+    await expect(service.restore("agent-1")).rejects.toThrow("no home directory")
+    expect(store.getAgent("agent-1")?.enabled).toBe(true)
+  })
 
-    expect([...verdicts.values()].every((v) => v.status === "ready")).toBe(true)
-    expect(manager.getAgent("agent-1")).toBeDefined()
-    expect(manager.getAgent("agent-2")).toBeDefined()
+  it("does not bring back an agent whose removal began first", async () => {
+    const { service, manager } = build({}, [stdioConfig()])
+    const removed = service.removeConfig("agent-1")
+    const restored = service.restore("agent-1")
+    await Promise.all([removed, restored])
+    expect(manager.getAgent("agent-1")).toBeUndefined()
+    expect(manager.addAgent).not.toHaveBeenCalled()
   })
 })
 
@@ -609,7 +958,8 @@ describe("session accounting", () => {
       stdioConfig({ runtimeBinding: binding }),
       stdioConfig({ id: "agent-2", runtimeBinding: binding }),
     ])
-    await service.reconcile()
+    await service.connect("agent-1")
+    await service.connect("agent-2")
     manager.instances.get("agent-1")!.sessions.set("s1", {})
     manager.instances.get("agent-2")!.sessions.set("s2", {})
     manager.instances.get("agent-2")!.sessions.set("s3", {})
@@ -717,7 +1067,8 @@ describe("uninstallRuntime", () => {
         })
       )
     }
-    await service.inspectRuntime("codex-acp")
+    const status = await service.inspectRuntime("codex-acp")
+    expect(status.otherProgram).toEqual(["legacy", "custom"])
     for (const id of ["legacy", "custom"]) {
       expect(store.getAgent(id)?.runtimeBinding).toEqual({
         runtimeId: "codex-acp",
@@ -737,6 +1088,67 @@ describe("uninstallRuntime", () => {
     })
   })
 
+  const droid = (overrides: Partial<LifecycleAgentConfig> = {}) =>
+    stdioConfig({
+      process: { command: "droid" },
+      runtimeBinding: { runtimeId: "droid", ownership: "system" },
+      ...overrides,
+    })
+
+  const assessed = (assessment: Record<string, unknown>) => ({
+    assessment: { runtimeId: "droid", checkedAt: "2026-08-22T12:00:00.000Z", ...assessment },
+  })
+
+  it.each([
+    { verdict: "unsupported", detectedVersion: "0.1.0", blockingCode: "version_unsupported" },
+    { verdict: "supported-uncertified", detectedVersion: "9.9.9" },
+    { verdict: "not-checked" },
+  ])("starts by hand and at startup whatever the check said: %j", async (assessment) => {
+    const { service, manager, host } = withHost([droid(), droid({ id: "agent-2" })])
+    ;(host.inspect as jest.Mock).mockResolvedValue(assessed(assessment))
+    await service.inspectRuntime("droid")
+
+    await service.connect("agent-1")
+    await expect(service.restore("agent-2")).resolves.toEqual({ status: "ready" })
+
+    expect(manager.connect).toHaveBeenCalledWith("agent-1")
+    expect(manager.getAgent("agent-2")).toBeDefined()
+  })
+
+  it("follows the version through an update", async () => {
+    const { service, store, host } = withHost([droid()])
+    const inspect = host.inspect as jest.Mock
+    inspect.mockResolvedValueOnce(assessed({ verdict: "unsupported", detectedVersion: "1.0.0" }))
+    await service.inspectRuntime("droid")
+    inspect.mockResolvedValueOnce(assessed({ verdict: "certified", detectedVersion: "2.0.0" }))
+    await service.inspectRuntime("droid")
+
+    expect(store.getAgent("agent-1")?.runtimeBinding?.pinnedVersion).toBe("2.0.0")
+  })
+
+  it("keeps the last known version when a check could not be made", async () => {
+    const { service, store, host } = withHost([droid()])
+    const inspect = host.inspect as jest.Mock
+    inspect.mockResolvedValueOnce(assessed({ verdict: "certified", detectedVersion: "2.0.0" }))
+    await service.inspectRuntime("droid")
+    inspect.mockResolvedValueOnce(assessed({ verdict: "not-checked" }))
+    await service.inspectRuntime("droid")
+
+    expect(store.getAgent("agent-1")?.runtimeBinding?.pinnedVersion).toBe("2.0.0")
+  })
+
+  it("shares a check that is already running, and only that one", async () => {
+    const { service, host } = withHost([droid()])
+    const inspect = host.inspect as jest.Mock
+    inspect.mockResolvedValue(assessed({ verdict: "certified" }))
+
+    await Promise.all([service.inspectRuntime("droid"), service.inspectRuntime("droid")])
+    expect(inspect).toHaveBeenCalledTimes(1)
+
+    await service.inspectRuntime("droid")
+    expect(inspect).toHaveBeenCalledTimes(2)
+  })
+
   it("reports honestly on a host that cannot install anything", async () => {
     const { service } = build({}, [])
     await expect(service.installRuntime("deepseek-harness")).rejects.toMatchObject({
@@ -746,7 +1158,7 @@ describe("uninstallRuntime", () => {
 })
 
 describe("Windows unsandboxed consent", () => {
-  /** A config bound to an eligible runtime, as `createConfig`/`reviewAll` bind it. */
+  /** A config bound to an eligible runtime, as `createConfig`/`restore` bind it. */
   const boundConfig = (binding: Record<string, unknown> = {}) =>
     stdioConfig({
       runtimeBinding: {
@@ -896,15 +1308,16 @@ describe("Windows unsandboxed consent", () => {
 })
 
 describe("credentials", () => {
-  it("clearing credentials empties both the keyring and the references", async () => {
-    const { service, store, keyring } = build({}, [stdioConfig()])
-    await service.setCredentials("agent-1", { apiKey: "sk" })
-    expect(keyring.entries.size).toBe(1)
+  it("clears one secret and keeps the rest", async () => {
+    const { service, store, keyring } = build({}, [
+      stdioConfig({ transport: "http", network: { endpoint: "https://a.test" } }),
+    ])
+    await service.updateConfig("agent-1", { network: { apiKey: "sk", bearerToken: "tok" } })
 
-    await service.clearCredentials("agent-1")
+    await service.updateConfig("agent-1", { clearCredentialSlots: ["bearerToken"] })
 
-    expect(keyring.entries.size).toBe(0)
-    expect(store.getAgent("agent-1")?.credentialRefs).toEqual({})
+    expect([...keyring.entries.keys()]).toEqual(["agent-1:apiKey"])
+    expect(store.getAgent("agent-1")?.credentialRefs).toEqual({ apiKey: "agent-1:apiKey" })
   })
 
   it("does not throw a lifecycle error out of readiness for an unexpected failure", async () => {
@@ -928,31 +1341,6 @@ describe("error contract", () => {
     const error = await service.updateConfig("nope", {}).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(ExternalAgentLifecycleError)
     expect((error as ExternalAgentLifecycleError).code).toBe("runtime_missing")
-  })
-})
-
-describe("reviewAll", () => {
-  it("judges and disables without connecting anything", async () => {
-    const { service, manager, store } = build({ adapters: { isProtocolAvailable: () => false } }, [
-      stdioConfig(),
-    ])
-
-    const verdicts = await service.reviewAll()
-
-    expect(verdicts.get("agent-1")?.reasonCode).toBe("adapter_unavailable")
-    expect(store.getAgent("agent-1")?.enabled).toBe(false)
-    expect(manager.addAgent).not.toHaveBeenCalled()
-  })
-
-  it("leaves a ready agent unregistered, since rehydration owns that", async () => {
-    const { service, manager } = build({}, [stdioConfig()])
-
-    const verdicts = await service.reviewAll()
-
-    expect(verdicts.get("agent-1")?.status).toBe("ready")
-    // reconcile() registers; reviewAll() deliberately does not, so startup
-    // rehydration does not end up registering every agent twice.
-    expect(manager.addAgent).not.toHaveBeenCalled()
   })
 })
 
@@ -1057,7 +1445,7 @@ describe("runtime bindings", () => {
   it("binds a new config to its runtime without the caller knowing one", async () => {
     const { service, store } = build()
 
-    const id = await service.createConfig(
+    const { id } = await service.createConfig(
       preset("droid", {
         process: { command: "droid", args: ["exec"] },
       }) as unknown as CreateExternalAgentInput
@@ -1071,7 +1459,7 @@ describe("runtime bindings", () => {
 
   it("honours a binding the caller supplied", async () => {
     const { service, store } = build()
-    const id = await service.createConfig({
+    const { id } = await service.createConfig({
       ...preset("droid"),
       runtimeBinding: { runtimeId: "deepseek-harness", ownership: "managed" },
     } as unknown as CreateExternalAgentInput)
@@ -1081,7 +1469,7 @@ describe("runtime bindings", () => {
 
   it("leaves a config it cannot match unbound rather than guessing", async () => {
     const { service, store } = build()
-    const id = await service.createConfig(
+    const { id } = await service.createConfig(
       stdioConfig({ process: { command: "mystery-binary" } }) as unknown as CreateExternalAgentInput
     )
     expect(store.getAgent(id)?.runtimeBinding).toBeUndefined()
@@ -1097,7 +1485,7 @@ describe("runtime bindings", () => {
       stdioConfig({ id: "agent-3", process: { command: "mystery-binary" } }),
     ])
 
-    expect(service.backfillRuntimeBindings()).toBe(2)
+    for (const id of ["agent-1", "agent-2", "agent-3"]) await service.restore(id)
     expect(store.getAgent("agent-1")?.runtimeBinding?.runtimeId).toBe("droid")
     expect(store.getAgent("agent-2")?.runtimeBinding?.runtimeId).toBe("gemini-cli")
     expect(store.getAgent("agent-3")?.runtimeBinding).toBeUndefined()
@@ -1108,16 +1496,16 @@ describe("runtime bindings", () => {
       preset("droid", { runtimeBinding: { runtimeId: "deepseek-harness", ownership: "managed" } }),
     ])
 
-    expect(service.backfillRuntimeBindings()).toBe(0)
+    await service.restore("agent-1")
     expect(store.getAgent("agent-1")?.runtimeBinding?.runtimeId).toBe("deepseek-harness")
   })
 
-  it("runs the backfill as part of startup review", async () => {
+  it("binds a config that is switched off too, since it still references its runtime", async () => {
     const { service, store } = build({}, [
-      preset("droid", { process: { command: "droid", args: ["exec"] } }),
+      preset("droid", { enabled: false, process: { command: "droid", args: ["exec"] } }),
     ])
 
-    await service.reviewAll()
+    await service.restore("agent-1")
 
     expect(store.getAgent("agent-1")?.runtimeBinding?.runtimeId).toBe("droid")
   })
@@ -1140,7 +1528,7 @@ describe("runtime bindings", () => {
       }),
     ])
 
-    await service.reviewAll()
+    await service.restore("agent-1")
     manager.instances.set("agent-1", { sessions: new Map([["s1", {}]]) })
 
     expect(service.activeSessionsForRuntime("deepseek-harness")).toBe(1)
@@ -1180,53 +1568,36 @@ it("re-registers Cognia binding and role edits so admission reads the saved plan
     slots: { "subagent.default": { kind: "inherit-primary" as const } },
   }
   await service.updateConfig("agent-1", { modelRoles })
-  expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
-  expect(manager.addAgent).toHaveBeenLastCalledWith(expect.objectContaining({ modelRoles }), {})
+  expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1", "connect:agent-1"])
+  expect(manager.addAgent).toHaveBeenLastCalledWith(expect.objectContaining({ modelRoles }), {
+    connect: false,
+  })
   manager.calls.length = 0
   await service.updateConfig("agent-1", { cogniaModel: null })
-  expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
+  expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1", "connect:agent-1"])
   expect(manager.addAgent).toHaveBeenLastCalledWith(
     expect.objectContaining({ cogniaModel: null }),
-    {}
+    { connect: false }
   )
 })
 
 describe("permission policy live-instance sync (A13)", () => {
-  it("re-registers a running instance when defaultPermissionMode, autoApprovePatterns, or requireApprovalFor change", async () => {
+  it.each<UpdateExternalAgentInput>([
+    { defaultPermissionMode: "plan" },
+    { autoApprovePatterns: ["Read"] },
+    { requireApprovalFor: ["Bash"] },
+    { declaredCapabilities: { "session.resume": "native" } },
+  ])("re-registers a running instance for %j", async (updates) => {
     const { service, manager } = build({}, [stdioConfig({ defaultPermissionMode: "default" })])
     await service.connect("agent-1")
-
     manager.calls.length = 0
-    await service.updateConfig("agent-1", { defaultPermissionMode: "plan" })
-    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
-    expect(manager.addAgent).toHaveBeenLastCalledWith(
-      expect.objectContaining({ defaultPermissionMode: "plan" }),
-      {}
-    )
 
-    manager.calls.length = 0
-    await service.updateConfig("agent-1", { autoApprovePatterns: ["Read"] })
-    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
-    expect(manager.addAgent).toHaveBeenLastCalledWith(
-      expect.objectContaining({ autoApprovePatterns: ["Read"] }),
-      {}
-    )
+    await service.updateConfig("agent-1", updates)
 
-    manager.calls.length = 0
-    await service.updateConfig("agent-1", { requireApprovalFor: ["Bash"] })
-    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
-    expect(manager.addAgent).toHaveBeenLastCalledWith(
-      expect.objectContaining({ requireApprovalFor: ["Bash"] }),
-      {}
-    )
-
-    manager.calls.length = 0
-    await service.updateConfig("agent-1", { declaredCapabilities: { "session.resume": "native" } })
-    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
-    expect(manager.addAgent).toHaveBeenLastCalledWith(
-      expect.objectContaining({ declaredCapabilities: { "session.resume": "native" } }),
-      {}
-    )
+    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1", "connect:agent-1"])
+    expect(manager.addAgent).toHaveBeenLastCalledWith(expect.objectContaining(updates), {
+      connect: false,
+    })
   })
 })
 
@@ -1346,8 +1717,8 @@ describe("transactional desktop create/update/credential-clear rollback (A12)", 
     expect(store.getAgent("agent-1")?.name).toBe("OpenCode Renamed")
     expect(store.getAgent("agent-1")?.credentialRefs).toEqual({})
     expect(await keyring.load("agent-1:serverPassword")).toBeNull()
-    // Single rebuild rather than separate save + clearCredentialSlot teardown cycles.
-    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
+    // One rebuild for the save and the cleared secret together.
+    expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1", "connect:agent-1"])
   })
 
   it("allows repairing or clearing a credential_missing slot without throwing credential_missing (A12)", async () => {
@@ -1367,9 +1738,9 @@ describe("transactional desktop create/update/credential-clear rollback (A12)", 
     })
     expect(await keyring.load("agent-1:apiKey")).toBe("repaired-key")
 
-    // Clearing a dangling credential_missing ref via clearCredentialSlot also succeeds.
+    // Clearing a dangling credential_missing ref also succeeds.
     await keyring.delete("agent-1:apiKey")
-    await service.clearCredentialSlot("agent-1", "apiKey")
+    await service.updateConfig("agent-1", { clearCredentialSlots: ["apiKey"] })
     expect(store.getAgent("agent-1")?.credentialRefs).toEqual({})
   })
 

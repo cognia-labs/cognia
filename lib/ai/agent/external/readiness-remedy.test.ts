@@ -8,7 +8,6 @@ import { getReadinessRemedy, type ReadinessRemedy } from "./readiness-remedy"
 const remedies: Record<ExternalAgentLifecycleErrorCode, ReadinessRemedy | null> = {
   runtime_missing: "open-runtimes",
   version_unsupported: "open-runtimes",
-  version_uncertified: "open-runtimes",
   integrity_failed: "open-runtimes",
   credential_missing: "edit-credentials",
   adapter_unavailable: "open-plugins",
@@ -18,6 +17,7 @@ const remedies: Record<ExternalAgentLifecycleErrorCode, ReadinessRemedy | null> 
   platform_unsupported: null,
   state_isolation_unsupported: "use-shared-state",
   session_limit_reached: "edit-session-limit",
+  storage_failed: null,
 }
 
 describe("getReadinessRemedy", () => {

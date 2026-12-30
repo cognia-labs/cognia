@@ -93,7 +93,7 @@ describe("native terminal agent panel", () => {
     mount()
     expect(launchTerminalAgent).not.toHaveBeenCalled()
     await expand()
-    expect(screen.getByText(/Cognia chat approvals, prompt filtering/)).toBeInTheDocument()
+    expect(screen.getByText(/Cognia conversation approvals, prompt filtering/)).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Launch Freebuff" })).toBeEnabled()
     expect(screen.getByRole("button", { name: "Launch ZCode" })).toBeEnabled()
   })

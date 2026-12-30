@@ -56,9 +56,11 @@ import { OpencodeStatusCard } from "./opencode-status-card"
 import { PiAuthStatusCard } from "./pi-auth-status-card"
 import { KimiManagementCard } from "./kimi-management-card"
 import { OhMyPiStatusCard } from "./omp-status-card"
+import { useActivationToast } from "@/hooks/agent/use-activation-toast"
 import {
   buildDraftUpdate,
   draftFromAgent,
+  editsLaunch,
   rebaseDraft,
   type ConnectionDraft,
   type DraftErrors,
@@ -120,6 +122,7 @@ function MobileDetail({
   const tCommon = useTranslations("common")
   const tReadiness = useTranslations("externalAgent.readiness")
   const tErrors = useTranslations("externalAgent.lifecycleErrors")
+  const reportActivation = useActivationToast()
   const tLifecycle = useTranslations("externalAgent.lifecycle")
   const tManage = useTranslations("externalAgentManage.editor")
   const tFailure = useTranslations("externalAgent.failure")
@@ -160,9 +163,9 @@ function MobileDetail({
     setErrors((current) => ({ ...current, [key]: undefined }))
     setSaveError(null)
   }
-  const update = async (updates: UpdateExternalAgentInput) => {
+  const update = async (updates: UpdateExternalAgentInput, saved?: string) => {
     const lifecycle = await getExternalAgentLifecycleService()
-    await lifecycle.updateConfig(agent.id, updates)
+    reportActivation(await lifecycle.updateConfig(agent.id, updates), saved)
   }
   const enable = async (enabled: boolean) => {
     setUpdatingEnabled(true)
@@ -194,8 +197,7 @@ function MobileDetail({
       updates.declaredCapabilities = caps
     }
     try {
-      await update(updates)
-      toast.success(t("agentUpdated"))
+      await update(updates, t("agentUpdated"))
       return true
     } catch (error) {
       setSaveError(lifecycleErrorMessage(error, tErrors))
@@ -432,7 +434,7 @@ function MobileDetail({
         {row("name", [agent.name, agent.description].filter(Boolean).join(" · "))}
       </MeSection>
       <MeSection title={t("sectionConnection")} withSeparators>
-        {agent.transport === "stdio"
+        {editsLaunch(agent)
           ? [
               row("command", saved.processCommand),
               row("arguments", saved.processArgs),

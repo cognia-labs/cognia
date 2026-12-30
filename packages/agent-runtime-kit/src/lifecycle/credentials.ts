@@ -128,6 +128,23 @@ export function occupiedSlots(secrets: ExternalAgentSecrets): ExternalAgentCrede
 }
 
 /**
+ * Layer `next` over `base`. The two map slots (secret headers, secret env
+ * values) merge by name, so adding one env secret does not drop the others the
+ * keyring already holds; every other slot is replaced.
+ */
+export function mergeSecrets(
+  base: ExternalAgentSecrets,
+  next: ExternalAgentSecrets
+): ExternalAgentSecrets {
+  const merged: ExternalAgentSecrets = { ...base, ...next }
+  if (base.headers || next.headers) merged.headers = { ...base.headers, ...next.headers }
+  if (base.processEnv || next.processEnv) {
+    merged.processEnv = { ...base.processEnv, ...next.processEnv }
+  }
+  return merged
+}
+
+/**
  * Return the configuration with every inline secret removed.
  *
  * Structure is preserved: a proxy keeps its host and port, a header map keeps

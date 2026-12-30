@@ -10,19 +10,24 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import externalAgentMessages from "@/i18n/messages/en/externalAgent.json"
 import { AgentInspector } from "./agent-inspector"
 import type { AgentReadiness } from "@/lib/ai/agent/external/agent-readiness"
+import type { ConfigActivation } from "@/lib/ai/agent/external/lifecycle/service"
 import type { LifecycleExternalAgentConfig } from "@/stores/agent/external-agent-store"
 
 jest.mock("@/components/chat/motion/motion-reveal", () => ({
   useFlowMotion: () => ({ reduce: true, durationScale: 1 }),
 }))
 
-const updateConfigMock = jest.fn(async (_id: string, _updates: unknown) => {})
+const toastWarning = jest.fn()
+const updateConfigMock = jest.fn(
+  async (_id: string, _updates: unknown): Promise<ConfigActivation> => ({ state: "active" })
+)
 const toastError = jest.fn()
 const toastSuccess = jest.fn()
 jest.mock("sonner", () => ({
   toast: {
     error: (...args: unknown[]) => toastError(...args),
     success: (...args: unknown[]) => toastSuccess(...args),
+    warning: (...args: unknown[]) => toastWarning(...args),
   },
 }))
 jest.mock("@/lib/ai/agent/external/lifecycle/state-root", () => ({
@@ -181,7 +186,7 @@ describe("AgentInspector", () => {
 
   beforeEach(() => {
     updateConfigMock.mockReset()
-    updateConfigMock.mockImplementation(async () => {})
+    updateConfigMock.mockResolvedValue({ state: "active" })
     toastError.mockClear()
     toastSuccess.mockClear()
   })
@@ -601,7 +606,7 @@ describe("AgentInspector", () => {
 
 describe("inspector draft safety", () => {
   beforeEach(() => {
-    updateConfigMock.mockReset().mockResolvedValue(undefined)
+    updateConfigMock.mockReset().mockResolvedValue({ state: "active" })
     toastError.mockClear()
     toastSuccess.mockClear()
   })
@@ -655,8 +660,8 @@ describe("inspector draft safety", () => {
     let resolve!: () => void
     updateConfigMock.mockImplementationOnce(
       () =>
-        new Promise<void>((done) => {
-          resolve = done
+        new Promise<ConfigActivation>((done) => {
+          resolve = () => done({ state: "active" })
         })
     )
     const onDirtyChange = jest.fn()
@@ -691,8 +696,8 @@ describe("inspector draft safety", () => {
     let resolve!: () => void
     updateConfigMock.mockImplementationOnce(
       () =>
-        new Promise<void>((done) => {
-          resolve = done
+        new Promise<ConfigActivation>((done) => {
+          resolve = () => done({ state: "active" })
         })
     )
     const view = renderInspector()
@@ -754,7 +759,7 @@ describe("inspector draft safety", () => {
 })
 
 it("rejects a fractional retry value using shared draft validation", async () => {
-  updateConfigMock.mockReset().mockResolvedValue(undefined)
+  updateConfigMock.mockReset().mockResolvedValue({ state: "active" })
   toastError.mockClear()
   renderInspector()
   await userEvent.click(screen.getByRole("tab", { name: /advanced/i }))

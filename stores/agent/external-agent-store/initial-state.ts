@@ -1,5 +1,8 @@
 import type { ExternalAgentState } from "./types"
 
+/** The storage key these settings are saved under. */
+export const EXTERNAL_AGENT_STORE_KEY = "cognia-external-agents"
+
 export const initialState: ExternalAgentState = {
   agents: {},
   connectionStatus: {},
@@ -22,4 +25,5 @@ export const initialState: ExternalAgentState = {
   isLoading: false,
   lastError: null,
   agentFailures: {},
+  pendingRemovals: {},
 }

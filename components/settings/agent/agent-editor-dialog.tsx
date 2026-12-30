@@ -18,7 +18,7 @@ import { Surface } from "@/components/surface/surface"
 import { KvEditor } from "@/components/settings/mcp/kv-editor"
 import { kvRowsToObject, objectToKvRows } from "@/components/settings/mcp/mcp-server-utils"
 import { ChipInput } from "@/components/settings/gateway/shared/chip-input"
-import { useState, useCallback, useId } from "react"
+import { useState, useCallback, useId, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import Link from "next/link"
 import { ChevronDown, FolderPlus, Globe, PackageIcon, Terminal, XIcon } from "lucide-react"
@@ -76,6 +76,7 @@ import {
   isCodexAppServerProtocol,
   SIWC_APP_SERVER_PROTOCOL,
 } from "@/lib/ai/agent/external/protocol-options"
+import { connectionSideOf } from "@cognia/agent-runtime-kit/lifecycle/connection"
 import { canUseCogniaModels } from "@/lib/ai/agent/external/config/gateway-task"
 import { resolvePiSubagents } from "@/lib/ai/agent/external/config/pi-subagents"
 import { compileEditorModelPlan } from "@/lib/ai/agent/external/config/cognia-model-options"
@@ -608,9 +609,8 @@ interface AgentEditorDialogProps {
    * Persist the configuration. AWAITED: the dialog shows a saving state and
    * keeps every control disabled until it settles.
    *
-   * Resolve `true` once it is saved: the dialog then runs any secret removal
-   * the user asked for (`clearCredentialSlot`, edit only) and closes itself —
-   * the parent does not need to close it. Resolve `false` when it was not
+   * Resolve `true` once it is saved: the dialog then closes itself, the
+   * parent does not need to close it. Resolve `false` when it was not
    * saved, after telling the user why (a toast): the dialog stays open with
    * the user's input intact so they can fix it and try again. A rejection is
    * treated like `false`, with a generic "could not save" toast.
@@ -759,7 +759,11 @@ export function AgentEditorDialog({
     adaptPermissionMode(formData.defaultPermissionMode, formData.protocol).mode === "acceptEdits" &&
     formData.codexSandboxMode !== "readOnly"
   const managedDsh = getPresetConfig(selectedPreset)?.metadata?.requiresManagedRuntime === true
-  const localNativeService = formData.protocol === "crush-http" || formData.protocol === "rovo-http"
+  const savedSide = useMemo(() => editingAgent && connectionSideOf(editingAgent), [editingAgent])
+  // Started here unless the saved one already runs at an address of its own.
+  const localNativeService =
+    (formData.protocol === "crush-http" || formData.protocol === "rovo-http") &&
+    !(editingAgent?.protocol === formData.protocol && savedSide === "remote")
   const bundledBridge = formData.protocol === "codebuff-sdk"
   const fixedNativeArguments = localNativeService || bundledBridge
   const [processEnvRows, setProcessEnvRows] = useState(() => objectToKvRows(formData.processEnv))
@@ -787,8 +791,25 @@ export function AgentEditorDialog({
       : formData.stateIsolation
   const movingToOwnState = Boolean(editingAgent) && editingAgent?.stateIsolation !== "isolated"
 
-  const serverPasswordSaved = Boolean(editingAgent?.credentialRefs?.serverPassword)
-  const apiKeySaved = Boolean(editingAgent?.credentialRefs?.apiKey)
+  // A saved secret belongs to the connection it was typed for, and is removed
+  // with it when the form moves the agent to the other side.
+  const connectionMoved =
+    editingAgent !== undefined &&
+    savedSide !==
+      connectionSideOf({
+        protocol: formData.protocol,
+        transport: formData.transport,
+        process: launchesProcess ? { command: isolationCommand || "opencode" } : undefined,
+        // OpenCode V2 is on the side its address says, whatever else is set.
+        network:
+          launchesProcess && formData.protocol !== "opencode-v2"
+            ? undefined
+            : { endpoint: formData.networkEndpoint },
+        metadata: { autoSpawnServer: formData.opencodeAutoSpawn },
+      })
+  const serverPasswordSaved =
+    !connectionMoved && Boolean(editingAgent?.credentialRefs?.serverPassword)
+  const apiKeySaved = !connectionMoved && Boolean(editingAgent?.credentialRefs?.apiKey)
 
   const presetConfig =
     selectedPreset && selectedPreset !== "custom" ? getPresetConfig(selectedPreset) : undefined
@@ -1120,23 +1141,26 @@ export function AgentEditorDialog({
         ...(input.metadata ?? {}),
         autoSpawnServer: formData.opencodeAutoSpawn,
       }
+      // An edit is merged into the saved metadata, so a field the form no longer
+      // has a value for is sent as `null`; a new configuration just omits it.
+      const setOrClear = (key: string, value: string | number | undefined) => {
+        if (value !== undefined && value !== "") opencodeMetadata[key] = value
+        else if (editingAgentId) opencodeMetadata[key] = null
+        else delete opencodeMetadata[key]
+      }
+      // Port and hostname are where Cognia starts the server; a server that
+      // already runs has its endpoint.
       const port = Number.parseInt(formData.opencodePort, 10)
-      if (!Number.isNaN(port) && port >= 0) opencodeMetadata.port = port
-      else delete opencodeMetadata.port
-      if (formData.opencodeHostname.trim()) {
-        opencodeMetadata.hostname = formData.opencodeHostname.trim()
-      } else delete opencodeMetadata.hostname
+      const ownServer = formData.opencodeAutoSpawn
+      setOrClear("port", ownServer && port >= 0 ? port : undefined)
+      setOrClear("hostname", ownServer ? formData.opencodeHostname.trim() : undefined)
       // A typed password goes to the keyring (the lifecycle service lifts it
       // out of the metadata); an empty input keeps the saved one.
       if (formData.opencodeServerPassword) {
         opencodeMetadata.serverPassword = formData.opencodeServerPassword
       } else delete opencodeMetadata.serverPassword
-      if (formData.opencodeServerUsername.trim()) {
-        opencodeMetadata.serverUsername = formData.opencodeServerUsername.trim()
-      } else delete opencodeMetadata.serverUsername
-      if (formData.opencodeModel.trim()) {
-        opencodeMetadata.model = formData.opencodeModel.trim()
-      } else delete opencodeMetadata.model
+      setOrClear("serverUsername", formData.opencodeServerUsername.trim())
+      setOrClear("model", formData.opencodeModel.trim())
       input.metadata = opencodeMetadata
     }
 

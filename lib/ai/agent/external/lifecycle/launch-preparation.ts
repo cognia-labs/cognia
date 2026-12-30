@@ -14,6 +14,10 @@
  *   - **Its own state root** (ADR-0216). An `isolated` configuration asks its
  *     spawn backend for a private home through `COGNIA_AGENT_STATE_KEY`.
  *
+ * A configuration saved with the connection of both sides launches with the one
+ * it was last set to, so a row stored before the two excluded each other does
+ * not reach the address it was moved away from.
+ *
  * `ExternalAgentManager.addAgent` runs this on every config, so there is one
  * route, and re-running it on an already-prepared config changes nothing.
  */
@@ -23,6 +27,7 @@ import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent
 import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
 import { isIsolatedLaunch } from "@cognia/agent-contracts/engine-launch-profile"
+import { exclusiveConnection } from "@cognia/agent-runtime-kit/lifecycle/connection"
 
 import { agentStateIsolationFor } from "../policy/engine-launch"
 import { AGENT_STATE_KEY_ENV, AGENT_STATE_KEY_PATTERN } from "../policy/security-policy"
@@ -116,7 +121,7 @@ export async function prepareExternalAgentLaunch<T extends ExternalAgentConfig>(
     refs && Object.keys(refs).length > 0
       ? applyResolvedCredentials(config, await resolveCredentials(refs, deps.keyring))
       : config
-  return applyStateIsolation(withSecrets)
+  return applyStateIsolation(exclusiveConnection(withSecrets))
 }
 
 let defaultDeps: Promise<LaunchPreparationDeps> | null = null
@@ -130,7 +135,9 @@ export async function prepareExternalAgentLaunchWithDefaults<T extends ExternalA
   config: T
 ): Promise<T> {
   const refs = (config as T & Partial<LifecycleAgentConfig>).credentialRefs
-  if (!refs || Object.keys(refs).length === 0) return applyStateIsolation(config)
+  if (!refs || Object.keys(refs).length === 0) {
+    return applyStateIsolation(exclusiveConnection(config))
+  }
   defaultDeps ??= import("@/lib/credentials/keyring-store").then(({ createKeyringStore }) => ({
     keyring: createKeyringStore(EXTERNAL_AGENT_KEYRING_NAMESPACE),
   }))

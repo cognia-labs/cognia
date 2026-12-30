@@ -54,7 +54,7 @@ export function planRuntimeConnection({
   const presetId = primaryPresetIdForMigrationVendor(vendor)
   if (!presetId) return null
 
-  // `addAgentFromPreset` creates unconditionally and does not dedupe, so a
+  // Creating a config is unconditional and does not dedupe, so a
   // second migration would otherwise leave two identical connections.
   const existing = Object.entries(existingConfigs).find(
     ([, config]) => externalAgentPresetIdOf(config) === presetId

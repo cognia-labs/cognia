@@ -61,7 +61,7 @@ beforeEach(() => {
   updateRule.mockClear()
   removeRule.mockClear()
   reorderRules.mockClear()
-  updateConfig.mockReset().mockResolvedValue(undefined)
+  updateConfig.mockReset().mockResolvedValue({ state: "active" })
   toastError.mockClear()
   mockRules = []
   mockAgents = [{ id: "a1", name: "Claude Code", enabled: true }]

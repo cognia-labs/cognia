@@ -35,8 +35,6 @@ export const EXTERNAL_AGENT_LIFECYCLE_ERROR_CODES = [
   "runtime_missing",
   /** The detected version is outside the catalog's supported range. */
   "version_unsupported",
-  /** Supported but not certified — runnable only after explicit consent. */
-  "version_uncertified",
   /** A digest, checksum or signature did not match the catalog. */
   "integrity_failed",
   /** A required secret has no resolvable keyring entry. */
@@ -58,6 +56,8 @@ export const EXTERNAL_AGENT_LIFECYCLE_ERROR_CODES = [
   "state_isolation_unsupported",
   /** The configuration already has `maxConcurrentSessions` sessions open. */
   "session_limit_reached",
+  /** This device refused to store the change, so nothing was changed. */
+  "storage_failed",
 ] as const
 
 export type ExternalAgentLifecycleErrorCode = (typeof EXTERNAL_AGENT_LIFECYCLE_ERROR_CODES)[number]
@@ -481,6 +481,8 @@ export interface ExternalAgentRuntimeStatus {
   assessment: ExternalAgentVersionAssessment
   /** Agent config ids that still reference this runtime. */
   referencedBy: string[]
+  /** Those that start another program, which `assessment` says nothing about. */
+  otherProgram: string[]
   /** Live sessions across every referencing Agent. */
   activeSessionCount: number
   /** Whether an update check found a newer certified candidate. */
@@ -535,15 +537,53 @@ export interface ExternalAgentLifecycleFields {
 }
 
 // ============================================================================
+// Removal
+// ============================================================================
+
+/**
+ * What deleting a configuration still has to clean up, in order.
+ *
+ * `runtime` comes first and holds back the rest: a process that is still
+ * running would write into the folder the later stages delete.
+ */
+export const EXTERNAL_AGENT_CLEANUP_STAGES = [
+  "runtime",
+  "credentials",
+  "state-root",
+  "selections",
+] as const
+
+export type ExternalAgentCleanupStage = (typeof EXTERNAL_AGENT_CLEANUP_STAGES)[number]
+
+/**
+ * A deleted configuration whose cleanup has not finished.
+ *
+ * Stored in the same write that removes the configuration, so the work left
+ * survives a restart and none of it starts for a deletion that was not stored.
+ */
+export interface ExternalAgentPendingRemoval {
+  configId: string
+  /** The deleted configuration's name, to say what this is about. */
+  name: string
+  requestedAt: string
+  remaining: ExternalAgentCleanupStage[]
+  /** Why the last attempt left a stage unfinished. Non-localized detail. */
+  failures?: Partial<Record<ExternalAgentCleanupStage, string>>
+}
+
+// ============================================================================
 // Version assessment
 // ============================================================================
 
 /**
  * What the catalog says about the version actually present.
  *
- * `certified` runs normally, `supported-uncertified` runs only after consent
- * tied to executable identity + version, and everything else fails closed with
- * install/update guidance rather than launching and hoping.
+ * Information for the person choosing an agent, not permission to run it: no
+ * verdict stops a launch. `versionVerdictKey` in `@cognia/agent-runtime-kit`
+ * states the policy, and every surface words a verdict through it.
+ *
+ * `not-checked` is for a runtime with nothing on this device to read a version
+ * from. It claims neither that a version was tested nor that one is missing.
  */
 export const EXTERNAL_AGENT_VERSION_VERDICTS = [
   "certified",
@@ -551,6 +591,7 @@ export const EXTERNAL_AGENT_VERSION_VERDICTS = [
   "unsupported",
   "unparseable",
   "missing",
+  "not-checked",
 ] as const
 
 // An array rather than a bare union so a test can iterate it: the UI looks its
@@ -571,7 +612,7 @@ export interface ExternalAgentVersionAssessment {
   executableDigest?: string
   supportedRange?: string
   checkedAt: string
-  /** Lifecycle code a caller should raise when this verdict blocks a launch. */
+  /** What is wrong, when something is: missing, out of range or altered. */
   blockingCode?: ExternalAgentLifecycleErrorCode
 }
 

@@ -189,13 +189,24 @@ describe("useDshRuntime", () => {
     expect(result.current.busy).toBe(false)
   })
 
-  it("treats a channel-malformed finding as not installed", async () => {
-    // That is the code doctor returns when there is no manifest at all, which is
-    // what decides whether the UI offers Install or Reinstall.
+  it("treats a runtime without a manifest as not installed", async () => {
     agentInvoke.mockResolvedValue(NOT_INSTALLED)
     const { result } = renderHook(() => useDshRuntime("cognia-sdk-readonly"))
     await waitFor(() => expect(result.current.report).toBeDefined())
     expect(result.current.installed).toBe(false)
+  })
+
+  it("treats a runtime another version of Cognia installed as installed", async () => {
+    // It can be reinstalled or removed; calling it absent would hide Remove and
+    // disagree with the engine list, which reports it as damaged.
+    agentInvoke.mockResolvedValue(
+      facts({ manifestJson: JSON.stringify({ ...MANIFEST, upstreamVersion: "0.1.0" }) })
+    )
+    const { result } = renderHook(() => useDshRuntime("cognia-sdk-readonly"))
+    await waitFor(() => expect(result.current.installed).toBe(true))
+    expect(result.current.report?.findings.map((finding) => finding.code)).toEqual([
+      "channel-malformed",
+    ])
   })
 
   it("treats an unhealthy-but-present runtime as installed", async () => {

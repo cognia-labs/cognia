@@ -1,3 +1,4 @@
+import { connectionSideOf } from "@cognia/agent-runtime-kit/lifecycle/connection"
 import { shellQuote, tokenizeShellCommand } from "@/lib/mcp/config-transfer"
 import type { LifecycleExternalAgentConfig } from "@/stores/agent/external-agent-store"
 import { effectiveStateIsolation } from "@/components/agent/external-agent/add-agent/state-isolation-field"
@@ -23,6 +24,20 @@ export interface ConnectionDraft {
   retryDelayMs: string
   retryMaxDelayMs: string
   retryExponentialBackoff: boolean
+}
+
+/**
+ * Whether an agent's connection is edited as a launch (command, arguments,
+ * directory) rather than as an address. The transport alone does not say: a
+ * server Cognia starts itself is reached over HTTP too, and an address typed
+ * for it would move the agent away from that server.
+ *
+ * OpenCode V2 only ever has an address; left empty, it finds the local service.
+ */
+export function editsLaunch(agent: LifecycleExternalAgentConfig): boolean {
+  if (agent.protocol === "opencode-v2") return false
+  const side = connectionSideOf(agent)
+  return side === null ? agent.transport === "stdio" : side === "local"
 }
 
 export function draftFromAgent(agent: LifecycleExternalAgentConfig): ConnectionDraft {
@@ -124,7 +139,7 @@ export function buildDraftUpdate(
   }
   const processKeys = ["processCommand", "processArgs", "processCwd"] as const
   if (processKeys.some(validate)) {
-    if (agent.transport === "stdio" && !draft.processCommand.trim()) {
+    if (editsLaunch(agent) && !draft.processCommand.trim()) {
       errors.processCommand = "commandRequired"
     }
     const args = tokenizeShellCommand(draft.processArgs)
@@ -139,7 +154,7 @@ export function buildDraftUpdate(
     }
   }
   if (validate("networkEndpoint") || validate("networkApiKey")) {
-    if (agent.transport !== "stdio" && !draft.networkEndpoint.trim()) {
+    if (!editsLaunch(agent) && agent.protocol !== "opencode-v2" && !draft.networkEndpoint.trim()) {
       errors.networkEndpoint = "endpointRequired"
     }
     if (changed("networkEndpoint") || changed("networkApiKey")) {

@@ -197,6 +197,10 @@
       "hint": "The agent finished on the paired Host, but part of its reply never reached this device. What arrived is shown; open the conversation on the Host to see the rest.",
       "label": "Reply incomplete"
     },
+    "externalToolsUnavailable": {
+      "hint": "The paired Host could not start Cognia's tools for this turn, so the agent worked with its own tools only. Send again to retry with them.",
+      "label": "Ran without Cognia's tools"
+    },
     "fallbackToBuiltin": {
       "hint": "The external agent couldn't take this turn, so it ran on the built-in agent instead.",
       "label": "Ran on the built-in agent"

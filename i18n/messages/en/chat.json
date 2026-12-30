@@ -2172,7 +2172,8 @@
       "resume-unverified": "The connected Agent has not verified session/resume support.",
       "runtime-unavailable": "The matching external Agent is not connected or executable.",
       "runtime-isolated": "Every matching agent keeps its own engine state, so none of them can see this session. Resume it with an agent that shares the engine's state.",
-      "bound-runtime-unavailable": "The agent this session was last resumed with is not connected. Connect it again, or choose another agent to continue under that agent's account."
+      "bound-runtime-unavailable": "The agent this session was last resumed with is not connected. Connect it again, or choose another agent to continue under that agent's account.",
+      "session-locked": "This conversation is being handed off to another device and is read-only until that ends. Try again then."
     },
     "resumeNative": "Verify the original Agent and resume this exact native session",
     "resumeReady": "Native session resumed. The external Agent is selected for the next turn."
@@ -3296,6 +3297,7 @@
     "actionsTitle": "Approval actions",
     "allowAlways": "Allow always",
     "allowOnce": "Allow once",
+    "standingAllowOnly": "This agent only offers an approval it remembers. The agent decides how long it lasts.",
     "askedBySubagent": "Asked by {subagent} (run {runId})",
     "cancelRun": "Cancel run",
     "deny": "Deny",

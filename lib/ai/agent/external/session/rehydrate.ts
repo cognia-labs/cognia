@@ -11,16 +11,17 @@
  * same commands whether they resolve to Tauri `invoke` or a companion RPC call.
  */
 
-import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
+import type {
+  ExternalAgentConfig,
+  ExternalAgentConnectionStatus,
+} from "@cognia/plugin-contract/types/agent/external-agent"
 import { getExternalAgentManager, type ExternalAgentManager } from "../manager"
 import {
   getExternalAgentExecutionBlockReason,
   isExternalAgentExecutable,
-  isSupportedExternalAgentProtocol,
 } from "../config/config-normalizer"
-import { onProtocolAdapterRegistryChange, protocolAdapterRegistry } from "../protocol-adapter"
-import { getExternalAgentLifecycleService } from "../lifecycle/service"
-import type { ReadinessVerdict } from "../lifecycle/service"
+import { onProtocolAdapterRegistryChange } from "../protocol-adapter"
+import { getExternalAgentLifecycleService, type ReadinessVerdict } from "../lifecycle/service"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 
 /** Bound the per-agent startup connect so one hanging agent cannot leave the
@@ -45,89 +46,72 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 }
 
 /**
- * A protocol is rehydratable through the manager when it is a built-in
- * executable protocol (acp / opencode) OR a plugin-contributed adapter whose
- * providing plugin is currently enabled (its namespaced protocol sits in the
- * registry). This is what lets a plugin's external agent come back to life
- * exactly when its plugin is on — without hard-coding the built-in protocol set.
- */
-export function isRehydratableProtocol(protocol: ExternalAgentConfig["protocol"]): boolean {
-  if (isSupportedExternalAgentProtocol(protocol)) {
-    return true
-  }
-  return (
-    typeof protocol === "string" && protocol.includes(":") && protocolAdapterRegistry.has(protocol)
-  )
-}
-
-/**
  * Bring one persisted external-agent config into the running manager: register
- * it (if its protocol is available), resolve its blocked/executable state into
+ * it through the lifecycle service, resolve its blocked/executable state into
  * the store, and auto-connect when the user opted in. Safe to call concurrently
  * for different agents and idempotent for one already in the manager.
+ *
+ * A config that is switched off, was deleted meanwhile, or is not ready is not
+ * registered; the service has recorded the reason on the last of these. Nothing
+ * is written about a config that is no longer in the store: a status or an error
+ * would outlive the agent it describes.
  */
 export async function rehydrateExternalAgent(
   config: ExternalAgentConfig,
   manager: ExternalAgentManager,
-  shouldContinue: () => boolean,
-  verdict?: ReadinessVerdict
+  shouldContinue: () => boolean
 ): Promise<void> {
-  const store = useExternalAgentStore.getState()
-
-  // The lifecycle verdict gates everything below it. An agent whose adapter is
-  // gone, whose credentials cannot be resolved, or whose Windows consent no
-  // longer describes what would launch must not be registered at all — the
-  // reason is already recorded on the config, so this returns quietly rather
-  // than spawning a process that would fail for a reason nothing explained.
-  if (verdict && verdict.status !== "ready") {
-    store.setConnectionStatus(config.id, "disconnected")
-    return
+  const saved = () => useExternalAgentStore.getState().getAgent(config.id)
+  const report = (status: ExternalAgentConnectionStatus) => {
+    if (saved()) useExternalAgentStore.getState().setConnectionStatus(config.id, status)
+  }
+  const fail = (error: unknown) => {
+    if (!saved()) return
+    report("error")
+    useExternalAgentStore.setState({
+      lastError: error instanceof Error ? error.message : String(error),
+    })
   }
 
-  let runtimeInstance = manager.getAgent(config.id)
-
-  if (!runtimeInstance && isRehydratableProtocol(config.protocol)) {
-    try {
-      // Startup recovery must register first and connect only after applying
-      // the global auto-connect policy below. Calling addAgent without this
-      // override would start every enabled external process immediately.
-      runtimeInstance = await manager.addAgent(config, { connect: false })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (!message.includes("Agent already exists")) {
-        store.setConnectionStatus(config.id, "error")
-        useExternalAgentStore.setState({ lastError: message })
-      }
-      runtimeInstance = manager.getAgent(config.id)
-    }
+  let verdict: ReadinessVerdict | undefined
+  try {
+    verdict = await (await getExternalAgentLifecycleService()).restore(config.id)
+  } catch (error) {
+    fail(error)
+    return
   }
   if (!shouldContinue()) {
     return
   }
-
-  const runtimeBlockedReason =
-    runtimeInstance?.validity?.executable === false ? runtimeInstance.validity.blockingReason : null
-  if (runtimeBlockedReason) {
-    store.setConnectionStatus(
-      config.id,
-      runtimeInstance?.connectionStatus ?? (config.protocol === "acp" ? "disconnected" : "error")
-    )
+  // The saved row, not the one this run started from: it may have been edited.
+  const current = saved()
+  if (!current) return
+  if (verdict?.status !== "ready") {
+    report("disconnected")
     return
   }
 
-  const executionBlockedReason = getExternalAgentExecutionBlockReason(config)
+  const runtimeInstance = manager.getAgent(config.id)
+  // A turn that needs this agent is registering it, and connects it itself.
+  if (!runtimeInstance) return
+  if (runtimeInstance.validity?.executable === false && runtimeInstance.validity.blockingReason) {
+    report(runtimeInstance.connectionStatus)
+    return
+  }
+
+  const executionBlockedReason = getExternalAgentExecutionBlockReason(current)
   if (executionBlockedReason) {
-    store.setConnectionStatus(config.id, config.protocol === "acp" ? "disconnected" : "error")
+    report(current.protocol === "acp" ? "disconnected" : "error")
     return
   }
 
-  if (!store.autoConnectOnStartup) {
-    store.setConnectionStatus(config.id, runtimeInstance?.connectionStatus ?? "disconnected")
+  if (!useExternalAgentStore.getState().autoConnectOnStartup) {
+    report(runtimeInstance.connectionStatus)
     return
   }
 
-  if (!isExternalAgentExecutable(config)) {
-    store.setConnectionStatus(config.id, "error")
+  if (!isExternalAgentExecutable(current)) {
+    report("error")
     return
   }
 
@@ -140,41 +124,27 @@ export async function rehydrateExternalAgent(
     if (!shouldContinue()) {
       return
     }
-    const instance = manager.getAgent(config.id)
-    store.setConnectionStatus(config.id, instance?.connectionStatus ?? "connected")
+    report(manager.getAgent(config.id)?.connectionStatus ?? "connected")
   } catch (error) {
-    store.setConnectionStatus(config.id, "error")
-    useExternalAgentStore.setState({
-      lastError: error instanceof Error ? error.message : String(error),
-    })
+    // An edit or a removal ended this attempt; whatever replaced it reports.
+    if (manager.getAgent(config.id) !== runtimeInstance) return
+    fail(error)
   }
 }
 
 /**
- * Everything that must happen before any adapter is constructed: judge every
- * saved agent and disable the ones that cannot honestly start, recording a
- * structured reason on each.
- *
- * Returns the verdicts so rehydration can use them as a gate. Deliberately
- * calls `reviewAll` rather than `reconcile`: registration and connection are
- * this module's job (with its own timeout and adapter-registry subscription),
- * and reconcile would do them a second time.
- *
- * A failure here must not brick boot — a browser shell with a locked vault
- * would otherwise take the whole startup down — so it degrades to "no verdicts"
- * and lets the existing rehydration path run as it did before.
+ * Continue the cleanup of agents deleted in an earlier session: a process that
+ * would not stop, a keyring that was locked, a folder that was in use. What
+ * still fails stays on record for the settings page.
  */
-export async function prepareExternalAgentsForRehydration(): Promise<
-  Map<string, ReadinessVerdict>
-> {
+export async function resumeExternalAgentRemovals(): Promise<void> {
+  if (Object.keys(useExternalAgentStore.getState().pendingRemovals).length === 0) return
   try {
-    const service = await getExternalAgentLifecycleService()
-    return await service.reviewAll()
+    await (await getExternalAgentLifecycleService()).resumeRemovals()
   } catch (error) {
     useExternalAgentStore.setState({
       lastError: error instanceof Error ? error.message : String(error),
     })
-    return new Map()
   }
 }
 
@@ -193,25 +163,14 @@ export function startExternalAgentRehydration(): () => void {
   let isActive = true
   const shouldContinue = () => isActive
 
-  void (async () => {
-    if (useExternalAgentStore.getState().getAllAgents().length === 0) {
-      return
-    }
-
-    const verdicts = await prepareExternalAgentsForRehydration()
-    if (!isActive) {
-      return
-    }
-
-    // Re-read: the preparation step disables the configs it judged unrunnable.
-    const persistedAgents = useExternalAgentStore.getState().getAllAgents()
+  void resumeExternalAgentRemovals()
+  const persistedAgents = useExternalAgentStore.getState().getAllAgents()
+  if (persistedAgents.length > 0) {
     const manager = getExternalAgentManager()
-    await Promise.all(
-      persistedAgents.map((config) =>
-        rehydrateExternalAgent(config, manager, shouldContinue, verdicts.get(config.id))
-      )
-    )
-  })()
+    for (const config of persistedAgents) {
+      void rehydrateExternalAgent(config, manager, shouldContinue)
+    }
+  }
 
   const unsubscribe = onProtocolAdapterRegistryChange((change) => {
     if (change.kind !== "register" || !isActive) {

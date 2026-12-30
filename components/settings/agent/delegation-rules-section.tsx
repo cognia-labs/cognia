@@ -58,6 +58,7 @@ import {
   selectConnectionStatus,
 } from "@/stores/agent/external-agent-store"
 import type { ExternalAgentDelegationRule } from "@cognia/plugin-contract/types/agent/external-agent"
+import { useActivationToast } from "@/hooks/agent/use-activation-toast"
 
 type DelegationCondition = ExternalAgentDelegationRule["condition"]
 
@@ -107,6 +108,7 @@ export function DelegationRulesSection({
   const tAgent = useTranslations("externalAgent")
   const tCommon = useTranslations("common")
   const tErrors = useTranslations("externalAgent.lifecycleErrors")
+  const reportActivation = useActivationToast()
   const [enablingTargetId, setEnablingTargetId] = useState<string | null>(null)
   const traitLine = useInstanceTraitLine()
   const uid = useId()
@@ -158,8 +160,10 @@ export function DelegationRulesSection({
     setEnablingTargetId(agentId)
     try {
       const lifecycle = await getExternalAgentLifecycleService()
-      await lifecycle.updateConfig(agentId, { enabled: true })
-      toast.success(tAgent("settings.agentUpdated"))
+      reportActivation(
+        await lifecycle.updateConfig(agentId, { enabled: true }),
+        tAgent("settings.agentUpdated")
+      )
     } catch (error) {
       toast.error(lifecycleErrorMessage(error, tErrors))
     } finally {

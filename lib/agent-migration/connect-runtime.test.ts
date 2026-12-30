@@ -19,7 +19,7 @@ describe("planRuntimeConnection", () => {
   })
 
   it("points at the existing connection instead of creating a second one", () => {
-    // `addAgentFromPreset` creates unconditionally, so without this a user who
+    // Creating a config is unconditional, so without this a user who
     // migrates twice ends up with two identical Codex connections.
     const plan = planRuntimeConnection({
       vendor: "codex",

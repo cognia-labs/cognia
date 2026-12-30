@@ -238,6 +238,7 @@ export async function resolveSkillToolDeps(): Promise<SkillToolRunDeps> {
             ...(caller.remoteWorkspace ? { _remoteWorkspace: caller.remoteWorkspace } : {}),
             ...(ceiling ? { _permissionCeiling: ceiling } : {}),
             ...(caller.knowledgeAccess ? { _knowledgeAccess: caller.knowledgeAccess } : {}),
+            ...(baseAgent?.timeoutMs ? { _deadlineMs: Date.now() + baseAgent.timeoutMs } : {}),
             _depth: forkDepth,
             _parentChain: forkChain,
           },

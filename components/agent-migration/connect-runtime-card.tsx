@@ -12,9 +12,8 @@
  * launchable runtime, or a migration that imported nothing at all. See
  * `planRuntimeConnection`.
  *
- * `addAgentFromPreset` had no callers before this one. It creates a config
- * unconditionally, which is why the plan checks for an existing connection
- * first rather than letting a second migration produce a duplicate.
+ * Creating never looks for an existing configuration, which is why the plan
+ * checks for one first rather than letting a second migration add a duplicate.
  */
 
 import { useMemo, useState } from "react"
@@ -24,7 +23,9 @@ import { PlugZapIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { planRuntimeConnection } from "@/lib/agent-migration/connect-runtime"
-import { getPresetDisplayInfo } from "@/lib/ai/agent/external/config/presets"
+import { createAgentFromPreset, getPresetDisplayInfo } from "@/lib/ai/agent/external/config/presets"
+import { getExternalAgentLifecycleService } from "@/lib/ai/agent/external/lifecycle/service"
+import { useActivationToast } from "@/hooks/agent/use-activation-toast"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import type { MigrationResult, MigrationVendor } from "@/lib/agent-migration/types"
 
@@ -36,7 +37,9 @@ export interface ConnectRuntimeCardProps {
 export function ConnectRuntimeCard({ vendor, result }: ConnectRuntimeCardProps) {
   const t = useTranslations("agentMigration")
   const agents = useExternalAgentStore((state) => state.agents)
+  const reportActivation = useActivationToast()
   const [connectedId, setConnectedId] = useState<string | null>(null)
+  const [connecting, setConnecting] = useState(false)
   const [failed, setFailed] = useState(false)
 
   const plan = useMemo(
@@ -52,13 +55,24 @@ export function ConnectRuntimeCard({ vendor, result }: ConnectRuntimeCardProps) 
   if (!plan) return null
 
   const name = getPresetDisplayInfo(plan.presetId)?.name ?? plan.presetId
-  const already = plan.existingAgentId !== null || connectedId !== null
+  // While it connects, the configuration is already in the store.
+  const already = !connecting && (plan.existingAgentId !== null || connectedId !== null)
 
-  const connect = () => {
+  const connect = async () => {
     setFailed(false)
-    const id = useExternalAgentStore.getState().addAgentFromPreset(plan.presetId)
-    if (id) setConnectedId(id)
-    else setFailed(true)
+    setConnecting(true)
+    try {
+      const preset = createAgentFromPreset(plan.presetId)
+      if (!preset) throw new Error(`unknown preset: ${plan.presetId}`)
+      const lifecycle = await getExternalAgentLifecycleService()
+      const { id, activation } = await lifecycle.createConfig(preset)
+      setConnectedId(id)
+      reportActivation(activation)
+    } catch {
+      setFailed(true)
+    } finally {
+      setConnecting(false)
+    }
   }
 
   return (
@@ -73,7 +87,12 @@ export function ConnectRuntimeCard({ vendor, result }: ConnectRuntimeCardProps) 
             {t("connectRuntime.connected")}
           </span>
         ) : (
-          <Button size="sm" onClick={connect} data-testid="connect-runtime-action">
+          <Button
+            size="sm"
+            onClick={() => void connect()}
+            disabled={connecting}
+            data-testid="connect-runtime-action"
+          >
             <PlugZapIcon className="mr-1 size-3.5" />
             {t("connectRuntime.action")}
           </Button>

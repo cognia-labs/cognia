@@ -181,9 +181,7 @@ describe("registryCatalogEntry", () => {
 
     const entry = registryCatalogEntry(discovery, ["darwin"])
 
-    // No range and no certified list means the version policy resolves to
-    // `supported-uncertified`, which needs one explicit consent — the honest
-    // answer for something Cognia has never vetted.
+    // No range and no certified list: every version shows as not tested.
     expect(entry.supportedRange).toBeUndefined()
     expect(entry.certifiedVersions).toBeUndefined()
     expect(entry).toMatchObject({

@@ -18,6 +18,9 @@ export class ExternalAgentLifecycleService extends CoreService<RegistryDiscovery
   constructor(deps: LifecycleDependencies) {
     super({
       ...deps,
+      get manager() {
+        return deps.manager
+      },
       catalog,
       sandboxSupportsPlatform: externalAgentSandboxSupportsPlatform,
       duplicateConfig: externalAgentDuplicateInput,
@@ -51,12 +54,21 @@ export class ExternalAgentLifecycleService extends CoreService<RegistryDiscovery
  * {@link LifecycleRuntimeManager}, this function is where it surfaces.
  */
 export async function createDefaultLifecycleDependencies(): Promise<LifecycleDependencies> {
-  const [{ useExternalAgentStore }, { getExternalAgentManager }, { protocolAdapterRegistry }] =
-    await Promise.all([
-      import("@/stores/agent/external-agent-store"),
-      import("../manager"),
-      import("../protocol-adapter"),
-    ])
+  const [
+    { useExternalAgentStore },
+    { EXTERNAL_AGENT_STORE_KEY },
+    { persistWriteFailure },
+    { getExternalAgentManager },
+    { protocolAdapterRegistry },
+    { describeExternalAgentFailure },
+  ] = await Promise.all([
+    import("@/stores/agent/external-agent-store"),
+    import("@/stores/agent/external-agent-store/initial-state"),
+    import("@/stores/persist-storage"),
+    import("../manager"),
+    import("../protocol-adapter"),
+    import("../agent-failure"),
+  ])
   const { createKeyringStore } = await import("@/lib/credentials/keyring-store")
   const { getDeviceId } = await import("@/lib/device/device-identity")
   const { EXTERNAL_AGENT_SECURITY_POLICY_VERSION } = await import("../policy/security-policy")
@@ -75,13 +87,28 @@ export async function createDefaultLifecycleDependencies(): Promise<LifecycleDep
       replaceAgentConfig: (id, config) => state().replaceAgentConfig(id, config),
       patchLifecycle: (id, fields) => state().patchLifecycle(id, fields),
       setConnectionStatus: (id, status) => state().setConnectionStatus(id, status),
+      setConnectFailure: (id, error) =>
+        error === null
+          ? state().clearAgentFailure(id)
+          : state().recordAgentFailure(describeExternalAgentFailure(id, "connect", error)),
+      writeFailure: () => persistWriteFailure(EXTERNAL_AGENT_STORE_KEY),
+      beginRemoval: (id) => state().beginRemoval(id),
+      settleRemoval: (id, record) => state().settleRemoval(id, record),
+      getPendingRemovals: () => Object.values(state().pendingRemovals),
     },
-    manager: getExternalAgentManager(),
+    // Read each time: a dev hot update replaces the manager under this service.
+    get manager() {
+      return getExternalAgentManager()
+    },
     adapters: {
       isProtocolAvailable: (protocol) => protocolAdapterRegistry.has(protocol),
     },
     keyring: createKeyringStore(EXTERNAL_AGENT_KEYRING_NAMESPACE),
     stateRoots: { remove: removeExternalAgentStateRoot },
+    releaseSelections: async (configId) => {
+      const { releaseExternalAgentChoices } = await import("@/lib/agent/session-runtime-choice")
+      await releaseExternalAgentChoices(configId)
+    },
     // Absent on a host with no processes (browser, Capacitor). The service
     // then refuses every runtime operation with `platform_unsupported`, which
     // is the truth: such a host cannot see what is installed, let alone

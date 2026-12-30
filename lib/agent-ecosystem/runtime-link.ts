@@ -19,6 +19,7 @@ import {
   findRuntimeByPresetId,
 } from "@/lib/ai/agent/external/config/install-catalog"
 
+import { INTEGRATION_CAPABILITIES } from "./capability-catalog"
 import {
   AGENT_ECOSYSTEMS,
   findEcosystemById,
@@ -33,6 +34,16 @@ import {
 const ECOSYSTEM_ID_BY_SOURCE: ReadonlyMap<string, string> = new Map(
   AGENT_ECOSYSTEMS.flatMap((entry) =>
     entry.sessionSourceIds.map((sourceId) => [sourceId, entry.id] as const)
+  )
+)
+
+/**
+ * The protocol of a preset whose package states it. One runtime can ship
+ * presets of two protocols: DeepSeek Harness runs over its SDK and over ACP.
+ */
+const PRESET_PROTOCOLS: ReadonlyMap<string, string> = new Map(
+  INTEGRATION_CAPABILITIES.flatMap(({ presetRefinements }) =>
+    Object.entries(presetRefinements ?? {}).map(([id, { protocol }]) => [id, protocol] as const)
   )
 )
 
@@ -109,7 +120,8 @@ export function resumeSemanticsForPreset(presetId: string): AgentResumeSemantics
   const manifest = INTEGRATION_MANIFESTS.find((entry) =>
     entry.ecosystem.runtimeIds.includes(runtime.runtimeId)
   )
-  const integration = manifest?.protocols.find((entry) => entry.protocol === runtime.protocol)
+  const protocol = PRESET_PROTOCOLS.get(presetId) ?? runtime.protocol
+  const integration = manifest?.protocols.find((entry) => entry.protocol === protocol)
   return integration ? semanticsForPreset(integration, presetId).resume : undefined
 }
 

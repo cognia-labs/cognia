@@ -3,12 +3,10 @@
 /**
  * Why a saved Agent is not ready to start.
  *
- * Reconciliation has always recorded this: at every startup `reviewAll()`
- * decides whether each Agent can honestly connect and writes the verdict plus a
- * reason code onto the config. Nothing rendered it, so an Agent whose plugin
- * was uninstalled, whose credential vanished from the keyring, or which needs a
- * Windows consent, simply stayed switched off with no explanation — the exact
- * silent failure the verdict exists to replace.
+ * The lifecycle service judges each Agent whenever it registers one, at startup
+ * and after an edit, and writes the verdict plus a reason code onto the config.
+ * This is where an Agent whose plugin was uninstalled, whose credential vanished
+ * from the keyring, or which needs a Windows consent, says so.
  *
  * The sentence is keyed on the REASON CODE, not on the `lifecycleReason` string
  * the service also stores: that one is a non-localized developer detail

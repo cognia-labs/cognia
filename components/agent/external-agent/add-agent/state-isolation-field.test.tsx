@@ -80,7 +80,7 @@ describe("StateIsolationField", () => {
     expect(screen.getByText("Agent state")).toBeInTheDocument()
     expect(screen.getByRole("radio", { name: /Own state/ })).toBeChecked()
     expect(
-      screen.getByText(/kept apart from this runtime's other configurations/)
+      screen.getByText(/kept apart from this engine's other configurations/)
     ).toBeInTheDocument()
 
     await user.click(screen.getByRole("radio", { name: /Shared state/ }))

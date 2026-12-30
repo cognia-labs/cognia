@@ -107,10 +107,13 @@ describe("mergeIntegrationCapabilityRows", () => {
     ).toEqual({ x: "1" })
   })
 
-  it("contributes every protocol row the manifest carries", () => {
+  it("contributes every protocol row but the app's own", () => {
     const contributed = new Set(
       INTEGRATION_CAPABILITIES.flatMap((entry) => Object.keys(entry.protocols ?? {}))
     )
+    // Sign-in with ChatGPT drives Codex with an account this app holds, so no
+    // agent package owns its row (`lib/ai/agent/external/integrations/siwc.ts`).
+    contributed.add("codex-siwc-app-server")
     expect([...contributed].sort()).toEqual(Object.keys(manifest.protocols).sort())
   })
 

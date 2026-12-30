@@ -15,7 +15,6 @@ export type ReadinessRemedy =
 const LIFECYCLE_REMEDIES: Record<ExternalAgentLifecycleErrorCode, ReadinessRemedy | null> = {
   runtime_missing: "open-runtimes",
   version_unsupported: "open-runtimes",
-  version_uncertified: "open-runtimes",
   integrity_failed: "open-runtimes",
   credential_missing: "edit-credentials",
   adapter_unavailable: "open-plugins",
@@ -25,6 +24,7 @@ const LIFECYCLE_REMEDIES: Record<ExternalAgentLifecycleErrorCode, ReadinessRemed
   platform_unsupported: null,
   state_isolation_unsupported: "use-shared-state",
   session_limit_reached: "edit-session-limit",
+  storage_failed: null,
 }
 
 /** One actionable remedy for the current gate, independent of UI and locale. */

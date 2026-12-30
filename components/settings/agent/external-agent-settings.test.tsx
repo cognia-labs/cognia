@@ -21,6 +21,8 @@ import type {
   CreateExternalAgentInput,
   ExternalAgentConfig,
 } from "@cognia/plugin-contract/types/agent/external-agent"
+import type { ExternalAgentPendingRemoval } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
+import type { ConfigActivation } from "@/lib/ai/agent/external/lifecycle/service"
 
 // The app mounts one TooltipProvider at the root; the badges and trait chips
 // in the rail and inspector rely on it.
@@ -113,17 +115,29 @@ const removeAgentMock = jest.fn()
 // an agent added here was not registered until the next app restart.
 // Typed parameters, so `mock.calls[0][0]` is an input rather than an
 // element of an empty tuple.
-const createConfigMock = jest.fn(async (_input: CreateExternalAgentInput) => "agent-new")
-const updateConfigMock = jest.fn(async () => {})
-const removeConfigMock = jest.fn(async () => {})
+const createConfigMock = jest.fn(
+  async (
+    _input: CreateExternalAgentInput
+  ): Promise<{ id: string; activation: ConfigActivation }> => ({
+    id: "agent-new",
+    activation: { state: "active" },
+  })
+)
+const updateConfigMock = jest.fn(
+  async (_id: string, _updates: unknown): Promise<ConfigActivation> => ({ state: "active" })
+)
+const removeConfigMock = jest.fn(
+  async (_id: string): Promise<ExternalAgentPendingRemoval | null> => null
+)
 const duplicateConfigMock = jest.fn(async (_id: string, _name: string) => "agent-copy")
-const clearCredentialSlotMock = jest.fn(async (_id: string, _slot: string) => {})
 const toastSuccess = jest.fn()
+const toastWarning = jest.fn()
 const toastError = jest.fn()
 jest.mock("sonner", () => ({
   toast: {
     success: (...a: unknown[]) => toastSuccess(...a),
     error: (...a: unknown[]) => toastError(...a),
+    warning: (...a: unknown[]) => toastWarning(...a),
   },
 }))
 jest.mock("@/components/agent/external-agent/cognia-model-picker", () => ({
@@ -148,7 +162,6 @@ jest.mock("@/lib/ai/agent/external/lifecycle/service", () => ({
     createConfig: createConfigMock,
     updateConfig: updateConfigMock,
     removeConfig: removeConfigMock,
-    clearCredentialSlot: clearCredentialSlotMock,
     duplicateConfig: duplicateConfigMock,
   }),
 }))
@@ -240,6 +253,7 @@ const externalStoreState = {
   agents: {} as Record<string, unknown>,
   connectionStatus: {} as Record<string, unknown>,
   agentValidity: {} as Record<string, unknown>,
+  pendingRemovals: {} as Record<string, ExternalAgentPendingRemoval>,
   addDelegationRule: jest.fn(),
   updateDelegationRule: jest.fn(),
   removeDelegationRule: jest.fn(),
@@ -877,7 +891,6 @@ describe("ExternalAgentSettings — preset onboarding", () => {
       // The password lives in the keychain; the editor can only say it is saved.
       credentialRefs: { serverPassword: "agent-2:serverPassword" },
     })
-    clearCredentialSlotMock.mockClear()
     try {
       const user = userEvent.setup()
       render(<ExternalAgentSettings />)
@@ -892,7 +905,6 @@ describe("ExternalAgentSettings — preset onboarding", () => {
       await user.click(within(section).getByRole("button", { name: "Remove saved value" }))
       await user.clear(within(section).getByLabelText("Server username"))
       // Nothing is removed until the save lands.
-      expect(clearCredentialSlotMock).not.toHaveBeenCalled()
       await user.click(screen.getByRole("button", { name: /^save$/i }))
       expect(updateConfigMock).toHaveBeenCalledWith(
         "agent-2",
@@ -901,7 +913,6 @@ describe("ExternalAgentSettings — preset onboarding", () => {
           clearCredentialSlots: ["serverPassword"],
         })
       )
-      expect(clearCredentialSlotMock).not.toHaveBeenCalled()
     } finally {
       Object.assign(mockAgentManual, previous)
       if (!previous.network) delete mockAgentManual.network
@@ -1086,9 +1097,7 @@ describe("ExternalAgentSettings — preset onboarding", () => {
     expect(screen.getByRole("heading", { name: "Automatic routing" })).toBeInTheDocument()
   })
 
-  it("says why an agent reconciliation switched off cannot start", async () => {
-    // `reviewAll()` has always recorded the verdict and a reason code, and
-    // nothing read it back — a blocked agent looked simply disabled.
+  it("says why an agent that is not ready cannot start", async () => {
     const user = userEvent.setup()
     render(<ExternalAgentSettings />)
     await act(async () => {
@@ -1431,6 +1440,50 @@ describe("ExternalAgentSettings — preset onboarding", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalled())
   })
 
+  it("does not call a saved agent updated when it was switched off or could not connect", async () => {
+    const user = userEvent.setup()
+    render(<ExternalAgentSettings />)
+    const enable = () =>
+      act(async () => {
+        await user.click(
+          within(screen.getByTestId("agent-overview-board")).getByTestId("overview-action-agent-4")
+        )
+      })
+    toastSuccess.mockClear()
+
+    updateConfigMock.mockResolvedValueOnce({
+      state: "blocked",
+      code: "adapter_unavailable",
+      reason: "no adapter",
+    })
+    await enable()
+    expect(toastWarning).toHaveBeenLastCalledWith(externalAgentMessages.activation.switchedOff, {
+      description: externalAgentMessages.lifecycleErrors.adapterUnavailable,
+    })
+
+    updateConfigMock.mockResolvedValueOnce({ state: "connect-failed", reason: "spawn ENOENT" })
+    await enable()
+    expect(toastWarning).toHaveBeenLastCalledWith(externalAgentMessages.activation.notConnected, {
+      description: "spawn ENOENT",
+    })
+    expect(toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it("lists deleted agents whose cleanup is stuck on the landing page", () => {
+    externalStoreState.pendingRemovals = {
+      gone: {
+        configId: "gone",
+        name: "Old Codex",
+        requestedAt: "2026-12-30T00:00:00.000Z",
+        remaining: ["credentials"],
+        failures: { credentials: "keychain locked" },
+      },
+    }
+    render(<ExternalAgentSettings />)
+    expect(screen.getByTestId("pending-removal-gone")).toHaveTextContent("keychain locked")
+    externalStoreState.pendingRemovals = {}
+  })
+
   it.each(["nav-new-agent", "add-agent-button"])(
     "opens the picker before the editor from %s",
     async (entry) => {
@@ -1708,7 +1761,7 @@ describe("ExternalAgentSettings — mandatory sandbox platform gate", () => {
 describe("dirty inspector navigation", () => {
   beforeEach(() => {
     mockListDensity = "split"
-    removeConfigMock.mockReset().mockResolvedValue(undefined)
+    removeConfigMock.mockReset().mockResolvedValue(null)
   })
   afterEach(() => {
     mockListDensity = "split"

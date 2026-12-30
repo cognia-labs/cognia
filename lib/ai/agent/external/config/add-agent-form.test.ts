@@ -179,6 +179,7 @@ describe("validateAddAgentForm", () => {
       },
     })
     expect(validateAddAgentForm(valid, "claude-code", NO_ENV)).toBeNull()
+    // The gateway routes each role to its own provider.
     expect(
       validateAddAgentForm(
         {
@@ -193,7 +194,7 @@ describe("validateAddAgentForm", () => {
         "claude-code",
         NO_ENV
       )
-    ).toBe("modelRolesInvalid")
+    ).toBeNull()
     expect(
       validateAddAgentForm(
         {
@@ -328,36 +329,36 @@ describe("sub-task models on the form", () => {
   })
 })
 
-describe("addAgentFormFromConfig / addAgentFormPatch", () => {
-  function saved(patch: Partial<ExternalAgentConfig> = {}): ExternalAgentConfig {
-    return {
-      id: "eac_1",
-      name: "Codex RO",
-      protocol: "acp",
-      transport: "stdio",
-      enabled: true,
-      createdAt: new Date(0),
-      updatedAt: new Date(0),
-      timeout: 120000,
-      retryConfig: {
-        maxRetries: 5,
-        retryDelay: 250,
-        exponentialBackoff: false,
-        maxRetryDelay: 9000,
-        retryOnErrors: ["ECONNRESET", "timeout"],
-      },
-      process: {
-        command: "codex-acp",
-        args: ["--model", "gpt 5"],
-        cwd: "/work",
-        env: { PLAIN: "1" },
-        startupTimeout: 4000,
-      },
-      metadata: { preset: "codex", importedFromAgentId: "local_1" },
-      ...patch,
-    } as ExternalAgentConfig
-  }
+function saved(patch: Partial<ExternalAgentConfig> = {}): ExternalAgentConfig {
+  return {
+    id: "eac_1",
+    name: "Codex RO",
+    protocol: "acp",
+    transport: "stdio",
+    enabled: true,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+    timeout: 120000,
+    retryConfig: {
+      maxRetries: 5,
+      retryDelay: 250,
+      exponentialBackoff: false,
+      maxRetryDelay: 9000,
+      retryOnErrors: ["ECONNRESET", "timeout"],
+    },
+    process: {
+      command: "codex-acp",
+      args: ["--model", "gpt 5"],
+      cwd: "/work",
+      env: { PLAIN: "1" },
+      startupTimeout: 4000,
+    },
+    metadata: { preset: "codex", importedFromAgentId: "local_1" },
+    ...patch,
+  } as ExternalAgentConfig
+}
 
+describe("addAgentFormFromConfig / addAgentFormPatch", () => {
   it("seeds every field the form shows from the saved configuration", () => {
     const seed = addAgentFormFromConfig(saved())
     expect(seed.presetId).toBe("codex")
@@ -452,6 +453,80 @@ describe("addAgentFormFromConfig / addAgentFormPatch", () => {
       rpcEndpoint: "https://old.invalid/rpc",
     })
     expect(patch).not.toHaveProperty("process")
+  })
+})
+
+// EA05: a phone edit of a Host configuration goes through the same patch.
+describe("addAgentFormPatch when the agent changes side", () => {
+  const remote = () =>
+    saved({
+      protocol: "opencode",
+      transport: "sse",
+      process: undefined,
+      network: { endpoint: "https://remote.invalid", headers: { "x-team": "a" } },
+      metadata: { autoSpawnServer: false, serverUsername: "ops" },
+    })
+
+  it("does not carry the address or the login into a local launch", () => {
+    const config = remote()
+    const seed = addAgentFormFromConfig(config)
+    const patch = addAgentFormPatch(config, {
+      ...seed.data,
+      autoSpawnServer: true,
+      command: "opencode",
+      serverUsername: "",
+    })
+    expect(patch.process).toMatchObject({ command: "opencode" })
+    expect(patch).not.toHaveProperty("network")
+    expect(patch.metadata).toEqual({ autoSpawnServer: true })
+  })
+
+  it("does not carry the old headers to a new address", () => {
+    const config = saved({
+      protocol: "opencode",
+      transport: "sse",
+      process: { command: "opencode", args: [] },
+      network: { endpoint: "https://stale.invalid", headers: { "x-team": "a" } },
+      metadata: { autoSpawnServer: true },
+    })
+    const seed = addAgentFormFromConfig(config)
+    const patch = addAgentFormPatch(config, {
+      ...seed.data,
+      autoSpawnServer: false,
+      endpoint: "https://new.invalid",
+    })
+    expect(patch.network).toEqual({ endpoint: "https://new.invalid" })
+    expect(patch).not.toHaveProperty("process")
+  })
+
+  it("sends an empty endpoint when OpenCode V2 goes back to its local service", () => {
+    const config = saved({
+      protocol: "opencode-v2",
+      transport: "sse",
+      process: undefined,
+      network: { endpoint: "https://remote.invalid" },
+      metadata: {},
+    })
+    const seed = addAgentFormFromConfig(config)
+    expect(addAgentFormPatch(config, { ...seed.data, endpoint: "" }).network).toEqual({
+      endpoint: "",
+    })
+  })
+
+  it("says a preset's own server is not started when an address was typed", () => {
+    const input = buildCreateExternalAgentInput(
+      form({
+        name: "OpenCode",
+        preset: "opencode-server",
+        protocol: "opencode",
+        transport: "sse",
+        autoSpawnServer: false,
+        endpoint: "https://remote.invalid",
+      })
+    )
+    expect(input.metadata).toMatchObject({ autoSpawnServer: false })
+    expect(input.metadata).not.toHaveProperty("port")
+    expect(input.network).toEqual({ endpoint: "https://remote.invalid" })
   })
 })
 

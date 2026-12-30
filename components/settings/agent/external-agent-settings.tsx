@@ -105,6 +105,8 @@ import { describeExternalAgentFailure } from "@/lib/ai/agent/external/agent-fail
 import { useElementWidth } from "@/hooks/use-element-width"
 import { AgentInspector } from "./agent-inspector"
 import { AgentMobileDetail } from "./agent-mobile-detail"
+import { PendingRemovals } from "./pending-removals"
+import { useActivationToast } from "@/hooks/agent/use-activation-toast"
 import { DuplicateAgentDialog } from "./duplicate-agent-dialog"
 import type { AgentReadinessAction } from "@/lib/ai/agent/external/agent-readiness"
 import type { CreateExternalAgentInput } from "@cognia/plugin-contract/types/agent/external-agent"
@@ -210,6 +212,7 @@ export function ExternalAgentSettings() {
   const tCommon = useTranslations("common")
   const tErrors = useTranslations("externalAgent.lifecycleErrors")
   const tRail = useTranslations("externalAgent.rail")
+  const reportActivation = useActivationToast()
   const controlId = useId()
   const paneRef = useRef<HTMLDivElement>(null)
   const density = listDensityForWidth(useElementWidth(paneRef), 720)
@@ -414,8 +417,8 @@ export function ExternalAgentSettings() {
       }
       try {
         const lifecycle = await getExternalAgentLifecycleService()
-        const id = await lifecycle.createConfig(input)
-        toast.success(t("agentAdded"))
+        const { id, activation } = await lifecycle.createConfig(input)
+        reportActivation(activation, t("agentAdded"))
         // Land on what was just made, not wherever the list happened to be.
         openView({ kind: "agent", id })
         return true
@@ -424,7 +427,7 @@ export function ExternalAgentSettings() {
         return false
       }
     },
-    [openView, t, tErrors]
+    [openView, reportActivation, t, tErrors]
   )
 
   const handleEditAgent = useCallback((agentId: string) => {
@@ -438,15 +441,14 @@ export function ExternalAgentSettings() {
       if (!agentId) return false
       try {
         const lifecycle = await getExternalAgentLifecycleService()
-        await lifecycle.updateConfig(agentId, data)
-        toast.success(t("agentUpdated"))
+        reportActivation(await lifecycle.updateConfig(agentId, data), t("agentUpdated"))
         return true
       } catch (error) {
         toast.error(lifecycleErrorMessage(error, tErrors))
         return false
       }
     },
-    [editingAgentId, t, tErrors]
+    [editingAgentId, reportActivation, t, tErrors]
   )
 
   const handleDuplicateAgent = useCallback(
@@ -471,8 +473,9 @@ export function ExternalAgentSettings() {
     if (!agentId) return
     try {
       const lifecycle = await getExternalAgentLifecycleService()
-      await lifecycle.removeConfig(agentId)
-      toast.success(t("agentRemoved"))
+      const left = await lifecycle.removeConfig(agentId)
+      if (left) toast.warning(t("agentRemovedPending"))
+      else toast.success(t("agentRemoved"))
       // Deleting the agent under the detail pane leaves a blank section —
       // land back on the overview instead.
       if (selectedAgentId === agentId) {
@@ -533,13 +536,15 @@ export function ExternalAgentSettings() {
     async (agentId: string, next: boolean) => {
       try {
         const lifecycle = await getExternalAgentLifecycleService()
-        await lifecycle.updateConfig(agentId, { enabled: next })
-        toast.success(t("agentUpdated"))
+        reportActivation(
+          await lifecycle.updateConfig(agentId, { enabled: next }),
+          t("agentUpdated")
+        )
       } catch (error) {
         toast.error(lifecycleErrorMessage(error, tErrors))
       }
     },
-    [t, tErrors]
+    [reportActivation, t, tErrors]
   )
 
   // The readiness model's one suggested step, run from the overview row or the
@@ -712,6 +717,7 @@ export function ExternalAgentSettings() {
                     : "pr-0.5"
                 )}
               >
+                {view.kind === "overview" && <PendingRemovals />}
                 {view.kind === "overview" && (
                   <AgentOverviewBoard
                     entries={agents.map((agent) => ({

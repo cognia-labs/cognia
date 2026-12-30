@@ -54,16 +54,16 @@ it.each<Partial<ExternalAgentConfig>>([
 })
 
 it.each([
-  ["/state/pi-one", "/state/pi-one/pi"],
-  ["/state/pi-one/", "/state/pi-one/pi"],
-  ["C:\\state\\pi-one", "C:\\state\\pi-one\\pi"],
-  ["C:\\state\\pi-one\\", "C:\\state\\pi-one\\pi"],
-  ["/", "/pi"],
-])("joins the private home under %s", async (path, expected) => {
+  ["/state/pi-one", "/state/pi-one/pi", "/state/pi-one/pi/sessions"],
+  ["/state/pi-one/", "/state/pi-one/pi", "/state/pi-one/pi/sessions"],
+  ["C:\\state\\pi-one", "C:\\state\\pi-one\\pi", "C:\\state\\pi-one\\pi\\sessions"],
+  ["C:\\state\\pi-one\\", "C:\\state\\pi-one\\pi", "C:\\state\\pi-one\\pi\\sessions"],
+  ["/", "/pi", "/pi/sessions"],
+])("joins the private home under %s", async (path, home, sessions) => {
   rootInfo.mockResolvedValue({ path, exists: false, bytes: 0 })
   await expect(resolveIsolatedTerminalEnv(config)).resolves.toEqual({
     kind: "isolated",
-    env: { PI_CODING_AGENT_DIR: expected },
+    env: { PI_CODING_AGENT_DIR: home, PI_CODING_AGENT_SESSION_DIR: sessions },
   })
   expect(rootInfo).toHaveBeenCalledWith(config.id)
 })

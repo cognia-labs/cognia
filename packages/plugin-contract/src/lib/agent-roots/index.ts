@@ -31,6 +31,12 @@ export interface VendorRoots {
   /** `$PI_CODING_AGENT_SESSION_DIR` or `<piAgentDir>/sessions`. */
   piSessionDir: string
   /**
+   * `sessionDir` of `<piAgentDir>/settings.json`. The native resolver reads
+   * only the environment, so it never sends this one: the session scan adds it
+   * (`resolveScanInput`), and scans it beside {@link piSessionDir}.
+   */
+  piConfiguredSessionDir?: string
+  /**
    * OMP's user-scope agent directory (`<home>/${PI_CONFIG_DIR:-.omp}/agent`,
    * `<configRoot>/profiles/<profile>/agent`, or `$PI_CODING_AGENT_DIR`).
    */

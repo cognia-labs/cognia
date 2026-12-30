@@ -22,7 +22,6 @@ describe("lifecycle error codes", () => {
     expect([...EXTERNAL_AGENT_LIFECYCLE_ERROR_CODES]).toEqual([
       "runtime_missing",
       "version_unsupported",
-      "version_uncertified",
       "integrity_failed",
       "credential_missing",
       "adapter_unavailable",
@@ -33,6 +32,7 @@ describe("lifecycle error codes", () => {
       // ADR-0216: per-configuration state roots and session limits.
       "state_isolation_unsupported",
       "session_limit_reached",
+      "storage_failed",
     ])
   })
 

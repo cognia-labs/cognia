@@ -21,6 +21,11 @@ const storeState = {
   replaceAgentConfig: jest.fn(),
   patchLifecycle: jest.fn(),
   setConnectionStatus: jest.fn(),
+  clearAgentFailure: jest.fn(),
+  recordAgentFailure: jest.fn(),
+  beginRemoval: jest.fn(),
+  settleRemoval: jest.fn(),
+  pendingRemovals: {} as Record<string, unknown>,
 }
 
 const managerInstance = {
@@ -30,7 +35,11 @@ const managerInstance = {
   disconnect: jest.fn(),
   getAgent: jest.fn(),
   closeSession: jest.fn(),
+  isAgentBusy: jest.fn(),
+  updateAgentLabels: jest.fn(),
 }
+const persistWriteFailure = jest.fn((_key: string): Error | null => null)
+const releaseExternalAgentChoices = jest.fn(async (_id: string) => {})
 
 const registryHas = jest.fn(() => true)
 const createKeyringStore = jest.fn((_namespace: string) => ({
@@ -48,6 +57,13 @@ jest.mock("@/lib/tauri/os", () => ({ hostPlatformId: () => hostPlatformId() }))
 
 jest.mock("@/stores/agent/external-agent-store", () => ({
   useExternalAgentStore: { getState: () => storeState },
+}))
+jest.mock("@/stores/persist-storage", () => ({
+  ...jest.requireActual("@/stores/persist-storage"),
+  persistWriteFailure: (key: string) => persistWriteFailure(key),
+}))
+jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  releaseExternalAgentChoices: (id: string) => releaseExternalAgentChoices(id),
 }))
 jest.mock("../manager", () => ({
   getExternalAgentManager: () => managerInstance,
@@ -105,6 +121,41 @@ describe("createDefaultLifecycleDependencies", () => {
     // The port the store did not have before this change.
     expect(storeState.patchLifecycle).toHaveBeenCalledWith("a", { lifecycleStatus: "ready" })
     expect(storeState.setConnectionStatus).toHaveBeenCalledWith("a", "connected")
+  })
+
+  it("records a failed connect with its phase, and clears it before the next one", async () => {
+    const deps = await createDefaultLifecycleDependencies()
+
+    deps.store.setConnectFailure("a", new Error("refused"))
+    expect(storeState.recordAgentFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "a", phase: "connect", message: "refused" })
+    )
+
+    deps.store.setConnectFailure("a", null)
+    expect(storeState.clearAgentFailure).toHaveBeenCalledWith("a")
+  })
+
+  it("asks the store's own storage key whether a change was kept", async () => {
+    const deps = await createDefaultLifecycleDependencies()
+    const refused = new Error("quota")
+    persistWriteFailure.mockReturnValueOnce(refused)
+    expect(deps.store.writeFailure()).toBe(refused)
+    expect(persistWriteFailure).toHaveBeenCalledWith("cognia-external-agents")
+  })
+
+  it("keeps the record of a removal in the store, and releases what pointed at it", async () => {
+    const deps = await createDefaultLifecycleDependencies()
+    const record = { configId: "a", name: "A", requestedAt: "now", remaining: ["runtime" as const] }
+    storeState.pendingRemovals = { a: record }
+
+    deps.store.beginRemoval("a")
+    expect(storeState.beginRemoval).toHaveBeenCalledWith("a")
+    expect(deps.store.getPendingRemovals()).toEqual([record])
+    deps.store.settleRemoval("a", null)
+    expect(storeState.settleRemoval).toHaveBeenCalledWith("a", null)
+
+    await deps.releaseSelections("a")
+    expect(releaseExternalAgentChoices).toHaveBeenCalledWith("a")
   })
 
   it("reads store state per call, so it never captures a stale snapshot", async () => {

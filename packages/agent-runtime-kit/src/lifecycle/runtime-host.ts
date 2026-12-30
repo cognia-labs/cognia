@@ -61,6 +61,10 @@ export interface InstallOptions {
   acceptProviderSwitch?: boolean
 }
 
+/** What a runtime's own installer says about its installation on this device. */
+export type ManagedInstallState =
+  { state: "absent" } | { state: "damaged"; version?: string } | { state: "ready"; version: string }
+
 export interface RuntimeHostDependencies {
   catalog: RuntimeCatalog
   host: ProviderHost
@@ -78,12 +82,19 @@ export interface RuntimeHostDependencies {
    *
    * Managed runtimes probe their receipt's entrypoint; `system` runtimes probe
    * the resolved executable. Absent output means "not found", which is a
-   * verdict rather than an error.
+   * verdict rather than an error; `null` means the question could not be asked.
    */
   probeVersion(
     entry: ExternalAgentRuntimeCatalogEntry,
     receipt: ExternalAgentRuntimeReceipt | null
-  ): Promise<Omit<RuntimeProbeObservation, "parser" | "checkedAt">>
+  ): Promise<Omit<RuntimeProbeObservation, "parser" | "checkedAt"> | null>
+  /**
+   * Installers other than this one, by runtime id.
+   *
+   * Such an installer keeps its own record and puts no program on the PATH, so
+   * a version probe would call an installed runtime missing.
+   */
+  managedInstalls?: Readonly<Record<string, () => Promise<ManagedInstallState>>>
   /** Fetch a signed update-channel document. Absent = no update checking. */
   fetchUpdateChannel?(url: string): Promise<unknown>
   /**
@@ -109,6 +120,23 @@ function findEntry(
     if (entry.runtimeId === runtimeId) return entry
   }
   return undefined
+}
+
+function assessManagedInstall(
+  installed: ManagedInstallState
+): Pick<ExternalAgentVersionAssessment, "verdict" | "blockingCode" | "detectedVersion"> {
+  switch (installed.state) {
+    case "absent":
+      return { verdict: "missing", blockingCode: "runtime_missing" }
+    case "damaged":
+      return {
+        verdict: "unsupported",
+        blockingCode: "integrity_failed",
+        detectedVersion: installed.version,
+      }
+    case "ready":
+      return { verdict: "certified", detectedVersion: installed.version }
+  }
 }
 
 function requireManaged(entry: ExternalAgentRuntimeCatalogEntry): void {
@@ -278,18 +306,27 @@ export function createRuntimeHost(deps: RuntimeHostDependencies): LifecycleRunti
       const receipt = await receipts.load(runtimeId)
       const checkedAt = host.now().toISOString()
 
-      if (!entry.versionProbe) {
-        // A remote runtime has nothing local to probe; saying "missing" would
-        // be a lie about something that was never meant to be installed.
+      const notChecked = {
+        assessment: {
+          runtimeId,
+          verdict: "not-checked",
+          checkedAt,
+        } satisfies ExternalAgentVersionAssessment,
+        receipt: receipt ?? undefined,
+      }
+
+      const managedInstall = deps.managedInstalls?.[runtimeId]
+      if (managedInstall) {
+        const installed = await managedInstall().catch(() => null)
+        if (!installed) return notChecked
         return {
-          assessment: {
-            runtimeId,
-            verdict: "certified",
-            checkedAt,
-          } satisfies ExternalAgentVersionAssessment,
+          assessment: { runtimeId, checkedAt, ...assessManagedInstall(installed) },
           receipt: receipt ?? undefined,
         }
       }
+
+      // A remote runtime has nothing on this device to read a version from.
+      if (!entry.versionProbe) return notChecked
 
       // A managed tree Cognia owns must not drift. If it has, the receipt no
       // longer describes what would launch.
@@ -310,6 +347,7 @@ export function createRuntimeHost(deps: RuntimeHostDependencies): LifecycleRunti
       }
 
       const observation = await deps.probeVersion(entry, receipt)
+      if (!observation) return notChecked
       return {
         assessment: assessRuntimeVersion(
           {

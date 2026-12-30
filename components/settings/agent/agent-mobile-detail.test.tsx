@@ -120,7 +120,7 @@ function change(label: string, value: string) {
 }
 
 beforeEach(() => {
-  updateConfig.mockReset().mockResolvedValue(undefined)
+  updateConfig.mockReset().mockResolvedValue({ state: "active" })
   toastError.mockClear()
   clearFailure.mockClear()
   failures = {}

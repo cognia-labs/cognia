@@ -1,7 +1,7 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { keepSavedState, oneOf, persistLocalStorage, restoreFields } from "@/stores/persist-storage"
-import { initialState } from "./initial-state"
+import { EXTERNAL_AGENT_STORE_KEY, initialState } from "./initial-state"
 import { createExternalAgentActionsSlice } from "./slices/actions.slice"
 import type { ExternalAgentStore } from "./types"
 import { withoutEnvironmentScopedVerdicts } from "@/lib/ai/agent/external/canonical-contract"
@@ -25,7 +25,7 @@ export const useExternalAgentStore = create<ExternalAgentStore>()(
       ...createExternalAgentActionsSlice(set, get),
     }),
     {
-      name: "cognia-external-agents",
+      name: EXTERNAL_AGENT_STORE_KEY,
       version: 7,
       // Before 7 one switch turned every agent off. Read without it, agents the
       // person had switched off would start again.
@@ -44,6 +44,7 @@ export const useExternalAgentStore = create<ExternalAgentStore>()(
           chatFailurePolicy: initialState.chatFailurePolicy,
           overviewBannerCollapsed: initialState.overviewBannerCollapsed,
           railGroupBy: initialState.railGroupBy,
+          pendingRemovals: initialState.pendingRemovals,
         },
         {
           activeAgentId: (saved) => (typeof saved === "string" ? saved : null),
@@ -69,6 +70,7 @@ export const useExternalAgentStore = create<ExternalAgentStore>()(
         chatFailurePolicy: state.chatFailurePolicy,
         overviewBannerCollapsed: state.overviewBannerCollapsed,
         railGroupBy: state.railGroupBy,
+        pendingRemovals: state.pendingRemovals,
       }),
     }
   )

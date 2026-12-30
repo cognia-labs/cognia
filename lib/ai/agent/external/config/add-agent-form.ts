@@ -12,6 +12,7 @@
  * that goes with them.
  */
 
+import { connectionSideOf } from "@cognia/agent-runtime-kit/lifecycle/connection"
 import { defaultAgentStateIsolation } from "../policy/engine-launch"
 import { shellQuote, tokenizeShellCommand } from "@/lib/mcp/config-transfer"
 import { protocolAdapterRegistry } from "@/lib/ai/agent/external/protocol-adapter"
@@ -355,7 +356,11 @@ export function buildCreateExternalAgentInput(
   }
 
   if (data.protocol === "opencode") {
+    // The form was seeded with the preset's values, so a field it no longer
+    // shows a value for was cleared.
     const metadata: Record<string, unknown> = { ...config.metadata }
+    for (const key of ["port", "hostname", "serverUsername", "model"]) delete metadata[key]
+    if (metadata.autoSpawnServer === true) metadata.autoSpawnServer = data.autoSpawnServer
     if (data.autoSpawnServer) {
       metadata.autoSpawnServer = true
       config.process = {
@@ -529,9 +534,9 @@ export function addAgentFormFromConfig(config: ExternalAgentConfig): AddAgentFor
  * what an add with the same fields would, then laid over the configuration's
  * own `process`, `network` and `metadata` so what the form does not show
  * (startup timeouts, extra headers, provenance, plugin markers) survives the
- * edit. A field that belongs to a connection kind the form no longer uses (the
- * process of an agent switched to HTTP) is left as it was rather than cleared:
- * the transport decides which one is read.
+ * edit. An edit that moves the agent between a local launch and an address
+ * starts that part from the form alone: the other side's launch, headers and
+ * login do not apply any more.
  *
  * `defaultPermissionMode` is not part of the patch; each screen owns that
  * control itself.
@@ -541,6 +546,7 @@ export function addAgentFormPatch(
   data: AddAgentFormData
 ): Partial<ExternalAgentConfig> {
   const built = buildCreateExternalAgentInput(data)
+  const moved = connectionSideOf(config) !== connectionSideOf(built)
   const metadata: Record<string, unknown> = { ...config.metadata }
   for (const key of FORM_OWNED_METADATA_KEYS) delete metadata[key]
   Object.assign(metadata, built.metadata)
@@ -560,13 +566,17 @@ export function addAgentFormPatch(
     metadata,
   }
   if (built.process) {
-    patch.process = { ...config.process, ...built.process }
+    patch.process = { ...(moved ? {} : config.process), ...built.process }
     if (!built.process.bare) delete patch.process.bare
     if (!built.process.debug) delete patch.process.debug
     if (built.process.cwd === undefined) delete patch.process.cwd
   }
   if (built.network) {
-    patch.network = { ...config.network, ...built.network }
+    patch.network = { ...(moved ? {} : config.network), ...built.network }
+  } else if (built.protocol === "opencode-v2" && config.network) {
+    // An empty endpoint is what moves V2 back to the local service; a patch
+    // without one would leave the saved address in place.
+    patch.network = { ...(moved ? {} : config.network), endpoint: "" }
   }
   return patch
 }

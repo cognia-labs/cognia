@@ -22,14 +22,8 @@ import type {
   CreateExternalAgentInput,
   UpdateExternalAgentInput,
 } from "@cognia/plugin-contract/types/agent/external-agent"
-import {
-  createAgentFromPreset,
-  type ExternalAgentPresetId,
-} from "@/lib/ai/agent/external/config/presets"
-import {
-  normalizeExternalAgentConfigInput,
-  positiveInteger,
-} from "@/lib/ai/agent/external/config/config-normalizer"
+import { normalizeExternalAgentConfigInput } from "@/lib/ai/agent/external/config/config-normalizer"
+import { mergeConfigUpdate } from "@cognia/agent-runtime-kit/lifecycle/config-update"
 import {
   createExternalAgentBenchmarkBaseline,
   normalizeExternalAgentValiditySnapshot,
@@ -59,7 +53,12 @@ import {
   acpTerminalGetInfo,
   acpTerminalList,
 } from "@/lib/native/external-agent"
-import { initialState } from "../initial-state"
+import { persistWriteFailure } from "@/stores/persist-storage"
+import {
+  EXTERNAL_AGENT_CLEANUP_STAGES,
+  ExternalAgentLifecycleError,
+} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
+import { EXTERNAL_AGENT_STORE_KEY, initialState } from "../initial-state"
 import { hydrateAgentConfig } from "../selectors"
 import type {
   StoredExternalAgentConfig,
@@ -145,6 +144,39 @@ function commitNormalizedExternalAgent(
   return config.id
 }
 
+/** The parts of the state that hold something about one configuration. */
+const AGENT_OWNED_SLICES = [
+  "agents",
+  "connectionStatus",
+  "agentValidity",
+  "benchmarkCapabilityMap",
+  "lastRunSnapshots",
+  "agentFailures",
+  "activeAgentId",
+  "delegationRules",
+] as const satisfies readonly (keyof ExternalAgentState)[]
+
+function withoutKey<T>(record: Record<string, T>, id: string): Record<string, T> {
+  const { [id]: _removed, ...rest } = record
+  return rest
+}
+
+function withoutAgent(
+  state: ExternalAgentState,
+  id: string
+): Pick<ExternalAgentState, (typeof AGENT_OWNED_SLICES)[number]> {
+  return {
+    agents: withoutKey(state.agents, id),
+    connectionStatus: withoutKey(state.connectionStatus, id),
+    agentValidity: withoutKey(state.agentValidity, id),
+    benchmarkCapabilityMap: withoutKey(state.benchmarkCapabilityMap, id),
+    lastRunSnapshots: withoutKey(state.lastRunSnapshots, id),
+    agentFailures: withoutKey(state.agentFailures, id),
+    activeAgentId: state.activeAgentId === id ? null : state.activeAgentId,
+    delegationRules: state.delegationRules.filter((rule) => rule.targetAgentId !== id),
+  }
+}
+
 export const createExternalAgentActionsSlice = (
   set: ExternalAgentStoreSet,
   get: ExternalAgentStoreGet
@@ -164,132 +196,21 @@ export const createExternalAgentActionsSlice = (
     return commitNormalizedExternalAgent(set, normalized, normalizedAt)
   },
 
-  addAgentFromPreset: (
-    presetId: string,
-    overrides?: Partial<CreateExternalAgentInput>
-  ): string | null => {
-    const presetConfig = createAgentFromPreset(
-      presetId as ExternalAgentPresetId,
-      overrides as Partial<ExternalAgentConfig>
-    )
-    if (!presetConfig) {
-      return null
-    }
-
-    const normalizedAt = presetConfig.createdAt ?? new Date()
-    const normalized = normalizeExternalAgentConfigInput(
-      {
-        name: presetConfig.name,
-        description: presetConfig.description,
-        protocol: presetConfig.protocol,
-        transport: presetConfig.transport,
-        process: presetConfig.process,
-        network: presetConfig.network,
-        defaultPermissionMode: presetConfig.defaultPermissionMode,
-        autoApprovePatterns: presetConfig.autoApprovePatterns,
-        requireApprovalFor: presetConfig.requireApprovalFor,
-        // Carried like every other override: a caller that creates a Codex or
-        // model-bound variant from a preset must get that variant, not the
-        // preset's defaults.
-        codexOptions: presetConfig.codexOptions,
-        sandboxPolicy: presetConfig.sandboxPolicy,
-        cogniaModel: presetConfig.cogniaModel,
-        modelRoles: overrides?.modelRoles,
-        timeout: presetConfig.timeout,
-        retryConfig: presetConfig.retryConfig,
-        tags: presetConfig.tags,
-        metadata: presetConfig.metadata,
-        validitySnapshot: presetConfig.validitySnapshot,
-        stateIsolation: overrides?.stateIsolation,
-        subscriptionAccountId: overrides?.subscriptionAccountId,
-        maxConcurrentSessions: overrides?.maxConcurrentSessions,
-        sessionIdleTimeout: overrides?.sessionIdleTimeout,
-      },
-      {
-        id: presetConfig.id,
-        now: normalizedAt,
-        enabled: presetConfig.enabled,
-        defaultPermissionMode: get().defaultPermissionMode,
-      }
-    )
-    return commitNormalizedExternalAgent(set, normalized, normalizedAt)
-  },
-
   updateAgent: (id: string, updates: UpdateExternalAgentInput): void => {
-    const modelRoles = normalizeAgentModelRoleOverrides(updates.modelRoles)
     validateExternalAgentSandboxPolicy(updates.sandboxPolicy)
     set((state) => {
       const agent = state.agents[id]
       if (!agent) return state
 
-      const now = new Date().toISOString()
       const updated: StoredExternalAgentConfig = {
-        ...agent,
-        name: updates.name ?? agent.name,
-        protocol: updates.protocol ?? agent.protocol,
-        transport: updates.transport ?? agent.transport,
-        description: updates.description ?? agent.description,
-        enabled: updates.enabled ?? agent.enabled,
-        process: updates.process
-          ? ({ ...agent.process, ...updates.process } as StoredExternalAgentConfig["process"])
-          : agent.process,
-        network: updates.network
-          ? ({ ...agent.network, ...updates.network } as StoredExternalAgentConfig["network"])
-          : agent.network,
-        defaultPermissionMode: updates.defaultPermissionMode ?? agent.defaultPermissionMode,
-        autoApprovePatterns: updates.autoApprovePatterns ?? agent.autoApprovePatterns,
-        requireApprovalFor: updates.requireApprovalFor ?? agent.requireApprovalFor,
-        codexOptions: updates.codexOptions ?? agent.codexOptions,
-        sandboxPolicy: updates.sandboxPolicy ?? agent.sandboxPolicy,
-        cogniaModel: updates.cogniaModel === undefined ? agent.cogniaModel : updates.cogniaModel,
-        modelRoles: (updates.cogniaModel === undefined ? agent.cogniaModel : updates.cogniaModel)
-          ? modelRoles === undefined
-            ? agent.modelRoles
-            : (modelRoles ?? undefined)
-          : undefined,
-        stateIsolation: updates.stateIsolation ?? agent.stateIsolation,
-        // `null` is the clear (follow the active account), like `cogniaModel`.
-        subscriptionAccountId:
-          updates.subscriptionAccountId === undefined
-            ? agent.subscriptionAccountId
-            : updates.subscriptionAccountId || undefined,
-        // `null` clears; anything that is not a positive whole number is ignored.
-        maxConcurrentSessions:
-          updates.maxConcurrentSessions === null
-            ? undefined
-            : (positiveInteger(updates.maxConcurrentSessions) ?? agent.maxConcurrentSessions),
-        sessionIdleTimeout:
-          updates.sessionIdleTimeout === null
-            ? undefined
-            : (positiveInteger(updates.sessionIdleTimeout) ?? agent.sessionIdleTimeout),
-        timeout: updates.timeout ?? agent.timeout,
-        retryConfig: updates.retryConfig
-          ? ({
-              ...agent.retryConfig,
-              ...updates.retryConfig,
-            } as StoredExternalAgentConfig["retryConfig"])
-          : agent.retryConfig,
-        tags: updates.tags ?? agent.tags,
+        ...mergeConfigUpdate(agent, updates),
         validitySnapshot: updates.validitySnapshot
           ? normalizeExternalAgentValiditySnapshot(updates.validitySnapshot, {
               fallbackProtocol: agent.protocol,
               fallbackSource: updates.validitySnapshot.source,
             })
           : agent.validitySnapshot,
-        metadata: updates.metadata ? { ...agent.metadata, ...updates.metadata } : agent.metadata,
-        // The user's own statement about this build (merge layer
-        // `user-declared`). Replaced wholesale rather than merged, because the
-        // editor sends the complete declaration every time and a merge would
-        // make a removed row unremovable. An EMPTY object is the CLEAR — the
-        // editor's "work it out" is the absence of a declaration, and absence
-        // needs a spelling that survives a partial update, since omitting the
-        // key here means "leave it alone" like every other field above.
-        declaredCapabilities: updates.declaredCapabilities
-          ? Object.keys(updates.declaredCapabilities).length > 0
-            ? updates.declaredCapabilities
-            : undefined
-          : agent.declaredCapabilities,
-        updatedAt: now,
+        updatedAt: new Date().toISOString(),
       }
 
       return { agents: { ...state.agents, [id]: updated } }
@@ -354,24 +275,36 @@ export const createExternalAgentActionsSlice = (
   },
 
   removeAgent: (id: string): void => {
-    set((state) => {
-      const { [id]: _removed, ...rest } = state.agents
-      const { [id]: _removedStatus, ...restStatus } = state.connectionStatus
-      const { [id]: _removedValidity, ...restValidity } = state.agentValidity
-      const { [id]: _removedBenchmark, ...restBenchmark } = state.benchmarkCapabilityMap
-      const { [id]: _removedLastRun, ...restLastRun } = state.lastRunSnapshots
-      const { [id]: _removedFailure, ...restFailures } = state.agentFailures
+    set((state) => withoutAgent(state, id))
+  },
 
-      return {
-        agents: rest,
-        connectionStatus: restStatus,
-        agentValidity: restValidity,
-        benchmarkCapabilityMap: restBenchmark,
-        lastRunSnapshots: restLastRun,
-        agentFailures: restFailures,
-        activeAgentId: state.activeAgentId === id ? null : state.activeAgentId,
-        delegationRules: state.delegationRules.filter((r) => r.targetAgentId !== id),
-      }
+  beginRemoval: (id): void => {
+    const before = get()
+    set({
+      ...withoutAgent(before, id),
+      pendingRemovals: {
+        ...before.pendingRemovals,
+        [id]: {
+          configId: id,
+          name: before.agents[id]?.name ?? before.pendingRemovals[id]?.name ?? id,
+          requestedAt: new Date().toISOString(),
+          remaining: [...EXTERNAL_AGENT_CLEANUP_STAGES],
+        },
+      },
+    })
+    const refused = persistWriteFailure(EXTERNAL_AGENT_STORE_KEY)
+    if (!refused) return
+    const restored: Partial<ExternalAgentState> = { pendingRemovals: before.pendingRemovals }
+    for (const key of AGENT_OWNED_SLICES) Object.assign(restored, { [key]: before[key] })
+    set(restored)
+    throw new ExternalAgentLifecycleError("storage_failed", refused.message, { configId: id })
+  },
+
+  settleRemoval: (id, record): void => {
+    set((state) => {
+      const { [id]: previous, ...rest } = state.pendingRemovals
+      if (!record) return previous ? { pendingRemovals: rest } : state
+      return { pendingRemovals: { ...rest, [id]: record } }
     })
   },
 
@@ -597,8 +530,12 @@ export const createExternalAgentActionsSlice = (
       const newStatus = { ...state.connectionStatus }
       const newValidity = { ...state.agentValidity }
       const newBenchmarkMap = { ...state.benchmarkCapabilityMap }
+      let pendingRemovals = state.pendingRemovals
 
       for (const agent of normalizedAgents) {
+        // Its id is in use again: what is left of the old cleanup would delete
+        // the restored configuration's secrets and folder.
+        if (agent.id in pendingRemovals) pendingRemovals = withoutKey(pendingRemovals, agent.id)
         const stored: StoredExternalAgentConfig = {
           ...agent,
           createdAt: agent.createdAt?.toISOString() || new Date().toISOString(),
@@ -621,6 +558,7 @@ export const createExternalAgentActionsSlice = (
         connectionStatus: newStatus,
         agentValidity: newValidity,
         benchmarkCapabilityMap: newBenchmarkMap,
+        pendingRemovals,
       }
     })
   },

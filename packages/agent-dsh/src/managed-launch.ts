@@ -5,6 +5,7 @@ import {
   buildDshLaunchSpec,
   doctorDshRuntime,
   findProfile,
+  parseDshManifest,
   type DshInstalledRuntimeFacts,
 } from "./install"
 
@@ -43,12 +44,7 @@ export async function prepareDshManagedLaunch(
     throw new Error("Unknown DeepSeek Harness runtime profile")
   }
   const facts = await host.readRuntimeFacts()
-  let manifest: unknown
-  try {
-    manifest = JSON.parse(facts.manifestJson ?? "null")
-  } catch {
-    manifest = null
-  }
+  const manifest = parseDshManifest(facts.manifestJson)
   const report = doctorDshRuntime(manifest, facts, profileId as DshProfileId)
   if (!report.healthy) {
     throw new Error(

@@ -39,8 +39,8 @@ describe("preset resolution", () => {
     expect(presetIdsForSessionSource("codex")).toEqual(["codex-app-server", "codex", "codex-acp"])
   })
 
-  it("returns an empty list for a history-only source rather than throwing", () => {
-    expect(presetIdsForSessionSource("continue-dev")).toEqual([])
+  it("maps Continue's imported sessions to its CLI preset", () => {
+    expect(presetIdsForSessionSource("continue-dev")).toEqual(["continue-dev"])
   })
 
   it("widens a recorded preset to every preset of its ecosystem", () => {
@@ -72,8 +72,8 @@ describe("display names", () => {
     expect(displayNameForEcosystem("cursor")).toBe("Cursor Agent CLI")
   })
 
-  it("answers null for a history-only ecosystem instead of a raw slug", () => {
-    expect(displayNameForEcosystem("continue-dev")).toBeNull()
+  it("answers null for a name it does not know instead of a raw slug", () => {
+    expect(displayNameForEcosystem("nope")).toBeNull()
     expect(displayNameForMigrationVendor("nope")).toBeNull()
   })
 })
@@ -85,7 +85,7 @@ describe("current OpenCode runtime resolution", () => {
   })
 
   it("offers only executable OpenCode presets across ecosystem, migration, and session sources", () => {
-    const expected = ["opencode-v2-service", "opencode-acp"]
+    const expected = ["opencode-v2-service", "opencode-acp", "opencode-server", "opencode-remote"]
     expect(presetIdsForEcosystem("opencode")).toEqual(expected)
     expect(presetIdsForMigrationVendor("opencode")).toEqual(expected)
     expect(presetIdsForSessionSource("opencode")).toEqual(expected)
@@ -117,6 +117,9 @@ describe("resume semantics", () => {
     // Codex's package ships the app-server adapter only; its ACP preset is not
     // described by it, nor by any other package that happens to speak ACP.
     expect(resumeSemanticsForPreset("codex-acp")).toBeUndefined()
+    // DeepSeek Harness runs over its SDK, which cannot resume, and over ACP.
+    expect(resumeSemanticsForPreset("deepseek-harness-workspace")).toBe("unsupported")
+    expect(resumeSemanticsForPreset("deepseek-harness-acp")).toBeUndefined()
     expect(resumeSemanticsForPreset("not-a-preset")).toBeUndefined()
     expect(presetResumesNatively("cursor-cli")).toBe(true)
   })

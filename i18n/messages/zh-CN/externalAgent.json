@@ -180,8 +180,8 @@
     "sessionLimitReached": "该 Agent 打开的会话已达上限。请先关闭一个会话，或调高它的会话上限。",
     "stateIsolationUnsupported": "该 Agent 的引擎无法使用独立的状态目录。请将其切换为与引擎共享状态后重试。",
     "unknown": "操作失败，未做任何更改。",
-    "versionUncertified": "该版本尚未通过认证。请查看详情并确认后再运行。",
-    "versionUnsupported": "已安装的版本不受支持。请更新引擎后重试。"
+    "versionUnsupported": "已安装的版本不受支持。请更新引擎后重试。",
+    "storageFailed": "此设备无法保存这次更改，因此未做任何更改。请先释放一些存储空间后重试。"
   },
   "manage": "管理",
   "manageAgents": "管理 Agent",
@@ -398,7 +398,7 @@
     "kimiSetupHint": "使用 Node.js 22.19 或更高版本执行 npm install -g @moonshot-ai/kimi-code@2.2.0（升级到 2.10+ 需 Node.js 24.15+），再执行 kimi login 登录 Kimi Code 订阅。Cognia 启动 kimi acp 并复用 CLI 登录。KIMI_CODE_HOME 可选择独立状态目录（默认 ~/.kimi-code）。请在托管会话之外执行 kimi upgrade 更新。删除此配置会保留系统安装和 Kimi 数据。请使用当前 Node CLI，不要使用已归档的 Python kimi-cli。",
     "kimiEnvVarHint": "订阅登录不需要 API key。可选 KIMI_CODE_HOME 指定状态目录。自定义服务可设置 KIMI_MODEL_NAME、KIMI_MODEL_PROVIDER_TYPE、KIMI_MODEL_BASE_URL 和 KIMI_MODEL_API_KEY；这些设置会替代订阅模型选择。",
     "deleteNativeSession": "删除原生记录",
-    "deleteNativeSessionConfirm": "永久删除 Agent 保存的此会话记录？此操作无法撤销，项目文件会保留。",
+    "deleteNativeSessionConfirm": "永久删除 {agent} 保存的会话记录“{session}”？此操作无法撤销，项目文件会保留。",
     "deleteNativeSessionFailed": "删除原生记录失败",
     "deleteNativeSessionSuccess": "原生记录已删除",
     "agentsHeading": "Agent",
@@ -658,7 +658,7 @@
     "detectedVersion": "已安装版本",
     "versionUnknown": "未检测到",
     "supportedRange": "支持的版本",
-    "noSupportedRange": "Cognia 尚未认证",
+    "noSupportedRange": "没有记录",
     "executable": "程序",
     "usedBy": "被多少 Agent 使用",
     "activeSessions": "正在运行的会话",
@@ -674,15 +674,33 @@
       "supportedUncertified": "未认证",
       "unsupported": "不受支持",
       "unparseable": "无法读取版本",
-      "missing": "未安装"
+      "missing": "未安装",
+      "damaged": "已损坏",
+      "notChecked": "未检查"
     },
     "verdictHelp": {
       "certified": "Cognia 已在该 Agent 上测试过这个确切版本。",
       "supportedUncertified": "Cognia 未测试过这个版本。它可以运行，但由此产生的问题不在保障范围内。",
-      "unsupported": "该版本超出了这个 Agent 支持的范围。请先升级再依赖它。",
+      "unsupported": "该版本不在 Cognia 支持的范围内。Cognia 仍会尝试启动它，但 Agent 可能拒绝运行或行为异常。请换用受支持的版本。",
       "unparseable": "引擎没有返回 Cognia 能读懂的版本号，因此无法检查。",
-      "missing": "Cognia 在此设备上找不到该引擎。请先安装，然后重新检查。"
-    }
+      "missing": "Cognia 在此设备上找不到该引擎。请先安装，然后重新检查。",
+      "damaged": "它已安装，但没有通过 Cognia 的检查，使用它的 Agent 可能无法启动。请修复后重新检查。",
+      "notChecked": "Cognia 没有读到版本，因此不知道这个版本是否测试过。"
+    },
+    "guidance": {
+      "system": "此引擎由你自己安装和更新。Cognia 只做检查，不会改动它。",
+      "remote": "它运行在服务器上，无需在此设备安装。连接 Agent 即可知道服务器是否可用。",
+      "managed": "可在下方它自己的卡片中安装、修复或移除。"
+    },
+    "resumeLabel": "继续已关闭的会话",
+    "resume": {
+      "native": "可以，使用引擎自己的历史",
+      "relaunch-with-session": "可以，以该会话重新启动引擎",
+      "history-replay": "不可以，Cognia 会重新发送对话内容",
+      "unsupported": "不可以，新会话从空白开始",
+      "negotiated": "连接 Agent 后才能确定"
+    },
+    "otherProgram": "有 {count} 个 Agent 启动的是其他程序，上面的版本与它们无关。"
   },
   "selectAgent": "选择 Agent",
   "selectorComingSoon": "即将推出",
@@ -711,6 +729,7 @@
     "agentName": "Agent 名称",
     "agentNamePlaceholder": "例如 Claude Code",
     "agentRemoved": "Agent 删除成功",
+    "agentRemovedPending": "Agent 已删除，但部分数据暂时未能清理",
     "agentDuplicated": "已复制 Agent",
     "duplicateName": "{name}（副本）",
     "duplicateHint": "创建一个设置和凭据相同的副本。副本需要重新批准非沙箱启动。",
@@ -826,7 +845,7 @@
       "experimentalBadge": "实验性",
       "experimentalNotice": "上游仍处于开发者预览阶段，并明确提示会有破坏性变更。Cognia 锁定确切版本，一旦漂移则拒绝启动。",
       "findings": {
-        "channelMalformed": "尚未安装引擎，或其清单无法读取。",
+        "channelMalformed": "已安装的引擎属于其他版本的 Cognia，或其清单无法读取。请重新安装。",
         "compositionDigestMismatch": "磁盘上的引擎组合在认证后被修改过。",
         "dependenciesMissing": "node_modules 中缺少必需的 DeepSeek Harness 依赖包或启动入口。",
         "lockfileDigestMismatch": "已安装的依赖与认证的 lockfile 不再一致。",
@@ -1817,5 +1836,21 @@
     "concurrencyHint": "默认 5 个，超出的子任务排队等待。此设置独立于 Cognia 对话及小队并发限制。",
     "codeMode": "启用 Goose Code Mode",
     "codeModeHint": "使用已安装的 Goose 引擎。1.56 版使用 Boa JavaScript 独立上下文，不再支持 TypeScript 生成和 Code Mode execute_bash。审批针对整个批次，内部工具不会逐个再次请求审批。1.56 中继承 Code Mode 的子任务无法暴露最终结果工具；委派时指定 extensions: [\"developer\"] 可保留子任务完成和恢复能力。"
+  },
+  "activation": {
+    "switchedOff": "已保存，但该 Agent 无法在此运行，已将其停用",
+    "notConnected": "已保存，但该 Agent 未能连接"
+  },
+  "pendingRemovals": {
+    "title": "仍需清理的已删除 Agent",
+    "retry": "重试",
+    "stillPending": "{name} 仍有内容未清理完",
+    "finished": "{name} 已彻底移除",
+    "stage": {
+      "runtime": "无法结束它的进程：{detail}",
+      "credentials": "无法删除它保存的密钥：{detail}",
+      "stateRoot": "无法删除它的私有目录：{detail}",
+      "selections": "无法切换使用它的会话：{detail}"
+    }
   }
 }

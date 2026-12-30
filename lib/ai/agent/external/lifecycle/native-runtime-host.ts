@@ -10,10 +10,8 @@
  * ## What is real here, and what is not
  *
  * **Real:** version certification. The host runs the catalogued probe, and
- * `assessRuntimeVersion` turns the output into a verdict. That is the whole
- * point of this module: until it existed, `probeVersion` was a port with no
- * implementation, so every runtime assessed as "missing" and the certification
- * policy never ran on anything.
+ * `assessRuntimeVersion` turns the output into a verdict. DeepSeek Harness has
+ * an installer of its own, so its state comes from that installer's record.
  *
  * **Not implemented:** moving bytes. Installing, updating, rolling back and
  * uninstalling need a staged-install host (download, verify, extract, swap)
@@ -64,6 +62,7 @@ export interface NativeRuntimeHostDependencies {
   setPref: <T>(key: string, value: T) => Promise<void>
   /** `<os>-<arch>`, resolved once at construction because the port is sync. */
   platformKey: string
+  managedInstalls?: RuntimeHostDependencies["managedInstalls"]
   now?: () => Date
 }
 
@@ -139,9 +138,8 @@ export function createNativeReceiptStore(
  * never widen into an arbitrary-exec call — the same rule the DeepSeek Harness
  * commands follow.
  *
- * A host that cannot answer is reported as an unreadable version rather than
- * an absent runtime: those are different facts, and `assessRuntimeVersion`
- * treats them differently.
+ * A host that cannot answer reports `null`: an older host without the command,
+ * or a dropped connection, says nothing about what is installed.
  */
 export function createNativeProbe(
   deps: Pick<NativeRuntimeHostDependencies, "invoke">
@@ -157,10 +155,7 @@ export function createNativeProbe(
         executableDigest: probe.executableDigest ?? undefined,
       } satisfies Omit<RuntimeProbeObservation, "parser" | "checkedAt">
     } catch {
-      // The host is there but the probe call failed (an older host with no
-      // such command, a transport drop). Claiming the runtime is missing would
-      // be a stronger statement than the evidence supports.
-      return { output: "" }
+      return null
     }
   }
 }
@@ -222,6 +217,7 @@ export function createNativeRuntimeHost(deps: NativeRuntimeHostDependencies): Li
     rootDir: "cognia/external-agent-runtimes",
     resolveLockAsset: async () => undefined,
     probeVersion: createNativeProbe(deps),
+    managedInstalls: deps.managedInstalls,
   })
 }
 
@@ -236,16 +232,23 @@ export function createNativeRuntimeHost(deps: NativeRuntimeHostDependencies): Li
 export async function createHostRuntimeHost(): Promise<LifecycleRuntimeHost | undefined> {
   if (!supportsExternalAgents()) return undefined
 
-  const [{ getPref, setPref }, platformKey] = await Promise.all([
-    import("@/lib/tauri/store"),
-    resolvePlatformKey(),
-  ])
+  const [{ getPref, setPref }, platformKey, { dshInstallState }, { dshManagedLaunchHost }] =
+    await Promise.all([
+      import("@/lib/tauri/store"),
+      resolvePlatformKey(),
+      import("@cognia/agent-dsh/install"),
+      import("../integrations/dsh"),
+    ])
 
   return createNativeRuntimeHost({
     invoke: agentInvoke,
     getPref,
     setPref,
     platformKey,
+    managedInstalls: {
+      "deepseek-harness": async () =>
+        dshInstallState(await dshManagedLaunchHost.readRuntimeFacts()),
+    },
   })
 }
 

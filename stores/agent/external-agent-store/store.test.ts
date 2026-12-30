@@ -68,6 +68,7 @@ describe("persist.partialize", () => {
         "delegationRules",
         "lastRunSnapshots",
         "overviewBannerCollapsed",
+        "pendingRemovals",
         "railGroupBy",
         "showConnectionNotifications",
       ].sort()

@@ -14,6 +14,7 @@ import {
   buildDshLaunchSpec,
   dshRuntimeCapabilities,
   doctorDshRuntime,
+  dshInstallState,
   dshPlatformKey,
   findProfile,
   isPathInside,
@@ -245,6 +246,34 @@ describe("doctorDshRuntime", () => {
       "node-version-unsupported",
       "platform-unsupported",
     ])
+  })
+})
+
+describe("dshInstallState", () => {
+  const manifestJson = JSON.stringify(buildDshChannelManifest(facts()))
+
+  it("reads an installation from its manifest and digests", () => {
+    expect(dshInstallState({ ...facts(), manifestJson })).toEqual({
+      state: "ready",
+      version: DSH_UPSTREAM_VERSION,
+    })
+    expect(dshInstallState({ ...facts(), manifestJson: null })).toEqual({ state: "absent" })
+  })
+
+  it("reports what is wrong with an installation, not that there is none", () => {
+    expect(dshInstallState({ ...facts({ lockfileDigest: "9".repeat(64) }), manifestJson })).toEqual(
+      { state: "damaged", version: DSH_UPSTREAM_VERSION }
+    )
+    expect(dshInstallState({ ...facts(), manifestJson: "{" })).toEqual({ state: "damaged" })
+  })
+
+  it("does not hold one profile's own needs against the installation", () => {
+    expect(
+      dshInstallState({
+        ...facts({ hasNativeToolchain: false, strayPatchPaths: ["dsh-home/plugins.yml"] }),
+        manifestJson,
+      })
+    ).toMatchObject({ state: "ready" })
   })
 })
 

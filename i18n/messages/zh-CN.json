@@ -11246,7 +11246,8 @@
         "resume-unverified": "已连接的 Agent 尚未验证 session/resume 能力。",
         "runtime-ambiguous": "有多个已连接的 Agent 与此来源匹配。请选择用哪一个恢复。",
         "runtime-isolated": "所有匹配的 Agent 都使用独立的引擎状态，无法读取此会话。请使用与引擎共享状态的 Agent 恢复。",
-        "runtime-unavailable": "匹配的外部 Agent 未连接或当前不可执行。"
+        "runtime-unavailable": "匹配的外部 Agent 未连接或当前不可执行。",
+        "session-locked": "该对话正在交接到另一台设备，期间为只读。请在交接结束后重试。"
       },
       "resumeNative": "验证原 Agent，并恢复这一原生会话",
       "resumeReady": "原生会话已恢复；下一轮将使用该外部 Agent。",
@@ -12549,6 +12550,7 @@
       "showParameters": "参数表",
       "sourceMcp": "{server} · MCP",
       "sourcePluginTools": "插件工具 · MCP",
+      "standingAllowOnly": "该 Agent 只提供会记住的批准，有效期由它决定。",
       "supersededNotice": "已被新指令取代——工具调用已被拒绝。",
       "titleFallback": "允许执行 {tool}？",
       "toolLabel": "工具",
@@ -20297,6 +20299,10 @@
         "hint": "Agent 已在配对的 Host 上完成，但部分回复没有到达本设备。这里显示的是已收到的内容；完整内容请在 Host 上打开该对话查看。",
         "label": "回复不完整"
       },
+      "externalToolsUnavailable": {
+        "hint": "配对的 Host 未能为本回合启动 Cognia 的工具，Agent 只使用了自带的工具。重新发送可再次尝试。",
+        "label": "本回合未使用 Cognia 工具"
+      },
       "fallbackToBuiltin": {
         "hint": "外部 Agent 无法承接本回合，已改由内置 Agent 运行。",
         "label": "已由内置 Agent 运行"
@@ -22601,6 +22607,10 @@
     "themeLabel": "主题"
   },
   "externalAgent": {
+    "activation": {
+      "notConnected": "已保存，但该 Agent 未能连接",
+      "switchedOff": "已保存，但该 Agent 无法在此运行，已将其停用"
+    },
     "authentication": {
       "agentCompleted": "已登录",
       "authState": {
@@ -22967,8 +22977,8 @@
       "runtimeReferenced": "仍有其他 Agent 在使用该引擎，未执行移除。",
       "sessionLimitReached": "该 Agent 打开的会话已达上限。请先关闭一个会话，或调高它的会话上限。",
       "stateIsolationUnsupported": "该 Agent 的引擎无法使用独立的状态目录。请将其切换为与引擎共享状态后重试。",
+      "storageFailed": "此设备无法保存这次更改，因此未做任何更改。请先释放一些存储空间后重试。",
       "unknown": "操作失败，未做任何更改。",
-      "versionUncertified": "该版本尚未通过认证。请查看详情并确认后再运行。",
       "versionUnsupported": "已安装的版本不受支持。请更新引擎后重试。"
     },
     "manage": "管理",
@@ -23073,7 +23083,7 @@
       "defaultModel": "默认模型",
       "defaultModelHint": "可选。每轮对话默认使用的 \"provider/model\" 标识（如 anthropic/claude-sonnet-4-5），可被单轮覆盖。",
       "deleteNativeSession": "删除原生记录",
-      "deleteNativeSessionConfirm": "永久删除 Agent 保存的此会话记录？此操作无法撤销，项目文件会保留。",
+      "deleteNativeSessionConfirm": "永久删除 {agent} 保存的会话记录“{session}”？此操作无法撤销，项目文件会保留。",
       "deleteNativeSessionFailed": "删除原生记录失败",
       "deleteNativeSessionSuccess": "原生记录已删除",
       "detectionRetry": "重新检测",
@@ -23290,6 +23300,18 @@
       "firstAgentTitle": "添加你的第一个 Agent",
       "off": "已关闭",
       "suggestions": "建议"
+    },
+    "pendingRemovals": {
+      "finished": "{name} 已彻底移除",
+      "retry": "重试",
+      "stage": {
+        "credentials": "无法删除它保存的密钥：{detail}",
+        "runtime": "无法结束它的进程：{detail}",
+        "selections": "无法切换使用它的会话：{detail}",
+        "stateRoot": "无法删除它的私有目录：{detail}"
+      },
+      "stillPending": "{name} 仍有内容未清理完",
+      "title": "仍需清理的已删除 Agent"
     },
     "picker": {
       "availableSection": "可用",
@@ -23572,32 +23594,50 @@
       "emptyDescription": "配置一个依赖引擎的 Agent 后，它会出现在这里。",
       "emptyTitle": "暂无需要检查的引擎",
       "executable": "程序",
+      "guidance": {
+        "managed": "可在下方它自己的卡片中安装、修复或移除。",
+        "remote": "它运行在服务器上，无需在此设备安装。连接 Agent 即可知道服务器是否可用。",
+        "system": "此引擎由你自己安装和更新。Cognia 只做检查，不会改动它。"
+      },
       "hostCannotInspect": "此设备无法查看已安装的引擎。请在桌面端打开 Cognia 查看。",
-      "noSupportedRange": "Cognia 尚未认证",
+      "noSupportedRange": "没有记录",
       "openDocs": "安装与更新说明",
+      "otherProgram": "有 {count} 个 Agent 启动的是其他程序，上面的版本与它们无关。",
       "ownership": {
         "managed": "由 Cognia 安装",
         "remote": "远程运行",
         "system": "由你自己安装"
       },
       "refresh": "重新检查",
+      "resume": {
+        "history-replay": "不可以，Cognia 会重新发送对话内容",
+        "native": "可以，使用引擎自己的历史",
+        "negotiated": "连接 Agent 后才能确定",
+        "relaunch-with-session": "可以，以该会话重新启动引擎",
+        "unsupported": "不可以，新会话从空白开始"
+      },
+      "resumeLabel": "继续已关闭的会话",
       "supportedRange": "支持的版本",
       "title": "已安装的引擎",
       "unpinnedLaunch": "此引擎每次启动都会从软件包仓库重新下载，因此上面的版本只代表上一次运行，且可能在未经你确认的情况下发生变化。",
       "usedBy": "被多少 Agent 使用",
       "verdict": {
         "certified": "已认证",
+        "damaged": "已损坏",
         "missing": "未安装",
+        "notChecked": "未检查",
         "supportedUncertified": "未认证",
         "unparseable": "无法读取版本",
         "unsupported": "不受支持"
       },
       "verdictHelp": {
         "certified": "Cognia 已在该 Agent 上测试过这个确切版本。",
+        "damaged": "它已安装，但没有通过 Cognia 的检查，使用它的 Agent 可能无法启动。请修复后重新检查。",
         "missing": "Cognia 在此设备上找不到该引擎。请先安装，然后重新检查。",
+        "notChecked": "Cognia 没有读到版本，因此不知道这个版本是否测试过。",
         "supportedUncertified": "Cognia 未测试过这个版本。它可以运行，但由此产生的问题不在保障范围内。",
         "unparseable": "引擎没有返回 Cognia 能读懂的版本号，因此无法检查。",
-        "unsupported": "该版本超出了这个 Agent 支持的范围。请先升级再依赖它。"
+        "unsupported": "该版本不在 Cognia 支持的范围内。Cognia 仍会尝试启动它，但 Agent 可能拒绝运行或行为异常。请换用受支持的版本。"
       },
       "versionUnknown": "未检测到"
     },
@@ -23806,6 +23846,7 @@
       "agentNamePlaceholder": "例如 Claude Code",
       "agentNotFound": "该 Agent 已不存在。",
       "agentRemoved": "Agent 删除成功",
+      "agentRemovedPending": "Agent 已删除，但部分数据暂时未能清理",
       "agentUpdated": "Agent 更新成功",
       "aiderEnvironment": "模型服务环境变量",
       "aiderEnvironmentKey": "变量名",
@@ -23946,7 +23987,7 @@
         "experimentalBadge": "实验性",
         "experimentalNotice": "上游仍处于开发者预览阶段，并明确提示会有破坏性变更。Cognia 锁定确切版本，一旦漂移则拒绝启动。",
         "findings": {
-          "channelMalformed": "尚未安装引擎，或其清单无法读取。",
+          "channelMalformed": "已安装的引擎属于其他版本的 Cognia，或其清单无法读取。请重新安装。",
           "compositionDigestMismatch": "磁盘上的引擎组合在认证后被修改过。",
           "dependenciesMissing": "node_modules 中缺少必需的 DeepSeek Harness 依赖包或启动入口。",
           "lockfileDigestMismatch": "已安装的依赖与认证的 lockfile 不再一致。",

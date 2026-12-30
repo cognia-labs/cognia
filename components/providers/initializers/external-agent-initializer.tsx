@@ -5,7 +5,10 @@ import { createAcpDynamicMcpHostController } from "@/lib/ai/agent/external/runti
 import { setAcpDynamicMcpHostController } from "@/lib/ai/agent/external/integrations/acp"
 import { getExternalAgentManager, type ExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import { onProtocolAdapterRegistryChange } from "@/lib/ai/agent/external/protocol-adapter"
-import { rehydrateExternalAgent } from "@/lib/ai/agent/external/session/rehydrate"
+import {
+  rehydrateExternalAgent,
+  resumeExternalAgentRemovals,
+} from "@/lib/ai/agent/external/session/rehydrate"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 
 /**
@@ -57,6 +60,7 @@ export function ExternalAgentInitializer() {
       }
       rehydratedInto.current = manager
       rehydrating = true
+      void resumeExternalAgentRemovals()
       const persistedAgents = useExternalAgentStore.getState().getAllAgents()
       try {
         await Promise.all(
@@ -73,7 +77,11 @@ export function ExternalAgentInitializer() {
     // agent is still connecting is not missed.
     const unbindLifecycle = getExternalAgentManager().addLifecycleListener((event) => {
       if (!isActive) return
-      useExternalAgentStore.getState().setConnectionStatus(event.agentId, event.connectionStatus)
+      const store = useExternalAgentStore.getState()
+      // A deleted agent's process ends after its row is gone, and the status of
+      // that would stay in the map for good.
+      if (store.pendingRemovals[event.agentId]) return
+      store.setConnectionStatus(event.agentId, event.connectionStatus)
     })
 
     void runStartup()

@@ -338,7 +338,7 @@ describe("inspect", () => {
     expect(result.assessment.blockingCode).toBe("integrity_failed")
   })
 
-  it("does not claim a remote runtime is missing", async () => {
+  it("claims neither tested nor missing for a remote runtime", async () => {
     catalogEntries.set("remote-thing", {
       ...managedEntry,
       runtimeId: "remote-thing",
@@ -350,8 +350,48 @@ describe("inspect", () => {
 
     const result = await runtimeHost.inspect("remote-thing")
 
-    expect(result.assessment.verdict).toBe("certified")
+    expect(result.assessment.verdict).toBe("not-checked")
     catalogEntries.delete("remote-thing")
+  })
+
+  it("claims nothing when the version could not be asked for", async () => {
+    const { runtimeHost } = build({ probeVersion: async () => null })
+    const result = await runtimeHost.inspect("example")
+    expect(result.assessment.verdict).toBe("not-checked")
+    expect(result.assessment.blockingCode).toBeUndefined()
+  })
+
+  it.each([
+    [{ state: "absent" }, { verdict: "missing", blockingCode: "runtime_missing" }],
+    [
+      { state: "damaged", version: "0.9.0" },
+      { verdict: "unsupported", blockingCode: "integrity_failed", detectedVersion: "0.9.0" },
+    ],
+    [
+      { state: "ready", version: "1.0.0" },
+      { verdict: "certified", detectedVersion: "1.0.0" },
+    ],
+  ] as const)("takes %j from the runtime's own installer", async (installed, expected) => {
+    const probeVersion = jest.fn(async () => ({}))
+    const { runtimeHost } = build({
+      probeVersion,
+      managedInstalls: { example: async () => installed },
+    })
+    const { assessment } = await runtimeHost.inspect("example")
+    expect(assessment).toMatchObject(expected)
+    expect(probeVersion).not.toHaveBeenCalled()
+  })
+
+  it("does not call a runtime missing when its installer cannot answer", async () => {
+    const { runtimeHost } = build({
+      managedInstalls: {
+        example: async () => {
+          throw new Error("offline")
+        },
+      },
+    })
+    const { assessment } = await runtimeHost.inspect("example")
+    expect(assessment.verdict).toBe("not-checked")
   })
 })
 

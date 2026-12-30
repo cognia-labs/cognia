@@ -12,7 +12,10 @@ import type {
   UpdateExternalAgentInput,
 } from "../../../types/agent/external-agent"
 import type { ExternalAgentFailure } from "../../../lib/ai/agent/external/agent-failure"
-import type { ExternalAgentLifecycleFields } from "../../../types/agent/external-agent-lifecycle"
+import type {
+  ExternalAgentLifecycleFields,
+  ExternalAgentPendingRemoval,
+} from "../../../types/agent/external-agent-lifecycle"
 import type {
   ExternalAgentSpawnConfig,
   TerminalInfo,
@@ -116,6 +119,8 @@ export interface ExternalAgentState {
    * state of an agent is the same mistake a stored transport verdict made.
    */
   agentFailures: Record<string, ExternalAgentFailure>
+  /** Deleted configurations whose cleanup has not finished, by configuration id. */
+  pendingRemovals: Record<string, ExternalAgentPendingRemoval>
 }
 
 /**
@@ -124,12 +129,17 @@ export interface ExternalAgentState {
 export interface ExternalAgentActions {
   // Agent CRUD
   addAgent: (input: CreateExternalAgentInput) => string
-  addAgentFromPreset: (
-    presetId: string,
-    overrides?: Partial<CreateExternalAgentInput>
-  ) => string | null
   updateAgent: (id: string, updates: UpdateExternalAgentInput) => void
   removeAgent: (id: string) => void
+  /**
+   * Delete a configuration and record, in the same stored write, the cleanup
+   * that leaves. Throws `storage_failed` with everything as it was when this
+   * device refuses the write, so no cleanup starts for a deletion that a
+   * restart would undo.
+   */
+  beginRemoval: (id: string) => void
+  /** Record what is left of a deleted configuration's cleanup; `null` when done. */
+  settleRemoval: (id: string, record: ExternalAgentPendingRemoval | null) => void
   getAgent: (id: string) => LifecycleExternalAgentConfig | undefined
   getAllAgents: () => LifecycleExternalAgentConfig[]
   /**

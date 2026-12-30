@@ -1231,7 +1231,7 @@ export function createExternalAgentsAPI(pluginId: string): PluginExternalAgentsA
       const data = await applyFormFields("create", seeded, input, { managedRuntime: false })
       const extras = await validateSharedExtras("create", input)
       const createInput = await buildCreateInput("create", pluginId, data, "", extras)
-      const id = await (await lifecycle()).createConfig(createInput)
+      const { id } = await (await lifecycle()).createConfig(createInput)
       return readBack("create", id)
     },
 
@@ -1271,7 +1271,7 @@ export function createExternalAgentsAPI(pluginId: string): PluginExternalAgentsA
         description: extras.description ?? presets.getPresetDisplayInfo(id)?.description,
       })
       const created = await (await lifecycle()).createConfig(createInput)
-      return readBack("createFromPreset", created)
+      return readBack("createFromPreset", created.id)
     },
 
     update: async (id, rawPatch) => {

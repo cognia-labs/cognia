@@ -2,6 +2,7 @@ import {
   buildDraftUpdate,
   countDirtyFields,
   draftFromAgent,
+  editsLaunch,
   rebaseDraft,
   type ConnectionDraft,
 } from "./inspector-draft"
@@ -241,5 +242,55 @@ describe("buildDraftUpdate", () => {
     expect(
       buildDraftUpdate(unknown, { ...unknownBase, stateIsolation: "isolated" }, unknownBase).updates
     ).toEqual({ stateIsolation: "shared" })
+  })
+})
+
+// EA05: an address typed for a server Cognia starts itself won over the launch.
+describe("editsLaunch", () => {
+  const opencode = { ...agent, protocol: "opencode", transport: "sse" } as const
+
+  it.each([
+    ["a stdio agent", agent, true],
+    ["a network agent", { ...agent, transport: "http" }, false],
+    [
+      "an OpenCode server Cognia starts",
+      { ...opencode, process: { command: "opencode" }, metadata: { autoSpawnServer: true } },
+      true,
+    ],
+    [
+      "an OpenCode server at an address",
+      { ...opencode, network: { endpoint: "http://h" }, metadata: { autoSpawnServer: false } },
+      false,
+    ],
+    ["OpenCode V2 on its local service", { ...opencode, protocol: "opencode-v2" }, false],
+    [
+      "Crush, which Cognia launches",
+      { ...agent, protocol: "crush-http", transport: "http", process: { command: "crush" } },
+      true,
+    ],
+  ] as const)("decides %s", (_label, input, launch) => {
+    expect(editsLaunch(input as LifecycleExternalAgentConfig)).toBe(launch)
+  })
+
+  it("asks a launched server for a command, and OpenCode V2 for no address", () => {
+    const crush = {
+      ...agent,
+      protocol: "crush-http",
+      transport: "http",
+      process: { command: "crush" },
+    } as LifecycleExternalAgentConfig
+    const base = draftFromAgent(crush)
+    expect(buildDraftUpdate(crush, { ...base, processCommand: "" }, base).errors).toEqual({
+      processCommand: "commandRequired",
+    })
+    const v2 = {
+      ...opencode,
+      protocol: "opencode-v2",
+      network: { endpoint: "https://remote" },
+    } as LifecycleExternalAgentConfig
+    const v2Base = draftFromAgent(v2)
+    const moved = buildDraftUpdate(v2, { ...v2Base, networkEndpoint: "" }, v2Base)
+    expect(moved.errors).toEqual({})
+    expect(moved.updates.network).toMatchObject({ endpoint: "" })
   })
 })

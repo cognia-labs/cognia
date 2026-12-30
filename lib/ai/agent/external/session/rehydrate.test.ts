@@ -10,6 +10,7 @@
 import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import type { ProtocolAdapterRegistryChange } from "@/lib/ai/agent/external/protocol-adapter"
+import type { ReadinessVerdict } from "@/lib/ai/agent/external/lifecycle/service"
 
 // --------------------------------------------------------------------------
 // Mocks
@@ -57,18 +58,15 @@ jest.mock("@/lib/ai/agent/external/manager", () => ({
 
 const getBlockReasonMock = jest.fn<string | null, [ExternalAgentConfig]>(() => null)
 const isExecutableMock = jest.fn(() => true)
-const isSupportedMock = jest.fn((p: string) => p === "acp" || p === "opencode")
 jest.mock("@/lib/ai/agent/external/config/config-normalizer", () => ({
   getExternalAgentExecutionBlockReason: (c: ExternalAgentConfig) => getBlockReasonMock(c),
   isExternalAgentExecutable: () => isExecutableMock(),
-  isSupportedExternalAgentProtocol: (p: string) => isSupportedMock(p),
 }))
 
 const hasMock = jest.fn<boolean, [string]>(() => false)
 let registryListener: ((c: ProtocolAdapterRegistryChange) => void) | null = null
 const unsubscribeMock = jest.fn()
 jest.mock("@/lib/ai/agent/external/protocol-adapter", () => ({
-  protocolAdapterRegistry: { has: (p: string) => hasMock(p) },
   onProtocolAdapterRegistryChange: (l: (c: ProtocolAdapterRegistryChange) => void) => {
     registryListener = l
     return unsubscribeMock
@@ -80,6 +78,8 @@ const setStateMock = jest.fn()
 let storeState: {
   autoConnectOnStartup: boolean
   getAllAgents: () => ExternalAgentConfig[]
+  getAgent: (id: string) => ExternalAgentConfig | undefined
+  pendingRemovals: Record<string, unknown>
   setConnectionStatus: (id: string, status: string) => void
 }
 jest.mock("@/stores/agent/external-agent-store", () => ({
@@ -89,18 +89,28 @@ jest.mock("@/stores/agent/external-agent-store", () => ({
   }),
 }))
 
-const reviewAllMock = jest.fn(async () => new Map())
+// Registers the way the lifecycle service does, which has its own tests.
+const restoreMock = jest.fn(async (id: string): Promise<ReadinessVerdict | undefined> => {
+  const config = storeState.getAgent(id)
+  if (!config?.enabled) return undefined
+  if (config.protocol.includes(":") && !hasMock(config.protocol)) {
+    return { status: "blocked", reasonCode: "adapter_unavailable" }
+  }
+  if (!agentsInManager.has(id)) await addAgentMock(config, { connect: false })
+  return { status: "ready" }
+})
+const resumeRemovalsMock = jest.fn(async () => {})
 const getLifecycleServiceMock = jest.fn(async () => ({
-  reviewAll: reviewAllMock,
+  restore: restoreMock,
+  resumeRemovals: resumeRemovalsMock,
 }))
 jest.mock("../lifecycle/service", () => ({
   getExternalAgentLifecycleService: () => getLifecycleServiceMock(),
 }))
 
 import {
-  isRehydratableProtocol,
-  prepareExternalAgentsForRehydration,
   rehydrateExternalAgent,
+  resumeExternalAgentRemovals,
   startExternalAgentRehydration,
 } from "./rehydrate"
 
@@ -132,18 +142,15 @@ beforeEach(() => {
   agentsInManager.clear()
   registryListener = null
   hasMock.mockReturnValue(false)
-  isSupportedMock.mockImplementation((p: string) => p === "acp" || p === "opencode")
   isExecutableMock.mockReturnValue(true)
   getBlockReasonMock.mockReturnValue(null)
   storeState = {
     autoConnectOnStartup: true,
     getAllAgents: () => [],
+    getAgent: (id) => storeState.getAllAgents().find((agent) => agent.id === id),
+    pendingRemovals: {},
     setConnectionStatus: setConnectionStatusMock,
   }
-  reviewAllMock.mockResolvedValue(new Map())
-  getLifecycleServiceMock.mockResolvedValue({
-    reviewAll: reviewAllMock,
-  })
 })
 
 // --------------------------------------------------------------------------
@@ -234,10 +241,15 @@ describe("startExternalAgentRehydration", () => {
 
 describe("rehydrateExternalAgent", () => {
   const alive = () => true
+  /** Rehydrate a config that is in the store, as every saved one is. */
+  const rehydrate = (config: ExternalAgentConfig, shouldContinue: () => boolean = alive) => {
+    storeState.getAllAgents = () => [config]
+    return rehydrateExternalAgent(config, fakeManager, shouldContinue)
+  }
 
   it("registers without connecting when auto-connect is off", async () => {
     storeState.autoConnectOnStartup = false
-    await rehydrateExternalAgent(makeAgent({ id: "a1" }), fakeManager, alive)
+    await rehydrate(makeAgent({ id: "a1" }))
     expect(addAgentMock).toHaveBeenCalledTimes(1)
     expect(connectMock).not.toHaveBeenCalled()
     expect(setConnectionStatusMock).toHaveBeenCalledWith("a1", "disconnected")
@@ -245,55 +257,51 @@ describe("rehydrateExternalAgent", () => {
 
   it("marks the agent errored and records lastError when connect rejects", async () => {
     connectMock.mockRejectedValueOnce(new Error("refused"))
-    await rehydrateExternalAgent(makeAgent({ id: "a1" }), fakeManager, alive)
+    await rehydrate(makeAgent({ id: "a1" }))
     expect(setConnectionStatusMock).toHaveBeenCalledWith("a1", "error")
     expect(setStateMock).toHaveBeenCalledWith({ lastError: "refused" })
   })
 
   it("skips a plugin-protocol agent whose adapter is not registered", async () => {
     hasMock.mockReturnValue(false)
-    await rehydrateExternalAgent(
-      makeAgent({ id: "p1", protocol: "plug:demo" as never }),
-      fakeManager,
-      alive
-    )
+    await rehydrate(makeAgent({ id: "p1", protocol: "plug:demo" as never }))
     expect(addAgentMock).not.toHaveBeenCalled()
   })
 
   it("resolves a runtime-blocked agent to its status without connecting", async () => {
-    addAgentMock.mockResolvedValueOnce({
+    agentsInManager.set("a1", {
       config: makeAgent({ id: "a1" }),
       connectionStatus: "disconnected",
       validity: { executable: false, blockingReason: "blocked-runtime" },
     })
-    await rehydrateExternalAgent(makeAgent({ id: "a1" }), fakeManager, alive)
+    await rehydrate(makeAgent({ id: "a1" }))
     expect(connectMock).not.toHaveBeenCalled()
     expect(setConnectionStatusMock).toHaveBeenCalledWith("a1", "disconnected")
   })
 
   it("resolves an execution-blocked agent without connecting", async () => {
     getBlockReasonMock.mockReturnValue("exec-blocked")
-    await rehydrateExternalAgent(makeAgent({ id: "a1" }), fakeManager, alive)
+    await rehydrate(makeAgent({ id: "a1" }))
     expect(connectMock).not.toHaveBeenCalled()
     expect(setConnectionStatusMock).toHaveBeenCalledWith("a1", "disconnected")
   })
 
   it("marks a non-executable config errored", async () => {
     isExecutableMock.mockReturnValue(false)
-    await rehydrateExternalAgent(makeAgent({ id: "a1" }), fakeManager, alive)
+    await rehydrate(makeAgent({ id: "a1" }))
     expect(connectMock).not.toHaveBeenCalled()
     expect(setConnectionStatusMock).toHaveBeenCalledWith("a1", "error")
   })
 
   it("bails before connecting when the run is cancelled after registration", async () => {
-    await rehydrateExternalAgent(makeAgent({ id: "a1" }), fakeManager, () => false)
+    await rehydrate(makeAgent({ id: "a1" }), () => false)
     expect(addAgentMock).toHaveBeenCalledTimes(1)
     expect(connectMock).not.toHaveBeenCalled()
   })
 
   it("bails before stamping connected when cancelled after connect", async () => {
     let calls = 0
-    await rehydrateExternalAgent(makeAgent({ id: "a1" }), fakeManager, () => {
+    await rehydrate(makeAgent({ id: "a1" }), () => {
       calls += 1
       return calls === 1
     })
@@ -301,95 +309,81 @@ describe("rehydrateExternalAgent", () => {
     expect(setConnectionStatusMock).not.toHaveBeenCalledWith("a1", "connected")
   })
 
-  it("records lastError when addAgent throws a real (non-race) error", async () => {
-    addAgentMock.mockRejectedValueOnce(new Error("spawn failed"))
-    await rehydrateExternalAgent(makeAgent({ id: "a1" }), fakeManager, alive)
-    expect(setConnectionStatusMock).toHaveBeenCalledWith("a1", "error")
-    expect(setStateMock).toHaveBeenCalledWith({ lastError: "spawn failed" })
-  })
-})
-
-// --------------------------------------------------------------------------
-// isRehydratableProtocol
-// --------------------------------------------------------------------------
-
-describe("isRehydratableProtocol", () => {
-  it("accepts built-in supported protocols", () => {
-    expect(isRehydratableProtocol("acp")).toBe(true)
-    expect(isRehydratableProtocol("opencode" as never)).toBe(true)
-  })
-
-  it("accepts a plugin protocol only when its adapter is registered", () => {
-    hasMock.mockReturnValue(false)
-    expect(isRehydratableProtocol("plug:demo" as never)).toBe(false)
-    hasMock.mockReturnValue(true)
-    expect(isRehydratableProtocol("plug:demo" as never)).toBe(true)
-  })
-})
-
-describe("prepareExternalAgentsForRehydration", () => {
-  it("returns the verdicts the review produced", async () => {
-    reviewAllMock.mockResolvedValue(
-      new Map([["a1", { status: "blocked", reasonCode: "adapter_unavailable" }]])
-    )
-    const verdicts = await prepareExternalAgentsForRehydration()
-    expect(verdicts.get("a1")).toMatchObject({ reasonCode: "adapter_unavailable" })
-  })
-
-  it("degrades to no verdicts rather than bricking boot", async () => {
-    getLifecycleServiceMock.mockRejectedValue(new Error("vault locked"))
-
-    const verdicts = await prepareExternalAgentsForRehydration()
-
-    expect(verdicts.size).toBe(0)
-    expect(setStateMock).toHaveBeenCalledWith({ lastError: "vault locked" })
-  })
-})
-
-describe("lifecycle verdict gating", () => {
-  it("does not register an agent the lifecycle judged unrunnable", async () => {
-    await rehydrateExternalAgent(makeAgent(), fakeManager, () => true, {
-      status: "needs-consent",
-      reasonCode: "consent_required",
-    })
-
-    // The reason is already recorded on the config, so this returns quietly
-    // instead of spawning a process that would fail unexplained.
+  it("neither registers nor connects an agent that is switched off", async () => {
+    await rehydrate(makeAgent({ enabled: false }))
     expect(addAgentMock).not.toHaveBeenCalled()
     expect(connectMock).not.toHaveBeenCalled()
     expect(setConnectionStatusMock).toHaveBeenCalledWith("a1", "disconnected")
   })
 
-  it("proceeds normally for a ready verdict", async () => {
-    await rehydrateExternalAgent(makeAgent(), fakeManager, () => true, { status: "ready" })
-    expect(addAgentMock).toHaveBeenCalled()
+  it("writes nothing about an agent deleted while it was coming back", async () => {
+    restoreMock.mockImplementationOnce(async () => {
+      storeState.getAllAgents = () => []
+      throw new Error("Agent registration cancelled: a1")
+    })
+    await rehydrate(makeAgent())
+    expect(setConnectionStatusMock).not.toHaveBeenCalled()
+    expect(setStateMock).not.toHaveBeenCalled()
+    expect(connectMock).not.toHaveBeenCalled()
   })
 
-  it("proceeds when no verdict was produced at all", async () => {
-    await rehydrateExternalAgent(makeAgent(), fakeManager, () => true, undefined)
-    expect(addAgentMock).toHaveBeenCalled()
+  it("leaves the status to the change that ended its connect", async () => {
+    connectMock.mockImplementationOnce(async (id) => {
+      agentsInManager.set(id, { config: makeAgent(), connectionStatus: "connecting" })
+      throw new Error("Agent registration cancelled: a1")
+    })
+    await rehydrate(makeAgent())
+    expect(setConnectionStatusMock).not.toHaveBeenCalled()
+    expect(setStateMock).not.toHaveBeenCalled()
   })
 
-  it("runs preparation before rehydrating, and gates on its verdicts", async () => {
-    storeState.getAllAgents = () => [makeAgent({ id: "ok" }), makeAgent({ id: "blocked" })]
-    reviewAllMock.mockResolvedValue(
-      new Map([["blocked", { status: "blocked", reasonCode: "adapter_unavailable" }]])
-    )
-
-    const dispose = startExternalAgentRehydration()
-    await flush()
-    await flush()
-    dispose()
-
-    expect(reviewAllMock).toHaveBeenCalled()
-    expect(addAgentMock).toHaveBeenCalledTimes(1)
-    expect(addAgentMock.mock.calls[0][0].id).toBe("ok")
+  it("does not connect an agent a turn is still registering", async () => {
+    restoreMock.mockResolvedValueOnce({ status: "ready" })
+    await rehydrate(makeAgent())
+    expect(connectMock).not.toHaveBeenCalled()
   })
 
-  it("skips preparation entirely when nothing is persisted", async () => {
-    const dispose = startExternalAgentRehydration()
-    await flush()
-    dispose()
+  it("records lastError when addAgent throws a real (non-race) error", async () => {
+    addAgentMock.mockRejectedValueOnce(new Error("spawn failed"))
+    await rehydrate(makeAgent({ id: "a1" }))
+    expect(setConnectionStatusMock).toHaveBeenCalledWith("a1", "error")
+    expect(setStateMock).toHaveBeenCalledWith({ lastError: "spawn failed" })
+  })
+})
+
+describe("resumeExternalAgentRemovals", () => {
+  it("does not load the service when nothing is left over", async () => {
+    await resumeExternalAgentRemovals()
     expect(getLifecycleServiceMock).not.toHaveBeenCalled()
+  })
+
+  it("continues what an earlier session left, with no agent left", async () => {
+    storeState.pendingRemovals = { gone: { configId: "gone" } }
+    const dispose = startExternalAgentRehydration()
+    await flush()
+    expect(resumeRemovalsMock).toHaveBeenCalledTimes(1)
+    expect(getManagerMock).not.toHaveBeenCalled()
+    dispose()
+  })
+
+  it("says why, rather than breaking startup, when the service cannot load", async () => {
+    storeState.pendingRemovals = { gone: { configId: "gone" } }
+    getLifecycleServiceMock.mockRejectedValueOnce(new Error("vault locked"))
+    await resumeExternalAgentRemovals()
+    expect(setStateMock).toHaveBeenCalledWith({ lastError: "vault locked" })
+  })
+})
+
+describe("one agent does not hold up another", () => {
+  it("connects the agents that are ready when another is not", async () => {
+    storeState.getAllAgents = () => [
+      makeAgent({ id: "blocked", protocol: "plug:demo" as never }),
+      makeAgent({ id: "ok" }),
+    ]
+    const dispose = startExternalAgentRehydration()
+    await flush()
+    dispose()
+    expect(addAgentMock.mock.calls.map(([config]) => config.id)).toEqual(["ok"])
+    expect(connectMock).toHaveBeenCalledWith("ok")
   })
 })

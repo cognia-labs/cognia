@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 
@@ -8,37 +8,43 @@ import { NextIntlClientProvider } from "next-intl"
 import externalAgentEn from "@/i18n/messages/en/externalAgent.json"
 import externalAgentZh from "@/i18n/messages/zh-CN/externalAgent.json"
 import { ExternalAgentLifecycleError } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
-import type {
-  ExternalAgentRuntimeStatus,
-  ExternalAgentVersionVerdict,
-} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
+import type { ExternalAgentRuntimeStatus } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import { EXTERNAL_AGENT_VERSION_VERDICTS } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 import { RuntimeGovernancePanel } from "./runtime-governance-panel"
 import * as runtimeCatalog from "@/lib/ai/agent/external/config/install-catalog"
+import { versionVerdictKey } from "@/lib/ai/agent/external/config/runtime-version"
+import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 
 jest.mock("@/lib/ai/agent/external/config/install-catalog", () => {
   const catalog = jest.requireActual("@/lib/ai/agent/external/config/install-catalog")
   return { ...catalog, findRuntimeById: jest.fn(catalog.findRuntimeById) }
 })
 
-// The store is the only thing that decides which runtimes are listed.
-const agents: Record<string, unknown> = {}
-jest.mock("@/stores/agent/external-agent-store", () => ({
-  useExternalAgentStore: (selector: (state: { agents: typeof agents }) => unknown) =>
-    selector({ agents }),
-}))
+// The store is the only thing that decides which runtimes are listed. A small
+// one of the same shape, so that a change re-renders the panel as it does live.
+jest.mock("@/stores/agent/external-agent-store", () => {
+  const { create } = jest.requireActual<typeof import("zustand")>("zustand")
+  return { useExternalAgentStore: create(() => ({ agents: {} })) }
+})
+
+type Agents = ReturnType<typeof useExternalAgentStore.getState>["agents"]
 
 function setAgents(next: Record<string, unknown>) {
-  for (const key of Object.keys(agents)) delete agents[key]
-  Object.assign(agents, next)
+  useExternalAgentStore.setState({ agents: next as Agents })
 }
 
-function agent(id: string, runtimeId?: string) {
+function changeAgent(id: string, change: Record<string, unknown>) {
+  const { agents } = useExternalAgentStore.getState()
+  act(() => setAgents({ ...agents, [id]: { ...agents[id], ...change } }))
+}
+
+function agent(id: string, runtimeId?: string, command?: string) {
   return {
     id,
     name: id,
     runtimeBinding: runtimeId ? { runtimeId, ownership: "system" } : undefined,
+    process: command ? { command } : undefined,
   }
 }
 
@@ -54,6 +60,7 @@ function status(overrides: Partial<ExternalAgentRuntimeStatus> = {}): ExternalAg
       checkedAt: "2026-02-02T00:00:00.000Z",
     },
     referencedBy: ["agent-1"],
+    otherProgram: [],
     activeSessionCount: 0,
     ...overrides,
   }
@@ -135,7 +142,10 @@ describe("RuntimeGovernancePanel", () => {
   })
 
   it("renders the detected version, range, executable and usage counts", async () => {
-    setAgents({ "agent-1": agent("agent-1", "codex-app-server") })
+    setAgents({
+      "agent-1": agent("agent-1", "codex-app-server"),
+      "agent-2": agent("agent-2", "codex-app-server"),
+    })
 
     renderPanel({
       inspectRuntime: async () =>
@@ -148,7 +158,6 @@ describe("RuntimeGovernancePanel", () => {
             executablePath: "/opt/codex",
             checkedAt: "2026-02-02T00:00:00.000Z",
           },
-          referencedBy: ["agent-1", "agent-2"],
           activeSessionCount: 3,
         }),
     })
@@ -175,7 +184,7 @@ describe("RuntimeGovernancePanel", () => {
     })
 
     expect(await screen.findByText("Not detected")).toBeInTheDocument()
-    expect(screen.getByText("Not yet certified by Cognia")).toBeInTheDocument()
+    expect(screen.getByText("None on record")).toBeInTheDocument()
   })
 
   it("warns that an unpinned runtime is re-fetched on every start", async () => {
@@ -241,6 +250,127 @@ describe("RuntimeGovernancePanel", () => {
     await waitFor(() => expect(inspectRuntime).toHaveBeenCalledTimes(2))
   })
 
+  it("asks each engine once, however far apart the answers arrive", async () => {
+    setAgents({
+      "agent-1": agent("agent-1", "codex-app-server", "codex"),
+      "agent-2": agent("agent-2", "droid", "droid"),
+      "agent-3": agent("agent-3", "goose", "goose"),
+    })
+    const answers = new Map<string, () => void>()
+    const inspectRuntime = jest.fn(
+      (runtimeId: string) =>
+        new Promise<ExternalAgentRuntimeStatus>((resolve) => {
+          answers.set(runtimeId, () => resolve(status({ runtimeId })))
+        })
+    )
+    renderPanel({ inspectRuntime })
+
+    for (const [index, runtimeId] of ["codex-app-server", "droid", "goose"].entries()) {
+      await act(async () => answers.get(runtimeId)!())
+      // What the service does with every answer: write it onto the binding.
+      changeAgent(`agent-${index + 1}`, {
+        runtimeBinding: { runtimeId, ownership: "system", pinnedVersion: "1.2.3" },
+      })
+      expect(screen.getByTestId(`runtime-row-${runtimeId}`)).toBeInTheDocument()
+    }
+
+    expect(inspectRuntime).toHaveBeenCalledTimes(3)
+    expect(screen.getByTestId("runtime-governance-refresh")).toBeEnabled()
+  })
+
+  it("does not check again when an agent is renamed", async () => {
+    setAgents({ "agent-1": agent("agent-1", "codex-app-server", "codex") })
+    const inspectRuntime = jest.fn(async (runtimeId: string) => status({ runtimeId }))
+    renderPanel({ inspectRuntime })
+    await screen.findByTestId("runtime-row-codex-app-server")
+
+    changeAgent("agent-1", { name: "Renamed" })
+
+    expect(inspectRuntime).toHaveBeenCalledTimes(1)
+  })
+
+  it("checks only the engine whose program changed", async () => {
+    setAgents({
+      "agent-1": agent("agent-1", "codex-app-server", "codex"),
+      "agent-2": agent("agent-2", "droid", "droid"),
+    })
+    const inspectRuntime = jest.fn(async (runtimeId: string) => status({ runtimeId }))
+    renderPanel({ inspectRuntime })
+    await screen.findByTestId("runtime-row-droid")
+    inspectRuntime.mockClear()
+
+    changeAgent("agent-2", { process: { command: "/opt/droid" } })
+
+    await waitFor(() => expect(inspectRuntime).toHaveBeenCalledTimes(1))
+    expect(inspectRuntime).toHaveBeenCalledWith("droid")
+  })
+
+  it("claims no tested version for an engine on a server", async () => {
+    setAgents({ "agent-1": agent("agent-1", "opencode-remote") })
+    renderPanel({
+      inspectRuntime: async (runtimeId) =>
+        status({
+          runtimeId,
+          ownership: "remote",
+          assessment: {
+            runtimeId,
+            verdict: "not-checked",
+            checkedAt: "2026-02-02T00:00:00.000Z",
+          },
+        }),
+    })
+
+    const row = await screen.findByTestId("runtime-row-opencode-remote")
+    expect(screen.getByTestId("runtime-verdict-opencode-remote")).toHaveTextContent("Not checked")
+    expect(row).not.toHaveTextContent(externalAgentEn.runtimes.verdict.certified)
+    expect(row).toHaveTextContent(externalAgentEn.runtimes.guidance.remote)
+  })
+
+  it("sends the reader of a damaged managed engine to its own card", async () => {
+    setAgents({ "agent-1": agent("agent-1", "deepseek-harness") })
+    renderPanel({
+      inspectRuntime: async (runtimeId) =>
+        status({
+          runtimeId,
+          ownership: "managed",
+          assessment: {
+            runtimeId,
+            verdict: "unsupported",
+            blockingCode: "integrity_failed",
+            checkedAt: "2026-02-02T00:00:00.000Z",
+          },
+        }),
+    })
+
+    const row = await screen.findByTestId("runtime-row-deepseek-harness")
+    expect(screen.getByTestId("runtime-verdict-deepseek-harness")).toHaveTextContent("Damaged")
+    expect(row).toHaveTextContent(externalAgentEn.runtimes.guidance.managed)
+    // The card answers this for each profile; one answer here would be wrong.
+    expect(row).not.toHaveTextContent(externalAgentEn.runtimes.resumeLabel)
+  })
+
+  it.each([
+    ["codex-app-server", externalAgentEn.runtimes.resume.native],
+    ["aider", externalAgentEn.runtimes.resume["history-replay"]],
+    // ACP engines say what they can load only once connected.
+    ["cursor-agent", externalAgentEn.runtimes.resume.negotiated],
+  ])("says whether %s can continue a closed session, and why", async (runtimeId, answer) => {
+    setAgents({ "agent-1": agent("agent-1", runtimeId) })
+    renderPanel({ inspectRuntime: async (id) => status({ runtimeId: id }) })
+    expect(await screen.findByTestId(`runtime-row-${runtimeId}`)).toHaveTextContent(answer)
+    expect(screen.getByTestId(`runtime-guidance-${runtimeId}`)).toHaveTextContent(
+      externalAgentEn.runtimes.guidance.system
+    )
+  })
+
+  it("says when an agent starts another program than the one checked", async () => {
+    setAgents({ "agent-1": agent("agent-1", "codex-app-server", "npx") })
+    renderPanel({ inspectRuntime: async () => status({ otherProgram: ["agent-1"] }) })
+    expect(await screen.findByTestId("runtime-other-program-codex-app-server")).toHaveTextContent(
+      "The version above does not describe it."
+    )
+  })
+
   it("disables the re-check button when there is nothing to check", async () => {
     setAgents({ "agent-1": agent("agent-1") })
     renderPanel({ inspectRuntime: jest.fn() })
@@ -261,20 +391,33 @@ describe("verdict message coverage", () => {
         verdict: Record<string, string>
         verdictHelp: Record<string, string>
         ownership: Record<string, string>
+        guidance: Record<string, string>
+        resume: Record<string, string>
       }
     }
-    const { verdict, verdictHelp, ownership } = messages.runtimes
-
-    const camel = (value: ExternalAgentVersionVerdict) =>
-      value.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase())
+    const { verdict, verdictHelp, ownership, guidance, resume } = messages.runtimes
 
     const missing: string[] = []
-    for (const value of EXTERNAL_AGENT_VERSION_VERDICTS) {
-      if (!verdict[camel(value)]) missing.push(`verdict.${camel(value)}`)
-      if (!verdictHelp[camel(value)]) missing.push(`verdictHelp.${camel(value)}`)
+    const keys = [
+      ...EXTERNAL_AGENT_VERSION_VERDICTS.map((value) => versionVerdictKey({ verdict: value })),
+      versionVerdictKey({ verdict: "unsupported", blockingCode: "integrity_failed" }),
+    ]
+    for (const key of keys) {
+      if (!verdict[key]) missing.push(`verdict.${key}`)
+      if (!verdictHelp[key]) missing.push(`verdictHelp.${key}`)
     }
     for (const value of ["managed", "system", "remote"]) {
       if (!ownership[value]) missing.push(`ownership.${value}`)
+      if (!guidance[value]) missing.push(`guidance.${value}`)
+    }
+    for (const value of [
+      "native",
+      "relaunch-with-session",
+      "history-replay",
+      "unsupported",
+      "negotiated",
+    ]) {
+      if (!resume[value]) missing.push(`resume.${value}`)
     }
     expect(missing).toEqual([])
   })

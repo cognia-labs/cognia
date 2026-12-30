@@ -109,11 +109,13 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { AgentStatusBlock } from "./agent-status-block"
 import { AgentInstanceSection } from "./agent-instance-section"
+import { useActivationToast } from "@/hooks/agent/use-activation-toast"
 import { UnsavedBar } from "@/components/settings/common/unsaved-bar"
 import {
   buildDraftUpdate,
   countDirtyFields,
   draftFromAgent,
+  editsLaunch,
   rebaseDraft,
   type ConnectionDraft,
 } from "./inspector-draft"
@@ -235,6 +237,7 @@ export function AgentInspector({
   const tReadiness = useTranslations("externalAgent.readiness")
   const tManage = useTranslations("externalAgentManage.editor")
   const tErrors = useTranslations("externalAgent.lifecycleErrors")
+  const reportActivation = useActivationToast()
   const tTier = useTranslations("externalAgent.supportTier")
   const tPrereq = useTranslations("externalAgent.prerequisiteStatus")
   const tDiagnostics = useTranslations("diagnostics")
@@ -265,18 +268,17 @@ export function AgentInspector({
   // path bypass the service is how the store and the live adapter drifted
   // apart in the first place.
   const applyUpdate = useCallback(
-    async (updates: UpdateExternalAgentInput) => {
+    async (updates: UpdateExternalAgentInput, saved?: string) => {
       const lifecycle = await getExternalAgentLifecycleService()
-      await lifecycle.updateConfig(agent.id, updates)
+      reportActivation(await lifecycle.updateConfig(agent.id, updates), saved)
     },
-    [agent.id]
+    [agent.id, reportActivation]
   )
 
   const applyInstantUpdate = useCallback(
     async (updates: UpdateExternalAgentInput, announceSuccess = false) => {
       try {
-        await applyUpdate(updates)
-        if (announceSuccess) toast.success(t("agentUpdated"))
+        await applyUpdate(updates, announceSuccess ? t("agentUpdated") : undefined)
       } catch (error) {
         toast.error(lifecycleErrorMessage(error, tErrors))
       }
@@ -337,14 +339,13 @@ export function AgentInspector({
     }
     setSaving(true)
     try {
-      await applyUpdate(updates)
+      await applyUpdate(updates, t("agentUpdated"))
       if (activeAgent.current !== agent.id) return
       const persistedDraft = draftFromAgent({
         ...agent,
         ...updates,
       } as LifecycleExternalAgentConfig)
       setDraft((current) => rebaseDraft(current, draft, persistedDraft))
-      toast.success(t("agentUpdated"))
       setRenaming(false)
       setSaved(true)
       if (savedTimer.current) clearTimeout(savedTimer.current)
@@ -822,12 +823,12 @@ export function AgentInspector({
         </TabsContent>
 
         {/* Connection — the transport fields, editable inline. Only the
-            transport in use renders: stdio shows command/args/cwd, network
-            transports show endpoint + key. Protocol-specific options (Codex
+            side in use renders: an agent Cognia launches shows
+            command/args/cwd, any other its endpoint + key. Protocol-specific options (Codex
             sandbox, OpenCode spawn, Pi policy) stay in the editor dialog. */}
         <TabsContent value="connection" className="mt-3">
           <SettingsStack>
-            {agent.transport === "stdio" ? (
+            {editsLaunch(agent) ? (
               <>
                 <SettingsField
                   stacked

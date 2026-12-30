@@ -108,6 +108,24 @@ export function withoutPersistWrites<T>(name: string, fn: () => T): T {
   }
 }
 
+/** Keys whose latest state did not reach storage, with what refused it. */
+const failedPersistWrites = new Map<string, unknown>()
+
+/**
+ * Why the latest state {@link persistLocalStorage} saved under `name` is not in
+ * storage, or `null` when it is there.
+ *
+ * `set()` never throws on a full or blocked storage, so a store keeps working
+ * from memory. A caller about to do something that cannot be undone on the
+ * strength of a saved change asks here first: after a restart, only what was
+ * stored is left.
+ */
+export function persistWriteFailure(name: string): Error | null {
+  if (!failedPersistWrites.has(name)) return null
+  const cause = failedPersistWrites.get(name)
+  return cause instanceof Error ? cause : new Error(String(cause))
+}
+
 /**
  * Safely read a raw string from `localStorage`, returning `null` when storage
  * is unavailable or throws (SSR, Node, blocked cookies).
@@ -180,12 +198,16 @@ export function persistLocalStorage<S = unknown>(
     setItem: (name, value) => {
       if (persistWritesSuppressed(name)) return
       if (lastWritten && shallowEqualStorageValue(lastWritten.get(name), value)) {
+        // Back to what storage holds: the change it refused is gone.
+        failedPersistWrites.delete(name)
         return
       }
       try {
         inner.setItem(name, value)
         lastWritten?.set(name, value)
+        failedPersistWrites.delete(name)
       } catch (error) {
+        failedPersistWrites.set(name, error)
         loggers.store.warn("Persist write failed", {
           name,
           error: error instanceof Error ? error.message : String(error),
@@ -194,6 +216,7 @@ export function persistLocalStorage<S = unknown>(
     },
     removeItem: (name) => {
       lastWritten?.delete(name)
+      failedPersistWrites.delete(name)
       try {
         inner.removeItem(name)
       } catch (error) {

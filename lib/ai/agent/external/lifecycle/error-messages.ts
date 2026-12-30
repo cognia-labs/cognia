@@ -29,7 +29,6 @@ export const LIFECYCLE_ERROR_NAMESPACE = "externalAgent.lifecycleErrors"
 export const LIFECYCLE_ERROR_MESSAGE_KEYS: Record<ExternalAgentLifecycleErrorCode, string> = {
   runtime_missing: "runtimeMissing",
   version_unsupported: "versionUnsupported",
-  version_uncertified: "versionUncertified",
   integrity_failed: "integrityFailed",
   credential_missing: "credentialMissing",
   adapter_unavailable: "adapterUnavailable",
@@ -39,6 +38,7 @@ export const LIFECYCLE_ERROR_MESSAGE_KEYS: Record<ExternalAgentLifecycleErrorCod
   platform_unsupported: "platformUnsupported",
   state_isolation_unsupported: "stateIsolationUnsupported",
   session_limit_reached: "sessionLimitReached",
+  storage_failed: "storageFailed",
 }
 
 /** Key used when the failure is not a lifecycle error at all. */

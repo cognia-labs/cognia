@@ -6,16 +6,25 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 
 import en from "@/i18n/messages/en.json"
+import { toast } from "@/components/ui/sonner"
 import type { MigrationResult, MigrationVendor } from "@/lib/agent-migration/types"
+import type { ConfigActivation } from "@/lib/ai/agent/external/lifecycle/service"
+import type { CreateExternalAgentInput } from "@cognia/plugin-contract/types/agent/external-agent"
 
-const addAgentFromPreset = jest.fn()
+const createConfig = jest.fn<
+  Promise<{ id: string; activation: ConfigActivation }>,
+  [CreateExternalAgentInput]
+>()
 let agents: Record<string, { metadata?: Record<string, unknown> }> = {}
 
 jest.mock("@/stores/agent/external-agent-store", () => ({
-  useExternalAgentStore: Object.assign(
-    (selector: (state: unknown) => unknown) => selector({ agents }),
-    { getState: () => ({ addAgentFromPreset }) }
-  ),
+  useExternalAgentStore: (selector: (state: unknown) => unknown) => selector({ agents }),
+}))
+jest.mock("@/lib/ai/agent/external/lifecycle/service", () => ({
+  getExternalAgentLifecycleService: async () => ({ createConfig }),
+}))
+jest.mock("@/components/ui/sonner", () => ({
+  toast: { success: jest.fn(), warning: jest.fn(), error: jest.fn() },
 }))
 
 import { ConnectRuntimeCard } from "./connect-runtime-card"
@@ -34,7 +43,7 @@ const renderCard = (vendor: MigrationVendor, migration: MigrationResult) =>
   )
 
 beforeEach(() => {
-  addAgentFromPreset.mockReset()
+  createConfig.mockReset().mockResolvedValue({ id: "agent-1", activation: { state: "active" } })
   agents = {}
 })
 
@@ -46,18 +55,21 @@ describe("ConnectRuntimeCard", () => {
   })
 
   it("creates the connection from the preset", async () => {
-    // `addAgentFromPreset` had no callers before this card.
-    addAgentFromPreset.mockReturnValue("agent-1")
     renderCard("codex", result({ settings: { imported: 2, warnings: [] } }))
     await userEvent.click(screen.getByTestId("connect-runtime-action"))
-    expect(addAgentFromPreset).toHaveBeenCalledWith("codex-app-server")
+    expect(createConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({ preset: "codex-app-server" }),
+      })
+    )
   })
 
   it("resolves Pi to a real preset, which the map this replaced could not", async () => {
-    addAgentFromPreset.mockReturnValue("agent-2")
     renderCard("pi", result({ sessions: { imported: 4, warnings: [] } }))
     await userEvent.click(screen.getByTestId("connect-runtime-action"))
-    expect(addAgentFromPreset).toHaveBeenCalledWith("pi-rpc")
+    expect(createConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: expect.objectContaining({ preset: "pi-rpc" }) })
+    )
   })
 
   it("says already connected instead of creating a duplicate", async () => {
@@ -68,7 +80,7 @@ describe("ConnectRuntimeCard", () => {
   })
 
   it("reports a refused creation instead of looking like it worked", async () => {
-    addAgentFromPreset.mockReturnValue(null)
+    createConfig.mockRejectedValue(new Error("nothing was saved"))
     renderCard("codex", result({ settings: { imported: 1, warnings: [] } }))
     await userEvent.click(screen.getByTestId("connect-runtime-action"))
     expect(screen.getByRole("alert")).toHaveTextContent("The connection could not be created.")
@@ -88,9 +100,22 @@ describe("ConnectRuntimeCard", () => {
   })
 
   it("switches to connected after a successful create, without a store round trip", async () => {
-    addAgentFromPreset.mockReturnValue("agent-9")
     renderCard("codex", result({ settings: { imported: 1, warnings: [] } }))
     await userEvent.click(screen.getByTestId("connect-runtime-action"))
     expect(screen.getByTestId("connect-runtime-connected")).toBeInTheDocument()
+  })
+
+  it("says why when the agent was created but does not come up", async () => {
+    createConfig.mockResolvedValue({
+      id: "agent-9",
+      activation: { state: "connect-failed", reason: "codex: command not found" },
+    })
+    renderCard("codex", result({ settings: { imported: 1, warnings: [] } }))
+    await userEvent.click(screen.getByTestId("connect-runtime-action"))
+    // Created: offering to create it again would add a duplicate.
+    expect(screen.queryByTestId("connect-runtime-action")).toBeNull()
+    expect(toast.warning).toHaveBeenCalledWith(en.externalAgent.activation.notConnected, {
+      description: "codex: command not found",
+    })
   })
 })

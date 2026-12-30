@@ -197,6 +197,10 @@
       "hint": "Agent 已在配对的 Host 上完成，但部分回复没有到达本设备。这里显示的是已收到的内容；完整内容请在 Host 上打开该对话查看。",
       "label": "回复不完整"
     },
+    "externalToolsUnavailable": {
+      "hint": "配对的 Host 未能为本回合启动 Cognia 的工具，Agent 只使用了自带的工具。重新发送可再次尝试。",
+      "label": "本回合未使用 Cognia 工具"
+    },
     "fallbackToBuiltin": {
       "hint": "外部 Agent 无法承接本回合，已改由内置 Agent 运行。",
       "label": "已由内置 Agent 运行"

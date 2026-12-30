@@ -8,6 +8,7 @@ import {
   oneOf,
   persistCoalescedLocalStorage,
   persistLocalStorage,
+  persistWriteFailure,
   readPersistedStorageState,
   resolvePersistStorage,
   restoreFields,
@@ -113,6 +114,33 @@ describe("resolvePersistStorage", () => {
       expect(() =>
         storage?.setItem("subagent", { state: { templates: { a: 2 } }, version: 0 })
       ).not.toThrow()
+    })
+  })
+
+  it("remembers a refused write until storage holds the current state again", () => {
+    const setItem = jest.fn()
+    withWindow({ getItem: () => null, setItem, removeItem: jest.fn() }, () => {
+      const storage = persistLocalStorage({ skipShallowEqual: true })
+      const stored = { state: { agents: { a: 1 } }, version: 0 }
+      const removed = { state: { agents: {} }, version: 0 }
+      storage?.setItem("agents", stored)
+      expect(persistWriteFailure("agents")).toBeNull()
+
+      setItem.mockImplementation(() => {
+        throw new Error("QuotaExceededError")
+      })
+      storage?.setItem("agents", removed)
+      expect(persistWriteFailure("agents")).toEqual(new Error("QuotaExceededError"))
+      expect(persistWriteFailure("other")).toBeNull()
+
+      // Undone in memory: storage never held anything else.
+      storage?.setItem("agents", stored)
+      expect(persistWriteFailure("agents")).toBeNull()
+
+      storage?.setItem("agents", removed)
+      setItem.mockImplementation(() => undefined)
+      storage?.setItem("agents", removed)
+      expect(persistWriteFailure("agents")).toBeNull()
     })
   })
 
