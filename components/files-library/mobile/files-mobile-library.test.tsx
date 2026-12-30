@@ -91,7 +91,11 @@ jest.mock("next/navigation", () => ({
 
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import type { FilesEntry } from "@/lib/files-library/types"
-import { DEFAULT_FILES_VIEW_FILTERS, useFilesLibraryStore } from "@/stores/files-library"
+import {
+  DEFAULT_FILES_VIEW_FILTERS,
+  useFilesLibraryStore,
+  useFilesTransferStore,
+} from "@/stores/files-library"
 import { useProjectStore } from "@/stores/project/project-store"
 import { FilesBackendProvider, type FilesBackend } from "@/hooks/files-library/files-backend"
 import { createRemoteFilesOps } from "@/lib/files-library/remote/remote-ops"
@@ -222,6 +226,25 @@ it("selects on a long-press, toggles on taps, and leaves with Done", async () =>
   fireEvent.click(screen.getByTestId("files-mobile-select-done"))
   expect(screen.queryByTestId("files-mobile-bulk-bar")).toBeNull()
   expect(screen.queryByTestId("preview-drawer")).toBeNull()
+})
+
+it("keeps the transfers above the actions for the selected files, never over them", () => {
+  entriesState.entries = [entry("artifact:a")]
+  act(() => {
+    useFilesTransferStore
+      .getState()
+      .enqueueTask({ kind: "upload", name: "a.pdf", totalBytes: 10, status: "running" })
+  })
+  try {
+    render(<FilesMobileLibrary />)
+    longPress(screen.getByTestId("files-mobile-open-artifact:a"))
+    const tray = screen.getByTestId("files-transfer-tray")
+    expect(tray.nextElementSibling).toBe(screen.getByTestId("files-mobile-bulk-bar"))
+    expect(tray).not.toHaveClass("fixed")
+    expect(tray).not.toHaveClass("absolute")
+  } finally {
+    act(() => useFilesTransferStore.getState().reset())
+  }
 })
 
 it("enters selection from the Select button with nothing picked yet", () => {

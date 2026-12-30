@@ -56,10 +56,11 @@ function TransferKindIcon({ kind }: { kind: FilesTransferKind }) {
 }
 
 /**
- * It floats over the file list. On desktop it is placed in the pane that holds
- * the list (`files-library.tsx`), not in the window: there it lay over the
+ * On desktop it floats over the file list, placed in the pane that holds the
+ * list (`files-library.tsx`) and not in the window: there it lay over the
  * preview beside the list and covered that file's own buttons. The touch page
- * is one column, and its preview is a sheet drawn above the tray.
+ * is one column, and the tray is a row of it: floating, it covered the actions
+ * for the selected files (`files-mobile-bulk-bar.tsx`).
  */
 export function FilesTransferTray({ touch = false }: { touch?: boolean } = {}) {
   const t = useTranslations("files.transfers")
@@ -89,10 +90,8 @@ export function FilesTransferTray({ touch = false }: { touch?: boolean } = {}) {
       aria-label={t("aria")}
       data-testid="files-transfer-tray"
       className={cn(
-        "z-40 flex flex-col overflow-hidden rounded-xl border bg-background/95 backdrop-blur",
-        touch
-          ? "fixed right-3 bottom-16 left-3"
-          : "absolute right-4 bottom-4 w-84 max-w-[calc(100%-2rem)]"
+        "flex flex-col overflow-hidden rounded-xl border bg-background/95 backdrop-blur",
+        touch ? "mx-3 mb-3 shrink-0" : "absolute right-4 bottom-4 z-40 w-84 max-w-[calc(100%-2rem)]"
       )}
     >
       <div className="flex items-center justify-between gap-2 border-b px-3 py-2">

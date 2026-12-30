@@ -325,6 +325,7 @@ export function FilesMobileLibrary() {
         ) : null}
       </FilesMobileScroller>
 
+      <FilesTransferTray touch />
       {selecting ? (
         <FilesMobileBulkBar
           selected={selection.entries}
@@ -392,7 +393,6 @@ export function FilesMobileLibrary() {
         onDeleted={stopSelecting}
       />
       {zipConfirm.dialog}
-      <FilesTransferTray touch />
     </div>
   )
 }
