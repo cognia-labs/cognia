@@ -42,5 +42,6 @@
   "folderNotDirectory": "所选路径已不再是目录。",
   "workspaceBoundaryHint": "请选择可访问且位于 COGNIA_WORKSPACES_DIR 配置范围内的目录，或在目标工作区重新启动 CLI。",
   "fallbackNotice": "已改用内置 Agent：{backend} 无法启动。",
-  "incognitoExternalAgent": "无痕模式：Cognia 不会保存本次对话的任何内容，但 {backend} 会在磁盘上保存它自己的会话记录，Cognia 无法关闭。如需不留痕迹，请使用内置 Agent。"
+  "incognitoExternalAgent": "无痕模式：Cognia 不会保存本次对话的任何内容，但 {backend} 会在磁盘上保存它自己的会话记录，Cognia 无法关闭。如需不留痕迹，请使用内置 Agent。",
+  "sandboxOnWindows": "沙箱已开启，但在 Windows 上只能部分工作。Git、代码结构搜索等需要启动程序的工具会被拒绝；运行命令和修改文件需要装有 bubblewrap 和 python3-seccomp 的 WSL2。如需不使用沙箱，可在本会话中输入 /sandbox off，或运行 {command} 长期关闭。关闭后，程序将拥有你的全部权限。"
 }

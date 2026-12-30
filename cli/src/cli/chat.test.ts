@@ -239,6 +239,30 @@ describe("chatCommand", () => {
     }
   )
 
+  it.each([
+    ["win32", true],
+    ["linux", false],
+  ])(
+    "warns at startup when the sandbox cannot work on this platform (%s)",
+    async (value, warns) => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!
+      Object.defineProperty(process, "platform", { ...platform, value })
+      try {
+        const output = sink()
+        await chatCommand(parseArgv(["chat"]), {
+          ...baseDeps(),
+          loadConfig: () => cfg({ locale: "en", sandbox: { enabled: true, tier: "os" } }),
+          out: output.out,
+          createSession: fakeSessionFactory().factory,
+          readLine: scriptedReader(["/exit"]),
+        })
+        expect(output.stderr().includes("only partly works on Windows")).toBe(warns)
+      } finally {
+        Object.defineProperty(process, "platform", platform)
+      }
+    }
+  )
+
   it("shows no external-agent warning for the built-in agent or a persistent chat", async () => {
     for (const [argv, backend] of [
       [["chat", "--no-session"], "builtin"],

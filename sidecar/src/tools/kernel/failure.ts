@@ -135,6 +135,8 @@ const ERRNO_KINDS: Readonly<Record<string, ToolFailureKind>> = Object.freeze({
   ENETUNREACH: "backend-unavailable",
   ENOTFOUND: "backend-unavailable",
   ENOEXEC: "environment",
+  // `ProcessSandboxUnavailableError`: the sandbox is on and cannot run here.
+  SANDBOX_UNAVAILABLE: "environment",
 })
 
 /** Message shapes that carry a kind when no errno does. Order matters. */

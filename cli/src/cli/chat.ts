@@ -24,6 +24,7 @@ import { cliWorkspaceCaptureUnavailableReason } from "../agent/runtime/unified-r
 import { mintRunId, mintTurnId } from "../agent/runtime/turn-events"
 import { createTransientTranscriptFs } from "../agent/transcript"
 import { incognitoBackendNotice } from "../tui/runtime/incognito-notice"
+import { sandboxPlatformNotice } from "../tui/runtime/sandbox-notice"
 import { createAgentSession, type AgentSession } from "../agent/session-runner"
 import { createExternalAgentSession } from "../agent/external-agent-session"
 import type { ResolvedConfig } from "../config/schema"
@@ -260,6 +261,8 @@ export async function chatCommand(args: ParsedArgs, deps: ChatDeps = {}): Promis
   // line rather than imply a guarantee the session cannot keep.
   const externalNotice = incognitoBackendNotice(config, !persistSession)
   if (externalNotice) out.error(externalNotice)
+  const sandboxNotice = sandboxPlatformNotice(config)
+  if (sandboxNotice) out.error(sandboxNotice)
   let transcriptFs = persistSession ? undefined : createTransientTranscriptFs()
   // `incognito` also keeps the built-in engine's native session in memory;
   // the transcript store is passed explicitly so `/clear` gets a fresh one.

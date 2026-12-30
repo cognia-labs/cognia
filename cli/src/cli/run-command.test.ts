@@ -14,6 +14,10 @@ import { parseArgv } from "./args"
 import type { OutputSink } from "./output"
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../config/schema"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
+import {
+  HEADLESS_SANDBOX_NOTICE,
+  processSandboxPlatformReason,
+} from "../runtime/sandbox/platform-guidance"
 
 function sink() {
   const stdout: string[] = []
@@ -800,6 +804,45 @@ describe("runCommand", () => {
       type: "result",
       is_error: true,
       attachments: { skipped: ["clip.mp4", "voice.mp3"] },
+    })
+  })
+
+  describe("a tool refused because the platform has no sandbox", () => {
+    const refusal = {
+      type: "tool-result",
+      toolName: "git_status",
+      isError: true,
+      result: [{ type: "text", text: processSandboxPlatformReason("win32") }],
+    }
+    const runWith = async (argv: string[], events: unknown[], fails = false) => {
+      const s = sink()
+      await runCommand(parseArgv(["run", "status", ...argv]), {
+        out: s.out,
+        loadConfig: () => cfg(),
+        run: jest.fn(async (opts) => {
+          for (const event of events) opts.onEvent?.(event as never)
+          if (fails) throw new Error("boom")
+          return { sessionId: "s1", text: "ok" }
+        }),
+        ...noStdin,
+      })
+      return s
+    }
+    const line = `sandbox: ${HEADLESS_SANDBOX_NOTICE}`
+
+    it("tells the user once on stderr, after the answer or the failure", async () => {
+      const s = await runWith([], [refusal, refusal])
+      expect(s.stderr.filter((text) => text === line)).toHaveLength(1)
+      expect(s.text()).toBe("ok\n")
+      expect((await runWith([], [refusal], true)).stderr).toContain(line)
+    })
+
+    it("says nothing for another failure, a successful tool, or a machine-readable run", async () => {
+      const other = { ...refusal, result: "fatal: not a git repository" }
+      expect((await runWith([], [other, { ...refusal, isError: false }])).stderr).not.toContain(
+        line
+      )
+      expect((await runWith(["--json"], [refusal])).stderr).not.toContain(line)
     })
   })
 

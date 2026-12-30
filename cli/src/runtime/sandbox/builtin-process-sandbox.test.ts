@@ -8,7 +8,7 @@ it("keeps disabled and remote sandboxes out of the local launcher", () => {
 })
 it("confines local processes to the workspace and disables network by default", () => {
   expect(
-    resolveBuiltinProcessSandbox(config({ enabled: true, tier: "os" }), () => "/launcher")
+    resolveBuiltinProcessSandbox(config({ enabled: true, tier: "os" }), () => "/launcher", "linux")
   ).toEqual({
     launcher: "/launcher",
     writableRoots: ["/workspace"],
@@ -23,7 +23,8 @@ it("keeps missing helpers fail closed and resolves configured roots", () => {
         enabled: true,
         policy: { writableRoots: ["build"], readableRoots: ["../deps"], network: "allowlist" },
       }),
-      () => undefined
+      () => undefined,
+      "linux"
     )
   ).toEqual({
     launcher: "",
@@ -32,4 +33,12 @@ it("keeps missing helpers fail closed and resolves configured roots", () => {
     readableRoots: ["/workspace", "/deps"],
     network: false,
   })
+})
+it("explains a platform without a sandbox instead of asking for a reinstall or another policy", () => {
+  for (const sandbox of [{ enabled: true }, { enabled: true, policy: { network: "allowlist" } }]) {
+    const scope = resolveBuiltinProcessSandbox(config(sandbox), () => "C:\\launcher.exe", "win32")
+    expect(scope?.unavailableReason).toContain("on Windows")
+    expect(scope?.unavailableReason).toContain("cognia-agent config set sandbox.enabled false")
+    expect(scope?.unavailableReason).not.toContain("network allowlists")
+  }
 })

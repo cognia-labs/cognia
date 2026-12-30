@@ -112,6 +112,10 @@ test("sandbox process target never grants the requested cwd additional write acc
     () => sandboxedProcessTarget("sh", [], process.cwd(), { ...scope, launcher: "" }),
     /launcher.*unavailable/
   )
+  for (const refused of [{ unavailableReason: "the OS sandbox is on" }, { launcher: "/missing" }])
+    assert.throws(() => sandboxedProcessTarget("sh", [], process.cwd(), { ...scope, ...refused }), {
+      code: "SANDBOX_UNAVAILABLE",
+    })
 })
 
 test("shared-exec sandbox scope is isolated between concurrent tool sessions", async () => {

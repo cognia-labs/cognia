@@ -42,5 +42,6 @@
   "folderNotDirectory": "The selected path is no longer a directory.",
   "workspaceBoundaryHint": "Choose an accessible directory within the configured COGNIA_WORKSPACES_DIR boundary, or restart the CLI in the intended workspace.",
   "fallbackNotice": "Switched to the built-in agent — {backend} could not start.",
-  "incognitoExternalAgent": "Incognito: Cognia keeps nothing from this conversation, but {backend} saves its own session history on disk and Cognia cannot turn that off. Use the built-in agent to leave no trace."
+  "incognitoExternalAgent": "Incognito: Cognia keeps nothing from this conversation, but {backend} saves its own session history on disk and Cognia cannot turn that off. Use the built-in agent to leave no trace.",
+  "sandboxOnWindows": "The sandbox is on, but it only partly works on Windows. Git, structural code search and other tools that start a program are refused. Commands and file edits need WSL2 with bubblewrap and python3-seccomp. To work without a sandbox, use /sandbox off for this session, or run {command} to keep it off. Programs then have all of your permissions."
 }

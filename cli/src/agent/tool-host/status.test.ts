@@ -274,6 +274,7 @@ describe("tool-host status registry", () => {
             ...DEFAULT_BUILTIN_TOOLS,
             ...builtinSession.sendOptions.builtinTools,
             process: true,
+            astGrep: true,
           },
           builtinProcessSandbox: {
             launcher: "",
@@ -290,10 +291,12 @@ describe("tool-host status registry", () => {
       state: "failed",
       reason: "Reinstall the sandbox launcher",
     })
-    expect(result.builtin?.categories.process).toEqual({
-      state: "failed",
-      reason: "Reinstall the sandbox launcher",
-    })
+    for (const category of ["process", "astGrep"]) {
+      expect(result.builtin?.categories[category]).toEqual({
+        state: "failed",
+        reason: "Reinstall the sandbox launcher",
+      })
+    }
   })
   it("returns undefined for a session that published nothing", () => {
     expect(readToolHostStatus("unknown")).toBeUndefined()

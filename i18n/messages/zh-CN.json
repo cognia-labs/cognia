@@ -15739,6 +15739,7 @@
     "rootsTitle": "额外目录：",
     "rootsUnknown": "此目录未添加：{path}",
     "sandbox": "检查沙箱",
+    "sandboxOnWindows": "沙箱已开启，但在 Windows 上只能部分工作。Git、代码结构搜索等需要启动程序的工具会被拒绝；运行命令和修改文件需要装有 bubblewrap 和 python3-seccomp 的 WSL2。如需不使用沙箱，可在本会话中输入 /sandbox off，或运行 {command} 长期关闭。关闭后，程序将拥有你的全部权限。",
     "selectHint": "↑/↓ 导航 · Enter 选择 · Esc 返回",
     "treeHint": "↑/↓ 选择 · ←/→ 展开收起 · Enter 使用 · ⌫ 上级 · . {hidden} · r 刷新 · Esc 取消",
     "trust": "是否信任此文件夹中的文件：{path}？",

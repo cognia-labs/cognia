@@ -554,6 +554,42 @@ describe("useAgentSession", () => {
     }
   )
 
+  it("says at the start, and when it is switched back on, that Windows only partly supports the sandbox", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+    try {
+      const dispatch = jest.fn()
+      const create = jest.fn() as unknown as CreateSession
+      const props = (enabled: boolean) =>
+        ({ ...config, locale: "en", sandbox: { enabled } }) as const
+      const { rerender, unmount } = renderHook(
+        ({ current }: { current: ResolvedConfig }) =>
+          useAgentSession({
+            config: current,
+            dispatch,
+            sessionId: "s1",
+            createSession: create,
+            subscribeSidecar: () => () => {},
+            appendMcpLog: jest.fn(),
+            createHooks: () => spyHookRunner(),
+          }),
+        { initialProps: { current: props(true) } }
+      )
+      const notices = () =>
+        dispatch.mock.calls.filter(([action]) =>
+          String(action.message).includes("only partly works on Windows")
+        ).length
+      expect(notices()).toBe(1)
+      rerender({ current: props(false) })
+      expect(notices()).toBe(1)
+      rerender({ current: props(true) })
+      expect(notices()).toBe(2)
+      unmount()
+    } finally {
+      Object.defineProperty(process, "platform", platform)
+    }
+  })
+
   it("replaces the workflow session when switching between two active drafts", async () => {
     const h = harness()
     await act(async () => {

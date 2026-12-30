@@ -22,6 +22,10 @@ import type { AgentWorkspaceCaptureReceipt } from "@cognia/agent-config-types/ag
 import { loadConfig as defaultLoadConfig } from "../config/load"
 import { configureCliLogging as defaultConfigureLogging } from "../config/cli-logging"
 import { createPermissionGate } from "../agent/permission-gate"
+import {
+  HEADLESS_SANDBOX_NOTICE,
+  isSandboxPlatformRefusal,
+} from "../runtime/sandbox/platform-guidance"
 import { formatAttachmentNotice } from "../tui/runtime/attachment-notice"
 import type { AttachmentSummary } from "../agent/session-context"
 import type { runHeadlessTurn as defaultRun } from "../agent/run"
@@ -377,6 +381,7 @@ async function runCommandInner(
     return EXIT_USAGE
   }
 
+  let sandboxRefused = false
   let attachmentSummary: AttachmentSummary | undefined
   const attachmentReport = () => {
     if (!attachmentSummary) return { warning: null, json: {} }
@@ -421,6 +426,8 @@ async function runCommandInner(
       onEvent: (event) => {
         if (format === "stream-json") out.json(event)
         else if (format === "text") answer.onEvent(event)
+        if (event.type === "tool-result" && event.isError)
+          sandboxRefused ||= isSandboxPlatformRefusal(event.result)
       },
     })
 
@@ -428,6 +435,7 @@ async function runCommandInner(
       answer.finish(result.text)
       const { warning } = attachmentReport()
       if (warning) out.error(`attachments: ${warning}`)
+      if (sandboxRefused) out.error(`sandbox: ${HEADLESS_SANDBOX_NOTICE}`)
       reportWorkspaceCapture(out, result.workspaceCapture)
     }
 
@@ -490,6 +498,7 @@ async function runCommandInner(
       })
     }
     if (format === "text" && warning) out.error(`attachments: ${warning}`)
+    if (format === "text" && sandboxRefused) out.error(`sandbox: ${HEADLESS_SANDBOX_NOTICE}`)
     out.error(usage ? `run: ${error.message}` : `run failed: ${error.message}`)
     if (format === "text") reportWorkspaceCapture(out, error.workspaceCapture)
     return exitCodeFor(error)

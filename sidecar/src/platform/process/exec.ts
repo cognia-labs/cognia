@@ -35,6 +35,11 @@ export interface ProcessSandboxScope {
   unavailableReason?: string
 }
 
+/** The session asked for a sandbox that cannot run here, so nothing started. */
+export class ProcessSandboxUnavailableError extends Error {
+  readonly code = "SANDBOX_UNAVAILABLE"
+}
+
 type Env = Record<string, string | undefined>
 
 const PROCESS_ENV_KEYS: ReadonlySet<string> = new Set([
@@ -112,6 +117,12 @@ export function withProcessSandbox<T>(
   return processScopes.run({ scope, cwd, ...ports, portEnv: new Map() }, run)
 }
 
+/** Why the running tool cannot start any program, when its sandbox refuses all of
+ * them. A tool with an engine of its own can then do without the program. */
+export function processSandboxRefusal(): string | undefined {
+  return processScopes.getStore()?.scope?.unavailableReason
+}
+
 /** Resolve only through the host; the cache belongs to one session tool call.
  * Canonical paths deduplicate aliases, while a different spawn cwd is resolved
  * independently. Rejected lookups remain rejected for the lifetime of the call. */
@@ -180,16 +191,18 @@ export function sandboxedProcessTarget(
   scope: ProcessSandboxScope | undefined
 ): { command: string; args: string[] } {
   if (scope === undefined) return { command, args: [...args] }
-  if (scope?.unavailableReason) throw new Error(scope.unavailableReason)
+  if (scope?.unavailableReason) throw new ProcessSandboxUnavailableError(scope.unavailableReason)
   if (!scope?.launcher || !path.isAbsolute(scope.launcher)) {
-    throw new Error(
+    throw new ProcessSandboxUnavailableError(
       "Sandbox launcher is unavailable. Reinstall cognia-agent or configure COGNIA_EXTERNAL_AGENT_LAUNCHER."
     )
   }
   try {
     fs.accessSync(scope.launcher, fs.constants.X_OK)
   } catch {
-    throw new Error("Sandbox launcher is unavailable or not executable. Reinstall cognia-agent.")
+    throw new ProcessSandboxUnavailableError(
+      "Sandbox launcher is unavailable or not executable. Reinstall cognia-agent."
+    )
   }
   const workdir = fs.realpathSync(cwd ?? process.cwd())
   const writable = (scope.writableRoots ?? []).map((root) => fs.realpathSync(root))

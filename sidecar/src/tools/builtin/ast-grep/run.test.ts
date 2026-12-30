@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 
+import { ProcessSandboxUnavailableError } from "../../../platform/process/exec.ts"
 import type { spawnInProcessSandbox } from "../../../platform/process/exec.ts"
 import { buildArgs, parseSgJson, runSg, DEFAULT_MAX_MATCHES } from "./run.ts"
 
@@ -159,6 +160,23 @@ test("runSg surfaces a CLI error (non-zero exit, empty stdout)", async () => {
     { sgPath: "/fake/sg", spawnImpl: fakeSpawnFactory({ stderr: "pattern error", code: 1 }) }
   )
   assert.match(r.error ?? "", /pattern error/)
+})
+
+test("runSg throws a sandbox refusal on instead of flattening it to a search error", async () => {
+  const refusal = new ProcessSandboxUnavailableError("the OS sandbox is on")
+  await assert.rejects(
+    () =>
+      runSg(
+        { pattern: "a", lang: "go" },
+        {
+          sgPath: "/fake/sg",
+          spawnImpl: async () => {
+            throw refusal
+          },
+        }
+      ),
+    (err: Error) => err === refusal
+  )
 })
 
 test("runSg reports spawn 'error' events", async () => {

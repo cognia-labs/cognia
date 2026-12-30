@@ -40,6 +40,7 @@ import { resolveHome, resolveWorkspaceConfig } from "../../config/load"
 import { isTrusted } from "../../config/trusted-folders"
 import { resolveBackendModel, unlistedModeModel, withModeModel } from "../../config/active-model"
 import { incognitoBackendNotice } from "../runtime/incognito-notice"
+import { sandboxPlatformNotice } from "../runtime/sandbox-notice"
 import { selectedModeModel } from "../../config/agent-mode"
 import { realTranscriptFs, type TranscriptFs } from "../../agent/transcript"
 import { SIDECAR_EVENT } from "../../runtime/protocol"
@@ -447,6 +448,20 @@ export function useAgentSession({
     if (incognitoNotice)
       dispatch({ type: "NOTICE", message: incognitoNotice, severity: "warn", toast: true })
   }, [incognitoNotice, dispatch])
+  // The same honesty for a sandbox that refuses most tools on this platform,
+  // at the start and whenever it is switched back on.
+  const sandboxNotice = useMemo(
+    () =>
+      sandboxPlatformNotice({
+        agentBackend: config.agentBackend,
+        locale: config.locale,
+        sandbox: config.sandbox,
+      }),
+    [config.agentBackend, config.locale, config.sandbox]
+  )
+  useEffect(() => {
+    if (sandboxNotice) dispatch({ type: "NOTICE", message: sandboxNotice })
+  }, [sandboxNotice, dispatch])
   // The live app session id, mirrored into a ref so `ensureSession` binds the
   // lazily-created session to it (and tracks `/clear`/`/resume` id changes)
   // without recreating the callback on every id change.

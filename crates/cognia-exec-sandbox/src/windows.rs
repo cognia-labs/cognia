@@ -483,6 +483,17 @@ impl WindowsSandboxBackend {
     }
 }
 
+/// What went wrong, without the error kind's own prefix: the dispatcher puts
+/// `last_error` inside a `SetupRequired`, which adds that prefix itself.
+fn cause(error: &SandboxError) -> String {
+    match error {
+        SandboxError::SetupRequired { reason } | SandboxError::Unavailable { reason } => {
+            reason.clone()
+        }
+        other => other.to_string(),
+    }
+}
+
 fn unavailable(reason: impl Into<String>) -> SandboxError {
     SandboxError::Unavailable {
         reason: reason.into(),
@@ -971,7 +982,7 @@ impl SandboxedExec for WindowsSandboxBackend {
             last_error: capabilities
                 .as_ref()
                 .err()
-                .map(|e| format!("{e}{docker_hint}"))
+                .map(|e| format!("{}{docker_hint}", cause(e)))
                 .unwrap_or_default(),
             windows_capabilities: capabilities.ok(),
         }
@@ -1243,7 +1254,11 @@ mod tests {
             wsl_bwrap_override: Some(false),
         };
         assert!(!backend.is_available());
-        assert!(!backend.health().available);
+        let health = backend.health();
+        assert!(!health.available);
+        assert!(health
+            .last_error
+            .starts_with("Windows sandbox runner missing"));
         assert!(matches!(
             backend.first_time_setup().await,
             Err(SandboxError::SetupRequired { .. })

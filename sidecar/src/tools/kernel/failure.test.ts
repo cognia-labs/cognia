@@ -46,6 +46,7 @@ test("classifies the errnos that used to read as generic failures", () => {
     ECONNREFUSED: "backend-unavailable",
     EISDIR: "invalid-args",
     ENOEXEC: "environment",
+    SANDBOX_UNAVAILABLE: "environment",
   }
   for (const [code, kind] of Object.entries(cases)) {
     assert.equal(classifyToolFailure(errno(code)).kind, kind, code)

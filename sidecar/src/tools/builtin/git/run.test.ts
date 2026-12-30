@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
+import { ProcessSandboxUnavailableError } from "../../../platform/process/exec.ts"
 import { assertRepo, resetRepoCache, trimTail } from "./run.ts"
 
 test("assertRepo rejects empty cwd", async () => {
@@ -32,6 +33,18 @@ test("assertRepo reports subprocess health failures instead of mislabeling the d
       assert.match(err.message, /restart/i)
       return true
     }
+  )
+})
+
+test("assertRepo passes a sandbox refusal on without blaming the repo or the host", async () => {
+  resetRepoCache()
+  const refusal = new ProcessSandboxUnavailableError("the OS sandbox is on")
+  await assert.rejects(
+    () =>
+      assertRepo("/workspace", async () => {
+        throw refusal
+      }),
+    (err: Error) => err === refusal
   )
 })
 

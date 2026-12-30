@@ -114,6 +114,11 @@ Usage:
                        Pi only: how much of your own Pi stack a Cognia session
                        loads. Default isolated (Pi starts without extensions),
                        which also hides every model an extension of yours adds.
+                     config set sandbox.enabled true|false
+                       Whether tools run inside the OS sandbox. Default true, which
+                       on Windows refuses git and other tools that start a program,
+                       and also commands and file edits unless WSL2 has bubblewrap
+                       and python3-seccomp.
   cognia-agent prompts <list|show|set|reset|export|import> [id|file]
                      [--scope account|workspace|agent|session] [--target id]
                      [--file f] [--output f] [--map scope:from=to[,…]] [--yes]

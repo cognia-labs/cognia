@@ -92,7 +92,7 @@ export function publishBuiltinToolHostStatus(
       categories[category.id] = { state: phase, reason: reason ?? "Waiting for the tool host" }
     } else if (
       sandboxFailure &&
-      ["process", "shellAdvanced", "terminalRepl", "git"].includes(category.id)
+      ["process", "shellAdvanced", "terminalRepl", "git", "astGrep"].includes(category.id)
     ) {
       categories[category.id] = { state: "failed", reason: sandboxFailure }
     } else if (category.id === "lsp" && !options.lsp?.enabled) {

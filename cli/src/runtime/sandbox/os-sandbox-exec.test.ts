@@ -491,6 +491,47 @@ describe("createNodeOsSandboxExecutor without a helper binary", () => {
   })
 })
 
+describe("createNodeOsSandboxExecutor on Windows", () => {
+  const refusal = async (platform: NodeJS.Platform, error: Record<string, unknown>) => {
+    const { spawn, last } = fakeSpawn()
+    const executor = createNodeOsSandboxExecutor({ binary: "/bin/helper", spawn, platform })
+    const done = executor.execute(payload()).then(
+      () => "",
+      (err: Error) => err.message
+    )
+    await Promise.resolve()
+    last().emitStdout(JSON.stringify({ ok: false, error }))
+    last().close(1)
+    return done
+  }
+
+  it.each(["setup_required", "unavailable"])(
+    "adds the missing setup and the way to turn the sandbox off to a %s refusal",
+    async (kind) => {
+      const error = { kind, reason: "runner missing" }
+      const message = await refusal("win32", error)
+      expect(message.split("\n")[0]).toBe(formatSandboxError(error))
+      expect(message).toContain("WSL2 with bubblewrap and python3-seccomp")
+      expect(message).toContain("cognia-agent config set sandbox.enabled false")
+      await expect(refusal("linux", error)).resolves.toBe(formatSandboxError(error))
+    }
+  )
+
+  it("leaves a failure that setup does not explain as it is", async () => {
+    const error = { kind: "invalid_policy", reason: "no writable dir" }
+    await expect(refusal("win32", error)).resolves.toBe("invalid policy: no writable dir")
+  })
+
+  it("adds it to a missing helper too", async () => {
+    const executor = createNodeOsSandboxExecutor({
+      binary: undefined,
+      devCheckout: false,
+      platform: "win32",
+    })
+    await expect(executor.execute(payload())).rejects.toThrow("WSL2 with bubblewrap")
+  })
+})
+
 describe("createNodeOsSandboxExecutor", () => {
   it("reports only first activity and preserves split UTF-8 and the final result", async () => {
     const { spawn, last } = fakeSpawn()

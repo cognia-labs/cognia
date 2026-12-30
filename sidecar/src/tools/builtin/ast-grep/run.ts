@@ -4,7 +4,10 @@
 // to cognia's `core/rg.ts` spawn conventions (node:child_process, byte cap,
 // timeout, no-binary → structured error).
 
-import { spawnInProcessSandbox as spawn } from "../../../platform/process/exec.ts"
+import {
+  ProcessSandboxUnavailableError,
+  spawnInProcessSandbox as spawn,
+} from "../../../platform/process/exec.ts"
 import { astGrepEnvironment, detectAstGrep } from "./binary.ts"
 
 export const DEFAULT_MAX_MATCHES = 100
@@ -220,6 +223,8 @@ async function invokeSg(
       ...(env ? { env: env as NodeJS.ProcessEnv } : {}),
     })
   } catch (err) {
+    // Thrown on, so the result keeps what kind of failure this is.
+    if (err instanceof ProcessSandboxUnavailableError) throw err
     return {
       matches: [],
       totalMatches: 0,

@@ -4,6 +4,9 @@ import path from "node:path"
 import os from "node:os"
 import fsp from "node:fs/promises"
 
+import { withProcessSandbox } from "../../../platform/process/exec.ts"
+import { createGlobTool } from "./glob.ts"
+import { createGrepTool } from "./grep.ts"
 import { detectRipgrep, runRipgrep, __resetRgCache } from "./rg.ts"
 
 test("detectRipgrep honours COGNIA_RG_PATH when it exists", async () => {
@@ -15,6 +18,35 @@ test("detectRipgrep honours COGNIA_RG_PATH when it exists", async () => {
   process.env.COGNIA_RG_PATH = fake
   try {
     assert.equal(await detectRipgrep(), fake)
+  } finally {
+    if (prev === undefined) delete process.env.COGNIA_RG_PATH
+    else process.env.COGNIA_RG_PATH = prev
+    __resetRgCache()
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("a sandbox that refuses every program leaves search to the in-process engine", async () => {
+  __resetRgCache()
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rg-refused-"))
+  const prev = process.env.COGNIA_RG_PATH
+  process.env.COGNIA_RG_PATH = process.execPath
+  try {
+    await fsp.writeFile(path.join(dir, "a.txt"), "one needle\n")
+    // Cached first, so the refusal has to win over a known binary.
+    assert.equal(await detectRipgrep(), process.execPath)
+    const refused = { unavailableReason: "the OS sandbox is on" }
+    const [engine, grep, glob] = await withProcessSandbox(refused, dir, () =>
+      Promise.all([
+        detectRipgrep(),
+        createGrepTool({ cwd: dir }).handler({ pattern: "needle", output_mode: "content" }),
+        createGlobTool({ cwd: dir }).handler({ pattern: "*.txt" }),
+      ])
+    )
+    assert.equal(engine, null)
+    assert.match(JSON.stringify(grep), /a\.txt:1:one needle/)
+    assert.match(JSON.stringify(glob), /a\.txt/)
+    assert.equal(await detectRipgrep(), process.execPath)
   } finally {
     if (prev === undefined) delete process.env.COGNIA_RG_PATH
     else process.env.COGNIA_RG_PATH = prev

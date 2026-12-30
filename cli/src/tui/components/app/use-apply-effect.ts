@@ -33,6 +33,7 @@ import {
   applySettingsFieldUpdate,
   applyStatusBarPatch,
 } from "../../runtime/config-mutations"
+import { sandboxPlatformNotice } from "../../runtime/sandbox-notice"
 import { errorMessage } from "../../runtime/shared"
 import { expandTilde } from "../../fs-helpers"
 import { planRefinePrompt } from "../../runtime/plan"
@@ -880,14 +881,13 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           if (effect.action === "status") {
             const cur = state.config.sandbox ?? DEFAULT_SANDBOX_CONFIG
             const net = cur.policy?.network ?? "off"
-            dispatch({
-              type: "NOTICE",
-              message: t("sandboxStatus", {
-                state: t(cur.enabled !== false ? "on" : "off"),
-                tier: cur.tier ?? "os",
-                network: net,
-              }),
+            const status = t("sandboxStatus", {
+              state: t(cur.enabled !== false ? "on" : "off"),
+              tier: cur.tier ?? "os",
+              network: net,
             })
+            const gap = sandboxPlatformNotice({ ...state.config, sandbox: cur })
+            dispatch({ type: "NOTICE", message: gap ? `${status}\n${gap}` : status })
             break
           }
           const nextEnabled = effect.action === "on"

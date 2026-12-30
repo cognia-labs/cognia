@@ -827,6 +827,18 @@ describe("useApplyEffect", () => {
       })
     })
 
+    it("says in the sandbox status that Windows only partly supports it", () => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+      try {
+        const deps = zhDeps()
+        run(deps)({ kind: "sandboxControl", action: "status" })
+        expect(messages(deps)[0]).toMatch(/^沙箱：开启 .*\n沙箱已开启，但在 Windows 上只能部分工作/)
+      } finally {
+        Object.defineProperty(process, "platform", platform)
+      }
+    })
+
     it("appends the save warning to the keybinding notice (T25)", () => {
       const deps = buildDeps()
       run(deps)({

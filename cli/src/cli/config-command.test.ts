@@ -365,6 +365,38 @@ describe("configCommand", () => {
     expect(s.stderr()).toMatch(/invalid enum value/)
   })
 
+  it.each([
+    ["false", false],
+    ["true", true],
+  ])("set sandbox.enabled %s routes to the sandbox writer", async (value, enabled) => {
+    const s = sink()
+    const setConfigValue = jest.fn()
+    const setSandboxConfig = jest.fn().mockReturnValue("/h/config.json")
+    const code = await configCommand(parseArgv(["config", "set", "sandbox.enabled", value]), {
+      out: s.out,
+      home: "/h",
+      setConfigValue,
+      setSandboxConfig,
+    })
+    expect(code).toBe(0)
+    expect(setSandboxConfig).toHaveBeenCalledWith("/h", { enabled })
+    expect(setConfigValue).not.toHaveBeenCalled()
+    expect(s.stdout()).toContain("Set sandbox.enabled in /h/config.json")
+  })
+
+  it("set sandbox.enabled refuses anything but true or false, so a typo never turns it off", async () => {
+    const s = sink()
+    const setSandboxConfig = jest.fn()
+    const code = await configCommand(parseArgv(["config", "set", "sandbox.enabled", "off"]), {
+      out: s.out,
+      home: "/h",
+      setSandboxConfig,
+    })
+    expect(code).toBe(2)
+    expect(s.stderr()).toContain("sandbox.enabled must be true or false")
+    expect(setSandboxConfig).not.toHaveBeenCalled()
+  })
+
   it("set providers.<id>.baseURL surfaces writer validation errors", async () => {
     const s = sink()
     const code = await configCommand(

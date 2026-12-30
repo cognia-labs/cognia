@@ -4,6 +4,7 @@
 // alias over the shared head-truncate primitive so all output-capping
 // behaviour lives in one place).
 
+import { ProcessSandboxUnavailableError } from "../../../platform/process/exec.ts"
 import { runGit } from "../../../platform/process/git.ts"
 import type { GitRunner } from "../../../platform/process/git.ts"
 import { headTruncate } from "../../../shared/text/truncate.ts"
@@ -29,6 +30,8 @@ export async function assertRepo(cwd: unknown, runner: GitRunner = runGit): Prom
   try {
     await runner(["rev-parse", "--git-dir"], cwd)
   } catch (err) {
+    // Git never started, and the refusal already says what the user can do.
+    if (err instanceof ProcessSandboxUnavailableError) throw err
     const detail = String((err as { message?: unknown } | null)?.message ?? err)
     if (/not a git repository|not a git work tree/i.test(detail)) {
       throw new Error(`not a git repository: ${cwd} (${detail})`)

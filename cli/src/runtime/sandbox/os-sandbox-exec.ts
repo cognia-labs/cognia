@@ -35,6 +35,7 @@ import {
   findNativeBinary,
   isDevCheckout as isRepoCheckout,
 } from "../native-binary"
+import { sandboxedToolGuidance } from "./platform-guidance"
 
 export const SANDBOX_EXEC_BASE_NAME = "cognia-sandbox-exec"
 export const SANDBOX_EXEC_ENV = "COGNIA_SANDBOX_EXEC"
@@ -150,6 +151,8 @@ export interface NodeOsSandboxExecutorDeps {
   devCheckout?: boolean
   /** Injected in tests so a wrapper deadline is reachable without waiting. */
   supervisorGraceMs?: number
+  /** Injected in tests; decides whether a refusal explains the Windows setup. */
+  platform?: NodeJS.Platform
 }
 
 const realSpawn: SandboxExecSpawn = (binary, args) =>
@@ -473,6 +476,9 @@ export function createNodeOsSandboxExecutor(
   const binary = "binary" in deps ? deps.binary : findSandboxExecBinary()
   const spawnFn = deps.spawn ?? realSpawn
   const devCheckout = deps.devCheckout ?? isRepoCheckout()
+  const guidance = sandboxedToolGuidance(deps.platform)
+  // Where setup is what is missing, the refusal also says which setup.
+  const refuse = (message: string) => new Error(guidance ? `${message}\n${guidance}` : message)
   const grace = deps.supervisorGraceMs ?? SUPERVISOR_GRACE_MS
 
   let textStdin: Promise<boolean> | undefined
@@ -582,7 +588,7 @@ export function createNodeOsSandboxExecutor(
       onFirstOutput?: () => void,
       runtimeRef?: string
     ): Promise<MicrovmResult> {
-      if (!binary) throw new Error(sandboxExecUnavailableMessage(devCheckout))
+      if (!binary) throw refuse(sandboxExecUnavailableMessage(devCheckout))
       const started = performance.now()
       const workspaceEnv = await resolveWorkspacePortEnv(payload.command.cwd)
       let stdin: string | number[] | null = payload.command.stdin ?? null
@@ -662,7 +668,11 @@ export function createNodeOsSandboxExecutor(
       }
       envelope ??= await runHelper(binary, ["--exec"], json, spawnFn, deadline, onFirstOutput)
       if (envelope.ok !== true || !envelope.result) {
-        throw new Error(formatSandboxError(envelope.error))
+        const message = formatSandboxError(envelope.error)
+        const kind = envelope.error?.kind
+        throw kind === "setup_required" || kind === "unavailable"
+          ? refuse(message)
+          : new Error(message)
       }
       // An eligible overflow request served through --exec counts too.
       if (fresh) {

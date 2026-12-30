@@ -17,6 +17,7 @@ import {
   setProviderAccount as defaultSetProviderAccount,
   setProviderBaseURL as defaultSetProviderBaseURL,
   setProviderModel as defaultSetProviderModel,
+  setSandboxConfig as defaultSetSandboxConfig,
 } from "../config/mutate"
 import type { CliConfigFile } from "../config/schema"
 import { boolFlag, type ParsedArgs } from "./args"
@@ -31,6 +32,7 @@ export interface ConfigDeps {
   setProviderAccount?: typeof defaultSetProviderAccount
   setAgentBackendModel?: typeof defaultSetAgentBackendModel
   setBackendExtensionPolicy?: typeof defaultSetBackendExtensionPolicy
+  setSandboxConfig?: typeof defaultSetSandboxConfig
   out?: OutputSink
   env?: Record<string, string | undefined>
 }
@@ -59,6 +61,12 @@ const BACKEND_MODEL_KEY = /^agentBackends\.([^.]+)\.model$/
  * an isolated session cannot see a provider that a Pi extension contributes.
  */
 const BACKEND_EXTENSION_POLICY_KEY = /^agentBackends\.([^.]+)\.piExtensionPolicy$/
+
+/**
+ * Whether tools run inside the OS sandbox. A refusal on a platform without one
+ * names this key, so it has to be settable without editing `config.json`.
+ */
+const SANDBOX_ENABLED_KEY = "sandbox.enabled"
 
 /**
  * Resolve a `config get` key against the redacted resolved config. Top-level
@@ -119,6 +127,7 @@ export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Pr
   const setAgentBackendModel = deps.setAgentBackendModel ?? defaultSetAgentBackendModel
   const setBackendExtensionPolicy =
     deps.setBackendExtensionPolicy ?? defaultSetBackendExtensionPolicy
+  const setSandboxConfig = deps.setSandboxConfig ?? defaultSetSandboxConfig
 
   const json = boolFlag(args, "json")
   const wrote = (key: string, file: string): number => {
@@ -241,6 +250,12 @@ export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Pr
         if (backendPolicyMatch) {
           const path = setBackendExtensionPolicy(home, backendPolicyMatch[1], value)
           return wrote(key, path)
+        }
+        if (key === SANDBOX_ENABLED_KEY) {
+          if (value !== "true" && value !== "false") {
+            throw new Error(`${key} must be true or false`)
+          }
+          return wrote(key, setSandboxConfig(home, { enabled: value === "true" }))
         }
         const path = setConfigValue(home, key, value)
         return wrote(key, path)

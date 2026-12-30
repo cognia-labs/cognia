@@ -15739,6 +15739,7 @@
     "rootsTitle": "Additional roots:",
     "rootsUnknown": "Not an added root: {path}",
     "sandbox": "checking sandbox",
+    "sandboxOnWindows": "The sandbox is on, but it only partly works on Windows. Git, structural code search and other tools that start a program are refused. Commands and file edits need WSL2 with bubblewrap and python3-seccomp. To work without a sandbox, use /sandbox off for this session, or run {command} to keep it off. Programs then have all of your permissions.",
     "selectHint": "↑/↓ navigate · Enter select · Esc cancel",
     "treeHint": "↑/↓ select · ←/→ tree · Enter use · ⌫ parent · . {hidden} · r refresh · Esc cancel",
     "trust": "Do you trust the files in {path}?",

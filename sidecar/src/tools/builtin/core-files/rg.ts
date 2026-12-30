@@ -6,9 +6,13 @@
 //   3. `rg` on PATH (`where` on win32, `command -v` elsewhere)
 //   4. Well-known win32 install locations (scoop/chocolatey/winget/VS Code)
 // The result is cached for the process lifetime; `js-search.ts` is the
-// fallback engine when this resolves to null.
+// fallback engine when this resolves to null. It is also the engine of a call
+// whose sandbox refuses every program: it runs in-process and starts none.
 
-import { spawnInProcessSandbox as spawn } from "../../../platform/process/exec.ts"
+import {
+  processSandboxRefusal,
+  spawnInProcessSandbox as spawn,
+} from "../../../platform/process/exec.ts"
 import { lookupBinaryOnPath } from "../../../platform/process/which.ts"
 import fs from "node:fs"
 import path from "node:path"
@@ -73,8 +77,9 @@ async function vscodeRipgrepPath(): Promise<string | null> {
   return null
 }
 
-/** Resolve the ripgrep binary path, or null when unavailable. Cached. */
+/** Resolve the ripgrep binary path, or null when this call cannot use one. Cached. */
 export async function detectRipgrep(): Promise<string | null> {
+  if (processSandboxRefusal()) return null
   if (cachedPath !== undefined) return cachedPath
 
   const override = process.env.COGNIA_RG_PATH

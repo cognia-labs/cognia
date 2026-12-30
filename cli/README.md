@@ -515,6 +515,23 @@ plain provider environment variables, and the external CLI's own native login
 are supported. See [Agent CLI External Hosting](../docs/content/docs/en/subsystems/cognia-agent-external-hosting/)
 and [ADR-0077](../docs/content/docs/en/adr/0077-tui-external-agent-hosting.md).
 
+### Sandbox on Windows
+
+The built-in agent's OS sandbox is on by default and never falls back to running
+a tool outside it. Windows has no sandbox for tools that start their own program
+(git, structural code search, language servers, background processes), so those
+are refused. Sandboxed commands and file edits work there only when WSL2 has
+bubblewrap and python3-seccomp. Reading and searching files always works.
+
+To work without a sandbox, use `/sandbox off` for one session or keep it off:
+
+```bash
+cognia-agent config set sandbox.enabled false
+```
+
+Programs then run with all of your own permissions. A trusted folder's own
+configuration cannot turn the sandbox off.
+
 ### Bypass confirmation
 
 The bypass warning offers **Enable for this session only**, **Enable and don't
