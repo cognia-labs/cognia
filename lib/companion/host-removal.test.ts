@@ -1,8 +1,20 @@
 // Removal lists the plugin databases of the Host first and refuses without the list.
 import "fake-indexeddb/auto"
 import type { CompanionCredentialBook, CompanionHostRecord } from "./credential-book"
-import { removeCompanionHost, type HostRemovalDependencies } from "./host-removal"
+import {
+  deleteHostDatabase,
+  removeCompanionHost,
+  type HostRemovalDependencies,
+} from "./host-removal"
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
+import Dexie from "dexie"
+import {
+  __enableDbRuntimeForTesting,
+  activateAccountDatabase,
+  activeDatabaseName,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "@/lib/db/schema"
 
 const accountId = "local_acct_a"
 const host = (hostId: string): CompanionHostRecord => ({
@@ -188,6 +200,42 @@ it("switches to the selected fallback before explicit revocation and cleanup", a
     "cognia-account-local_acct_a-target-host-a-encrypted-v1-router-fusion-v1",
   ])
   expect(dependencies.removeRecentAlias).toHaveBeenCalledWith("https://host-a.local:7890")
+})
+
+describe("deleting the database that is still selected", () => {
+  let stopRuntime: () => void
+  beforeAll(() => {
+    stopRuntime = __enableDbRuntimeForTesting()
+  })
+  afterAll(() => {
+    clearAccountDatabaseSelection()
+    stopRuntime()
+  })
+
+  it("is not undone by a page that keeps reading", async () => {
+    activateAccountDatabase(accountId, "host-a")
+    const name = activeDatabaseName()
+    expect(name).toBe("cognia-account-local_acct_a-target-host-a-encrypted-v1")
+    await getDb().open()
+
+    let reading = true
+    const reader = (async () => {
+      while (reading) {
+        await getDb()
+          .sessions.count()
+          .catch(() => 0)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+    })()
+    try {
+      await deleteHostDatabase(name)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(await Dexie.exists(name)).toBe(false)
+    } finally {
+      reading = false
+      await reader
+    }
+  })
 })
 
 it("keeps the book record when the removed Host's encrypted database survives", async () => {

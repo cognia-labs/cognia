@@ -4,7 +4,7 @@ import Dexie from "dexie"
 
 import { settlePendingAccountWrites } from "@/lib/accounts/pending-write-flush"
 import { removeRecentServer } from "@/lib/connectivity/recent-servers"
-import { clearAccountDatabaseSelection } from "@/lib/db/schema"
+import { activeDatabaseName, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { clearActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import {
   runRuntimeTargetTransition,
@@ -192,6 +192,16 @@ async function deleteHostDatabases(
   )
 }
 
+/**
+ * Delete one database of a removed Host. A phone still has its sole Host's
+ * database selected here, and any read through that selection creates the
+ * database again right after the delete, so the selection goes first.
+ */
+export async function deleteHostDatabase(name: string): Promise<void> {
+  if (activeDatabaseName() === name) clearAccountDatabaseSelection()
+  await deleteDatabaseAndSecrets(name)
+}
+
 function productionDependencies(registry: RuntimeTargetRegistry): HostRemovalDependencies {
   return {
     book: companionCredentialBook(),
@@ -213,7 +223,7 @@ function productionDependencies(registry: RuntimeTargetRegistry): HostRemovalDep
     deleteRuntimeTarget: (localAccountId, hostId) => registry.deleteTarget(localAccountId, hostId),
     deleteActiveRuntimeTarget: (localAccountId, hostId) =>
       registry.deleteActiveTarget(localAccountId, hostId),
-    deleteDatabase: deleteDatabaseAndSecrets,
+    deleteDatabase: deleteHostDatabase,
     databaseExists: (name) => Dexie.exists(name),
     removeRecentAlias: removeRecentServer,
     enterUnpaired: async () => {
