@@ -1,5 +1,5 @@
 {
-  "latestVersion": 308,
+  "latestVersion": 309,
   "staticTableCount": 407,
   "companionSyncTableCount": 61,
   "companionSyncTables": [
@@ -114,7 +114,7 @@
     "behaviorEvents": "id, [eventName+at], at, eventName, sessionId",
     "bestOfNRuns": null,
     "botDefinitions": "id, executor, name, updatedAt, workspaceId",
-    "botEventDeliveries": "id, &dedupKey, [installationId+receivedAt], [installationId+status+receivedAt], [installationId+status], [status+nextAttemptAt], [status+receivedAt], concurrencyKey, correlation, eventId, installationId, leaseExpiresAt, receivedAt, runId, settledAt, status, triggerId, updatedAt",
+    "botEventDeliveries": "id, &dedupKey, [installationId+receivedAt], [installationId+resourceGroupKey+receivedAt], [installationId+resourceKey+receivedAt], [installationId+status+receivedAt], [installationId+status], [status+nextAttemptAt], [status+receivedAt], concurrencyKey, correlation, eventId, installationId, leaseExpiresAt, receivedAt, runId, settledAt, status, triggerId, updatedAt",
     "botInstallations": "id, [definitionId+status], [projectId+status], [workspaceId+status], definitionId, definitionSource, projectId, status, updatedAt, workspaceId",
     "botRunSteps": "id, [runId+name], runId, status, updatedAt",
     "browserAgentBindings": "sessionId, deviceId, updatedAt",
@@ -388,7 +388,7 @@
     "runRetrospectives": "id, &runKey, [runId+analysisVersion], analysisVersion, createdAt, runId, status, updatedAt",
     "sandboxConnections": "id, createdAt, name, provider, state, updatedAt",
     "sandboxRunReceipts": "id, [agentId+endedAt], [runId+endedAt], agentId, endedAt, runId",
-    "scheduledTaskRuns": "id, [taskId+startedAt], startedAt, status, taskId",
+    "scheduledTaskRuns": "id, [taskId+scheduledFor], [taskId+startedAt], [taskId+status], [taskType+startedAt], startedAt, status, taskId",
     "scheduledTasks": "id, [createdBySource+status], [projectId+status], [status+eventType], [status+nextRunAt], [status+type], createdAt, createdBySource, failureCount, name, nextRunAt, projectId, status, type",
     "serviceConnections": "id, [pluginId+serviceId], [serviceId+status], pluginId, providerId, runtimeTargetId, serviceId, status, updatedAt",
     "sessionAttachmentUploads": "uploadId, [sessionId+deviceId], deviceId, expiresAt, sessionId",
@@ -428,7 +428,7 @@
     "teams": "id, isBuiltIn, name, updatedAt",
     "templateDefinitions": "storageKey, [id+status], [workspaceId+updatedAt], domain, id, status, updatedAt, version, workspaceId",
     "templateDeviceBindings": "id, [definitionId+slotId], definitionId, kind, slotId, updatedAt",
-    "templateInstances": "id, [projectId+updatedAt], projectId, source.definitionId, source.version, updatedAt",
+    "templateInstances": "id, [projectId+updatedAt], [source.snapshot.provenance.source+source.snapshot.provenance.pluginId], projectId, source.definitionId, source.version, updatedAt",
     "templateMigrationJournal": "id, domain, sourceKey, status, updatedAt",
     "templatePackages": "key, id, importedAt, trust, version",
     "terminalHistory": "id, [projectId+command], command, ts",

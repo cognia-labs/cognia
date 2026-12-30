@@ -347,6 +347,10 @@ These are recorded here rather than left for the next person to discover.
    every cross-device pull scanned the whole table, even when nothing had
    changed. Schema version 294 adds the index. An added index never needed the
    database reset this entry used to name.
+   Schema version 296 adds indexes for a single resource and for groups
+   sharing the first colon-delimited segment of the resource ID. The Host
+   derives lookup keys per installation and keeps the event envelope encrypted.
+   The first lookup indexes older rows for that installation in one transaction.
 3. **`bots:read` and `bots:execute` remain unimplemented by decision.** Every
    `ctx.bots` method is gated on `agent:control`; the two finer permissions
    still appear once in `types/plugin/plugin.ts` and nowhere else.

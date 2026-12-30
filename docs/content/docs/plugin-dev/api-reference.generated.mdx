@@ -16,7 +16,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.agent` | 28 | `agent:control`, `twin:read`, `agent:shared-memory:read`, `agent:dispatch`, `agent:dispatch-external`, `session:write`, `session:read` | frontend, hybrid, python | sensitive |
 | `ctx.agentConfig` | 7 | `agent-config:read`, `agent-config:write` | frontend, hybrid | sensitive |
 | `ctx.ai` | 7 | `ai:chat`, `ai:embed` | frontend, hybrid, python | sensitive |
-| `ctx.artifact` | 12 | `artifact:write`, `artifact:read` | frontend, hybrid | internal |
+| `ctx.artifact` | 13 | `artifact:write`, `artifact:read` | frontend, hybrid | internal |
 | `ctx.auth` | 10 | `auth:provide`, `network:fetch`, `auth:consume` | frontend, hybrid | secret |
 | `ctx.automation` | 15 | `automation:read`, `automation:screenshot`, `automation:click`, `automation:type`, `automation:pointer`, `automation:window` | frontend, hybrid | internal |
 | `ctx.backup` | 7 | `backup:destination`, `backup:read`, `backup:write` | frontend, hybrid | internal |
@@ -96,7 +96,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.toolResult` | 1 | `extension:ui` | frontend, hybrid | internal |
 | `ctx.tray` | 2 | None | frontend, hybrid | internal |
 | `ctx.ui` | 8 | `extension:ui` | frontend, hybrid, python | internal |
-| `ctx.userScheduler` | 13 | `agent:control`, `database:write`, `settings:read`, `database:read` | frontend, hybrid, python | sensitive |
+| `ctx.userScheduler` | 14 | `database:read`, `agent:control`, `database:write`, `settings:read` | frontend, hybrid, python | sensitive |
 | `ctx.uri` | 1 | None | frontend, hybrid | internal |
 | `ctx.vector` | 13 | `vector:write`, `vector:read` | frontend, hybrid | internal |
 | `ctx.webview` | 1 | `extension:ui` | frontend, hybrid | internal |
@@ -216,6 +216,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `artifact.getArtifact` | `artifact:read` | medium | Yes | frontend, hybrid |
 | `artifact.listArtifacts` | `artifact:read` | medium | Yes | frontend, hybrid |
 | `artifact.listVersions` | `artifact:read` | low | Yes | frontend, hybrid |
+| `artifact.loadVersions` | `artifact:read` | low | Yes | frontend, hybrid |
 | `artifact.onArtifactChange` | `artifact:read` | medium | No | frontend, hybrid |
 | `artifact.openArtifact` | `artifact:write` | high | No | frontend, hybrid |
 | `artifact.registerRenderer` | `artifact:write` | high | No | frontend, hybrid |
@@ -1449,6 +1450,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 
 | Method | Permissions | Risk | Idempotent | Runtimes |
 | --- | --- | --- | --- | --- |
+| `userScheduler.bindTarget` | `database:read` | medium | Yes | frontend, hybrid, python |
 | `userScheduler.cancelExecution` | `agent:control`, `database:write` | high | No | frontend, hybrid, python |
 | `userScheduler.createTask` | `database:write`, `settings:read` | high | No | frontend, hybrid, python |
 | `userScheduler.deleteTask` | `database:write` | high | No | frontend, hybrid, python |
