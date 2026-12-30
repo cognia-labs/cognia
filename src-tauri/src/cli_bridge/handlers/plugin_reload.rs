@@ -14,7 +14,7 @@ use cognia_plugin_runtime::{
         artifact_metadata, install_bundle_blocking, install_from_directory_blocking,
         DirectoryExpectation, LocalPackage, PackageError,
     },
-    marketplace::discard_staged_update_for_state,
+    marketplace::plugin_discard_staged_update_for_state,
     PluginRuntimeState,
 };
 use serde_json::json;
@@ -143,11 +143,13 @@ async fn reload_inner(state: SharedState, req: ReloadRequest) -> Response {
         Ok(Err(error)) => {
             if let Some(staged) = &package.staged {
                 let plugin_state = state.app_handle.state::<PluginRuntimeState>();
-                if let Err(discard_error) = discard_staged_update_for_state(
+                if let Err(discard_error) = plugin_discard_staged_update_for_state(
                     &plugin_state,
-                    &package.plugin_id,
-                    &staged.transaction_id,
-                ) {
+                    package.plugin_id.clone(),
+                    staged.transaction_id.clone(),
+                )
+                .await
+                {
                     log::error!("reload metadata cleanup deferred to startup: {discard_error}");
                 }
             }
@@ -166,11 +168,13 @@ async fn reload_inner(state: SharedState, req: ReloadRequest) -> Response {
         Err(error) => {
             if let Some(staged) = &package.staged {
                 let plugin_state = state.app_handle.state::<PluginRuntimeState>();
-                if let Err(discard_error) = discard_staged_update_for_state(
+                if let Err(discard_error) = plugin_discard_staged_update_for_state(
                     &plugin_state,
-                    &package.plugin_id,
-                    &staged.transaction_id,
-                ) {
+                    package.plugin_id.clone(),
+                    staged.transaction_id.clone(),
+                )
+                .await
+                {
                     log::error!(
                         "reload metadata task cleanup deferred to startup: {discard_error}"
                     );

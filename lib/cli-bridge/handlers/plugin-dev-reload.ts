@@ -1,5 +1,6 @@
 import { isTauri } from "@/lib/tauri"
 import { getPluginManager } from "@/lib/plugin/core/manager"
+import type { RuntimeStopOptions } from "@/lib/plugin/lifecycle/runtime-state"
 import type { PluginLifecycleCoordinatorSnapshot } from "@/lib/plugin/core/lifecycle-coordinator"
 import { isDeveloperModeEnabled } from "@/lib/plugin/devtools/developer-mode"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
@@ -80,8 +81,8 @@ interface PluginDevReloadManager {
   scanPlugins(): Promise<unknown>
   reloadPlugin(pluginId: string, reason?: string): Promise<void>
   enablePlugin(pluginId: string, reason?: string): Promise<void>
-  disablePlugin(pluginId: string, reason?: string): Promise<void>
-  unloadPlugin(pluginId: string): Promise<void>
+  disablePlugin(pluginId: string, reason?: string, options?: RuntimeStopOptions): Promise<void>
+  unloadPlugin(pluginId: string, options?: RuntimeStopOptions): Promise<void>
   hasUnresolvedActivationResources(pluginId: string): boolean
   withPluginPackageMutation<T>(pluginId: string, operation: () => Promise<T>): Promise<T>
   getPluginLifecycleSnapshots(): PluginLifecycleCoordinatorSnapshot[]
@@ -380,9 +381,9 @@ export async function pluginDevReload(
     if (!prepared!.release) {
       const plugin = dependencies.getPlugin(payload.pluginId)
       if (plugin?.status === "enabled" || plugin?.status === "suspended") {
-        await manager.disablePlugin(payload.pluginId, "cli-dev-rollback")
+        await manager.disablePlugin(payload.pluginId, "cli-dev-rollback", { temporary: true })
       }
-      await manager.unloadPlugin(payload.pluginId)
+      await manager.unloadPlugin(payload.pluginId, { temporary: true })
       await fencePackage(dependencies, manager, prepared!)
     }
     clean = isQuiesced(dependencies, manager, payload.pluginId)
@@ -527,9 +528,9 @@ async function reloadPhase(
     }
     try {
       if (plugin?.status === "enabled" || plugin?.status === "suspended") {
-        await manager.disablePlugin(payload.pluginId, "cli-dev")
+        await manager.disablePlugin(payload.pluginId, "cli-dev", { temporary: true })
       }
-      await manager.unloadPlugin(payload.pluginId)
+      await manager.unloadPlugin(payload.pluginId, { temporary: true })
       await fencePackage(dependencies, manager, prepared!)
       return {
         schemaVersion: 1,

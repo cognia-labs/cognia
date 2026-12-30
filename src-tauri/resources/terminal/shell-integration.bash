@@ -53,27 +53,27 @@ __cognia_term_emit_with() {
   printf '\033]633;%s;%s;%s\a' "$1" "$COGNIA_TERM_NONCE" "$2"
 }
 
-# Reentry guard: the DEBUG trap fires for every simple command, including
-# commands inside PROMPT_COMMAND. Without the flag we'd emit a stray
-# `C` for each function call the precmd runs.
-__cognia_term_in_prompt=0
-__cognia_term_first_prompt=1
+# DEBUG fires for each simple command. Arm it once after the last prompt
+# hook so a compound command has one start and one end.
+__cognia_term_phase=prompt
 
 __cognia_term_preexec() {
-  if [ "$__cognia_term_in_prompt" = "1" ]; then return; fi
+  if [ "$__cognia_term_phase" != ready ]; then return; fi
+  if [ "$BASH_COMMAND" = "__cognia_term_precmd" ]; then
+    __cognia_term_phase=prompt
+    return
+  fi
+  __cognia_term_phase=running
   __cognia_term_emit C
 }
 
 __cognia_term_precmd() {
   local last_exit=$?
-  __cognia_term_in_prompt=1
-  if [ "$__cognia_term_first_prompt" = "1" ]; then
-    __cognia_term_first_prompt=0
-  else
+  if [ "$__cognia_term_phase" = running ]; then
     __cognia_term_emit_with D "$last_exit"
   fi
+  __cognia_term_phase=prompt
   __cognia_term_emit_with P "Cwd=$PWD"
-  __cognia_term_in_prompt=0
 }
 
 # The headless capture path anchors output when it writes the command and only
@@ -81,13 +81,17 @@ __cognia_term_precmd() {
 # executed inside the hook from looking like nested user commands.
 if [ -z "$COGNIA_TERM_HEADLESS" ]; then
   trap '__cognia_term_preexec' DEBUG
+  __cognia_term_after_prompt=ready
+else
+  __cognia_term_after_prompt=running
 fi
 
-if [ -n "$PROMPT_COMMAND" ]; then
-  PROMPT_COMMAND="__cognia_term_precmd; $PROMPT_COMMAND"
+if [ "${#PROMPT_COMMAND[@]}" -gt 1 ]; then
+  PROMPT_COMMAND=(__cognia_term_precmd "${PROMPT_COMMAND[@]}" "__cognia_term_phase=$__cognia_term_after_prompt")
 else
-  PROMPT_COMMAND="__cognia_term_precmd"
+  PROMPT_COMMAND=$'__cognia_term_precmd\n'"${PROMPT_COMMAND-}"$'\n'"__cognia_term_phase=$__cognia_term_after_prompt"
 fi
+unset __cognia_term_after_prompt
 
 # Decorate PS1 with the prompt-start (A) and prompt-end (B) markers.
 # `\[...\]` brackets the non-printing escapes so bash's line-editor still

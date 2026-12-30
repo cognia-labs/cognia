@@ -51,35 +51,58 @@ export async function createSystemTask(
     .catch(rethrowInvokeError)
 }
 
+function registrationTarget(taskId: SystemTaskId, expectedRevision?: string) {
+  return expectedRevision ? { taskId, expectedRevision } : { taskId }
+}
+
 export async function updateSystemTask(
   taskId: SystemTaskId,
   input: CreateSystemTaskInput,
-  confirmed = false
+  confirmed = false,
+  expectedRevision?: string
 ): Promise<TaskOperationResponse> {
   return transport
     .call<TaskOperationResponse>("scheduler_update_task", {
-      taskId,
+      ...registrationTarget(taskId, expectedRevision),
       input,
       confirmed,
     })
     .catch(rethrowInvokeError)
 }
 
-export async function deleteSystemTask(taskId: SystemTaskId): Promise<boolean> {
-  return transport.call<boolean>("scheduler_delete_task", { taskId }).catch(rethrowInvokeError)
-}
-
-export async function enableSystemTask(taskId: SystemTaskId): Promise<boolean> {
-  return transport.call<boolean>("scheduler_enable_task", { taskId }).catch(rethrowInvokeError)
-}
-
-export async function disableSystemTask(taskId: SystemTaskId): Promise<boolean> {
-  return transport.call<boolean>("scheduler_disable_task", { taskId }).catch(rethrowInvokeError)
-}
-
-export async function runSystemTaskNow(taskId: SystemTaskId): Promise<TaskRunResult> {
+export async function deleteSystemTask(
+  taskId: SystemTaskId,
+  expectedRevision?: string
+): Promise<boolean> {
   return transport
-    .call<TaskRunResult>("scheduler_run_task_now", { taskId })
+    .call<boolean>("scheduler_delete_task", registrationTarget(taskId, expectedRevision))
+    .catch(rethrowInvokeError)
+}
+
+export async function enableSystemTask(
+  taskId: SystemTaskId,
+  expectedRevision?: string
+): Promise<boolean> {
+  return transport
+    .call<boolean>("scheduler_enable_task", registrationTarget(taskId, expectedRevision))
+    .catch(rethrowInvokeError)
+}
+
+export async function disableSystemTask(
+  taskId: SystemTaskId,
+  expectedRevision?: string
+): Promise<boolean> {
+  return transport
+    .call<boolean>("scheduler_disable_task", registrationTarget(taskId, expectedRevision))
+    .catch(rethrowInvokeError)
+}
+
+export async function runSystemTaskNow(
+  taskId: SystemTaskId,
+  expectedRevision?: string
+): Promise<TaskRunResult> {
+  return transport
+    .call<TaskRunResult>("scheduler_run_task_now", registrationTarget(taskId, expectedRevision))
     .catch(rethrowInvokeError)
 }
 

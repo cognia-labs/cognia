@@ -570,11 +570,13 @@ pub async fn plugin_install_from_directory(
     expected_plugin_id: Option<String>,
     expected_manifest: Option<serde_json::Value>,
     expected_files: Option<Vec<cognia_plugin_runtime::plugin_tree::ExpectedPluginFile>>,
+    expected_installed_version: Option<String>,
 ) -> Result<PluginInstallReceipt, String> {
     let review = handlers::DirectoryReview {
         plugin_id: expected_plugin_id,
         manifest: expected_manifest,
         files: expected_files,
+        installed_version: expected_installed_version,
         generated_files: generated_files.unwrap_or_default(),
     };
     match handlers::install_from_directory_inner(&app, source_dir, review, "load-unpacked").await {

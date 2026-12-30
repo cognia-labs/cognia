@@ -132,6 +132,23 @@ describe("notification permission signal", () => {
 })
 
 describe("schedule / cancel / listPending", () => {
+  it("T005 checks ownership after loading the native notification plugin", async () => {
+    const plugin = makePlugin()
+    let current = true
+    const result = await schedule(
+      [{ id: 1, title: "Original account", body: "Scheduled run" }],
+      async () => {
+        current = false
+        return plugin
+      },
+      () => {
+        if (!current) throw new Error("account changed")
+      }
+    )
+    expect(plugin.schedule).not.toHaveBeenCalled()
+    expect(result).toEqual({ kind: "error", message: "account changed" })
+  })
+
   it("does not ask for exact alarms for ordinary immediate or reminder notifications", async () => {
     const p = makePlugin()
     await schedule(

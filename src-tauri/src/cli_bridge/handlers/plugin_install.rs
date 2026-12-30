@@ -235,6 +235,7 @@ pub struct DirectoryReview {
     pub plugin_id: Option<String>,
     pub manifest: Option<serde_json::Value>,
     pub files: Option<Vec<cognia_plugin_runtime::plugin_tree::ExpectedPluginFile>>,
+    pub installed_version: Option<String>,
     pub generated_files: BTreeMap<String, String>,
 }
 
@@ -244,6 +245,7 @@ impl DirectoryReview {
             plugin_id: self.plugin_id.as_deref(),
             manifest: self.manifest.as_ref(),
             files: self.files.as_deref(),
+            installed_version: self.installed_version.as_deref(),
         }
     }
 }
@@ -424,8 +426,10 @@ mod tests {
                 },
             ]),
             generated_files: BTreeMap::new(),
+            installed_version: Some("0.1.0".into()),
         };
         let expected = review.expectation();
+        assert_eq!(expected.installed_version, Some("0.1.0"));
         assert_eq!(expected.plugin_id, Some("demo"));
         assert_eq!(expected.manifest, Some(&json!({"id":"demo"})));
         assert_eq!(expected.files.unwrap()[0].path, "plugin.json");

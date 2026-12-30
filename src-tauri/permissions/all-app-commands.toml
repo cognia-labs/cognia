@@ -921,6 +921,7 @@ commands.allow = [
   "plugin_unload",
   "plugin_unload_vscode",
   "plugin_verify_detached_signature",
+  "plugin_verify_installed_inventory",
   "plugin_verify_pack_signature",
   "plugin_verify_signature",
   "plugin_vscode_download_vsix",

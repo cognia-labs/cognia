@@ -109,6 +109,30 @@ describe("system-scheduler transport wrappers", () => {
     })
   })
 
+  it("forwards a reviewed registration revision outside the task input", async () => {
+    const input = { name: "updated" } as Parameters<typeof updateSystemTask>[1]
+    callSpy.mockResolvedValue(true)
+    await updateSystemTask("task-1", input, false, "v1")
+    expect(callSpy).toHaveBeenCalledWith("scheduler_update_task", {
+      taskId: "task-1",
+      input,
+      confirmed: false,
+      expectedRevision: "v1",
+    })
+    for (const [verb, send] of [
+      ["delete_task", deleteSystemTask],
+      ["enable_task", enableSystemTask],
+      ["disable_task", disableSystemTask],
+      ["run_task_now", runSystemTaskNow],
+    ] as const) {
+      await send("task-1", "v1")
+      expect(callSpy).toHaveBeenCalledWith("scheduler_" + verb, {
+        taskId: "task-1",
+        expectedRevision: "v1",
+      })
+    }
+  })
+
   it("deleteSystemTask()", async () => {
     callSpy.mockResolvedValueOnce(true)
     await expect(deleteSystemTask("task-1")).resolves.toBe(true)

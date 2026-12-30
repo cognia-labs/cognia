@@ -155,9 +155,11 @@ export function subscribeNotificationPermissionGranted(
 
 export async function schedule(
   notifications: LocalNotificationSpec[],
-  loader: LocalNotificationsLoader = defaultLoader
+  loader: LocalNotificationsLoader = defaultLoader,
+  assertCurrent?: () => void
 ): Promise<ValueOutcome<number[]>> {
   return withPlugin(loader, async (n) => {
+    assertCurrent?.()
     const result = await n.schedule({
       notifications: notifications.map((spec) => ({
         channelId: DEFAULT_CHANNEL_ID,
