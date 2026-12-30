@@ -23,7 +23,7 @@ import {
   setAdapterInstanceRemoteWriter,
   type AdapterInstanceRemoteWriter,
 } from "./adapter-instance-remote-writer"
-import { getDb } from "./schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 
 const dbFixture = createDbTestFixture()
@@ -351,6 +351,23 @@ describe("on a shell whose connections live on a Host (ADR-0224)", () => {
 
       await completeAdapterInstanceCreate(row.id)
       expect(writer.completeCreate).toHaveBeenCalledWith(row.id)
+    } finally {
+      restore()
+    }
+  })
+
+  it("does not drop the local row after a host removal crossed an account switch", async () => {
+    const row = await createAdapterInstance(baseInput())
+    const { writer, restore } = hostWriter()
+    writer.remove.mockImplementationOnce(async () => {
+      activateAccountDatabase("adapter-delete-test")
+      clearAccountDatabaseSelection()
+    })
+    try {
+      await expect(deleteAdapterInstance(row.id)).rejects.toMatchObject({
+        code: "database_scope_changed",
+      })
+      expect(await getAdapterInstance(row.id)).toMatchObject({ id: row.id })
     } finally {
       restore()
     }

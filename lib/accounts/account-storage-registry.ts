@@ -24,6 +24,11 @@ const lifecycles = new Map<string, AccountStorageLifecycle>()
 let activeAccountId: string | null = null
 let lifecycleState: "uninitialized" | "active" | "cleared" = "uninitialized"
 
+export function activeAccountStorageKey(baseKey: string): string | undefined {
+  if (lifecycleState === "cleared") return undefined
+  return activeAccountId === null ? baseKey : `${baseKey}:${activeAccountId}`
+}
+
 export function registerAccountStorageLifecycle(lifecycle: AccountStorageLifecycle): () => void {
   lifecycles.set(lifecycle.id, lifecycle)
   if (lifecycleState === "active" && activeAccountId !== null) {

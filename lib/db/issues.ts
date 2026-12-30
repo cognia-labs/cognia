@@ -1014,10 +1014,15 @@ export async function deleteIssue(id: string): Promise<boolean> {
  * pull the scheduler graph in at import time, and a rule that survives a
  * failed cascade is also removed by its executor the next time it fires.
  */
-export function cascadeIssueWakeups(issueIds: readonly string[]): void {
+export function cascadeIssueWakeups(
+  issueIds: readonly string[],
+  scope?: { isActive(): boolean }
+): void {
   if (issueIds.length === 0) return
   void import("@/lib/issues/wakeups/service")
-    .then(({ cascadeDeleteIssueWakeups }) => cascadeDeleteIssueWakeups(issueIds))
+    .then(({ cascadeDeleteIssueWakeups }) => {
+      if (!scope || scope.isActive()) cascadeDeleteIssueWakeups(issueIds)
+    })
     .catch(() => {})
 }
 

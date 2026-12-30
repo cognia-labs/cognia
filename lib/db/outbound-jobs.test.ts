@@ -12,6 +12,7 @@ import {
   settleOrCancelOutboundCardJob,
   expirePendingReceipts,
   pickNextDue,
+  readOutboundDeliveryJobs,
   peekNextWakeAt,
   subscribeOutboundEnqueued,
   countUnsentOutboundJobs,
@@ -75,6 +76,39 @@ function makeRequest(idempotencyKey: string = crypto.randomUUID()): OutboundRequ
     metadata: { idempotencyKey },
   }
 }
+
+it("T097 rolls back the queue job and its wake if the scheduler execution no longer exists", async () => {
+  const schedulerDelivery = {
+    owner: { taskId: "test", executionId: "this-run" },
+    runRevision: "initial",
+    startedAt: new Date(0).toISOString(),
+    eventType: "start" as const,
+    targetId: "original",
+    attemptedAt: 1,
+    resend: false,
+  }
+  const send = {
+    adapterId: "adp_1",
+    conversationKey: "telegram:adp_1:chat",
+    request: makeRequest(),
+    source: "ai-run" as const,
+  }
+  const wake = jest.fn()
+  const unsubscribe = subscribeOutboundEnqueued(wake)
+  try {
+    await expect(enqueueOutbound(send, { schedulerDelivery })).rejects.toThrow(
+      "Scheduled execution changed"
+    )
+    expect(await getDb().outboundQueue.count()).toBe(0)
+    expect(wake).not.toHaveBeenCalled()
+    const serialized = { ...send, schedulerDelivery }
+    const plain = await enqueueOutbound(serialized)
+    expect((await getDb().outboundQueue.get(plain.id))?.schedulerDelivery).toBeUndefined()
+    expect(wake).toHaveBeenCalledTimes(1)
+  } finally {
+    unsubscribe()
+  }
+})
 
 it("does not persist a forged disclosure reference from a serializable enqueue input", async () => {
   const input: EnqueueInput & { personalDisclosureReceiptId: string } = {
@@ -1365,6 +1399,51 @@ describe("outbound-jobs", () => {
         idempotencyKey: `k_${id}`,
         source: "ai-run",
       })
+
+    it("follows reroutes and distinguishes a missing job in a scheduler snapshot", async () => {
+      await seedRow("source", "deadlettered", 1)
+      await seedRow("replacement", "sent", 2)
+      await getDb().outboundQueue.update("source", { reroutedToJobId: "replacement" })
+      const rows = await readOutboundDeliveryJobs(["source", "gone"])
+      expect(rows.get("source")).toMatchObject({ id: "replacement", status: "sent" })
+      expect(rows.has("gone")).toBe(true)
+      expect(rows.get("gone")).toBeUndefined()
+    })
+
+    it("reads a shared delivery batch once per reroute hop", async () => {
+      const table = getDb().outboundQueue
+      await seedRow("ready", "sent", 1)
+      await seedRow("original", "deadlettered", 2)
+      await seedRow("sibling", "deadlettered", 3)
+      await seedRow("replacement", "sent", 4)
+      await table
+        .where(":id")
+        .anyOf(["original", "sibling"])
+        .modify({ reroutedToJobId: "replacement" })
+      const batch = jest.spyOn(table, "bulkGet")
+      const single = jest.spyOn(table, "get")
+      try {
+        const rows = await readOutboundDeliveryJobs([
+          "ready",
+          "original",
+          "gone",
+          "original",
+          "sibling",
+        ])
+        expect(batch).toHaveBeenCalledTimes(2)
+        expect(batch).toHaveBeenNthCalledWith(1, ["ready", "original", "gone", "sibling"])
+        expect(batch).toHaveBeenNthCalledWith(2, ["replacement"])
+        expect(single).not.toHaveBeenCalled()
+        expect(rows.get("ready")?.id).toBe("ready")
+        expect(rows.get("original")?.status).toBe("sent")
+        expect(rows.get("sibling")?.id).toBe("replacement")
+        expect(rows.has("gone")).toBe(true)
+        expect(rows.get("gone")).toBeUndefined()
+      } finally {
+        single.mockRestore()
+        batch.mockRestore()
+      }
+    })
 
     it("keeps what settled just now, however old, and what nobody knows arrived", async () => {
       const now = Date.now()

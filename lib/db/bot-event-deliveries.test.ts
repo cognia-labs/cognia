@@ -8,6 +8,7 @@ import {
   BOT_DELIVERY_LEASE_MS,
   BOT_DELIVERY_RETENTION_MS,
   botCorrelationKey,
+  botDeliveryRange,
   botDeliveryDedupKey,
   claimBotDelivery,
   completeBotDelivery,
@@ -107,6 +108,27 @@ describe("botEventDeliveries", () => {
       })
     ).rejects.toThrow("registration revoked")
     expect(await getDb().botEventDeliveries.count()).toBe(0)
+  })
+
+  it("indexes new deliveries after the first query without reading installation history again", async () => {
+    const db = getDb()
+    const scope = { resourceId: "issue#2:comment:7" }
+    const table = db.botEventDeliveries
+    await botDeliveryRange(db, "install", scope)
+    const first = await enqueueBotDelivery({
+      envelope: envelope({
+        installationId: "install",
+        resource: { id: scope.resourceId, kind: "comment" },
+      }),
+    })
+    const reads = jest.spyOn(table, "where")
+    try {
+      const range = await botDeliveryRange(db, "install", scope)
+      expect(await range.primaryKeys()).toEqual([first.id])
+      expect(reads).not.toHaveBeenCalledWith("installationId")
+    } finally {
+      reads.mockRestore()
+    }
   })
 
   it("returns an existing receipt without requiring its registration to remain active", async () => {

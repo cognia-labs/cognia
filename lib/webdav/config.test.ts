@@ -51,6 +51,17 @@ beforeEach(() => {
 })
 
 describe("resolveWebDavConfig", () => {
+  it("validates the same WebDAV settings used to resolve the client", async () => {
+    settings = {
+      webdavSync: { enabled: true, baseUrl: "https://d", username: "u", remoteDir: "/replacement" },
+    }
+    secrets.set(PWD_KEY, "p")
+    await expect(
+      makeWebDavClient({ permit: (s) => s.webdavSync?.remoteDir === "/original" })
+    ).resolves.toBeNull()
+    expect(createWebDavClientMock).not.toHaveBeenCalled()
+  })
+
   it("returns null when disabled", async () => {
     settings = { webdavSync: { enabled: false, baseUrl: "https://d", username: "u" } }
     secrets.set(PWD_KEY, "p")

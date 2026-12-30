@@ -1,32 +1,28 @@
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
-const uploadMock = jest.fn(
-  async (..._args: unknown[]): Promise<{ ok: boolean; remotePath?: string; error?: string }> => ({
-    ok: true,
-    remotePath: "/cognia-backups/x.enc.cbk",
-  })
-)
+import type { GithubUploadResult } from "./github"
+import type { GoogleDriveUploadResult } from "./google-drive"
+import type { WebDavUploadResult } from "./webdav"
+
+const uploadMock = jest.fn(async (..._args: unknown[]): Promise<WebDavUploadResult> => ({
+  ok: true,
+  remotePath: "/cognia-backups/x.enc.cbk",
+}))
 jest.mock("./webdav", () => ({
   uploadSnapshotToWebDav: (...args: unknown[]) => uploadMock(...args),
 }))
-const githubUploadMock = jest.fn(
-  async (..._args: unknown[]): Promise<{ ok: boolean; remotePath?: string; error?: string }> => ({
-    ok: true,
-    remotePath: "gh",
-  })
-)
+const githubUploadMock = jest.fn(async (..._args: unknown[]): Promise<GithubUploadResult> => ({
+  ok: true,
+  remotePath: "gh",
+}))
 jest.mock("./github", () => ({
   uploadSnapshotToGithub: (...args: unknown[]) => githubUploadMock(...args),
 }))
-const driveUploadMock = jest.fn(
-  async (
-    ..._args: unknown[]
-  ): Promise<{ ok: boolean; remotePath?: string; fileId?: string; error?: string }> => ({
-    ok: true,
-    remotePath: "gd",
-    fileId: "f",
-  })
-)
+const driveUploadMock = jest.fn(async (..._args: unknown[]): Promise<GoogleDriveUploadResult> => ({
+  ok: true,
+  remotePath: "gd",
+  fileId: "f",
+}))
 jest.mock("./google-drive", () => ({
   uploadSnapshotToGoogleDrive: (...args: unknown[]) => driveUploadMock(...args),
 }))
@@ -97,6 +93,55 @@ describe("dispatchBackupDestination", () => {
       ok: false,
       error: "boom",
     })
+  })
+
+  it.each([
+    ["webdav", uploadMock],
+    ["github", githubUploadMock],
+    ["googledrive", driveUploadMock],
+  ] as const)(
+    "preserves the %s provider's upload uncertainty on a returned failure",
+    async (id, upload) => {
+      const failure = { ok: false, error: "upload failed" } as const
+      upload.mockClear()
+      upload.mockResolvedValueOnce({ ...failure, uploadUncertain: true })
+      await expect(dispatchBackupDestination(id, "b", meta)).resolves.toEqual({
+        ...failure,
+        uploadUncertain: true,
+      })
+      expect(upload).toHaveBeenCalledTimes(1)
+
+      upload.mockResolvedValueOnce(failure)
+      await expect(dispatchBackupDestination(id, "b", meta)).resolves.toEqual(failure)
+      expect(upload).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it("distinguishes a lost upload acknowledgement from an explicit rejection", async () => {
+    uploadMock.mockRejectedValueOnce(new Error("acknowledgement lost"))
+    await expect(dispatchBackupDestination("webdav", "b", meta)).resolves.toEqual({
+      ok: false,
+      uploadUncertain: true,
+      error: "acknowledgement lost",
+    })
+    uploadMock.mockResolvedValueOnce({ ok: true, remotePath: "" })
+    await expect(dispatchBackupDestination("webdav", "b", meta)).resolves.toMatchObject({
+      ok: false,
+      uploadUncertain: true,
+      error: "Invalid backup destination result",
+    })
+    expect(uploadMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("separates a provider timeout from a cancellation requested by the caller", async () => {
+    const controller = new AbortController()
+    const timeout = Object.assign(new Error("provider timed out"), { name: "AbortError" })
+    uploadMock.mockRejectedValueOnce(timeout)
+    const send = () => dispatchBackupDestination("webdav", "b", meta, undefined, controller.signal)
+    expect(await send()).toEqual({ ok: false, uploadUncertain: true, error: timeout.message })
+    controller.abort()
+    expect(await send()).toEqual({ ok: false, cancelled: true, error: "cancelled" })
+    expect(uploadMock).toHaveBeenCalledTimes(1)
   })
 
   it("reports convex as deprecated and unknown values as unsupported", async () => {

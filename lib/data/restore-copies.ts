@@ -220,6 +220,9 @@ const REFERENCES: Readonly<Record<string, readonly Reference[]>> = {
   ],
   petCharacterBindings: [["characterId", "characters"]],
   scheduledTasks: [
+    ["trigger{}.dependsOn", "scheduledTasks"],
+    ["payload{}.executionContext.projectId", "projects"],
+    ["payload{}.executionContext.workspaceBinding.projectId", "projects"],
     ["onSuccessTaskIds{}", "scheduledTasks"],
     ["onFailureTaskIds{}", "scheduledTasks"],
     ["createdBy{}.sessionId", "sessions"],

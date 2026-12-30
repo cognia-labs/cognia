@@ -1457,12 +1457,14 @@ export async function applyBackupStreamPackage(
       if (hadTwinSources) {
         assertScope()
         activeSection = "twinSources"
-        const released = await db.transaction(
+        await db.transaction(
           "rw",
           [db.twinSources, db.messageMediaRefs, db.messageMedia],
-          () => reconcileTwinSourceOriginals(db)
+          async () => {
+            const released = await reconcileTwinSourceOriginals(db)
+            await collectReleasedTwinSourceOriginals(released, db)
+          }
         )
-        await collectReleasedTwinSourceOriginals(released)
       }
 
       assertScope()

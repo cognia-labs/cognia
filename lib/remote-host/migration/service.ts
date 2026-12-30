@@ -19,6 +19,7 @@ import {
   claimItemMigration,
   getItemMigration,
   latestItemMigration,
+  listItemMigrations,
   type ItemMigrationRow,
   type ItemMigrationState,
   type TakeBackTaskSnapshot,
@@ -440,6 +441,7 @@ export async function takeBackItem(
     const candidate: ItemMigrationRow = {
       operationId: (deps.newOperationId ?? (() => crypto.randomUUID()))(),
       direction: "take-back",
+      moveOperationId: owner.operationId,
       itemKind: ref.kind,
       itemId: ref.id,
       itemLabel: item.label,
@@ -454,7 +456,7 @@ export async function takeBackItem(
       updatedAt: at,
     }
     const { row } = await claimItemMigration(candidate)
-    return finishTakeBack(row, options, deps)
+    return finishTakeBack(row, options, deps, item)
   })
 }
 
@@ -483,7 +485,8 @@ async function restoreHere(
         undefined,
         pending ? undefined : (task?.status ?? status),
         task?.runStats,
-        row.operationId
+        row.operationId,
+        pending ? undefined : task?.timing
       )
     }
   } else if (!pending) {
@@ -497,7 +500,8 @@ async function restoreHere(
       undefined,
       pending ? undefined : (snapshot?.status ?? companion.localStatus),
       snapshot?.runStats,
-      row.operationId
+      row.operationId,
+      pending ? undefined : snapshot?.timing
     )
   }
   const done = await advanceItemMigration(
@@ -516,7 +520,8 @@ async function restoreHere(
 async function finishTakeBack(
   row: ItemMigrationRow,
   options: TakeBackOptions,
-  deps: MigrationServiceDeps
+  deps: MigrationServiceDeps,
+  local?: LoadedItem
 ): Promise<MigrationOutcome> {
   const now = deps.now ?? Date.now
   const remoteItemId = row.remoteItemId ?? row.itemId
@@ -527,7 +532,12 @@ async function finishTakeBack(
       // while a reachable host with a missing lease fails cleanly (W03).
       const task =
         row.itemKind === "scheduled-task"
-          ? await remoteTaskSnapshot(remoteItemId, lease.transport)
+          ? await remoteTaskSnapshot(
+              remoteItemId,
+              lease.transport,
+              row.moveOperationId,
+              local?.kind === "scheduled-task" ? local.task : undefined
+            )
           : null
       const status =
         row.itemKind === "scheduled-task"
@@ -548,7 +558,15 @@ async function finishTakeBack(
       if (task) snapshots.set(task.id, task)
       const toRemove: TakeBackTaskSnapshot[] = []
       for (const companion of row.companions ?? []) {
-        const snapshot = await remoteTaskSnapshot(companion.id, lease.transport)
+        const copy = local ? await (deps.load ?? loadItem)(companion) : undefined
+        const snapshot = await remoteTaskSnapshot(
+          companion.id,
+          lease.transport,
+          row.moveOperationId,
+          copy?.kind === "scheduled-task" ? copy.task : undefined
+        )
+        if (local && snapshot && !copy)
+          throw new Error(`item_missing: cannot restore scheduled task ${companion.id}`)
         if (snapshot) {
           snapshots.set(companion.id, snapshot)
           toRemove.push(snapshot)
@@ -570,6 +588,7 @@ async function finishTakeBack(
         await removeFromHost("scheduled-task", snapshot.id, {
           ...context,
           expectedRunStats: snapshot.runStats,
+          target: snapshot.target,
         })
       }
       if (!task && status !== null) await removeFromHost(row.itemKind, remoteItemId, context)
@@ -613,6 +632,18 @@ export async function finishPendingTakeBack(
       }
     }
     if (row.state !== "awaiting-host") throw new Error(`take_back_not_pending: ${operationId}`)
+    if (!row.moveOperationId && (row.itemKind === "scheduled-task" || row.companions?.length)) {
+      const history = await listItemMigrations(row.itemKind, row.itemId)
+      const move = history.findLast(
+        (entry) =>
+          entry.direction === "move" &&
+          entry.state === "completed" &&
+          entry.createdAt <= row.createdAt &&
+          entry.hostId === row.hostId &&
+          (entry.remoteItemId ?? entry.itemId) === (row.remoteItemId ?? row.itemId)
+      )
+      row.moveOperationId = move?.operationId
+    }
     return finishTakeBack(row, options, deps)
   })
 }

@@ -21,6 +21,11 @@
 import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
 import { loggers } from "@cognia/logging"
 import {
+  applyBackupRetention,
+  readBackupInterval,
+  type IntervalBackupPermit,
+} from "@/lib/data/backup-interval"
+import {
   getBackupDestinationsSettings,
   getGithubBackupToken,
   githubBackupHttp,
@@ -28,19 +33,31 @@ import {
   updateBackupDestinationsSettings,
   type ResolvedGithubBackupConfig,
 } from "./config"
-import { backupHttpRequest, parseJsonBody, toBase64Utf8, type BackupHttpFn } from "./http"
-import { expiredSnapshots, LATEST_POINTER, resolveRetainCount, type SnapshotMeta } from "./webdav"
+import {
+  backupHttpRequest,
+  parseJsonBody,
+  toBase64Utf8,
+  type BackupHttpFn,
+  type BackupWriteHttp,
+} from "./http"
+import { expiredSnapshots, LATEST_POINTER, type SnapshotMeta } from "./webdav"
 
 const log = loggers.export
 const API_BASE = "https://api.github.com"
 
 export type GithubUploadResult =
   | { ok: true; remotePath: string; commitSha?: string }
-  | { ok: false; error: string; code?: "not-configured" | "no-token" | "public-repo" | "http" }
+  | {
+      ok: false
+      error: string
+      code?: "not-configured" | "no-token" | "public-repo" | "http"
+      uploadUncertain?: true
+    }
 
 export interface GithubDestinationDeps {
   credentialContext?: import("@/lib/execution/personal-credential").PersonalCredentialContext
   assertActive?: () => void
+  intervalPermit?: IntervalBackupPermit
   http?: BackupHttpFn
   now?: () => number
   /** Skip the settings read; used by "verify" from the settings card. */
@@ -190,11 +207,11 @@ async function putFile(
 async function pruneSnapshots(
   config: ResolvedGithubBackupConfig,
   token: string,
-  http: BackupHttpFn,
+  http: BackupWriteHttp,
   branch: string,
-  uploaded: string
+  uploaded: string,
+  intervalPermit?: IntervalBackupPermit
 ): Promise<void> {
-  const retain = await resolveRetainCount()
   try {
     const response = await http({
       url: `${API_BASE}/repos/${config.owner}/${config.repo}/contents/${encodePath(config.path)}?ref=${encodeURIComponent(branch)}`,
@@ -205,22 +222,29 @@ async function pruneSnapshots(
     const entries = parseJsonBody<ContentEntry[]>(response.body)
     if (!Array.isArray(entries)) return
     const files = entries.filter((entry) => entry.type === "file")
-    for (const stale of expiredSnapshots(files, uploaded, retain)) {
-      try {
-        await http({
-          url: `${API_BASE}/repos/${config.owner}/${config.repo}/contents/${encodePath(stale.path)}`,
-          method: "DELETE",
-          headers: headers(token),
-          body: JSON.stringify({
-            message: `chore(backup): prune ${stale.name}`,
-            sha: stale.sha,
-            branch,
-          }),
-        })
-      } catch {
-        // Best-effort; a failed prune doesn't fail the upload.
-      }
-    }
+    await applyBackupRetention(
+      (retain) => expiredSnapshots(files, uploaded, retain),
+      async (stale, permit) => {
+        try {
+          await http(
+            {
+              url: `${API_BASE}/repos/${config.owner}/${config.repo}/contents/${encodePath(stale.path)}`,
+              method: "DELETE",
+              headers: headers(token),
+              body: JSON.stringify({
+                message: `chore(backup): prune ${stale.name}`,
+                sha: stale.sha,
+                branch,
+              }),
+            },
+            permit
+          )
+        } catch {
+          // Best-effort; a failed prune doesn't fail the upload.
+        }
+      },
+      intervalPermit
+    )
   } catch {
     // Listing failed — non-fatal, the snapshot is already uploaded.
   }
@@ -234,15 +258,19 @@ export async function uploadSnapshotToGithub(
 ): Promise<GithubUploadResult> {
   const assertActive = deps.assertActive ?? (() => undefined)
   assertActive()
-  const http: BackupHttpFn = async (request) => {
+  let uploadStarted = false
+  const http: BackupWriteHttp = async (request, permit = deps.intervalPermit) => {
     assertActive()
-    const response = await runPersonalEgressOperation(deps.credentialContext ?? {}, () =>
-      (deps.http ?? backupHttpRequest)(request)
-    )
+    const response = await runPersonalEgressOperation(deps.credentialContext ?? {}, async () => {
+      if (permit && request.method !== "GET") await readBackupInterval(permit)
+      assertActive()
+      if (request.method === "PUT") uploadStarted = true
+      return (deps.http ?? backupHttpRequest)(request)
+    })
     assertActive()
     return response
   }
-  const settings = await getBackupDestinationsSettings()
+  const settings = await getBackupDestinationsSettings(deps.intervalPermit)
   const config = deps.config ?? resolveGithubBackupConfig(settings.github)
   if (!config)
     return { ok: false, code: "not-configured", error: "GitHub backup is not configured." }
@@ -290,9 +318,9 @@ export async function uploadSnapshotToGithub(
       envelopeJson,
       `chore(backup): update latest pointer (${stamp})`
     )
-    if (!latest.ok) return { ok: false, code: "http", error: latest.error }
+    if (!latest.ok) return { ok: false, code: "http", error: latest.error, uploadUncertain: true }
 
-    await pruneSnapshots(config, token, http, branch, snapshotName)
+    await pruneSnapshots(config, token, http, branch, snapshotName, deps.intervalPermit)
     await updateBackupDestinationsSettings(
       (current) => ({
         ...current,
@@ -300,7 +328,8 @@ export async function uploadSnapshotToGithub(
           ? { ...current.github, lastSyncAt: stamp, lastVerifiedVisibility: "private" }
           : current.github,
       }),
-      assertActive
+      assertActive,
+      deps.intervalPermit
     ).catch(() => undefined)
     assertActive()
     return {
@@ -312,6 +341,11 @@ export async function uploadSnapshotToGithub(
     assertActive()
     const error = err instanceof Error ? err.message : String(err)
     log.error("github_upload_failed", undefined, { error })
-    return { ok: false, code: "http", error }
+    return {
+      ok: false,
+      code: "http",
+      error,
+      ...(uploadStarted ? { uploadUncertain: true as const } : {}),
+    }
   }
 }

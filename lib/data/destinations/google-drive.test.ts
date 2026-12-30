@@ -233,6 +233,19 @@ describe("uploadSnapshotToGoogleDrive", () => {
     ).toHaveLength(2)
   })
 
+  it("marks a Drive upload without acknowledgement as uncertain", async () => {
+    const drive = makeDrive({ folderExists: true })
+    const http: BackupHttpFn = async (request) => {
+      if (request.url.includes("/upload/")) throw new Error("acknowledgement lost")
+      return drive.http(request)
+    }
+    await expect(uploadSnapshotToGoogleDrive("b", meta, { http, config })).resolves.toMatchObject({
+      ok: false,
+      uploadUncertain: true,
+      error: "acknowledgement lost",
+    })
+  })
+
   it("surfaces upload failures and refresh failures", async () => {
     const failing: BackupHttpFn = async (request) => {
       if (request.url.includes("/upload/"))
@@ -352,4 +365,83 @@ it("S2 rechecks the exact producer after acquiring a Drive lease", async () => {
   })
   expect(result.ok).toBe(false)
   expect(api.calls).toHaveLength(0)
+})
+
+it("keeps Drive snapshots when the interval is withdrawn while listing", async () => {
+  const drive = makeDrive({
+    folderExists: true,
+    files: [{ id: "old", name: `cognia-backup-2026-08-01T00-00-00-000Z${OWNED}` }],
+  })
+  let enabled = true
+  const result = await uploadSnapshotToGoogleDrive("body", meta, {
+    config,
+    http: async (request) => {
+      if (new URL(request.url).searchParams.get("q")?.includes("name contains 'cognia-backup-'"))
+        enabled = false
+      return drive.http(request)
+    },
+    intervalPermit: () => enabled,
+  })
+  expect(result.ok).toBe(true)
+  expect(enabled).toBe(false)
+  expect(drive.calls.some((call) => call.method === "DELETE")).toBe(false)
+})
+
+it.each(["folder", "snapshot", "pointer", "receipt", "unchanged"])(
+  "binds the Drive interval target through %s",
+  async (phase) => {
+    const drive = makeDrive({ folderExists: phase !== "folder" })
+    const replacement = { enabled: true, clientId: "cid", folderName: "replacement" }
+    const result = await uploadSnapshotToGoogleDrive("body", meta, {
+      http: async (request) => {
+        const q = new URL(request.url).searchParams.get("q") ?? ""
+        if (
+          (["folder", "snapshot"].includes(phase) && q.includes("mimeType")) ||
+          (phase === "pointer" && q.includes("latest.enc.cbk")) ||
+          (phase === "receipt" && q.includes("name contains"))
+        )
+          settingsState.current.backupDestinations = { googleDrive: replacement }
+        return drive.http(request)
+      },
+      intervalPermit: (settings) => {
+        const destination = settings.backupDestinations?.googleDrive
+        return !!destination?.enabled && !destination.folderName && !destination.folderId
+      },
+    })
+    expect(drive.calls.filter((call) => call.method !== "GET")).toHaveLength(
+      ["folder", "snapshot"].includes(phase) ? 0 : phase === "pointer" ? 1 : 2
+    )
+    if (phase === "unchanged")
+      expect(settingsState.current.backupDestinations?.googleDrive).toMatchObject({
+        folderId: "folder-1",
+        lastSyncAt: expect.any(String),
+      })
+    else expect(settingsState.current.backupDestinations?.googleDrive).toEqual(replacement)
+    expect(result.ok).toBe(["receipt", "unchanged"].includes(phase))
+    if (phase === "pointer") expect(result).toMatchObject({ uploadUncertain: true })
+    else expect(result).not.toHaveProperty("uploadUncertain")
+  }
+)
+
+it("T038 preserves Drive snapshots if retention increases while admitting the deletion", async () => {
+  const drive = makeDrive({
+    folderExists: true,
+    files: [{ id: "old", name: "cognia-backup-2026-08-01T00-00-00-000Z" + OWNED }],
+  })
+  let afterListing = 0
+  const result = await uploadSnapshotToGoogleDrive("body", meta, {
+    config,
+    http: async (request) => {
+      if (new URL(request.url).searchParams.get("q")?.includes("name contains 'cognia-backup-'")) {
+        assertCurrent.mockImplementation(async () => {
+          if (++afterListing === 2) settingsState.current.backupAutoSchedule!.retainCount = 10
+        })
+      }
+      return drive.http(request)
+    },
+    intervalPermit: () => true,
+  })
+  expect(result.ok).toBe(true)
+  expect(settingsState.current.backupAutoSchedule?.retainCount).toBe(10)
+  expect(drive.calls.some((request) => request.method === "DELETE")).toBe(false)
 })

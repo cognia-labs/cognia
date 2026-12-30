@@ -55,6 +55,142 @@ export type SaveDraftResult =
   | { saved: true; definition: TemplateDefinitionEnvelope }
   | { saved: false; current?: TemplateDefinitionEnvelope }
 
+export function sameInstanceBinding(
+  current: TemplateInstanceRecord,
+  expected: TemplateInstanceRecord
+): boolean {
+  return (
+    current.id === expected.id &&
+    current.idempotencyKey === expected.idempotencyKey &&
+    current.bindingFingerprint === expected.bindingFingerprint &&
+    current.source.definitionId === expected.source.definitionId &&
+    current.source.version === expected.source.version &&
+    current.source.revision === expected.source.revision &&
+    current.source.contentHash === expected.source.contentHash &&
+    current.source.snapshot.provenance.source === expected.source.snapshot.provenance.source &&
+    current.source.snapshot.provenance.packageId ===
+      expected.source.snapshot.provenance.packageId &&
+    current.source.snapshot.provenance.signatureFingerprint ===
+      expected.source.snapshot.provenance.signatureFingerprint &&
+    current.source.snapshot.provenance.pluginId === expected.source.snapshot.provenance.pluginId &&
+    (current.updatedAt === expected.updatedAt || current.updatedAt === current.sourceUnavailableAt)
+  )
+}
+
+export function resolveInstanceUpdate(
+  current: TemplateInstanceRecord,
+  expected: TemplateInstanceRecord,
+  next: TemplateInstanceRecord
+): TemplateInstanceRecord {
+  if (current.detachedAt !== undefined || !sameInstanceBinding(current, expected)) {
+    throw new Error(`Template instance ${expected.id} changed during update`)
+  }
+  return {
+    ...next,
+    ...(current.projectId !== undefined && { projectId: current.projectId }),
+    ...(current.sourceUnavailableAt !== undefined && {
+      sourceUnavailableAt: current.sourceUnavailableAt,
+    }),
+  }
+}
+
+export function isLinkedPluginInstance(
+  instance: TemplateInstanceRecord,
+  pluginId: string,
+  expected?: TemplateInstanceRecord
+): boolean {
+  const { provenance } = instance.source.snapshot
+  return (
+    provenance.source === "plugin" &&
+    provenance.pluginId === pluginId &&
+    instance.detachedAt === undefined &&
+    instance.sourceUnavailableAt === undefined &&
+    (!expected || sameInstanceBinding(instance, expected))
+  )
+}
+
+export interface TemplatePackageRemoval {
+  definitions: number
+  instances: number
+}
+
+type InstalledPackage = StoredTemplatePackage & {
+  releaseSources?: Record<string, Pick<TemplateDefinitionEnvelope, "provenance" | "contentHash">>
+}
+
+export function packageWithSources(
+  value: StoredTemplatePackage,
+  definitions: readonly TemplateDefinitionEnvelope[]
+): InstalledPackage {
+  const releaseSources = Object.fromEntries(
+    definitions.map(({ id, version, provenance, contentHash }) => [
+      releaseKey(id, version!),
+      { provenance, contentHash },
+    ])
+  )
+  return { ...value, releaseSources }
+}
+
+export function packageOwnsRelease(
+  pkg: StoredTemplatePackage,
+  { provenance }: TemplateDefinitionEnvelope
+): boolean {
+  return (
+    provenance.source === pkg.source &&
+    provenance.packageId === pkg.manifest.id &&
+    (pkg.pluginId === undefined || provenance.pluginId === pkg.pluginId) &&
+    (provenance.signatureFingerprint === undefined ||
+      provenance.signatureFingerprint === pkg.fingerprint)
+  )
+}
+
+export function packageRemovalScope(
+  pkg: StoredTemplatePackage,
+  installed: Iterable<InstalledPackage>
+) {
+  const releases = new Set(
+    pkg.manifest.definitions.map(({ id, version }) => releaseKey(id, version))
+  )
+  const shared = new Map<string, InstalledPackage>()
+  for (const other of installed) {
+    if (pkg.key === other.key) continue
+    for (const { id, version } of other.manifest.definitions) {
+      const key = releaseKey(id, version)
+      if (!releases.has(key)) continue
+      const previous = shared.get(key)
+      if (
+        !previous ||
+        previous.importedAt < other.importedAt ||
+        (previous.importedAt === other.importedAt && previous.key < other.key)
+      ) {
+        shared.set(key, other)
+      }
+    }
+  }
+  return {
+    remainingSource: (release: TemplateDefinitionEnvelope) => {
+      const key = releaseKey(release.id, release.version!)
+      const remaining = shared.get(key)
+      if (!remaining) return undefined
+      const saved = remaining.releaseSources?.[key]
+      if (saved && saved.contentHash !== release.contentHash) return undefined
+      const provenance = saved?.provenance ?? {
+        source: remaining.source,
+        packageId: remaining.manifest.id,
+        pluginId: remaining.pluginId,
+        signatureFingerprint: remaining.fingerprint,
+      }
+      return { ...provenance, trust: remaining.trust }
+    },
+    linked: (instance: TemplateInstanceRecord) =>
+      instance.detachedAt === undefined &&
+      instance.sourceUnavailableAt === undefined &&
+      instance.source.version !== null &&
+      releases.has(releaseKey(instance.source.definitionId, instance.source.version)) &&
+      packageOwnsRelease(pkg, instance.source.snapshot),
+  }
+}
+
 export interface TemplateRepository {
   listDefinitions(): Promise<TemplateDefinitionEnvelope[]>
   getDraft(id: string): Promise<TemplateDefinitionEnvelope | undefined>
@@ -86,10 +222,20 @@ export interface TemplateRepository {
    * id and removing one must not take the other's releases with it. A release
    * another package also carries stays, which is why the count comes back.
    */
-  removePackage(key: string): Promise<number>
+  removePackage(key: string, now: number): Promise<TemplatePackageRemoval>
+  backfillInstanceWorkspaces(projectId: string): Promise<number>
   listPackages(): Promise<StoredTemplatePackage[]>
-  putInstance(value: TemplateInstanceRecord): Promise<void>
+  putInstance(value: TemplateInstanceRecord, expected?: TemplateInstanceRecord): Promise<void>
+  modifyInstance(
+    id: string,
+    modify: (current: TemplateInstanceRecord) => TemplateInstanceRecord
+  ): Promise<TemplateInstanceRecord>
   getInstance(id: string): Promise<TemplateInstanceRecord | undefined>
+  markPluginInstancesUnavailable(
+    pluginId: string,
+    now: number,
+    expected?: TemplateInstanceRecord
+  ): Promise<number>
   /**
    * `scope` confines the read to one workspace, with unowned legacy rows
    * included so nothing disappears before the backfill runs. Omitting it reads
@@ -204,7 +350,7 @@ export class InMemoryTemplateRepository implements TemplateRepository {
         throw new Error(`Template release ${key} is immutable and already exists`)
       }
     }
-    this.packages.set(value.key, structuredClone(value))
+    this.packages.set(value.key, structuredClone(packageWithSources(value, definitions)))
     for (const definition of definitions) {
       this.releases.set(releaseKey(definition.id, definition.version!), structuredClone(definition))
     }
@@ -221,7 +367,11 @@ export class InMemoryTemplateRepository implements TemplateRepository {
     for (const identity of storedPackage.manifest.definitions) {
       const key = releaseKey(identity.id, identity.version)
       const definition = this.releases.get(key)
-      if (!definition) continue
+      if (
+        !definition ||
+        (definition.provenance.packageId && !packageOwnsRelease(storedPackage, definition))
+      )
+        continue
       this.releases.set(
         key,
         structuredClone({
@@ -232,24 +382,86 @@ export class InMemoryTemplateRepository implements TemplateRepository {
     }
   }
 
-  async removePackage(key: string): Promise<number> {
+  async removePackage(key: string, now = Date.now()): Promise<TemplatePackageRemoval> {
     const storedPackage = this.packages.get(key)
     if (!storedPackage) throw new Error(`Template package ${key} not found`)
+    const scope = packageRemovalScope(storedPackage, this.packages.values())
     this.packages.delete(key)
-    let removed = 0
+    let definitions = 0
     for (const identity of storedPackage.manifest.definitions) {
-      if (this.releases.delete(releaseKey(identity.id, identity.version))) removed += 1
+      const release = releaseKey(identity.id, identity.version)
+      const current = this.releases.get(release)
+      if (!current || !packageOwnsRelease(storedPackage, current)) continue
+      const provenance = scope.remainingSource(current)
+      if (provenance) this.releases.set(release, { ...current, provenance })
+      else {
+        this.releases.delete(release)
+        definitions++
+      }
     }
-    return removed
+    let instances = 0
+    for (const instance of this.instances.values()) {
+      if (!scope.linked(instance)) continue
+      instance.sourceUnavailableAt = now
+      instance.updatedAt = now
+      instances++
+    }
+    return { definitions, instances }
   }
 
-  async putInstance(value: TemplateInstanceRecord): Promise<void> {
-    this.instances.set(value.id, structuredClone(value))
+  async backfillInstanceWorkspaces(projectId: string): Promise<number> {
+    let count = 0
+    for (const instance of this.instances.values()) {
+      if (instance.projectId !== undefined) continue
+      instance.projectId = projectId
+      count++
+    }
+    return count
+  }
+
+  async putInstance(
+    value: TemplateInstanceRecord,
+    expected?: TemplateInstanceRecord
+  ): Promise<void> {
+    if (expected) {
+      await this.modifyInstance(value.id, (current) =>
+        resolveInstanceUpdate(current, expected, value)
+      )
+    } else {
+      this.instances.set(value.id, structuredClone(value))
+    }
+  }
+
+  async modifyInstance(
+    id: string,
+    modify: (current: TemplateInstanceRecord) => TemplateInstanceRecord
+  ): Promise<TemplateInstanceRecord> {
+    const current = this.instances.get(id)
+    if (!current) throw new Error(`Template instance ${id} changed during update`)
+    const next = modify(structuredClone(current))
+    this.instances.set(id, structuredClone(next))
+    return next
   }
 
   async getInstance(id: string): Promise<TemplateInstanceRecord | undefined> {
     const value = this.instances.get(id)
     return value ? structuredClone(value) : undefined
+  }
+
+  async markPluginInstancesUnavailable(
+    pluginId: string,
+    now: number,
+    expected?: TemplateInstanceRecord
+  ): Promise<number> {
+    let count = 0
+    const candidates = expected ? [this.instances.get(expected.id)] : this.instances.values()
+    for (const instance of candidates) {
+      if (!instance || !isLinkedPluginInstance(instance, pluginId, expected)) continue
+      instance.sourceUnavailableAt = now
+      instance.updatedAt = now
+      count++
+    }
+    return count
   }
 
   async listInstances(scope?: { projectId: string }): Promise<TemplateInstanceRecord[]> {

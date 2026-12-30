@@ -20,6 +20,9 @@
  * retry, dead-lettering and replay are per installation, not per event.
  */
 
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
+
 import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 import type { OutboundRecipientGrant } from "@cognia/agent-config-types/action-review"
 import type { BotEventEnvelopeV1, BotEventSource } from "@cognia/plugin-contract/types/bot/event"
@@ -259,6 +262,8 @@ export type BotDeliveryStatus =
   "pending" | "leased" | "running" | "parked" | "succeeded" | "failed" | "deadletter" | "dismissed"
 
 export interface BotEventDeliveryRow {
+  resourceKey?: string
+  resourceGroupKey?: string
   /** Explicit cancellation cannot be replayed or revived by a late engine. */
   cancelledAt?: number
   /** Resume grants retained work a fresh unsettled-retention window. */
@@ -415,4 +420,14 @@ export interface BotRunStepRow {
   attempt: number
   startedAt: number
   updatedAt: number
+}
+
+export function botDeliveryResourceKeys(installationId: string, id: string) {
+  const digest = (value: string) =>
+    bytesToHex(sha256(utf8ToBytes(JSON.stringify([installationId, value]))))
+  const delimiter = id.indexOf(":")
+  return {
+    resourceKey: digest(id),
+    ...(delimiter >= 0 ? { resourceGroupKey: digest(id.slice(0, delimiter + 1)) } : {}),
+  }
 }

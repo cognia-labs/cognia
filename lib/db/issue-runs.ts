@@ -36,7 +36,7 @@ import type {
 } from "@cognia/plugin-contract/types/issues/index"
 import { isActiveIssueRunStatus, isSyncActor } from "@cognia/plugin-contract/types/issues/index"
 import { awaitsVerdict, deliveredIssueRun } from "@/lib/issues/result-verdict"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
 import { appendIssueEvent } from "./issue-events"
 import { wakeupTrailActor } from "@/lib/issues/wakeups/actor"
 import { deliveryDigest, sameIssueArtifact } from "@/lib/issues/deliverables"
@@ -46,10 +46,8 @@ function newIssueRunId(): string {
 }
 
 /**
- * How long a claim may wait for its engine to accept the dispatch. A claim
- * still unbound after this was interrupted (the window closed mid-dispatch);
- * the reconciler settles it as failed instead of polling an engine item that
- * was never created.
+ * An unbound claim needs attention after this interval. A pending dispatch
+ * still owns its issue until its target is stopped or a person takes over.
  */
 export const ISSUE_RUN_DISPATCH_STALE_MS = 5 * 60_000
 
@@ -116,6 +114,7 @@ export interface ClaimIssueRunInput {
    * returns (`bindIssueRunDispatch`), so the claim itself is the lock.
    */
   targetId?: string
+  pendingDispatchId?: string
   targetRef?: Record<string, string>
   status?: Extract<IssueRunStatus, "queued" | "running">
   /** Test injection. */
@@ -133,6 +132,7 @@ export interface ClaimIssueRunInput {
  * already treats the issue as runtime-owned from here.
  */
 export async function claimIssueRun(input: ClaimIssueRunInput): Promise<IssueRun> {
+  const scope = captureDatabaseScope()
   const db = getDb()
   const now = input.now ?? Date.now()
   const row: IssueRun = {
@@ -142,6 +142,8 @@ export async function claimIssueRun(input: ClaimIssueRunInput): Promise<IssueRun
     adapterId: input.adapterId,
     kind: input.kind,
     targetId: input.targetId ?? "",
+    ...(input.pendingDispatchId &&
+      !input.targetId && { pendingDispatchId: input.pendingDispatchId }),
     ...(input.targetRef ? { targetRef: input.targetRef } : {}),
     status: input.status ?? "queued",
     by: input.by,
@@ -159,7 +161,9 @@ export async function claimIssueRun(input: ClaimIssueRunInput): Promise<IssueRun
     }
     const active = await activeRunOf(input.issueId)
     if (active) throw new IssueRunActiveError(input.issueId, active.id)
+    scope.assertActive()
     await db.issueRuns.add(row)
+    scope.assertActive()
     await appendIssueEvent({
       issueId: input.issueId,
       payload: {
@@ -169,6 +173,7 @@ export async function claimIssueRun(input: ClaimIssueRunInput): Promise<IssueRun
         by: input.wakeup ? wakeupTrailActor(input.wakeup.taskId) : input.by,
       },
     })
+    scope.assertActive()
   })
   return row
 }
@@ -196,6 +201,7 @@ export async function bindIssueRunDispatch(
       updatedAt: now,
       ...(statusBefore ? { statusBefore } : {}),
     }
+    delete next.pendingDispatchId
     if (dispatch.targetRef) next.targetRef = dispatch.targetRef
     else delete next.targetRef
     await db.issueRuns.put(next)
@@ -384,6 +390,9 @@ export async function markIssueRunStopUnconfirmed(
       ...existing,
       error: input.reason,
       stopUnconfirmed: {
+        id: existing.stopUnconfirmed
+          ? interruptionId(existing.stopUnconfirmed)
+          : crypto.randomUUID(),
         at: input.at,
         reason: input.reason,
         ...(input.failedPolls !== undefined ? { failedPolls: input.failedPolls } : {}),
@@ -536,6 +545,17 @@ export async function acceptIssueDeliverable(
   })
 }
 
+function interruptionId(stop: NonNullable<IssueRun["stopUnconfirmed"]>): string {
+  return stop.id ?? String(stop.at)
+}
+
+export function issueRunStopKey(
+  run: Pick<IssueRun, "id" | "targetId" | "stopUnconfirmed">
+): string | undefined {
+  const stop = run.stopUnconfirmed
+  return stop && JSON.stringify([run.id, run.targetId, interruptionId(stop)])
+}
+
 export type SettleIssueRunInput =
   | { status: "succeeded"; summary?: string; artifacts?: IssueRunArtifact[] }
   /**
@@ -560,8 +580,8 @@ export type SettleIssueRunInput =
       releaseRequestKey?: boolean
       by?: IssueActor
       takeover?: { by: IssueActor; reason: string; at: number }
-      /** Require `existing.stopUnconfirmed` inside the same transaction (zero TOCTOU, R1-M3). */
-      requireStopUnconfirmed?: true
+      /** Check the interruption and engine target in the settlement transaction. */
+      expectedStopKey?: string
     }
 
 /**
@@ -574,11 +594,17 @@ export async function settleIssueRun(
   input: SettleIssueRunInput,
   now = Date.now()
 ): Promise<IssueRun | undefined> {
+  const scope = captureDatabaseScope()
   const db = getDb()
   return db.transaction("rw", db.issueRuns, db.issueEvents, async () => {
     const existing = await db.issueRuns.get(id)
+    scope.assertActive()
     if (!existing || !isActiveIssueRunStatus(existing.status)) return undefined
-    if (input.status === "cancelled" && input.requireStopUnconfirmed && !existing.stopUnconfirmed) {
+    if (
+      input.status === "cancelled" &&
+      input.expectedStopKey !== undefined &&
+      input.expectedStopKey !== issueRunStopKey(existing)
+    ) {
       return undefined
     }
 
@@ -592,6 +618,7 @@ export async function settleIssueRun(
         issueId: existing.issueId,
         payload: { kind: "artifact_linked", label: artifact.label, href: artifact.href, runId: id },
       })
+      scope.assertActive()
     }
 
     const next: IssueRun = {
@@ -603,6 +630,7 @@ export async function settleIssueRun(
     }
     delete next.summary
     delete next.error
+    delete next.pendingDispatchId
     delete next.stopUnconfirmed
     if ("mode" in input) {
       next.summary = input.note
@@ -656,7 +684,9 @@ export async function settleIssueRun(
         },
       })
     }
+    scope.assertActive()
     await db.issueRuns.put(next)
+    scope.assertActive()
     return next
   })
 }
@@ -669,11 +699,14 @@ export async function settleIssueRun(
  * for the engine to take the cancel) before its issue can go. `deleteIssue`
  * and `deleteIssueProject` call this inside their own transaction.
  */
-export async function assertNoActiveIssueRuns(issueIds: readonly string[]): Promise<void> {
+export async function assertNoActiveIssueRuns(
+  issueIds: readonly string[],
+  db = getDb()
+): Promise<void> {
   if (issueIds.length === 0) return
   const wanted = new Set(issueIds)
-  const active = await getDb()
-    .issueRuns.where("status")
+  const active = await db.issueRuns
+    .where("status")
     .anyOf(ACTIVE_STATUSES)
     .filter((run) => wanted.has(run.issueId))
     .first()
@@ -689,9 +722,12 @@ export async function deleteIssueRuns(issueId: string): Promise<string[]> {
 }
 
 /** Cascade target for deleting a whole issue-project. Returns the ids it removed. */
-export async function deleteIssueRunsForIssues(issueIds: readonly string[]): Promise<string[]> {
+export async function deleteIssueRunsForIssues(
+  issueIds: readonly string[],
+  db = getDb()
+): Promise<string[]> {
   if (issueIds.length === 0) return []
-  const table = getDb().issueRuns
+  const table = db.issueRuns
   const ids = (await table
     .where("issueId")
     .anyOf([...issueIds])

@@ -109,6 +109,8 @@ describe("putMessageMedia", () => {
     await putMessageMedia(makeRow({ hash: "touch", lastUsedAt: 1_000 }))
     await putMessageMedia(makeRow({ hash: "imported", createdAt: 1, lastUsedAt: 1 }))
 
+    expect((await getDb().messageMedia.get("touch"))?.reclaimed).toBe(true)
+    expect((await getDb().messageMedia.get("imported"))?.reclaimed).toBeUndefined()
     for (const hash of ["touch", "imported"]) {
       const row = await getDb().messageMedia.get(hash)
       expect(row?.lastUsedAt).toBeGreaterThanOrEqual(before)
@@ -169,6 +171,7 @@ describe("reads", () => {
     expect((await getDb().messageMedia.get("h3"))!.lastUsedAt).toBe(1)
 
     expect((await claimMessageMedia("h3"))?.hash).toBe("h3")
+    expect((await getDb().messageMedia.get("h3"))?.reclaimed).toBe(true)
     expect(isMediaClaimed((await getDb().messageMedia.get("h3"))!)).toBe(true)
     await expect(claimMessageMedia("gone")).resolves.toBeUndefined()
   })

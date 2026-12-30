@@ -1100,12 +1100,20 @@ export async function cancelIntegrationActionJobsByPlugin(pluginId: string): Pro
   )
 }
 
+export function hasUnknownIntegrationWrite(job: IntegrationActionJob): boolean {
+  return (
+    job.remoteOutcome === "unknown" ||
+    (job.status === "running" && job.remoteWriteStartedAt !== null)
+  )
+}
+
 /** One durable winner, including retry due-time and crashed executor recovery. */
 export async function claimIntegrationActionJob(
   jobId: string,
   options: {
     owner: string
     leaseMs: number
+    canClaim?: (job: IntegrationActionJob) => boolean
     /** Whether running the job again finds an earlier write instead of repeating it. */
     looksUpEarlierWrite?: (job: IntegrationActionJob, now: number) => boolean
   },
@@ -1119,9 +1127,7 @@ export async function claimIntegrationActionJob(
       const job = await db.integrationActionJobs.get(jobId)
       if (!job) throw new Error(`Integration action job "${jobId}" was not found`)
       const at = new Date(now).toISOString()
-      const unknownWrite =
-        job.remoteOutcome === "unknown" ||
-        (job.status === "running" && job.remoteWriteStartedAt !== null)
+      const unknownWrite = hasUnknownIntegrationWrite(job)
       const settleable = unknownWrite && options.looksUpEarlierWrite?.(job, now)
       if (job.status === "running") {
         if (job.claimLeaseExpiresAt && job.claimLeaseExpiresAt > at) return undefined
@@ -1147,6 +1153,7 @@ export async function claimIntegrationActionJob(
         await updateIntegrationActionJob(jobId, { status: "failed", nextAttemptAt: undefined })
         return undefined
       }
+      if (options.canClaim && !options.canClaim(job)) return undefined
       const claimed: IntegrationActionJob = {
         ...job,
         status: "running",
@@ -1161,6 +1168,10 @@ export async function claimIntegrationActionJob(
         updatedAt: at,
       }
       await db.integrationActionJobs.put(claimed)
+      if (options.canClaim && !options.canClaim(job)) {
+        await db.integrationActionJobs.put(job)
+        return undefined
+      }
       return claimed
     }
   )
@@ -1201,10 +1212,13 @@ export async function wakeIntegrationActionJobs(accountIds: string[], now = nowI
 }
 
 export async function listIntegrationActionJobAccounts(
-  jobIds: string[]
+  jobIds: string[],
+  include?: (job: IntegrationActionJob) => boolean
 ): Promise<{ id: string; accountId: string }[]> {
   const rows = await getDb().integrationActionJobs.bulkGet(jobIds)
-  return rows.flatMap((row) => (row ? [{ id: row.id, accountId: row.accountId }] : []))
+  return rows.flatMap((row) =>
+    row && (!include || include(row)) ? [{ id: row.id, accountId: row.accountId }] : []
+  )
 }
 
 const OPEN_JOB_STATUSES: IntegrationActionJob["status"][] = [

@@ -252,6 +252,61 @@ describe("listMcpServers / listEnabledMcpServers / getMcpServer", () => {
     expect(enabled.map((s) => s.name)).toEqual(["on"])
   })
 
+  it("applies managed service pauses without changing ordinary or disabled servers", async () => {
+    const db = getDb()
+    const owner = {
+      pluginId: "project",
+      serviceId: "document",
+      providerId: "local",
+      contributionId: "preset",
+      sourceVersion: "1",
+      specFingerprint: "fp",
+    }
+    const managed = await createReviewed({
+      name: "managed",
+      transport: "stdio",
+      config: { command: "x" },
+      enabled: true,
+      managedBy: owner,
+    })
+    const ordinary = await createReviewed({
+      name: "ordinary",
+      transport: "stdio",
+      config: { command: "y" },
+      enabled: true,
+    })
+    await createReviewed({
+      name: "off",
+      transport: "stdio",
+      config: { command: "z" },
+      enabled: false,
+    })
+    const enabled = async () =>
+      (await listEnabledMcpServers({ workspaceScoped: false })).map((row) => row.id).sort()
+    const id = "plugin:project:document:local:account"
+    await db.serviceConnections.put({
+      id,
+      pluginId: owner.pluginId,
+      serviceId: owner.serviceId,
+      providerId: owner.providerId,
+      status: "suspended",
+      runtimeTargetId: "local",
+      providerFingerprint: "fp",
+      providerRef: { kind: "mcp", serverId: managed.id },
+      enabledSurfaces: ["chat"],
+      createdAt: "",
+      updatedAt: "",
+    })
+    expect(await enabled()).toEqual([ordinary.id])
+    await db.serviceConnections.update(id, { status: "pending" })
+    expect(await enabled()).toEqual([ordinary.id, managed.id].sort())
+    await db.serviceConnections.update(id, { providerFingerprint: "stale" })
+    expect(await enabled()).toEqual([ordinary.id])
+    await db.serviceConnections.delete(id)
+    expect(await enabled()).toEqual([ordinary.id])
+    expect(await getMcpServer(managed.id)).toMatchObject({ enabled: true })
+  })
+
   describe("workspace capability overlay", () => {
     async function workspace(id: string, capabilityOverlay?: Record<string, unknown>) {
       await getDb().projects.put({

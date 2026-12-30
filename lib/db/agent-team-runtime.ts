@@ -56,7 +56,7 @@ import {
 } from "@cognia/agent-orchestration/rules"
 import type { TeamRunStore } from "@cognia/agent-orchestration/store"
 import { sumRunUsage } from "@cognia/agent-orchestration/usage"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
 import { appendRunEventInsideTransaction, type AppendRunEventInput } from "./execution-runs"
 
 // The persistence rules (compare-and-set, dispatch lease, monotonic trajectory,
@@ -758,7 +758,10 @@ export async function putAgentTeamContent(
 }
 
 /** Delete task-owned agent history before removing its only durable reference. */
-export async function purgeManagedChildSessions(children: AgentTeamChildRun[]): Promise<void> {
+export async function purgeManagedChildSessions(
+  children: AgentTeamChildRun[],
+  scope = captureDatabaseScope()
+): Promise<void> {
   const sessions = children.flatMap((child) =>
     child.sessionId?.startsWith("cognia-gateway:") ? [child.sessionId] : []
   )
@@ -768,13 +771,18 @@ export async function purgeManagedChildSessions(children: AgentTeamChildRun[]): 
     import("@/lib/ai/agent/external/agent-transport"),
   ])
   const tasks = new Set(sessions.map((sessionId) => parseGatewaySessionId(sessionId)!.taskId))
-  for (const taskId of tasks) await agentInvoke("external_agent_delete_gateway_task", { taskId })
+  for (const taskId of tasks) {
+    scope.assertActive()
+    await agentInvoke("external_agent_delete_gateway_task", { taskId })
+  }
 }
 
 export async function purgeAgentTeamRun(runId: string): Promise<void> {
+  const scope = captureDatabaseScope()
   const db = getDb()
   const children = await db.agentTeamChildRuns.where("runId").equals(runId).toArray()
-  await purgeManagedChildSessions(children)
+  await purgeManagedChildSessions(children, scope)
+  scope.assertActive()
   await purgeAgentTeamRunRows(runId, db, new Set(children.map((child) => child.sessionId)))
 }
 
@@ -857,6 +865,7 @@ async function purgeAgentTeamRunRows(
 }
 
 export async function purgeAgentTeam(teamId: string): Promise<void> {
+  const scope = captureDatabaseScope()
   const db = getDb()
   const runIds = (await db.agentTeamRuns.where("teamId").equals(teamId).toArray()).map(
     (run) => run.id
@@ -864,7 +873,8 @@ export async function purgeAgentTeam(teamId: string): Promise<void> {
   const children = runIds.length
     ? await db.agentTeamChildRuns.where("runId").anyOf(runIds).toArray()
     : []
-  await purgeManagedChildSessions(children)
+  await purgeManagedChildSessions(children, scope)
+  scope.assertActive()
   const cleanedSessionLinks = new Set(children.map((child) => child.sessionId))
   for (const runId of runIds) await purgeAgentTeamRunRows(runId, db, cleanedSessionLinks)
 }

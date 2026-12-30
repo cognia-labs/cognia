@@ -15,7 +15,12 @@ jest.mock("@/lib/issues/wakeups/bridge", () => ({
   relayChildDepartures: (...args: unknown[]) => mockRelayChildDepartures(...args),
 }))
 
-import { getDb } from "./schema"
+import Dexie from "dexie"
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { allocateIssueNumber } from "./issue-counters"
 import { addIssueBlocker, createIssue, getIssue, getIssueByIdentifier } from "./issues"
@@ -621,6 +626,25 @@ describe("deleteIssueDataForWorkspace", () => {
     expect(await db.scheduledTasks.get("elsewhere")).toBeDefined()
   })
 
+  it.each(["detach", "delete-data"] as const)(
+    "retains the settled %s decision across final row retries",
+    async (mode) => {
+      const { metadataWithRemovalMarker } = await import("@/lib/workspace/workspace-removal")
+      const db = getDb()
+      const marker = { mode, startedAt: 1, done: ["contents" as const], schedules: [], residue: [] }
+      await db.projects.put({
+        id: "w1",
+        metadata: metadataWithRemovalMarker({}, marker),
+        updatedAt: 7,
+      } as never)
+      await deleteIssueDataForWorkspace("w1", { deleteProjectRow: true })
+      const receipt = await db.syncTombstones.get(["projects", "w1"])
+      expect(receipt).toMatchObject({ projectRemovalMode: mode })
+      await deleteIssueDataForWorkspace("w1", { deleteProjectRow: true })
+      expect(await db.syncTombstones.get(["projects", "w1"])).toEqual(receipt)
+    }
+  )
+
   it("keeps the project when only its tracker is being removed", async () => {
     const db = getDb()
     await db.projects.put({ id: "w1" } as never)
@@ -630,6 +654,41 @@ describe("deleteIssueDataForWorkspace", () => {
     await deleteIssueDataForWorkspace("w1", { deleteProjectRow: true })
     expect(await db.projects.get("w1")).toBeUndefined()
     expect(await db.syncTombstones.get(["projects", "w1"])).toBeDefined()
+  })
+
+  it("rolls back an empty workspace and its tombstone on a Host change during deletion", async () => {
+    const db = getDb()
+    await db.projects.put({ id: "empty" } as never)
+    const changeHost = () => setActiveRuntimeTargetContext("acct_local", "new-host")
+    db.projects.hook("deleting", changeHost)
+    try {
+      await expect(
+        deleteIssueDataForWorkspace("empty", { deleteProjectRow: true })
+      ).rejects.toMatchObject({ code: "workspace_changed_during_removal" })
+      expect(await db.projects.get("empty")).toBeDefined()
+      expect(await db.syncTombstones.get(["projects", "empty"])).toBeUndefined()
+    } finally {
+      db.projects.hook("deleting").unsubscribe(changeHost)
+      clearActiveRuntimeTargetContext()
+    }
+  })
+
+  it("does not dispatch wakeups for a different account after the workspace commit", async () => {
+    await seedWorkspace("w1", "AAA")
+    const db = getDb()
+    mockCascadeDeleteIssueWakeups.mockClear()
+    const leave = () => {
+      Dexie.currentTransaction!.on("complete", () => activateAccountDatabase("other-issue-account"))
+    }
+    db.issues.hook("deleting", leave)
+    try {
+      await deleteIssueDataForWorkspace("w1", { deleteProjectRow: true })
+      await settle()
+      expect(mockCascadeDeleteIssueWakeups).not.toHaveBeenCalled()
+    } finally {
+      db.issues.hook("deleting").unsubscribe(leave)
+      clearAccountDatabaseSelection()
+    }
   })
 
   it("takes every container, issue and trail row in the workspace", async () => {

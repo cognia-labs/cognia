@@ -8,6 +8,14 @@
  */
 
 const DEFAULT_WAIT_MS = 5_000
+// A retired WebKit task can still see the next page through globalThis.
+const ownerDocument = globalThis.document
+
+function assertLockOwner(options: NamedLockOptions): void {
+  if (ownerDocument && ownerDocument !== globalThis.document) {
+    throw lockError(options, "The document that requested this lock was replaced.")
+  }
+}
 
 /** Base error thrown when a named lock cannot be acquired or verified. */
 export class NamedLockError extends Error {
@@ -27,6 +35,8 @@ export class NamedLockUnavailable extends NamedLockError {
 
 /** Configuration controlling lock transport, contention behavior, and wait timeout. */
 export interface NamedLockOptions {
+  /** Concurrent readers may share a Web Lock. Other transports serialize them. */
+  shared?: true
   /** Try once without waiting behind an existing holder. */
   ifAvailable?: true
   /** Explicit process-local mode for the headless Host; never auto-selected for browsers. */
@@ -34,8 +44,8 @@ export interface NamedLockOptions {
   databaseName?: string
   storeName?: string
   stores?: readonly string[]
-  /** Legacy callers may deliberately serialize an entire store. */
-  isolateByName?: boolean
+  /** Separate databases by default. A shared store can reserve the whole store (false) or just the requested name. */
+  isolateByName?: boolean | "reservation"
   /** Preserve the old Logto fallback for injected, already process-local stores. */
   inProcessFallback?: "unserialized"
   /** Compatibility wrapper error type. */
@@ -47,22 +57,36 @@ export interface NamedLockOptions {
 }
 
 /**
- * Acquire an exclusive lock identified by `name`, run `task`, and release the lock when done.
+ * Acquire a lock identified by `name`, run `task`, and release the lock when done.
  * The callback receives `assertHeld()` so long-running steps can verify the lock is still valid.
  */
 export async function withNamedLock<T>(
   name: string,
-  task: (assertHeld: () => void) => Promise<T>,
+  run: (assertHeld: () => void) => Promise<T>,
   options: NamedLockOptions = {}
 ): Promise<T> {
+  assertLockOwner(options)
+  const task = (held: () => void) => {
+    assertLockOwner(options)
+    return run(() => {
+      assertLockOwner(options)
+      held()
+    })
+  }
   if (options.mode === "in-process") return inProcessLock(name, task, options)
   const locks = options.locks === undefined ? globalThis.navigator?.locks : options.locks
   if (locks && options.mode !== "indexeddb") {
     if (options.ifAvailable)
-      return locks.request(name, { ifAvailable: true }, (lock) => {
-        if (!lock) throw new NamedLockUnavailable()
-        return guardedTask(task, options)
-      }) as Promise<T>
+      return locks.request(
+        name,
+        { ifAvailable: true, ...(options.shared && { mode: "shared" as const }) },
+        (lock) => {
+          if (!lock) throw new NamedLockUnavailable()
+          return guardedTask(task, options)
+        }
+      ) as Promise<T>
+    if (options.shared)
+      return locks.request(name, { mode: "shared" }, () => guardedTask(task, options)) as Promise<T>
     return locks.request(name, () => guardedTask(task, options)) as Promise<T>
   }
   if (typeof indexedDB === "undefined") {
@@ -77,7 +101,7 @@ export async function withNamedLock<T>(
 
 function lockDatabaseName(name: string, options: NamedLockOptions): string {
   const base = options.databaseName ?? "cognia-named-locks"
-  return options.isolateByName === false ? base : `${base}:${encodeURIComponent(name)}`
+  return (options.isolateByName ?? true) === true ? `${base}:${encodeURIComponent(name)}` : base
 }
 
 /** Short transactions expose contention without timing a queued work request. */
@@ -94,8 +118,7 @@ function updateIndexedDbReservation(
       const db = request.result
       const tx = db.transaction("holders", "readwrite")
       const store = tx.objectStore("holders")
-      // Legacy callers serialize a whole store, regardless of the key's name.
-      const key = options.storeName ?? "locks"
+      const key = options.isolateByName === "reservation" ? name : (options.storeName ?? "locks")
       let previous: string | undefined
       const read = store.get(key)
       read.onsuccess = () => {
@@ -191,9 +214,8 @@ async function guardedTask<T>(
  * IndexedDB serializes readwrite transactions across windows. Keep a harmless
  * request pending until the async work settles, then let the transaction finish.
  * There is no expiring lease: a slow holder is never replaced while it can write.
- * Each name has its own database/transaction domain: IndexedDB locks stores,
- * not individual keys. A transaction on one lineage must not stall another.
- * Legacy Logto opts into its original database and auth/refresh store split.
+ * IndexedDB locks stores. When callers share a fixed set of stores, unrelated
+ * names can wait for the same store without signalling duplicate requests.
  */
 function indexedDbLock<T>(
   name: string,

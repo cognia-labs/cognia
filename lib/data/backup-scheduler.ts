@@ -7,8 +7,15 @@
  * periodic remote-newer notification remain single-source.
  */
 
-import { listBackupDestinations, dispatchBackupDestination } from "./destinations"
-import { runRemoteBackupSyncNow } from "./destinations/sync-now"
+import {
+  backupRetentionCount,
+  readBackupInterval,
+  BackupIntervalChanged,
+  type IntervalBackupPermit,
+} from "./backup-interval"
+import { scheduledDestinationPermit, listBackupDestinations } from "./destinations"
+import type { BackupDestination } from "@/types/scheduler"
+import { recordBackupReceipt, runRemoteBackupSyncNow } from "./destinations/sync-now"
 import {
   buildBackupPackage,
   defaultExportFileName,
@@ -20,17 +27,12 @@ import {
   scheduledBackupCompletedAt,
   shouldRunScheduledBackup,
 } from "@/lib/data/scheduler"
-import { encryptSnapshotBody, webdavSnapshotName } from "@/lib/data/destinations/webdav"
-import { appendBackupHistory } from "@/lib/db/backup-history"
+import { encryptSnapshotBody } from "@/lib/data/destinations/webdav"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { getDb } from "@/lib/db/schema"
 import { sha256Hex } from "./crypto"
 import { normalizedBackupPath, withBackupLock } from "./backup-write-lock"
-import {
-  getSyncPassphrase,
-  hasSyncPassphrase,
-  loadPersistedSyncPassphrase,
-} from "@/lib/webdav/passphrase-cache"
+import { loadPersistedSyncPassphrase } from "@/lib/webdav/passphrase-cache"
 import { notifyIfRemoteNewer } from "@/lib/webdav/remote-newer-notify"
 import type { BackupPackageV3, ExportOptions } from "@/lib/data/types"
 import { attachPortableRetrievalKeys } from "@/lib/data/retrieval-key-backup"
@@ -45,7 +47,8 @@ export interface BackupFilesystem {
   writeStream?(
     path: string,
     source: AsyncIterable<Uint8Array>,
-    assertActive?: () => void
+    assertActive?: () => void,
+    beforePublish?: () => Promise<void>
   ): Promise<number>
   writeTextFile(path: string, contents: string): Promise<void>
   readDirNames(path: string): Promise<string[]>
@@ -60,7 +63,8 @@ export async function writeEncryptedLocalBackup(
   target: string,
   options: ExportOptions,
   passphrase: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  intervalPermit?: IntervalBackupPermit
 ): Promise<{
   sizeBytes: number
   deviceId?: string
@@ -73,8 +77,15 @@ export async function writeEncryptedLocalBackup(
       signal?.throwIfAborted()
       if (getDb() !== db) throw new Error("backup_owner_changed")
     }
+    const beforePublish = intervalPermit
+      ? async () => {
+          await readBackupInterval(intervalPermit)
+          assertCurrent()
+        }
+      : undefined
     assertCurrent()
     if (filesystem.writeStream) {
+      await beforePublish?.()
       let device: { id?: string; label?: string } | undefined
       async function* source() {
         let first = true
@@ -89,7 +100,7 @@ export async function writeEncryptedLocalBackup(
         }
         assertCurrent()
       }
-      const sizeBytes = await filesystem.writeStream(target, source(), assertCurrent)
+      const sizeBytes = await filesystem.writeStream(target, source(), assertCurrent, beforePublish)
       assertCurrent()
       return { sizeBytes, deviceId: device?.id, deviceLabel: device?.label }
     }
@@ -98,6 +109,7 @@ export async function writeEncryptedLocalBackup(
     const basePackage = await buildBackupPackage(options)
     const pkg = await attachPortableRetrievalKeys(basePackage, passphrase)
     const body = await encryptSnapshotBody(serializePackage(pkg), pkg, passphrase)
+    await beforePublish?.()
     assertCurrent()
     await filesystem.writeTextFile(target, body)
     assertCurrent()
@@ -122,6 +134,7 @@ export interface ScheduledBackupOptions {
   filesystem: BackupFilesystem | null
   messages: ScheduledBackupMessages
   now?: () => Date
+  signal?: AbortSignal
   /**
    * This device's per-install id (`getDeviceId`, `lib/device/device-identity.ts`),
    * which names the backup's owner when `filesystem` names no installation.
@@ -130,8 +143,18 @@ export interface ScheduledBackupOptions {
   deviceId?: () => Promise<string | null>
 }
 
-/** One complete interval-scheduler iteration. */
+export type BackupTickOutcome =
+  | { status: "completed"; unrecorded?: BackupDestination[] }
+  | { status: "skipped"; reason: "disabled" | "not-due" | "changed" }
+  | { status: "failed"; reason: string }
+
 export async function runScheduledBackupOnce(opts: ScheduledBackupOptions): Promise<boolean> {
+  return (await runScheduledBackupDetailed(opts)).status === "completed"
+}
+
+export async function runScheduledBackupDetailed(
+  opts: ScheduledBackupOptions
+): Promise<BackupTickOutcome> {
   const db = getDb()
   return withBackupLock(`interval:${db.name}`, () => runIntervalBackup(opts, db))
 }
@@ -139,14 +162,17 @@ export async function runScheduledBackupOnce(opts: ScheduledBackupOptions): Prom
 async function runIntervalBackup(
   opts: ScheduledBackupOptions,
   db: ReturnType<typeof getDb>
-): Promise<boolean> {
+): Promise<BackupTickOutcome> {
   const assertActive = () => {
+    opts.signal?.throwIfAborted()
     if (getDb() !== db) throw new Error("backup_owner_changed")
   }
   assertActive()
+  const destinations = listBackupDestinations()
   const settings = await getSettings({ db, assertActive })
+  assertActive()
   const config = settings.backupAutoSchedule
-  if (!config?.enabled) return false
+  if (!config?.enabled) return { status: "skipped", reason: "disabled" }
   const passphrase = await getDefaultBackupPassphrase()
   assertActive()
   // The random host auto-key makes imported progress from another host ineligible.
@@ -154,6 +180,12 @@ async function runIntervalBackup(
   const scope = passphrase ? await sha256Hex(`${db.name}:${passphrase}`) : undefined
   assertActive()
   const directoryIdentity = normalizedBackupPath(config.dirPath ?? "")
+  const stillScheduled = (current: typeof settings) => {
+    const policy = current.backupAutoSchedule
+    return (
+      policy?.enabled === true && normalizedBackupPath(policy.dirPath ?? "") === directoryIdentity
+    )
+  }
   const prior = config.lastLocalRun
   const now = opts.now?.().getTime() ?? Date.now()
   const lastSuccessAt =
@@ -171,17 +203,17 @@ async function runIntervalBackup(
       now,
     })
   ) {
-    return false
+    return { status: "skipped", reason: "not-due" }
   }
   if (!opts.filesystem || !config.dirPath) {
-    await appendBackupHistory({
+    await recordBackupReceipt({
       completedAt: Date.now(),
       type: "scheduled",
       success: false,
       encryption: "auto-key",
       errorMessage: opts.messages.missingDestination,
     })
-    return false
+    return { status: "failed", reason: opts.messages.missingDestination }
   }
 
   try {
@@ -204,7 +236,9 @@ async function runIntervalBackup(
       opts.filesystem,
       target,
       { includeSessions: true, includeApiKey: false },
-      passphrase
+      passphrase,
+      opts.signal,
+      stillScheduled
     )
     assertActive()
     const completedAt = opts.now?.().getTime() ?? Date.now()
@@ -213,7 +247,7 @@ async function runIntervalBackup(
     try {
       await saveSettings(
         (current) =>
-          current.backupAutoSchedule
+          current.backupAutoSchedule && stillScheduled(current)
             ? {
                 backupAutoSchedule: {
                   ...current.backupAutoSchedule,
@@ -234,29 +268,17 @@ async function runIntervalBackup(
       // A metadata failure cannot undo a committed file; the next tick retries.
     }
 
-    // Re-read current retention and remote-sync settings after the async write
-    // so destructive pruning never acts on a stale schedule disabled, retargeted,
-    // or raised while the backup was in flight.
-    let latestSettings = settings
-    try {
-      latestSettings = await getSettings({ db, assertActive })
-    } catch {
+    const readPolicy = async () => {
+      const current = await getSettings({ db, assertActive }).catch(() => undefined)
       assertActive()
-      // If preferences cannot be re-read, skip destructive pruning rather than
-      // acting on potentially stale retention limits.
-      latestSettings = {
-        ...settings,
-        backupAutoSchedule: undefined,
-      }
+      return current && stillScheduled(current) ? current : undefined
     }
-    const latestConfig = latestSettings.backupAutoSchedule
-    const canPruneDirectory =
-      latestConfig?.enabled === true &&
-      normalizedBackupPath(latestConfig.dirPath ?? "") === directoryIdentity
-
-    if (canPruneDirectory) {
+    const latestSettings = await readPolicy()
+    const latestConfig = latestSettings?.backupAutoSchedule
+    const retainCount = latestSettings && backupRetentionCount(latestSettings)
+    if (latestConfig && retainCount !== undefined) {
       try {
-        const names = await opts.filesystem.readDirNames(latestConfig.dirPath!)
+        const names = await opts.filesystem.readDirNames(config.dirPath)
         assertActive()
         const maxTotalBytes =
           typeof latestConfig.maxTotalMb === "number" &&
@@ -290,12 +312,19 @@ async function runIntervalBackup(
                   }
                 })
               ),
-              latestConfig.retainCount,
+              retainCount,
               target,
               maxTotalBytes
             )
-          : pruneScheduledBackups(rawCandidates, latestConfig.retainCount, target)
+          : pruneScheduledBackups(rawCandidates, retainCount, target)
         for (const candidate of toRemove) {
+          const current = (await readPolicy())?.backupAutoSchedule
+          if (
+            !current ||
+            current.retainCount !== retainCount ||
+            current.maxTotalMb !== latestConfig.maxTotalMb
+          )
+            break
           try {
             assertActive()
             await opts.filesystem.remove(candidate.name)
@@ -309,7 +338,8 @@ async function runIntervalBackup(
     }
 
     assertActive()
-    await appendBackupHistory({
+    const unrecorded: BackupDestination[] = []
+    const recorded = await recordBackupReceipt({
       completedAt,
       type: "scheduled",
       success: true,
@@ -322,34 +352,49 @@ async function runIntervalBackup(
       producer: "interval",
     })
 
+    if (!recorded) unrecorded.push("local")
     assertActive()
-    let sharedBasePackage: BackupPackageV3 | undefined = written.basePackage
-    for (const entry of listBackupDestinations()) {
+    let sharedBasePackage = written.basePackage
+    for (const entry of destinations) {
+      if (!latestSettings) break
+      if (!entry.pluginId && !entry.intervalEnabled?.(latestSettings, settings)) continue
+      const current = await readPolicy()
+      if (!current) break
+      const intervalPermit = scheduledDestinationPermit(entry, settings, stillScheduled)
+      if (!intervalPermit(current)) continue
+      const outcome = await runRemoteBackupSyncNow(
+        entry.id as Parameters<typeof runRemoteBackupSyncNow>[0],
+        "",
+        {
+          intervalPermit,
+          signal: opts.signal,
+          historyType: "scheduled",
+          producer: "interval",
+          basePackage: sharedBasePackage,
+          onBasePackageBuilt: (pkg) => {
+            sharedBasePackage ??= pkg
+          },
+          assertActive,
+          missingPassphraseMessage: opts.messages.syncPassphraseLocked,
+        }
+      )
       assertActive()
-      if (entry.intervalEnabled && !entry.intervalEnabled(latestSettings)) continue
-      await runRemoteBackupSyncNow(entry.id as Parameters<typeof runRemoteBackupSyncNow>[0], "", {
-        historyType: "scheduled",
-        producer: "interval",
-        basePackage: sharedBasePackage,
-        onBasePackageBuilt: (pkg) => {
-          sharedBasePackage ??= pkg
-        },
-        assertActive,
-        missingPassphraseMessage: opts.messages.syncPassphraseLocked,
-      })
+      if (outcome.receiptUnknown) unrecorded.push(entry.id)
     }
 
-    return true
+    return { status: "completed", ...(unrecorded.length && { unrecorded }) }
   } catch (error) {
     assertActive()
-    await appendBackupHistory({
+    if (error instanceof BackupIntervalChanged) return { status: "skipped", reason: "changed" }
+    const reason = error instanceof Error ? error.message : String(error)
+    await recordBackupReceipt({
       completedAt: Date.now(),
       type: "scheduled",
       success: false,
       encryption: "auto-key",
-      errorMessage: error instanceof Error ? error.message : String(error),
+      errorMessage: reason,
     })
-    return false
+    return { status: "failed", reason }
   }
 }
 
@@ -362,65 +407,13 @@ export async function maybeUploadToWebDav(
 ): Promise<void> {
   assertActive()
   if (!enabled) return
-  if (!hasSyncPassphrase()) {
-    assertActive()
-    await appendBackupHistory({
-      completedAt: Date.now(),
-      type: "scheduled",
-      destination: "webdav",
-      producer: "interval",
-      success: false,
-      encryption: "passphrase",
-      errorMessage: messages.syncPassphraseLocked,
-    })
-    return
-  }
-  try {
-    const syncPassphrase = getSyncPassphrase() as string
-    const portablePackage = await attachPortableRetrievalKeys(pkg, syncPassphrase)
-    const plaintext = serializePackage(portablePackage)
-    const body = await encryptSnapshotBody(plaintext, portablePackage, syncPassphrase)
-    const filename = webdavSnapshotName(
-      portablePackage.manifest.exportedAt,
-      portablePackage.manifest.device?.id
-    )
-    assertActive()
-    const result = await dispatchBackupDestination(
-      "webdav",
-      body,
-      {
-        filename,
-        exportedAt: portablePackage.manifest.exportedAt,
-        sizeBytes: body.length,
-      },
-      assertActive
-    )
-    assertActive()
-    await appendBackupHistory({
-      completedAt: Date.now(),
-      type: "scheduled",
-      destination: "webdav",
-      producer: "interval",
-      success: result.ok,
-      encryption: "passphrase",
-      sizeBytes: result.ok ? body.length : undefined,
-      filename: result.ok ? filename : undefined,
-      errorMessage: result.ok ? undefined : result.error,
-      deviceId: portablePackage.manifest.device?.id,
-      deviceLabel: portablePackage.manifest.device?.label,
-    })
-  } catch (error) {
-    assertActive()
-    await appendBackupHistory({
-      completedAt: Date.now(),
-      type: "scheduled",
-      destination: "webdav",
-      producer: "interval",
-      success: false,
-      encryption: "passphrase",
-      errorMessage: error instanceof Error ? error.message : String(error),
-    })
-  }
+  await runRemoteBackupSyncNow("webdav", "", {
+    basePackage: pkg,
+    producer: "interval",
+    historyType: "scheduled",
+    missingPassphraseMessage: messages.syncPassphraseLocked,
+    assertActive,
+  })
 }
 
 export interface BackupSchedulerLoopOptions extends ScheduledBackupOptions {
@@ -430,15 +423,26 @@ export interface BackupSchedulerLoopOptions extends ScheduledBackupOptions {
 
 /** Start the initial + periodic backup/WebDAV check and return its teardown. */
 export function startBackupScheduler(opts: BackupSchedulerLoopOptions): () => void {
-  let stopped = false
+  const controller = new AbortController()
+  const { signal } = controller
+  let running = false
   const tick = async (): Promise<void> => {
+    if (running || signal.aborted) return
+    running = true
+    const db = getDb()
     try {
       await loadPersistedSyncPassphrase()
-      await runScheduledBackupOnce(opts)
-      if (stopped) return
+      if (signal.aborted || getDb() !== db) return
+      const outcome = await runScheduledBackupDetailed({ ...opts, signal })
+      if (signal.aborted || getDb() !== db) return
+      if (outcome.status === "completed" && outcome.unrecorded?.length)
+        opts.log?.("warn", "backup_receipt_unrecorded")
       await notifyIfRemoteNewer({ title: opts.messages.newerTitle, body: opts.messages.newerBody })
     } catch (error) {
-      opts.log?.("warn", error instanceof Error ? error.message : String(error))
+      if (!signal.aborted)
+        opts.log?.("warn", error instanceof Error ? error.message : String(error))
+    } finally {
+      running = false
     }
   }
 
@@ -448,7 +452,7 @@ export function startBackupScheduler(opts: BackupSchedulerLoopOptions): () => vo
     opts.intervalMs ?? BACKUP_CHECK_INTERVAL_MS
   )
   return () => {
-    stopped = true
+    controller.abort()
     globalThis.clearInterval(handle)
   }
 }

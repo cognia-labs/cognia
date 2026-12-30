@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
+import { botDeliveryResourceKeys } from "./bot-types"
 import { installBot, getBotInstallation } from "./bot-installations"
 import { __resetDbForTesting, getDb } from "./schema"
 import { projectBotInstallationRow } from "@/lib/sync/desktop-sync-source"
@@ -160,4 +161,16 @@ test("installation intent metadata persists locally and stays outside the compan
   const projection = projectBotInstallationRow(row)
   expect(projection).toMatchObject({ id: row.id, syncedFromHost: true })
   expect(projection).not.toHaveProperty("installOperationFingerprint")
+})
+
+it("separates installation and resource lookup values without storing event text", () => {
+  const first = botDeliveryResourceKeys("a", "thread#7:issue:2")
+  const next = botDeliveryResourceKeys("a", "thread#7:review:3")
+  expect(first.resourceKey).not.toEqual(next.resourceKey)
+  expect(first.resourceGroupKey).toEqual(next.resourceGroupKey)
+  expect(first.resourceGroupKey).not.toEqual(
+    botDeliveryResourceKeys("b", "thread#7:issue:2").resourceGroupKey
+  )
+  expect(JSON.stringify(first)).not.toContain("thread")
+  expect(botDeliveryResourceKeys("a", "flat")).not.toHaveProperty("resourceGroupKey")
 })

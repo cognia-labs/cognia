@@ -14,9 +14,14 @@ import { getSettings } from "@/lib/db/settings"
 import { makeWebDavClient } from "@/lib/webdav/config"
 import { tagOfKnownContent } from "@/lib/webdav/content-tag"
 import { isStrongEntityTag, sameEntityTag } from "@/lib/webdav/entity-tag"
-import { WebDavAuthError, WebDavConflictError } from "@/lib/webdav/errors"
+import { WebDavAuthError, WebDavConflictError, WebDavError } from "@/lib/webdav/errors"
 import { backupOwner } from "@/lib/data/backup-owner"
 import { encryptBackupPackage } from "@/lib/data/crypto"
+import {
+  applyBackupRetention,
+  readBackupInterval,
+  type IntervalBackupPermit,
+} from "@/lib/data/backup-interval"
 import { loggers } from "@cognia/logging"
 import type { BackupPackageV3 } from "@/lib/data/types"
 
@@ -26,7 +31,6 @@ export const LATEST_POINTER = "latest.enc.cbk"
 export const SNAPSHOT_RE = /^cognia-backup-.*\.enc\.cbk$/
 const OWNED_SNAPSHOT_RE =
   /^cognia-backup-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)-owner-([a-f0-9]{64})\.enc\.cbk$/
-const DEFAULT_RETAIN = 5
 
 export interface SnapshotMeta {
   /** Name of the remote file, from `webdavSnapshotName`. */
@@ -37,11 +41,13 @@ export interface SnapshotMeta {
 }
 
 export type WebDavUploadResult =
-  { ok: true; remotePath: string; etag?: string } | { ok: false; error: string; conflict?: boolean }
+  | { ok: true; remotePath: string; etag?: string }
+  | { ok: false; error: string; conflict?: boolean; uploadUncertain?: true }
 
 export interface WebDavUploadOptions {
   /** Skip the ETag pre-check and overwrite `latest.enc.cbk` unconditionally. */
   forceOverwrite?: boolean
+  intervalPermit?: IntervalBackupPermit
 }
 
 /**
@@ -108,16 +114,6 @@ export async function encryptSnapshotBody(
 /** `latest.enc.cbk` before an upload replaces it. */
 type RemoteLatest = { state: "absent" } | { state: "tagged"; etag: string } | { state: "unknown" }
 
-export async function resolveRetainCount(): Promise<number> {
-  try {
-    const settings = await getSettings()
-    const n = settings.backupAutoSchedule?.retainCount
-    return typeof n === "number" && n > 0 ? n : DEFAULT_RETAIN
-  } catch {
-    return DEFAULT_RETAIN
-  }
-}
-
 export async function uploadSnapshotToWebDav(
   envelopeJson: string,
   meta: SnapshotMeta,
@@ -125,12 +121,18 @@ export async function uploadSnapshotToWebDav(
   opts: WebDavUploadOptions = {}
 ): Promise<WebDavUploadResult> {
   assertActive()
-  const made = await makeWebDavClient()
+  const made = await makeWebDavClient({ permit: opts.intervalPermit })
+  const beforeWrite = async () => {
+    if (opts.intervalPermit) await readBackupInterval(opts.intervalPermit)
+    assertActive()
+  }
   assertActive()
   if (!made) return { ok: false, error: "WebDAV sync is not configured." }
   const { client, config } = made
+  let write: "pending" | "requested" | "stored" = "pending"
 
   try {
+    await beforeWrite()
     await client.ensureCollection(config.remoteDir)
     assertActive()
 
@@ -171,7 +173,10 @@ export async function uploadSnapshotToWebDav(
     }
 
     const snapshotPath = `${config.remoteDir}/${meta.filename}`
+    await beforeWrite()
+    write = "requested"
     await client.putFile(snapshotPath, envelopeJson)
+    write = "stored"
     assertActive()
     const writtenEtag = await writeLatest(client, {
       snapshotPath,
@@ -180,6 +185,7 @@ export async function uploadSnapshotToWebDav(
       remoteLatest,
       forceOverwrite: opts.forceOverwrite === true,
       assertActive,
+      beforeWrite,
     })
 
     assertActive()
@@ -187,7 +193,7 @@ export async function uploadSnapshotToWebDav(
       writtenEtag ??
       (await tagOfKnownContent(client, latestPath, envelopeJson).catch(() => undefined))
 
-    await pruneSnapshots(client, config.remoteDir, meta.filename, assertActive)
+    await pruneSnapshots(client, config.remoteDir, meta.filename, assertActive, opts.intervalPermit)
     assertActive()
 
     return { ok: true, remotePath: snapshotPath, ...(nextEtag ? { etag: nextEtag } : {}) }
@@ -199,6 +205,10 @@ export async function uploadSnapshotToWebDav(
       ok: false,
       error,
       ...(err instanceof WebDavConflictError ? { conflict: true } : {}),
+      ...((write === "stored" ||
+        (write === "requested" && !(err instanceof WebDavError && err.status > 0))) && {
+        uploadUncertain: true as const,
+      }),
     }
   }
 }
@@ -229,6 +239,7 @@ async function writeLatest(
     remoteLatest,
     forceOverwrite,
     assertActive,
+    beforeWrite,
   }: {
     snapshotPath: string
     latestPath: string
@@ -236,6 +247,7 @@ async function writeLatest(
     remoteLatest: RemoteLatest
     forceOverwrite: boolean
     assertActive: () => void
+    beforeWrite: () => Promise<void>
   }
 ): Promise<string | undefined> {
   let ifMatch = remoteLatest.state === "tagged" ? remoteLatest.etag : undefined
@@ -256,6 +268,7 @@ async function writeLatest(
         : undefined
   const canCopy = forceOverwrite || remoteLatest.state === "absent"
   if (canCopy) {
+    await beforeWrite()
     try {
       await client.copyFile(snapshotPath, latestPath, { overwrite: forceOverwrite })
       return undefined
@@ -269,7 +282,7 @@ async function writeLatest(
       })
     }
   }
-  assertActive()
+  await beforeWrite()
   return (await client.putFile(latestPath, envelopeJson, precondition)).etag
 }
 
@@ -277,21 +290,25 @@ async function pruneSnapshots(
   client: NonNullable<Awaited<ReturnType<typeof makeWebDavClient>>>["client"],
   remoteDir: string,
   uploaded: string,
-  assertActive: () => void
+  assertActive: () => void,
+  intervalPermit?: IntervalBackupPermit
 ): Promise<void> {
-  const retain = await resolveRetainCount()
   try {
     assertActive()
     const entries = await client.propfindList(remoteDir)
     const files = entries.filter((entry) => !entry.isCollection)
-    for (const stale of expiredSnapshots(files, uploaded, retain)) {
-      try {
-        assertActive()
-        await client.deleteFile(`${remoteDir}/${stale.name}`)
-      } catch {
-        // Best-effort; a failed prune doesn't fail the upload.
-      }
-    }
+    await applyBackupRetention(
+      (retain) => expiredSnapshots(files, uploaded, retain),
+      async (stale) => {
+        try {
+          assertActive()
+          await client.deleteFile(`${remoteDir}/${stale.name}`)
+        } catch {
+          // Best-effort; a failed prune doesn't fail the upload.
+        }
+      },
+      intervalPermit
+    )
   } catch {
     // Listing failed — non-fatal, the snapshot is already uploaded.
   }

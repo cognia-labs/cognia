@@ -26,7 +26,14 @@ import {
 } from "@cognia/provider-core/providers/catalog-repository"
 import { withNamedLock } from "@/lib/locks/named-lock"
 
-import { captureDatabaseScope, getDb, withDbReopenRetry, type CogniaDB } from "./schema"
+import {
+  captureDatabaseScope,
+  getDb,
+  withDbReadRetry,
+  withDbReopenRetry,
+  type CogniaDB,
+  type DatabaseScopeSnapshot,
+} from "./schema"
 
 export interface ProviderCatalogRevisionRow extends CatalogRevision {
   status: "staged" | "active" | "previous"
@@ -328,7 +335,9 @@ export async function getCatalogSnapshot(revisionId: string): Promise<CatalogSna
 }
 
 export async function getActiveCatalogSnapshot(): Promise<CatalogSnapshot | undefined> {
+  const scope = captureDatabaseScope()
   const state = await getCatalogState()
+  scope.assertActive()
   return state?.activeRevisionId ? getCatalogSnapshot(state.activeRevisionId) : undefined
 }
 
@@ -398,67 +407,94 @@ export function listOperationSnapshots(input: {
 
 /** Browser/Tauri persistence adapter for the shared synchronous read model. */
 export class DexieCatalogRepository implements CatalogRepository {
-  private readonly memory = new InMemoryCatalogRepository()
-  private hydratePromise?: Promise<void>
+  private index?: {
+    scope: DatabaseScopeSnapshot
+    memory: InMemoryCatalogRepository
+    hydration?: Promise<void>
+  }
+
+  private get current() {
+    if (!this.index?.scope.isActive()) {
+      this.index = { scope: captureDatabaseScope(), memory: new InMemoryCatalogRepository() }
+    }
+    return this.index
+  }
 
   hydrate(): Promise<void> {
-    this.hydratePromise ??= (async () => {
-      const snapshot = await getActiveCatalogSnapshot()
+    const index = this.current
+    index.hydration ??= (async () => {
+      const snapshot = await withDbReadRetry(getActiveCatalogSnapshot)
+      index.scope.assertActive()
       if (!snapshot) return
-      await this.memory.stageRevision(snapshot)
-      await this.memory.activateRevision(snapshot.revision.id)
-    })()
-    return this.hydratePromise
+      await index.memory.stageRevision(snapshot)
+      index.scope.assertActive()
+      await index.memory.activateRevision(snapshot.revision.id)
+    })().catch((error) => {
+      index.hydration = undefined
+      throw error
+    })
+    return index.hydration
   }
 
   listProviders(filter?: CatalogProviderFilter) {
-    return this.memory.listProviders(filter)
+    return this.current.memory.listProviders(filter)
   }
 
   searchModels(query?: CatalogSearchQuery) {
-    return this.memory.searchModels(query)
+    return this.current.memory.searchModels(query)
   }
 
   getModel(modelId: string) {
-    return this.memory.getModel(modelId)
+    return this.current.memory.getModel(modelId)
   }
 
   listOfferings(modelRef?: string) {
-    return this.memory.listOfferings(modelRef)
+    return this.current.memory.listOfferings(modelRef)
   }
 
   resolveAlias(aliasId: string) {
-    return this.memory.resolveAlias(aliasId)
+    return this.current.memory.resolveAlias(aliasId)
   }
 
   resolveOffering(providerId: string, upstreamOrAliasId: string) {
-    return this.memory.resolveOffering(providerId, upstreamOrAliasId)
+    return this.current.memory.resolveOffering(providerId, upstreamOrAliasId)
   }
 
   /** Read from the open account's database, which the memory model may not match yet. */
   async getActiveRevision(): Promise<CatalogRevision | undefined> {
+    const { scope } = this.current
     const state = await getCatalogState()
+    scope.assertActive()
     return state?.activeRevisionId
       ? getDb().providerCatalogRevisions.get(state.activeRevisionId)
       : undefined
   }
 
   async stageRevision(snapshot: CatalogSnapshot): Promise<void> {
+    const { scope, memory } = this.current
     // Hydrating activates the stored revision, which drops anything staged before it.
     await this.hydrate()
+    scope.assertActive()
     await stageCatalogRevision(snapshot)
-    await this.memory.stageRevision(snapshot)
+    scope.assertActive()
+    await memory.stageRevision(snapshot)
   }
 
   async activateRevision(revisionId: string): Promise<void> {
+    const { scope, memory } = this.current
     await this.hydrate()
-    if (!this.memory.getRevisionState().staged.includes(revisionId)) {
+    scope.assertActive()
+    if (!memory.getRevisionState().staged.includes(revisionId)) {
       const snapshot = await getCatalogSnapshot(revisionId)
+      scope.assertActive()
       if (!snapshot) throw new Error(`catalog revision "${revisionId}" is not staged`)
-      await this.memory.stageRevision(snapshot)
+      await memory.stageRevision(snapshot)
+      scope.assertActive()
     }
     await activateCatalogRevision(revisionId)
-    await this.memory.activateRevision(revisionId)
+    scope.assertActive()
+    await memory.activateRevision(revisionId)
+    scope.assertActive()
     // The new revision is live either way; the next activation prunes again.
     await pruneCatalogDocuments().catch((error) =>
       loggers.store.warn("pruning old provider catalog revisions failed", { error: String(error) })
@@ -466,7 +502,7 @@ export class DexieCatalogRepository implements CatalogRepository {
   }
 
   registerContribution(namespace: string, contribution: CatalogContribution): () => void {
-    return this.memory.registerContribution(namespace, contribution)
+    return this.current.memory.registerContribution(namespace, contribution)
   }
 }
 

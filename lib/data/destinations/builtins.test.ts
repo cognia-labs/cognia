@@ -1,4 +1,16 @@
+/** @jest-environment jsdom */
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
+import { saveSettings } from "@/lib/db/settings"
+import { getDb } from "@/lib/db/schema"
+import { listBackupHistory } from "@/lib/db/backup-history"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
+import { executeBackupTask } from "@/lib/scheduler/executors/backup-executor"
+import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import {
+  makeExecutionConfig,
+  makeScheduledTask,
+  makeTaskExecution,
+} from "@/lib/storybook/fixtures/scheduler"
 import "./builtins"
 import { listBackupDestinations, withBackupDestination } from "./registry"
 import * as registry from "./registry"
@@ -54,9 +66,23 @@ jest.mock("./config", () => ({
 }))
 jest.mock("./google-oauth", () => ({ resolveGoogleDriveConnection: jest.fn() }))
 jest.mock("@/lib/auth-providers/google/state", () => ({ googleState: jest.fn() }))
+jest.mock("./google-drive", () => ({ uploadSnapshotToGoogleDrive: jest.fn() }))
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  detectPlatform: () => "headless",
+}))
+jest.mock("@/lib/webdav/passphrase-cache", () => ({
+  ...jest.requireActual("@/lib/webdav/passphrase-cache"),
+  getSyncPassphrase: () => "test-sync-passphrase",
+}))
+jest.mock("@/lib/rag/profile-dek-store", () => ({
+  ...jest.requireActual("@/lib/rag/profile-dek-store"),
+  createProfileDekStore: () => ({ listProfileIds: async () => [] }),
+}))
 import { getBackupDestinationsSettings } from "./config"
 import { resolveGoogleDriveConnection } from "./google-oauth"
 import { googleState } from "@/lib/auth-providers/google/state"
+import { uploadSnapshotToGoogleDrive } from "./google-drive"
 
 it.each([
   [undefined, false, false, "needs-setup"],
@@ -84,22 +110,94 @@ it.each([
   }
 )
 
+function readyDrive() {
+  jest
+    .mocked(getBackupDestinationsSettings)
+    .mockResolvedValue({ googleDrive: { enabled: true, clientId: "backup" } })
+  jest.mocked(resolveGoogleDriveConnection).mockResolvedValue({ id: "bound" } as never)
+  jest.mocked(googleState).mockResolvedValue({
+    clients: [{ clientId: "backup", hasClientSecret: true }],
+    lineages: [],
+    pending: [],
+  })
+}
+
 it("forwards direct Settings identity to Drive readiness without changing reload ownership", async () => {
   const actingAuthority = await import("@/lib/execution/acting-authority")
   const context: PersonalCredentialContext = {
     localAuthorization: actingAuthority.LOCAL_PERSON_RUN,
   }
-  jest
-    .mocked(getBackupDestinationsSettings)
-    .mockResolvedValue({ googleDrive: { enabled: true, clientId: "backup" } })
-  jest.mocked(resolveGoogleDriveConnection).mockResolvedValue({ id: "bound" } as never)
-  jest
-    .mocked(googleState)
-    .mockResolvedValue({ clients: [{ clientId: "backup", hasClientSecret: true }] } as never)
+  readyDrive()
   const entry = listBackupDestinations().find((value) => value.id === "googledrive")!
   await expect(entry.readiness(new AbortController().signal, context)).resolves.toEqual({
     state: "ready",
   })
   expect(resolveGoogleDriveConnection).toHaveBeenLastCalledWith(context)
   expect(googleState).toHaveBeenLastCalledWith({ action: "snapshot" }, context)
+})
+
+describe("scheduled Drive uploads", () => {
+  const fixture = createRecreatedDbTestFixture()
+  beforeAll(fixture.initialize)
+  beforeEach(fixture.restore)
+  afterAll(fixture.dispose)
+
+  it.each([
+    { uncertain: true, status: "upload-uncertain" },
+    { uncertain: false, status: "failed" },
+  ])(
+    "uses the $status receipt to decide whether to upload again after restart",
+    async ({ uncertain, status }) => {
+      readyDrive()
+      await saveSettings(
+        { backupDestinations: { googleDrive: { enabled: true, clientId: "backup" } } },
+        { mirrorToHost: false }
+      )
+      const upload = jest.mocked(uploadSnapshotToGoogleDrive)
+      upload
+        .mockReset()
+        .mockResolvedValueOnce({
+          ok: false,
+          error: "upload failed",
+          ...(uncertain && { uploadUncertain: true as const }),
+        })
+        .mockResolvedValue({ ok: true, fileId: "file-1", remotePath: "backup" })
+      const task = makeScheduledTask({
+        type: "backup",
+        payload: { destination: "googledrive", backupType: "settings" },
+        config: makeExecutionConfig({ maxRetries: 1 }),
+      })
+      const run = makeTaskExecution({ taskId: task.id, taskType: task.type, status: "running" })
+      await schedulerDb.createTask(task)
+      await schedulerDb.createExecution(run)
+      const signal = new AbortController().signal
+      const first = await executeBackupTask(task, run, signal)
+      expect(first).toMatchObject({
+        success: false,
+        error: "upload failed",
+        output: { googledrive: { status } },
+      })
+      expect(first.retryable ?? true).toBe(!uncertain)
+      expect(upload).toHaveBeenCalledTimes(1)
+      expect(await listBackupHistory()).toMatchObject([
+        { destination: "googledrive", success: false, result: { status } },
+      ])
+
+      await getDb().scheduledTaskRuns.clear()
+      await getDb().scheduledTasks.update(task.id, { recentRunReceipts: undefined })
+      const retry = { ...run, id: "retry", originExecutionId: run.id, retryAttempt: 1 }
+      await schedulerDb.createExecution(retry)
+      const next = await executeBackupTask(task, retry, signal)
+      const finalStatus = uncertain ? "upload-uncertain" : "success"
+      expect(next).toMatchObject({
+        success: !uncertain,
+        ...(uncertain && { retryable: false }),
+        output: { googledrive: { status: finalStatus } },
+      })
+      expect(upload).toHaveBeenCalledTimes(uncertain ? 1 : 2)
+      expect(await listBackupHistory()).toMatchObject([
+        { destination: "googledrive", success: !uncertain, result: { status: finalStatus } },
+      ])
+    }
+  )
 })

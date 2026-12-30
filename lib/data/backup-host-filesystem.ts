@@ -10,6 +10,8 @@
  * the executor reports a clear error for the local backup path.
  */
 
+import type { AppSettings } from "@cognia/agent-config-types"
+import type { IntervalBackupPermit } from "./backup-interval"
 import { isTauri } from "@/lib/platform/detect"
 import { getSettings } from "@/lib/db/settings"
 import type { BackupFilesystem } from "./backup-scheduler"
@@ -17,7 +19,7 @@ import type { BackupFilesystem } from "./backup-scheduler"
 export interface BackupHostFilesystem {
   filesystem: BackupFilesystem
   /** Directory the local backup path writes into, or `null` when the host has none configured. */
-  resolveBackupDir(): Promise<string | null>
+  resolveBackupDir(settings?: AppSettings): Promise<string | null>
   /** Join a directory and file name with the host's separator. */
   join(dir: string, name: string): string
   /** Where the adapter comes from — for diagnostics/tests. */
@@ -42,6 +44,36 @@ function joinPosixOrWindows(dir: string, name: string): string {
   return `${dir.replace(/[/\\]+$/, "")}${sep}${name}`
 }
 
+export function createTauriBackupFilesystem(): BackupFilesystem {
+  return {
+    async writeStream(...args) {
+      return (await import("@/lib/files/file-bridge")).writeBackupStreamFile(...args)
+    },
+    async writeTextFile(path, contents) {
+      const { writeTextFile } = await import("@tauri-apps/plugin-fs")
+      await writeTextFile(path, contents)
+    },
+    async readDirNames(path) {
+      const { readDir } = await import("@tauri-apps/plugin-fs")
+      const entries = await readDir(path)
+      return entries.flatMap((entry) => (entry.name ? [entry.name] : []))
+    },
+    async remove(path) {
+      const { remove } = await import("@tauri-apps/plugin-fs")
+      await remove(path)
+    },
+    async statSize(path) {
+      try {
+        const { stat } = await import("@tauri-apps/plugin-fs")
+        const info = await stat(path)
+        return typeof info.size === "number" ? info.size : null
+      } catch {
+        return null
+      }
+    },
+  }
+}
+
 async function createTauriBackupHost(): Promise<BackupHostFilesystem> {
   const [{ appDataDir, join }, fs] = await Promise.all([
     import("@tauri-apps/api/path"),
@@ -49,21 +81,7 @@ async function createTauriBackupHost(): Promise<BackupHostFilesystem> {
   ])
   return {
     kind: "tauri",
-    filesystem: {
-      writeTextFile: (path, contents) => fs.writeTextFile(path, contents),
-      writeStream: async (path, source, assertActive) =>
-        (await import("@/lib/files/file-bridge")).writeBackupStreamFile(path, source, assertActive),
-      readDirNames: async (path) => (await fs.readDir(path)).map((entry) => entry.name),
-      remove: (path) => fs.remove(path),
-      statSize: async (path) => {
-        try {
-          const info = await fs.stat(path)
-          return typeof info.size === "number" ? info.size : null
-        } catch {
-          return null
-        }
-      },
-    },
+    filesystem: createTauriBackupFilesystem(),
     async resolveBackupDir() {
       const root = await appDataDir()
       const dir = await join(root, "backups")
@@ -79,6 +97,18 @@ async function createTauriBackupHost(): Promise<BackupHostFilesystem> {
   }
 }
 
+function configuredBackupDir(settings: AppSettings) {
+  return settings.backupAutoSchedule?.dirPath?.trim() || null
+}
+
+export function backupDirectoryPermit(
+  host: BackupHostFilesystem,
+  dir: string
+): IntervalBackupPermit | undefined {
+  if (host.kind !== "injected") return
+  return (settings) => injected === host && configuredBackupDir(settings) === dir
+}
+
 /**
  * Build the injected-host adapter used by the headless Node backend: the Node
  * filesystem from the runtime context, directory from `backupAutoSchedule`.
@@ -87,11 +117,9 @@ export function createInjectedBackupHost(filesystem: BackupFilesystem): BackupHo
   return {
     kind: "injected",
     filesystem,
-    async resolveBackupDir() {
+    async resolveBackupDir(settings) {
       try {
-        const settings = await getSettings()
-        const dir = settings.backupAutoSchedule?.dirPath?.trim()
-        return dir && dir.length > 0 ? dir : null
+        return configuredBackupDir(settings ?? (await getSettings()))
       } catch {
         return null
       }

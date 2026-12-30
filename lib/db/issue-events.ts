@@ -20,7 +20,12 @@ import Dexie from "dexie"
 
 import { emitIssueEvent } from "@/lib/issues/event-bus"
 import type { IssueEvent, IssueEventPayload } from "@cognia/plugin-contract/types/issues/index"
-import { getDb } from "./schema"
+import {
+  captureDatabaseScope,
+  DatabaseScopeChangedError,
+  getDb,
+  type DatabaseScopeSnapshot,
+} from "./schema"
 
 /**
  * An entry as it is stored. `relayPending` is written with the entry itself,
@@ -94,29 +99,32 @@ const pendingByTransaction = new WeakMap<object, IssueEvent[]>()
  * published. Same pattern as `lib/db/messages.ts` and
  * `lib/db/memory-governance.ts`.
  *
- * Without an enclosing transaction of this database the write was its own
- * auto-committed transaction, already visible to the next reader.
+ * Account changes invalidate the live feed even if the old transaction commits.
  */
-function publishAfterCommit(events: readonly IssueEvent[]): void {
+function publishAfterCommit(event: IssueEvent, scope: DatabaseScopeSnapshot): void {
   let transaction = Dexie.currentTransaction
   while (transaction?.parent) transaction = transaction.parent
-  if (!transaction || transaction.db !== getDb()) {
-    for (const event of events) emitIssueEvent(event)
+  if (!transaction) {
+    if (scope.isActive()) emitIssueEvent(event)
     return
   }
+  scope.assertActive()
   // One queue and one `complete` listener per transaction: Dexie runs a
   // transaction's `complete` listeners newest first, which would publish a
   // multi-append write backwards.
   const queued = pendingByTransaction.get(transaction)
   if (queued) {
-    queued.push(...events)
+    queued.push(event)
     return
   }
-  const queue = [...events]
+  const queue = [event]
   pendingByTransaction.set(transaction, queue)
   transaction.on("complete", () => {
     Dexie.ignoreTransaction(() => {
-      for (const event of queue) emitIssueEvent(event)
+      for (const entry of queue) {
+        if (!scope.isActive()) break
+        emitIssueEvent(entry)
+      }
     })
   })
 }
@@ -135,8 +143,12 @@ export async function appendIssueEvent(input: AppendIssueEventInput): Promise<Is
     payload: input.payload,
   }
   const stored: StoredIssueEvent = { ...event, relayPending: 1 }
-  await getDb().issueEvents.add(stored)
-  publishAfterCommit([event])
+  const owner = Dexie.currentTransaction?.db
+  const db = getDb()
+  if (owner && owner !== db) throw new DatabaseScopeChangedError(owner.name, db.name)
+  const scope = captureDatabaseScope()
+  await db.issueEvents.add(stored)
+  publishAfterCommit(event, scope)
   return event
 }
 
@@ -222,9 +234,12 @@ export async function deleteIssueEvents(issueId: string): Promise<string[]> {
 }
 
 /** Cascade target for deleting a whole issue-project. Returns the ids it removed. */
-export async function deleteIssueEventsForIssues(issueIds: readonly string[]): Promise<string[]> {
+export async function deleteIssueEventsForIssues(
+  issueIds: readonly string[],
+  db = getDb()
+): Promise<string[]> {
   if (issueIds.length === 0) return []
-  const table = getDb().issueEvents
+  const table = db.issueEvents
   const ids = (await table
     .where("issueId")
     .anyOf([...issueIds])

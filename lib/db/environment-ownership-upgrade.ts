@@ -7,6 +7,7 @@
  */
 
 import type { Transaction } from "dexie"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 
 type Row = Record<string, unknown>
 type StoredRun = Row & { attemptId?: string; status: string; startedAt: number }
@@ -19,8 +20,14 @@ export async function upgradeEnvironmentOwnership(tx: Transaction): Promise<void
   const environments = await upgradeDefinitions(tx)
   await upgradeVersions(tx)
   await settleDefaults(tx, environments)
-  await rewriteContexts(tx, "sessions", (row) => row)
-  await rewriteContexts(tx, "scheduledTasks", (row) => row.payload as Row | undefined)
+  await rewriteContexts(tx, "sessions", withEnvironmentChoice)
+  await rewriteContexts(tx, "scheduledTasks", (row) => {
+    const payload =
+      typeof row.payload === "string"
+        ? upgradeTaskPayload(row.payload)
+        : withEnvironmentChoice(row.payload as Row)
+    return payload === row.payload ? row : { ...row, payload }
+  })
 }
 
 async function upgradeDefinitions(tx: Transaction): Promise<Row[]> {
@@ -103,41 +110,57 @@ async function settleDefaults(tx: Transaction, environments: readonly Row[]): Pr
   }
 }
 
-/** The execution context with its two old ids replaced by one choice. */
-function withChoice(context: unknown): Row {
-  const { environmentId: outer, execution, ...rest } = context as Row
-  const { environmentId: inner, ...binding } = (execution ?? {}) as Row
-  const id = (outer ?? inner) as string | undefined
+type StoredContext = {
+  environment?: EnvironmentChoice
+  environmentId?: string
+  execution?: { environmentId?: string }
+}
+
+export function storedEnvironmentChoice(context: unknown): EnvironmentChoice | undefined {
+  const value = context as StoredContext | undefined
+  if (value?.environment) return value.environment
+  const id = value?.environmentId ?? value?.execution?.environmentId
+  if (id === undefined) return undefined
+  return NO_ENVIRONMENT.has(id) ? { kind: "none" } : { kind: "environment", environmentId: id }
+}
+
+export function withEnvironmentChoice(holder: Row): Row {
+  const context = holder?.executionContext as StoredContext | undefined
+  if (
+    !context ||
+    (!Object.hasOwn(context, "environmentId") &&
+      !(context.execution && Object.hasOwn(context.execution, "environmentId")))
+  )
+    return holder
+  const { environmentId: _outer, execution, ...rest } = context
+  const { environmentId: _inner, ...binding } = execution ?? {}
+  const environment = storedEnvironmentChoice(context)
   return {
-    ...rest,
-    ...(execution ? { execution: binding } : {}),
-    ...(id === undefined
-      ? {}
-      : {
-          environment: NO_ENVIRONMENT.has(id)
-            ? { kind: "none" }
-            : { kind: "environment", environmentId: id },
-        }),
+    ...holder,
+    executionContext: {
+      ...rest,
+      ...(execution ? { execution: binding } : {}),
+      ...(environment && { environment }),
+    },
   }
 }
 
-function namesEnvironment(context: unknown): boolean {
-  if (context === null || typeof context !== "object") return false
-  const { execution } = context as Row
-  return (
-    Object.hasOwn(context, "environmentId") ||
-    (execution !== null &&
-      typeof execution === "object" &&
-      Object.hasOwn(execution, "environmentId"))
-  )
+export function upgradeTaskPayload(serialized: string): string {
+  let payload: Row
+  try {
+    payload = JSON.parse(serialized)
+  } catch {
+    return serialized
+  }
+  const upgraded = withEnvironmentChoice(payload)
+  return upgraded === payload ? serialized : JSON.stringify(upgraded)
 }
 
 /** Page by page, because a database can hold thousands of long conversations. */
 async function rewriteContexts(
   tx: Transaction,
   name: "sessions" | "scheduledTasks",
-  /** What holds the context: the row itself, or a part of it. */
-  holderOf: (row: Row) => Row | undefined
+  rewrite: (row: Row) => Row
 ): Promise<void> {
   const table = tx.table<Row, string>(name)
   let after: string | undefined
@@ -146,10 +169,10 @@ async function rewriteContexts(
       .limit(PAGE)
       .toArray()
     if (page.length === 0) return
-    const changed = page.filter((row) => namesEnvironment(holderOf(row)?.executionContext))
-    for (const row of changed) {
-      const holder = holderOf(row)!
-      holder.executionContext = withChoice(holder.executionContext)
+    const changed: Row[] = []
+    for (const row of page) {
+      const updated = rewrite(row)
+      if (updated !== row) changed.push(updated)
     }
     if (changed.length > 0) await table.bulkPut(changed)
     after = page[page.length - 1].id as string

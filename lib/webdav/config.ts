@@ -2,6 +2,7 @@
 // non-secret fields (url/user/dir) live in `AppSettings.webdavSync`; the server
 // password lives in the OS keyring, never in IndexedDB plaintext.
 
+import type { AppSettings } from "@cognia/agent-config-types"
 import { activeDatabaseName, captureDatabaseScope } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
 import { getSecret, setSecret, clearSecret, type KeyringRef } from "@/lib/keyring"
@@ -56,6 +57,7 @@ export interface ResolveWebDavConfigOptions {
    * (`webdavSync.subscriptionSyncEnabled`). Default true (data-backup path).
    */
   requireEnabled?: boolean
+  permit?: (settings: AppSettings) => boolean
 }
 
 /**
@@ -69,6 +71,7 @@ export async function resolveWebDavConfig(
   const scope = captureDatabaseScope()
   const settings = await getSettings()
   scope.assertActive()
+  if (opts.permit && !opts.permit(settings)) return null
   const cfg = settings.webdavSync
   if (opts.requireEnabled !== false && !cfg?.enabled) return null
   if (!cfg) return null

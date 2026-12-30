@@ -18,6 +18,7 @@ import {
   resolveAttachmentRef,
   sniffImageMediaType,
   sweepAttachmentUploads,
+  previewAttachmentUploadCleanup,
 } from "./session-attachment-uploads"
 
 const PNG_HEADER = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
@@ -504,7 +505,12 @@ describe("session attachment uploads", () => {
     })
     await consumeAttachmentRefs([committed.ref])
 
-    const collected = await sweepAttachmentUploads(Date.now() + ATTACHMENT_UPLOAD_TTL_MS + 1)
+    const when = Date.now() + ATTACHMENT_UPLOAD_TTL_MS + 1
+    expect(await previewAttachmentUploadCleanup(when)).toBe(1)
+    expect(await getDb().sessionAttachmentUploads.get(abandoned.uploadId)).toBeDefined()
+    await getDb().sessionAttachmentUploads.update(abandoned.uploadId, { expiresAt: when + 1 })
+    expect(await sweepAttachmentUploads(when)).toBe(0)
+    const collected = await sweepAttachmentUploads(when + 2)
     expect(collected).toBe(1)
     expect(await getDb().sessionAttachmentUploads.get(abandoned.uploadId)).toBeUndefined()
     expect(await getDb().sessionAttachmentUploads.get(init.uploadId)).toBeDefined()

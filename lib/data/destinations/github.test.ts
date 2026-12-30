@@ -234,6 +234,21 @@ describe("uploadSnapshotToGithub", () => {
     expect(settingsState.current.backupDestinations?.github?.lastVerifiedVisibility).toBe("private")
   })
 
+  it("marks a GitHub PUT without acknowledgement as uncertain", async () => {
+    const github = makeGithub()
+    const http: BackupHttpFn = async (request) => {
+      if (request.method === "PUT") throw new Error("acknowledgement lost")
+      return github.http(request)
+    }
+    await expect(
+      uploadSnapshotToGithub("b", meta, { http, token: "t", config })
+    ).resolves.toMatchObject({
+      ok: false,
+      uploadUncertain: true,
+      error: "acknowledgement lost",
+    })
+  })
+
   it("surfaces API failures with the GitHub message", async () => {
     const http: BackupHttpFn = async (request) =>
       request.method === "GET" && new URL(request.url).pathname === "/repos/octo/vault"
@@ -348,4 +363,97 @@ it("S2 rechecks the exact producer before backup HTTP", async () => {
   })
   expect(result.ok).toBe(false)
   expect(api.calls).toHaveLength(0)
+})
+
+it("keeps GitHub snapshots when the interval is withdrawn while listing", async () => {
+  const github = makeGithub({
+    entries: ["01", "02"].map((day) => ({
+      type: "file",
+      name: `cognia-backup-2026-08-${day}T00-00-00-000Z${OWNED}`,
+      path: `cognia-backups/${day}`,
+      sha: day,
+    })),
+  })
+  let enabled = true
+  const result = await uploadSnapshotToGithub("body", meta, {
+    config,
+    token: "t",
+    http: async (request) => {
+      if (request.method === "GET" && new URL(request.url).pathname.endsWith("/cognia-backups"))
+        enabled = false
+      return github.http(request)
+    },
+    intervalPermit: () => enabled,
+  })
+  expect(result.ok).toBe(true)
+  expect(enabled).toBe(false)
+  expect(github.calls.some((call) => call.method === "DELETE")).toBe(false)
+})
+
+it.each(["snapshot", "pointer", "receipt"])(
+  "binds the GitHub interval target through %s",
+  async (phase) => {
+    const github = makeGithub()
+    const replacement = { enabled: true, repo: "octo/replacement" }
+    const result = await uploadSnapshotToGithub("body", meta, {
+      token: "t",
+      http: async (request) => {
+        const path = new URL(request.url).pathname
+        if (
+          request.method === "GET" &&
+          path.endsWith(
+            phase === "pointer"
+              ? "latest.enc.cbk"
+              : phase === "receipt"
+                ? "/cognia-backups"
+                : meta.filename
+          )
+        )
+          settingsState.current.backupDestinations = { github: replacement }
+        return github.http(request)
+      },
+      intervalPermit: (settings) =>
+        settings.backupDestinations?.github?.repo === config.repoFullName,
+    })
+    expect(github.calls.filter((call) => call.method === "PUT")).toHaveLength(
+      phase === "snapshot" ? 0 : phase === "pointer" ? 1 : 2
+    )
+    expect(settingsState.current.backupDestinations?.github).toEqual({
+      enabled: true,
+      repo: "octo/replacement",
+    })
+    expect(result.ok).toBe(phase === "receipt")
+    if (phase === "pointer") expect(result).toMatchObject({ uploadUncertain: true })
+    else expect(result).not.toHaveProperty("uploadUncertain")
+  }
+)
+
+it("T038 preserves GitHub snapshots if retention increases while admitting the deletion", async () => {
+  const github = makeGithub({
+    entries: ["01", "02"].map((day) => ({
+      type: "file",
+      name: "cognia-backup-2026-08-" + day + "T00-00-00-000Z" + OWNED,
+      path: "cognia-backups/" + day,
+      sha: day,
+    })),
+  })
+  let listing = false
+  let afterListing = 0
+  const result = await uploadSnapshotToGithub("body", meta, {
+    config,
+    token: "t",
+    http: async (request) => {
+      if (request.method === "GET" && new URL(request.url).pathname.endsWith("/cognia-backups"))
+        listing = true
+      return github.http(request)
+    },
+    assertActive: () => {
+      if (listing && ++afterListing === 2)
+        settingsState.current.backupAutoSchedule!.retainCount = 10
+    },
+    intervalPermit: () => true,
+  })
+  expect(result.ok).toBe(true)
+  expect(settingsState.current.backupAutoSchedule?.retainCount).toBe(10)
+  expect(github.calls.some((request) => request.method === "DELETE")).toBe(false)
 })

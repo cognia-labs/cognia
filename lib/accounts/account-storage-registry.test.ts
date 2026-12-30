@@ -3,6 +3,7 @@
  */
 import {
   __resetAccountStorageRegistryForTesting,
+  activeAccountStorageKey,
   activateAccountStorageLifecycle,
   activateAccountStorageLifecycles,
   clearAccountStorageLifecycles,
@@ -108,4 +109,16 @@ describe("account storage lifecycle registry", () => {
     registerAccountStorageLifecycle({ id: "lazy-after-clear", clear })
     expect(clear).toHaveBeenCalledTimes(1)
   })
+})
+
+it("uses the mounted account for bucket cleanup without falling back after lock", () => {
+  __resetAccountStorageRegistryForTesting()
+  expect(activeAccountStorageKey("bucket")).toBe("bucket")
+  activateAccountStorageLifecycles("one")
+  expect(activeAccountStorageKey("bucket")).toBe("bucket:one")
+  activateAccountStorageLifecycles("two")
+  expect(activeAccountStorageKey("bucket")).toBe("bucket:two")
+  clearAccountStorageLifecycles()
+  expect(activeAccountStorageKey("bucket")).toBeUndefined()
+  __resetAccountStorageRegistryForTesting()
 })

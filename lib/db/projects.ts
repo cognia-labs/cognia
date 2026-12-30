@@ -17,7 +17,8 @@ import {
 } from "@/lib/workspace/workspace-removal"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
+import { getSettledRuntimeTargetRevision } from "@/lib/runtime/runtime-target-lifecycle"
 import { getSettings, saveSettings } from "./settings"
 
 /** All persisted projects. Empty array when none have been saved yet. */
@@ -69,6 +70,18 @@ export class WorkspaceChangedDuringRemovalError extends Error {
   }
 }
 
+export function captureProjectRemovalScope(projectId: string) {
+  const database = captureDatabaseScope()
+  const target = getSettledRuntimeTargetRevision()
+  const isActive = () =>
+    target !== null && target === getSettledRuntimeTargetRevision() && database.isActive()
+  const assertActive = () => {
+    if (!isActive()) throw new WorkspaceChangedDuringRemovalError(projectId)
+  }
+  assertActive()
+  return { ...database, isActive, assertActive }
+}
+
 /**
  * The persisted row, provided it is still the revision `expected` names: the
  * same edit stamp, under the same removal lease. Compared against the table and
@@ -78,11 +91,11 @@ export class WorkspaceChangedDuringRemovalError extends Error {
  * under the same id, or a removal that took over, carries no lease of ours.
  * Must run inside a transaction that holds `projects`.
  */
-async function readRemovalRevision(expected: Project): Promise<Project> {
-  const persisted = await getDb().projects.get(expected.id)
+function requireRemovalRevision(expected: Project, persisted: Project | undefined): Project {
   const owner = readRemovalMarker(expected)?.lease?.ownerId
   if (
     !persisted ||
+    persisted.id !== expected.id ||
     !owner ||
     readRemovalMarker(persisted)?.lease?.ownerId !== owner ||
     +new Date(persisted.updatedAt) !== +new Date(expected.updatedAt)
@@ -95,7 +108,9 @@ async function readRemovalRevision(expected: Project): Promise<Project> {
 /** Throws {@link WorkspaceChangedDuringRemovalError} unless `expected` is still current. */
 export async function assertProjectRemovalCurrent(expected: Project): Promise<void> {
   const db = getDb()
-  await db.transaction("r", db.projects, () => readRemovalRevision(expected))
+  await db.transaction("r", db.projects, async () => {
+    requireRemovalRevision(expected, await db.projects.get(expected.id))
+  })
 }
 
 /**
@@ -109,7 +124,7 @@ export async function advanceProjectRemoval(
 ): Promise<Project> {
   const db = getDb()
   return db.transaction("rw", db.projects, async () => {
-    const persisted = await readRemovalRevision(expected)
+    const persisted = requireRemovalRevision(expected, await db.projects.get(expected.id))
     const next: Project = {
       ...persisted,
       metadata: metadataWithRemovalMarker(persisted.metadata, marker),
@@ -155,9 +170,17 @@ export async function releaseProjectRemoval(
  * share a transaction. A failure leaves the workspace, its key reservations
  * and its issues intact.
  */
-export async function deleteProjectRow(id: string): Promise<void> {
+export async function deleteProjectRow(id: string, expected?: Project): Promise<void> {
+  const scope = captureProjectRemovalScope(id)
   const { deleteIssueDataForWorkspace } = await import("./issue-projects")
-  await deleteIssueDataForWorkspace(id, { deleteProjectRow: true })
+  scope.assertActive()
+  await deleteIssueDataForWorkspace(id, {
+    deleteProjectRow: true,
+    verifyProject(project) {
+      scope.assertActive()
+      if (expected) requireRemovalRevision(expected, project)
+    },
+  })
 }
 
 /** The persisted active-workspace id, or null when none is set. */

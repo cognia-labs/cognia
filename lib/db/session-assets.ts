@@ -23,7 +23,7 @@ import {
   LIBRARY_REF_SESSION_ID,
   SESSION_ASSET_OWNER_PREFIX,
 } from "./message-media-refs"
-import { libraryItemKey, type LibraryItemRow } from "./files-library-types"
+import { libraryItemKey, originalMediaKey, type LibraryItemRow } from "./files-library-types"
 import type { SessionAsset } from "@cognia/plugin-contract/lib/db/session-assets"
 export type { SessionAsset } from "@cognia/plugin-contract/lib/db/session-assets"
 
@@ -101,10 +101,6 @@ export function hashSessionAssetSource(blob: Blob): Promise<string> {
 
 function ownerKey(sessionId: string, assetId: string): string {
   return `${SESSION_ASSET_OWNER_PREFIX}${JSON.stringify([sessionId, assetId])}`
-}
-
-function originalKey(hash: string): string {
-  return `original:${hash}`
 }
 
 function temporaryStore(db = getDb()): Map<string, TemporarySessionAsset> {
@@ -277,7 +273,7 @@ export async function putSessionAsset(input: PutSessionAssetInput): Promise<Sess
         existing.sessionAsset.mediaType === asset.mediaType &&
         JSON.stringify(existing.sessionAsset.extractedContent) ===
           JSON.stringify(asset.extractedContent) &&
-        (await db.messageMedia.where("hash").equals(originalKey(contentHash)).count())
+        (await db.messageMedia.where("hash").equals(originalMediaKey(contentHash)).count())
       ) {
         return existing.sessionAsset
       }
@@ -310,7 +306,7 @@ export async function putSessionAsset(input: PutSessionAssetInput): Promise<Sess
           ),
         input.quotaBytes
       )
-      const hash = originalKey(contentHash)
+      const hash = originalMediaKey(contentHash)
       const held = await db.messageMedia.get(hash)
       const requiredBytes =
         (held ? 0 : input.blob.size) + new TextEncoder().encode(JSON.stringify(next)).byteLength
@@ -420,7 +416,7 @@ export async function listSessionAssets(sessionId: string): Promise<ListedSessio
   for (const row of temporaryStore(db).values()) {
     if (row.sessionId === sessionId && !row.deletedAt) all.set(row.assetId, withoutBlob(row))
   }
-  const hashes = [...new Set(rows.map((row) => originalKey(row.contentHash)))]
+  const hashes = [...new Set(rows.map((row) => originalMediaKey(row.contentHash)))]
   const available = new Set(
     hashes.length ? await db.messageMedia.where("hash").anyOf(hashes).primaryKeys() : []
   )
@@ -431,7 +427,7 @@ export async function listSessionAssets(sessionId: string): Promise<ListedSessio
         ...row,
         sourceAvailable:
           row.sourceRetained !== false &&
-          (row.temporary || available.has(originalKey(row.contentHash))),
+          (row.temporary || available.has(originalMediaKey(row.contentHash))),
       }))
   )
 }
@@ -721,7 +717,7 @@ async function withSourceAvailability(
   db: ReturnType<typeof getDb>,
   rows: SessionAsset[]
 ): Promise<ListedSessionAsset[]> {
-  const hashes = [...new Set(rows.map((row) => originalKey(row.contentHash)))]
+  const hashes = [...new Set(rows.map((row) => originalMediaKey(row.contentHash)))]
   const available = new Set(
     hashes.length ? await db.messageMedia.where("hash").anyOf(hashes).primaryKeys() : []
   )
@@ -731,7 +727,7 @@ async function withSourceAvailability(
       .map((row) => ({
         ...row,
         sourceAvailable:
-          row.sourceRetained !== false && available.has(originalKey(row.contentHash)),
+          row.sourceRetained !== false && available.has(originalMediaKey(row.contentHash)),
       }))
   )
 }
@@ -797,7 +793,7 @@ export async function putLibraryAsset(input: PutLibraryAssetInput): Promise<Sess
         .concat([...temporaryStore(db).values()].map(withoutBlob), asset),
       input.quotaBytes
     )
-    const hash = originalKey(contentHash)
+    const hash = originalMediaKey(contentHash)
     const held = await db.messageMedia.get(hash)
     const requiredBytes =
       (held ? 0 : input.blob.size) +
@@ -911,7 +907,7 @@ export async function getLibraryAsset(assetId: string): Promise<StoredSessionAss
 
 /** Original bytes of any held source, by content hash (Files preview / download). */
 export async function getHeldSessionAssetSource(contentHash: string): Promise<Blob | undefined> {
-  const media = await getDb().messageMedia.get(originalKey(contentHash))
+  const media = await getDb().messageMedia.get(originalMediaKey(contentHash))
   return media?.blob instanceof Blob ? media.blob : undefined
 }
 
@@ -937,7 +933,7 @@ export async function bindHeldSessionAsset(
   input: BindHeldSessionAssetInput
 ): Promise<SessionAsset> {
   const db = getDb()
-  const hash = originalKey(input.contentHash)
+  const hash = originalMediaKey(input.contentHash)
   const key = ownerKey(input.sessionId, input.assetId)
   const result = await db.transaction(
     "rw",

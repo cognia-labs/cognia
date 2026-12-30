@@ -225,6 +225,94 @@ it("turns the stored ids of conversations and tasks into choices, also in an enc
   )
 })
 
+it("T005 T041 upgrades the serialized scheduled task payload without losing accepted work", async () => {
+  const pendingStarts = JSON.stringify([{ id: "queued", runRevision: "v1" }])
+  const recentRunReceipts = JSON.stringify([{ id: "completed", status: "completed" }])
+  const task = {
+    id: "a",
+    name: "scheduled",
+    status: "paused",
+    definitionRevision: "definition",
+    pendingStarts,
+    recentRunReceipts,
+  }
+  const prompt = "Private scheduled input"
+  const payload = (executionContext: Row) => JSON.stringify({ prompt, executionContext })
+  const queued = {
+    id: "queued",
+    taskId: task.id,
+    status: "pending",
+    dispatch: "queued",
+    runRevision: "v1",
+  }
+  const completed = {
+    id: "completed",
+    taskId: task.id,
+    status: "completed",
+    scheduledFor: "2026-01-02T12:00:00.000Z",
+  }
+  await stored({
+    scheduledTasks: [
+      {
+        ...task,
+        payload: payload({ projectId: "p", execution: { environmentId: "chosen", mode: "local" } }),
+      },
+      { id: "b", payload: payload({ projectId: "p", environmentId: "__none__" }) },
+    ],
+    scheduledTaskRuns: [queued, completed],
+  })
+  await upgraded(async (db) => {
+    const [a, b] = await db.scheduledTasks.bulkGet(["a", "b"])
+    expect(a).toMatchObject(task)
+    expect(
+      await db.scheduledTaskRuns.where("[taskId+status]").equals([task.id, "pending"]).toArray()
+    ).toEqual([queued])
+    expect(
+      await db.scheduledTaskRuns
+        .where("[taskId+scheduledFor]")
+        .equals([task.id, completed.scheduledFor])
+        .toArray()
+    ).toEqual([completed])
+    expect(JSON.parse(a!.payload!)).toEqual({
+      prompt,
+      executionContext: {
+        projectId: "p",
+        execution: { mode: "local" },
+        environment: { kind: "environment", environmentId: "chosen" },
+      },
+    })
+    expect(JSON.parse(b!.payload!)).toEqual({
+      prompt,
+      executionContext: { projectId: "p", environment: { kind: "none" } },
+    })
+  })
+  expect(await onDisk("scheduledTasks")).not.toContain(prompt)
+})
+
+it("T005 preserves unrelated and unreadable payloads while migrating another scheduled task", async () => {
+  const untouched = [
+    { id: "unreadable", payload: "{" },
+    { id: "missing" },
+    { id: "other", payload: '{ "value": true }' },
+  ]
+  await stored({
+    scheduledTasks: [
+      ...untouched,
+      {
+        id: "selected",
+        payload: JSON.stringify({ executionContext: { environmentId: "selected" } }),
+      },
+    ],
+  })
+  await upgraded(async (db) => {
+    expect(await db.scheduledTasks.bulkGet(untouched.map(({ id }) => id))).toEqual(untouched)
+    const selected = await db.scheduledTasks.get("selected")
+    expect(JSON.parse(selected!.payload!)).toMatchObject({
+      executionContext: { environment: { kind: "environment", environmentId: "selected" } },
+    })
+  })
+})
+
 it("reaches every page of a large table", async () => {
   await stored({
     sessions: Array.from({ length: 1_050 }, (_, index) => ({

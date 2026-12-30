@@ -1,4 +1,5 @@
 import {
+  BackupUploadRejected,
   readBackupDestinationBody,
   getBackupDestination,
   getBackupDestinationRevision,
@@ -13,6 +14,33 @@ const contribution = () => ({
   label: "Archive",
   readiness: async () => ({ state: "ready" as const }),
   upload: jest.fn(async () => ({ remoteId: "remote", bytes: 42 })),
+})
+
+it("preserves explicit rejections through the plugin invocation and cancellation wrappers", async () => {
+  const input = contribution()
+  const dispose = registerBackupDestination(input, { pluginId: "receipts", declarations: [input] })
+  const body = new TextEncoder().encode("ciphertext")
+  const meta = {
+    snapshotId: "snapshot-1",
+    createdAt: "2026-09-02T09:00:00Z",
+    bytes: body.byteLength,
+    contentType: "application/octet-stream",
+    encryption: "passphrase",
+  } as const
+  try {
+    for (const error of [new BackupUploadRejected("failed"), new Error("failed")]) {
+      input.upload.mockRejectedValueOnce(error)
+      await expect(
+        withBackupDestination("plugin:receipts/archive", undefined, (entry, signal) =>
+          entry.upload({ body, meta }, signal)
+        )
+      ).rejects.toBe(error)
+      expect(pluginExecutionContext("receipts")).toBeUndefined()
+    }
+    expect(input.upload).toHaveBeenCalledTimes(2)
+  } finally {
+    dispose()
+  }
 })
 
 it.each([

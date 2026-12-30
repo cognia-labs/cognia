@@ -8,6 +8,9 @@
 
 import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "./schema"
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { NamedLockError, withNamedLock } from "@/lib/locks/named-lock"
+import { sha256Hex } from "@/lib/share/hash"
 import type {
   SharedLinkRow,
   SharedLinkSecretRefs,
@@ -166,13 +169,77 @@ export async function getSharedLinkByCode(code: string): Promise<SharedLinkRow |
   return row ? hydrateSharedLink(row, scope) : undefined
 }
 
-/** Flip the local revoke flag. The caller is responsible for the worker DELETE. */
+// DELETE returns 204 for both removed and already absent direct links. Keep
+// a bounded account-local history without creating entries in My Shares.
+const DIRECT_REVOKE_HISTORY = 256
+const runtimeRevokes = new WeakMap<
+  ReturnType<typeof getDb>,
+  { digests: string[]; pending: string[] }
+>()
+
+export async function recordDirectRevoke(
+  scope: DatabaseScopeSnapshot,
+  endpoint: string,
+  code: string
+) {
+  scope.assertActive()
+  const db = getDb()
+  const key = `cognia-account-${getActiveAccountId()}:direct-share-revocations`
+  const digest = await sha256Hex(JSON.stringify([scope.databaseName, endpoint, code]))
+  const remember = (stored?: string[]) => {
+    scope.assertActive()
+    const previous = runtimeRevokes.get(db)
+    const known = previous?.digests.includes(digest) || stored?.includes(digest)
+    const pending = [...new Set([digest, ...(previous?.pending ?? [])])].slice(
+      0,
+      DIRECT_REVOKE_HISTORY
+    )
+    const history = {
+      digests: [...new Set([...pending, ...(stored ?? previous?.digests ?? [])])].slice(
+        0,
+        DIRECT_REVOKE_HISTORY
+      ),
+      pending,
+    }
+    runtimeRevokes.set(db, history)
+    return { history, result: known ? ("already-revoked" as const) : ("revoked" as const) }
+  }
+
+  let result: "revoked" | "already-revoked" | undefined
+  try {
+    const storage = typeof window === "undefined" ? undefined : window.localStorage
+    if (!storage) return remember().result
+    await withNamedLock(key, async () => {
+      const raw = storage.getItem(key)
+      const entry = remember(raw?.split("\n") ?? [])
+      result = entry.result
+      const next = entry.history.digests.join("\n")
+      if (next !== raw) storage.setItem(key, next)
+      entry.history.pending = []
+    })
+  } catch (error) {
+    // The server already accepted DELETE. Keep unsaved receipts in this
+    // database session and merge them under the lock on the next success.
+    if (!(error instanceof DOMException || error instanceof NamedLockError)) throw error
+  }
+  return result ?? remember().result
+}
+
+/** Revoke the same mirror row whose owner credentials were used for DELETE. */
 export async function markSharedLinkRevoked(
   code: string,
-  scope?: DatabaseScopeSnapshot
-): Promise<void> {
-  scope?.assertActive()
-  await getDb().sharedLinks.where("code").equals(code).modify({ revoked: true })
+  scope = captureDatabaseScope(),
+  rowId?: string
+): Promise<"revoked" | "already-revoked" | "missing"> {
+  scope.assertActive()
+  const db = getDb()
+  return db.transaction("rw", db.sharedLinks, async () => {
+    const row = await db.sharedLinks.where("code").equals(code).first()
+    if (!row || (rowId && row.id !== rowId)) return "missing" as const
+    if (row.revoked) return "already-revoked" as const
+    await db.sharedLinks.update(row.id, { revoked: true })
+    return "revoked" as const
+  })
 }
 
 /** Update the local mirror's cached expiry after a successful worker renew. */

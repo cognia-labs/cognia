@@ -10,6 +10,7 @@ jest.mock("./schema", () => ({ getDb: () => ({ projects: { get } }) }))
 
 import { EMPTY_CAPABILITY_OVERLAY } from "@/lib/workspace/capability-overlay"
 
+import { getDb } from "./schema"
 import { loadWorkspaceCapabilityOverlay } from "./workspace-capabilities"
 
 beforeEach(() => {
@@ -60,4 +61,15 @@ it("degrades to no opinion rather than failing the turn", async () => {
 it("survives a scope resolution failure", async () => {
   resolveScopeProjectId.mockRejectedValueOnce(new Error("no settings"))
   await expect(loadWorkspaceCapabilityOverlay()).resolves.toBe(EMPTY_CAPABILITY_OVERLAY)
+})
+
+it("T005 reads the selected overlay without opening another account", async () => {
+  const overlay = { skill: { local: true } }
+  const project = jest.fn().mockResolvedValue({ id: "workspace", capabilityOverlay: overlay })
+  const pinned = getDb()
+  pinned.projects.get = project
+  const result = await loadWorkspaceCapabilityOverlay({ projectId: "workspace" }, pinned)
+  expect(result).toEqual(overlay)
+  expect(project).toHaveBeenCalledWith("workspace")
+  expect(get).not.toHaveBeenCalled()
 })

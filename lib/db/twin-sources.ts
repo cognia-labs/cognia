@@ -108,37 +108,43 @@ export async function deleteTwinSource(id: string): Promise<void> {
   // Cascade-delete chunks for this source. The runtime (vector store side)
   // is responsible for removing remote vectors via `vectorDocId` before
   // calling this — see `lib/twin/ingest/persist.ts`.
-  const released = await withDbReopenRetry(async () => {
+  await withDbReopenRetry(() => {
     const db = getDb()
-    return db.transaction("rw", db.twinSources, db.twinChunks, db.messageMediaRefs, async () => {
-      // Keep the IndexedDB requests live in the same transaction. When a
-      // source has no chunks, awaiting that empty delete before scheduling the
-      // source delete can let stricter IDB implementations auto-commit.
-      const [, , mediaKeys] = await Promise.all([
-        db.twinChunks.where("sourceId").equals(id).delete(),
-        db.twinSources.delete(id),
-        releaseTwinSourceOriginalRefs([id]),
-      ])
-      return mediaKeys
-    })
+    return db.transaction(
+      "rw",
+      db.twinSources,
+      db.twinChunks,
+      db.messageMediaRefs,
+      db.messageMedia,
+      async () => {
+        // Keep the IndexedDB requests live in the same transaction. When a
+        // source has no chunks, awaiting that empty delete before scheduling the
+        // source delete can let stricter IDB implementations auto-commit.
+        const [, , mediaKeys] = await Promise.all([
+          db.twinChunks.where("sourceId").equals(id).delete(),
+          db.twinSources.delete(id),
+          releaseTwinSourceOriginalRefs([id], db),
+        ])
+        await collectReleasedTwinSourceOriginals(mediaKeys, db)
+      }
+    )
   })
-  await collectReleasedTwinSourceOriginals(released)
 }
 
 export async function deleteAllTwinSourcesForTwin(twinId: string): Promise<void> {
   const db = getDb()
-  const released = await db.transaction(
+  await db.transaction(
     "rw",
     db.twinSources,
     db.twinChunks,
     db.messageMediaRefs,
+    db.messageMedia,
     async () => {
       await db.twinChunks.where("twinId").equals(twinId).delete()
       const ids = (await db.twinSources.where("twinId").equals(twinId).primaryKeys()) as string[]
-      const mediaKeys = await releaseTwinSourceOriginalRefs(ids)
+      const mediaKeys = await releaseTwinSourceOriginalRefs(ids, db)
       await db.twinSources.where("twinId").equals(twinId).delete()
-      return mediaKeys
+      await collectReleasedTwinSourceOriginals(mediaKeys, db)
     }
   )
-  await collectReleasedTwinSourceOriginals(released)
 }

@@ -80,6 +80,10 @@ import { restoreWallpaperAssets } from "./wallpaper-assets-backup"
 import { parseInstallOriginRecord } from "@/lib/plugin/origin/install-origin"
 import { reconcileLibraryPins } from "@/lib/db/files-library-items"
 import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
+import { upgradeTaskPayload } from "@/lib/db/environment-ownership-upgrade"
+import { assertSchedulesReplaceable } from "@/lib/scheduler/pending-starts"
+import { reconcileManualCharges, withoutHostPlacement } from "@/lib/scheduler/runtime-policy"
+import { initialTaskRevisions } from "@/lib/scheduler/task-revision"
 import type { PetCharacterBinding } from "@cognia/plugin-contract/types/pet/index"
 import { PET_STATE_ID } from "@cognia/plugin-contract/types/pet/index"
 import type { PetModelRow } from "@/lib/db/pet-models"
@@ -639,7 +643,6 @@ async function applyBackupPackageLocked(
 
   // Media keys Twin sources stopped holding during the restore; collected
   // once the restore has committed.
-  let releasedTwinOriginals: string[] = []
   // The ids authored rows were given, for a streamed restore's later slices.
   let authoredMaps: AuthoredIdMaps = {}
   // Select the array overload before binding a deferred transaction scope.
@@ -708,6 +711,9 @@ async function applyBackupPackageLocked(
       db.promptOverrides,
       db.promptOverrideRevisions,
       db.scheduledTasks,
+      ...(env.scheduledTasks?.length && opts.mergeStrategy === "overwrite"
+        ? [db.scheduledTaskRuns]
+        : []),
       db.petState,
       db.petCharacterBindings,
       db.petModels,
@@ -1060,7 +1066,10 @@ async function applyBackupPackageLocked(
       // schedules, every row is something someone set up.
       await applyCollection<DBScheduledTask>({
         rows: env.scheduledTasks?.map((row) => ({
-          ...row,
+          ...withoutHostPlacement(row),
+          takeBackLedger: undefined,
+          ...(row.payload !== undefined && { payload: upgradeTaskPayload(row.payload) }),
+          ...initialTaskRevisions(row.type, newRowId("schedule")),
           status: "paused",
           // A stale next-run would make the missed-run sweep try to catch up on
           // everything the archive slept through. Let the scheduler recompute
@@ -1070,9 +1079,16 @@ async function applyBackupPackageLocked(
           // made them on the source machine; replaying them here would run
           // its work again.
           pendingStarts: undefined,
+          ...reconcileManualCharges(row),
+          expiredFromRevision: undefined,
+          alarmActivation: undefined,
           recentRunReceipts: undefined,
+          pluginRegistration: undefined,
+          pluginSuspension: undefined,
         })),
         table: db.scheduledTasks,
+        beforeWrite: (previous) =>
+          assertSchedulesReplaceable(previous, db.scheduledTaskRuns, "matching"),
         duplicateIds: copies.ids("scheduledTasks"),
         kind: "scheduledTasks",
         opts,
@@ -1942,7 +1958,8 @@ async function applyBackupPackageLocked(
         }
       }
       if (env.twinSources?.length) {
-        releasedTwinOriginals = await reconcileTwinSourceOriginals(db)
+        const released = await reconcileTwinSourceOriginals(db)
+        await collectReleasedTwinSourceOriginals(released, db)
       }
 
       await renewRestoreTransactionZone()
@@ -1986,14 +2003,13 @@ async function applyBackupPackageLocked(
 
   // The rows are committed. What follows writes to stores of this device or of
   // the active account, so it stops once that is no longer this restore's.
-  let step = "twinSources"
+  let step = "postCommit"
   const afterCommit = (next: string) => {
     step = next
     assertTarget()
   }
   try {
-    afterCommit("twinSources")
-    await collectReleasedTwinSourceOriginals(releasedTwinOriginals)
+    assertTarget()
     // Restore pet appearance files after the transaction commits: their bytes
     // are verified by content hash, which cannot run inside the Dexie
     // transaction, and orphan pruning needs the model rows in place.

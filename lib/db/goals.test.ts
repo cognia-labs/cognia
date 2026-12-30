@@ -65,6 +65,22 @@ beforeEach(dbFixture.restore)
 afterAll(dbFixture.dispose)
 
 describe("chatGoals CRUD", () => {
+  it("does not transition a goal if its audit event cannot commit", async () => {
+    const current = await createGoal(buildGoal({ id: "g1" }))
+    const fail = () => {
+      throw new Error("audit unavailable")
+    }
+    const events = getDb().chatGoalEvents
+    events.hook("creating", fail)
+    try {
+      const { getGoalRuntime } = await import("@/lib/goal/runtime")
+      await expect(getGoalRuntime().stopGoal("g1")).rejects.toThrow("audit unavailable")
+      expect(await getGoal("g1")).toEqual(current)
+    } finally {
+      events.hook("creating").unsubscribe(fail)
+    }
+  })
+
   it("createGoal inserts the row and stamps createdAt/updatedAt", async () => {
     const before = Date.now()
     const row = await createGoal(buildGoal({ id: "g1" }))

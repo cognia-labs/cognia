@@ -1,5 +1,12 @@
 import type { TemplateDefinitionEnvelope } from "@/lib/templates/contracts"
 import type { TemplateTrust } from "@/lib/templates/contracts"
+import {
+  isLinkedPluginInstance,
+  packageOwnsRelease,
+  packageRemovalScope,
+  packageWithSources,
+  resolveInstanceUpdate,
+} from "@/lib/templates/repository"
 import type {
   SaveDraftResult,
   StoredTemplatePackage,
@@ -8,6 +15,7 @@ import type {
   TemplateInstanceRecord,
   TemplateLocalRecord,
   TemplateMigrationJournalRecord,
+  TemplatePackageRemoval,
   TemplateRepository,
 } from "@/lib/templates/repository"
 import { recordTombstones } from "./tombstones"
@@ -197,7 +205,7 @@ export class DexieTemplateRepository implements TemplateRepository {
           throw new Error(`Template release ${definition.id}@${definition.version} is immutable`)
         }
       }
-      await db.templatePackages.put(packageRow(value))
+      await db.templatePackages.put(packageRow(packageWithSources(value, definitions)))
       await db.templateDefinitions.bulkPut(definitions.map((definition) => releaseRow(definition)))
     })
   }
@@ -217,7 +225,11 @@ export class DexieTemplateRepository implements TemplateRepository {
       for (const identity of storedPackage.manifest.definitions) {
         const storageKey = releaseKey(identity.id, identity.version)
         const definition = await db.templateDefinitions.get(storageKey)
-        if (!definition) continue
+        if (
+          !definition ||
+          (definition.provenance.packageId && !packageOwnsRelease(storedPackage, definition))
+        )
+          continue
         await db.templateDefinitions.put({
           ...definition,
           provenance: { ...definition.provenance, trust },
@@ -226,37 +238,94 @@ export class DexieTemplateRepository implements TemplateRepository {
     })
   }
 
-  async removePackage(key: string): Promise<number> {
+  async removePackage(key: string, now = Date.now()): Promise<TemplatePackageRemoval> {
     const db = getDb()
     return db.transaction(
       "rw",
       db.templatePackages,
       db.templateDefinitions,
+      db.templateInstances,
       db.syncTombstones,
       async () => {
         const storedPackage = await db.templatePackages.get(key)
         if (!storedPackage) throw new Error(`Template package ${key} not found`)
+        const scope = packageRemovalScope(storedPackage, await db.templatePackages.toArray())
         const removedKeys: string[] = []
         for (const identity of storedPackage.manifest.definitions) {
           const storageKey = releaseKey(identity.id, identity.version)
-          if (await db.templateDefinitions.get(storageKey)) removedKeys.push(storageKey)
+          const current = await db.templateDefinitions.get(storageKey)
+          if (!current || !packageOwnsRelease(storedPackage, current)) continue
+          const provenance = scope.remainingSource(current)
+          if (provenance) await db.templateDefinitions.put({ ...current, provenance })
+          else removedKeys.push(storageKey)
         }
         // Both tables are mirrored to paired clients by their own primary keys.
         await recordTombstones("templateDefinitions", removedKeys)
         await recordTombstones("templatePackages", [key])
         await db.templateDefinitions.bulkDelete(removedKeys)
         await db.templatePackages.delete(key)
-        return removedKeys.length
+        const instances = await db.templateInstances
+          .where("source.definitionId")
+          .anyOf(storedPackage.manifest.definitions.map(({ id }) => id))
+          .filter(scope.linked)
+          .modify({ sourceUnavailableAt: now, updatedAt: now })
+        return { definitions: removedKeys.length, instances }
       }
     )
   }
 
-  async putInstance(value: TemplateInstanceRecord): Promise<void> {
-    await getDb().templateInstances.put(value)
+  async backfillInstanceWorkspaces(projectId: string): Promise<number> {
+    return getDb()
+      .templateInstances.filter((instance) => instance.projectId === undefined)
+      .modify({ projectId })
+  }
+
+  async putInstance(
+    value: TemplateInstanceRecord,
+    expected?: TemplateInstanceRecord
+  ): Promise<void> {
+    if (expected) {
+      await this.modifyInstance(value.id, (current) =>
+        resolveInstanceUpdate(current, expected, value)
+      )
+    } else {
+      await getDb().templateInstances.put(value)
+    }
+  }
+
+  async modifyInstance(
+    id: string,
+    modify: (current: TemplateInstanceRecord) => TemplateInstanceRecord
+  ): Promise<TemplateInstanceRecord> {
+    const db = getDb()
+    const table = db.templateInstances
+    return db.transaction("rw", table, async () => {
+      const current = await table.get(id)
+      if (!current) throw new Error(`Template instance ${id} changed during update`)
+      const next = modify(current)
+      await table.put(next)
+      return next
+    })
   }
 
   async getInstance(id: string): Promise<TemplateInstanceRecord | undefined> {
     return getDb().templateInstances.get(id)
+  }
+
+  async markPluginInstancesUnavailable(
+    pluginId: string,
+    now: number,
+    expected?: TemplateInstanceRecord
+  ): Promise<number> {
+    const table = getDb().templateInstances
+    const candidates = expected
+      ? table.where("id").equals(expected.id)
+      : table
+          .where("[source.snapshot.provenance.source+source.snapshot.provenance.pluginId]")
+          .equals(["plugin", pluginId])
+    return candidates
+      .filter((instance) => isLinkedPluginInstance(instance, pluginId, expected))
+      .modify({ sourceUnavailableAt: now, updatedAt: now })
   }
 
   async listInstances(scope?: { projectId: string }): Promise<TemplateInstanceRecord[]> {

@@ -4,7 +4,7 @@ import { sha256Blob } from "@/lib/utils/hash"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { clearMessages, persistMessages, commitMessageDelta } from "./messages"
-import { collectUnreferencedMessageMedia, messageMediaRefRows } from "./message-media-refs"
+import { sweepUnreferencedMessageMedia, messageMediaRefRows } from "./message-media-refs"
 import {
   putSessionAsset,
   getSessionAsset,
@@ -26,6 +26,7 @@ import {
   renameLibraryAsset,
 } from "./session-assets"
 import { LIBRARY_REF_SESSION_ID } from "./message-media-refs"
+import { originalMediaKey } from "./files-library-types"
 import type { UIMessage } from "ai"
 
 jest.setTimeout(30_000)
@@ -157,7 +158,7 @@ it("keeps session sources when messages are cleared or the transcript is replace
   await putSessionAsset(input())
   await clearMessages("s1")
   await persistMessages("s1", [])
-  await collectUnreferencedMessageMedia(undefined, { graceMs: 0 })
+  await sweepUnreferencedMessageMedia({ db: getDb(), graceMs: 0 })
   expect(await getSessionAsset("s1", "a1")).toBeDefined()
   expect(() => messageMediaRefRows('session-asset:["s1","a1"]', "s1", [])).toThrow(
     "reserved_session_asset_owner"
@@ -396,7 +397,10 @@ describe("Files library assets", () => {
     expect(await listAllSessionAssets()).toEqual([])
     expect((await getLibraryAsset("u1"))?.blob.size).toBe(10)
     expect(await getHeldSessionAssetSource(contentHash)).toBeInstanceOf(Blob)
-    expect(await getDb().libraryItems.get("upload:u1")).toMatchObject({ ownedByFiles: true })
+    expect(await getDb().libraryItems.get("upload:u1")).toMatchObject({
+      ownedByFiles: true,
+      mediaHash: originalMediaKey(contentHash),
+    })
     await expect(
       putLibraryAsset({ assetId: "u1", blob, filename: "again.txt", mediaType: "text/plain" })
     ).rejects.toMatchObject({ code: "session_asset_identity_conflict" })

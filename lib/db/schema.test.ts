@@ -28,6 +28,7 @@ import {
   LEGACY_COGNIA_DB_NAME,
   __resetDbForTesting,
   activateAccountDatabase,
+  activeDatabaseSignal,
   backfillMemoryGovernanceV164,
   backfillMemoryJobV164,
   backfillMemoryGovernanceV118,
@@ -105,6 +106,440 @@ it("keeps hook reads inside each write and queues independent reads behind it", 
     expect(await table.count()).toBe(2)
   } finally {
     await db.delete()
+  }
+})
+
+it.each(["throw", "request"] as const)(
+  "T047 T125 rolls back every encrypted run index page and retries without rewriting ciphertext (%s)",
+  async (fault) => {
+    const name = "cognia-account-scheduler-run-index-upgrade"
+    const table = "scheduledTaskRuns"
+    const original = new Dexie(name)
+    activateAccountContentCipher(
+      await AccountContentCipher.createForTesting("scheduler-run-index", name)
+    )
+    original.use(createEncryptedContentMiddleware(name))
+    original.version(298).stores({
+      ...CURRENT_SCHEMA,
+      scheduledTaskRuns: "id, taskId, status, startedAt, [taskId+startedAt]",
+    })
+    const runs = Array.from({ length: 300 }, (_, i) => ({
+      id: String(i).padStart(3, "0"),
+      taskId: "timed",
+      taskName: "Private task",
+      taskType: "plugin",
+      status: "completed",
+      startedAt: new Date(i * 60_000 + 1000).toISOString(),
+      ...(i > 0 && { scheduledFor: new Date(i * 60_000).toISOString() }),
+      input: JSON.stringify({ text: "Private input" }),
+      retryAttempt: 0,
+      logs: "[]",
+    }))
+    const readRaw = async () => {
+      const plain = new Dexie(name)
+      try {
+        await plain.open()
+        return {
+          version: plain.verno,
+          runs: await plain.table(table).toArray(),
+          tasks: await plain.table("scheduledTasks").toArray(),
+        }
+      } finally {
+        plain.close()
+      }
+    }
+    const current = new CogniaDB(name)
+    try {
+      await original.table(table).bulkAdd(runs)
+      await original.table("scheduledTasks").add({
+        id: "timed",
+        name: "Indexed display name",
+        payload: JSON.stringify({ text: "Private payload" }),
+        recentRunReceipts: JSON.stringify([{ id: "299", status: "completed" }]),
+      })
+      original.close()
+      const indexed = new Dexie(name)
+      indexed.version(300).stores(CURRENT_SCHEMA)
+      await indexed.open()
+      const rawRuns = indexed.table(table)
+      await rawRuns.update("296", { taskType: "plugin", scheduledFor: runs[296].scheduledFor })
+      await rawRuns.update("297", { taskType: "plugin" })
+      await rawRuns.update("298", { scheduledFor: runs[298].scheduledFor })
+      indexed.close()
+      const before = await readRaw()
+      expect(before.version).toBe(300)
+      expect(before.runs[299]).toHaveProperty("__cogniaEncryptedContent")
+      expect(before.runs[299]).not.toHaveProperty("taskType")
+      expect(before.runs[299]).not.toHaveProperty("scheduledFor")
+      let written = 0
+      let rejected: IDBRequest<IDBValidKey> | undefined
+      const write = IDBObjectStore.prototype.put
+      const inject = jest.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+        this: IDBObjectStore,
+        value: unknown,
+        key?: IDBValidKey
+      ) {
+        if (this.name !== table || this.transaction.db.name !== name)
+          return write.call(this, value, key)
+        if (written >= 256 && !rejected) {
+          if (fault === "throw") throw new Error("Injected second page failure")
+          rejected = this.add(value)
+          return rejected
+        }
+        const request = write.call(this, value, key)
+        request.addEventListener("success", () => written++)
+        return request
+      })
+      try {
+        if (fault === "throw") {
+          await expect(current.open()).rejects.toThrow("Injected second page failure")
+        } else {
+          await expect(current.open()).rejects.toMatchObject({ name: "ConstraintError" })
+          expect(rejected?.error?.name).toBe("ConstraintError")
+        }
+      } finally {
+        inject.mockRestore()
+      }
+      expect(written).toBe(256)
+      expect(await readRaw()).toEqual(before)
+      const get = jest.spyOn(IDBObjectStore.prototype, "get")
+      const pages = jest.spyOn(IDBObjectStore.prototype, "getAll")
+      try {
+        await current.open()
+        expect(pages.mock.contexts.filter((store) => store.name === table)).toHaveLength(2)
+        expect(
+          get.mock.contexts.filter(
+            (store, index) => store.name === table && typeof get.mock.calls[index][0] === "string"
+          )
+        ).toHaveLength(0)
+      } finally {
+        get.mockRestore()
+        pages.mockRestore()
+      }
+      expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+      expect(await current.scheduledTaskRuns.toArray()).toEqual(runs)
+      expect(
+        await current.scheduledTaskRuns
+          .where("[taskId+scheduledFor]")
+          .equals(["timed", runs[299].scheduledFor!])
+          .primaryKeys()
+      ).toEqual(["299"])
+      expect(
+        await current.scheduledTaskRuns
+          .where("[taskType+startedAt]")
+          .equals(["plugin", runs[0].startedAt])
+          .primaryKeys()
+      ).toEqual(["000"])
+      current.close()
+      const after = await readRaw()
+      expect(after.tasks).toEqual(before.tasks)
+      expect(after.runs).toEqual(
+        before.runs.map((raw, i) => ({
+          ...raw,
+          taskType: runs[i].taskType,
+          ...(runs[i].scheduledFor && { scheduledFor: runs[i].scheduledFor }),
+        }))
+      )
+      expect(JSON.stringify(after)).not.toContain("Private")
+      const reopened = new CogniaDB(name)
+      const getAll = jest.spyOn(IDBObjectStore.prototype, "getAll")
+      try {
+        await reopened.open()
+        expect(getAll.mock.contexts.filter((store) => store.name === table)).toHaveLength(0)
+        expect(await reopened.scheduledTaskRuns.get("299")).toEqual(runs[299])
+      } finally {
+        getAll.mockRestore()
+        reopened.close()
+      }
+    } finally {
+      original.close()
+      await current.delete()
+      __resetAccountContentCipherForTesting()
+    }
+  },
+  30_000
+)
+
+it.each([300, CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION + 1])(
+  "T047 opens plugin metadata on a locked v%i account with no prior runs",
+  async (physicalVersion) => {
+    const name = "cognia-account-empty-scheduler-v" + physicalVersion
+    const previous = new Dexie(name)
+    previous.version(physicalVersion).stores(CURRENT_SCHEMA)
+    await previous.table("plugins").add({ id: "stored", version: "1" })
+    previous.close()
+    const db = new CogniaDB(name)
+    const reopened = new CogniaDB(name)
+    try {
+      await db.open()
+      expect(await db.plugins.count()).toBe(1)
+      await expect(db.scheduledTaskRuns.count()).rejects.toThrow(/content cipher is locked/i)
+      db.close()
+      const getAll = jest.spyOn(IDBObjectStore.prototype, "getAll")
+      try {
+        await reopened.open()
+        expect(await reopened.plugins.count()).toBe(1)
+        expect(getAll.mock.contexts.some((store) => store.name === "scheduledTaskRuns")).toBe(false)
+      } finally {
+        getAll.mockRestore()
+      }
+    } finally {
+      db.close()
+      await reopened.delete()
+    }
+  }
+)
+
+schemaIt("opens fresh plugin metadata without reading locked execution history", async () => {
+  const name = "cognia-account-plugin-fresh-index"
+  const db = new CogniaDB(name)
+  const reopened = new CogniaDB(name)
+  const getAll = jest.spyOn(IDBObjectStore.prototype, "getAll")
+  try {
+    await db.open()
+    expect(await db.plugins.count()).toBe(0)
+    await expect(db.scheduledTaskRuns.count()).rejects.toThrow(/content cipher is locked/i)
+    db.close()
+    await reopened.open()
+    expect(await reopened.plugins.count()).toBe(0)
+    await expect(reopened.scheduledTaskRuns.count()).rejects.toThrow(/content cipher is locked/i)
+    expect(getAll.mock.contexts.some((store) => store.name === "scheduledTaskRuns")).toBe(false)
+  } finally {
+    getAll.mockRestore()
+    db.close()
+    await reopened.delete()
+  }
+})
+
+it.each([300, CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION + 1])(
+  "remembers an empty execution history after upgrading an account from v%i",
+  async (version) => {
+    const name = "cognia-account-plugin-empty-" + version
+    const previous = new Dexie(name)
+    const current = new CogniaDB(name)
+    const reopened = new CogniaDB(name)
+    try {
+      previous.version(version).stores(CURRENT_SCHEMA)
+      await previous.open()
+      previous.close()
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting("plugin-empty", name)
+      )
+      await current.open()
+      expect(await current.scheduledTaskRuns.count()).toBe(0)
+      expect(await current.table("storageLayout").get("scheduled-run-keys-v301")).toEqual({
+        id: "scheduled-run-keys-v301",
+      })
+      current.close()
+      __resetAccountContentCipherForTesting()
+      await reopened.open()
+      expect(await reopened.plugins.count()).toBe(0)
+      await expect(reopened.scheduledTaskRuns.count()).rejects.toThrow(/content cipher is locked/i)
+    } finally {
+      previous.close()
+      current.close()
+      await reopened.delete()
+      __resetAccountContentCipherForTesting()
+    }
+  }
+)
+
+it("upgrades v299 template snapshots to query the saved plugin owner without rewriting rows", async () => {
+  const name = "cognia-template-owner-v299"
+  const previous = new Dexie(name)
+  previous.version(299).stores({
+    ...CURRENT_SCHEMA,
+    templateInstances:
+      "&id, source.definitionId, source.version, updatedAt, projectId, [projectId+updatedAt]",
+  })
+  const records = [
+    {
+      id: "old-id",
+      source: {
+        definitionId: "library.review",
+        snapshot: { provenance: { source: "plugin", pluginId: "reviews" } },
+      },
+    },
+    {
+      id: "other",
+      source: {
+        definitionId: "library.review",
+        snapshot: { provenance: { source: "plugin", pluginId: "another" } },
+      },
+    },
+    {
+      id: "imported",
+      source: {
+        definitionId: "library.review",
+        snapshot: { provenance: { source: "marketplace", pluginId: "reviews" } },
+      },
+    },
+    {
+      id: "user-draft",
+      source: { definitionId: "reviews:external", snapshot: { provenance: { source: "user" } } },
+    },
+  ]
+  await previous.table("templateInstances").bulkAdd(records)
+  previous.close()
+  const db = new CogniaDB(name)
+  try {
+    await db.open()
+    expect(db.verno).toBeGreaterThanOrEqual(300)
+    expect(
+      await db.templateInstances
+        .where("[source.snapshot.provenance.source+source.snapshot.provenance.pluginId]")
+        .equals(["plugin", "reviews"])
+        .toArray()
+    ).toEqual([records[0]])
+    expect(await db.templateInstances.bulkGet(records.map((row) => row.id))).toEqual(records)
+  } finally {
+    await db.delete()
+  }
+})
+
+it.each([295, 298])(
+  "upgrades v%i with ordered resource lookups and an encrypted event envelope",
+  async (version) => {
+    expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(299)
+    const name = `cognia-account-bot-resource-v${version}`
+    activateAccountContentCipher(await AccountContentCipher.createForTesting("bot-resource", name))
+    const previous = new Dexie(name)
+    previous.use(createEncryptedContentMiddleware(name))
+    previous.version(version).stores({
+      ...CURRENT_SCHEMA,
+      scheduledTaskRuns:
+        version === 298
+          ? "id, taskId, status, startedAt, [taskId+startedAt]"
+          : CURRENT_SCHEMA.scheduledTaskRuns,
+      botEventDeliveries: CURRENT_SCHEMA.botEventDeliveries!.replace(
+        ", [installationId+resourceKey+receivedAt]",
+        ""
+      ).replace(", [installationId+resourceGroupKey+receivedAt]", ""),
+    })
+    const delivery = {
+      installationId: "a",
+      receivedAt: 1,
+      envelope: {
+        resource: { id: "private#7:comment:1" },
+        payload: { text: "synthetic-private-body" },
+      },
+    }
+    await previous.table("botEventDeliveries").bulkAdd([
+      { ...delivery, id: "match" },
+      { ...delivery, id: "second", receivedAt: 3 },
+      { ...delivery, id: "other", installationId: "b" },
+      { ...delivery, id: "unbound", envelope: {} },
+    ])
+    previous.close()
+    const current = new CogniaDB(name)
+    try {
+      await current.open()
+      expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+      const transaction = current
+        .backendDB()
+        .transaction(["botEventDeliveries", "scheduledTaskRuns"])
+      expect(Array.from(transaction.objectStore("botEventDeliveries").indexNames)).toEqual(
+        expect.arrayContaining([
+          "[installationId+resourceKey+receivedAt]",
+          "[installationId+resourceGroupKey+receivedAt]",
+        ])
+      )
+      expect(Array.from(transaction.objectStore("scheduledTaskRuns").indexNames)).toEqual(
+        expect.arrayContaining(["[taskId+scheduledFor]", "[taskType+startedAt]", "[taskId+status]"])
+      )
+      const { botDeliveryRange } = await import("./bot-event-deliveries")
+      const scope = await botDeliveryRange(current, "a", { resourceId: "private#7:comment:1" })
+      expect(await scope.reverse().primaryKeys()).toEqual(["second", "match"])
+      const thread = await botDeliveryRange(current, "a", { resourceIdPrefix: "private#7:" })
+      expect(await thread.reverse().primaryKeys()).toEqual(["second", "match"])
+      expect(await current.botEventDeliveries.count()).toBe(4)
+      const request = current
+        .backendDB()
+        .transaction("botEventDeliveries")
+        .objectStore("botEventDeliveries")
+        .get("match")
+      const raw = await new Promise<unknown>((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      expect(raw).toHaveProperty("__cogniaEncryptedContent")
+      expect(raw).not.toHaveProperty("envelope")
+      expect(JSON.stringify(raw)).not.toContain("private#7")
+      expect(JSON.stringify(raw)).not.toContain("synthetic-private-body")
+      expect((await current.botEventDeliveries.get("match"))?.envelope).toEqual(delivery.envelope)
+    } finally {
+      await current.delete()
+      __resetAccountContentCipherForTesting()
+    }
+  }
+)
+
+it("v297 finds queued starts for one task without scanning other tasks", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(297)
+  const name = "scheduled-queue-v297"
+  const previous = new Dexie(name)
+  previous.version(296).stores({
+    ...CURRENT_SCHEMA,
+    scheduledTaskRuns:
+      "id, taskId, status, startedAt, [taskId+startedAt], [taskId+scheduledFor], [taskType+startedAt]",
+  })
+  await previous.table("scheduledTaskRuns").bulkPut([
+    { id: "a1", taskId: "a", status: "pending" },
+    { id: "a2", taskId: "a", status: "completed" },
+    { id: "b1", taskId: "b", status: "pending" },
+  ])
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(
+      await current.scheduledTaskRuns
+        .where("[taskId+status]")
+        .equals(["a", "pending"])
+        .primaryKeys()
+    ).toEqual(["a1"])
+    expect(await current.scheduledTaskRuns.count()).toBe(3)
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
+it("v295 indexes task slots and preserves unbound historical runs", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(295)
+  const name = "scheduled-slots-v295"
+  const previous = new Dexie(name)
+  previous.version(294).stores({
+    ...CURRENT_SCHEMA,
+    scheduledTaskRuns: "id, taskId, status, startedAt, [taskId+startedAt]",
+  })
+  const scheduledFor = new Date().toISOString()
+  const table = previous.table("scheduledTaskRuns")
+  await table.bulkPut([
+    { id: "slot", taskId: "a", taskType: "plugin", startedAt: scheduledFor, scheduledFor },
+    { id: "manual", taskId: "a" },
+    { id: "foreign", taskId: "b", scheduledFor },
+  ])
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(
+      await current.scheduledTaskRuns
+        .where("[taskId+scheduledFor]")
+        .equals(["a", scheduledFor])
+        .primaryKeys()
+    ).toEqual(["slot"])
+    expect(
+      await current.scheduledTaskRuns
+        .where("[taskType+startedAt]")
+        .equals(["plugin", scheduledFor])
+        .primaryKeys()
+    ).toEqual(["slot"])
+    expect(await current.scheduledTaskRuns.count()).toBe(3)
+  } finally {
+    current.close()
+    await Dexie.delete(name)
   }
 })
 
@@ -2052,6 +2487,29 @@ describe("getDb", () => {
     ])
   })
 
+  it("T005 cancels work by database activation and keeps caller cancellation local", () => {
+    const host = new AbortController()
+    const caller = activeDatabaseSignal(host.signal)
+    const first = activeDatabaseSignal()
+    host.abort("turn ended")
+    expect(caller.reason).toBe("turn ended")
+    expect(first.aborted).toBe(false)
+    let next: AbortSignal | undefined
+    first.addEventListener(
+      "abort",
+      () => {
+        next = activeDatabaseSignal()
+      },
+      { once: true }
+    )
+    activateAccountDatabase("signal-test")
+    expect(first.aborted).toBe(true)
+    expect(next?.aborted).toBe(false)
+    clearAccountDatabaseSelection()
+    expect(next?.aborted).toBe(true)
+    expect(activeDatabaseSignal().aborted).toBe(false)
+  })
+
   it("opens the selected account database and closes the previous handle on switch", () => {
     activateAccountDatabase("acct_one")
     const first = getDb()
@@ -3015,9 +3473,23 @@ describe("getDb", () => {
       payload: {},
     }
     await db.integrationEvents.bulkPut([
-      { ...base, id: "due", deliveryId: "d1", projectionState: "pending", projectionDueAt: 5 },
-      { ...base, id: "later", deliveryId: "d2", projectionState: "pending", projectionDueAt: 50 },
-      { ...base, id: "legacy", deliveryId: "d3" },
+      {
+        ...base,
+        id: "due",
+        eventId: "due-event",
+        deliveryId: "d1",
+        projectionState: "pending",
+        projectionDueAt: 5,
+      },
+      {
+        ...base,
+        id: "later",
+        eventId: "later-event",
+        deliveryId: "d2",
+        projectionState: "pending",
+        projectionDueAt: 50,
+      },
+      { ...base, id: "legacy", eventId: "legacy-event", deliveryId: "d3" },
     ])
     // A legacy row carries no state, so the recovery range read never sees it.
     expect(
@@ -6281,9 +6753,13 @@ schemaIt("v243 indexes existing source IVs without re-encrypting v242 data", asy
       ["sessions", "encrypted"],
     ])
     await rawAfter.open()
-    for (const table of ["sessions", "sessionList", "messages", "storageLayout"] as const) {
+    for (const table of ["sessions", "sessionList", "messages"] as const) {
       expect(await rawAfter.table(table).toArray()).toEqual(before[table])
     }
+    expect(await rawAfter.table("storageLayout").toArray()).toEqual([
+      { id: "scheduled-run-keys-v301" },
+      ...before.storageLayout,
+    ])
     expect(await rawAfter.table("sessions").orderBy("__cogniaEncryptedContent.iv").keys()).toEqual([
       sourceIv,
     ])

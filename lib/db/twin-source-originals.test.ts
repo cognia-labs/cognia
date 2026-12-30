@@ -1,6 +1,6 @@
 import type { TwinSource } from "@cognia/plugin-contract/types/twin/index"
 import { messageMediaRefRows, isMessageOwnedMediaRef } from "./message-media-refs"
-import { getDb } from "./schema"
+import { CogniaDB, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { deleteAllTwinSourcesForTwin, deleteTwinSource } from "./twin-sources"
 import { deleteTwin } from "./twins"
@@ -86,11 +86,56 @@ describe("twin source originals", () => {
 
     expect(ref).toMatchObject({ sessionId: "twin:sources", hash: source.original!.mediaKey })
     expect(isMessageOwnedMediaRef(ref)).toBe(false)
-    expect(await collectReleasedTwinSourceOriginals([source.original!.mediaKey])).toBe(0)
+    expect(await collectReleasedTwinSourceOriginals([source.original!.mediaKey], getDb())).toBe(0)
     expect(await getDb().messageMedia.get(source.original!.mediaKey)).toBeDefined()
     expect(() => messageMediaRefRows("twin-source:x", "s", [])).toThrow("reserved_twin_source")
     expect(() => messageMediaRefRows("m", "twin:sources", [])).toThrow("reserved_twin_source")
   })
+
+  it("collects released originals in the database that held their owner", async () => {
+    const active = getDb()
+    const source = new CogniaDB("released-twin-originals")
+    const row = await sourceWithOriginal("s1", "shared-content")
+    const key = row.original!.mediaKey
+    try {
+      await source.messageMedia.put((await active.messageMedia.get(key))!)
+      await active.messageMediaRefs.clear()
+      expect(await collectReleasedTwinSourceOriginals([key], source)).toBe(1)
+      expect(await active.messageMedia.get(key)).toBeDefined()
+      expect(await source.messageMedia.get(key)).toBeUndefined()
+    } finally {
+      await source.delete()
+    }
+  })
+
+  it.each(["source", "all-sources", "twin"])(
+    "rolls back %s deletion when final original cleanup fails",
+    async (kind) => {
+      const source = await sourceWithOriginal("s1", "rollback")
+      const db = getDb()
+      const hash = source.original!.mediaKey
+      await db.twins.put({ id: source.twinId, name: "A", createdAt: 1, updatedAt: 1 } as never)
+      const refuse = () => {
+        throw new Error("failed removing bytes")
+      }
+      db.messageMedia.hook("deleting", refuse)
+      try {
+        const removal =
+          kind === "source"
+            ? deleteTwinSource(source.id)
+            : kind === "all-sources"
+              ? deleteAllTwinSourcesForTwin(source.twinId)
+              : deleteTwin(source.twinId, { skipExternalCleanup: true })
+        await expect(removal).rejects.toThrow("failed removing bytes")
+        expect(await db.twins.get(source.twinId)).toBeDefined()
+        expect(await db.twinSources.get(source.id)).toEqual(source)
+        expect(await db.messageMediaRefs.where("hash").equals(hash).count()).toBe(1)
+        expect(await db.messageMedia.get(hash)).toBeDefined()
+      } finally {
+        db.messageMedia.hook("deleting").unsubscribe(refuse)
+      }
+    }
+  )
 
   it("collects the bytes with the last source that held them", async () => {
     const one = await sourceWithOriginal("s1", "%PDF-same")
@@ -144,6 +189,6 @@ describe("twin source originals", () => {
     expect((await db.twinSources.get("lost"))?.original).toBeUndefined()
     expect((await db.twinSources.get("kept"))?.original).toEqual(kept.original)
     // Still held by "kept", so collecting what was released keeps it.
-    expect(await collectReleasedTwinSourceOriginals(released)).toBe(0)
+    expect(await collectReleasedTwinSourceOriginals(released, db)).toBe(0)
   })
 })

@@ -7,6 +7,8 @@
  * future caller (mobile trigger, agent tool).
  */
 
+import { loggers } from "@cognia/logging"
+import type { IntervalBackupPermit } from "@/lib/data/backup-interval"
 import { buildBackupPackage, serializePackage } from "@/lib/data/build-package"
 import { withBackupLock } from "@/lib/data/backup-write-lock"
 import { attachPortableRetrievalKeys } from "@/lib/data/retrieval-key-backup"
@@ -40,6 +42,7 @@ export interface RemoteBackupSyncNowOptions {
   /** Invoked when this call builds a fresh `BackupPackageV3`, letting multi-destination callers reuse it. */
   onBasePackageBuilt?: (pkg: BackupPackageV3) => void
   producer?: "interval" | "cron"
+  intervalPermit?: IntervalBackupPermit
   assertActive?: () => void
   signal?: AbortSignal
   historyType?: BackupHistoryType
@@ -48,11 +51,29 @@ export interface RemoteBackupSyncNowOptions {
   dispatch?: typeof dispatchBackupDestination
 }
 
+type RemoteBackupSyncOutcome = ({ ok: true; target?: string } | { ok: false; error: string }) & {
+  receiptUnknown?: true
+}
+
+export async function recordBackupReceipt(row: Parameters<typeof appendBackupHistory>[0]) {
+  try {
+    await appendBackupHistory(row)
+    return true
+  } catch {
+    loggers.export.warn("Could not record backup receipt", {
+      destination: row.destination,
+      producer: row.producer,
+      success: row.success,
+    })
+    return false
+  }
+}
+
 export async function runRemoteBackupSyncNow(
   destination: RemoteBackupSyncDestination,
   passphrase: string,
   opts: RemoteBackupSyncNowOptions = {}
-): Promise<{ ok: true; target?: string } | { ok: false; error: string }> {
+): Promise<RemoteBackupSyncOutcome> {
   const db = getDb()
   return withBackupLock(`db-op:${db.name}`, () =>
     runRemoteBackupSyncNowLocked(db, destination, passphrase, opts)
@@ -64,7 +85,7 @@ async function runRemoteBackupSyncNowLocked(
   destination: RemoteBackupSyncDestination,
   passphrase: string,
   opts: RemoteBackupSyncNowOptions
-): Promise<{ ok: true; target?: string } | { ok: false; error: string }> {
+): Promise<RemoteBackupSyncOutcome> {
   const historyType = opts.historyType ?? "manual"
   const onProgress = opts.onProgress ?? (() => undefined)
   const dispatch = opts.dispatch ?? dispatchBackupDestination
@@ -80,7 +101,7 @@ async function runRemoteBackupSyncNowLocked(
   const pass = passphrase || getSyncPassphrase() || ""
   if (!pass) {
     const error = opts.missingPassphraseMessage ?? "A sync passphrase is required."
-    await appendBackupHistory({
+    const recorded = await recordBackupReceipt({
       completedAt: Date.now(),
       type: historyType,
       success: false,
@@ -90,7 +111,7 @@ async function runRemoteBackupSyncNowLocked(
       errorMessage: error,
       result: { status: "skipped", reasonKey: "syncPassphraseLocked" },
     })
-    return { ok: false, error }
+    return { ok: false, error, ...(!recorded && { receiptUnknown: true }) }
   }
 
   try {
@@ -108,7 +129,7 @@ async function runRemoteBackupSyncNowLocked(
         const error = unavailable
           ? "destination unavailable on this runtime"
           : `skipped: not ready (${readiness.reasonKey ?? readiness.state})`
-        await appendBackupHistory({
+        const recorded = await recordBackupReceipt({
           completedAt: Date.now(),
           type: historyType,
           success: false,
@@ -121,7 +142,7 @@ async function runRemoteBackupSyncNowLocked(
             reasonKey: readiness.reasonKey,
           },
         })
-        return { ok: false, error }
+        return { ok: false, error, ...(!recorded && { receiptUnknown: true }) }
       }
     }
     opts.signal?.throwIfAborted()
@@ -149,12 +170,13 @@ async function runRemoteBackupSyncNowLocked(
       },
       assertActive,
       opts.signal,
-      opts.credentialContext
+      opts.credentialContext,
+      ...(opts.intervalPermit ? ([opts.intervalPermit] as const) : [])
     )
 
     if (!result.cancelled) assertActive()
     if (getDb() !== db) throw new Error("backup_owner_changed")
-    await appendBackupHistory({
+    const recorded = await recordBackupReceipt({
       completedAt: Date.now(),
       type: historyType,
       success: result.ok,
@@ -167,23 +189,36 @@ async function runRemoteBackupSyncNowLocked(
       destination,
       producer: opts.producer,
       result: {
-        status: result.cancelled ? "cancelled" : result.ok ? "success" : "failed",
+        status: result.cancelled
+          ? "cancelled"
+          : result.ok
+            ? "success"
+            : result.uploadUncertain
+              ? "upload-uncertain"
+              : "failed",
         ...result.result,
       },
     })
 
-    if (!result.ok) return { ok: false, error: result.error ?? "Upload failed." }
+    const receipt = recorded ? {} : { receiptUnknown: true as const }
+    if (!result.ok) return { ok: false, error: result.error ?? "Upload failed.", ...receipt }
 
-    setSyncPassphrase(pass, scope)
-    await persistSyncPassphrase(pass, scope)
-    onProgress("done")
-    return { ok: true, target: result.target }
+    if (passphrase) {
+      setSyncPassphrase(passphrase, scope)
+      await persistSyncPassphrase(passphrase, scope)
+    }
+    try {
+      onProgress("done")
+    } catch {
+      loggers.export.warn("Backup completion observer failed", { destination })
+    }
+    return { ok: true, target: result.target, ...receipt }
   } catch (error) {
     if (getDb() !== db) return { ok: false, error: "backup_owner_changed" }
     const cancelled =
       opts.signal?.aborted || (error instanceof Error && error.name === "AbortError")
     const message = cancelled ? "cancelled" : error instanceof Error ? error.message : String(error)
-    await appendBackupHistory({
+    const recorded = await recordBackupReceipt({
       completedAt: Date.now(),
       type: historyType,
       success: false,
@@ -193,6 +228,6 @@ async function runRemoteBackupSyncNowLocked(
       errorMessage: message,
       result: { status: cancelled ? "cancelled" : "failed" },
     })
-    return { ok: false, error: message }
+    return { ok: false, error: message, ...(!recorded && { receiptUnknown: true }) }
   }
 }

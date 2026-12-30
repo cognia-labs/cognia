@@ -204,13 +204,25 @@ function preserveHiddenSyncRevision(
   return target
 }
 
+function requireContentCipher(databaseName: string) {
+  const active = getActiveAccountContentCipher(databaseName)
+  if (!active) throw new Error(`Account content cipher is locked for ${databaseName}.`)
+  return active
+}
+
+export function decryptStoredIdPage(
+  store: IDBObjectStore,
+  rows: readonly { id: IDBValidKey }[]
+): Promise<unknown[]> {
+  const cipher = requireContentCipher(store.transaction.db.name)
+  return holdTransaction(
+    Promise.all(rows.map((row) => decryptStoredRow(cipher, store.name, row, row.id)))
+  )
+}
+
 function encryptedTable(databaseName: string, table: DBCoreTable): DBCoreTable {
   const indexedRoots = indexedPropertyRoots(table)
-  const cipher = () => {
-    const active = getActiveAccountContentCipher(databaseName)
-    if (!active) throw new Error(`Account content cipher is locked for ${databaseName}.`)
-    return active
-  }
+  const cipher = () => requireContentCipher(databaseName)
 
   const decryptRow = async (row: unknown, explicitKey?: unknown): Promise<unknown> => {
     if (!isRecord(row)) return row

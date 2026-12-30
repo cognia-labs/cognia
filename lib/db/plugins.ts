@@ -21,13 +21,15 @@ export async function listPlugins(): Promise<PluginRow[]> {
   return getDb().plugins.orderBy("name").toArray()
 }
 
+function hasExplicitEnablement(row: Pick<PluginRow, "lifecycle" | "enabled">): boolean {
+  return row.lifecycle ? row.lifecycle.intent === "enabled" : row.enabled
+}
+
 export async function listEnabledPlugins(): Promise<PluginRow[]> {
   // `enabled` is indexed; the in-memory filter matches the pattern used by
   // `listEnabledMcpServers` (Dexie's boolean indexing is unreliable across
   // browsers, so we filter post-fetch).
-  return getDb()
-    .plugins.filter((p) => p.enabled === true)
-    .toArray()
+  return getDb().plugins.filter(hasExplicitEnablement).toArray()
 }
 
 export async function listPluginsByCapability(capability: string): Promise<PluginRow[]> {
@@ -80,6 +82,7 @@ export type PluginDraft = Pick<
  * settings and the person's overrides at every start.
  */
 function mergeDraft(draft: PluginDraft, existing: PluginRow | undefined, now: number): PluginRow {
+  const lifecycle = draft.lifecycle ?? existing?.lifecycle
   return {
     ...hostOwnedFields(existing),
     id: draft.id || newId(),
@@ -88,8 +91,11 @@ function mergeDraft(draft: PluginDraft, existing: PluginRow | undefined, now: nu
     status: draft.status ?? existing?.status ?? "discovered",
     source: draft.source,
     type: draft.type,
-    enabled: draft.enabled ?? existing?.enabled ?? false,
-    lifecycle: draft.lifecycle ?? existing?.lifecycle,
+    enabled: hasExplicitEnablement({
+      lifecycle,
+      enabled: draft.enabled ?? existing?.enabled ?? false,
+    }),
+    lifecycle,
     capabilities: draft.capabilities ?? existing?.capabilities ?? [],
     path: draft.path,
     manifest: draft.manifest,
@@ -226,7 +232,11 @@ export async function updatePlugin(
   id: string,
   patch: Partial<Omit<PluginRow, "id" | "createdAt">>
 ): Promise<void> {
-  await getDb().plugins.update(id, { ...patch, updatedAt: Date.now() })
+  await getDb().plugins.update(id, {
+    ...patch,
+    ...(patch.lifecycle ? { enabled: patch.lifecycle.intent === "enabled" } : {}),
+    updatedAt: Date.now(),
+  })
 }
 
 export interface PluginManifestProjectionPatch {
@@ -310,7 +320,11 @@ export async function compareAndSetPluginLifecycle(
     const row = await db.plugins.get(id)
     const currentRevision = row?.lifecycle?.revision ?? 0
     if (!row || currentRevision !== expectedRevision) return false
-    await db.plugins.update(id, { lifecycle, updatedAt: Date.now() })
+    await db.plugins.update(id, {
+      lifecycle,
+      enabled: lifecycle.intent === "enabled",
+      updatedAt: Date.now(),
+    })
     return true
   })
 }

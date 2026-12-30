@@ -1,6 +1,52 @@
 import "fake-indexeddb/auto"
 import { NamedLockError, NamedLockUnavailable, withNamedLock } from "./named-lock"
 
+it("does not enter a replacement document's lock queue from retiring plugin cleanup", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "document")
+  const select = (value: object) =>
+    Object.defineProperty(globalThis, "document", { configurable: true, value })
+  const first = {}
+  try {
+    select(first)
+    let acquire!: typeof withNamedLock
+    jest.isolateModules(() => {
+      acquire = jest.requireActual<typeof import("./named-lock")>("./named-lock").withNamedLock
+    })
+    let release!: () => void
+    const queued = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const request = jest.fn(async (_key, run) => {
+      await queued
+      return run()
+    })
+    const task = jest.fn(async () => 7)
+    const key = "plugin-schedules:db:config"
+    const waiting = acquire(key, task, { locks: { request } })
+    select({})
+    release()
+    await expect(waiting).rejects.toThrow(/document/)
+    await expect(acquire(key, task, { locks: { request } })).rejects.toThrow(/document/)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(task).not.toHaveBeenCalled()
+    select(first)
+    await expect(acquire(key, task, { locks: { request } })).resolves.toBe(7)
+    const current = acquire(
+      key,
+      async (held) => {
+        held()
+        select({})
+        held()
+      },
+      { locks: { request } }
+    )
+    await expect(current).rejects.toThrow(/document/)
+  } finally {
+    if (original) Object.defineProperty(globalThis, "document", original)
+    else Reflect.deleteProperty(globalThis, "document")
+  }
+})
+
 it("uses navigator locks and invalidates retained guards", async () => {
   const request = jest.fn(async (_name, run) => run())
   let guard!: () => void
@@ -269,3 +315,54 @@ it.each(["indexeddb", "in-process"] as const)(
     await expect(withNamedLock("held", task, { ...options, ifAvailable: true })).resolves.toBe(7)
   }
 )
+
+it("reserves individual names without creating databases per key or rejecting a store collision", async () => {
+  const options = {
+    mode: "indexeddb" as const,
+    databaseName: "bounded-shared-store",
+    isolateByName: "reservation" as const,
+    storeName: "shard",
+    ifAvailable: true as const,
+  }
+  let release!: () => void
+  let enter!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const started = new Promise<void>((resolve) => {
+    enter = resolve
+  })
+  const first = withNamedLock(
+    "first",
+    async () => {
+      enter()
+      await held
+    },
+    options
+  )
+  await started
+  const other = withNamedLock("second", async () => "second", options)
+  const result = Promise.allSettled([other])
+  try {
+    await expect(withNamedLock("first", async () => "duplicate", options)).rejects.toBeInstanceOf(
+      NamedLockUnavailable
+    )
+  } finally {
+    release()
+    await first
+  }
+  expect(await result).toEqual([{ status: "fulfilled", value: "second" }])
+  const names = (await indexedDB.databases())
+    .map((db) => db.name)
+    .filter((name) => name?.startsWith(options.databaseName))
+  expect(names.sort()).toEqual(["bounded-shared-store", "bounded-shared-store:availability"])
+})
+
+it("admits concurrent readers with a shared Web Lock while writers stay exclusive", async () => {
+  const request = jest.fn(async (_name, optionsOrRun, run = optionsOrRun) => run())
+  const locks = { request }
+  await expect(withNamedLock("cache", async () => 7, { locks, shared: true })).resolves.toBe(7)
+  expect(request).toHaveBeenCalledWith("cache", { mode: "shared" }, expect.any(Function))
+  await expect(withNamedLock("cache", async () => 8, { locks })).resolves.toBe(8)
+  expect(request).toHaveBeenLastCalledWith("cache", expect.any(Function))
+})

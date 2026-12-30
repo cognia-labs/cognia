@@ -164,6 +164,35 @@ describe("uploadSnapshotToWebDav", () => {
   const exportedAt = "2026-05-30T12:30:00.000Z"
   const meta = { filename: webdavSnapshotName(exportedAt, "here"), exportedAt, sizeBytes: 4 }
 
+  it.each(["stat", "snapshot", "copy"])(
+    "rechecks the interval before WebDAV writes after %s",
+    async (phase) => {
+      const client = makeClient()
+      fakeClient = client
+      let active = true
+      client.stat.mockImplementationOnce(async () => {
+        active = phase !== "stat"
+        return null
+      })
+      client.putFile.mockImplementationOnce(async () => {
+        active = phase !== "snapshot"
+        return {}
+      })
+      client.copyFile.mockImplementationOnce(async () => {
+        active = false
+        throw new Error("COPY unsupported")
+      })
+      const result = await uploadSnapshotToWebDav("encrypted", meta, undefined, {
+        intervalPermit: () => active,
+      })
+      expect(client.putFile).toHaveBeenCalledTimes(phase === "stat" ? 0 : 1)
+      expect(client.copyFile).toHaveBeenCalledTimes(phase === "copy" ? 1 : 0)
+      expect(result.ok).toBe(false)
+      if (phase !== "stat") expect(result).toMatchObject({ uploadUncertain: true })
+      else expect(result).not.toHaveProperty("uploadUncertain")
+    }
+  )
+
   it("returns an error when not configured", async () => {
     const result = await uploadSnapshotToWebDav("body", meta)
     expect(result).toEqual({ ok: false, error: expect.stringMatching(/not configured/i) })
@@ -202,11 +231,43 @@ describe("uploadSnapshotToWebDav", () => {
     ])
   })
 
+  it.each(["list", "delete", "disabled"])("honors a retention edit at %s", async (phase) => {
+    retainCount = 1
+    let enabled = true
+    const files = ["01", "02"].map((day) =>
+      snapshotEntry(webdavSnapshotName(`2026-05-${day}T00:00:00.000Z`, "here"), 1)
+    )
+    fakeClient = makeClient(files)
+    fakeClient.propfindList.mockImplementation(async () => {
+      if (phase === "list") retainCount = 3
+      if (phase === "disabled") enabled = false
+      return files
+    })
+    fakeClient.deleteFile.mockImplementation(async () => {
+      retainCount = 3
+    })
+    const result = await uploadSnapshotToWebDav("body", meta, undefined, {
+      intervalPermit: () => enabled,
+    })
+    expect(result.ok).toBe(true)
+    expect(fakeClient.deleteFile).toHaveBeenCalledTimes(phase === "delete" ? 1 : 0)
+  })
+
   it("reports an error string when a PUT throws", async () => {
     fakeClient = makeClient()
     fakeClient.putFile.mockRejectedValueOnce(new Error("507 insufficient storage"))
     const result = await uploadSnapshotToWebDav("body", meta)
-    expect(result).toEqual({ ok: false, error: "507 insufficient storage" })
+    expect(result).toEqual({ ok: false, error: "507 insufficient storage", uploadUncertain: true })
+  })
+
+  it("keeps pre-transfer failure distinct from a missing PUT acknowledgement", async () => {
+    fakeClient = makeClient()
+    fakeClient.ensureCollection.mockRejectedValueOnce(new Error("offline"))
+    await expect(uploadSnapshotToWebDav("body", meta)).resolves.toEqual({
+      ok: false,
+      error: "offline",
+    })
+    expect(fakeClient.putFile).not.toHaveBeenCalled()
   })
 
   const latestEntry = (etag: string, size = "body".length): WebDavEntry => ({

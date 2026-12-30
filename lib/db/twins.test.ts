@@ -24,7 +24,7 @@ import { createTwinChunk } from "./twin-chunks"
 import { appendStyleSamples, ensureTwinProfile, getTwinProfile } from "./twin-profile"
 import { createTwinDraft } from "./twin-drafts"
 import { createTwinJob } from "./twin-jobs"
-import { getDb } from "./schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import type { Character } from "@cognia/agent-config-types"
 import { syncTwinCronToScheduler } from "@/lib/twin/cron/cron-bridge"
@@ -130,6 +130,28 @@ describe("twins CRUD", () => {
     expect(patched?.color).toBe("#f00")
     expect(patched?.description).toBe("hi")
     expect(patched?.updatedAt).toBeGreaterThan(100)
+  })
+
+  it("T033 rejects a stale Twin schedule edit even when two writes share the same millisecond", async () => {
+    const twin = await createTwin({ name: "Reviewed" })
+    const clock = jest.spyOn(Date, "now").mockReturnValue(twin.updatedAt)
+    try {
+      const cron = { enabled: true, ingestSchedule: "0 2 * * *", distillSchedule: "" }
+      const first = await updateTwin(twin.id, { cron }, twin)
+      expect(first?.updatedAt).toBeGreaterThan(twin.updatedAt)
+      await expect(updateTwin(twin.id, { cron: undefined }, twin)).resolves.toBeUndefined()
+      expect((await getTwin(twin.id))?.cron).toEqual(cron)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it("T033 never updates a replacement Twin with the same id and edit timestamp", async () => {
+    const twin = await createTwin({ name: "Before" })
+    const replacement = { ...twin, name: "Other", createdAt: twin.createdAt - 1 }
+    await getDb().twins.put(replacement)
+    await expect(updateTwin(twin.id, { name: "Wrong" }, twin)).resolves.toBeUndefined()
+    expect(await getTwin(twin.id)).toEqual(replacement)
   })
 
   it("archiveTwin toggles the boolean", async () => {
@@ -349,6 +371,17 @@ describe("deleteTwin cascade", () => {
     await deleteTwin(twin.id)
     expect(syncTwinCronToScheduler).toHaveBeenCalledWith("twin-cleanup", undefined)
     expect(mockDeleteCollection).toHaveBeenCalledWith("twin-cleanup")
+  })
+
+  it("T006 leaves the next account's collections intact during cron cleanup", async () => {
+    const twin = await createTwin({ name: "A" })
+    jest.mocked(syncTwinCronToScheduler).mockImplementationOnce(async () => {
+      activateAccountDatabase("new-twin-owner")
+      clearAccountDatabaseSelection()
+      return { ingest: "deleted", distill: "skipped", invalidExpressions: [] }
+    })
+    await expect(deleteTwin(twin.id)).resolves.toMatchObject({ profileDeleted: false })
+    expect(mockDeleteCollection).not.toHaveBeenCalled()
   })
 
   it("tolerates cleanup failures without failing the row delete (T1.3)", async () => {

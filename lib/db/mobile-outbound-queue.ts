@@ -37,7 +37,10 @@ import {
   subscribeRuntimeTargetContext,
   type RuntimeTargetScope,
 } from "@/lib/runtime/runtime-target-context"
-import { LEGACY_MIXED_TARGET_ID } from "@/lib/runtime/target-registry"
+import {
+  encryptedRuntimeTargetDatabaseName,
+  LEGACY_MIXED_TARGET_ID,
+} from "@/lib/runtime/target-registry"
 import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
 import {
   aiSdkMinimalAvailableIn,
@@ -407,8 +410,8 @@ export async function enqueueOnChannel(
 ): Promise<MobileOutboundJobRow> {
   const db = getDb()
   return db.transaction("rw", db.mobileOutboundQueue, async () => {
-    const outstanding = await outstandingOnChannel(input.channel, input.clientId)
-    const row = buildQueueRow({ ...input, clientSeq: highestClientSeq(outstanding) + 1 })
+    const row = buildQueueRow(input)
+    row.clientSeq = await nextClientSeqForChannel(db, row)
     await db.mobileOutboundQueue.put(row)
     return row
   })
@@ -427,10 +430,12 @@ export function captureOutboundQueueScope(): OutboundQueueScope {
     throw new Error("Outbound queue requires an active account and runtime target.")
   }
   const key = getRuntimeTargetScopeKey()
+  const targetDatabase = encryptedRuntimeTargetDatabaseName(scope.accountId, scope.targetId)
   const assertActive = () => {
     if (
       key !== getRuntimeTargetScopeKey() ||
       db !== getDb() ||
+      db.name !== targetDatabase ||
       scope.accountId !== getActiveAccountId()
     ) {
       throw new Error("outbound_queue_scope_changed")
@@ -446,6 +451,9 @@ export async function enqueueInScope(
   input: Omit<EnqueueInput, "accountId" | "targetId">
 ): Promise<MobileOutboundJobRow> {
   return writeInScope(scope, input, async (row) => {
+    if (row.channel && row.clientSeq === undefined) {
+      row.clientSeq = await nextClientSeqForChannel(scope.db, row)
+    }
     await scope.db.mobileOutboundQueue.put(row)
     return row
   })
@@ -901,6 +909,92 @@ function randomHostStateId(): string {
  */
 const IN_FLIGHT_STATUSES: readonly MobileOutboundStatus[] = ["pending", "sending"]
 
+export function pluginToggleChannel(pluginId: string): string {
+  return `plugin-enabled:${pluginId}`
+}
+
+function toggleChannel(row: MobileOutboundJobRow): string | undefined {
+  return row.command === "plugin_set_enabled" && typeof row.payload.id === "string"
+    ? pluginToggleChannel(row.payload.id)
+    : undefined
+}
+
+function needsToggleSequence(row: MobileOutboundJobRow): boolean {
+  return row.command === "plugin_set_enabled" && (!row.channel || row.clientSeq === undefined)
+}
+
+/** An older app may already have delivered a later switch before this retry. */
+async function orderLegacyPluginToggles(
+  db: CogniaDB,
+  scope: RuntimeTargetScope,
+  rows: MobileOutboundJobRow[],
+  superseded: Set<string>
+): Promise<void> {
+  const groups = new Map<string, MobileOutboundJobRow[]>()
+  for (const row of rows) {
+    if (!needsToggleSequence(row)) continue
+    const channel = toggleChannel(row)
+    if (channel) groups.set(channel, [])
+  }
+  if (!groups.size) return
+
+  const delivered = new Map<string, number>()
+  await db.mobileOutboundQueue
+    .where("command")
+    .equals("plugin_set_enabled")
+    .each((row) => {
+      if (
+        row.status !== "sent" ||
+        row.accountId !== scope.accountId ||
+        row.targetId !== scope.targetId
+      )
+        return
+      const channel = toggleChannel(row)
+      if (channel && groups.has(channel)) {
+        delivered.set(channel, Math.max(delivered.get(channel) ?? -Infinity, row.createdAt))
+      }
+    })
+
+  for (const row of rows) {
+    const channel = toggleChannel(row)
+    if (!channel) continue
+    const group = groups.get(channel)
+    if (!group) continue
+    if (
+      row.status === "pending" &&
+      needsToggleSequence(row) &&
+      row.createdAt < (delivered.get(channel) ?? -Infinity)
+    ) {
+      superseded.add(row.id)
+    } else {
+      group.push(row)
+    }
+  }
+
+  const upgraded: MobileOutboundJobRow[] = []
+  for (const [channel, group] of groups) {
+    // Old rows predate sequenced writes. Use the queue's time/id order within that prefix.
+    group.sort((a, b) => {
+      const legacyA = needsToggleSequence(a)
+      const legacyB = needsToggleSequence(b)
+      if (legacyA !== legacyB) return legacyA ? -1 : 1
+      if (!legacyA) return a.clientSeq! - b.clientSeq!
+      return a.createdAt - b.createdAt || a.id.localeCompare(b.id)
+    })
+    const inFlight = group.some((row) => row.status === "sending")
+    let seq = 0
+    for (const row of group) {
+      seq = Math.max(seq + 1, row.clientSeq ?? 0)
+      if (row.channel === channel && row.clientSeq === seq) continue
+      row.channel = channel
+      row.clientSeq = seq
+      // A live old runner can still deliver a later row. Wait for its receipt before persisting.
+      if (!inFlight) upgraded.push(row)
+    }
+  }
+  if (upgraded.length) await db.mobileOutboundQueue.bulkPut(upgraded)
+}
+
 /**
  * Atomic claim — returns the next ready row and flips status to "sending"
  * so concurrent runners don't dispatch the same job twice. Returns null
@@ -947,6 +1041,7 @@ export async function claimNext(
     // Done here as well as at enqueue so a backlog queued by a build that did
     // not collapse them still drains as one draft per conversation.
     const superseded = new Set(supersededHostStateDraftIds(loaded))
+    await orderLegacyPluginToggles(db, scope, loaded, superseded)
     if (superseded.size > 0) await db.mobileOutboundQueue.bulkDelete([...superseded])
     const outstanding = loaded.filter((row) => !superseded.has(row.id))
 
@@ -1691,10 +1786,30 @@ export async function vacuumSent(keepMs: number = 24 * 60 * 60 * 1000): Promise<
       .equals("sent")
       .filter((r) => r.createdAt < cutoff)
       .toArray()
+    // The runner vacuums before claiming. Keep the last receipt until an older
+    // unsequenced retry can be reconciled with it in orderLegacyPluginToggles.
+    const receiptKey = (row: MobileOutboundJobRow) =>
+      JSON.stringify([row.accountId, row.targetId, row.payload.id])
+    const latest = new Map<string, MobileOutboundJobRow>()
     for (const row of stale) {
-      await db.mobileOutboundQueue.delete(row.id)
+      if (!toggleChannel(row)) continue
+      const key = receiptKey(row)
+      if (row.createdAt > (latest.get(key)?.createdAt ?? -Infinity)) latest.set(key, row)
     }
-    return stale.length
+    const retained = new Set<string>()
+    if (latest.size) {
+      await db.mobileOutboundQueue
+        .where("status")
+        .anyOf(IN_FLIGHT_STATUSES as MobileOutboundStatus[])
+        .filter(needsToggleSequence)
+        .each((row) => {
+          const receipt = latest.get(receiptKey(row))
+          if (receipt && row.createdAt < receipt.createdAt) retained.add(receipt.id)
+        })
+    }
+    const expired = stale.filter((row) => !retained.has(row.id)).map((row) => row.id)
+    if (expired.length) await db.mobileOutboundQueue.bulkDelete(expired)
+    return expired.length
   })
 }
 
@@ -1729,7 +1844,10 @@ export async function retryDeadletter(id: string, nowMs: number = Date.now()): P
         "A legacy outbound action without an original runtime target cannot be retried."
       )
     }
-    const clientSeq = row.channel ? await nextClientSeqForChannel(row) : row.clientSeq
+    if (needsToggleSequence(row)) row.channel = toggleChannel(row)
+    const clientSeq = row.channel
+      ? await nextClientSeqForChannel(db, row, row.clientSeq)
+      : row.clientSeq
     const next: MobileOutboundJobRow = {
       ...row,
       status: "pending",
@@ -1762,13 +1880,26 @@ export async function retryDeadletter(id: string, nowMs: number = Date.now()): P
  * also the same basis `enqueueHostStateIntentIfAvailable` stamps a fresh
  * sequence from, so a retry and a new send now agree on where the tail is.
  */
-async function nextClientSeqForChannel(row: MobileOutboundJobRow): Promise<number | undefined> {
-  if (typeof row.clientSeq !== "number" || !row.channel) return undefined
-  const outstanding = await outstandingOnChannel(row.channel, row.clientId)
+async function nextClientSeqForChannel(
+  db: CogniaDB,
+  row: MobileOutboundJobRow,
+  floor = 0
+): Promise<number> {
+  const outstanding = await db.mobileOutboundQueue
+    .where("status")
+    .anyOf(IN_FLIGHT_STATUSES as MobileOutboundStatus[])
+    .filter(
+      (candidate) =>
+        candidate.accountId === row.accountId &&
+        candidate.targetId === row.targetId &&
+        candidate.channel === row.channel &&
+        candidate.clientId === row.clientId
+    )
+    .toArray()
   // The row being retried is terminal, so it is not in `outstanding`; seeding
   // with its own sequence keeps the result strictly increasing even when the
   // channel has drained completely.
-  return highestClientSeq(outstanding, row.clientSeq) + 1
+  return highestClientSeq(outstanding, floor) + 1
 }
 
 /** The highest `clientSeq` among `rows`, or `floor` when none is higher. */
@@ -1778,16 +1909,4 @@ function highestClientSeq(rows: readonly MobileOutboundJobRow[], floor = 0): num
       typeof row.clientSeq === "number" ? Math.max(highest, row.clientSeq) : highest,
     floor
   )
-}
-
-/** A channel's outstanding rows for one client, through the `status` index. */
-function outstandingOnChannel(
-  channel: string,
-  clientId: string | undefined
-): Promise<MobileOutboundJobRow[]> {
-  return getDb()
-    .mobileOutboundQueue.where("status")
-    .anyOf(IN_FLIGHT_STATUSES as MobileOutboundStatus[])
-    .filter((candidate) => candidate.channel === channel && candidate.clientId === clientId)
-    .toArray()
 }

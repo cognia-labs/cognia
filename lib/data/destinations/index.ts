@@ -1,9 +1,22 @@
 // The same registry drives built-in and plugin dispatch. Local files stay Host-owned.
 import "./builtins"
+import type { AppSettings } from "@cognia/agent-config-types"
 import type { BackupDestination } from "@/types/scheduler"
 import type { BackupDestinationResult } from "@cognia/plugin-contract/types/plugin/plugin-backup-destinations"
+import { getSettings } from "@/lib/db/settings"
+import {
+  applyBackupRetention,
+  BackupIntervalChanged,
+  type IntervalBackupPermit,
+} from "@/lib/data/backup-interval"
 import { isDeprecatedBackupDestination } from "./config"
-import { getBackupDestination, listBackupDestinations, withBackupDestination } from "./registry"
+import {
+  BackupUploadRejected,
+  type RegisteredBackupDestination,
+  getBackupDestination,
+  listBackupDestinations,
+  withBackupDestination,
+} from "./registry"
 import type { SnapshotMeta } from "./webdav"
 import { isEncryptedEnvelope } from "@/lib/data/migrate"
 import { getSyncPassphrase } from "@/lib/webdav/passphrase-cache"
@@ -16,6 +29,7 @@ export type DispatchResult = {
   target?: string
   error?: string
   cancelled?: boolean
+  uploadUncertain?: true
   result?: BackupDestinationResult
 }
 
@@ -58,13 +72,26 @@ export function remoteLegsFor(destination: BackupDestination | undefined): Backu
   return destination.startsWith("plugin:") || getBackupDestination(destination) ? [destination] : []
 }
 
+export function scheduledDestinationPermit(
+  entry: RegisteredBackupDestination | undefined,
+  original: AppSettings,
+  scheduled?: IntervalBackupPermit
+): IntervalBackupPermit {
+  return (current) =>
+    !!entry &&
+    getBackupDestination(entry.id) === entry &&
+    (!scheduled || scheduled(current)) &&
+    (entry.pluginId !== undefined || entry.intervalEnabled?.(current, original) === true)
+}
+
 export async function dispatchBackupDestination(
   destination: BackupDestination | undefined,
   envelopeJson: string,
   meta: SnapshotMeta,
   assertActive: () => void = () => undefined,
   signal?: AbortSignal,
-  credentialContext?: PersonalCredentialContext
+  credentialContext?: PersonalCredentialContext,
+  intervalPermit?: IntervalBackupPermit
 ): Promise<DispatchResult> {
   assertActive()
   if (!destination || destination === "local") return { ok: true, target: "local" }
@@ -82,6 +109,7 @@ export async function dispatchBackupDestination(
       ok: false,
       error: `Backup destination "${destination}" is not supported in cognia-next.`,
     }
+  let uploadStarted = false
   try {
     return await withBackupDestination(
       destination === "all" ? "webdav" : destination,
@@ -101,7 +129,20 @@ export async function dispatchBackupDestination(
             encryption: "passphrase" as const,
           },
         }
-        const uploaded = await entry.upload(input, active, assertActive, credentialContext)
+        if (intervalPermit) {
+          const settings = await getSettings()
+          assertActive()
+          active.throwIfAborted()
+          if (!intervalPermit(settings)) return { ok: false, cancelled: true, error: "cancelled" }
+        }
+        uploadStarted = true
+        const uploaded = await entry.upload(
+          input,
+          active,
+          assertActive,
+          credentialContext,
+          intervalPermit
+        )
         active.throwIfAborted()
         assertActive()
         if (
@@ -121,9 +162,7 @@ export async function dispatchBackupDestination(
         // Host retention is optional when the contributor cannot enumerate/delete.
         if (entry.pluginId && entry.list && entry.delete) {
           try {
-            const { getSettings } = await import("@/lib/db/settings")
             const { listBackupHistory } = await import("@/lib/db/backup-history")
-            const settings = await getSettings()
             // The provider may hold other devices' snapshots and files the user
             // keeps. Only what this database recorded as its own upload may go.
             const uploads = new Set(
@@ -133,8 +172,6 @@ export async function dispatchBackupDestination(
             )
             active.throwIfAborted()
             assertActive()
-            const configured = settings.backupAutoSchedule?.retainCount
-            const retain = Number.isInteger(configured) && configured! > 0 ? configured! : 5
             const snapshots = await entry.list(active)
             const known = snapshots.filter(
               (snapshot) =>
@@ -145,11 +182,16 @@ export async function dispatchBackupDestination(
                 Number.isFinite(Date.parse(snapshot.createdAt))
             )
             known.sort((a, b) => Date.parse(b.createdAt!) - Date.parse(a.createdAt!))
-            for (const snapshot of known.slice(retain - 1)) {
-              active.throwIfAborted()
-              assertActive()
-              await entry.delete(snapshot.remoteId, active)
-            }
+            const remove = entry.delete
+            await applyBackupRetention(
+              (retain) => known.slice(retain - 1),
+              async (snapshot) => {
+                active.throwIfAborted()
+                assertActive()
+                await remove(snapshot.remoteId, active)
+              },
+              intervalPermit
+            )
           } catch {
             active.throwIfAborted()
             assertActive()
@@ -160,9 +202,19 @@ export async function dispatchBackupDestination(
       credentialContext
     )
   } catch (error) {
-    if (signal?.aborted || (error instanceof Error && error.name === "AbortError"))
+    if (
+      signal?.aborted ||
+      error instanceof BackupIntervalChanged ||
+      (!uploadStarted && error instanceof Error && error.name === "AbortError")
+    )
       return { ok: false, cancelled: true, error: "cancelled" }
     assertActive()
-    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+      ...(uploadStarted && !(error instanceof BackupUploadRejected)
+        ? { uploadUncertain: true as const }
+        : {}),
+    }
   }
 }

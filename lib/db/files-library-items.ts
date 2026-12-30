@@ -9,18 +9,30 @@
  * rebuilds the pins from the rows (after a backup restore, or as self-repair).
  */
 
+import type { Table } from "dexie"
 import {
   collectUnreferencedMessageMedia,
+  isConversationRefSession,
   LIBRARY_OWNER_PREFIX,
   LIBRARY_REF_SESSION_ID,
 } from "./message-media-refs"
 import type { MessageMediaRefRow } from "./message-media-refs"
-import { getDb } from "./schema"
+import {
+  DOCUMENT_SOURCE_BATCH_SIZE,
+  documentOrigin,
+  documentSourceTables,
+  loadedArtifactSources,
+  resolveDocumentSources,
+  type DocumentSource,
+} from "./document-sources"
+import { captureDatabaseScope, getDb } from "./schema"
 import {
   isLibraryItemKept,
   libraryItemKey,
   normalizeLibraryTags,
+  originalMediaKey,
   ROOT_LIBRARY_FOLDER_ID,
+  STANDALONE_CANVAS_SESSION_ID,
   type LibraryItemGeneratedVideo,
   type LibraryItemKind,
   type LibraryItemRow,
@@ -35,6 +47,7 @@ export class LibraryItemError extends Error {
     readonly code:
       | "library_item_not_found"
       | "library_item_source_missing"
+      | "library_item_trash_changed"
       | "library_item_owned"
       | "library_item_not_owned"
   ) {
@@ -101,69 +114,79 @@ async function syncPin(db: Db, row: LibraryItemRow): Promise<string[]> {
   return released
 }
 
-/** One item's read-modify-write inside the caller's transaction. */
-async function mutateRow(
-  db: Db,
+function mergeSource(
+  existing: LibraryItemRow | undefined,
   source: LibraryItemSource,
-  mutate: (row: LibraryItemRow, now: number) => LibraryItemRow,
   now: number
-): Promise<{ stored: LibraryItemRow; released: string[] }> {
-  const key = libraryItemKey(source.kind, source.sourceId)
-  const existing = await db.libraryItems.get(key)
+): LibraryItemRow {
   const base: LibraryItemRow = existing ?? {
-    key,
+    key: libraryItemKey(source.kind, source.sourceId),
     kind: source.kind,
     sourceId: source.sourceId,
     createdAt: now,
     updatedAt: now,
   }
-  const merged: LibraryItemRow = {
+  const sessionId =
+    source.kind === "artifact" ? loadedArtifactSources()[source.sourceId]?.sessionId : undefined
+  return {
     ...base,
-    originSessionId: source.originSessionId ?? base.originSessionId,
+    originSessionId: sessionId ?? source.originSessionId ?? base.originSessionId,
     projectId: source.projectId ?? base.projectId,
     mediaHash: source.mediaHash ?? base.mediaHash,
     snapshot: source.snapshot ?? base.snapshot,
   }
-  const wasKept = existing ? isLibraryItemKept(existing) : false
-  const next = mutate(merged, now)
-  next.updatedAt = now
-  if (isLibraryItemKept(next)) next.keptAt = wasKept ? (next.keptAt ?? now) : now
-  else next.keptAt = undefined
-  const released = await syncPin(db, next)
-  const stored = compact(next)
-  await db.libraryItems.put(stored)
-  return { stored, released }
 }
 
 /**
  * Apply one mutation to many items in ONE transaction, so a bulk action
  * either lands on every selected item or on none of them.
  */
+async function writeItems(
+  db: Db,
+  sources: readonly LibraryItemSource[],
+  change: (
+    current: readonly (LibraryItemRow | undefined)[],
+    now: number
+  ) => LibraryItemRow[] | Promise<LibraryItemRow[]>,
+  extraTables: readonly Table[] = []
+): Promise<LibraryItemRow[]> {
+  if (sources.length === 0) return []
+  const scope = captureDatabaseScope()
+  const released: string[] = []
+  const keys = sources.map((source) => libraryItemKey(source.kind, source.sourceId))
+  const result = await db.transaction(
+    "rw",
+    [db.libraryItems, db.messageMediaRefs, db.messageMedia, ...extraTables],
+    async () => {
+      const current = await db.libraryItems.bulkGet(keys)
+      scope.assertActive()
+      const now = Date.now()
+      const changed = await change(current, now)
+      const rows: LibraryItemRow[] = []
+      for (const [index, next] of changed.entries()) {
+        const previous = current[index]
+        const wasKept = previous && isLibraryItemKept(previous)
+        next.updatedAt = now
+        next.keptAt = isLibraryItemKept(next) ? (wasKept ? (next.keptAt ?? now) : now) : undefined
+        released.push(...(await syncPin(db, next)))
+        rows.push(compact(next))
+      }
+      await db.libraryItems.bulkPut(rows)
+      scope.assertActive()
+      return rows
+    }
+  )
+  if (released.length > 0) await collectUnreferencedMessageMedia(released, { db })
+  return result
+}
+
 async function mutateItems(
   sources: readonly LibraryItemSource[],
   mutate: (row: LibraryItemRow, now: number) => LibraryItemRow
 ): Promise<LibraryItemRow[]> {
-  if (sources.length === 0) return []
-  const db = getDb()
-  const released: string[] = []
-  const result = await db.transaction(
-    "rw",
-    db.libraryItems,
-    db.messageMediaRefs,
-    db.messageMedia,
-    async () => {
-      const now = Date.now()
-      const rows: LibraryItemRow[] = []
-      for (const source of sources) {
-        const outcome = await mutateRow(db, source, mutate, now)
-        rows.push(outcome.stored)
-        released.push(...outcome.released)
-      }
-      return rows
-    }
+  return writeItems(getDb(), sources, (current, now) =>
+    sources.map((source, index) => mutate(mergeSource(current[index], source, now), now))
   )
-  if (released.length > 0) await collectUnreferencedMessageMedia(released)
-  return result
 }
 
 async function mutateItem(
@@ -223,16 +246,26 @@ export async function setLibraryItemsFolder(
   sources: readonly LibraryItemSource[],
   folderId: string | null
 ): Promise<LibraryItemRow[]> {
-  if (folderId !== null && folderId !== ROOT_LIBRARY_FOLDER_ID) {
-    if (!(await getDb().libraryFolders.get(folderId))) {
-      throw new LibraryItemError("library_item_not_found")
-    }
-  }
-  return mutateItems(sources, (row) => ({
-    ...row,
-    folderId: folderId ?? undefined,
-    hiddenAt: folderId === null ? row.hiddenAt : undefined,
-  }))
+  const db = getDb()
+  const checkFolder = folderId !== null && folderId !== ROOT_LIBRARY_FOLDER_ID
+  return writeItems(
+    db,
+    sources,
+    async (current, now) => {
+      if (checkFolder && !(await db.libraryFolders.get(folderId))) {
+        throw new LibraryItemError("library_item_not_found")
+      }
+      return sources.map((source, index) => {
+        const row = mergeSource(current[index], source, now)
+        return {
+          ...row,
+          folderId: folderId ?? undefined,
+          hiddenAt: folderId === null ? row.hiddenAt : undefined,
+        }
+      })
+    },
+    checkFolder ? [db.libraryFolders] : []
+  )
 }
 
 /**
@@ -250,28 +283,114 @@ export async function trashLibraryItems(
   }))
 }
 
-/** A trashed item to restore, with whether its source conversation still exists. */
+export async function resolveLibraryItemOrigins(
+  db: Db,
+  rows: readonly LibraryItemRow[]
+): Promise<Map<string, { originAlive: boolean; document?: DocumentSource }>> {
+  const scope = captureDatabaseScope()
+  const documents = await resolveDocumentSources(db, rows)
+  scope.assertActive()
+  const mediaKeys = rows.flatMap((row) =>
+    row.kind === "image"
+      ? [row.sourceId]
+      : row.kind === "session-upload"
+        ? [originalMediaKey(row.sourceId)]
+        : []
+  )
+  const refs = mediaKeys.length
+    ? await db.messageMediaRefs.where("hash").anyOf(mediaKeys).toArray()
+    : []
+  const conversationsByHash = new Map<string, Set<string>>()
+  for (const ref of refs) {
+    if (!isConversationRefSession(ref.sessionId)) continue
+    const set = conversationsByHash.get(ref.hash) ?? new Set<string>()
+    set.add(ref.sessionId)
+    conversationsByHash.set(ref.hash, set)
+  }
+  const candidateSessions = new Set<string>()
+  for (const row of rows) {
+    const document = documents.get(row.key)
+    const sessionId = document ? document.sessionId : row.originSessionId
+    if (sessionId && sessionId !== STANDALONE_CANVAS_SESSION_ID) candidateSessions.add(sessionId)
+  }
+  for (const set of conversationsByHash.values()) for (const id of set) candidateSessions.add(id)
+  scope.assertActive()
+  const sessions = await db.sessions.bulkGet([...candidateSessions])
+  scope.assertActive()
+  const live = new Set(sessions.flatMap((session) => (session ? [session.id] : [])))
+  const anyLive = (hash: string) =>
+    [...(conversationsByHash.get(hash) ?? [])].some((id) => live.has(id))
+
+  const origins = new Map<string, { originAlive: boolean; document?: DocumentSource }>()
+  for (const row of rows) {
+    const document = documents.get(row.key)
+    let originAlive: boolean
+    switch (row.kind) {
+      case "artifact":
+      case "canvas": {
+        const sessionId = document ? document.sessionId : row.originSessionId
+        originAlive = documentOrigin(row.kind, sessionId, live, document?.installed).originAlive
+        break
+      }
+      case "image":
+        originAlive = anyLive(row.sourceId)
+        break
+      case "session-upload":
+        originAlive = anyLive(originalMediaKey(row.sourceId))
+        break
+      case "upload":
+        originAlive = true
+        break
+      case "workspace-file":
+        originAlive = row.originSessionId ? live.has(row.originSessionId) : false
+        break
+    }
+    origins.set(row.key, { originAlive, document })
+  }
+  return origins
+}
+
 export interface LibraryItemRestoreSource extends LibraryItemSource {
-  /**
-   * False when nothing outside Files holds the item any more. Such an item
-   * would vanish (and lose its bytes) the moment the Trash let go of it, so it
-   * is filed at the root of Folders instead, where it stays kept.
-   */
   originAlive: boolean
+  trashedAt?: number
 }
 
 /** Take items out of the Trash, back to their favorite and folder. */
 export async function restoreLibraryItems(
   sources: readonly LibraryItemRestoreSource[]
 ): Promise<LibraryItemRow[]> {
-  const alive = new Map(
-    sources.map((source) => [libraryItemKey(source.kind, source.sourceId), source.originAlive])
+  const db = getDb()
+  return writeItems(
+    db,
+    sources,
+    async (current) => {
+      const rows = current.map((row, index) => {
+        const selected = sources[index]!.trashedAt
+        if (
+          row?.trashedAt === undefined ||
+          (selected !== undefined && row.trashedAt !== selected)
+        ) {
+          throw new LibraryItemError("library_item_trash_changed")
+        }
+        return row
+      })
+      const origins = await resolveLibraryItemOrigins(db, rows)
+      return rows.map((row) => {
+        const next: LibraryItemRow = { ...row, trashedAt: undefined }
+        const { originAlive, document } = origins.get(row.key)!
+        if (document) {
+          next.originSessionId =
+            row.kind === "canvas" && document.sessionId === STANDALONE_CANVAS_SESSION_ID
+              ? undefined
+              : document.sessionId
+          next.projectId = document.projectId ?? row.projectId
+        }
+        if (!originAlive && !isLibraryItemKept(next)) next.folderId = ROOT_LIBRARY_FOLDER_ID
+        return next
+      })
+    },
+    [db.sessions, ...documentSourceTables(db, sources, "read")]
   )
-  return mutateItems(sources, (row) => {
-    const next: LibraryItemRow = { ...row, trashedAt: undefined }
-    if (!alive.get(row.key) && !isLibraryItemKept(next)) next.folderId = ROOT_LIBRARY_FOLDER_ID
-    return next
-  })
 }
 
 /**
@@ -297,14 +416,25 @@ export async function retireTrashedLibraryItems(
  * holds any more: once the pin goes, media GC takes bytes nobody references.
  * Never used on a Files-owned upload — `deleteOwnedLibraryItem` is its delete.
  */
-export async function deleteLibraryItemRows(keys: readonly string[]): Promise<void> {
+export function deleteLibraryItemRows(keys: readonly string[], graceMs = 0): Promise<void> {
+  return deletePinnedItems(keys, "orphan", graceMs)
+}
+
+async function deletePinnedItems(
+  keys: readonly string[],
+  ownership: "owned" | "orphan",
+  graceMs: number
+): Promise<void> {
   if (keys.length === 0) return
   const db = getDb()
   const released = await db.transaction("rw", db.libraryItems, db.messageMediaRefs, async () => {
     const rows = (await db.libraryItems.bulkGet([...keys])).filter(
       (row): row is LibraryItemRow => row !== undefined
     )
-    if (rows.some((row) => row.ownedByFiles)) throw new LibraryItemError("library_item_owned")
+    const owned = ownership === "owned"
+    if (rows.some((row) => (row.ownedByFiles === true) !== owned)) {
+      throw new LibraryItemError(owned ? "library_item_not_owned" : "library_item_owned")
+    }
     const owners = rows.map((row) => libraryPinOwner(row.key))
     const refs = owners.length
       ? await db.messageMediaRefs.where("messageId").anyOf(owners).toArray()
@@ -313,12 +443,31 @@ export async function deleteLibraryItemRows(keys: readonly string[]): Promise<vo
     await db.libraryItems.bulkDelete(rows.map((row) => row.key))
     return refs.map((ref) => ref.hash)
   })
-  if (released.length > 0) await collectUnreferencedMessageMedia(released, { graceMs: 0 })
+  if (released.length > 0) await collectUnreferencedMessageMedia(released, { db, graceMs })
 }
 
 /** Trashed rows whose `trashedAt` is at or before `cutoff`, via the index. */
 export async function listTrashedLibraryItemsBefore(cutoff: number): Promise<LibraryItemRow[]> {
-  return getDb().libraryItems.where("trashedAt").belowOrEqual(cutoff).toArray()
+  const rows: LibraryItemRow[] = []
+  for await (const batch of expiredLibraryItemBatches(cutoff)) rows.push(...batch)
+  return rows
+}
+
+export async function* expiredLibraryItemBatches(cutoff: number): AsyncGenerator<LibraryItemRow[]> {
+  const scope = captureDatabaseScope()
+  const db = getDb()
+  const keys = await db.libraryItems.where("trashedAt").belowOrEqual(cutoff).primaryKeys()
+  for (let start = 0; start < keys.length; start += DOCUMENT_SOURCE_BATCH_SIZE) {
+    scope.assertActive()
+    const rows = await db.libraryItems.bulkGet(
+      keys.slice(start, start + DOCUMENT_SOURCE_BATCH_SIZE)
+    )
+    scope.assertActive()
+    const expired = rows.filter(
+      (row): row is LibraryItemRow => row?.trashedAt !== undefined && row.trashedAt <= cutoff
+    )
+    if (expired.length) yield expired
+  }
 }
 
 /**
@@ -386,6 +535,7 @@ export async function markLibraryItemOwned(source: LibraryItemSource): Promise<L
     ...row,
     ownedByFiles: true,
     hiddenAt: undefined,
+    trashedAt: undefined,
     lastOpenedAt: now,
   }))
 }
@@ -394,18 +544,8 @@ export async function markLibraryItemOwned(source: LibraryItemSource): Promise<L
  * Delete an item uploaded straight into Files, bytes included (unless another
  * owner — a conversation that used it — still references them).
  */
-export async function deleteOwnedLibraryItem(key: string): Promise<void> {
-  const db = getDb()
-  const released = await db.transaction("rw", db.libraryItems, db.messageMediaRefs, async () => {
-    const row = await db.libraryItems.get(key)
-    if (!row) return []
-    if (!row.ownedByFiles) throw new LibraryItemError("library_item_not_owned")
-    const refs = await db.messageMediaRefs.where("messageId").equals(libraryPinOwner(key)).toArray()
-    for (const ref of refs) await db.messageMediaRefs.delete([ref.messageId, ref.hash])
-    await db.libraryItems.delete(key)
-    return refs.map((ref) => ref.hash)
-  })
-  if (released.length > 0) await collectUnreferencedMessageMedia(released, { graceMs: 0 })
+export function deleteOwnedLibraryItem(key: string, graceMs = 0): Promise<void> {
+  return deletePinnedItems([key], "owned", graceMs)
 }
 
 /**
@@ -482,19 +622,27 @@ export async function preserveGeneratedVideoRecords(
   return preserved
 }
 
-/** Artifact / canvas ids of `sessionId` that the session purge must spare. */
-export async function listKeptSourceIdsForSession(
-  sessionId: string
-): Promise<{ artifactIds: Set<string>; canvasIds: Set<string> }> {
-  const rows = await getDb().libraryItems.where("originSessionId").equals(sessionId).toArray()
-  const artifactIds = new Set<string>()
-  const canvasIds = new Set<string>()
-  for (const row of rows) {
-    if (!isLibraryItemKept(row)) continue
-    if (row.kind === "artifact") artifactIds.add(row.sourceId)
-    else if (row.kind === "canvas") canvasIds.add(row.sourceId)
-  }
-  return { artifactIds, canvasIds }
+export interface KeptSessionSources {
+  artifactIds: Set<string>
+  canvasIds: Set<string>
+}
+
+export async function listKeptSourceIdsForSessions(
+  db: ReturnType<typeof getDb>,
+  sessionIds: readonly string[]
+): Promise<Map<string, KeptSessionSources>> {
+  const kept = new Map<string, KeptSessionSources>()
+  for (const id of sessionIds) kept.set(id, { artifactIds: new Set(), canvasIds: new Set() })
+  await db.libraryItems
+    .where("originSessionId")
+    .anyOf(sessionIds)
+    .each((row) => {
+      if (!isLibraryItemKept(row)) return
+      const sources = kept.get(row.originSessionId!)!
+      if (row.kind === "artifact") sources.artifactIds.add(row.sourceId)
+      else if (row.kind === "canvas") sources.canvasIds.add(row.sourceId)
+    })
+  return kept
 }
 
 /**
@@ -548,7 +696,7 @@ export async function reconcileLibraryPins(
       return { added, released }
     }
   )
-  if (outcome.released.length > 0) await collectUnreferencedMessageMedia(outcome.released)
+  if (outcome.released.length > 0) await collectUnreferencedMessageMedia(outcome.released, { db })
   return { added: outcome.added, removed: outcome.released.length }
 }
 
@@ -558,7 +706,31 @@ export async function reconcileLibraryPins(
  * `lib/db/project-scope.ts`).
  */
 export function libraryProjectCascadeTables(db: Db) {
-  return [db.libraryItems, db.messageMediaRefs, db.sessions]
+  return [db.libraryItems, db.messageMediaRefs, db.sessions, db.artifacts, db.artifactVersions]
+}
+
+export async function resolveProjectLibraryItemOrigins(db: Db, projectId: string) {
+  const labeled = await db.libraryItems.where("projectId").equals(projectId).toArray()
+  const missing = labeled.filter((row) => row.kind === "artifact" && !row.originSessionId)
+  // Older moves could restamp the artifact before Files recorded its conversation.
+  for (let start = 0; start < missing.length; start += 64) {
+    const batch = missing.slice(start, start + 64)
+    const sources = await db.artifacts.bulkGet(batch.map((row) => row.sourceId))
+    for (const [index, source] of sources.entries()) {
+      if (!source?.sessionId) continue
+      const row = batch[index]!
+      row.originSessionId = source.sessionId
+      await db.libraryItems.update(row.key, { originSessionId: source.sessionId })
+      if (source.projectId && source.projectId !== projectId) {
+        await db.artifactVersions
+          .where("artifactId")
+          .equals(source.id)
+          .and((version) => version.projectId === projectId)
+          .modify({ projectId: source.projectId })
+      }
+    }
+  }
+  return labeled
 }
 
 /**
@@ -583,7 +755,7 @@ export async function deleteLibraryItemsForProjectInTransaction(
   sessionIds: readonly string[] = []
 ): Promise<{ count: number; released: string[] }> {
   const own = new Set(sessionIds)
-  const labeled = await db.libraryItems.where("projectId").equals(projectId).toArray()
+  const labeled = await resolveProjectLibraryItemOrigins(db, projectId)
   const originIds = [
     ...new Set(
       labeled.flatMap((row) =>
@@ -649,5 +821,5 @@ export async function clearLibraryData(): Promise<void> {
       return refs.map((ref) => ref.hash)
     }
   )
-  if (released.length > 0) await collectUnreferencedMessageMedia(released, { graceMs: 0 })
+  if (released.length > 0) await collectUnreferencedMessageMedia(released, { db, graceMs: 0 })
 }

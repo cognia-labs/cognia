@@ -1,3 +1,4 @@
+/** @jest-environment jsdom */
 /**
  * The scheduler's stored row shapes.
  *
@@ -9,7 +10,12 @@
  * failure mode the likely one.
  */
 
+import "fake-indexeddb/auto"
+import { CogniaDB } from "./schema"
 import type { DBScheduledTask, DBTaskExecution } from "./scheduled-task-types"
+
+const db = new CogniaDB("scheduler-row-shapes")
+afterAll(() => db.delete())
 
 function task(overrides: Partial<DBScheduledTask> = {}): DBScheduledTask {
   return {
@@ -41,56 +47,74 @@ function execution(overrides: Partial<DBTaskExecution> = {}): DBTaskExecution {
     taskType: "chat",
     status: "completed",
     retryAttempt: 0,
+    scheduledFor: "2026-09-02T09:00:00.000Z",
     startedAt: "2026-09-02T09:00:00.000Z",
     logs: "[]",
     ...overrides,
   }
 }
 
-async function indexedFields(table: string): Promise<string[]> {
-  const { readFile } = await import("node:fs/promises")
-  const schema = await readFile("lib/db/schema.ts", "utf8")
-  // The declaration wraps across lines in the source, so match non-greedily
-  // through the whole string literal rather than assuming one line.
-  const declaration = new RegExp(`\\n  ${table}:\\s*\\n?\\s*"([^"]+)"`).exec(schema)
-  expect(declaration).not.toBeNull()
-  return (declaration?.[1] ?? "")
-    .split(",")
-    .map((entry) => entry.trim().replace(/^&/, ""))
-    .flatMap((entry) =>
-      entry.startsWith("[")
-        ? entry
-            .slice(1, -1)
-            .split("+")
-            .map((part) => part.trim())
-        : [entry]
-    )
+function indexedFields(table: "scheduledTasks" | "scheduledTaskRuns") {
+  const { primKey, indexes } = db[table].schema
+  return [primKey, ...indexes].flatMap((index) => index.keyPath ?? [])
 }
 
 describe("DBScheduledTask", () => {
-  it("keeps a take-back watermark on a task without adding an index", async () => {
-    const takeBackLedger = { operationId: "take-1", runCount: 4, successCount: 3, failureCount: 1 }
-    expect(JSON.parse(JSON.stringify(task({ takeBackLedger })))).toMatchObject({ takeBackLedger })
-    expect(await indexedFields("scheduledTasks")).not.toContain("takeBackLedger")
+  it("persists the task revision and missed run summary without new indexes", async () => {
+    const state = {
+      definitionRevision: "definition-2",
+      expiredFromRevision: "definition-1",
+      pluginSuspension: "definition-2",
+      pluginRegistration: { id: "activation-b", previous: "activation-a" },
+      monitorRevision: "monitor-3",
+      intervalAnchorMs: Date.parse("2026-09-01T09:00:00Z"),
+      consumedDependencies: { upstream: "run-4" },
+      pendingManualCharges: ["runtime:admission-1"],
+      missedSummary: {
+        at: Date.parse("2026-09-04T09:30:00Z"),
+        policy: "latest",
+        missedCount: 3,
+        missedCountIsLowerBound: true,
+        replayedCount: 1,
+        expiredCount: 0,
+        skippedCount: 2,
+        reason: "missed-run-coalesced",
+      },
+    } satisfies Partial<DBScheduledTask>
+    const row = task(state)
+    await db.scheduledTasks.put(row)
+    expect(await db.scheduledTasks.get(row.id)).toMatchObject(state)
+    for (const key of Object.keys(state)) expect(indexedFields("scheduledTasks")).not.toContain(key)
   })
 
-  it("distinguishes explicit global placement from legacy unresolved rows without another index", async () => {
+  it("keeps a take-back watermark on a task without adding an index", () => {
+    const takeBackLedger = {
+      operationId: "take-1",
+      nextRunAtMs: 1_925_123_400_000,
+      runCount: 4,
+      successCount: 3,
+      failureCount: 1,
+    }
+    expect(JSON.parse(JSON.stringify(task({ takeBackLedger })))).toMatchObject({ takeBackLedger })
+    expect(indexedFields("scheduledTasks")).not.toContain("takeBackLedger")
+  })
+
+  it("distinguishes explicit global placement from legacy unresolved rows without another index", () => {
     const resolved = task({ projectId: undefined, workspaceResolved: true })
     expect(JSON.parse(JSON.stringify(resolved))).toMatchObject({ workspaceResolved: true })
     expect(task({ projectId: undefined }).workspaceResolved).toBeUndefined()
-    expect(await indexedFields("scheduledTasks")).not.toContain("workspaceResolved")
+    expect(indexedFields("scheduledTasks")).not.toContain("workspaceResolved")
   })
 
-  it("carries every field the schema declares an index on", async () => {
-    const indexed = await indexedFields("scheduledTasks")
-    const sample = task() as unknown as Record<string, unknown>
-    for (const field of indexed) {
-      expect(sample[field]).toBeDefined()
+  it("carries every field the schema declares an index on", () => {
+    const sample = task()
+    for (const field of indexedFields("scheduledTasks")) {
+      expect(sample).toHaveProperty(field, expect.anything())
     }
   })
 
-  it("keeps both denormalized discriminators, because their sources are encrypted", async () => {
-    const indexed = await indexedFields("scheduledTasks")
+  it("keeps both denormalized discriminators, because their sources are encrypted", () => {
+    const indexed = indexedFields("scheduledTasks")
     // `trigger` and `createdBy` are JSON blobs inside the encrypted payload
     // after schema v219. Without these two columns an event lookup and a
     // per-source quota would each mean decrypting every row.
@@ -112,11 +136,32 @@ describe("DBScheduledTask", () => {
 })
 
 describe("DBTaskExecution", () => {
-  it("carries every field the schema declares an index on", async () => {
-    const indexed = await indexedFields("scheduledTaskRuns")
-    const sample = execution() as unknown as Record<string, unknown>
-    for (const field of indexed) {
-      expect(sample[field]).toBeDefined()
+  it("keeps the admission and lease through a scheduled slot lookup", async () => {
+    const state = {
+      admissionId: "runtime:admission-1",
+      runRevision: "attempt-2",
+      originRunRevision: "attempt-1",
+      leaseUntil: Date.parse("2026-09-02T09:01:00Z"),
+      startNotificationClaimed: true,
+      monitorRevision: "monitor-3",
+      backfillBatchId: "batch-2",
+      parked: true,
+    } satisfies Partial<DBTaskExecution>
+    const row = execution({ ...state, status: "running" })
+    await db.scheduledTaskRuns.put(row)
+    const stored = await db.scheduledTaskRuns
+      .where("[taskId+scheduledFor]")
+      .equals([row.taskId, row.scheduledFor!])
+      .first()
+    expect(stored).toMatchObject(state)
+    for (const key of Object.keys(state))
+      expect(indexedFields("scheduledTaskRuns")).not.toContain(key)
+  })
+
+  it("carries every field the schema declares an index on", () => {
+    const sample = execution()
+    for (const field of indexedFields("scheduledTaskRuns")) {
+      expect(sample).toHaveProperty(field, expect.anything())
     }
   })
 

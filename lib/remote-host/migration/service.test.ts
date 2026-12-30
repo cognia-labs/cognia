@@ -12,6 +12,7 @@ import type { Transport } from "@/lib/tauri/transport-types"
 import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 
 import type { HostFacts } from "./host-facts"
+import { DEFAULT_EXECUTION_CONFIG, DEFAULT_NOTIFICATION_CONFIG } from "@/types/scheduler"
 import type { LoadedItem } from "./items"
 import {
   finishPendingTakeBack,
@@ -77,6 +78,33 @@ const moved: ItemOwner = {
 let owner: ItemOwner | undefined
 const call = jest.fn()
 
+const trigger = { type: "interval" as const, intervalMs: 3_600_000 }
+const nextRunAt = "2030-04-20T12:00:00.000Z"
+const remoteStats = { runCount: 0, successCount: 0, failureCount: 0 }
+function hostTask(id = "task-1", fields: Record<string, unknown> = {}) {
+  return {
+    id,
+    name: "Morning digest",
+    type: id === "task-1" ? "chat" : "connection:scheduled:digest",
+    status: "active",
+    createdAt: "2030-04-20T10:00:00.000Z",
+    updatedAt: "2030-04-20T10:10:00.000Z",
+    definitionRevision: "host-revision",
+    provenance: { kind: "migration", operationId: OP, at: 1 },
+    trigger,
+    nextRunAt,
+    ...remoteStats,
+    ...fields,
+  }
+}
+const timing = { trigger, nextRunAt: new Date(nextRunAt) }
+const target = {
+  expectedCreatedAt: hostTask().createdAt,
+  expectedUpdatedAt: hostTask().updatedAt,
+  expectedDefinitionRevision: "host-revision",
+  expectedNextRunAt: nextRunAt,
+}
+
 function deps(overrides: Partial<MigrationServiceDeps> = {}): MigrationServiceDeps {
   const transport: Transport = { call: call as never, subscribe: jest.fn(() => () => undefined) }
   return {
@@ -94,6 +122,18 @@ function deps(overrides: Partial<MigrationServiceDeps> = {}): MigrationServiceDe
         kind: ref.kind,
         id: ref.id,
         label: "Morning digest",
+        task: {
+          id: ref.id,
+          name: "Morning digest",
+          type: "chat",
+          status: "active",
+          trigger,
+          config: DEFAULT_EXECUTION_CONFIG,
+          notification: DEFAULT_NOTIFICATION_CONFIG,
+          createdAt: new Date(target.expectedCreatedAt),
+          updatedAt: new Date(target.expectedUpdatedAt),
+          ...remoteStats,
+        },
         localStatus: "active",
         ...(owner ? { owner } : {}),
       }) as LoadedItem,
@@ -137,7 +177,7 @@ beforeEach(async () => {
   }
   companionCalls.length = 0
   mockStatus.mockResolvedValue("paused")
-  call.mockResolvedValue({ status: "paused", runCount: 0, successCount: 0, failureCount: 0 })
+  call.mockResolvedValue(hostTask("task-1", { status: "paused" }))
   mockCheck.mockImplementation(async (refs: Array<{ kind: string; id: string }>) =>
     refs.map((ref) => ({ ...ready(ref.id), item: ref }))
   )
@@ -318,17 +358,175 @@ describe("takeBackItem", () => {
       undefined,
       "active",
       undefined,
-      "interrupted"
+      "interrupted",
+      undefined
     )
     expect(await getItemMigration(OP)).toBeUndefined()
   })
 
+  it("T066 binds deletion to the host's skipped slot and restores the saved cursor after a local failure", async () => {
+    owner = moved
+    call.mockResolvedValueOnce(hostTask()).mockResolvedValueOnce(true).mockResolvedValue(null)
+    mockRemove.mockImplementation(jest.requireActual("./items").removeFromHost)
+    mockSetOwner.mockRejectedValueOnce(new Error("local restore failed"))
+    const restore = () =>
+      takeBackItem({ kind: "scheduled-task", id: "task-1" }, { adminLease: "lease" }, deps())
+    expect(await restore()).toMatchObject({ ok: false, error: "local restore failed" })
+    expect(call.mock.calls[1]).toEqual([
+      "scheduled_task_delete",
+      {
+        target: { taskId: "task-1", ...target },
+        confirmStop: true,
+        expectedRunStats: remoteStats,
+        adminLease: "lease",
+      },
+    ])
+    expect((await getItemMigration(OP))?.takeBackTasks).toMatchObject([{ id: "task-1", timing }])
+    expect(await restore()).toMatchObject({ ok: true })
+    expect(mockSetOwner).toHaveBeenLastCalledWith(
+      "scheduled-task",
+      "task-1",
+      undefined,
+      "active",
+      remoteStats,
+      OP,
+      timing
+    )
+    expect(mockRemove).toHaveBeenCalledTimes(1)
+  })
+
+  it("T066 does not rearm locally when a changed occurrence blocks the host deletion", async () => {
+    owner = moved
+    call.mockResolvedValueOnce(hostTask()).mockResolvedValueOnce(false)
+    mockRemove.mockImplementation(jest.requireActual("./items").removeFromHost)
+    const outcome = await takeBackItem(
+      { kind: "scheduled-task", id: "task-1" },
+      { adminLease: "lease", evenIfHostUnreachable: true },
+      deps()
+    )
+    expect(outcome).toMatchObject({ ok: false, state: "failed" })
+    expect(mockSetOwner).not.toHaveBeenCalled()
+    expect((await getItemMigration(OP))?.takeBackTasks).toMatchObject([{ id: "task-1", timing }])
+  })
+
+  it.each([
+    { id: "unrelated" },
+    { type: "agent" },
+    { createdAt: undefined },
+    { updatedAt: "yesterday" },
+    { nextRunAt: "invalid" },
+    { trigger: { ...trigger, nextRunOverride: { runAt: "invalid" } } },
+    { trigger: { type: "cron", cronExpression: "0 11 * * *" } },
+    { trigger: { ...trigger, intervalMs: 10000 } },
+  ])("T066 keeps the remote task if its snapshot is incompatible %j", async (fields) => {
+    owner = moved
+    call.mockResolvedValueOnce(hostTask("task-1", fields))
+    const result = await takeBackItem(
+      { kind: "scheduled-task", id: "task-1" },
+      { adminLease: "lease", evenIfHostUnreachable: true },
+      deps()
+    )
+    expect(result.ok).toBe(false)
+    expect(mockRemove).not.toHaveBeenCalled()
+    expect(mockSetOwner).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    undefined,
+    { kind: "import", operationId: OP },
+    { kind: "migration", operationId: "reused-id" },
+  ])("T066 keeps a reused host id with provenance %j", async (provenance) => {
+    owner = moved
+    call.mockResolvedValueOnce(hostTask("task-1", { provenance }))
+    const outcome = await takeBackItem(
+      { kind: "scheduled-task", id: "task-1" },
+      { adminLease: "lease", evenIfHostUnreachable: true },
+      deps()
+    )
+    expect(outcome).toMatchObject({ ok: false, error: expect.stringContaining("item_id_conflict") })
+    expect(mockRemove).not.toHaveBeenCalled()
+    expect(mockSetOwner).not.toHaveBeenCalled()
+  })
+
+  it("T066 binds offline cleanup to the original move rather than the take-back id", async () => {
+    owner = moved
+    call.mockRejectedValueOnce(new Error("offline"))
+    await takeBackItem(
+      { kind: "scheduled-task", id: "task-1" },
+      { evenIfHostUnreachable: true },
+      deps({ newOperationId: () => "take-offline" })
+    )
+    call.mockResolvedValueOnce(
+      hostTask("task-1", { provenance: { kind: "migration", operationId: "take-offline" } })
+    )
+    await expect(
+      finishPendingTakeBack("take-offline", { adminLease: "lease" }, deps())
+    ).rejects.toThrow("item_id_conflict")
+    expect(mockRemove).not.toHaveBeenCalled()
+    expect((await getItemMigration("take-offline"))?.state).toBe("awaiting-host")
+    call.mockResolvedValueOnce(hostTask())
+    expect(
+      await finishPendingTakeBack("take-offline", { adminLease: "lease" }, deps())
+    ).toMatchObject({ ok: true })
+    expect(mockSetOwner).toHaveBeenLastCalledWith(
+      "scheduled-task",
+      "task-1",
+      undefined,
+      undefined,
+      remoteStats,
+      "take-offline",
+      undefined
+    )
+    expect(mockRemove).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["absent", "unknown", "known"] as const)(
+    "T066 recovers a legacy pending journal with %s host ownership",
+    async (kind) => {
+      const base = {
+        itemId: "task-1",
+        itemKind: "scheduled-task" as const,
+        itemLabel: "Digest",
+        hostId: HOST,
+        hostLabel: "Mini",
+        remoteItemId: "task-1",
+        localStatus: "active",
+        history: [],
+      }
+      if (kind === "known")
+        await putItemMigration({
+          ...base,
+          operationId: OP,
+          direction: "move",
+          state: "completed",
+          createdAt: 1,
+          updatedAt: 1,
+        })
+      await putItemMigration({
+        ...base,
+        operationId: "legacy",
+        direction: "take-back",
+        state: "awaiting-host",
+        createdAt: 2,
+        updatedAt: 2,
+      })
+      call.mockResolvedValueOnce(kind === "absent" ? null : hostTask())
+      const finish = finishPendingTakeBack("legacy", { adminLease: "lease" }, deps())
+      if (kind === "unknown") {
+        await expect(finish).rejects.toThrow("item_id_conflict")
+        expect((await getItemMigration("legacy"))?.state).toBe("awaiting-host")
+      } else {
+        await expect(finish).resolves.toMatchObject({ state: "completed" })
+      }
+      expect(mockRemove).toHaveBeenCalledTimes(kind === "known" ? 1 : 0)
+      expect(mockSetOwner).toHaveBeenCalledTimes(kind === "known" ? 1 : 0)
+    }
+  )
+
   it("uses a single remote task read for status and ledger even if a second would fail", async () => {
     owner = moved
     const stats = { runCount: 5, successCount: 3, failureCount: 2 }
-    call
-      .mockResolvedValueOnce({ status: "active", ...stats })
-      .mockRejectedValue(new Error("offline"))
+    call.mockResolvedValueOnce(hostTask("task-1", stats)).mockRejectedValue(new Error("offline"))
     const outcome = await takeBackItem(
       { kind: "scheduled-task", id: "task-1" },
       { adminLease: "lease" },
@@ -342,7 +540,8 @@ describe("takeBackItem", () => {
       undefined,
       "active",
       stats,
-      OP
+      OP,
+      timing
     )
   })
 
@@ -382,7 +581,8 @@ describe("takeBackItem", () => {
         successCount: 0,
         failureCount: 0,
       },
-      "take-1"
+      "take-1",
+      timing
     )
   })
 
@@ -401,7 +601,8 @@ describe("takeBackItem", () => {
       undefined,
       "paused",
       undefined,
-      "take-1"
+      "take-1",
+      undefined
     )
   })
 
@@ -428,10 +629,11 @@ describe("takeBackItem", () => {
       undefined,
       "paused",
       undefined,
-      "take-1"
+      "take-1",
+      undefined
     )
 
-    call.mockResolvedValue({ status: "active", runCount: 3, successCount: 2, failureCount: 1 })
+    call.mockResolvedValue(hostTask("task-1", { runCount: 3, successCount: 2, failureCount: 1 }))
     const finished = await finishPendingTakeBack(
       forced.operationId,
       { adminLease: "lease" },
@@ -447,8 +649,8 @@ describe("takeBackItem", () => {
     const initial = { runCount: 3, successCount: 2, failureCount: 1 }
     const settled = { runCount: 4, successCount: 3, failureCount: 1 }
     call
-      .mockResolvedValueOnce({ status: "active", ...initial })
-      .mockResolvedValueOnce({ status: "active", ...settled })
+      .mockResolvedValueOnce(hostTask("task-1", initial))
+      .mockResolvedValueOnce(hostTask("task-1", settled))
     mockRemove.mockRejectedValueOnce(new RtcCarrierError("scheduled_task_ledger_changed"))
     const restore = () =>
       takeBackItem(
@@ -490,10 +692,10 @@ describe("takeBackItem", () => {
       deps()
     )
     const stats = { runCount: 5, successCount: 3, failureCount: 2 }
-    call.mockResolvedValueOnce({ status: "active", ...stats }).mockResolvedValue(null)
+    call.mockResolvedValueOnce(hostTask("task-1", stats)).mockResolvedValue(null)
     mockRemove.mockImplementationOnce(async () => {
       expect((await getItemMigration(OP))?.takeBackTasks).toEqual([
-        { id: "task-1", status: "active", runStats: stats },
+        { id: "task-1", status: "active", runStats: stats, target, timing },
       ])
     })
     mockSetOwner.mockRejectedValueOnce(new Error("local write failed"))
@@ -508,7 +710,8 @@ describe("takeBackItem", () => {
       undefined,
       undefined,
       stats,
-      OP
+      OP,
+      undefined
     )
   })
 
@@ -529,7 +732,8 @@ describe("takeBackItem", () => {
       undefined,
       "active",
       undefined,
-      "take-1"
+      "take-1",
+      undefined
     )
   })
 
@@ -560,6 +764,7 @@ describe("a connector's chat schedules", () => {
           label: "Team Telegram",
           localStatus: "enabled",
           ...(owner ? { owner } : {}),
+          ...(ref.kind === "scheduled-task" ? { task: hostTask(ref.id) } : {}),
           row: { id: ref.id },
           schedules: [schedule("d1", "active"), schedule("d2", "paused")],
         }) as unknown as LoadedItem,
@@ -588,13 +793,27 @@ describe("a connector's chat schedules", () => {
     ])
   })
 
+  it("T066 stops before the first companion delete if the next id belongs to a new move", async () => {
+    const ref = { kind: "connector-instance" as const, id: "c1" }
+    await moveItems(HOST, [ref], { adminLease: "l" }, connectorDeps(OP))
+    owner = { ...moved, remoteItemId: "c1" }
+    call
+      .mockResolvedValueOnce(hostTask("d1"))
+      .mockResolvedValueOnce(
+        hostTask("d2", { provenance: { kind: "migration", operationId: "new" } })
+      )
+    const outcome = await takeBackItem(ref, { adminLease: "l" }, connectorDeps("take-1"))
+    expect(outcome).toMatchObject({ ok: false, error: expect.stringContaining("item_id_conflict") })
+    expect(mockRemove).not.toHaveBeenCalled()
+  })
+
   it("does not remove any companion when the next ledger read fails", async () => {
     const ref = { kind: "connector-instance" as const, id: "c1" }
     await moveItems(HOST, [ref], { adminLease: "l" }, connectorDeps(OP))
     owner = { ...moved, remoteItemId: "c1" }
     mockStatus.mockResolvedValue("enabled")
     call
-      .mockResolvedValueOnce({ status: "active", runCount: 5, successCount: 5, failureCount: 0 })
+      .mockResolvedValueOnce(hostTask("d1", { runCount: 5, successCount: 5, failureCount: 0 }))
       .mockRejectedValueOnce(new Error("offline"))
     const outcome = await takeBackItem(ref, { adminLease: "l" }, connectorDeps("take-1"))
     expect(outcome).toMatchObject({ ok: false, error: "offline" })
@@ -613,13 +832,16 @@ describe("a connector's chat schedules", () => {
     )
     expect(pending.state).toBe("awaiting-host")
     const stats = { runCount: 4, successCount: 3, failureCount: 1 }
-    const task = { status: "active", ...stats }
+    const task = hostTask("d1", stats)
     const finish = () =>
       finishPendingTakeBack("take-1", { adminLease: "l" }, connectorDeps("take-1"))
     call.mockResolvedValueOnce(task).mockRejectedValueOnce(new Error("offline"))
     await expect(finish()).rejects.toThrow("offline")
     expect(mockRemove).not.toHaveBeenCalled()
-    call.mockResolvedValueOnce(task).mockResolvedValueOnce(task).mockResolvedValue(null)
+    call
+      .mockResolvedValueOnce(task)
+      .mockResolvedValueOnce(hostTask("d2", stats))
+      .mockResolvedValue(null)
     mockSetCompanionOwner.mockRejectedValueOnce(new Error("write failed"))
     await expect(finish()).rejects.toThrow("write failed")
     expect(await getItemMigration("take-1")).toMatchObject({
@@ -637,8 +859,22 @@ describe("a connector's chat schedules", () => {
       stats,
       undefined,
     ])
-    expect(mockSetCompanionOwner).toHaveBeenCalledWith("d1", undefined, undefined, stats, "take-1")
-    expect(mockSetCompanionOwner).toHaveBeenCalledWith("d2", undefined, undefined, stats, "take-1")
+    expect(mockSetCompanionOwner).toHaveBeenCalledWith(
+      "d1",
+      undefined,
+      undefined,
+      stats,
+      "take-1",
+      undefined
+    )
+    expect(mockSetCompanionOwner).toHaveBeenCalledWith(
+      "d2",
+      undefined,
+      undefined,
+      stats,
+      "take-1",
+      undefined
+    )
   })
 
   it("keeps a companion ledger across a failure after remote deletion", async () => {
@@ -647,14 +883,23 @@ describe("a connector's chat schedules", () => {
     owner = { ...moved, remoteItemId: "c1" }
     mockStatus.mockResolvedValue("enabled")
     const stats = { runCount: 7, successCount: 6, failureCount: 1 }
-    call.mockResolvedValueOnce({ status: "paused", ...stats }).mockResolvedValue(null)
+    call
+      .mockResolvedValueOnce(hostTask("d1", { status: "paused", ...stats }))
+      .mockResolvedValue(null)
     mockRemove.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("offline"))
     const first = await takeBackItem(ref, { adminLease: "l" }, connectorDeps("take-1"))
     expect(first.ok).toBe(false)
     expect(mockRemove.mock.calls.map(([, id]) => id)).toEqual(["d1", "c1"])
     const retry = await takeBackItem(ref, { adminLease: "l" }, connectorDeps("take-2"))
     expect(retry.ok).toBe(true)
-    expect(mockSetCompanionOwner).toHaveBeenCalledWith("d1", undefined, "paused", stats, "take-1")
+    expect(mockSetCompanionOwner).toHaveBeenCalledWith(
+      "d1",
+      undefined,
+      "paused",
+      stats,
+      "take-1",
+      timing
+    )
   })
 
   it("come back with the connector, removed from the host first, with the host's status", async () => {
@@ -669,7 +914,7 @@ describe("a connector's chat schedules", () => {
     owner = { ...moved, remoteItemId: "c1" }
     mockStatus.mockResolvedValue("enabled")
     const stats = { runCount: 5, successCount: 4, failureCount: 1 }
-    call.mockResolvedValueOnce({ status: "active", ...stats }).mockResolvedValueOnce(null)
+    call.mockResolvedValueOnce(hostTask("d1", stats)).mockResolvedValueOnce(null)
     const order: string[] = []
     mockRemove.mockImplementation(async (_kind, id) => order.push(id))
     await takeBackItem(
@@ -681,7 +926,14 @@ describe("a connector's chat schedules", () => {
     expect(order).toEqual(["d1", "c1"])
     // d1: the host's status; d2: the host had none, so its own from before the move.
     expect(companionCalls).toEqual(["owner:d1:here:active", "owner:d2:here:paused"])
-    expect(mockSetCompanionOwner).toHaveBeenCalledWith("d1", undefined, "active", stats, "take-1")
+    expect(mockSetCompanionOwner).toHaveBeenCalledWith(
+      "d1",
+      undefined,
+      "active",
+      stats,
+      "take-1",
+      timing
+    )
   })
 })
 
@@ -766,7 +1018,7 @@ describe("audit P1 hardening (W01, W03, W04, W05)", () => {
     owner = moved
     const lastRunAt = new Date("2026-12-01T10:00:00.000Z")
     call.mockResolvedValue({
-      status: "active",
+      ...hostTask(),
       runCount: 4,
       successCount: 3,
       failureCount: 1,
@@ -789,7 +1041,8 @@ describe("audit P1 hardening (W01, W03, W04, W05)", () => {
         failureCount: 1,
         lastRunAt,
       },
-      "take-stats"
+      "take-stats",
+      timing
     )
   })
 

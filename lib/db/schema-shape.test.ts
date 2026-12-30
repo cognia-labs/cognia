@@ -37,7 +37,7 @@ it("retains the frozen versions followed by one current declaration", () => {
     (db as unknown as { _versions: Array<{ _cfg: { version: number } }> })._versions.map(
       (version) => version._cfg.version
     )
-  ).toEqual([240, 241, 242, 298, 304])
+  ).toEqual([240, 241, 242, 298, 304, CURRENT_SCHEMA_VERSION])
   expect(db.verno).toBe(CURRENT_SCHEMA_VERSION)
   db.close()
 })
@@ -143,6 +143,8 @@ it("preserves the compound indexes hot paths depend on", () => {
       "[status+receivedAt]",
       "[installationId+receivedAt]",
       "[installationId+status+receivedAt]",
+      "[installationId+resourceKey+receivedAt]",
+      "[installationId+resourceGroupKey+receivedAt]",
     ])
   )
   expect(indexesOf("notifications")).toEqual(expect.arrayContaining(["correlationId"]))

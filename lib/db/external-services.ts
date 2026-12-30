@@ -1,3 +1,4 @@
+import type { McpServer } from "@cognia/agent-config-types"
 import type {
   CapabilityGrant,
   OpenApiImportRow,
@@ -5,6 +6,11 @@ import type {
   ServiceConnectionStatus,
 } from "@cognia/plugin-contract/types/external-service"
 
+import {
+  canToggleServiceConnection,
+  projectServiceConnection,
+  restoredServiceStatus,
+} from "@/lib/external-services/suspension"
 import { getDb } from "./schema"
 import type { DerivedDataTarget } from "@/lib/external-services/derived-data-registry"
 
@@ -56,8 +62,13 @@ export async function putServiceConnection(
   connection: ServiceConnection
 ): Promise<ServiceConnection> {
   assertConnection(connection)
-  await getDb().serviceConnections.put(connection)
-  return connection
+  const db = getDb()
+  return db.transaction("rw", db.serviceConnections, async () => {
+    const current = await db.serviceConnections.get(connection.id)
+    const row = projectServiceConnection(current, connection)
+    await db.serviceConnections.put(row)
+    return row
+  })
 }
 
 export async function getServiceConnection(id: string): Promise<ServiceConnection | undefined> {
@@ -84,55 +95,140 @@ export async function listServiceConnections(
 
 export async function updateServiceConnectionStatus(
   id: string,
-  status: ServiceConnectionStatus
+  status: ServiceConnectionStatus | "resume"
 ): Promise<ServiceConnection> {
-  const existing = await getServiceConnection(id)
-  if (!existing) throw new Error(`Service connection "${id}" was not found`)
-  const row: ServiceConnection = {
-    ...existing,
-    status,
-    suspendedFromStatus:
-      status === "suspended"
-        ? existing.status === "suspended"
-          ? existing.suspendedFromStatus
-          : existing.status
-        : undefined,
-    updatedAt: nowIso(),
-  }
-  await getDb().serviceConnections.put(row)
-  return row
+  const db = getDb()
+  return db.transaction("rw", db.serviceConnections, db.mcpCapabilityCache, async () => {
+    const current = await db.serviceConnections.get(id)
+    if (!current) throw new Error(`Service connection "${id}" was not found`)
+    if (
+      status === "resume" &&
+      (current.status !== "suspended" || !canToggleServiceConnection(current))
+    ) {
+      return current
+    }
+    const { suspendedFromStatus, suspendedBy, ...rest } = current
+    const updatedAt = nowIso()
+    let row: ServiceConnection
+    if (status === "suspended") {
+      row = {
+        ...rest,
+        status,
+        suspendedBy: suspendedBy === "plugin" || suspendedBy === "both" ? "both" : "user",
+        suspendedFromStatus: current.status === "suspended" ? suspendedFromStatus : current.status,
+        updatedAt,
+      }
+      if (current.providerRef.kind === "mcp") {
+        await db.mcpCapabilityCache.where("serverId").equals(current.providerRef.serverId).delete()
+      }
+    } else if (status === "resume") {
+      row =
+        suspendedBy === "both"
+          ? { ...current, suspendedBy: "plugin", updatedAt }
+          : { ...rest, status: restoredServiceStatus(current), updatedAt }
+    } else if (current.status === "suspended") {
+      row = { ...current, suspendedFromStatus: status, updatedAt }
+    } else {
+      row = { ...rest, status, updatedAt }
+    }
+    await db.serviceConnections.put(row)
+    return row
+  })
 }
 
 export async function suspendPluginServiceConnections(pluginId: string): Promise<number> {
-  const db = getDb()
-  const rows = await db.serviceConnections.where("pluginId").equals(pluginId).toArray()
-  const active = rows.filter(
-    (row): row is ServiceConnection & { status: Exclude<ServiceConnectionStatus, "suspended"> } =>
-      row.status !== "suspended"
-  )
-  await db.serviceConnections.bulkPut(
-    active.map((row) => ({
-      ...row,
-      status: "suspended" as const,
-      suspendedFromStatus: row.status,
-      updatedAt: nowIso(),
-    }))
-  )
-  return active.length
+  const updatedAt = nowIso()
+  let suspended = 0
+  await getDb()
+    .serviceConnections.where("pluginId")
+    .equals(pluginId)
+    .filter(canToggleServiceConnection)
+    .modify((row) => {
+      if (row.status === "suspended") {
+        row.suspendedBy = "both"
+      } else {
+        row.suspendedFromStatus = row.status
+        row.status = "suspended"
+        row.suspendedBy = "plugin"
+        suspended++
+      }
+      row.updatedAt = updatedAt
+    })
+  return suspended
 }
 
 export async function resumePluginServiceConnections(pluginId: string): Promise<number> {
-  const db = getDb()
-  const rows = await db.serviceConnections.where("pluginId").equals(pluginId).toArray()
-  const suspended = rows.filter((row) => row.status === "suspended")
-  await db.serviceConnections.bulkPut(
-    suspended.map(({ suspendedFromStatus, ...row }) => ({
-      ...row,
-      status: suspendedFromStatus ?? "pending",
-      updatedAt: nowIso(),
-    }))
+  const updatedAt = nowIso()
+  let resumed = 0
+  await getDb()
+    .serviceConnections.where("pluginId")
+    .equals(pluginId)
+    .filter((row) => row.suspendedBy === "plugin" || row.suspendedBy === "both")
+    .modify((row) => {
+      if (row.suspendedBy === "both") {
+        row.suspendedBy = "user"
+      } else {
+        row.status = restoredServiceStatus(row)
+        delete row.suspendedFromStatus
+        delete row.suspendedBy
+        resumed++
+      }
+      row.updatedAt = updatedAt
+    })
+  return resumed
+}
+
+export function managedMcpConnectionId(pluginId: string, serviceId: string, providerId: string) {
+  return `plugin:${pluginId}:${serviceId}:${providerId}:account`
+}
+
+export function matchesActiveMcpConnection(
+  server: McpServer,
+  connection: ServiceConnection | undefined
+): boolean {
+  const owner = server.managedBy
+  return (
+    !!owner &&
+    !!connection &&
+    connection.status !== "suspended" &&
+    connection.status !== "blocked" &&
+    connection.status !== "needs-auth" &&
+    connection.providerRef.kind === "mcp" &&
+    connection.providerRef.serverId === server.id &&
+    connection.pluginId === owner.pluginId &&
+    connection.serviceId === owner.serviceId &&
+    connection.providerId === owner.providerId &&
+    connection.providerFingerprint === owner.specFingerprint
   )
-  return suspended.length
+}
+
+export async function getActiveManagedMcpConnection(
+  server: McpServer,
+  revision?: string
+): Promise<ServiceConnection | undefined> {
+  const owner = server.managedBy
+  if (!owner) return
+  const row = await getServiceConnection(
+    managedMcpConnectionId(owner.pluginId, owner.serviceId, owner.providerId)
+  )
+  return matchesActiveMcpConnection(server, row) &&
+    (revision === undefined || row?.updatedAt === revision)
+    ? row
+    : undefined
+}
+
+export async function filterActiveMcpConnections(servers: McpServer[]): Promise<McpServer[]> {
+  const ids = servers.flatMap(({ managedBy }) =>
+    managedBy
+      ? [managedMcpConnectionId(managedBy.pluginId, managedBy.serviceId, managedBy.providerId)]
+      : []
+  )
+  if (ids.length === 0) return servers
+  const rows = await getDb().serviceConnections.bulkGet(ids)
+  let index = 0
+  return servers.filter(
+    (server) => !server.managedBy || matchesActiveMcpConnection(server, rows[index++])
+  )
 }
 
 export async function putCapabilityGrant(grant: CapabilityGrant): Promise<CapabilityGrant> {

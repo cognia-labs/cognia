@@ -14,6 +14,11 @@
  * backup destination a product can promise.
  */
 
+import {
+  assertBackupInterval,
+  readBackupInterval,
+  type IntervalBackupPermit,
+} from "@/lib/data/backup-interval"
 import type {
   BackupDestinationsSettings,
   GithubBackupDestinationSettings,
@@ -57,7 +62,10 @@ export function backupDestinationSecrets(): KeyringStore {
   return storeOverride ?? createKeyringStore(BACKUP_DESTINATION_KEYRING_NAMESPACE)
 }
 
-export async function getBackupDestinationsSettings(): Promise<BackupDestinationsSettings> {
+export async function getBackupDestinationsSettings(
+  permit?: IntervalBackupPermit
+): Promise<BackupDestinationsSettings> {
+  if (permit) return (await readBackupInterval(permit)).backupDestinations ?? {}
   try {
     const settings = await getSettings()
     return settings.backupDestinations ?? {}
@@ -70,12 +78,14 @@ export async function updateBackupDestinationsSettings(
   patch:
     | Partial<BackupDestinationsSettings>
     | ((current: BackupDestinationsSettings) => BackupDestinationsSettings),
-  assertActive: () => void = () => undefined
+  assertActive: () => void = () => undefined,
+  permit?: IntervalBackupPermit
 ): Promise<BackupDestinationsSettings> {
   const db = getDb()
   const saved = await saveSettings(
     (settings) => {
       assertActive()
+      assertBackupInterval(settings, permit)
       const current = settings.backupDestinations ?? {}
       return {
         backupDestinations: typeof patch === "function" ? patch(current) : { ...current, ...patch },

@@ -43,7 +43,14 @@ import {
   isDraftExpired,
 } from "./connector-drafts"
 import { markResponded } from "./conversation-overrides"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
+import {
+  amendDelivery,
+  recordQueuedNotification,
+  type ScheduledDeliveryAttempt,
+  queuedJobIds,
+  settledDelivery,
+} from "./scheduled-delivery"
 import { recordTombstones } from "./tombstones"
 import { append as appendConnectorAudit } from "./connector-audit"
 import { resolveScopeProjectId } from "./project-scope"
@@ -312,6 +319,7 @@ export class OutboundSourceChangedError extends Error {}
 
 /** Host-only options outside the serializable delivery request. */
 export interface OutboundEnqueueOptions {
+  schedulerDelivery?: ScheduledDeliveryAttempt
   reroute?: {
     oldJobId: string
     claimedAt: number
@@ -390,6 +398,12 @@ export async function enqueueOutboundMany(
       tables.push(db.actionReviewReceipts, db.messages, db.sessions, db.adapterInstances)
     if (inputs.some((input) => input.localMessage)) tables.push(db.messages)
     if (inputs.some((input) => input.receipt)) tables.push(db.actionReviewReceipts)
+    const attempt = options.schedulerDelivery
+    if (attempt) {
+      if (inputs.length !== 1)
+        throw new OutboundSourceChangedError("A scheduled notice belongs to one delivery")
+      tables.push(db.scheduledTasks, db.scheduledTaskRuns)
+    }
     // Bind before the queue row becomes visible to any runner or wake.
     tables.push(db.executionRuns, db.executionRunEvents, db.notificationProjectionWork)
     let abortTransaction: (() => void) | undefined
@@ -464,6 +478,7 @@ export async function enqueueOutboundMany(
             idempotencyKey: input.request.metadata.idempotencyKey,
             source: input.source,
             ...(slaReply ? { slaReply } : {}),
+            ...(attempt && { schedulerDelivery: attempt.owner }),
             ...(input.personalSourceContext
               ? { personalSourceContext: structuredClone(input.personalSourceContext) }
               : {}),
@@ -489,6 +504,8 @@ export async function enqueueOutboundMany(
           } satisfies OutboundJobRow & OutboundJobCardExtras
         })
         await db.outboundQueue.bulkAdd(created)
+        if (attempt && !(await recordQueuedNotification(db, attempt, created[0].id)))
+          throw new OutboundSourceChangedError("Scheduled execution changed before enqueue")
         if (options.draftApproval && created[0]) {
           await db.connectorDrafts.update(options.draftApproval.draftId, {
             status: "approved",
@@ -589,7 +606,7 @@ export async function enqueueOutboundMany(
  * `claimedAt`, while the claim the caller took at that time is still the one
  * that holds it. A runner that lost its claim must not touch the next one.
  */
-function heldBy(row: OutboundJobRow | undefined, claimedAt?: number): row is OutboundJobRow {
+export function heldBy(row: OutboundJobRow | undefined, claimedAt?: number): row is OutboundJobRow {
   if (!row || row.pendingReceipt || !isLocallyDispatchable(row)) return false
   return claimedAt === undefined
     ? row.status === "pending" || row.status === "failed"
@@ -660,7 +677,7 @@ export async function holdOutboundForAuthorization(
   return held
 }
 
-/** Terminal outbound statuses — the job will never transition again. */
+/** A terminal result is eligible for retention cleanup until an operator retries it. */
 export function isOutboundTerminal(
   status: OutboundJobRow["status"],
   pendingReceipt?: OutboundJobRow["pendingReceipt"]
@@ -670,14 +687,15 @@ export function isOutboundTerminal(
   return status === "sent" || status === "deadlettered" || status === "delivery_unknown"
 }
 
+function outboundExecutionOutcome(row: OutboundJobRow | undefined) {
+  if (!row) return "cancelled"
+  if (!isOutboundTerminal(row.status, row.pendingReceipt)) return
+  return row.status === "sent" ? "completed" : "failed"
+}
+
 async function settleOutboundJobExecution(db: ReturnType<typeof getDb>, jobId: string) {
-  const row = await db.outboundQueue.get(jobId)
-  if (row && !isOutboundTerminal(row.status, row.pendingReceipt)) return
-  await settleJobExecutionInsideTransaction(
-    db,
-    `outbound:${jobId}`,
-    !row ? "cancelled" : row.status === "sent" ? "completed" : "failed"
-  )
+  const status = outboundExecutionOutcome(await db.outboundQueue.get(jobId))
+  if (status) await settleJobExecutionInsideTransaction(db, `outbound:${jobId}`, status)
 }
 
 /** The job an execution belongs to, whichever of its attempts it is. */
@@ -843,9 +861,8 @@ export async function sweepTerminalOutboundRows(opts?: {
   const now = opts?.now ?? Date.now()
   const retentionMs = opts?.retentionMs ?? OUTBOUND_TERMINAL_RETENTION_MS
   const batchLimit = opts?.batchLimit ?? OUTBOUND_RETENTION_SWEEP_BATCH
-  const db = getDb()
-  const victims = await db.outboundQueue
-    .where("updatedAt")
+  const expired = getDb()
+    .outboundQueue.where("updatedAt")
     .below(now - retentionMs)
     .filter(
       (row) =>
@@ -853,12 +870,38 @@ export async function sweepTerminalOutboundRows(opts?: {
         row.lastErrorCode !== CONNECTION_OFF_ERROR
     )
     .limit(batchLimit)
-    .toArray()
-  if (victims.length === 0) return 0
-  return deleteOutboundJobs(
-    victims.map((r) => r.id),
-    { now }
-  )
+  return deleteOutboundJobs(expired, { now })
+}
+
+export function outboundDeletionTables(db: ReturnType<typeof getDb>, local = true) {
+  return [
+    db.outboundQueue,
+    db.syncTombstones,
+    ...jobExecutionTables(db),
+    ...(local ? [db.scheduledTasks, db.scheduledTaskRuns] : []),
+  ]
+}
+
+async function archiveScheduledDeliveries(
+  db: ReturnType<typeof getDb>,
+  jobs: readonly (OutboundJobRow | undefined)[],
+  removed: ReadonlySet<string>
+) {
+  const owners = new Map<string, NonNullable<OutboundJobRow["schedulerDelivery"]>>()
+  for (const job of jobs) {
+    if (job?.schedulerDelivery) owners.set(job.schedulerDelivery.executionId, job.schedulerDelivery)
+  }
+  for (const owner of owners.values()) {
+    await amendDelivery(db, owner, async ({ readDelivery }) => {
+      const delivery = readDelivery()
+      if (!delivery) return null
+      const queued = queuedJobIds(delivery)
+      if (!queued.length) return null
+      return {
+        delivery: settledDelivery(delivery, await readOutboundDeliveryJobs(queued, db), removed),
+      }
+    })
+  }
 }
 
 /**
@@ -871,21 +914,37 @@ export async function deleteOutboundJobs(
   jobs: readonly string[] | Collection<OutboundJobRow, string>,
   options: { tombstones?: boolean; now?: number } = {}
 ): Promise<number> {
+  const scope = captureDatabaseScope()
   const db = getDb()
-  return db.transaction(
-    "rw",
-    [db.outboundQueue, db.syncTombstones, ...jobExecutionTables(db)],
-    async () => {
-      const ids = "primaryKeys" in jobs ? await jobs.primaryKeys() : [...jobs]
-      if (ids.length === 0) return 0
-      for (const id of ids) await settleOutboundJobExecution(db, id)
-      if (options.tombstones !== false) await recordTombstones("outboundQueue", ids, options.now)
-      await db.outboundQueue.bulkDelete(ids)
-      for (const id of ids)
-        await settleJobExecutionInsideTransaction(db, `outbound:${id}`, "cancelled")
-      return ids.length
+  const local = options.tombstones !== false
+  return db.transaction("rw", outboundDeletionTables(db, local), async () => {
+    let ids: string[]
+    let rows: (OutboundJobRow | undefined)[]
+    if ("toArray" in jobs) {
+      const selected = await jobs.toArray()
+      ids = selected.map((row) => row.id)
+      rows = selected
+    } else {
+      ids = [...jobs]
+      rows = await db.outboundQueue.bulkGet(ids)
     }
-  )
+    if (!ids.length) return 0
+    scope.assertActive()
+    if (local) {
+      await archiveScheduledDeliveries(db, rows, new Set(ids))
+      await recordTombstones("outboundQueue", ids, options.now, undefined, db)
+    }
+    for (const [index, id] of ids.entries()) {
+      await settleJobExecutionInsideTransaction(
+        db,
+        `outbound:${id}`,
+        outboundExecutionOutcome(rows[index]) ?? "cancelled"
+      )
+    }
+    await db.outboundQueue.bulkDelete(ids)
+    scope.assertActive()
+    return ids.length
+  })
 }
 
 /** Operator cancellation or plugin veto uses the same settlement as bulk cleanup. */
@@ -1295,25 +1354,35 @@ export async function listDueConversationHeads(
  * hops to return the job that actually owns delivery (L11 / W03).
  */
 export async function resolveOutboundJobFollowingReroutes(
-  jobId: string
+  jobId: string,
+  db = getDb()
 ): Promise<OutboundJobRow | undefined> {
-  const db = getDb()
-  let currentId = jobId
-  for (let hop = 0; hop <= MAX_REROUTE_HOPS; hop++) {
-    const row = await db.outboundQueue.get(currentId)
-    if (!row) return undefined
-    if (
-      row.status === "deadlettered" &&
-      row.reroutedToJobId &&
-      row.reroutedToJobId !== currentId &&
-      hop < MAX_REROUTE_HOPS
-    ) {
-      currentId = row.reroutedToJobId
-      continue
+  return (await readOutboundDeliveryJobs([jobId], db)).get(jobId)
+}
+
+export async function readOutboundDeliveryJobs(ids: readonly string[], db = getDb()) {
+  const pending = new Map(ids.map((id) => [id, id]))
+  const result = new Map<string, OutboundJobRow | undefined>()
+  for (let hop = 0; pending.size; hop++) {
+    const keys = [...new Set(pending.values())]
+    const rows = await db.outboundQueue.bulkGet(keys)
+    const byId = new Map(keys.map((id, index) => [id, rows[index]]))
+    for (const [original, id] of pending) {
+      const row = byId.get(id)
+      if (
+        row?.status === "deadlettered" &&
+        row.reroutedToJobId &&
+        row.reroutedToJobId !== id &&
+        hop < MAX_REROUTE_HOPS
+      ) {
+        pending.set(original, row.reroutedToJobId)
+      } else {
+        result.set(original, row)
+        pending.delete(original)
+      }
     }
-    return row
   }
-  return db.outboundQueue.get(currentId)
+  return result
 }
 
 /**
@@ -2146,6 +2215,7 @@ async function transferReroute(
     pendingCardSettlement,
     expiresAt,
     slaReply: original.slaReply,
+    schedulerDelivery: original.schedulerDelivery,
     // The original's place in its own chat, held until this one has settled.
     reroutedFrom: { conversationKey: original.conversationKey, orderSeq: original.orderSeq },
     ...(original.outboundHookRan ? { outboundHookRan: true as const } : {}),

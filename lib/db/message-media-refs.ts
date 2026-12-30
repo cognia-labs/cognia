@@ -142,18 +142,17 @@ export async function isMessageMediaReferencedBySession(
 /** Keys held at once by a full sweep, and the most rows one transaction deletes. */
 const MEDIA_SWEEP_PAGE = 200
 
-/**
- * Delete stored media nothing references and no one still claims
- * (`isMediaClaimed`). With `candidates` it looks at those hashes only, without
- * it sweeps the whole store.
- */
+interface MediaCollectionOptions {
+  db: ReturnType<typeof getDb>
+  graceMs?: number
+  now?: number
+}
+
+/** Delete only the listed unclaimed media after checking references in the originating database. */
 export async function collectUnreferencedMessageMedia(
-  candidates?: Iterable<string>,
-  options?: { graceMs?: number; now?: number; db?: ReturnType<typeof getDb> }
+  candidates: Iterable<string>,
+  { db, graceMs = MEDIA_CLAIM_GRACE_MS, now = Date.now() }: MediaCollectionOptions
 ): Promise<number> {
-  const db = options?.db ?? getDb()
-  const { graceMs = MEDIA_CLAIM_GRACE_MS, now = Date.now() } = options ?? {}
-  if (!candidates) return sweepUnreferencedMessageMedia(db, now - Math.max(0, graceMs))
   const hashes = [
     ...new Set(Array.from(candidates, (candidate) => parseMediaRef(candidate) ?? candidate)),
   ]
@@ -178,10 +177,12 @@ export async function collectUnreferencedMessageMedia(
  * one page of keys is all it holds. Each page checks its references and
  * deletes inside one transaction, so a reference committed meanwhile wins.
  */
-async function sweepUnreferencedMessageMedia(
-  db: ReturnType<typeof getDb>,
-  cutoff: number
-): Promise<number> {
+export async function sweepUnreferencedMessageMedia({
+  db,
+  graceMs = MEDIA_CLAIM_GRACE_MS,
+  now = Date.now(),
+}: MediaCollectionOptions): Promise<number> {
+  const cutoff = now - Math.max(0, graceMs)
   let removed = 0
   let from: unknown = Dexie.minKey
   // Rows at `from` that an earlier page already kept.

@@ -18,6 +18,7 @@ import {
 import {
   activeContentCacheKey,
   createEncryptedContentMiddleware,
+  decryptStoredIdPage,
   decryptStoredRow,
   ENCRYPTED_CONTENT_FIELD,
 } from "./encrypted-content-middleware"
@@ -1127,6 +1128,13 @@ it("supports explicit shouldEncryptTable, decryptStoredRow, and ++id auto-increm
       1
     )) as { id: number; detail: string }
     expect(decrypted).toMatchObject({ id: 1, detail: "SQL injection in login" })
+    await db.transaction("r", findings, async (tx) => {
+      const store = tx.idbtrans.objectStore(findings.name)
+      const decoded = await decryptStoredIdPage(store, [{ ...rawFinding, id: 1 }])
+      expect(decoded).toEqual([decrypted])
+      expect(await findings.count()).toBe(3)
+    })
+    expect(rawFinding[ENCRYPTED_CONTENT_FIELD]).toBeDefined()
   } finally {
     db.close()
     await Dexie.delete(pluginDbName)

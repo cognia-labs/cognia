@@ -19,7 +19,7 @@ import type { WorkspaceCapabilityOverlay } from "@/lib/workspace/capability-over
 import { EMPTY_CAPABILITY_OVERLAY } from "@/lib/workspace/capability-overlay"
 
 import { resolveScopeProjectId } from "./project-scope"
-import { getDb } from "./schema"
+import { type CogniaDB, getDb } from "./schema"
 
 /** Where a read should take its capability set from. */
 export interface WorkspaceCapabilityScope {
@@ -43,9 +43,15 @@ export interface WorkspaceCapabilityScope {
  * preference must degrade to "no opinion" rather than take the turn down.
  */
 export async function loadWorkspaceCapabilityOverlay(
-  scope?: WorkspaceCapabilityScope
+  scope?: WorkspaceCapabilityScope,
+  db?: CogniaDB
 ): Promise<WorkspaceCapabilityOverlay> {
   if (scope?.workspaceScoped === false) return EMPTY_CAPABILITY_OVERLAY
+  if (db) {
+    if (!scope?.projectId) return EMPTY_CAPABILITY_OVERLAY
+    const project = await db.projects.get(scope.projectId)
+    return project?.capabilityOverlay ?? EMPTY_CAPABILITY_OVERLAY
+  }
   try {
     const projectId = await resolveScopeProjectId(scope?.projectId ?? null)
     const project = await getDb().projects.get(projectId)

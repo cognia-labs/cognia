@@ -10,8 +10,14 @@ import {
   LIBRARY_REF_SESSION_ID,
   listMessageMediaRefsForSession,
   messageMediaRefRows,
+  sweepUnreferencedMessageMedia,
 } from "./message-media-refs"
-import { mediaRef, putMessageMedia, type MessageMediaRow } from "./message-media"
+import {
+  mediaRef,
+  putMessageMedia,
+  MEDIA_CLAIM_GRACE_MS,
+  type MessageMediaRow,
+} from "./message-media"
 
 jest.setTimeout(30_000)
 
@@ -74,7 +80,11 @@ describe("reference queries and collection", () => {
     await getDb().messageMediaRefs.put({ messageId: "m1", sessionId: "s1", hash: "live" })
 
     await expect(
-      collectUnreferencedMessageMedia(["live", "dead"], { now: 1_000_000, graceMs: 60_000 })
+      collectUnreferencedMessageMedia(["live", "dead"], {
+        db: getDb(),
+        now: 1_000_000,
+        graceMs: 60_000,
+      })
     ).resolves.toBe(1)
     expect(await getDb().messageMedia.get("live")).toBeDefined()
     expect(await getDb().messageMedia.get("dead")).toBeUndefined()
@@ -84,7 +94,7 @@ describe("reference queries and collection", () => {
     await putMessageMedia(media("fresh", 990_000))
 
     await expect(
-      collectUnreferencedMessageMedia(["fresh"], { now: 1_000_000, graceMs: 60_000 })
+      collectUnreferencedMessageMedia(["fresh"], { db: getDb(), now: 1_000_000, graceMs: 60_000 })
     ).resolves.toBe(0)
   })
 
@@ -97,7 +107,7 @@ describe("reference queries and collection", () => {
     const mediaReads = jest.spyOn(db.messageMedia, "bulkGet")
 
     await expect(
-      collectUnreferencedMessageMedia(["h0", mediaRef("h0")], { now: 1_000_000 })
+      collectUnreferencedMessageMedia(["h0", mediaRef("h0")], { db, now: 1_000_000 })
     ).resolves.toBe(1)
 
     expect(mediaScan).not.toHaveBeenCalled()
@@ -118,10 +128,18 @@ describe("reference queries and collection", () => {
 
     await expect(
       collectUnreferencedMessageMedia(new Set([mediaRef("shared"), "orphan", "missing"]), {
+        db,
         now: 1_000_000,
       })
     ).resolves.toBe(1)
     expect(await db.messageMedia.get("shared")).toBeDefined()
+    expect(await db.messageMedia.get("unrelated")).toBeDefined()
+  })
+
+  it("treats an empty iterable as an empty selection and leaves unrelated media intact", async () => {
+    const db = getDb()
+    await db.messageMedia.put(media("unrelated"))
+    await expect(collectUnreferencedMessageMedia("", { db })).resolves.toBe(0)
     expect(await db.messageMedia.get("unrelated")).toBeDefined()
   })
 
@@ -131,7 +149,7 @@ describe("reference queries and collection", () => {
     const referenceScan = jest.spyOn(db.messageMediaRefs, "orderBy")
     const mediaScan = jest.spyOn(db.messageMedia, "each")
 
-    await expect(collectUnreferencedMessageMedia([])).resolves.toBe(0)
+    await expect(collectUnreferencedMessageMedia([], { db })).resolves.toBe(0)
     expect(transaction).not.toHaveBeenCalled()
     expect(referenceScan).not.toHaveBeenCalled()
     expect(mediaScan).not.toHaveBeenCalled()
@@ -141,7 +159,9 @@ describe("reference queries and collection", () => {
     jest.spyOn(Date, "now").mockReturnValue(1_000_000)
     await getDb().messageMedia.bulkPut([media("expired", 940_000), media("fresh", 940_001)])
 
-    await expect(collectUnreferencedMessageMedia(["expired", "fresh"])).resolves.toBe(1)
+    await expect(
+      collectUnreferencedMessageMedia(["expired", "fresh"], { db: getDb() })
+    ).resolves.toBe(1)
     expect(await getDb().messageMedia.get("fresh")).toBeDefined()
   })
 
@@ -156,7 +176,7 @@ describe("reference queries and collection", () => {
     )
 
     await expect(
-      collectUnreferencedMessageMedia(["first", "second"], { now: 1_000_000 })
+      collectUnreferencedMessageMedia(["first", "second"], { db, now: 1_000_000 })
     ).rejects.toThrow("collection failed")
     expect(await db.messageMedia.count()).toBe(2)
   })
@@ -166,13 +186,27 @@ describe("reference queries and collection", () => {
     await db.messageMedia.bulkPut([media("live"), media("orphan"), media("fresh", 990_000)])
     await db.messageMediaRefs.put({ messageId: "m1", sessionId: "s1", hash: "live" })
 
-    await expect(collectUnreferencedMessageMedia(undefined, { now: 1_000_000 })).resolves.toBe(1)
+    await expect(sweepUnreferencedMessageMedia({ db, now: 1_000_000 })).resolves.toBe(1)
     expect(await db.messageMedia.get("live")).toBeDefined()
     expect(await db.messageMedia.get("fresh")).toBeDefined()
   })
 })
 
 describe("claims and the full sweep", () => {
+  it("keeps a repeated claim for its full window when explicitly releasing the last owner", async () => {
+    const now = Date.now()
+    jest.spyOn(Date, "now").mockReturnValue(now)
+    const db = getDb()
+    await db.messageMedia.bulkPut([media("first", now), media("again", now)])
+    await putMessageMedia(media("again"))
+    const release = (age: number) =>
+      collectUnreferencedMessageMedia(["first", "again"], { db, now: now + age, graceMs: 0 })
+    await expect(release(0)).resolves.toBe(1)
+    expect(await db.messageMedia.get("first")).toBeUndefined()
+    await expect(release(MEDIA_CLAIM_GRACE_MS - 1)).resolves.toBe(0)
+    await expect(release(MEDIA_CLAIM_GRACE_MS)).resolves.toBe(1)
+  })
+
   it("spares old bytes that were just stored again", async () => {
     const db = getDb()
     await db.messageMedia.bulkPut([media("reused"), media("abandoned")])
@@ -180,9 +214,9 @@ describe("claims and the full sweep", () => {
     // that references it is saved.
     await putMessageMedia(media("reused"))
 
-    await expect(collectUnreferencedMessageMedia(["reused", "abandoned"])).resolves.toBe(1)
+    await expect(collectUnreferencedMessageMedia(["reused", "abandoned"], { db })).resolves.toBe(1)
     expect(await db.messageMedia.get("reused")).toBeDefined()
-    await expect(collectUnreferencedMessageMedia()).resolves.toBe(0)
+    await expect(sweepUnreferencedMessageMedia({ db })).resolves.toBe(0)
     expect(await db.messageMedia.get("reused")).toBeDefined()
   })
 
@@ -204,7 +238,7 @@ describe("claims and the full sweep", () => {
     ]
     const deletes = jest.spyOn(db.messageMedia, "bulkDelete")
 
-    await expect(collectUnreferencedMessageMedia(undefined, { now: 1_000_000 })).resolves.toBe(
+    await expect(sweepUnreferencedMessageMedia({ db, now: 1_000_000 })).resolves.toBe(
       rows.length - live.length
     )
     for (const read of bodies) expect(read).not.toHaveBeenCalled()
@@ -243,8 +277,10 @@ describe("Files library owner", () => {
       hash: "pinned",
     })
 
-    await expect(collectUnreferencedMessageMedia(["pinned"], { now: 1_000_000 })).resolves.toBe(0)
-    await expect(collectUnreferencedMessageMedia(undefined, { now: 1_000_000 })).resolves.toBe(0)
+    await expect(collectUnreferencedMessageMedia(["pinned"], { db, now: 1_000_000 })).resolves.toBe(
+      0
+    )
+    await expect(sweepUnreferencedMessageMedia({ db, now: 1_000_000 })).resolves.toBe(0)
     expect(await db.messageMedia.get("pinned")).toBeDefined()
     await expect(isMessageMediaReferencedBySession("s1", "pinned")).resolves.toBe(false)
   })

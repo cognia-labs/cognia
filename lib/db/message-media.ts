@@ -35,10 +35,11 @@ export const MEDIA_CLAIM_GRACE_MS = 60_000
  * already holds claims them again.
  */
 export function isMediaClaimed(
-  row: Pick<MessageMediaRow, "createdAt" | "lastUsedAt">,
+  row: Pick<MessageMediaRow, "createdAt" | "lastUsedAt" | "reclaimed">,
   { graceMs = MEDIA_CLAIM_GRACE_MS, now = Date.now() }: { graceMs?: number; now?: number } = {}
 ): boolean {
-  return now - Math.max(row.createdAt, row.lastUsedAt) < graceMs
+  const windowMs = row.reclaimed ? Math.max(graceMs, MEDIA_CLAIM_GRACE_MS) : graceMs
+  return now - Math.max(row.createdAt, row.lastUsedAt) < windowMs
 }
 
 /** `cognia-media:<hash>` for a hash, the canonical reference form. */
@@ -72,10 +73,11 @@ export async function putMessageMedia(
   row: MessageMediaRow,
   db: CogniaDB = getDb()
 ): Promise<string> {
-  const lastUsedAt = Math.max(row.lastUsedAt, Date.now())
   await db.transaction("rw", db.messageMedia, async () => {
     const existing = await db.messageMedia.get(row.hash)
+    const lastUsedAt = Math.max(row.lastUsedAt, Date.now())
     if (existing) {
+      const claim = { lastUsedAt, reclaimed: true }
       if (existing.canonicalAvailable === false && row.canonicalAvailable !== false) {
         await db.messageMedia.update(row.hash, {
           mediaType: row.mediaType,
@@ -84,7 +86,7 @@ export async function putMessageMedia(
           blob: row.blob,
           byteSize: row.byteSize,
           canonicalAvailable: true,
-          lastUsedAt,
+          ...claim,
         })
       } else if (row.canonicalAvailable === false && existing.thumbBlob === undefined) {
         const thumbBlob = row.thumbBlob ?? row.blob
@@ -93,10 +95,10 @@ export async function putMessageMedia(
           thumbByteSize: thumbBlob.size,
           thumbWidth: row.thumbWidth ?? row.width,
           thumbHeight: row.thumbHeight ?? row.height,
-          lastUsedAt,
+          ...claim,
         })
       } else {
-        await db.messageMedia.update(row.hash, { lastUsedAt })
+        await db.messageMedia.update(row.hash, claim)
       }
       return
     }
@@ -118,7 +120,7 @@ export async function claimMessageMedia(hash: string): Promise<MessageMediaRow |
   const db = getDb()
   return db.transaction("rw", db.messageMedia, async () => {
     const row = await db.messageMedia.get(hash)
-    if (row) await db.messageMedia.update(hash, { lastUsedAt: Date.now() })
+    if (row) await db.messageMedia.update(hash, { lastUsedAt: Date.now(), reclaimed: true })
     return row
   })
 }

@@ -1,5 +1,7 @@
+import Dexie from "dexie"
 import type { ChatSession } from "@cognia/agent-config-types"
-import { getDb } from "./schema"
+import { purgeTrashedItems, resolveTrashPurgeTargets } from "@/lib/files-library/trash"
+import { CogniaDB, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import {
   clearLibraryData,
@@ -10,7 +12,7 @@ import {
   getLibraryItem,
   LibraryItemError,
   libraryPinOwner,
-  listKeptSourceIdsForSession,
+  listKeptSourceIdsForSessions,
   listLibraryItems,
   preserveGeneratedVideoRecords,
   recordLibraryItemsShared,
@@ -69,6 +71,29 @@ describe("keep state and pins", () => {
   beforeEach(async () => {
     await getDb().messageMedia.put(media("h1"))
     await getDb().messageMediaRefs.put({ messageId: "m1", sessionId: "s1", hash: "h1" })
+  })
+
+  it("checks the destination folder in the transaction that moves the items", async () => {
+    const db = getDb()
+    const folder = await createLibraryFolder({ name: "Destination" })
+    const transactions: (typeof Dexie.currentTransaction)[] = []
+    const destination = db.libraryFolders.hook("reading")
+    const read = (row: typeof folder) => {
+      transactions.push(Dexie.currentTransaction)
+      return row
+    }
+    destination.subscribe(read)
+    try {
+      const [moved] = await setLibraryItemsFolder([image], folder.id)
+      expect(moved.folderId).toBe(folder.id)
+      expect(transactions).toHaveLength(1)
+      expect(transactions[0]?.storeNames).toEqual(
+        expect.arrayContaining(["libraryFolders", "libraryItems", "messageMediaRefs"])
+      )
+      expect(transactions[0]?.mode).toBe("readwrite")
+    } finally {
+      destination.unsubscribe(read)
+    }
   })
 
   it("records an open without keeping or pinning", async () => {
@@ -163,9 +188,12 @@ describe("session purge support", () => {
     await setLibraryItemFavorite({ kind: "canvas", sourceId: "c1", originSessionId: "s1" }, true)
     await touchLibraryItemOpened({ kind: "artifact", sourceId: "a2", originSessionId: "s1" })
     await setLibraryItemFavorite({ kind: "artifact", sourceId: "a3", originSessionId: "s2" }, true)
-    const kept = await listKeptSourceIdsForSession("s1")
+    const bySession = await listKeptSourceIdsForSessions(getDb(), ["s1", "s2", "s3"])
+    const kept = bySession.get("s1")!
     expect([...kept.artifactIds]).toEqual(["a1"])
     expect([...kept.canvasIds]).toEqual(["c1"])
+    expect(bySession.get("s2")).toEqual({ artifactIds: new Set(["a3"]), canvasIds: new Set() })
+    expect(bySession.get("s3")).toEqual({ artifactIds: new Set(), canvasIds: new Set() })
   })
 })
 
@@ -291,6 +319,26 @@ describe("generated video records outliving their conversation", () => {
 })
 
 describe("reconcileLibraryPins", () => {
+  it("T004 T005 collects an obsolete pin only in the database being reconciled", async () => {
+    const source = new CogniaDB("files-pin-reconciliation")
+    const active = getDb()
+    const hash = "shared"
+    try {
+      await source.messageMedia.put(media(hash))
+      await active.messageMedia.put(media(hash))
+      await source.messageMediaRefs.put({
+        messageId: libraryPinOwner("image:gone"),
+        sessionId: LIBRARY_REF_SESSION_ID,
+        hash,
+      })
+      expect(await reconcileLibraryPins(source)).toEqual({ added: 0, removed: 1 })
+      expect(await active.messageMedia.get(hash)).toBeDefined()
+      expect(await source.messageMedia.get(hash)).toBeUndefined()
+    } finally {
+      await source.delete()
+    }
+  })
+
   it("adds missing pins and removes stray ones", async () => {
     const db = getDb()
     await db.messageMedia.bulkPut([media("h1"), media("h2", Date.now())])
@@ -437,6 +485,82 @@ describe("Trash (ADR-0223)", () => {
     expect(restored!.folderId).toBeUndefined()
     expect(restored!.keptAt).toBeUndefined()
     expect(await pins()).toEqual([])
+  })
+
+  it.each(["artifact", "canvas"] as const)(
+    "T004 refuses a stale %s restore after the scheduled purge and rolls back the batch",
+    async (kind) => {
+      const [orphan, kept] = await trashLibraryItems([
+        { kind, sourceId: "old", originSessionId: "gone" },
+        image,
+      ])
+      const targets = await resolveTrashPurgeTargets([orphan!])
+      const deleteOrphanSource = jest.fn()
+      expect(await purgeTrashedItems(targets, { deleteOrphanSource }, orphan!.trashedAt)).toEqual({
+        deleted: 1,
+        retired: 0,
+      })
+      expect(deleteOrphanSource).toHaveBeenCalledWith(kind, "old")
+      await expect(
+        restoreLibraryItems([{ ...image, originAlive: true }, ...targets])
+      ).rejects.toMatchObject({ code: "library_item_trash_changed" })
+      expect(await getLibraryItem(orphan!.key)).toBeUndefined()
+      expect(await getLibraryItem(kept!.key)).toEqual(kept)
+      expect(await pins()).toHaveLength(1)
+    }
+  )
+
+  it("T004 rejects Undo after retirement without unhiding or pinning the source", async () => {
+    const [row] = await trashLibraryItems([image])
+    const targets = await resolveTrashPurgeTargets([row!])
+    expect(await purgeTrashedItems(targets, {}, row!.trashedAt)).toEqual({ deleted: 0, retired: 1 })
+    const retired = await getLibraryItem(row!.key)
+    await expect(restoreLibraryItems([{ ...image, originAlive: false }])).rejects.toMatchObject({
+      code: "library_item_trash_changed",
+    })
+    expect(await getLibraryItem(row!.key)).toEqual(retired)
+    expect(await pins()).toEqual([])
+  })
+
+  it("T004 restores only the selected trash instance", async () => {
+    const [row] = await trashLibraryItems([image])
+    await getDb().libraryItems.update(row!.key, { trashedAt: 1 })
+    const stale = { ...image, originAlive: true, trashedAt: 1 }
+    await restoreLibraryItems([stale])
+    const [fresh] = await trashLibraryItems([image])
+    await expect(restoreLibraryItems([stale])).rejects.toMatchObject({
+      code: "library_item_trash_changed",
+    })
+    expect(await getLibraryItem(row!.key)).toEqual(fresh)
+    expect(await pins()).toHaveLength(1)
+  })
+
+  it("T004 keeps the last media pin when the selected conversation disappears before restore", async () => {
+    const rows = await trashLibraryItems([image])
+    const selected = await resolveTrashPurgeTargets(rows)
+    expect(selected[0]?.originAlive).toBe(true)
+    await bulkDeleteSessions(["s1"])
+    const [restored] = await restoreLibraryItems(selected)
+    expect(restored?.folderId).toBe(ROOT_LIBRARY_FOLDER_ID)
+    expect(await pins()).toHaveLength(1)
+    expect(await getDb().messageMedia.get("h1")).toBeDefined()
+  })
+
+  it("T004 restores a standalone artifact without assigning it the orphan folder", async () => {
+    const source = { kind: "artifact" as const, sourceId: "manual", originSessionId: "standalone" }
+    const rows = await trashLibraryItems([source])
+    const targets = await resolveTrashPurgeTargets(rows)
+    expect(targets[0]?.originAlive).toBe(true)
+    const [restored] = await restoreLibraryItems(targets)
+    expect(restored?.folderId).toBeUndefined()
+  })
+
+  it("T004 preserves a newer snapshot when restoring a pending selection", async () => {
+    const selected = { ...image, snapshot: { title: "old" }, originAlive: true }
+    const [row] = await trashLibraryItems([selected])
+    await getDb().libraryItems.update(row!.key, { snapshot: { title: "new" } })
+    const [restored] = await restoreLibraryItems([selected])
+    expect(restored?.snapshot).toEqual({ title: "new" })
   })
 
   it("retires a trashed item as removed from Files and lets the pin go", async () => {

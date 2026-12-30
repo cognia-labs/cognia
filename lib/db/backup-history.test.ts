@@ -278,3 +278,43 @@ describe("clearBackupHistory / deleteBackupHistory", () => {
     expect(await getDb().backupHistory.get(row.id)).toBeUndefined()
   })
 })
+
+it("T005 trims the original database after the active account changes during the write", async () => {
+  const home = getDb()
+  const limit = __TESTING__.HISTORY_CAP
+  await home.backupHistory.bulkPut(
+    Array.from({ length: limit }, (_, n) => ({
+      id: "original-" + n,
+      completedAt: n,
+      type: "scheduled" as const,
+      encryption: "auto-key" as const,
+      success: true,
+      schemaVersion: 3 as const,
+    }))
+  )
+  const next = { backupHistory: { count: jest.fn(async () => 0) } }
+  let current: unknown = home
+  const switchAccount = () => {
+    current = next
+  }
+  home.backupHistory.hook("creating", switchAccount)
+  try {
+    jest.doMock("./schema", () => ({ getDb: () => current }))
+    await jest.isolateModulesAsync(async () => {
+      const history = await import("./backup-history")
+      await history.appendBackupHistory({
+        completedAt: limit,
+        type: "scheduled",
+        success: true,
+        encryption: "auto-key",
+      })
+    })
+    expect(current).toBe(next)
+    expect(next.backupHistory.count).not.toHaveBeenCalled()
+    expect(await home.backupHistory.count()).toBe(limit)
+    expect(await home.backupHistory.get("original-0")).toBeUndefined()
+  } finally {
+    jest.dontMock("./schema")
+    home.backupHistory.hook("creating").unsubscribe(switchAccount)
+  }
+})

@@ -1764,6 +1764,129 @@ describe("applyBackupPackage — twin tables", () => {
   })
 })
 
+const remoteScheduleOwner = JSON.stringify({
+  kind: "remote-host",
+  hostId: "host",
+  hostLabel: "Local test host",
+  remoteItemId: "other-task",
+  operationId: "source",
+  movedAt: 1,
+})
+
+function backupScheduleRow() {
+  const date = "2026-10-21T00:00:00.000Z"
+  return {
+    id: "portable-schedule",
+    name: "Paused task",
+    type: "backup",
+    trigger: "{}",
+    eventType: "",
+    config: "{}",
+    notification: "{}",
+    createdBySource: "user",
+    status: "paused",
+    runCount: 1,
+    successCount: 1,
+    failureCount: 0,
+    createdAt: date,
+    updatedAt: date,
+  }
+}
+
+describe("T001 scheduled task backup replacement", () => {
+  const options = {
+    mergeStrategy: "overwrite" as const,
+    includeSessions: false,
+    includeApiKey: false,
+  }
+  it.each([
+    "running",
+    "pending",
+    "draining",
+    "manual",
+    "slot",
+    "remote",
+    "lease",
+    "system",
+    "unrelated",
+  ])(
+    "checks %s work against the actual replacement set in the restore transaction",
+    async (state) => {
+      const db = getDb()
+      const target = {
+        ...backupScheduleRow(),
+        status: "active",
+        owner: JSON.stringify({ kind: "this-device", reason: "manual", pinnedAt: 1 }),
+        nextRunAt: "2027-01-01T00:00:00.000Z",
+      }
+      const local = {
+        ...target,
+        name: "Local task",
+        ...(state === "remote" && { owner: remoteScheduleOwner }),
+        ...(state === "lease" && {
+          contactLease: JSON.stringify({ windowMs: 3_600_000, renewedAt: 1 }),
+        }),
+        ...(state === "system" && { promotion: JSON.stringify({ systemTaskId: "local" }) }),
+        ...(state === "manual" && { pendingManualCharges: ["live"] }),
+        ...(state === "slot" && {
+          pendingStarts: JSON.stringify([
+            {
+              kind: "slot",
+              executionId: "slot",
+              triggerSource: "schedule",
+              scheduledFor: target.createdAt,
+              claimedAt: target.createdAt,
+            },
+          ]),
+        }),
+      }
+      await db.scheduledTasks.put(local)
+      const unrelated = state === "unrelated"
+      const active = ["running", "pending", "draining"].includes(state)
+      if (active || unrelated)
+        await db.scheduledTaskRuns.put({
+          id: "active-run",
+          taskId: unrelated ? "other" : target.id,
+          taskName: local.name,
+          taskType: local.type,
+          status: unrelated ? "running" : state,
+          startedAt: target.createdAt,
+          retryAttempt: 0,
+          logs: "[]",
+        })
+      const character = {
+        id: "before-schedule",
+        name: "Reader",
+        avatarColor: "blue",
+        systemPrompt: "Read",
+        isBuiltIn: false,
+        createdAt: 1,
+        updatedAt: 1,
+      }
+      const restore = applyBackupPackage(
+        pkg({ characters: [character], scheduledTasks: [{ ...target, id: "extra" }, target] }),
+        options
+      )
+      if (unrelated) {
+        await restore
+        expect((await db.characters.get(character.id))?.name).toBe(character.name)
+        const restored = await db.scheduledTasks.get(target.id)
+        expect(restored).toMatchObject({ name: target.name, status: "paused" })
+        expect(restored?.nextRunAt).toBeUndefined()
+        expect(restored?.owner).toBeUndefined()
+        expect(await db.scheduledTaskRuns.get("active-run")).toMatchObject({ taskId: "other" })
+        return
+      }
+      await expect(restore).rejects.toThrow(/before replacing/)
+      expect(await db.characters.get(character.id)).toBeUndefined()
+      expect(await db.scheduledTasks.get("extra")).toBeUndefined()
+      expect(await db.scheduledTasks.get(target.id)).toMatchObject(local)
+      if (active)
+        expect(await db.scheduledTaskRuns.get("active-run")).toMatchObject({ status: state })
+    }
+  )
+})
+
 describe("applyBackupPackage — learned memory", () => {
   it("shares authored-id remapping with existing character, skill, memory, comment and schedule importers", async () => {
     const payload = memorySnapshot()
@@ -1834,21 +1957,28 @@ describe("applyBackupPackage — learned memory", () => {
       ],
       scheduledTasks: [
         {
-          id: "portable-schedule",
-          name: "Paused task",
-          type: "backup",
-          trigger: "{}",
-          eventType: "",
-          config: "{}",
-          notification: "{}",
-          createdBySource: "user",
+          ...backupScheduleRow(),
+          payload: JSON.stringify({
+            executionContext: {
+              projectId: "project_1",
+              workspaceBinding: { kind: "project", projectId: "project_1" },
+              environmentId: "__none__",
+            },
+          }),
           projectId: "project_1",
-          status: "paused",
-          runCount: 0,
-          successCount: 0,
-          failureCount: 0,
-          createdAt: date,
-          updatedAt: date,
+          runCount: 2,
+          promotion: JSON.stringify({ systemTaskId: "old-machine" }),
+          owner: remoteScheduleOwner,
+          provenance: JSON.stringify({ kind: "migration", operationId: "source" }),
+          contactLease: JSON.stringify({ operationId: "source" }),
+          takeBackLedger: { operationId: "source", runCount: 1, successCount: 1, failureCount: 0 },
+          definitionRevision: "source-revision",
+          processRevision: "source-process",
+          pluginSuspension: "source-revision",
+          expiredFromRevision: "previous-source-revision",
+          alarmActivation: "other-device",
+          pendingManualCharges: ["another-host:held"],
+          pluginRegistration: { id: "source-activation", previous: "older-activation" },
           // The source machine's claimed slot: never replayed after a restore.
           pendingStarts: JSON.stringify([
             {
@@ -1884,13 +2014,37 @@ describe("applyBackupPackage — learned memory", () => {
     expect(
       (await db.contextComments.toArray()).find((row) => row.id !== "portable-comment")?.projectId
     ).toBe(project.id)
-    expect(
-      (await db.scheduledTasks.toArray()).find((row) => row.id !== "portable-schedule")?.projectId
-    ).toBe(project.id)
-    expect((await db.scheduledTasks.toArray()).map((row) => row.pendingStarts)).toEqual([
-      undefined,
-      undefined,
+    const schedules = await db.scheduledTasks.toArray()
+    expect(schedules.find((row) => row.id !== "portable-schedule")?.projectId).toBe(project.id)
+    expect(schedules.map((row) => row.pendingStarts)).toEqual([undefined, undefined])
+    expect(schedules.map((row) => row.pendingManualCharges)).toEqual([undefined, undefined])
+    expect(schedules.map((row) => [row.runCount, row.successCount])).toEqual([
+      [1, 1],
+      [1, 1],
     ])
+    expect(new Set(schedules.map((row) => row.definitionRevision)).size).toBe(2)
+    for (const row of schedules) {
+      expect(row.definitionRevision).toEqual(expect.any(String))
+      expect(row.definitionRevision).not.toBe("source-revision")
+      expect(row.promotion).toBeUndefined()
+      expect(row.owner).toBeUndefined()
+      expect(row.provenance).toBeUndefined()
+      expect(row.contactLease).toBeUndefined()
+      expect(row.takeBackLedger).toBeUndefined()
+      expect(row.processRevision).not.toBe("source-process")
+      expect(JSON.parse(row.payload!)).toEqual({
+        executionContext: {
+          projectId: row.projectId,
+          workspaceBinding: { kind: "project", projectId: row.projectId },
+          environment: { kind: "none" },
+        },
+      })
+      expect(row.status).toBe("paused")
+      expect(row.expiredFromRevision).toBeUndefined()
+      expect(row.alarmActivation).toBeUndefined()
+      expect(row.pluginSuspension).toBeUndefined()
+      expect(row.pluginRegistration).toBeUndefined()
+    }
   })
 
   function memorySnapshot(): BackupPayloadV3 {

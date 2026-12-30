@@ -42,6 +42,8 @@ import {
   refreshMemoryBeliefInputs,
   revokeMemoryEvidenceForMessages,
   revokeMemoryEvidenceForSession,
+  revokeSessionMemoryInTransaction,
+  sessionMemoryDeletionTables,
   withMemoryJobWrite,
 } from "./memory-governance"
 import { createMemory, getMemory } from "./memories"
@@ -814,6 +816,48 @@ describe("evidence revocation", () => {
     })
     return { claim, cited, turnLevel, elsewhere }
   }
+
+  it("commits the final citation, claim, audit and job state together", async () => {
+    const { claim, cited, turnLevel, elsewhere } = await seed()
+    const job = await enqueueMemoryJob({
+      dedupeKey: "claim-delete",
+      sessionId: "s2",
+      kind: "project-claim-revalidate",
+      scope: "workspace",
+      provenance: "system",
+      evidenceIds: [elsewhere.id],
+    })
+    const db = getDb()
+    const scope = { db, assertActive: jest.fn() }
+    const run = async () => revokeSessionMemoryInTransaction(["s1", "s2"], scope, 5000)
+    const ids = [cited.id, turnLevel.id, elsewhere.id]
+    const events = () => db.memoryAuditEvents.where("memoryId").equals(claim.id).toArray()
+    const before = await events()
+    await expect(
+      db.transaction("rw", sessionMemoryDeletionTables(db), async () => {
+        await run()
+        throw new Error("discard removal")
+      })
+    ).rejects.toThrow("discard removal")
+    expect(await db.memoryEvidence.bulkGet(ids)).toEqual([cited, turnLevel, elsewhere])
+    expect(await events()).toEqual(before)
+    expect((await getMemory(claim.id))?.status).toBe("active")
+    expect(await db.memoryJobs.get(job.id)).toEqual(job)
+
+    const affected = await db.transaction("rw", sessionMemoryDeletionTables(db), run)
+    expect(affected).toEqual([claim.id])
+    expect((await db.memoryEvidence.bulkGet(ids)).map((row) => row?.validationState)).toEqual([
+      "revoked",
+      "revoked",
+      "revoked",
+    ])
+    expect(await getMemory(claim.id)).toMatchObject({ status: "invalidated", invalidatedAt: 5000 })
+    expect((await events()).filter((event) => event.action === "invalidated")).toHaveLength(1)
+    expect(await db.memoryJobs.get(job.id)).toMatchObject({
+      status: "cancelled",
+      completedAt: 5000,
+    })
+  })
 
   it("revokes only the citations that name a deleted message", async () => {
     const { claim, cited, elsewhere } = await seed()

@@ -234,6 +234,19 @@ describe("a removal's revision (W01)", () => {
     lease: { ownerId, expiresAt: Date.now() + 60_000 },
   })
 
+  it("checks the removal revision in the transaction deleting the project row", async () => {
+    await putProject(makeProject("stale-removal"))
+    const expected = await claimProjectRemovalLease("stale-removal", () => leased("me"))
+    const newer = await advanceProjectRemoval(expected, { ...leased("me"), done: ["contents"] })
+    await expect(deleteProjectRow(expected.id, expected)).rejects.toBeInstanceOf(
+      WorkspaceChangedDuringRemovalError
+    )
+    expect(await getDb().projects.get(expected.id)).toEqual(newer)
+    expect(await getDb().syncTombstones.get(["projects", expected.id])).toBeUndefined()
+    await deleteProjectRow(newer.id, newer)
+    expect(await getDb().projects.get(newer.id)).toBeUndefined()
+  })
+
   it("advances over an equal copy of the row, and refuses an edited or replaced one", async () => {
     await putProject(makeProject("rev"))
     const claimed = await claimProjectRemovalLease("rev", () => ({ ...leased("me") }))

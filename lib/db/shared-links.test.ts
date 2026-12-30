@@ -1,3 +1,4 @@
+/** @jest-environment jsdom */
 // Coverage for the share-link local-mirror CRUD layer.
 
 import {
@@ -7,6 +8,7 @@ import {
   listSharedLinksForSession,
   getSharedLinkByCode,
   markSharedLinkRevoked,
+  recordDirectRevoke,
   updateSharedLinkExpiry,
   deleteSharedLink,
   pruneExpiredSharedLinks,
@@ -197,6 +199,101 @@ describe("markSharedLinkRevoked / deleteSharedLink", () => {
     await recordSharedLink(input("X"))
     await markSharedLinkRevoked("X")
     expect((await getSharedLinkByCode("X"))?.revoked).toBe(true)
+  })
+
+  it("returns the single winning revoke and distinguishes links outside the mirror", async () => {
+    await recordSharedLink(input("X"))
+    const results = await Promise.all([markSharedLinkRevoked("X"), markSharedLinkRevoked("X")])
+    expect(results.sort()).toEqual(["already-revoked", "revoked"])
+    expect(await markSharedLinkRevoked("missing")).toBe("missing")
+  })
+
+  it("keeps a direct revoke receipt outside the mirror and isolated to its endpoint and database", async () => {
+    const first = "https://share.example"
+    const revoke = () => recordDirectRevoke(captureDatabaseScope(), first, "direct")
+    expect((await Promise.all([revoke(), revoke()])).sort()).toEqual(["already-revoked", "revoked"])
+    expect(await getSharedLinkByCode("direct")).toBeUndefined()
+    expect(await listSharedLinks({ includeRevoked: true })).toEqual([])
+    expect(await listSharedLinkSummaries({ includeRevoked: true })).toEqual([])
+    expect(await recordDirectRevoke(captureDatabaseScope(), first + "/team", "direct")).toBe(
+      "revoked"
+    )
+    activateAccountDatabase("acct-other-direct-share")
+    try {
+      await getDb().sharedLinks.clear()
+      expect(await revoke()).toBe("revoked")
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+    expect(await revoke()).toBe("already-revoked")
+    const receipt = Object.keys(localStorage).find((key) =>
+      key.endsWith(":direct-share-revocations")
+    )
+    expect(localStorage.getItem(receipt!)).toMatch(/^[0-9a-f]{64}(?:\n[0-9a-f]{64})*$/)
+  })
+
+  it.each(["getItem", "setItem"] as const)(
+    "remembers a direct revoke when %s fails and flushes it once storage recovers",
+    async (method) => {
+      const revoke = (code: string) =>
+        recordDirectRevoke(captureDatabaseScope(), "https://share.example", code)
+      const code = `offline-${method}`
+      const existing = `online-${method}`
+      expect(await revoke(existing)).toBe("revoked")
+      const denied = jest.spyOn(Storage.prototype, method).mockImplementation(() => {
+        throw new DOMException(
+          "Unavailable",
+          method === "getItem" ? "SecurityError" : "QuotaExceededError"
+        )
+      })
+      try {
+        expect(await revoke(existing)).toBe("already-revoked")
+        expect((await Promise.all([revoke(code), revoke(code)])).sort()).toEqual([
+          "already-revoked",
+          "revoked",
+        ])
+      } finally {
+        denied.mockRestore()
+      }
+      expect(await revoke(code)).toBe("already-revoked")
+      activateAccountDatabase(`acct-receipts-${method}`)
+      try {
+        expect(await revoke(code)).toBe("revoked")
+      } finally {
+        clearAccountDatabaseSelection()
+      }
+      expect(await revoke(code)).toBe("already-revoked")
+      expect(await revoke(existing)).toBe("already-revoked")
+    }
+  )
+
+  it("keeps using a bounded runtime history while the browser blocks storage access", async () => {
+    const storage = Object.getOwnPropertyDescriptor(window, "localStorage")!
+    const blocked = jest.fn(() => {
+      throw new DOMException("Disabled by browser", "SecurityError")
+    })
+    Object.defineProperty(window, "localStorage", { configurable: true, get: blocked })
+    const revoke = (code: string) =>
+      recordDirectRevoke(captureDatabaseScope(), "https://share.example", code)
+    try {
+      expect(await revoke("earliest")).toBe("revoked")
+      expect(blocked).toHaveBeenCalled()
+      await Promise.all(Array.from({ length: 256 }, (_, i) => revoke(`denied-${i}`)))
+      expect(await revoke("denied-1")).toBe("already-revoked")
+      expect(await revoke("earliest")).toBe("revoked")
+    } finally {
+      Object.defineProperty(window, "localStorage", storage)
+    }
+  })
+
+  it("keeps a replacement row with a reused code live", async () => {
+    const original = await recordSharedLink(input("REUSED"))
+    await deleteSharedLink("REUSED")
+    await recordSharedLink(input("REUSED"))
+    expect(await markSharedLinkRevoked("REUSED", captureDatabaseScope(), original.id)).toBe(
+      "missing"
+    )
+    expect((await getSharedLinkByCode("REUSED"))?.revoked).toBe(false)
   })
 
   it("deletes a row by code", async () => {

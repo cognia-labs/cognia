@@ -214,3 +214,17 @@ it("refuses the stored backup PAT without Host admission", async () => {
     name: "PersonalCredentialRefusedError",
   })
 })
+
+it("checks the interval against the settings transaction before stamping a new profile", async () => {
+  const permit = (settings: AppSettings) =>
+    settings.backupDestinations?.github?.repo === "old/vault"
+  settingsState.current = { backupDestinations: { github: { enabled: true, repo: "new/vault" } } }
+  await expect(
+    updateBackupDestinationsSettings(
+      { github: { enabled: true, repo: "old/vault" } },
+      undefined,
+      permit
+    )
+  ).rejects.toThrow("backup_interval_changed")
+  expect(saveSettingsMock).not.toHaveBeenCalled()
+})

@@ -623,29 +623,52 @@ export async function holdAttachmentRefs(
   })
 }
 
-/**
- * Collect abandoned uploads and orphaned objects.
- *
- * Runs off `beginAttachmentUpload` rather than a timer: the collector only
- * matters when something is being staged, and a Host that is idle has nothing
- * to reclaim. A consumed row is kept — it is metadata-only by then, and it is
- * the record that a ref was legitimately spent.
- */
-export async function sweepAttachmentUploads(now = Date.now()): Promise<number> {
-  const db = getDb()
-  const expired = await db.sessionAttachmentUploads.where("expiresAt").below(now).toArray()
-  const unconsumed = expired.filter((row) => row.consumedAt === undefined)
-  if (unconsumed.length === 0) return 0
+async function expiredAttachmentIds(now: number): Promise<string[]> {
+  const unconsumed: Pick<SessionAttachmentUploadRow, "uploadId" | "heldBy">[] = []
+  await getDb()
+    .sessionAttachmentUploads.where("expiresAt")
+    .below(now)
+    .each(({ uploadId, heldBy, consumedAt }) => {
+      if (consumedAt === undefined) unconsumed.push({ uploadId, heldBy })
+    })
+  if (!unconsumed.length) return []
   const [pinned, running] = await Promise.all([
     uploadsHeldByUndispatchedMessages(),
     uploadsHeldByOpenTurns(unconsumed),
   ])
-  const collectable = unconsumed.filter(
-    (row) => !pinned.has(row.uploadId) && !running.has(row.uploadId)
+  return unconsumed.flatMap(({ uploadId }) =>
+    pinned.has(uploadId) || running.has(uploadId) ? [] : [uploadId]
   )
-  if (collectable.length === 0) return 0
-  await db.sessionAttachmentUploads.bulkDelete(collectable.map((row) => row.uploadId))
-  return collectable.length
+}
+
+export async function previewAttachmentUploadCleanup(now = Date.now()): Promise<number> {
+  const db = getDb()
+  return db.transaction(
+    "r",
+    db.sessionAttachmentUploads,
+    db.hostStateActions,
+    db.workSubmissions,
+    async () => (await expiredAttachmentIds(now)).length
+  )
+}
+
+export async function sweepAttachmentUploads(
+  now = Date.now(),
+  signal?: AbortSignal
+): Promise<number> {
+  const db = getDb()
+  return db.transaction(
+    "rw",
+    db.sessionAttachmentUploads,
+    db.hostStateActions,
+    db.workSubmissions,
+    async () => {
+      const ids = await expiredAttachmentIds(now)
+      signal?.throwIfAborted()
+      if (ids.length) await db.sessionAttachmentUploads.bulkDelete(ids)
+      return ids.length
+    }
+  )
 }
 
 /**
@@ -678,17 +701,16 @@ async function uploadsHeldByUndispatchedMessages(): Promise<Set<string>> {
  * submission that is gone has nothing left to release them, so the clock does.
  */
 async function uploadsHeldByOpenTurns(
-  rows: readonly SessionAttachmentUploadRow[]
+  rows: readonly Pick<SessionAttachmentUploadRow, "uploadId" | "heldBy">[]
 ): Promise<Set<string>> {
   const held = rows.filter((row) => row.heldBy !== undefined)
   if (held.length === 0) return new Set()
-  const submissions = getDb().workSubmissions
-  const open = new Set<string>()
-  for (const row of held) {
-    const submission = await submissions.get(row.heldBy!)
-    if (submission && submission.dispatchState !== "settled") open.add(row.uploadId)
-  }
-  return open
+  const submissions = await getDb().workSubmissions.bulkGet(held.map((row) => row.heldBy!))
+  return new Set(
+    held.flatMap((row, index) =>
+      submissions[index] && submissions[index].dispatchState !== "settled" ? [row.uploadId] : []
+    )
+  )
 }
 
 /** Drop every staged upload a device holds. Used on revoke / unpair. */

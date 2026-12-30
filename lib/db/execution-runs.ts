@@ -1010,20 +1010,17 @@ export const EXECUTION_RUN_EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000
 
 export async function sweepExecutionRunEventRetention(now: number = Date.now()): Promise<number> {
   const cutoff = now - EXECUTION_RUN_EVENT_RETENTION_MS
-  const terminalRuns = await getDb()
-    .executionRuns.where("status")
-    .anyOf("completed", "failed", "cancelled")
-    .toArray()
-  const expiredRunIds = terminalRuns
-    .filter((run) => run.endedAt !== undefined && run.endedAt < cutoff)
-    .map((run) => run.id)
-  let deleted = 0
-  await getDb().transaction("rw", getDb().executionRunEvents, async () => {
-    for (const runId of expiredRunIds) {
-      deleted += await getDb().executionRunEvents.where("runId").equals(runId).delete()
-    }
+  const db = getDb()
+  return db.transaction("rw", db.executionRuns, db.executionRunEvents, async () => {
+    const expiredRunIds: string[] = []
+    await db.executionRuns
+      .where("status")
+      .anyOf("completed", "failed", "cancelled")
+      .each((run) => {
+        if (run.endedAt !== undefined && run.endedAt < cutoff) expiredRunIds.push(run.id)
+      })
+    return db.executionRunEvents.where("runId").anyOf(expiredRunIds).delete()
   })
-  return deleted
 }
 
 /** Convenience constructor for source mappers that already have semantic payloads. */

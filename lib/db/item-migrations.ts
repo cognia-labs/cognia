@@ -14,6 +14,8 @@
  */
 
 import { getDb } from "./schema"
+import type { ScheduledTask } from "@/types/scheduler"
+import type { TaskOccurrenceTarget } from "@/lib/scheduler/task-revision"
 import type { OwnedItemKind } from "@cognia/plugin-contract/types/placement/item-owner"
 
 export type ItemMigrationDirection = "move" | "take-back"
@@ -56,6 +58,8 @@ export interface ItemMigrationCompanion {
 /** Saved before remote deletion so a retry can restore an already removed task. */
 export interface TakeBackTaskSnapshot {
   id: string
+  target?: TaskOccurrenceTarget
+  timing?: Pick<ScheduledTask, "trigger" | "nextRunAt" | "intervalAnchorMs">
   status: string
   runStats: {
     runCount: number
@@ -68,6 +72,7 @@ export interface TakeBackTaskSnapshot {
 export interface ItemMigrationRow {
   operationId: string
   direction: ItemMigrationDirection
+  moveOperationId?: string
   itemKind: OwnedItemKind
   /** The item's id on this machine. */
   itemId: string
@@ -176,8 +181,13 @@ export async function claimItemMigration(
       // The caller holds the cross-context item lock. A journal row survives a crash.
       if (
         latest.hostId === candidate.hostId &&
-        (latest.remoteItemId ?? latest.itemId) === (candidate.remoteItemId ?? candidate.itemId)
+        (latest.remoteItemId ?? latest.itemId) === (candidate.remoteItemId ?? candidate.itemId) &&
+        (!latest.moveOperationId || latest.moveOperationId === candidate.moveOperationId)
       ) {
+        if (!latest.moveOperationId && candidate.moveOperationId) {
+          latest.moveOperationId = candidate.moveOperationId
+          await db.itemMigrations.put(latest)
+        }
         return { row: latest, resumed: true }
       }
       throw new Error(

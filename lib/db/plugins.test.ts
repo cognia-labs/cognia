@@ -224,6 +224,48 @@ describe("plugins CRUD", () => {
     expect(await getPlugin("p1")).toMatchObject({ lifecycle })
   })
 
+  it("publishes the compatibility flag with each successful lifecycle revision", async () => {
+    await upsertPlugin(makeDraft({ enabled: false }))
+    const enabled = {
+      intent: "enabled" as const,
+      actual: "active" as const,
+      revision: 1,
+      updatedAt: 1,
+    }
+    const disabled = { ...enabled, intent: "disabled" as const, revision: 2 }
+    await expect(compareAndSetPluginLifecycle("p1", 0, enabled)).resolves.toBe(true)
+    expect(await getPlugin("p1")).toMatchObject({ enabled: true, lifecycle: enabled })
+    await expect(compareAndSetPluginLifecycle("p1", 0, disabled)).resolves.toBe(false)
+    expect(await getPlugin("p1")).toMatchObject({ enabled: true, lifecycle: enabled })
+    await expect(compareAndSetPluginLifecycle("p1", 1, disabled)).resolves.toBe(true)
+    expect(await getPlugin("p1")).toMatchObject({ enabled: false, lifecycle: disabled })
+    await expect(compareAndSetPluginLifecycle("p1", 2, { ...enabled, revision: 3 })).resolves.toBe(
+      true
+    )
+    const automatic = { ...enabled, intent: "auto" as const, revision: 4 }
+    await expect(compareAndSetPluginLifecycle("p1", 3, automatic)).resolves.toBe(true)
+    expect(await getPlugin("p1")).toMatchObject({ enabled: false, lifecycle: automatic })
+    expect(await listEnabledPlugins()).toEqual([])
+  })
+
+  it("keeps discovery and headless lifecycle projections consistent after reload", async () => {
+    const lifecycle = {
+      intent: "disabled" as const,
+      actual: "inactive" as const,
+      revision: 2,
+      updatedAt: 1,
+    }
+    await upsertPlugin(makeDraft({ enabled: true, lifecycle }))
+    expect(await getPlugin("p1")).toMatchObject({ enabled: false, lifecycle })
+    await updatePlugin("p1", { lifecycle: { ...lifecycle, intent: "enabled", revision: 3 } })
+    expect((await listEnabledPlugins()).map((row) => row.id)).toEqual(["p1"])
+    await upsertPlugins([makeDraft({ enabled: false })])
+    expect(await getPlugin("p1")).toMatchObject({
+      enabled: true,
+      lifecycle: { intent: "enabled", revision: 3 },
+    })
+  })
+
   it("atomically rejects a stale lifecycle revision", async () => {
     await upsertPlugin(makeDraft())
     const first = {

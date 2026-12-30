@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { DEFAULT_BACKUP_AUTO_SCHEDULE } from "@cognia/agent-config-types"
 
@@ -11,7 +11,8 @@ const settingsState = {
     },
     backupReminderDays: 7,
   },
-  save: saveMock,
+  save: (input: unknown) =>
+    saveMock(typeof input === "function" ? input(settingsState.settings) : input),
 }
 
 jest.mock("@/stores/settings", () => ({
@@ -32,6 +33,9 @@ jest.mock("@/lib/chat/pending-prompt", () => ({
   queuePendingChatPrompt: (...args: unknown[]) => queuePendingChatPromptMock(...args),
 }))
 
+const mockPick = jest.fn<Promise<string | null>, []>()
+jest.mock("@/lib/files/file-bridge", () => ({ pickDirectory: () => mockPick() }))
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { ScheduleCard } from "./schedule-card"
 
 describe("ScheduleCard", () => {
@@ -41,6 +45,55 @@ describe("ScheduleCard", () => {
     startNewSessionMock.mockClear()
     startNewSessionMock.mockResolvedValue({ id: "cloud-session" })
     queuePendingChatPromptMock.mockClear()
+  })
+
+  it("drops a folder picked for another account and displays the new account destination", async () => {
+    const user = userEvent.setup()
+    let finish!: (folder: string) => void
+    const picking = new Promise<string>((resolve) => {
+      finish = resolve
+    })
+    mockPick.mockReturnValueOnce(picking)
+    const old = settingsState.settings.backupAutoSchedule
+    const view = render(<ScheduleCard />)
+    try {
+      await user.click(screen.getByRole("button", { name: /Choose folder/ }))
+      expect(mockPick).toHaveBeenCalledTimes(1)
+      act(() => activateAccountDatabase("backup-picker-b"))
+      settingsState.settings.backupAutoSchedule = { ...old, dirPath: "/account/b" }
+      view.rerender(<ScheduleCard />)
+      await act(async () => {
+        finish("/account/a")
+        await picking
+      })
+      expect(saveMock).not.toHaveBeenCalled()
+      expect(screen.getByRole("textbox", { name: "Destination folder" })).toHaveValue("/account/b")
+    } finally {
+      view.unmount()
+      settingsState.settings.backupAutoSchedule = old
+      clearAccountDatabaseSelection()
+    }
+  })
+
+  it("changes retention without reverting the scheduler's latest destination or backup receipt", async () => {
+    const user = userEvent.setup()
+    const latest = {
+      ...settingsState.settings.backupAutoSchedule,
+      dirPath: "/destination/revised",
+      lastRunAt: "2026-11-06T00:00:00Z",
+    }
+    render(<ScheduleCard />)
+    const input = screen.getByLabelText("Max folder size (MB, 0 = unlimited)")
+    const old = settingsState.settings.backupAutoSchedule
+    try {
+      await user.type(input, "45")
+      settingsState.settings.backupAutoSchedule = latest
+      await user.keyboard("{Enter}")
+      await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1))
+      expect(saveMock).toHaveBeenCalledWith({ backupAutoSchedule: { ...latest, maxTotalMb: 45 } })
+    } finally {
+      settingsState.settings.backupAutoSchedule = old
+    }
   })
 
   it("documents desktop-synced cloud folders and opens credential-free AI setup", async () => {

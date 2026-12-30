@@ -23,7 +23,7 @@ import {
   builtinCharacterRuntimeId,
   getBuiltinCharacterPack,
 } from "./builtin-character-pack"
-import { getDb } from "./schema"
+import { type CogniaDB, getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 import {
   CHARACTER_ROW_FIELDS,
@@ -112,13 +112,17 @@ export function projectOverlayCharacter(
   }
 }
 
+export async function listDeclaredParticipantCharacters(): Promise<Character[]> {
+  const { listVscodeChatParticipantCharacters } =
+    await import("@/lib/plugin/vscode-shim/chat-participant-registry")
+  return listVscodeChatParticipantCharacters()
+}
+
 export async function listCharacters(): Promise<Character[]> {
   // Start the Dexie read before awaiting a foreign promise so liveQuery
   // records its table dependency inside the current observation zone.
   const dexie = await getDb().characters.orderBy("name").toArray()
-  const { listVscodeChatParticipantCharacters } =
-    await import("@/lib/plugin/vscode-shim/chat-participant-registry")
-  const participants = await listVscodeChatParticipantCharacters()
+  const participants = await listDeclaredParticipantCharacters()
   const participantIds = new Set(participants.map((row) => row.id))
   const overlay = listAllPackCharacters().map(({ pack, character, pluginId }) =>
     projectOverlayCharacter(pack, character, pluginId)
@@ -157,17 +161,15 @@ export async function listCharacters(): Promise<Character[]> {
   return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name))
 }
 
-export async function getCharacter(id: string): Promise<Character | undefined> {
-  return getDb().characters.get(id)
+export async function getCharacter(id: string, db = getDb()): Promise<Character | undefined> {
+  return db.characters.get(id)
 }
 
 /** The stored row for an id: a Dexie row, else a plugin-pack overlay projection. */
-async function loadCharacterRow(id: string): Promise<Character | undefined> {
+async function loadCharacterRow(id: string, db?: CogniaDB): Promise<Character | undefined> {
   if (id.startsWith("vscode-chat:")) {
-    const stored = await getCharacter(id)
-    const { listVscodeChatParticipantCharacters } =
-      await import("@/lib/plugin/vscode-shim/chat-participant-registry")
-    const declared = (await listVscodeChatParticipantCharacters()).find((row) => row.id === id)
+    const stored = await getCharacter(id, db)
+    const declared = (await listDeclaredParticipantCharacters()).find((row) => row.id === id)
     return declared
       ? {
           ...declared,
@@ -178,7 +180,7 @@ async function loadCharacterRow(id: string): Promise<Character | undefined> {
         }
       : undefined
   }
-  const row = await getCharacter(id)
+  const row = await getCharacter(id, db)
   if (row) return row
   if (!isOverlayCharacterId(id)) return undefined
   const overlay = getPackCharacterByRuntimeId(id)
@@ -382,7 +384,7 @@ export async function resetCharacterVariant(id: string): Promise<Character> {
   return next
 }
 
-export async function listCharactersByIds(ids: string[]): Promise<Character[]> {
+export async function listCharactersByIds(ids: string[], db = getDb()): Promise<Character[]> {
   if (ids.length === 0) return []
   // Split Dexie ids and overlay synthetic ids. We can do a single bulkGet
   // on Dexie ids for efficiency; overlay ids are resolved one at a time
@@ -393,10 +395,13 @@ export async function listCharactersByIds(ids: string[]): Promise<Character[]> {
     if (isOverlayCharacterId(id)) overlayIds.push(id)
     else dexieIds.push(id)
   }
-  const dexieRows = dexieIds.length > 0 ? await getDb().characters.bulkGet(dexieIds) : []
+  const dexieRows = dexieIds.length > 0 ? await db.characters.bulkGet(dexieIds) : []
   // Variants resolve against their bases the same way a single lookup does.
   for (const [index, row] of dexieRows.entries()) {
-    if (row?.variant) dexieRows[index] = await resolveVariantChain(row, new Set([row.id]))
+    if (row?.variant)
+      dexieRows[index] = await resolveVariantChain(row, new Set([row.id]), (id) =>
+        loadCharacterRow(id, db)
+      )
   }
   // Re-index by id so we can splice results back in caller order.
   const byId = new Map<string, Character>()
@@ -404,7 +409,7 @@ export async function listCharactersByIds(ids: string[]): Promise<Character[]> {
     if (row && !row.id.startsWith("vscode-chat:")) byId.set(row.id, row)
   }
   for (const id of ids.filter((id) => id.startsWith("vscode-chat:"))) {
-    const participant = await loadCharacterRow(id)
+    const participant = await loadCharacterRow(id, db)
     if (participant) byId.set(id, participant)
   }
   for (const id of overlayIds) {

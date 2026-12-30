@@ -41,7 +41,7 @@ import { pruneBehaviorEvents } from "@/lib/db/behavior-events"
 import { getBehaviorTelemetrySettings } from "@/lib/telemetry/events/settings"
 import { getDb } from "@/lib/db/schema"
 import { hostStateActionHasPendingWork } from "@/lib/db/host-state-actions"
-import { collectUnreferencedMessageMedia } from "@/lib/db/message-media-refs"
+import { sweepUnreferencedMessageMedia } from "@/lib/db/message-media-refs"
 import { pruneSessionUsageOlderThan } from "@/lib/db/session-usage"
 import { pruneProviderCostOlderThan } from "@/lib/db/provider-cost-daily"
 import { resolvePreferences } from "@/lib/notifications/preferences"
@@ -548,7 +548,7 @@ async function sweepOnce(): Promise<void> {
   }
   if (getDb() !== db) return
   try {
-    const removed = await collectUnreferencedMessageMedia()
+    const removed = await sweepUnreferencedMessageMedia({ db })
     results.push({ id: "messageMediaOrphans", ...completed(removed) })
   } catch {
     results.push({

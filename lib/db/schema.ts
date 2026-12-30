@@ -17,7 +17,8 @@
 // Row types co-locate with their CRUD module (or a `*-types.ts` file) and are
 // re-exported below so `@/lib/db/schema` stays the stable import surface.
 
-import Dexie, { type DBCore, type Middleware, type Table } from "dexie"
+import { botDeliveryResourceKeys, type BotEventDeliveryRow } from "./bot-types"
+import Dexie, { type DBCore, type Middleware, type Table, type Transaction } from "dexie"
 import { createOrderedStoreRequestsMiddleware } from "./ordered-store-requests"
 import { keepUndeclaredStores } from "./undeclared-stores"
 import { upgradeEnvironmentOwnership } from "./environment-ownership-upgrade"
@@ -372,11 +373,19 @@ import type {
   MemoryOperationRow,
 } from "@cognia/memory/types/governance"
 import type { PetCharacterBinding, PetState } from "@cognia/plugin-contract/types/pet/index"
-import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
+import {
+  ACCOUNT_DB_PREFIX,
+  encryptedAccountDatabaseName,
+} from "@/lib/runtime/account-database-name"
 import { encryptedRuntimeTargetDatabaseName } from "@/lib/runtime/target-registry"
 import { rootsFromLegacy } from "@/lib/workspace/roots"
 import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
-import { createEncryptedContentMiddleware } from "./encrypted-content-middleware"
+import {
+  createEncryptedContentMiddleware,
+  decryptStoredIdPage,
+  ENCRYPTED_CONTENT_FIELD,
+} from "./encrypted-content-middleware"
+import type { DBTaskExecution } from "./scheduled-task-types"
 import {
   backfillSessionList,
   createSessionListMiddleware,
@@ -451,7 +460,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 308
+export const CURRENT_SCHEMA_VERSION = 309
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -471,27 +480,92 @@ export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): str
   return [...keys]
 }
 
+function indexRequest<T>(request: IDBRequest<T>): Promise<T> {
+  return new Dexie.Promise<T>((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = (event) => {
+      // Dexie's transaction listener reads transaction.error before IndexedDB sets it.
+      event.stopPropagation()
+      reject(request.error)
+    }
+  })
+}
+
+async function backfillScheduledRunKeys(tx: Transaction): Promise<void> {
+  const table = tx.table<DBTaskExecution, string>("scheduledTaskRuns")
+  const store = tx.idbtrans.objectStore(table.name)
+  const pageSize = 256
+  type StoredRun = { id: string; taskType?: string; scheduledFor?: string }
+  let range: IDBKeyRange | undefined
+  for (;;) {
+    const page: StoredRun[] = await indexRequest(store.getAll(range, pageSize))
+    const pending = page.filter(
+      (row) =>
+        ENCRYPTED_CONTENT_FIELD in row &&
+        (row.taskType === undefined || row.scheduledFor === undefined)
+    )
+    if (pending.length) {
+      const decoded = (await decryptStoredIdPage(store, pending)) as StoredRun[]
+      const writes: Promise<IDBValidKey>[] = []
+      for (const [i, raw] of pending.entries()) {
+        const { taskType, scheduledFor } = decoded[i]!
+        const addType = raw.taskType === undefined && typeof taskType === "string"
+        const addSlot = raw.scheduledFor === undefined && typeof scheduledFor === "string"
+        if (!addType && !addSlot) continue
+        // A normal table write would replace the original encrypted envelope.
+        const row = { ...raw, ...(addType && { taskType }), ...(addSlot && { scheduledFor }) }
+        writes.push(indexRequest(store.put(row)))
+      }
+      await Dexie.Promise.all(writes)
+    }
+    if (page.length < pageSize) return
+    range = IDBKeyRange.lowerBound(page[page.length - 1].id, true)
+  }
+}
+
 // Plugin stores can advance the native version past the core upgrade. Dexie
 // still creates the missing index, but historical rows lack its derived keys.
 // Commit the projection and its marker together, including across racing opens.
-async function ensurePromptEvidenceIndex(db: Dexie): Promise<void> {
-  // The plugin schema bridge may still need to materialize missing stores.
-  if (!db.backendDB().objectStoreNames.contains("evalExperiments")) return
-  const experiments = db.table<EvalExperimentRow>("evalExperiments")
-  if ((await experiments.count()) === 0) return
-  const id = "eval-prompt-evidence-v279"
-  const markers = db.table("storageLayout")
-  if (await markers.get(id)) return
-  await db.transaction("rw", markers, experiments, async () => {
+function projectedIndex(table: string, id: string, populate: (tx: Transaction) => Promise<void>) {
+  async function markReady(tx: Transaction) {
+    await tx.table("storageLayout").put({ id })
+  }
+
+  async function upgrade(tx: Transaction) {
+    const markers = tx.table("storageLayout")
     if (await markers.get(id)) return
-    await experiments
+    await populate(tx)
+    await markReady(tx)
+  }
+
+  async function ready(db: Dexie) {
+    // The plugin schema bridge may still need to materialize missing stores.
+    const stores = db.backendDB().objectStoreNames
+    if (!stores.contains(table) || !stores.contains("storageLayout")) return
+    const markers = db.table("storageLayout")
+    if (await markers.get(id)) return
+    await db.transaction("rw", markers, table, upgrade)
+  }
+  return { upgrade, ready, markReady }
+}
+
+const scheduledRunIndex = projectedIndex(
+  "scheduledTaskRuns",
+  "scheduled-run-keys-v301",
+  backfillScheduledRunKeys
+)
+const promptEvidenceIndex = projectedIndex(
+  "evalExperiments",
+  "eval-prompt-evidence-v279",
+  async (tx) => {
+    await tx
+      .table<EvalExperimentRow>("evalExperiments")
       .filter((row) => !row.promptEvidenceKeys && Array.isArray(row.manifest?.variants))
       .modify((row) => {
         row.promptEvidenceKeys = promptEvidenceKeys(row.manifest)
       })
-    await markers.put({ id })
-  })
-}
+  }
+)
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -1165,6 +1239,7 @@ const ACTION_REVIEW_AUTH_SCHEMA = {
 }
 export const CURRENT_SCHEMA: Record<string, string | null> = {
   ...SCHEMA_V247,
+  templateInstances: `${SCHEMA_V247.templateInstances}, [source.snapshot.provenance.source+source.snapshot.provenance.pluginId]`,
   collabIssues: `${SCHEMA_V247.collabIssues}, [orgId+workspaceId+updatedAt]`,
   messages: `${SCHEMA_V247.messages}, [platformMessageId+platformConversationKey]`,
   ...MEDIA_PACK_SCHEMA,
@@ -1256,10 +1331,11 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   accountSyncOutbox: "&[table+rowId], table, state",
   // v294: paired devices follow the work by when it last changed.
   botEventDeliveries:
-    "&id, &dedupKey, eventId, installationId, triggerId, status, [status+nextAttemptAt], [status+receivedAt], [installationId+status], [installationId+receivedAt], [installationId+status+receivedAt], concurrencyKey, correlation, runId, leaseExpiresAt, receivedAt, settledAt, updatedAt",
+    "&id, &dedupKey, eventId, installationId, triggerId, status, [status+nextAttemptAt], [status+receivedAt], [installationId+status], [installationId+receivedAt], [installationId+status+receivedAt], [installationId+resourceKey+receivedAt], [installationId+resourceGroupKey+receivedAt], concurrencyKey, correlation, runId, leaseExpiresAt, receivedAt, settledAt, updatedAt",
   notifications:
     "&id, createdAt, updatedAt, source, level, readState, dedupeKey, groupKey, correlationId, snoozedUntil, expiresAt, logicalKey, scopeKey, [readState+createdAt], [source+createdAt]",
   gatewayRequestLog: "&id, at, status, model, keyId, sessionId, [keyId+at], [sessionId+at]",
+  scheduledTaskRuns: `${SCHEMA_V247.scheduledTaskRuns}, [taskId+scheduledFor], [taskType+startedAt], [taskId+status]`,
   scheduledTasks:
     "id, name, type, status, nextRunAt, createdAt, projectId, createdBySource, failureCount, [status+nextRunAt], [status+type], [status+eventType], [projectId+status], [createdBySource+status]",
   // v291: `integrationThreadKey` finds the conversation an integration event
@@ -1370,6 +1446,37 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // v294: read by its last change, as `botEventDeliveries` above. Never pruned.
   executionRunBindings: `${SCHEMA_V240.executionRunBindings}, updatedAt`,
   ...ENVIRONMENT_RUNS_SCHEMA,
+}
+
+const indexBotDeliveryResources: Middleware<DBCore> = {
+  stack: "dbcore",
+  name: "BotDeliveryResources",
+  level: 4,
+  create: (down) => ({
+    ...down,
+    table(name) {
+      const table = down.table(name)
+      if (name !== "botEventDeliveries") return table
+      return {
+        ...table,
+        mutate(request) {
+          if (request.type !== "add" && request.type !== "put") return table.mutate(request)
+          const values = request.values.map((row: BotEventDeliveryRow) => {
+            const { resourceKey: _key, resourceGroupKey: _group, ...record } = row
+            const id = record.envelope?.resource?.id
+            if (!id || record.syncedFromHost) return record
+            return { ...record, ...botDeliveryResourceKeys(row.installationId, id) }
+          })
+          const forwarded = { ...request, values }
+          if (forwarded.type === "put") {
+            delete forwarded.changeSpec
+            delete forwarded.updates
+          }
+          return table.mutate(forwarded)
+        },
+      }
+    },
+  }),
 }
 
 // Encryption, clock allocation and capture all await work before issuing a
@@ -2002,6 +2109,7 @@ export class CogniaDB extends Dexie {
       this.use(createEncryptedContentMiddleware(name))
     }
     this.use(createMessageSyncRevisionMiddleware())
+    this.use(indexBotDeliveryResources)
     // Inert until this database is enrolled in account sync (ADR-0215 phase 3).
     this.use(createAccountSyncCaptureMiddleware())
     this.use(createSessionListMiddleware())
@@ -2023,11 +2131,19 @@ export class CogniaDB extends Dexie {
     // A step with an upgrade ends by deleting every store it does not declare,
     // so it declares them all, not only its own.
     this.version(298).stores(CURRENT_SCHEMA).upgrade(upgradeEnvironmentOwnership)
+    if (name.startsWith(ACCOUNT_DB_PREFIX)) {
+      this.version(301).stores(CURRENT_SCHEMA).upgrade(scheduledRunIndex.upgrade)
+      this.on("populate", scheduledRunIndex.markReady)
+      this.on("ready", scheduledRunIndex.ready)
+    }
     this.version(304)
       .stores(CURRENT_SCHEMA)
       .upgrade((tx) => upgradeRunTargets(tx, isHeadlessHost()))
     this.version(CURRENT_SCHEMA_VERSION).stores(CURRENT_SCHEMA)
-    this.on("ready", ensurePromptEvidenceIndex)
+    this.on("ready", async (db) => {
+      if (!db.backendDB().objectStoreNames.contains("evalExperiments")) return
+      if ((await db.table("evalExperiments").count()) > 0) await promptEvidenceIndex.ready(db)
+    })
   }
 
   // v250 — Host auth metadata; credential material stays in the secret store.
@@ -2074,7 +2190,7 @@ export class CogniaDB extends Dexie {
   // `CogniaSchedulerDB`. Reached through `lib/scheduler/scheduler-db.ts`'s
   // facade, which owns the (de)serialization, rather than directly.
   scheduledTasks!: Table<import("./scheduled-task-types").DBScheduledTask, string>
-  scheduledTaskRuns!: Table<import("./scheduled-task-types").DBTaskExecution, string>
+  scheduledTaskRuns!: Table<DBTaskExecution, string>
 
   accountSyncOutbox!: Table<
     import("@/lib/account-sync/data/types").AccountSyncOutboxRow,
@@ -2844,10 +2960,23 @@ async function retryDbOperation<T>(
 type ActiveDatabaseChangeListener = (nextName: string, prevName: string) => void
 
 let _activeDatabaseEpoch = 0
+let activation: AbortController | undefined
 const _activeDatabaseListeners = new Set<ActiveDatabaseChangeListener>()
 
+export function activeDatabaseSignal(...signals: (AbortSignal | undefined)[]): AbortSignal {
+  activation ??= new AbortController()
+  return AbortSignal.any([
+    activation.signal,
+    ...signals.filter((s): s is AbortSignal => s !== undefined),
+  ])
+}
+
 function notifyActiveDatabaseChange(nextName: string, prevName: string): void {
-  for (const listener of [..._activeDatabaseListeners]) {
+  const listeners = [..._activeDatabaseListeners]
+  const previous = activation
+  activation = undefined
+  previous?.abort()
+  for (const listener of listeners) {
     try {
       listener(nextName, prevName)
     } catch {

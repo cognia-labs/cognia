@@ -1034,6 +1034,52 @@ describe("execution run journal", () => {
     ).toMatchObject({ ts: 42, visibility: "private", sourceEventId: "source-42" })
   })
 
+  it("T005 retains the events of a live replacement queued during terminal retention", async () => {
+    const db = getDb()
+    const old: ExecutionRun = {
+      id: "old",
+      kind: "agent-turn",
+      sourceId: "turn",
+      title: "Before",
+      status: "completed",
+      currentRevision: 1,
+      startedAt: 1,
+      endedAt: 2,
+      updatedAt: 2,
+    }
+    await db.executionRuns.add(old)
+    let replacement: Promise<unknown> | undefined
+    const replaceOnRead = (run: ExecutionRun) => {
+      if (!replacement && run.id === old.id) {
+        replacement = Dexie.ignoreTransaction(() =>
+          db.transaction("rw", db.executionRuns, db.executionRunEvents, async () => {
+            await db.executionRuns.put({ ...run, status: "running", endedAt: undefined })
+            await db.executionRunEvents.add({
+              id: "fresh-event",
+              runId: old.id,
+              seq: 1,
+              type: "run.started",
+              ts: Date.now(),
+              visibility: "summary",
+              payload: {},
+            })
+          })
+        )
+      }
+      return run
+    }
+    db.executionRuns.hook("reading", replaceOnRead)
+    try {
+      const deleted = await sweepExecutionRunEventRetention()
+      expect(replacement).toBeDefined()
+      await replacement
+      expect(deleted).toBe(0)
+      expect(await db.executionRunEvents.get("fresh-event")).toBeDefined()
+    } finally {
+      db.executionRuns.hook("reading").unsubscribe(replaceOnRead)
+    }
+  })
+
   it("removes semantic events 30 days after terminal state while preserving the run snapshot", async () => {
     const old = Date.now() - 31 * 24 * 60 * 60 * 1_000
     await createExecutionRun({

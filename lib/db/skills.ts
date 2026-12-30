@@ -3,7 +3,7 @@ import { WORKFLOW_RUNNER_TOOL_NAME } from "@/lib/workflow/publish/runner-tool"
 import { estimateCJKTokenCount } from "@cognia/rag/cjk-tokenizer"
 import { applyCapabilityOverlay } from "@/lib/workspace/capability-overlay"
 import { recordTombstones } from "./tombstones"
-import { getDb } from "./schema"
+import { type CogniaDB, getDb } from "./schema"
 import {
   loadWorkspaceCapabilityOverlay,
   type WorkspaceCapabilityScope,
@@ -41,9 +41,9 @@ export async function getSkill(
   return (options.db ?? getDb()).skills.get(id)
 }
 
-export async function listSkillsByIds(ids: string[]): Promise<Skill[]> {
+export async function listSkillsByIds(ids: string[], db?: CogniaDB): Promise<Skill[]> {
   if (ids.length === 0) return []
-  const rows = await getDb().skills.bulkGet(ids)
+  const rows = await (db ?? getDb()).skills.bulkGet(ids)
   return rows.filter((r): r is Skill => r !== undefined)
 }
 
@@ -361,10 +361,11 @@ export function activeEffectiveSkillIds(input: {
  */
 export async function listEnabledSkillsByIds(
   ids: string[],
-  scope?: WorkspaceCapabilityScope
+  scope?: WorkspaceCapabilityScope,
+  db?: CogniaDB
 ): Promise<Skill[]> {
-  const rows = await listSkillsByIds(ids)
-  const overlay = await loadWorkspaceCapabilityOverlay(scope)
+  const rows = await listSkillsByIds(ids, db)
+  const overlay = await loadWorkspaceCapabilityOverlay(scope, db)
   return applyCapabilityOverlay(rows, "skill", overlay, {
     idOf: (row) => row.id,
     enabledOf: (row) => (row.status ?? "enabled") === "enabled",

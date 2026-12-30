@@ -454,8 +454,8 @@ describe("Files page backup (ADR-0200)", () => {
     expect(pins.map((ref) => ref.hash)).toEqual(
       expect.arrayContaining([imageHash, `original:${sessionAsset.contentHash}`])
     )
-    const { collectUnreferencedMessageMedia } = await import("@/lib/db/message-media-refs")
-    await collectUnreferencedMessageMedia(undefined, { graceMs: 0 })
+    const { sweepUnreferencedMessageMedia } = await import("@/lib/db/message-media-refs")
+    await sweepUnreferencedMessageMedia({ db, graceMs: 0 })
     expect(await db.messageMedia.count()).toBe(3)
   })
 
@@ -572,8 +572,8 @@ describe("Digital Twin originals in backups", () => {
     const { readTwinSourceOriginal } = await import("@/lib/db/twin-source-originals")
     expect(await (await readTwinSourceOriginal(restored))!.text()).toBe("%PDF-1.7 scanned pages")
     expect(await db.messageMediaRefs.where("messageId").equals("twin-source:scan").count()).toBe(1)
-    const { collectUnreferencedMessageMedia } = await import("@/lib/db/message-media-refs")
-    await collectUnreferencedMessageMedia(undefined, { graceMs: 0 })
+    const { sweepUnreferencedMessageMedia } = await import("@/lib/db/message-media-refs")
+    await sweepUnreferencedMessageMedia({ db, graceMs: 0 })
     expect(await db.messageMedia.get(original.mediaKey)).toBeDefined()
   })
 

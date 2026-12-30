@@ -58,6 +58,9 @@ describe("resolveBackupHostFilesystem", () => {
     const assertActive = jest.fn()
     await host!.filesystem.writeStream!("/target", source, assertActive)
     expect(mockWriteStream).toHaveBeenCalledWith("/target", source, assertActive)
+    const beforePublish = jest.fn()
+    await host!.filesystem.writeStream!("/target", source, assertActive, beforePublish)
+    expect(mockWriteStream).toHaveBeenLastCalledWith("/target", source, assertActive, beforePublish)
   })
   it("returns null on hosts without a filesystem", async () => {
     expect(await resolveBackupHostFilesystem()).toBeNull()

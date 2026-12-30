@@ -1,3 +1,4 @@
+import { CogniaDB, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { createWorkflow, updateWorkflow } from "./workflows"
 import {
@@ -34,6 +35,39 @@ describe("workflow deployments", () => {
       deploymentId: published.deploymentId,
       deploymentRevision: 1,
     })
+  })
+
+  it("T005 reads the version from the same database as the deployment", async () => {
+    const workflow = await createWorkflow({ name: "Scheduled", nodes: [], edges: [] })
+    const published = await publishWorkflow(workflow.id, 10)
+    const db = getDb()
+    const deployment = (await db.workflowDeployments.get(published.deploymentId))!
+    const version = (await db.workflowVersions.get(published.versionId))!
+    const pinned = new CogniaDB("pinned-workflow-import")
+    try {
+      await pinned.workflowDeployments.put(deployment)
+      await pinned.workflowVersions.put(version)
+      await db.workflowVersions.delete(version.id)
+      const resolved = await resolveWorkflowDeployment(
+        workflow.id,
+        "production",
+        { entrypoint: "schedule" },
+        deployment.accountId,
+        pinned
+      )
+      expect(resolved?.version.id).toBe(published.versionId)
+      await db.workflowDeployments.delete(deployment.id)
+      const repeated = await resolveWorkflowDeployment(
+        workflow.id,
+        "production",
+        { entrypoint: "schedule" },
+        deployment.accountId,
+        pinned
+      )
+      expect(repeated?.version.id).toBe(published.versionId)
+    } finally {
+      await pinned.delete()
+    }
   })
 
   it("rolls the pointer back without deleting newer versions", async () => {

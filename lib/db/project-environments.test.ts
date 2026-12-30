@@ -304,6 +304,33 @@ describe("project environments persistence", () => {
       expect(await chosen("gone")).toEqual({ ...missing, environmentId: "gone" })
     })
 
+    it("T041 preserves queued legacy choices after upgrade and respects a current choice", async () => {
+      const choose = (fields: Record<string, unknown>) =>
+        contextEnvironment({
+          location: "local",
+          projectId: "project-1",
+          ...fields,
+        } as SessionExecutionContext)
+      expect(await choose({ environmentId: "__none__" })).toEqual({ kind: "none" })
+      expect(await choose({ environmentId: "", execution: { environmentId: "env-1" } })).toEqual({
+        kind: "none",
+      })
+      expect(await choose({ execution: { environmentId: "gone" } })).toEqual({
+        kind: "unavailable",
+        reason: "missing",
+        environmentId: "gone",
+      })
+      expect(await choose({ environment: { kind: "none" }, environmentId: "env-2" })).toEqual({
+        kind: "none",
+      })
+      expect(
+        await choose({
+          environment: { kind: "environment", environmentId: "env-2" },
+          environmentId: "__none__",
+        })
+      ).toMatchObject({ kind: "environment", environment: { id: "env-2" } })
+    })
+
     it("applies to the checkout of a project only", async () => {
       const context = { location: "local", projectId: "project-1" } as SessionExecutionContext
       expect(await contextEnvironment(context)).toMatchObject({ kind: "environment" })

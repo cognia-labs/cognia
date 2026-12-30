@@ -187,16 +187,9 @@ export async function recordMemoryEvidenceVerdict(
 }
 
 /**
- * Mark every evidence row that cites one of `messageIds` as `revoked`.
- *
- * The source of truth for "which claims depended on this message" is the
- * `messageId` index — this is what it exists for. Returns the affected memory
- * ids so the caller can queue a re-check for each.
- */
-/**
  * Synchronously reconcile active project claims whose evidence was just revoked
  * so the very next prompt cannot inject a claim whose sole support disappeared
- * (`N12`). Personal memories have no citation model and are untouched.
+ * (`N12`). Personal memories only need their corroboration counters refreshed.
  */
 async function syncRevokedProjectClaims(
   memoryIds: readonly string[],
@@ -210,12 +203,18 @@ async function syncRevokedProjectClaims(
     scope?.assertActive()
     const memory = await db.memories.get(memoryId)
     scope?.assertActive()
-    if (!memory || memory.projectMemoryKind === undefined || memory.status !== "active") continue
+    if (!memory) continue
     const allEvidence = await db.memoryEvidence.where("memoryId").equals(memoryId).toArray()
     scope?.assertActive()
+    const beliefInputs = computeBeliefInputs(allEvidence)
+    if (memory.projectMemoryKind === undefined || memory.status !== "active") {
+      await db.memories.update(memoryId, { beliefInputs })
+      continue
+    }
     const verdict = assessClaimSupport(allEvidence)
     if (verdict.invalidate) {
       await db.memories.update(memoryId, {
+        beliefInputs,
         status: "invalidated",
         staleness: "expired",
         invalidatedAt: now,
@@ -233,6 +232,7 @@ async function syncRevokedProjectClaims(
       })
     } else {
       await db.memories.update(memoryId, {
+        beliefInputs,
         staleness: verdict.staleness,
         validatedAt: now,
       })
@@ -240,26 +240,14 @@ async function syncRevokedProjectClaims(
   }
 }
 
-export async function revokeMemoryEvidenceForMessages(
+// Return a Dexie promise so callers awaiting revocation stay in their nested
+// transcript transaction through the final message and receipt writes.
+export function revokeMemoryEvidenceForMessages(
   messageIds: readonly string[],
-  now: number = Date.now()
+  now: number = Date.now(),
+  scope?: MemoryPersistenceScope
 ): Promise<string[]> {
-  if (messageIds.length === 0) return []
-  const db = getDb()
-  const rows = await db.memoryEvidence
-    .where("messageId")
-    .anyOf([...messageIds])
-    .toArray()
-  if (rows.length === 0) return []
-  await db.memoryEvidence.bulkPut(
-    rows.map((row) => ({ ...row, validationState: "revoked" as const, validatedAt: now }))
-  )
-  const memoryIds = [
-    ...new Set(rows.map((row) => row.memoryId).filter((id): id is string => Boolean(id))),
-  ]
-  await scheduleBeliefRefresh(memoryIds)
-  await syncRevokedProjectClaims(memoryIds, now)
-  return memoryIds
+  return Dexie.Promise.resolve(revokeIndexedEvidence("messageId", messageIds, now, scope))
 }
 
 /**
@@ -269,15 +257,29 @@ export async function revokeMemoryEvidenceForMessages(
  * message-id sweep this also catches rows that carry no `messageId` at all, as
  * older automatic facts do. Returns the affected memory ids.
  */
-export async function revokeMemoryEvidenceForSession(
+export function revokeMemoryEvidenceForSession(
   sessionId: string,
   now: number = Date.now(),
   scope?: MemoryPersistenceScope
 ): Promise<string[]> {
-  if (!sessionId) return []
+  return Dexie.Promise.resolve(
+    revokeIndexedEvidence("sessionId", sessionId ? [sessionId] : [], now, scope)
+  )
+}
+
+async function revokeIndexedEvidence(
+  index: "sessionId" | "messageId",
+  ids: readonly string[],
+  now: number,
+  scope?: MemoryPersistenceScope
+): Promise<string[]> {
+  if (!ids.length) return []
   scope?.assertActive()
   const db = scope?.db ?? getDb()
-  const rows = await db.memoryEvidence.where("sessionId").equals(sessionId).toArray()
+  const rows = await db.memoryEvidence
+    .where(index)
+    .anyOf([...ids])
+    .toArray()
   scope?.assertActive()
   if (rows.length === 0) return []
   await db.memoryEvidence.bulkPut(
@@ -287,11 +289,39 @@ export async function revokeMemoryEvidenceForSession(
     ...new Set(rows.map((row) => row.memoryId).filter((id): id is string => Boolean(id))),
   ]
   scope?.assertActive()
-  await scheduleBeliefRefresh(memoryIds, scope)
-  scope?.assertActive()
   await syncRevokedProjectClaims(memoryIds, now, scope)
   scope?.assertActive()
   return memoryIds
+}
+
+export function memoryRevocationTables(db: MemoryPersistenceScope["db"]) {
+  return [db.memoryEvidence, db.memories, db.memoryAuditEvents]
+}
+
+export function sessionMemoryDeletionTables(db: MemoryPersistenceScope["db"]) {
+  return [...memoryRevocationTables(db), db.memoryJobs]
+}
+
+/** A committed session removal can close its connection before any post-commit hook runs. */
+export async function revokeSessionMemoryInTransaction(
+  sessionIds: readonly string[],
+  scope: MemoryPersistenceScope,
+  now: number
+): Promise<string[]> {
+  const affected = await Dexie.Promise.resolve(
+    revokeIndexedEvidence("sessionId", sessionIds, now, scope)
+  )
+  const jobs = scope.db.memoryJobs
+  const rows = await jobs
+    .where("sessionId")
+    .anyOf([...sessionIds])
+    .toArray()
+  scope.assertActive()
+  const cancelled = rows
+    .filter((job) => !TERMINAL_MEMORY_JOB_STATUSES.includes(job.status))
+    .map((job) => cancelledMemoryJob(job, now))
+  if (cancelled.length) await jobs.bulkPut(cancelled)
+  return affected
 }
 
 /**
@@ -868,6 +898,19 @@ export async function heartbeatMemoryJob(
   })
 }
 
+function cancelledMemoryJob(job: MemoryJob, now: number): MemoryJob {
+  return {
+    ...job,
+    status: "cancelled",
+    cancellationRequestedAt: now,
+    completedAt: now,
+    leaseOwner: undefined,
+    leaseExpiresAt: undefined,
+    heartbeatAt: undefined,
+    resultCode: "cancelled_by_user",
+  }
+}
+
 export async function cancelMemoryJob(
   id: string,
   now: number = Date.now(),
@@ -880,16 +923,7 @@ export async function cancelMemoryJob(
     const job = await db.memoryJobs.get(id)
     scope?.assertActive()
     if (!job || TERMINAL_MEMORY_JOB_STATUSES.includes(job.status)) return job
-    const cancelled: MemoryJob = {
-      ...job,
-      status: "cancelled",
-      cancellationRequestedAt: now,
-      completedAt: now,
-      leaseOwner: undefined,
-      leaseExpiresAt: undefined,
-      heartbeatAt: undefined,
-      resultCode: "cancelled_by_user",
-    }
+    const cancelled = cancelledMemoryJob(job, now)
     await db.memoryJobs.put(cancelled)
     scope?.assertActive()
     return cancelled

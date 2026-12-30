@@ -8,7 +8,7 @@
 
 import type { AdapterCredentialLane, AdapterInstanceRow } from "./connector-types"
 import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 import { assertRunsHere, isOwnedElsewhere } from "@/lib/placement/ownership"
 import { hostAdapterInstanceWriter as hostWriter } from "./adapter-instance-remote-writer"
@@ -462,19 +462,22 @@ export async function commitWechatPersonalCheckpoint(
 }
 
 export async function deleteAdapterInstance(id: string): Promise<void> {
+  const scope = captureDatabaseScope()
   const db = getDb()
   const host = hostWriter()
   if (host) {
     // The Host removes the row, its secrets and its tombstone; the mirror only
     // drops its copy.
     await host.remove(id)
+    scope.assertActive()
     await db.adapterInstances.delete(id)
     return
   }
   await db.transaction("rw", db.adapterInstances, db.syncTombstones, async () => {
     // Paired clients mirror `adapterInstances` and hear about a removed
     // connector only through this tombstone.
-    await recordTombstones("adapterInstances", [id])
+    await recordTombstones("adapterInstances", [id], undefined, undefined, db)
+    scope.assertActive()
     await db.adapterInstances.delete(id)
   })
   // v51 — Heartbeats live in their own `connectorHeartbeats` table whose only
@@ -483,6 +486,7 @@ export async function deleteAdapterInstance(id: string): Promise<void> {
   // heartbeats again, so without this reap its rows leak forever (the old
   // global 5000-row audit cap that used to evict them is gone). Best-effort:
   // a cleanup failure must not block the delete itself.
+  scope.assertActive()
   try {
     await db.connectorHeartbeats.where("adapterId").equals(id).delete()
   } catch {

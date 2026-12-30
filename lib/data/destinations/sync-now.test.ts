@@ -110,6 +110,23 @@ describe("runRemoteBackupSyncNow", () => {
     expect(persistMock).toHaveBeenCalled()
   })
 
+  it("carries a missing upload acknowledgement into interval history", async () => {
+    cache.pass = "cached"
+    const dispatch = async () => ({
+      ok: false,
+      uploadUncertain: true as const,
+      error: "acknowledgement lost",
+    })
+    await runRemoteBackupSyncNow("googledrive", "", { dispatch, producer: "interval" })
+    expect(appendMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: false,
+        producer: "interval",
+        result: { status: "upload-uncertain" },
+      })
+    )
+  })
+
   it("uses the cached passphrase and reports failures without caching", async () => {
     cache.pass = "cached"
     const dispatch = jest.fn(async () => ({ ok: false, error: "quota" }))
@@ -134,4 +151,42 @@ describe("runRemoteBackupSyncNow", () => {
       error: "Upload failed.",
     })
   })
+})
+
+it("reports a missing receipt separately after a successful upload", async () => {
+  const dispatch = jest.fn(async () => ({ ok: true, target: "stored" }))
+  appendMock.mockRejectedValueOnce(new Error("receipt unavailable"))
+  await expect(runRemoteBackupSyncNow("github", "pw", { dispatch })).resolves.toEqual({
+    ok: true,
+    target: "stored",
+    receiptUnknown: true,
+  })
+  expect(dispatch).toHaveBeenCalledTimes(1)
+  expect(appendMock).toHaveBeenCalledTimes(1)
+  expect(appendMock).toHaveBeenCalledWith(expect.objectContaining({ success: true }))
+})
+
+it("does not restore a cached passphrase cleared during an interval transfer", async () => {
+  cache.pass = "cached"
+  const dispatch = async () => {
+    cache.pass = null
+    return { ok: true }
+  }
+  await expect(
+    runRemoteBackupSyncNow("github", "", { dispatch, producer: "interval" })
+  ).resolves.toMatchObject({ ok: true })
+  expect(setPassMock).not.toHaveBeenCalled()
+  expect(persistMock).not.toHaveBeenCalled()
+})
+it("keeps one successful receipt if the completion observer throws", async () => {
+  await expect(
+    runRemoteBackupSyncNow("github", "test", {
+      dispatch: async () => ({ ok: true }),
+      onProgress: (phase) => {
+        if (phase === "done") throw new Error("observer already detached")
+      },
+    })
+  ).resolves.toMatchObject({ ok: true })
+  expect(appendMock).toHaveBeenCalledTimes(1)
+  expect(appendMock).toHaveBeenCalledWith(expect.objectContaining({ success: true }))
 })

@@ -75,8 +75,11 @@ export async function ensureIssueNumberAbove(
  * printed (see `allocateIssueNumber`). Runs inside the deleting transaction,
  * which must include `issueCounters`.
  */
-export async function retireIssueCounter(issueProjectId: string, key: string): Promise<void> {
-  const db = getDb()
+export async function retireIssueCounter(
+  issueProjectId: string,
+  key: string,
+  db = getDb()
+): Promise<void> {
   const counter = await db.issueCounters.get(issueProjectId)
   if (counter) {
     const scopeId = retiredKeyScope(key)

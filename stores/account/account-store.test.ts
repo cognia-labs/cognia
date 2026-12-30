@@ -195,10 +195,18 @@ jest.mock("@/lib/keyring", () => ({
   clearSecret: (ref: { key: string }) => mockClearSecret(ref),
 }))
 
-const mockActivateAccountDatabase = jest.fn<void, [string]>()
+const mockReadMobileSettings = jest.fn()
+const mockSaveSettings = jest.fn()
+jest.mock("@/lib/db/settings", () => ({
+  saveSettings: (...args: unknown[]) => mockSaveSettings(...args),
+}))
+
+const mockActivateAccountDatabase = jest.fn<void, [string, string?]>()
 const mockClearAccountDatabaseSelection = jest.fn<void, []>()
 
 jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({ settings: { get: mockReadMobileSettings } }),
+  withDbReadRetry: (read: () => Promise<unknown>) => read(),
   activateAccountDatabase: mockActivateAccountDatabase,
   clearAccountDatabaseSelection: mockClearAccountDatabaseSelection,
   onActiveDatabaseChange: jest.fn(() => () => {}),
@@ -662,6 +670,8 @@ beforeEach(() => {
   mockIsTauri = true
   mockIsCapacitor = false
   mockReadActiveRuntimeTarget.mockReset().mockResolvedValue(null)
+  mockReadMobileSettings.mockReset().mockResolvedValue(undefined)
+  mockSaveSettings.mockReset().mockResolvedValue(undefined)
   mockProvisionBrowserVault.mockResolvedValue("recovery-key")
   mockProvisionBrowserVault.mockImplementation(async (accountId) => {
     mockActiveBrowserVaultAccountId = accountId
@@ -3678,6 +3688,211 @@ describe("device-managed mobile workspace", () => {
       mockActivateAccountLocalState.mock.invocationCallOrder[0]
     )
     expect(store.getState()).toMatchObject({ unlockedAccountId: saved.id, locked: false })
+  })
+
+  describe("mobile plugin ownership before the first subscriber sees an unlocked account", () => {
+    const id = "local_acct_a"
+    const hostId = "host-saved"
+    const phone = "mobile-companion"
+
+    beforeEach(() => {
+      mockIsTauri = false
+      mockIsCapacitor = true
+      mockReadActiveRuntimeTarget.mockResolvedValue({
+        accountId: id,
+        id: hostId,
+        kind: "companion",
+      })
+    })
+
+    it.each(["create", "unlock"])("restores a prior standalone choice during %s", async (flow) => {
+      const store = makeStore()
+      const published: unknown[] = []
+      store.subscribe((state, previous) => {
+        if (state.unlockedAccountId && !previous.unlockedAccountId) {
+          published.push({
+            database: mockActivateAccountDatabase.mock.lastCall,
+            context: mockSetActiveRuntimeTargetContext.mock.lastCall,
+          })
+        }
+      })
+      mockReadMobileSettings
+        .mockResolvedValueOnce({ mobileRuntimeMode: "standalone", title: "Host" })
+        .mockResolvedValueOnce({ mobileRuntimeMode: "paired", title: "Phone" })
+      if (flow === "create") {
+        await store.getState().createAccount({ id, displayName: "Local", password: "password" })
+      } else {
+        mockListAccounts.mockResolvedValue([account(id, "Local")])
+        await store.getState().unlockAccount(id, "password")
+      }
+      expect(published).toEqual([{ database: [id], context: [id, phone] }])
+      expect(mockSetActiveRuntimeTargetContext.mock.calls).toEqual([[id, phone]])
+      expect(mockMigrateLocalContentDatabase).toHaveBeenCalledWith(id)
+      expect(mockSaveSettings).toHaveBeenCalledWith(
+        { mobileRuntimeMode: "standalone" },
+        { mirrorToHost: false }
+      )
+      expect(mockSaveSettings.mock.invocationCallOrder[0]).toBeLessThan(
+        mockActivateAccountLocalState.mock.invocationCallOrder[0]
+      )
+    })
+
+    it("keeps provisional mobile databases inside one transition until the final route is visible", async () => {
+      const lifecycle = await import("@/lib/runtime/runtime-target-lifecycle")
+      const revisions: Array<number | null> = []
+      const store = makeStore()
+      const initial = lifecycle.getSettledRuntimeTargetRevision()
+      mockListAccounts.mockResolvedValue([account(id, "Local")])
+      mockPrepareDatabase.mockImplementation(async () => {
+        revisions.push(lifecycle.getSettledRuntimeTargetRevision())
+      })
+      mockReadMobileSettings.mockResolvedValue({ mobileRuntimeMode: "standalone" })
+      mockSetActiveRuntimeTargetContext.mockImplementationOnce(() => {
+        revisions.push(lifecycle.getSettledRuntimeTargetRevision())
+      })
+      await store.getState().unlockAccount(id, "password")
+      expect(revisions).toEqual([null, null, null])
+      expect(lifecycle.getSettledRuntimeTargetRevision()).toBe((initial ?? 0) + 1)
+    })
+
+    it("reactivates the same unlocked phone without reopening the remembered Host", async () => {
+      const route = jest.requireActual<typeof import("@/lib/runtime/runtime-target-context")>(
+        "@/lib/runtime/runtime-target-context"
+      )
+      const lifecycle = await import("@/lib/runtime/runtime-target-lifecycle")
+      const store = makeStore()
+      store.setState({
+        accounts: [account(id, "Local")],
+        activeAccountId: id,
+        unlockedAccountId: id,
+      })
+      route.setActiveRuntimeTargetContext(id, phone)
+      const initial = lifecycle.getSettledRuntimeTargetRevision()
+      try {
+        await store.getState().switchAccount(id)
+        expect(mockActivateAccountDatabase).not.toHaveBeenCalledWith(id, hostId)
+        expect(mockSetActiveRuntimeTargetContext).not.toHaveBeenCalledWith(id, hostId)
+        expect(lifecycle.getSettledRuntimeTargetRevision()).toBe(initial)
+      } finally {
+        route.clearActiveRuntimeTargetContext()
+      }
+    })
+
+    it("does not rewrite an already standalone base or a later paired Host on reload", async () => {
+      mockListAccounts.mockResolvedValue([account(id, "Local")])
+      mockReadMobileSettings
+        .mockResolvedValueOnce({ mobileRuntimeMode: "standalone" })
+        .mockResolvedValueOnce({ mobileRuntimeMode: "standalone" })
+        .mockResolvedValueOnce({ mobileRuntimeMode: "paired" })
+      await makeStore().getState().unlockAccount(id, "password")
+      await makeStore().getState().unlockAccount(id, "password")
+      expect(mockSetActiveRuntimeTargetContext.mock.calls).toEqual([
+        [id, phone],
+        [id, hostId],
+      ])
+      expect(mockActivateAccountDatabase.mock.calls).toEqual([[id, hostId], [id], [id, hostId]])
+      expect(mockSaveSettings).not.toHaveBeenCalled()
+    })
+
+    it("cannot revoke the newer account that took over during the mobile mode read", async () => {
+      const route = jest.requireActual<typeof import("@/lib/runtime/runtime-target-context")>(
+        "@/lib/runtime/runtime-target-context"
+      )
+      const store = makeStore()
+      const next = "acct_next"
+      mockListAccounts.mockResolvedValue([account(id, "Local"), account(next, "Next")])
+      mockReadMobileSettings.mockImplementationOnce(async () => {
+        mockActiveBrowserVaultAccountId = next
+        mockActivateAccountDatabase(next)
+        route.setActiveRuntimeTargetContext(next, phone)
+        store.setState({ activeAccountId: next, unlockedAccountId: next, accountRevision: 1 })
+        throw new Error("previous database closed")
+      })
+      try {
+        await expect(store.getState().unlockAccount(id, "password")).rejects.toThrow(
+          "Mobile runtime target changed during unlock"
+        )
+        expect(store.getState()).toMatchObject({ unlockedAccountId: next, error: null })
+        expect(mockLockBrowserVault).not.toHaveBeenCalled()
+        expect(mockUnbindLocalAccount).not.toHaveBeenCalled()
+        expect(mockClearAccountDatabaseSelection).not.toHaveBeenCalled()
+        expect(mockClearActiveRuntimeTargetContext).not.toHaveBeenCalled()
+        expect(mockSaveSettings).not.toHaveBeenCalled()
+      } finally {
+        route.clearActiveRuntimeTargetContext()
+      }
+    })
+
+    it("revokes the unfinished unlock when the previous profile still owns the route but not the vault", async () => {
+      const route = jest.requireActual<typeof import("@/lib/runtime/runtime-target-context")>(
+        "@/lib/runtime/runtime-target-context"
+      )
+      const store = makeStore()
+      const previous = "acct_previous"
+      store.setState({
+        accounts: [account(id, "Local"), account(previous, "Previous")],
+        activeAccountId: previous,
+        unlockedAccountId: previous,
+      })
+      route.setActiveRuntimeTargetContext(previous, phone)
+      mockReadMobileSettings.mockImplementationOnce(async () => {
+        expect(mockActiveBrowserVaultAccountId).toBe(id)
+        route.setActiveRuntimeTargetContext(previous, "other-host")
+        return { mobileRuntimeMode: "standalone" }
+      })
+      try {
+        await expect(store.getState().unlockAccount(id, "password")).rejects.toThrow(
+          "Mobile runtime target changed during unlock"
+        )
+        expect(mockLockBrowserVault).toHaveBeenCalledTimes(1)
+        expect(mockUnbindLocalAccount).toHaveBeenCalledTimes(1)
+        expect(mockSetActiveRuntimeTargetContext).not.toHaveBeenCalled()
+        expect(mockSaveSettings).not.toHaveBeenCalled()
+      } finally {
+        route.clearActiveRuntimeTargetContext()
+      }
+    })
+
+    it("revokes a failed mobile unlock when the selected mode cannot be read", async () => {
+      mockListAccounts.mockResolvedValue([account(id, "Local")])
+      mockReadMobileSettings.mockRejectedValueOnce(new Error("Mode unavailable"))
+      const store = makeStore()
+      await expect(store.getState().unlockAccount(id, "password")).rejects.toThrow(
+        "Mode unavailable"
+      )
+      expect(store.getState().unlockedAccountId).toBeNull()
+      expect(mockSetActiveRuntimeTargetContext).not.toHaveBeenCalled()
+      expect(mockLockBrowserVault).toHaveBeenCalledTimes(1)
+      expect(mockUnbindLocalAccount).toHaveBeenCalledTimes(1)
+      expect(mockClearAccountDatabaseSelection).toHaveBeenCalledTimes(1)
+      expect(mockSaveSettings).not.toHaveBeenCalled()
+    })
+
+    it("cannot replace a newer route while waiting for the stored mobile mode", async () => {
+      const route = jest.requireActual<typeof import("@/lib/runtime/runtime-target-context")>(
+        "@/lib/runtime/runtime-target-context"
+      )
+      const store = makeStore()
+      mockListAccounts.mockResolvedValue([account(id, "Local")])
+      mockReadMobileSettings.mockImplementationOnce(async () => {
+        route.setActiveRuntimeTargetContext(id, "new-host")
+        mockActivateAccountDatabase(id, "new-host")
+        return { mobileRuntimeMode: "standalone" }
+      })
+      try {
+        await expect(store.getState().unlockAccount(id, "password")).rejects.toThrow(
+          "Mobile runtime target changed during unlock"
+        )
+        expect(mockSetActiveRuntimeTargetContext).not.toHaveBeenCalled()
+        expect(mockActivateAccountDatabase).toHaveBeenLastCalledWith(id, "new-host")
+        expect(mockClearAccountDatabaseSelection).not.toHaveBeenCalled()
+        expect(mockClearActiveRuntimeTargetContext).not.toHaveBeenCalled()
+        expect(mockSaveSettings).not.toHaveBeenCalled()
+        expect(store.getState().unlockedAccountId).toBeNull()
+      } finally {
+        route.clearActiveRuntimeTargetContext()
+      }
+    })
   })
 
   it("keeps mobile locked when its existing device credential is missing", async () => {

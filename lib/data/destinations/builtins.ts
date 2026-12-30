@@ -1,10 +1,13 @@
 /** Built-ins retain their upload/encryption formats and credential owners. */
 import {
+  BackupUploadRejected,
   getBackupDestination,
   registerBackupDestination,
   readBackupDestinationBody,
 } from "./registry"
+import type { AppSettings } from "@cognia/agent-config-types"
 import { uploadSnapshotToWebDav } from "./webdav"
+import { assertBackupInterval, readBackupInterval } from "@/lib/data/backup-interval"
 import {
   getBackupDestinationsSettings,
   getGithubBackupToken,
@@ -19,19 +22,47 @@ import { resolveWebDavConfig } from "@/lib/webdav/config"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import type { RegisteredBackupDestination } from "./registry"
 
-function descriptor(
-  id: "webdav" | "github" | "googledrive",
-  label: string
-): RegisteredBackupDestination {
+type BuiltinId = "webdav" | "github" | "googledrive"
+
+function intervalTarget(id: BuiltinId, settings: AppSettings) {
+  if (id === "webdav") {
+    const target = settings.webdavSync
+    return target?.enabled
+      ? [target.baseUrl, target.username, target.remoteDir, target.allowInvalidCertificates]
+      : undefined
+  }
+  if (id === "github") {
+    const target = settings.backupDestinations?.github
+    if (!target?.enabled) return
+    const auth = target.credential
+    return [
+      target.repo,
+      target.branch,
+      target.path,
+      auth?.kind,
+      ...(auth?.kind === "auth-session" ? [auth.providerId, auth.sessionId] : []),
+    ]
+  }
+  const target = settings.backupDestinations?.googleDrive
+  return target?.enabled
+    ? [target.clientId, target.connectionId, target.folderName, target.folderId]
+    : undefined
+}
+
+function descriptor(id: BuiltinId, label: string): RegisteredBackupDestination {
   return {
     id,
     label,
-    intervalEnabled: (settings) =>
-      id === "webdav"
-        ? settings.webdavSync?.enabled === true
-        : id === "github"
-          ? settings.backupDestinations?.github?.enabled === true
-          : settings.backupDestinations?.googleDrive?.enabled === true,
+    intervalEnabled(settings, original = settings) {
+      const target = intervalTarget(id, original)
+      const current = intervalTarget(id, settings)
+      return (
+        !!target &&
+        !!current &&
+        current.length === target.length &&
+        target.every((part, i) => current[i] === part)
+      )
+    },
     async readiness(signal, credentialContext) {
       signal.throwIfAborted()
       if (id === "webdav")
@@ -82,7 +113,7 @@ function descriptor(
           },
         }
       : {}),
-    async upload({ body, meta }, signal, assertOwner, credentialContext) {
+    async upload({ body, meta }, signal, assertOwner, credentialContext, intervalPermit) {
       const assertActive = () => {
         signal.throwIfAborted()
         assertOwner?.()
@@ -97,22 +128,40 @@ function descriptor(
       }
       const result =
         id === "webdav"
-          ? await uploadSnapshotToWebDav(json, snapshot, assertActive)
+          ? await uploadSnapshotToWebDav(
+              json,
+              snapshot,
+              assertActive,
+              ...(intervalPermit ? ([{ intervalPermit }] as const) : [])
+            )
           : id === "github"
             ? await (
                 await import("./github")
-              ).uploadSnapshotToGithub(json, snapshot, { assertActive, credentialContext })
+              ).uploadSnapshotToGithub(json, snapshot, {
+                assertActive,
+                credentialContext,
+                intervalPermit,
+              })
             : await (
                 await import("./google-drive")
-              ).uploadSnapshotToGoogleDrive(json, snapshot, { assertActive, credentialContext })
+              ).uploadSnapshotToGoogleDrive(json, snapshot, {
+                assertActive,
+                credentialContext,
+                intervalPermit,
+              })
       assertActive()
-      if (!result.ok) throw new Error(result.error)
+      if (!result.ok) {
+        if (result.uploadUncertain) throw new Error(result.error)
+        if (intervalPermit) await readBackupInterval(intervalPermit)
+        throw new BackupUploadRejected(result.error)
+      }
       if (id === "webdav") {
         try {
           assertActive()
           await saveSettings(
             (settings) => {
               assertActive()
+              assertBackupInterval(settings, intervalPermit)
               const etag = "etag" in result ? result.etag : undefined
               return {
                 webdavSync: {

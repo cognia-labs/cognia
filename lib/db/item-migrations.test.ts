@@ -136,6 +136,12 @@ describe("item migration journal", () => {
     await expect(claimItemMigration({ ...retry, remoteItemId: "other" })).rejects.toThrow(
       /migration_conflict/
     )
+    const recovered = await claimItemMigration({ ...retry, moveOperationId: "original" })
+    expect(recovered.row.moveOperationId).toBe("original")
+    expect((await getItemMigration(prepared.operationId))?.moveOperationId).toBe("original")
+    await expect(claimItemMigration({ ...retry, moveOperationId: "different" })).rejects.toThrow(
+      /migration_conflict/
+    )
     expect(await getItemMigration("retry")).toBeUndefined()
   })
 
@@ -150,4 +156,36 @@ describe("item migration journal", () => {
       claimItemMigration(row({ operationId: "op-b", hostId: "host-b" }))
     ).rejects.toThrow(/migration_conflict/)
   })
+})
+
+it("T066 retains the occurrence target and moved slot across a failed take-back", async () => {
+  const runAt = new Date("2030-04-20T10:30:00.000Z")
+  const replacesSlot = new Date("2030-04-20T11:00:00.000Z")
+  const snapshot = {
+    id: "task-1",
+    status: "active",
+    target: {
+      expectedCreatedAt: "2030-04-20T10:00:00.000Z",
+      expectedUpdatedAt: "2030-04-20T10:01:00.000Z",
+      expectedDefinitionRevision: "new",
+      expectedNextRunAt: runAt.toISOString(),
+    },
+    timing: {
+      trigger: {
+        type: "interval" as const,
+        intervalMs: 3_600_000,
+        nextRunOverride: { runAt, replacesSlot },
+      },
+      nextRunAt: runAt,
+    },
+    runStats: { runCount: 2, successCount: 1, failureCount: 1 },
+  }
+  await putItemMigration(row({ direction: "take-back" }))
+  await advanceItemMigration("op-1", { state: "prepared", takeBackTasks: [snapshot] })
+  await advanceItemMigration("op-1", {
+    state: "failed",
+    resumeFrom: "prepared",
+    error: "write failed",
+  })
+  expect((await getItemMigration("op-1"))?.takeBackTasks).toEqual([snapshot])
 })

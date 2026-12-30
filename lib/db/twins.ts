@@ -19,7 +19,7 @@ import {
   collectReleasedTwinSourceOriginals,
   releaseTwinSourceOriginalRefs,
 } from "./twin-source-originals"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 
 function newId(): string {
@@ -62,16 +62,27 @@ export function observeTwins(opts: { includeArchived?: boolean } = {}): Promise<
 export async function renameTwin(id: string, name: string): Promise<Twin | undefined> {
   const trimmed = name.trim()
   if (!trimmed) throw new Error("renameTwin: name must be non-empty")
-  await getDb().twins.update(id, { name: trimmed, updatedAt: Date.now() })
-  return getDb().twins.get(id)
+  return updateTwin(id, { name: trimmed })
 }
 
 export async function updateTwin(
   id: string,
-  patch: Partial<Omit<Twin, "id" | "createdAt">>
+  patch: Partial<Omit<Twin, "id" | "createdAt">>,
+  reviewed?: Pick<Twin, "createdAt" | "updatedAt">
 ): Promise<Twin | undefined> {
-  await getDb().twins.update(id, { ...patch, updatedAt: Date.now() })
-  return getDb().twins.get(id)
+  const scope = captureDatabaseScope()
+  const db = getDb()
+  return db.transaction("rw", db.twins, async () => {
+    const row = await db.twins.get(id)
+    if (!row) return
+    if (reviewed && (row.createdAt !== reviewed.createdAt || row.updatedAt !== reviewed.updatedAt))
+      return
+    scope.assertActive()
+    const next = { ...row, ...patch, updatedAt: Math.max(Date.now(), row.updatedAt + 1) }
+    await db.twins.put(next)
+    scope.assertActive()
+    return next
+  })
 }
 
 export async function archiveTwin(id: string, archived = true): Promise<Twin | undefined> {
@@ -189,6 +200,7 @@ export async function deleteTwin(
   id: string,
   options: { skipExternalCleanup?: boolean } = {}
 ): Promise<DeleteTwinResult> {
+  const scope = captureDatabaseScope()
   const db = getDb()
   const result: DeleteTwinResult = {
     sources: 0,
@@ -198,7 +210,6 @@ export async function deleteTwin(
     profileDeleted: false,
     detachedCharacterIds: [],
   }
-  let releasedOriginals: string[] = []
   await db.transaction(
     "rw",
     [
@@ -211,11 +222,13 @@ export async function deleteTwin(
       db.characters,
       db.syncTombstones,
       db.messageMediaRefs,
+      db.messageMedia,
     ],
     async () => {
       result.chunks = await db.twinChunks.where("twinId").equals(id).delete()
       const sourceIds = (await db.twinSources.where("twinId").equals(id).primaryKeys()) as string[]
-      releasedOriginals = await releaseTwinSourceOriginalRefs(sourceIds)
+      scope.assertActive()
+      const releasedOriginals = await releaseTwinSourceOriginalRefs(sourceIds, db)
       result.sources = await db.twinSources.where("twinId").equals(id).delete()
       // Read the draft ids before dropping them: `twins` and `twinDrafts` are
       // companion-synced, and without a tombstone a paired phone keeps a
@@ -224,9 +237,9 @@ export async function deleteTwin(
       const draftIds = (await db.twinDrafts.where("twinId").equals(id).primaryKeys()) as string[]
       const profile = await db.twinProfile.where("twinId").equals(id).first()
       const at = Date.now()
-      await recordTombstones("twins", [id], at)
-      await recordTombstones("twinDrafts", draftIds, at)
-      await recordTombstones("twinProfile", profile ? [profile.id] : [], at)
+      await recordTombstones("twins", [id], at, undefined, db)
+      await recordTombstones("twinDrafts", draftIds, at, undefined, db)
+      await recordTombstones("twinProfile", profile ? [profile.id] : [], at, undefined, db)
       result.drafts = await db.twinDrafts.where("twinId").equals(id).delete()
       result.jobs = await db.twinJobs.where("twinId").equals(id).delete()
       if (profile) {
@@ -248,12 +261,11 @@ export async function deleteTwin(
         result.detachedCharacterIds.push(character.id)
       }
       await db.twins.delete(id)
+      await collectReleasedTwinSourceOriginals(releasedOriginals, db)
+      scope.assertActive()
     }
   )
-  // The imported files go with their sources: always, not "external" cleanup.
-  await collectReleasedTwinSourceOriginals(releasedOriginals)
-
-  if (options.skipExternalCleanup) return result
+  if (options.skipExternalCleanup || !scope.isActive()) return result
 
   // Resources that live OUTSIDE the twin Dexie DB can't be part of the
   // transaction above, so clean them up after it commits. Both are best-effort
@@ -266,12 +278,14 @@ export async function deleteTwin(
   //    orphaned in the remote store with nothing referencing it.
   try {
     const { syncTwinCronToScheduler } = await import("@/lib/twin/cron/cron-bridge")
+    if (!scope.isActive()) return result
     await syncTwinCronToScheduler(id, undefined)
   } catch (err) {
     console.warn(`deleteTwin: failed to remove scheduler cron tasks for ${id}`, err)
   }
   try {
     const { dropTwinVectorCollection } = await import("@/lib/twin/ingest/persist")
+    if (!scope.isActive()) return result
     await dropTwinVectorCollection(id)
   } catch (err) {
     console.warn(`deleteTwin: failed to drop remote vector collection for ${id}`, err)

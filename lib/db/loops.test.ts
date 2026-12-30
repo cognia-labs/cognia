@@ -51,6 +51,23 @@ beforeEach(dbFixture.restore)
 afterAll(dbFixture.dispose)
 
 describe("loop CRUD", () => {
+  it("does not reopen a completed loop through the lower-level writer", async () => {
+    const loop = await createLoop(buildLoop({ status: "completed" }))
+    await expect(updateLoop(loop.id, { status: "active" })).rejects.toThrow(/terminal loop/i)
+    await expect(updateLoop(loop.id, { status: "paused" })).rejects.toThrow(/terminal loop/i)
+    expect(await getLoop(loop.id)).toMatchObject({ status: "completed" })
+  })
+
+  it("enforces active session uniqueness in the same transaction as creation and resume", async () => {
+    const saves = await Promise.allSettled(["a", "b"].map((id) => createLoop(buildLoop({ id }))))
+    expect(saves.filter((x) => x.status === "fulfilled")).toHaveLength(1)
+    await createLoop(buildLoop({ id: "paused", status: "paused" }))
+    await expect(updateLoop("paused", { status: "active" })).rejects.toThrow(/active loop/i)
+    expect(
+      (await listLoopsBySession("ses_a")).filter((loop) => loop.status === "active")
+    ).toHaveLength(1)
+  })
+
   it("creates and reads back a loop with timestamps", async () => {
     const row = await createLoop(buildLoop())
     expect(row.createdAt).toBeGreaterThan(0)

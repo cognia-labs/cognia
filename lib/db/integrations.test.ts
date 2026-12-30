@@ -690,6 +690,57 @@ describe("Integration persistence", () => {
 
   const lease = { owner: "window-1", leaseMs: 1000 }
 
+  it("checks admission against the durable retry before issuing a new lease", async () => {
+    const job = await queuedJob()
+    const retry = await updateIntegrationActionJob(job.id, {
+      status: "retry_wait",
+      attempts: 1,
+      nextAttemptAt: new Date(0).toISOString(),
+      error: "busy",
+    })
+    const canClaim = jest.fn(() => false)
+    const deferred = { ...lease, canClaim }
+    expect(await claimIntegrationActionJob(job.id, deferred)).toBeUndefined()
+    expect(canClaim).toHaveBeenCalledWith(retry)
+    expect(await getIntegrationActionJob(job.id)).toEqual(retry)
+    expect(await claimIntegrationActionJob(job.id, lease)).toMatchObject({
+      status: "running",
+      attempts: 2,
+    })
+  })
+
+  it("still settles expired or unresolvable writes while new claims are deferred", async () => {
+    const now = Date.now()
+    const job = await queuedJob()
+    const claim = await claimIntegrationActionJob(job.id, lease, now)
+    const deferred = { ...lease, canClaim: () => false }
+    expect(await claimIntegrationActionJob(job.id, deferred, now + 999)).toBeUndefined()
+    expect(await claimIntegrationActionJob(job.id, deferred, now + 1000)).toBeUndefined()
+    expect(await getIntegrationActionJob(job.id)).toEqual(claim)
+    await getDb().integrationActionJobs.update(job.id, {
+      remoteWriteStartedAt: new Date(now).toISOString(),
+    })
+    expect(await claimIntegrationActionJob(job.id, deferred, now + 1000)).toBeUndefined()
+    expect(await getIntegrationActionJob(job.id)).toMatchObject({
+      status: "cancelled",
+      remoteOutcome: "unknown",
+      attempts: 1,
+    })
+    const retry = await queuedJob()
+    await updateIntegrationActionJob(retry.id, {
+      status: "retry_wait",
+      attempts: 1,
+      remoteOutcome: "unknown",
+      nextAttemptAt: new Date(now).toISOString(),
+    })
+    expect(await claimIntegrationActionJob(retry.id, deferred, now)).toBeUndefined()
+    expect(await getIntegrationActionJob(retry.id)).toMatchObject({
+      status: "failed",
+      remoteOutcome: "unknown",
+      attempts: 1,
+    })
+  })
+
   it("lists the jobs to run now: expired claims, due retries, then queued by age", async () => {
     const at = (seconds: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString()
     const rows: Array<[string, Partial<IntegrationActionJob>]> = [

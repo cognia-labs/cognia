@@ -120,14 +120,24 @@ import {
 } from "@/lib/runtime/target-database-migration"
 import {
   clearActiveRuntimeTargetContext,
+  getActiveRuntimeTargetContext,
+  getRuntimeTargetContextRevision,
   LOCAL_HOST_TARGET_ID,
   setActiveRuntimeTargetContext,
   UNNAMED_PHONE_TARGET_ID,
 } from "@/lib/runtime/runtime-target-context"
-import { stopRuntimeTargetSubscriptions } from "@/lib/runtime/runtime-target-lifecycle"
+import {
+  runRuntimeTargetTransition,
+  stopRuntimeTargetSubscriptions,
+} from "@/lib/runtime/runtime-target-lifecycle"
 import { publishTopic } from "@/lib/runtime/topics"
 import type {} from "@/types/account/events"
-import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  getDb,
+  withDbReadRetry,
+} from "@/lib/db/schema"
 import {
   flushPendingAccountWrites,
   settlePendingAccountWrites,
@@ -394,6 +404,12 @@ const DEFAULT_STATE = {
   accountRevision: 0,
 }
 
+class MobileSelectionSuperseded extends AccountUnlockError {
+  constructor(readonly ownerUnlocked: boolean) {
+    super("unknown", "Mobile runtime target changed during unlock")
+  }
+}
+
 export function createAccountStore(
   dependencyOverrides: Partial<AccountStoreDependencies> = {}
 ): AccountStore {
@@ -478,7 +494,11 @@ export function createAccountStore(
     ...dependencyOverrides,
   }
 
-  const rollbackNativeAccountActivation = async (localAccountId: string): Promise<unknown[]> => {
+  const rollbackNativeAccountActivation = async (
+    localAccountId: string,
+    cause: unknown
+  ): Promise<unknown[]> => {
+    if (cause instanceof MobileSelectionSuperseded && cause.ownerUnlocked) return []
     const failures: unknown[] = []
     for (const rollback of [
       () => flushPendingAccountWrites(),
@@ -486,8 +506,9 @@ export function createAccountStore(
       () => unbindLocalAccount(),
       () => lockAccountContentCipher(),
       () => lockBrowserVault(),
-      () => clearActiveRuntimeTargetContext(),
-      () => clearAccountDatabaseSelection(),
+      ...(cause instanceof MobileSelectionSuperseded
+        ? []
+        : [clearActiveRuntimeTargetContext, clearAccountDatabaseSelection]),
     ]) {
       try {
         await rollback()
@@ -500,6 +521,7 @@ export function createAccountStore(
 
   return create<AccountStoreState>((set, get) => {
     const setFailure = (error: unknown): Error => {
+      if (error instanceof MobileSelectionSuperseded && error.ownerUnlocked) return error
       const normalized = toError(error)
       // A boot whose rollback also failed wraps the cause first.
       const cause =
@@ -523,17 +545,72 @@ export function createAccountStore(
       return account
     }
 
-    const prepareSelectedDatabase = async (localAccountId: string, targetId?: string) => {
+    const prepareSelectedDatabase = async (
+      localAccountId: string,
+      targetId?: string,
+      assertCurrent?: () => void
+    ) => {
       await settlePendingAccountWrites()
+      assertCurrent?.()
       const databaseName = targetId
         ? encryptedRuntimeTargetDatabaseName(localAccountId, targetId)
         : encryptedAccountDatabaseName(localAccountId)
       dependencies.activateContentCipher(localAccountId, databaseName)
       if (!targetId) {
         await dependencies.migrateLocalContentDatabase(localAccountId)
+        assertCurrent?.()
       }
       activateSelectedDatabase(localAccountId, targetId)
       await dependencies.prepareDatabase()
+      assertCurrent?.()
+    }
+
+    const activateMobileDatabase = async (accountId: string, assertCurrent?: () => void) => {
+      const accountRevision = get().accountRevision
+      const routeRevision = getRuntimeTargetContextRevision()
+      const assertSelection = () => {
+        if (getRuntimeTargetContextRevision() !== routeRevision) {
+          const owner = getActiveRuntimeTargetContext()
+          if (owner) {
+            const ownerUnlocked =
+              get().unlockedAccountId === owner.accountId &&
+              getActiveBrowserVault()?.localAccountId === owner.accountId
+            throw new MobileSelectionSuperseded(ownerUnlocked)
+          }
+          throw new Error("Account changed during unlock")
+        }
+        if (get().accountRevision !== accountRevision)
+          throw new Error("Account changed during unlock")
+        assertCurrent?.()
+      }
+      const active = getActiveRuntimeTargetContext()
+      if (active?.accountId === accountId && get().unlockedAccountId === accountId) {
+        const current = active.targetId === UNNAMED_PHONE_TARGET_ID ? undefined : active.targetId
+        return prepareSelectedDatabase(accountId, current, assertSelection)
+      }
+      return runRuntimeTargetTransition(async () => {
+        const readMode = async () =>
+          (await withDbReadRetry(() => getDb().settings.get("singleton")))?.mobileRuntimeMode
+        let targetId: string | undefined
+        try {
+          targetId = (await dependencies.readActiveRuntimeTarget(accountId))?.id
+          assertSelection()
+          await prepareSelectedDatabase(accountId, targetId, assertSelection)
+          if (targetId && (await readMode()) === "standalone") {
+            assertSelection()
+            targetId = undefined
+            await prepareSelectedDatabase(accountId, targetId, assertSelection)
+            if ((await readMode()) !== "standalone") {
+              const { saveSettings } = await import("@/lib/db/settings")
+              assertSelection()
+              await saveSettings({ mobileRuntimeMode: "standalone" }, { mirrorToHost: false })
+            }
+          }
+        } finally {
+          assertSelection()
+        }
+        setActiveRuntimeTargetContext(accountId, targetId ?? UNNAMED_PHONE_TARGET_ID)
+      })
     }
 
     /**
@@ -568,25 +645,19 @@ export function createAccountStore(
         publishUnlockStage(localAccountId, "preparing-runtime")
         target = await dependencies.prepareRuntimeTarget(localAccountId)
         assertCurrent?.()
-      } else if (isCapacitor()) {
-        // Restore the selected host before settings hydrate. Opening the base
-        // database first reads stale onboarding/cloud choices on every boot.
-        // A new phone retains its base database; do not create a browser target
-        // or migrate the phone's standalone history just to resume a pairing.
-        target = await dependencies.readActiveRuntimeTarget(localAccountId)
-        assertCurrent?.()
       }
       // The long pole. `lock()` closed the cached Dexie connection, so this
       // re-opens the schema, re-adopts plugin tables and re-seeds — seconds of
       // work that the lock screen has to be able to name.
       publishUnlockStage(localAccountId, "opening-database")
-      await prepareSelectedDatabase(localAccountId, target?.id)
-      assertCurrent?.()
+      if (isCapacitor()) {
+        await activateMobileDatabase(localAccountId, assertCurrent)
+      } else {
+        await prepareSelectedDatabase(localAccountId, target?.id)
+        assertCurrent?.()
+        setActiveRuntimeTargetContext(localAccountId, target?.id ?? LOCAL_HOST_TARGET_ID)
+      }
       publishUnlockStage(localAccountId, "activating")
-      setActiveRuntimeTargetContext(
-        localAccountId,
-        target?.id ?? (isCapacitor() ? UNNAMED_PHONE_TARGET_ID : LOCAL_HOST_TARGET_ID)
-      )
       await dependencies.activateAccountLocalState(localAccountId)
       assertCurrent?.()
       const record = get().accounts.find((account) => account.id === localAccountId)
@@ -1170,10 +1241,17 @@ export function createAccountStore(
             accountRevision: state.accountRevision,
           }))
         } catch (error) {
+          if (error instanceof MobileSelectionSuperseded && error.ownerUnlocked) {
+            set({ loading: false })
+            throw error
+          }
           let bootFailureCode = error instanceof AccountRegistryBootError ? error.code : null
           let rollbackAccountsPatch: Partial<AccountStoreState> = {}
           if (desktopBootstrapAttempted) {
-            const rollbackFailures = await rollbackNativeAccountActivation(deviceLocalAccountId())
+            const rollbackFailures = await rollbackNativeAccountActivation(
+              deviceLocalAccountId(),
+              error
+            )
             try {
               dependencies.clearAccountLocalState()
             } catch (rollbackError) {
@@ -1304,6 +1382,7 @@ export function createAccountStore(
           }
 
           if (shouldActivate) await settlePendingAccountWrites()
+          if (shouldActivate && isCapacitor()) await activateMobileDatabase(account.id)
           set((state) => {
             const accounts = upsertAccount(state.accounts, account)
             return {
@@ -1328,16 +1407,13 @@ export function createAccountStore(
           })
 
           if (shouldActivate) {
-            const target = useBrowserVault
-              ? await dependencies.prepareRuntimeTarget(account.id)
-              : isCapacitor()
-                ? await dependencies.readActiveRuntimeTarget(account.id)
+            if (!isCapacitor()) {
+              const target = useBrowserVault
+                ? await dependencies.prepareRuntimeTarget(account.id)
                 : null
-            await prepareSelectedDatabase(account.id, target?.id)
-            setActiveRuntimeTargetContext(
-              account.id,
-              target?.id ?? (isCapacitor() ? UNNAMED_PHONE_TARGET_ID : LOCAL_HOST_TARGET_ID)
-            )
+              await prepareSelectedDatabase(account.id, target?.id)
+              setActiveRuntimeTargetContext(account.id, target?.id ?? LOCAL_HOST_TARGET_ID)
+            }
             await dependencies.activateAccountLocalState(account.id)
             // Creation leaves the account unlocked without going through
             // `activateUnlockedAccount`, so the tab resume has to be seeded
@@ -1386,7 +1462,7 @@ export function createAccountStore(
             await activateUnlockedAccount(account.id, password, assertCurrent)
           } catch (error) {
             if (nativeAccountActivated) {
-              const rollbackFailures = await rollbackNativeAccountActivation(localAccountId)
+              const rollbackFailures = await rollbackNativeAccountActivation(localAccountId, error)
               if (rollbackFailures.length > 0) {
                 error = new AggregateError(
                   [error, ...rollbackFailures],
@@ -1712,7 +1788,7 @@ export function createAccountStore(
             await activateUnlockedAccount(account.id, newPassword, assertCurrent)
           } catch (error) {
             if (nativeAccountActivated) {
-              const rollbackFailures = await rollbackNativeAccountActivation(localAccountId)
+              const rollbackFailures = await rollbackNativeAccountActivation(localAccountId, error)
               if (rollbackFailures.length > 0) {
                 error = new AggregateError(
                   [error, ...rollbackFailures],
@@ -1823,7 +1899,7 @@ export function createAccountStore(
           } catch (error) {
             if (crossedBoundary) bumpAccountEpoch()
             if (nativeAccountActivated) {
-              const rollbackFailures = await rollbackNativeAccountActivation(localAccountId)
+              const rollbackFailures = await rollbackNativeAccountActivation(localAccountId, error)
               if (rollbackFailures.length > 0) {
                 error = new AggregateError(
                   [error, ...rollbackFailures],

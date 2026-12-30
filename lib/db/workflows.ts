@@ -7,6 +7,10 @@
  */
 
 import Dexie from "dexie"
+import {
+  deleteUnsavedEdits,
+  type WorkflowUnsavedEditsRow,
+} from "@/lib/workflow/editor/unsaved-edits"
 import { recordTriggerRegistration } from "@/lib/workflow/runtime/trigger-registration-health"
 import type { WorkflowTriggerProjectionResult } from "@/lib/workflow/runtime/reconcile-trigger-registrations"
 import type {
@@ -17,7 +21,7 @@ import type {
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 import type { WorkflowMutationResult } from "@/lib/workflow/publish/publication-lifecycle"
 export { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
@@ -226,19 +230,43 @@ export async function updateWorkflow(
  */
 export async function replaceWorkflow(
   workflow: VisualWorkflow,
-  options?: { expectedUpdatedAt?: number }
+  options?: { expectedUpdatedAt?: number; recovery?: WorkflowUnsavedEditsRow }
 ): Promise<WorkflowMutationResult & { triggerRegistration: WorkflowTriggerProjectionResult }> {
+  const result = await commitWorkflowDefinition(workflow, options)
+  const triggerRegistration = await projectPersistedWorkflowTriggers(result.workflow)
+  return { ...result, triggerRegistration }
+}
+
+export async function commitWorkflowDefinition(
+  workflow: VisualWorkflow,
+  options?: { expectedUpdatedAt?: number; recovery?: WorkflowUnsavedEditsRow }
+): Promise<WorkflowMutationResult> {
+  const scope = captureDatabaseScope()
   const { replaceWorkflowWithPublication } =
     await import("@/lib/workflow/publish/publication-lifecycle")
-  const result = await replaceWorkflowWithPublication(workflow, nowMs(), {
-    expectedUpdatedAt: options?.expectedUpdatedAt,
-    monotonic: true,
-  })
+  scope.assertActive()
+  const db = getDb()
+  const result = await db.transaction(
+    "rw",
+    db.workflows,
+    db.skills,
+    db.workflowUnsavedEdits,
+    async () => {
+      scope.assertActive()
+      const saved = await replaceWorkflowWithPublication(workflow, nowMs(), {
+        expectedUpdatedAt: options?.expectedUpdatedAt,
+        monotonic: true,
+      })
+      if (saved && options?.recovery) await deleteUnsavedEdits(workflow.id, options.recovery, db)
+      scope.assertActive()
+      return saved
+    }
+  )
+  scope.assertActive()
   if (!result) {
     throw new Error(`Workflow ${workflow.id} not found`)
   }
-  const triggerRegistration = await projectPersistedWorkflowTriggers(result.workflow)
-  return { ...result, triggerRegistration }
+  return result
 }
 
 /** Query options for {@link listWorkflowRuns}. */

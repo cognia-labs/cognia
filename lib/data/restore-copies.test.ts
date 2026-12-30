@@ -425,6 +425,28 @@ describe("planning copies", () => {
     ).toBe(true)
   })
 
+  it("T005 keeps copied task dependencies and execution workspaces on the restored copies", () => {
+    const copies = new RestoreCopies()
+    copies.ids("scheduledTasks").set("producer", "new-producer")
+    const trigger = JSON.stringify({ type: "event", dependsOn: ["producer", "external"] })
+    const context = { projectId: "p", workspaceBinding: { kind: "project", projectId: "p" } }
+    const payload = JSON.stringify({ executionContext: context, prompt: "p" })
+    const [copy] = remapToCopies("scheduledTasks", [{ payload, trigger }], copies, {
+      projects: new Map([["p", "copy-p"]]),
+    })
+    expect(JSON.parse(copy.trigger)).toEqual({
+      type: "event",
+      dependsOn: ["new-producer", "external"],
+    })
+    expect(JSON.parse(copy.payload)).toEqual({
+      prompt: "p",
+      executionContext: {
+        projectId: "copy-p",
+        workspaceBinding: { kind: "project", projectId: "copy-p" },
+      },
+    })
+  })
+
   it("leaves a value it cannot read alone and shares what did not change", () => {
     const copies = new RestoreCopies()
     copies.ids("characters").set("char", "copy")

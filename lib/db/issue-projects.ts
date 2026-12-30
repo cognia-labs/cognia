@@ -23,8 +23,11 @@ import {
   type IssuePriority,
   type IssueActor,
 } from "@cognia/plugin-contract/types/issues/index"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { deriveProjectKey, isValidProjectKey } from "@/lib/issues/identifier"
+import { readRemovalMarker } from "@/lib/workspace/workspace-removal"
 import { getDb } from "./schema"
+import { captureProjectRemovalScope } from "./projects"
 import { retireIssueCounter } from "./issue-counters"
 import { deleteIssueEventsForIssues } from "./issue-events"
 import { assertNoActiveIssueRuns, deleteIssueRunsForIssues } from "./issue-runs"
@@ -479,8 +482,12 @@ export async function assertNoActiveIssueRunsInWorkspace(projectId: string): Pro
  */
 export async function deleteIssueDataForWorkspace(
   projectId: string,
-  options: { deleteProjectRow?: boolean } = {}
+  options: {
+    deleteProjectRow?: boolean
+    verifyProject?: (project: Project | undefined) => void
+  } = {}
 ): Promise<string[]> {
+  const scope = captureProjectRemovalScope(projectId)
   const db = getDb()
   let deletedIssueIds: string[] = []
   const removed = await db.transaction(
@@ -504,7 +511,7 @@ export async function deleteIssueDataForWorkspace(
       const issueIds = issues.map((issue) => issue.id)
       // Checked again here, not only by the caller: a run claimed after the
       // caller's check would otherwise lose its row while its engine works on.
-      await assertNoActiveIssueRuns(issueIds)
+      await assertNoActiveIssueRuns(issueIds, db)
       // Workspace removal must commit its tracker, project and all paired
       // deletion markers together, before releasing scheduled wakeups.
       if (options.deleteProjectRow) {
@@ -527,30 +534,38 @@ export async function deleteIssueDataForWorkspace(
             "Move the remaining schedules out of this workspace before retrying removal."
           )
         }
-        await db.projects.delete(projectId)
-        await recordTombstones("projects", [projectId])
+        const project = await db.projects.get(projectId)
+        options.verifyProject?.(project)
+        if (project) {
+          const removal = readRemovalMarker(project)
+          await recordTombstones("projects", [projectId], Date.now(), undefined, db)
+          if (removal?.done.includes("contents")) {
+            await db.syncTombstones.update(["projects", projectId], {
+              projectRemovalMode: removal.mode,
+            })
+          }
+          await db.projects.delete(projectId)
+        }
       }
       deletedIssueIds = issueIds
-      const hasCycles = (await db.issueCycles.where("projectId").equals(projectId).count()) > 0
-      if (containerIds.length === 0 && issueIds.length === 0 && !hasCycles) return []
-
-      const eventIds = await deleteIssueEventsForIssues(issueIds)
-      const runIds = await deleteIssueRunsForIssues(issueIds)
-      const cycleIds = await deleteIssueCyclesForWorkspace(projectId)
+      const eventIds = await deleteIssueEventsForIssues(issueIds, db)
+      const runIds = await deleteIssueRunsForIssues(issueIds, db)
+      const cycleIds = await deleteIssueCyclesForWorkspace(projectId, db)
       await db.issues.bulkDelete(issueIds)
       // The workspace's keys are free again; their numbering continues.
-      for (const container of containers) await retireIssueCounter(container.id, container.key)
+      for (const container of containers) await retireIssueCounter(container.id, container.key, db)
       await db.issueProjects.bulkDelete(containerIds)
 
       const at = Date.now()
-      await recordTombstones("issueProjects", containerIds, at)
-      await recordTombstones("issues", issueIds, at)
-      await recordTombstones("issueEvents", eventIds, at)
-      await recordTombstones("issueRuns", runIds, at)
-      await recordTombstones("issueCycles", cycleIds, at)
+      await recordTombstones("issueProjects", containerIds, at, undefined, db)
+      await recordTombstones("issues", issueIds, at, undefined, db)
+      await recordTombstones("issueEvents", eventIds, at, undefined, db)
+      await recordTombstones("issueRuns", runIds, at, undefined, db)
+      await recordTombstones("issueCycles", cycleIds, at, undefined, db)
+      scope.assertActive()
       return containerIds
     }
   )
-  cascadeIssueWakeups(deletedIssueIds)
+  cascadeIssueWakeups(deletedIssueIds, scope)
   return removed
 }

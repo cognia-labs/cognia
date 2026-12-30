@@ -43,6 +43,7 @@ import {
 } from "@/lib/mcp/tool-rules"
 import { applyCapabilityOverlay } from "@/lib/workspace/capability-overlay"
 import { getDb } from "./schema"
+import { filterActiveMcpConnections } from "./external-services"
 import { recordTombstones } from "./tombstones"
 import {
   loadWorkspaceCapabilityOverlay,
@@ -86,7 +87,8 @@ export async function listEnabledMcpServers(
   // Dexie's filtering — equality on booleans is supported.
   const rows = await getDb().mcpServers.filter(canRunMcpServer).toArray()
   const overlay = await loadWorkspaceCapabilityOverlay(scope)
-  return applyCapabilityOverlay(rows, "mcpServer", overlay, { idOf: (row) => row.id })
+  const enabled = applyCapabilityOverlay(rows, "mcpServer", overlay, { idOf: (row) => row.id })
+  return filterActiveMcpConnections(enabled)
 }
 
 export async function getMcpServer(id: string): Promise<McpServer | undefined> {

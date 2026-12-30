@@ -233,8 +233,10 @@ export async function deleteIssueCycle(id: string): Promise<void> {
 }
 
 /** Cascade used by `deleteIssueDataForWorkspace`. Returns the deleted ids. */
-export async function deleteIssueCyclesForWorkspace(projectId: string): Promise<string[]> {
-  const db = getDb()
+export async function deleteIssueCyclesForWorkspace(
+  projectId: string,
+  db = getDb()
+): Promise<string[]> {
   const ids = (await db.issueCycles.where("projectId").equals(projectId).primaryKeys()) as string[]
   if (ids.length > 0) await db.issueCycles.bulkDelete(ids)
   return ids

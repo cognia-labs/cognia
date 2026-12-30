@@ -284,6 +284,67 @@ describe("large revisions", () => {
 })
 
 describe("DexieCatalogRepository", () => {
+  afterEach(() => jest.restoreAllMocks())
+
+  it("retries a catalog read interrupted by a plugin schema reopen", async () => {
+    await stageCatalogRevision(snapshot("reopened"))
+    await activateCatalogRevision("reopened")
+    const repository = new DexieCatalogRepository()
+    const closed = Object.assign(new Error("temporarily closed"), { name: "DatabaseClosedError" })
+    const read = jest.spyOn(getDb().providerCatalogState, "get").mockRejectedValueOnce(closed)
+    await Promise.all([repository.hydrate(), repository.hydrate()])
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(repository.getModel("openai:gpt-test")).toBeDefined()
+  })
+
+  it("surfaces a genuine read failure and lets a later hydration read again", async () => {
+    await stageCatalogRevision(snapshot("available"))
+    await activateCatalogRevision("available")
+    const repository = new DexieCatalogRepository()
+    const failure = new Error("unreadable catalog")
+    const read = jest.spyOn(getDb().providerCatalogState, "get").mockRejectedValueOnce(failure)
+    await expect(repository.hydrate()).rejects.toBe(failure)
+    expect(read).toHaveBeenCalledTimes(1)
+    await repository.hydrate()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(repository.getModel("openai:gpt-test")).toBeDefined()
+  })
+
+  it("hydrates the active target after switching away and back without recycling the first index", async () => {
+    const repository = new DexieCatalogRepository()
+    await repository.stageRevision(snapshot("first", "openai:first"))
+    await repository.activateRevision("first")
+    expect(repository.getModel("openai:first")).toBeDefined()
+    activateAccountDatabase("acct_catalog_target", "paired")
+    try {
+      expect(repository.getModel("openai:first")).toBeUndefined()
+      await stageCatalogRevision(snapshot("second", "openai:second"))
+      await activateCatalogRevision("second")
+      await repository.hydrate()
+      expect(repository.getModel("openai:second")).toBeDefined()
+    } finally {
+      await getDb().delete()
+      clearAccountDatabaseSelection()
+    }
+    await repository.hydrate()
+    expect(repository.getModel("openai:first")).toBeDefined()
+    expect(repository.getModel("openai:second")).toBeUndefined()
+  })
+
+  it("does not start a pending stage in a new database after hydration", async () => {
+    const repository = new DexieCatalogRepository()
+    await repository.hydrate()
+    const staging = repository.stageRevision(snapshot("pending"))
+    activateAccountDatabase("acct_catalog_late_target")
+    try {
+      await expect(staging).rejects.toMatchObject({ name: "DatabaseScopeChangedError" })
+      expect(await getCatalogState()).toBeUndefined()
+    } finally {
+      await getDb().delete()
+      clearAccountDatabaseSelection()
+    }
+  })
+
   it("activates what it staged without reading the revision back", async () => {
     const repository = new DexieCatalogRepository()
     await repository.stageRevision(snapshot("r1"))

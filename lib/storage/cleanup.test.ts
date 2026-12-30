@@ -1150,6 +1150,38 @@ describe("cleanup ownership and target fences", () => {
     }
   })
 
+  it("keeps chat cleanup and its memory citations in the same page transaction", async () => {
+    const db = getDb()
+    const sessionId = "cleanup-citations"
+    const messageId = "cited"
+    await db.sessions.put({ id: sessionId, updatedAt: 1 } as never)
+    await db.messages.put({ id: messageId, sessionId, parts: [], createdAt: 1 } as never)
+    const { createMemoryEvidence } = await import("@/lib/db/memory-governance")
+    const evidence = await createMemoryEvidence({
+      sessionId,
+      messageId,
+      kind: "message",
+      sourceId: messageId,
+      contaminationState: "clean",
+      reviewed: false,
+    })
+    const write = jest
+      .spyOn(db.memoryEvidence, "bulkPut")
+      .mockRejectedValueOnce(new Error("citation update refused"))
+    try {
+      const rollback = await cleanupCategories({ categories: ["chat"] })
+      expect(rollback.errors.join(" ")).toContain("citation update refused")
+      expect(await db.messages.get(messageId)).toMatchObject({ sessionId })
+      expect(await db.syncTombstones.get(["messages", messageId])).toBeUndefined()
+      expect(await db.memoryEvidence.get(evidence.id)).toEqual(evidence)
+    } finally {
+      write.mockRestore()
+    }
+    expect((await cleanupCategories({ categories: ["chat"] })).errors).toEqual([])
+    expect(await db.messages.get(messageId)).toBeUndefined()
+    expect((await db.memoryEvidence.get(evidence.id))?.validationState).toBe("revoked")
+  })
+
   it("keeps Files owners and session-less jobs while tombstoning removed messages", async () => {
     const db = getDb()
     await db.sessions.put({

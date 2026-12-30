@@ -324,7 +324,7 @@ export async function clearTables(names: ClearableTable[]): Promise<ClearTablesR
   assertActive()
   if (orphanCandidates.size > 0) {
     try {
-      await collectUnreferencedMessageMedia(orphanCandidates)
+      await collectUnreferencedMessageMedia(orphanCandidates, { db })
     } catch (error) {
       loggers.store.warn("cleared session media cleanup failed", { error: String(error) })
     }

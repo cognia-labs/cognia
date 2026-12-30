@@ -9,6 +9,7 @@ import { tombstoneAgentTurnOperations } from "./shared-run-journal"
 import { measureOperation } from "@/lib/perf/operation-performance"
 import { waitForModelSelection } from "@/lib/chat/model-selection"
 import Dexie, { type Transaction } from "dexie"
+import type { UIMessage } from "ai"
 import type {
   ChatSession,
   EngineSession,
@@ -16,12 +17,28 @@ import type {
   EngineSessionStorage,
 } from "@cognia/agent-config-types"
 import { loggers } from "@cognia/logging"
-import { getDb, withDbReopenRetry } from "./schema"
+import { captureDatabaseScope, getDb, withDbReopenRetry } from "./schema"
 import { getDefaultPreset, recordPresetUsage } from "./prompt-presets"
 import { buildAutoApplySessionPatch } from "@/lib/presets/apply-to-session"
-import { invalidatePersistSnapshot } from "./messages"
+import {
+  commitMessageDelta,
+  invalidatePersistSnapshot,
+  prepareMessageDelta,
+  stampSessionLastMessage,
+} from "./messages"
 import { collectUnreferencedMessageMedia } from "./message-media-refs"
-import { preserveGeneratedVideoRecords } from "./files-library-items"
+import {
+  listKeptSourceIdsForSessions,
+  preserveGeneratedVideoRecords,
+  type KeptSessionSources,
+} from "./files-library-items"
+import {
+  artifactSourceTables,
+  deleteArtifactSourcesInTransaction,
+  installedArtifactSources,
+  loadedArtifactSources,
+} from "./document-sources"
+import { isLibraryItemKept, libraryItemKey } from "./files-library-types"
 import { clearTemporarySessionAssets } from "./session-assets"
 import { clearDraft } from "./chat-drafts"
 import { removeSessionProjections, searchProjectionStores } from "./chat-search-text"
@@ -47,7 +64,8 @@ import {
   type SidecarEngine,
 } from "@/lib/chat/engine-session"
 import { markSessionRemoved } from "@/lib/chat/search/indexer"
-import { revokeClaimsForDeletedSession } from "@/lib/memory/lifecycle/claim-deletion-closure"
+import { finishMemoryRevocation } from "@/lib/memory/lifecycle/claim-deletion-closure"
+import { revokeSessionMemoryInTransaction, sessionMemoryDeletionTables } from "./memory-governance"
 import { publishTranscriptRevision } from "@/lib/chat/transcript/revision-events"
 import { runSessionReleaseHooks } from "./session-release-hooks"
 import {
@@ -72,6 +90,11 @@ import { isTauri } from "@/lib/platform/detect"
 import { publishChatLifecycleEvent } from "@/lib/chat/lifecycle-events"
 import { sameTaskWorkspaceOrigin } from "@/lib/task-workspace/origin"
 import { newRowId } from "./row-id"
+import {
+  attachedLifecycleOwner,
+  selectAutoArchiveCandidates,
+  type AutoArchiveClaim,
+} from "@/lib/chat/auto-archive"
 
 export interface SessionPersistenceScope {
   db: ReturnType<typeof getDb>
@@ -331,7 +354,8 @@ export async function getSessionsByIds(ids: readonly string[]): Promise<ChatSess
 export async function createSession(
   partial?: Partial<Omit<ChatSession, "id" | "createdAt" | "updatedAt" | "workingSet">>,
   scope?: SessionPersistenceScope,
-  creation?: { id: string }
+  creation?:
+    { id: string; initialMessage?: UIMessage } | { id?: undefined; initialMessage: UIMessage }
 ): Promise<ChatSession> {
   scope?.assertActive()
   await waitForModelSelection(null)
@@ -504,20 +528,39 @@ export async function createSession(
   // up in the transaction that writes, so the second takes the first's
   // conversation instead of opening another.
   let threadHolder: ChatSession | undefined
+  const initial = creation?.initialMessage
+  const prepared = initial
+    ? await prepareMessageDelta(session.id, { upserts: [initial], requireSession: true, scope })
+    : undefined
+  scope?.assertActive()
   const write = async () => {
     if (session.integrationThreadKey) {
       threadHolder = await findIntegrationSession(session.integrationThreadKey, db)
       if (threadHolder) return
     }
     await (creation ? db.sessions.add(session) : db.sessions.put(session))
+    if (prepared && initial) {
+      await commitMessageDelta(session.id, prepared)
+      const message = await db.messages.get(initial.id)
+      if (!message) throw new Error("The initial message was not stored")
+      await stampSessionLastMessage(session.id, message, { scope })
+      Object.assign(session, await db.sessions.get(session.id))
+      scope?.assertActive()
+    }
   }
-  if (canJoinProjects(db)) {
-    await db.transaction("rw", [db.sessions, db.projects], async () => {
+  const includeProjects = canJoinProjects(db)
+  if (includeProjects || prepared) {
+    const tables = [
+      db.sessions,
+      ...(includeProjects ? [db.projects] : []),
+      ...(prepared ? [db.messages, db.messageMediaRefs] : []),
+    ]
+    await db.transaction("rw", tables, async () => {
       // A removal that moved this workspace's contents and then stopped keeps
       // the row until it is retried, and the retry does not look at contents
       // again. Read under the same lock that records the move, so a
       // conversation asked for by its old id lands where the others went (W08).
-      const owner = await db.projects.get(projectId)
+      const owner = includeProjects ? await db.projects.get(projectId) : undefined
       if (projectContentsRemoved(owner)) {
         rehomeRemovedSession(session, DEFAULT_PROJECT_ID)
       }
@@ -891,7 +934,10 @@ export async function acknowledgeImportDivergence(id: string): Promise<void> {
 async function listOwnedAttachedDescendantIds(
   db: ReturnType<typeof getDb>,
   rootIds: readonly string[],
-  { includeSideChats = false }: { includeSideChats?: boolean } = {}
+  {
+    includeSideChats = false,
+    attachedRows,
+  }: { includeSideChats?: boolean; attachedRows?: ChatSession[] } = {}
 ): Promise<string[]> {
   const uniqueRootIds = [...new Set(rootIds)]
   const existingRoots = (await db.sessions.bulkGet(uniqueRootIds)).flatMap((row) =>
@@ -913,14 +959,10 @@ async function listOwnedAttachedDescendantIds(
       : []
     const next: string[] = []
     for (const child of children) {
-      if (
-        seen.has(child.id) ||
-        !child.parentSessionId ||
-        child.attachedChild?.parentSessionId !== child.parentSessionId ||
-        child.attachedChild?.lifecycleOwnerSessionId !== child.parentSessionId
-      ) {
+      if (seen.has(child.id) || !attachedLifecycleOwner(child)) {
         continue
       }
+      attachedRows?.push(child)
       seen.add(child.id)
       descendants.push(child.id)
       next.push(child.id)
@@ -992,6 +1034,7 @@ export async function unarchiveSession(id: string, scope?: SessionPersistenceSco
     .where("id")
     .equals(id)
     .modify((s) => {
+      if (s.archivedAt != null) stampOrganizationalWrite(s, Math.max(Date.now(), s.updatedAt + 1))
       delete s.archivedAt
     })
 }
@@ -999,18 +1042,49 @@ export async function unarchiveSession(id: string, scope?: SessionPersistenceSco
 /** Archive many sessions in a single transaction. Missing ids are skipped. */
 export async function bulkArchiveSessions(
   ids: readonly string[],
-  scope?: SessionPersistenceScope
-): Promise<void> {
+  scope?: SessionPersistenceScope,
+  claim?: AutoArchiveClaim
+): Promise<string[]> {
   scope?.assertActive()
-  if (ids.length === 0) return
+  if (ids.length === 0) return []
   const now = Date.now()
   const db = scope?.db ?? getDb()
-  await db.transaction("rw", db.sessions, async () => {
-    await assertSessionsWritable(db, ids, "metadata")
+  const tables = claim
+    ? [db.sessions, db.executionRuns, db.workSubmissions, db.hostStateChannels]
+    : [db.sessions]
+  return db.transaction("rw", tables, async () => {
+    const roots = (await db.sessions.bulkGet([...new Set(ids)])).filter(
+      (row): row is ChatSession => row !== undefined
+    )
+    let selected = roots
+    if (claim) {
+      claim.assertActive()
+      const attachedRows: ChatSession[] = []
+      await listOwnedAttachedDescendantIds(db, ids, { attachedRows })
+      const eligible = new Set(
+        selectAutoArchiveCandidates([...roots, ...attachedRows], await claim.selection())
+      )
+      selected = roots.filter((row) => {
+        const observed = claim.versions.get(row.id)
+        return (
+          eligible.has(row.id) &&
+          observed &&
+          observed.createdAt === row.createdAt &&
+          observed.updatedAt === row.updatedAt &&
+          observed.lastMessageAt === row.lastMessageAt
+        )
+      })
+    }
+    if (!selected.length) return []
+    const selectedIds = selected.map((row) => row.id)
+    for (const row of selected) assertSessionWritable(row, "metadata")
     scope?.assertActive()
-    for (const id of ids) await db.sessions.update(id, { archivedAt: now })
-    await closeOwnedAttachedDescendants(db, ids, now)
+    claim?.assertActive()
+    await db.sessions.where("id").anyOf(selectedIds).modify({ archivedAt: now })
+    await closeOwnedAttachedDescendants(db, selectedIds, now)
     scope?.assertActive()
+    claim?.assertActive()
+    return selectedIds
   })
 }
 
@@ -1035,6 +1109,7 @@ export async function bulkUnarchiveSessions(
     .where("id")
     .anyOf(ids as string[])
     .modify((s) => {
+      if (s.archivedAt != null) stampOrganizationalWrite(s, Math.max(Date.now(), s.updatedAt + 1))
       delete s.archivedAt
     })
 }
@@ -1238,54 +1313,62 @@ export async function deleteSession(id: string, scope?: SessionPersistenceScope)
   await bulkDeleteSessions([id], scope)
 }
 
-/**
- * Best-effort purge of localStorage-backed per-session store state.
- *
- * The cascade above drops the session's Dexie rows, but artifacts live in a
- * persisted Zustand store rather than in Dexie — so deleting a conversation
- * left its artifacts, versions and open tabs resident until the 200-artifact
- * LRU cap happened to evict them. `clearSessionData` was written and tested for
- * exactly this and had no caller on any path.
- *
- * Mirrors `purgeStoreBuckets` in `lib/db/project-scope.ts`, which wires the
- * sibling `purgeProject` the same way: a dynamic import so `lib/db` keeps no
- * static dependency on the store layer, an optional call, and never throws — a
- * store that is absent (SSR / tests) must not block session deletion.
- *
- * Placed here rather than at the call sites because deletion arrives by three
- * routes — the chat UI (`hooks/chat/use-sessions.ts`), the plugin API
- * (`lib/plugin/api/session-api.ts` via `stores/chat/session-store.ts`), and
- * direct callers — and all three converge on this module.
- */
-async function purgeSessionStoreBuckets(
-  sessionId: string,
-  scope?: SessionPersistenceScope
-): Promise<void> {
-  scope?.assertActive()
-  let useArtifactStore:
-    typeof import("@/stores/artifact/artifact-store").useArtifactStore | undefined
+type SessionArtifactStore = typeof import("@/stores/artifact/artifact-store").useArtifactStore
+
+async function loadSessionArtifactStore(): Promise<SessionArtifactStore | undefined> {
   try {
-    const artifactStoreModule = await import("@/stores/artifact/artifact-store")
-    useArtifactStore = artifactStoreModule.useArtifactStore
+    return (await import("@/stores/artifact/artifact-store")).useArtifactStore
   } catch {
     // Store module absent in SSR/minimal test runtimes — non-fatal.
-    return
+    return undefined
   }
-  scope?.assertActive()
-  // Artifacts and canvas documents the Files page keeps (ADR-0200) outlive
-  // their conversation. A failed lookup keeps nothing rather than blocking
-  // deletion: the item then goes with its session, as before Files existed.
-  let keep: { artifactIds: Set<string>; canvasIds: Set<string> } | undefined
-  try {
-    const { listKeptSourceIdsForSession } = await import("./files-library-items")
-    scope?.assertActive()
-    keep = await listKeptSourceIdsForSession(sessionId)
-  } catch (error) {
-    loggers.store.warn("files keep lookup failed", { sessionId, error: String(error) })
+}
+
+async function deleteSessionArtifacts(
+  db: ReturnType<typeof getDb>,
+  sessionIds: string[],
+  scope?: SessionPersistenceScope
+): Promise<Map<string, KeptSessionSources>> {
+  const kept = await listKeptSourceIdsForSessions(db, sessionIds)
+  const sources = new Map<string, string>()
+  await db.artifacts
+    .where("sessionId")
+    .anyOf(sessionIds)
+    .eachKey((key, cursor) => {
+      sources.set(cursor.primaryKey, key as string)
+    })
+  // Pending first writes need a keep decision too. Only the index can authorize a durable delete.
+  const durable = new Set(sources.keys())
+  for (const [id, { sessionId }] of Object.entries(loadedArtifactSources())) {
+    if (kept.has(sessionId) && !durable.has(id)) sources.set(id, sessionId)
   }
-  scope?.assertActive()
+  if (!sources.size) return kept
+  const ids = [...sources.keys()]
+  const files = await db.libraryItems.bulkGet(ids.map((id) => libraryItemKey("artifact", id)))
+  const installed = await installedArtifactSources(db, ids)
+  const removed: string[] = []
+  ids.forEach((id, i) => {
+    const sessionId = sources.get(id)!
+    const file = files[i]
+    if (
+      (file && isLibraryItemKept(file)) ||
+      installed.has(id) ||
+      (scope?.allowsCleanupRow && !scope.allowsCleanupRow("artifacts", { id, sessionId }))
+    ) {
+      kept.get(sessionId)!.artifactIds.add(id)
+    } else if (durable.has(id)) removed.push(id)
+  })
+  await deleteArtifactSourcesInTransaction(db, removed)
+  return kept
+}
+
+function purgeSessionStoreBuckets(
+  store: SessionArtifactStore | undefined,
+  sessionId: string,
+  keep: KeptSessionSources
+): void {
   try {
-    useArtifactStore.getState().clearSessionData?.(sessionId, keep)
+    store?.getState().clearSessionData(sessionId, keep)
   } catch (error) {
     loggers.store.warn("session artifact cleanup failed", {
       sessionId,
@@ -1441,12 +1524,18 @@ export async function bulkDeleteSessions(
  */
 export async function prepareBulkDeleteSessions(
   ids: readonly string[],
-  scope?: SessionPersistenceScope,
+  providedScope?: SessionPersistenceScope,
   options?: SessionDeletionOptions
 ) {
-  scope?.assertActive()
+  const active = captureDatabaseScope()
+  const scope: SessionPersistenceScope = providedScope ?? {
+    db: getDb(),
+    assertActive: active.assertActive,
+  }
+  scope.assertActive()
   if (ids.length === 0) return null
-  const db = scope?.db ?? getDb()
+  const { db } = scope
+  const ownsRuntime = () => active.databaseName === db.name && active.isActive()
   const requestedIds = options
     ? await eligibleDeletionIds(db, [...new Set(ids)], options)
     : [...new Set(ids)]
@@ -1459,19 +1548,19 @@ export async function prepareBulkDeleteSessions(
       ...(await listOwnedAttachedDescendantIds(db, requestedIds, { includeSideChats: true })),
     ]),
   ]
-  scope?.assertActive()
+  scope.assertActive()
   await assertSessionsWritable(db, cleanupIds, "delete")
-  scope?.assertActive()
+  scope.assertActive()
   const cleanupRows = await db.sessions.bulkGet(cleanupIds)
-  scope?.assertActive()
-  if (scope?.assertSessionsDeletable) await scope.assertSessionsDeletable(cleanupIds)
+  scope.assertActive()
+  if (scope.assertSessionsDeletable) await scope.assertSessionsDeletable(cleanupIds)
   // Desktop-source rows retain their external links in the deletion journal.
   // Native evidence and tasks must survive a rejected or rolled-back Dexie delete.
   await cleanupManagedExternalAgentSessions(
     cleanupRows.filter((row) => !row?.deliverySourceHosts?.length),
     scope
   )
-  scope?.assertActive()
+  scope.assertActive()
   // Desktop folder deletion only moves files into .trash; there is no trash
   // purge operation. Permanent conversation deletion is the subject's final
   // release boundary, including sessions converted into projects. Release
@@ -1483,21 +1572,23 @@ export async function prepareBulkDeleteSessions(
     ])
     for (const row of cleanupRows) {
       if (!row) continue
-      scope?.assertActive()
-      if (scope?.assertSessionsDeletable) await scope.assertSessionsDeletable([row.id])
+      scope.assertActive()
+      if (scope.assertSessionsDeletable) await scope.assertSessionsDeletable([row.id])
       await runWorkspaceUserAction("task_workspace_port_lease_subject_release", () => {
-        scope?.assertActive()
+        scope.assertActive()
         return releaseSubjectPortLeases({ kind: "desktop-session", key: row.id })
       })
     }
-    scope?.assertActive()
+    scope.assertActive()
   }
   const { prepareManagedDesktopSessionDeletion, deleteManagedDesktopRunProjections } =
     await import("@/lib/automation/managed-desktop-result-deletion")
   const desktopDeletion = await prepareManagedDesktopSessionDeletion(db, cleanupRows, () =>
-    scope?.assertActive()
+    scope.assertActive()
   )
   let deletedIds: string[] = []
+  let affectedClaims: string[] = []
+  let keptSources: Map<string, KeptSessionSources>
   let scheduledTaskIds: string[] = []
   const orphanCandidates = new Set<string>()
   const sessionAssetOrphans = new Set<string>()
@@ -1522,6 +1613,8 @@ export async function prepareBulkDeleteSessions(
     db.syncTombstones,
     db.mediaGenerationJobs,
     db.libraryItems,
+    ...artifactSourceTables(db, "purge"),
+    ...sessionMemoryDeletionTables(db),
     db.managedDesktopDeletionOutbox,
     db.executionRuns,
     db.executionRunEvents,
@@ -1530,7 +1623,7 @@ export async function prepareBulkDeleteSessions(
     db.runResultSummaries,
     db.notificationProjectionWork,
     ...searchProjectionStores(db),
-    ...(scope?.assertSessionsDeletable ? [db.hostStateChannels] : []),
+    ...(scope.assertSessionsDeletable ? [db.hostStateChannels] : []),
   ]
   return {
     db,
@@ -1546,16 +1639,16 @@ export async function prepareBulkDeleteSessions(
         tables.some((table) => !transaction.storeNames.includes(table.name))
       )
         throw new Error("session_deletion_transaction_scope_mismatch")
-      scope?.assertActive()
+      scope.assertActive()
       const at = Date.now()
       deletedIds = await eligibleDeletionIds(db, requestedIds, options)
       if (deletedIds.length === 0) return
-      await assertSessionsWritable(db, deletedIds, "delete")
       const attachedDescendants = await listOwnedAttachedDescendantIds(db, deletedIds, {
         includeSideChats: true,
       })
       deletedIds = [...new Set([...deletedIds, ...attachedDescendants])]
-      if (scope?.assertSessionsDeletable) await scope.assertSessionsDeletable(deletedIds)
+      await assertSessionsWritable(db, deletedIds, "delete")
+      if (scope.assertSessionsDeletable) await scope.assertSessionsDeletable(deletedIds)
       await desktopDeletion.commitInsideTransaction(deletedIds)
       await deleteManagedDesktopRunProjections(db, deletedIds)
       const doomedIds = new Set(deletedIds)
@@ -1578,7 +1671,7 @@ export async function prepareBulkDeleteSessions(
       await recordTombstones("messages", messageIds, at, undefined, db)
       await recordTombstones("sessionState", deletedIds, at, undefined, db)
       await recordTombstones("goals", goalIds, at, undefined, db)
-      scope?.assertActive()
+      scope.assertActive()
       if (goalIds.length > 0) {
         await db.chatGoalEvents.where("goalId").anyOf(goalIds).delete()
         await db.chatGoals.bulkDelete(goalIds)
@@ -1621,6 +1714,7 @@ export async function prepareBulkDeleteSessions(
         }
       }
 
+      keptSources = await deleteSessionArtifacts(db, deletedIds, scope)
       // A generated video kept in Files keeps what its job recorded; read
       // before the refs and jobs below go.
       await preserveGeneratedVideoRecords(db, deletedIds)
@@ -1645,19 +1739,20 @@ export async function prepareBulkDeleteSessions(
       // them took the spend out of the project budget but not the global
       // rollup, and a rebuild then took it out of that too.
       await db.messages.where("sessionId").anyOf(deletedIds).delete()
+      affectedClaims = await revokeSessionMemoryInTransaction(deletedIds, scope, at)
       await db.sessions.bulkDelete(deletedIds)
       await removeSessionProjections(db, deletedIds)
       await db.sessionPeerMessages
         .filter(
           (row) =>
             (doomedIds.has(row.senderSessionId) || doomedIds.has(row.receiverSessionId)) &&
-            (scope?.allowsCleanupRow?.("sessionPeerMessages", row) ?? true)
+            (scope.allowsCleanupRow?.("sessionPeerMessages", row) ?? true)
         )
         .delete()
       // Video jobs a conversation started (ADR-0205); their video is one of
       // the session assets released above.
       await db.mediaGenerationJobs.where("sessionId").anyOf(deletedIds).delete()
-      scope?.assertActive()
+      scope.assertActive()
     },
     async finish(committed: boolean): Promise<void> {
       if (!committed) {
@@ -1665,15 +1760,20 @@ export async function prepareBulkDeleteSessions(
         return
       }
       // A failed external acknowledgment cannot roll a committed conversation back.
-      for (const sessionId of deletedIds)
-        publishChatLifecycleEvent({ type: "session-deleted", sessionId }, Dexie.currentTransaction)
+      clearTemporarySessionAssets(options ? deletedIds : cleanupIds, { db })
+      if (ownsRuntime()) {
+        for (const sessionId of deletedIds)
+          publishChatLifecycleEvent(
+            { type: "session-deleted", sessionId },
+            Dexie.currentTransaction
+          )
+      }
       await desktopDeletion.finish(true).catch(() => undefined)
-      scope?.assertActive()
       if (orphanCandidates.size > 0) {
         try {
           // Shared media survives the indexed reference re-check; recent uploads
           // retain the collector's grace period. A failed GC cannot undo a delete.
-          await collectUnreferencedMessageMedia(orphanCandidates)
+          await collectUnreferencedMessageMedia(orphanCandidates, { db })
         } catch (error) {
           loggers.store.warn("session media cleanup failed", {
             sessionIds: deletedIds,
@@ -1681,10 +1781,13 @@ export async function prepareBulkDeleteSessions(
           })
         }
       }
-      scope?.assertActive()
-      clearTemporarySessionAssets(options ? deletedIds : cleanupIds)
+      if (ownsRuntime()) await finishMemoryRevocation(affectedClaims, scope)
+      if (!ownsRuntime()) return
+      scope.assertActive()
       await cleanupScheduledLoopTasks(scheduledTaskIds, scope)
-      scope?.assertActive()
+      scope.assertActive()
+      const artifactStore = await loadSessionArtifactStore()
+      scope.assertActive()
       const sandboxReleaseErrors: unknown[] = []
       for (const id of deletedIds) {
         try {
@@ -1692,7 +1795,7 @@ export async function prepareBulkDeleteSessions(
         } catch (error) {
           sandboxReleaseErrors.push(error)
         }
-        scope?.assertActive()
+        scope.assertActive()
         invalidatePersistSnapshot(id)
         markSessionRemoved(id)
         try {
@@ -1705,14 +1808,8 @@ export async function prepareBulkDeleteSessions(
             error: String(error),
           })
         }
-        // Post-commit, alongside the other derived-view cleanups. Every citation
-        // captured in this conversation now points at nothing, so the claims that
-        // rested on it must stop being injected; the arithmetic that follows runs
-        // on the job worker.
-        scope?.assertActive()
-        await revokeClaimsForDeletedSession(id, ...(scope ? ([scope] as const) : []))
-        scope?.assertActive()
-        await purgeSessionStoreBuckets(id, scope)
+        scope.assertActive()
+        purgeSessionStoreBuckets(artifactStore, id, keptSources.get(id)!)
       }
       if (sandboxReleaseErrors.length > 0) {
         // The transaction already committed — the sessions ARE deleted. Rejecting

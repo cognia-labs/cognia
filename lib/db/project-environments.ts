@@ -32,6 +32,7 @@ import type {
 } from "@cognia/plugin-contract/types/project-environment"
 import Dexie from "dexie"
 import { getDb } from "./schema"
+import { storedEnvironmentChoice } from "./environment-ownership-upgrade"
 import { nextSyncStampInDb, recordTombstones } from "./tombstones"
 
 /** A write that cannot be done as asked, whoever asked: the message says why. */
@@ -352,7 +353,9 @@ export async function contextEnvironment(
   context: SessionExecutionContext | undefined
 ): Promise<ChosenEnvironment> {
   const projectId = environmentWorkspaceOf(context)
-  return projectId ? chosenEnvironment(projectId, context?.environment) : { kind: "none" }
+  return projectId
+    ? chosenEnvironment(projectId, storedEnvironmentChoice(context))
+    : { kind: "none" }
 }
 
 const MAX_RUNS_PER_ENVIRONMENT = 100

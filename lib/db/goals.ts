@@ -19,10 +19,11 @@ import type {
   GoalEvent,
   GoalEventKind,
   GoalEventPayload,
+  GoalCreatedRisk,
   GoalStatus,
 } from "@cognia/plugin-contract/types/goal"
 import { isTerminalGoalStatus } from "@cognia/plugin-contract/types/goal"
-import { getDb, withDbReopenRetry } from "./schema"
+import { captureDatabaseScope, getDb, withDbReopenRetry } from "./schema"
 import { nextSyncStampInDb, recordTombstones } from "./tombstones"
 import { DEFAULT_PROJECT_ID, resolveSessionProjectId } from "./project-scope"
 import { getSettings } from "./settings"
@@ -85,6 +86,10 @@ export async function getActiveGoalForSession(sessionId: string): Promise<Goal |
 /** Same as `getActiveGoalForSession` but matches "active" OR "paused". */
 export async function getOpenGoalForSession(sessionId: string): Promise<Goal | undefined> {
   const db = getDb()
+  return findOpenGoal(db, sessionId)
+}
+
+async function findOpenGoal(db: ReturnType<typeof getDb>, sessionId: string) {
   const active = await db.chatGoals
     .where("[sessionId+status]")
     .equals([sessionId, "active"])
@@ -221,11 +226,84 @@ export interface GoalUpdatePatch {
  */
 export async function updateGoal(id: string, patch: GoalUpdatePatch): Promise<void> {
   const now = Date.now()
-  const next: Partial<Goal> = { ...patch }
-  if (patch.status && isTerminalGoalStatus(patch.status) && patch.endedAt == null) {
-    next.endedAt = now
-  }
+  const next = goalUpdateFields(patch, now)
   await stampGoalWrite(now, (db, updatedAt) => db.chatGoals.update(id, { ...next, updatedAt }))
+}
+
+function goalUpdateFields(patch: GoalUpdatePatch, now: number): GoalUpdatePatch {
+  return patch.status && isTerminalGoalStatus(patch.status) && patch.endedAt == null
+    ? { ...patch, endedAt: now }
+    : patch
+}
+
+type GoalTransition = {
+  patch: GoalUpdatePatch & { status: GoalStatus }
+  event: GoalEventPayload
+}
+
+async function applyTransition(
+  db: ReturnType<typeof getDb>,
+  current: Goal,
+  { patch, event }: GoalTransition
+): Promise<Goal> {
+  const now = Date.now()
+  const updatedAt = await nextSyncStampInDb(db, "goals", now)
+  const goal = { ...current, ...goalUpdateFields(patch, now), updatedAt }
+  await db.chatGoals.put(goal)
+  await appendEventInTransaction(db, { goalId: current.id, kind: event.kind, payload: event })
+  return goal
+}
+
+/** Decide from the row locked for writing. Only a committed transition owns its notification. */
+export async function transitionOpenGoal(
+  id: string,
+  decide: (current: Goal) => GoalTransition | undefined
+): Promise<{ goal: Goal | null; changed: boolean }> {
+  const db = getDb()
+  return db.transaction("rw", db.chatGoals, db.chatGoalEvents, db.syncTombstones, async () => {
+    const current = await db.chatGoals.get(id)
+    if (!current || isTerminalGoalStatus(current.status))
+      return { goal: current ?? null, changed: false }
+    const transition = decide(current)
+    return transition
+      ? { goal: await applyTransition(db, current, transition), changed: true }
+      : { goal: current, changed: false }
+  })
+}
+
+export function userStoppedTransition(): GoalTransition {
+  return {
+    patch: { status: "stopped", generationId: crypto.randomUUID() },
+    event: { kind: "user_stopped" },
+  }
+}
+
+export async function replaceOpenGoal(input: GoalCreateInput, risk?: GoalCreatedRisk) {
+  const scope = captureDatabaseScope()
+  const projectId = await resolveSessionProjectId(input.sessionId, input.projectId)
+  scope.assertActive()
+  const db = getDb()
+  return db.transaction("rw", db.chatGoals, db.chatGoalEvents, db.syncTombstones, async () => {
+    const current = await findOpenGoal(db, input.sessionId)
+    const replaced = current
+      ? await applyTransition(db, current, userStoppedTransition())
+      : undefined
+    const now = Date.now()
+    const updatedAt = await nextSyncStampInDb(db, "goals", now)
+    const row: Goal = { ...input, projectId, createdAt: now, updatedAt }
+    await db.chatGoals.add(row)
+    await appendEventInTransaction(db, {
+      goalId: row.id,
+      kind: "goal_created",
+      payload: {
+        kind: "goal_created",
+        safeObjective: row.safeObjective,
+        config: row.config,
+        ...(risk ? { risk } : {}),
+      },
+    })
+    return { row, replaced }
+  })
 }
 
 /**
@@ -300,30 +378,33 @@ export interface AppendEventInput {
  * sent, or stamped by a clock that was set back, would never cross.
  */
 export async function appendGoalEvent(input: AppendEventInput): Promise<GoalEvent> {
-  let row: GoalEvent | undefined
-  await withDbReopenRetry(() => {
+  return withDbReopenRetry(() => {
     const db = getDb()
-    return db.transaction("rw", db.chatGoalEvents, () =>
-      db.chatGoalEvents
-        .orderBy("ts")
-        .lastKey()
-        .then((newest) => {
-          const ts = input.ts ?? Math.max(Date.now(), Number(newest ?? -1) + 1)
-          row = {
-            id: input.id ?? crypto.randomUUID(),
-            goalId: input.goalId,
-            kind: input.kind,
-            ts,
-            payload: input.payload,
-          }
-          return db.chatGoalEvents
-            .put(row)
-            .then(() => pruneEventsForGoal(input.goalId, EVENTS_PER_GOAL_CAP, db))
-        })
-    )
+    return db.transaction("rw", db.chatGoalEvents, () => appendEventInTransaction(db, input))
   })
-  if (!row) throw new Error("Failed to append goal event")
-  return row
+}
+
+function appendEventInTransaction(
+  db: ReturnType<typeof getDb>,
+  input: AppendEventInput
+): Promise<GoalEvent> {
+  return db.chatGoalEvents
+    .orderBy("ts")
+    .lastKey()
+    .then((newest) => {
+      const ts = input.ts ?? Math.max(Date.now(), Number(newest ?? -1) + 1)
+      const row: GoalEvent = {
+        id: input.id ?? crypto.randomUUID(),
+        goalId: input.goalId,
+        kind: input.kind,
+        ts,
+        payload: input.payload,
+      }
+      return db.chatGoalEvents
+        .put(row)
+        .then(() => pruneEventsForGoal(input.goalId, EVENTS_PER_GOAL_CAP, db))
+        .then(() => row)
+    })
 }
 
 /**

@@ -33,7 +33,7 @@ import {
   scrubDeletedMemorySourcesFromMessages,
 } from "./messages"
 import Dexie from "dexie"
-import { getDb } from "./schema"
+import { CogniaDB, getDb } from "./schema"
 import { policyForTable } from "@/lib/data-governance/table-catalog"
 import { type7Percentile } from "@/lib/perf/comparison"
 import { HISTORY_PREVIEW_TAIL } from "@/lib/chat/history-preview"
@@ -48,6 +48,8 @@ import {
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
 import { putSessionAsset, getSessionAsset, persistMessageSessionAssets } from "./session-assets"
 import * as revisionEvents from "@/lib/chat/transcript/revision-events"
+import * as memoryGovernance from "./memory-governance"
+import { finishMemoryRevocation } from "@/lib/memory/lifecycle/claim-deletion-closure"
 
 it("canonicalizes malformed IM history without replaying historical media payloads", () => {
   const row = {
@@ -116,12 +118,20 @@ jest.mock("./schema", () => {
 
 jest.setTimeout(30_000)
 
-const mockRevokeForMessages = jest.fn()
-const mockRevokeForSession = jest.fn()
-jest.mock("@/lib/memory/lifecycle/claim-deletion-closure", () => ({
-  revokeClaimsForDeletedMessages: (...a: unknown[]) => mockRevokeForMessages(...a),
-  revokeClaimsForDeletedSession: (...a: unknown[]) => mockRevokeForSession(...a),
-}))
+jest.mock("./memory-governance", () => {
+  const actual = jest.requireActual<typeof import("./memory-governance")>("./memory-governance")
+  return {
+    ...actual,
+    revokeMemoryEvidenceForMessages: jest.fn(actual.revokeMemoryEvidenceForMessages),
+  }
+})
+
+jest.mock("@/lib/memory/lifecycle/claim-deletion-closure", () => {
+  const actual = jest.requireActual<typeof import("@/lib/memory/lifecycle/claim-deletion-closure")>(
+    "@/lib/memory/lifecycle/claim-deletion-closure"
+  )
+  return { ...actual, finishMemoryRevocation: jest.fn(actual.finishMemoryRevocation) }
+})
 
 async function putSession(id: string, projectId = "proj-A"): Promise<void> {
   await getDb().sessions.put({
@@ -769,6 +779,70 @@ describe("persistMessages + listMessages", () => {
         expect((await getDb().messages.get("invalid-delta"))?.createdAt).toBe(10_000)
       } finally {
         clock.mockRestore()
+      }
+    }
+  )
+
+  it.each(["transaction", "revocation"])(
+    "collects transcript media after reopening during %s",
+    async (stage) => {
+      const db = getDb()
+      const sessionId = "s-media-reopen"
+      const messageId = "media-reopen"
+      const hash = "released-on-retry"
+      await putSession(sessionId)
+      await db.messageMedia.put({
+        hash,
+        mediaType: "image/png",
+        width: 1,
+        height: 1,
+        blob: new Blob(["x"], { type: "image/png" }),
+        byteSize: 1,
+        createdAt: 0,
+        lastUsedAt: 0,
+      })
+      await db.messages.put({
+        id: messageId,
+        sessionId,
+        role: "user",
+        parts: [{ type: "file", url: `cognia-media:${hash}`, mediaType: "image/png" }],
+        createdAt: 1,
+      } as never)
+      await db.messageMediaRefs.put({ messageId, sessionId, hash })
+      const reopened = new CogniaDB(db.name)
+      await reopened.open()
+      const mockDb = jest.mocked(getDb)
+      const switchConnection = () => {
+        db.close()
+        mockDb.mockReturnValue(reopened)
+      }
+      const transaction = jest.spyOn(db, "transaction")
+      if (stage === "transaction") {
+        transaction.mockImplementationOnce(() => {
+          switchConnection()
+          throw Object.assign(new Error("Database closed"), { name: "DatabaseClosedError" })
+        })
+      } else {
+        jest.mocked(finishMemoryRevocation).mockImplementationOnce(async () => switchConnection())
+      }
+      const publish = jest.spyOn(revisionEvents, "publishTranscriptRevision").mockResolvedValue()
+      publish.mockClear()
+      try {
+        await expect(
+          replaceSessionTranscript(sessionId, [], { deleteIds: [messageId] })
+        ).resolves.toBeUndefined()
+        expect(transaction).toHaveBeenCalledTimes(1)
+        expect(publish).toHaveBeenCalledTimes(1)
+        expect(publish.mock.calls[0]![0]).toBe(sessionId)
+        expect(await reopened.messages.get(messageId)).toBeUndefined()
+        expect(await reopened.messageMediaRefs.where("hash").equals(hash).count()).toBe(0)
+        expect(await reopened.messageMedia.get(hash)).toBeUndefined()
+      } finally {
+        publish.mockRestore()
+        transaction.mockRestore()
+        mockDb.mockImplementation(jest.requireActual("./schema").getDb)
+        reopened.close()
+        await db.open()
       }
     }
   )
@@ -2081,10 +2155,178 @@ describe("listRecentMessages", () => {
 })
 
 describe("deletion publishes what it removed, for the memory closure", () => {
+  const revokeCitations = jest.mocked(memoryGovernance.revokeMemoryEvidenceForMessages)
   beforeEach(() => {
-    mockRevokeForMessages.mockReset().mockResolvedValue(0)
-    mockRevokeForSession.mockReset().mockResolvedValue(0)
+    revokeCitations.mockClear()
+    jest.mocked(finishMemoryRevocation).mockClear()
   })
+
+  it.each(["replace", "delta"] as const)(
+    "rejects %s queued before reactivating the same database",
+    async (operation) => {
+      const sessionId = "queued-replace"
+      await putSession(sessionId)
+      await persistMessages(sessionId, [msg("keep", "user", "remain")])
+      const { activateAccountDatabase, clearAccountDatabaseSelection } = await import("./schema")
+      const action =
+        operation === "replace"
+          ? replaceSessionTranscript(sessionId, [], { deleteIds: ["keep"] })
+          : commitMessageDelta(sessionId, { deleteIds: ["keep"] })
+      activateAccountDatabase("queued-shift", "web-standalone")
+      clearAccountDatabaseSelection()
+      await expect(action).rejects.toThrow(/scope changed/i)
+      expect(await getDb().messages.get("keep")).toMatchObject({ sessionId })
+    }
+  )
+
+  it("keeps trailing streams from two activations in separate queues", async () => {
+    const sessionId = "stream-activation"
+    await putSession(sessionId)
+    const { activateAccountDatabase, clearAccountDatabaseSelection } = await import("./schema")
+    const first = persistStreamingMessages(sessionId, [msg("old", "assistant", "old")])
+    const result = first.catch((error: unknown) => error)
+    activateAccountDatabase("stream-shift", "web-standalone")
+    clearAccountDatabaseSelection()
+    const second = persistStreamingMessages(sessionId, [msg("new", "assistant", "new")])
+    await second
+    expect(await result).toBeInstanceOf(Error)
+    expect(await getDb().messages.get("new")).toMatchObject({ sessionId })
+    expect(await getDb().messages.get("old")).toBeUndefined()
+  })
+
+  it.each(["clear", "truncate", "delete"] as const)(
+    "rejects %s queued under a previous activation of the same account",
+    async (operation) => {
+      const sessionId = "queued-mutation"
+      await putSession(sessionId)
+      await persistMessages(sessionId, [
+        msg("anchor", "user", "first"),
+        msg("keep-me", "assistant", "second"),
+      ])
+      const { activateAccountDatabase, clearAccountDatabaseSelection } = await import("./schema")
+      const request = jest.fn(async (_key: string, run: () => Promise<void>) => {
+        activateAccountDatabase("lock-switch", "web-standalone")
+        clearAccountDatabaseSelection()
+        return run()
+      })
+      const prior = Object.getOwnPropertyDescriptor(navigator, "locks")
+      Object.defineProperty(navigator, "locks", { configurable: true, value: { request } })
+      jest.mocked(revisionEvents.invalidateTranscriptRuntime).mockClear()
+      try {
+        const action =
+          operation === "clear"
+            ? clearMessages(sessionId)
+            : operation === "truncate"
+              ? truncateAfter(sessionId, "anchor")
+              : deleteStoredMessage("keep-me")
+        await expect(action).rejects.toThrow(/scope changed/i)
+        expect(request).toHaveBeenCalledTimes(1)
+        expect(revisionEvents.invalidateTranscriptRuntime).not.toHaveBeenCalled()
+        expect(await getDb().messages.get("keep-me")).toMatchObject({ sessionId })
+      } finally {
+        if (prior) Object.defineProperty(navigator, "locks", prior)
+        else Reflect.deleteProperty(navigator, "locks")
+      }
+    }
+  )
+
+  it("does not revoke a message reassigned before the delete transaction", async () => {
+    const sessionId = "first-session"
+    await putSession(sessionId)
+    await putSession("second-session")
+    await persistMessages(sessionId, [msg("moved", "user", "preserved")])
+    const db = getDb()
+    jest.mocked(revisionEvents.invalidateTranscriptRuntime).mockImplementationOnce(async () => {
+      await db.messages.update("moved", { sessionId: "second-session" })
+    })
+    await deleteStoredMessage("moved")
+    expect(await db.messages.get("moved")).toMatchObject({ sessionId: "second-session" })
+    expect(revokeCitations).not.toHaveBeenCalled()
+    expect(await db.syncTombstones.get(["messages", "moved"])).toBeUndefined()
+  })
+
+  it.each(["replace", "delta"] as const)(
+    "rolls back citation changes when %s fails after revocation",
+    async (operation) => {
+      const sessionId = "revocation-rollback"
+      const messageId = "rejected-delete"
+      const db = getDb()
+      await putSession(sessionId)
+      await persistMessages(sessionId, [msg(messageId, "user", "preserve")])
+      const evidence = await memoryGovernance.createMemoryEvidence({
+        kind: "message",
+        sourceId: messageId,
+        sessionId,
+        messageId,
+        contaminationState: "clean",
+        reviewed: false,
+      })
+      const failure = new Error("transcript storage failed")
+      const write = jest.spyOn(db.messages, "bulkDelete").mockRejectedValueOnce(failure)
+      try {
+        const action =
+          operation === "replace"
+            ? replaceSessionTranscript(sessionId, [], { deleteIds: [messageId] })
+            : commitMessageDelta(sessionId, { deleteIds: [messageId] })
+        await expect(action).rejects.toBe(failure)
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(await db.messages.get(messageId)).toMatchObject({ sessionId })
+        expect(await db.memoryEvidence.get(evidence.id)).toEqual(evidence)
+        expect(await db.syncTombstones.get(["messages", messageId])).toBeUndefined()
+        expect(finishMemoryRevocation).not.toHaveBeenCalled()
+      } finally {
+        write.mockRestore()
+      }
+    }
+  )
+
+  it.each(["replace", "delta"] as const)(
+    "does not revoke the next account's matching message after an asynchronous handoff (%s)",
+    async (operation) => {
+      const sessionId = "message-switch"
+      await putSession(sessionId)
+      await persistMessages(sessionId, [msg("same-id", "user", "only in A")])
+      const { activateAccountDatabase, clearAccountDatabaseSelection } = await import("./schema")
+      const { AccountContentCipher, activateAccountContentCipher } =
+        await import("@/lib/accounts/content-cipher")
+      const { createMemoryEvidence } = await import("./memory-governance")
+      const evidence = await createMemoryEvidence({
+        id: "other-account-claim",
+        kind: "message",
+        messageId: "same-id",
+        sessionId,
+        sourceId: "same-id",
+        contaminationState: "clean",
+        reviewed: false,
+      })
+      const dbName = getDb().name
+      const account = "claims-after-message-deletion"
+      const real = jest.requireActual<
+        typeof import("@/lib/memory/lifecycle/claim-deletion-closure")
+      >("@/lib/memory/lifecycle/claim-deletion-closure")
+      jest.mocked(finishMemoryRevocation).mockImplementationOnce(async (...args) => {
+        activateAccountDatabase(account, "web-standalone")
+        const next = getDb()
+        activateAccountContentCipher(
+          await AccountContentCipher.createForTesting(account, next.name)
+        )
+        await next.memoryEvidence.put(evidence)
+        return real.finishMemoryRevocation(...args)
+      })
+      try {
+        if (operation === "replace")
+          await replaceSessionTranscript(sessionId, [], { deleteIds: ["same-id"] })
+        else await commitMessageDelta(sessionId, { deleteIds: ["same-id"] })
+        expect(finishMemoryRevocation).toHaveBeenCalledTimes(1)
+        expect(await getDb().memoryEvidence.get(evidence.id)).toEqual(evidence)
+      } finally {
+        if (getDb().name !== dbName) await getDb().delete()
+        clearAccountDatabaseSelection()
+      }
+      expect(await getDb().messages.get("same-id")).toBeUndefined()
+      expect((await getDb().memoryEvidence.get(evidence.id))?.validationState).toBe("revoked")
+    }
+  )
 
   it("publishes the ids a truncate removed", async () => {
     // `truncateAfter` computed these ids and then discarded them, so a truncate
@@ -2097,32 +2339,116 @@ describe("deletion publishes what it removed, for the memory closure", () => {
       msg("cut2", "user", "third"),
     ])
     await truncateAfter("s-trunc", "keep")
-    expect(mockRevokeForMessages).toHaveBeenCalledTimes(1)
-    expect(new Set(mockRevokeForMessages.mock.calls[0]![0] as string[])).toEqual(
-      new Set(["cut1", "cut2"])
-    )
+    expect(revokeCitations).toHaveBeenCalledTimes(1)
+    expect(new Set(revokeCitations.mock.calls[0]![0])).toEqual(new Set(["cut1", "cut2"]))
   })
 
   it("publishes nothing when a truncate removed nothing", async () => {
     await putSession("s-trunc-noop")
     await persistMessages("s-trunc-noop", [msg("only", "user", "first")])
     await truncateAfter("s-trunc-noop", "only")
-    expect(mockRevokeForMessages).not.toHaveBeenCalled()
+    expect(revokeCitations).not.toHaveBeenCalled()
   })
 
   it("publishes the single id a message delete removed", async () => {
     await putSession("s-del")
     await persistMessages("s-del", [msg("gone", "user", "bye")])
     await deleteStoredMessage("gone")
-    expect(mockRevokeForMessages).toHaveBeenCalledWith(["gone"])
+    expect(revokeCitations).toHaveBeenCalledWith(["gone"], expect.any(Number), {
+      db: getDb(),
+      assertActive: expect.any(Function),
+    })
+  })
+
+  it.each(["delete", "truncate"] as const)(
+    "rolls back %s when citation storage fails",
+    async (operation) => {
+      const db = getDb()
+      const sessionId = "atomic-delete"
+      await putSession(sessionId)
+      await persistMessages(sessionId, [
+        msg("first", "user", "keep"),
+        msg("tail", "assistant", "needs atomic delete"),
+      ])
+      const { createMemoryEvidence } = await import("./memory-governance")
+      const evidence = await createMemoryEvidence({
+        sessionId,
+        messageId: "tail",
+        kind: "message",
+        sourceId: "tail",
+        contaminationState: "clean",
+        reviewed: false,
+      })
+      const remove = () =>
+        operation === "delete" ? deleteStoredMessage("tail") : truncateAfter(sessionId, "first")
+      const failure = new Error("evidence update refused")
+      const write = jest.spyOn(db.memoryEvidence, "bulkPut").mockRejectedValueOnce(failure)
+      try {
+        await expect(remove()).rejects.toBe(failure)
+        expect(await db.messages.get("tail")).toMatchObject({ sessionId })
+        expect(await db.memoryEvidence.get(evidence.id)).toEqual(evidence)
+        expect(await db.syncTombstones.get(["messages", "tail"])).toBeUndefined()
+      } finally {
+        write.mockRestore()
+      }
+      await remove()
+      expect(await db.messages.get("tail")).toBeUndefined()
+      expect((await db.memoryEvidence.get(evidence.id))?.validationState).toBe("revoked")
+      expect(await db.messages.get("first")).toMatchObject({ sessionId })
+    }
+  )
+
+  it("rolls back a transcript clear when its turn evidence cannot be revoked", async () => {
+    const sessionId = "s-clear-rollback"
+    await putSession(sessionId)
+    await persistMessages(sessionId, [msg("clear-me", "user", "preserve")])
+    const { createMemoryEvidence } = await import("./memory-governance")
+    const evidence = await createMemoryEvidence({
+      sessionId,
+      kind: "message",
+      sourceId: "turn",
+      contaminationState: "clean",
+      reviewed: false,
+    })
+    const db = getDb()
+    const failure = new Error("evidence write failed")
+    const write = jest.spyOn(db.memoryEvidence, "bulkPut").mockRejectedValueOnce(failure)
+    try {
+      await expect(clearMessages(sessionId)).rejects.toBe(failure)
+      expect(await db.messages.get("clear-me")).toMatchObject({ sessionId })
+      expect(await db.memoryEvidence.get(evidence.id)).toEqual(evidence)
+      expect(await db.syncTombstones.get(["messages", "clear-me"])).toBeUndefined()
+    } finally {
+      write.mockRestore()
+    }
   })
 
   it("clears at the session level, so turn-level citations are reached too", async () => {
     await putSession("s-clear-claims")
     await persistMessages("s-clear-claims", [msg("a", "user", "hi")])
-    await clearMessages("s-clear-claims")
-    expect(mockRevokeForSession).toHaveBeenCalledWith("s-clear-claims")
-    expect(mockRevokeForMessages).not.toHaveBeenCalled()
+    const { createMemoryEvidence, enqueueMemoryJob } = await import("./memory-governance")
+    const sessionId = "s-clear-claims"
+    const evidence = await createMemoryEvidence({
+      sessionId,
+      kind: "message",
+      sourceId: "turn",
+      contaminationState: "clean",
+      reviewed: false,
+    })
+    const job = await enqueueMemoryJob({
+      dedupeKey: "turn-job",
+      kind: "project-claim-revalidate",
+      scope: "workspace",
+      provenance: "system",
+      sessionId,
+      evidenceIds: [evidence.id],
+    })
+    await clearMessages(sessionId)
+    expect(await getDb().memoryEvidence.get(evidence.id)).toMatchObject({
+      validationState: "revoked",
+    })
+    expect(await getDb().memoryJobs.get(job.id)).toMatchObject({ status: "cancelled" })
+    expect(revokeCitations).not.toHaveBeenCalled()
   })
 })
 

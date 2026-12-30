@@ -21,6 +21,9 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { CalendarClockIcon, ExternalLinkIcon, SparklesIcon } from "lucide-react"
+import { useDirtyDraft } from "@/hooks/settings/use-dirty-draft"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import { activeDatabaseEpoch } from "@/lib/db/schema"
 import { useSettingsStore } from "@/stores/settings"
 import { isTauri } from "@/lib/tauri"
 import { DEFAULT_BACKUP_AUTO_SCHEDULE } from "@cognia/agent-config-types"
@@ -37,6 +40,11 @@ import { queuePendingChatPrompt } from "@/lib/chat/pending-prompt"
 const log = createLogger("data-backup-schedule")
 
 export function ScheduleCard() {
+  const epoch = useActiveDatabaseEpoch()
+  return <AccountScheduleCard key={epoch} epoch={epoch} />
+}
+
+function AccountScheduleCard({ epoch }: { epoch: number }) {
   const t = useTranslations("settings.data.backup.schedule")
   const router = useRouter()
   const settings = useSettingsStore((s) => s.settings)
@@ -48,7 +56,7 @@ export function ScheduleCard() {
   const formatMaxTotalMb = (val: number | undefined) => (val && val > 0 ? String(val) : "")
   // Local draft so typing does not write on every keystroke. Committed on blur
   // and immediately after a pick, which is `DirectoryField`'s contract.
-  const [folderDraft, setFolderDraft] = useState(config.dirPath ?? "")
+  const folder = useDirtyDraft(config.dirPath ?? "", { path: config.dirPath ?? "" })
   const [maxTotalMbDraft, setMaxTotalMbDraft] = useState(formatMaxTotalMb(config.maxTotalMb))
   const [lastSavedMaxTotalMb, setLastSavedMaxTotalMb] = useState(config.maxTotalMb)
   if (config.maxTotalMb !== lastSavedMaxTotalMb) {
@@ -61,7 +69,9 @@ export function ScheduleCard() {
     busyRef.current = true
     setBusy(true)
     try {
-      await save({ backupAutoSchedule: { ...config, ...next } })
+      await save(({ backupAutoSchedule }) => ({
+        backupAutoSchedule: { ...(backupAutoSchedule ?? DEFAULT_BACKUP_AUTO_SCHEDULE), ...next },
+      }))
     } catch (error) {
       log.error("schedule-save-failed", { error, patch: Object.keys(next) })
       throw error
@@ -105,7 +115,7 @@ export function ScheduleCard() {
 
   const commitFolder = async (dirPath: string) => {
     const next = dirPath.trim()
-    if (!next || next === (config.dirPath ?? "")) return
+    if (epoch !== activeDatabaseEpoch() || !next || next === (config.dirPath ?? "")) return
     try {
       await update({ dirPath: next })
       toast.success(t("folderSet"))
@@ -219,8 +229,8 @@ export function ScheduleCard() {
       <div className="space-y-1">
         <Label className="text-[11px]">{t("folderLabel")}</Label>
         <DirectoryField
-          value={folderDraft}
-          onChange={setFolderDraft}
+          value={folder.draft.path}
+          onChange={(value) => folder.setField("path", value)}
           onCommit={(next) => void commitFolder(next)}
           placeholder={t("folderPlaceholder")}
           ariaLabel={t("folderLabel")}

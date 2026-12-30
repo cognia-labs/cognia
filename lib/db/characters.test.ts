@@ -29,7 +29,7 @@ import {
   seedBuiltInCharacters,
   updateCharacter,
 } from "./characters"
-import { getDb } from "./schema"
+import { CogniaDB, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import {
   __resetCharacterPacksForTesting,
@@ -211,6 +211,23 @@ describe("listCharacters", () => {
 })
 
 describe("listCharactersByIds", () => {
+  it("T005 resolves a scheduled variant and its base inside the selected database", async () => {
+    const base = await createCharacter({ name: "Base", systemPrompt: "other account" })
+    const variant = await createCharacterVariant(base.id, "Variant")
+    const pinned = new CogniaDB("scheduled-variant-owner")
+    try {
+      await pinned.characters.bulkPut([
+        { ...base, systemPrompt: "original account" },
+        { ...variant, name: "Original" },
+      ])
+      expect(await listCharactersByIds([variant.id], pinned)).toMatchObject([
+        { name: "Original", systemPrompt: "original account" },
+      ])
+    } finally {
+      await pinned.delete()
+    }
+  })
+
   it("returns empty array for empty input", async () => {
     expect(await listCharactersByIds([])).toEqual([])
   })

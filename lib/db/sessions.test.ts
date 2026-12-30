@@ -67,7 +67,7 @@ import {
 import { saveSettings } from "./settings"
 import { DEFAULT_AUTO_ROUTING } from "@cognia/plugin-contract/types/routing/tool-route"
 import { createPreset, setDefaultPreset } from "./prompt-presets"
-import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "./schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, CogniaDB, getDb } from "./schema"
 import { AccountContentCipher, activateAccountContentCipher } from "@/lib/accounts/content-cipher"
 import {
   ensureSessionListReady,
@@ -103,6 +103,7 @@ import {
 import { ensureExecutionPortLease } from "@/lib/task-workspace/execution-port-lease"
 import type { WorkspacePortLease } from "@/lib/task-workspace/types"
 import { branchSessionAtMessage } from "@/lib/chat/branch-session"
+import { subscribeChatLifecycleEvents } from "@/lib/chat/lifecycle-events"
 import { startToolExecutionRun, finishToolExecutionRun } from "@/lib/execution/acting-authority"
 import { assertLarkActingIdentity } from "@/lib/auth-providers/feishu/cli/acting-identity"
 
@@ -219,12 +220,6 @@ jest.mock("@/stores/artifact/artifact-store", () => ({
 }))
 
 const markSessionRemovedMock = jest.fn()
-// Typed, not `(...a: unknown[])`: a zero-arg `jest.fn` makes the spread a
-// TS2556 and leaves `mock.calls` a `[]` tuple with no element to read back.
-const mockRevokeClaimsForSession = jest.fn(async (_sessionId: string) => 0)
-jest.mock("@/lib/memory/lifecycle/claim-deletion-closure", () => ({
-  revokeClaimsForDeletedSession: (sessionId: string) => mockRevokeClaimsForSession(sessionId),
-}))
 jest.mock("@/lib/chat/search/indexer", () => ({
   markSessionDirty: jest.fn(),
   markSessionRemoved: (sessionId: string) => markSessionRemovedMock(sessionId),
@@ -409,6 +404,73 @@ async function waitUntil(pred: () => boolean, timeoutMs = 3000): Promise<void> {
     await jest.advanceTimersByTimeAsync(20)
   }
 }
+
+describe("atomic seeded session creation", () => {
+  const initialMessage = {
+    id: "first",
+    role: "user" as const,
+    parts: [{ type: "text" as const, text: "Write the article" }],
+    metadata: { automatedTurn: { producer: "plugin" } },
+  }
+
+  it("publishes a session only with its first message, revision and sidebar preview", async () => {
+    const db = getDb()
+    let atCreation: PromiseLike<unknown> | undefined
+    const stop = subscribeChatLifecycleEvents((event) => {
+      if (event.type === "session-created") {
+        atCreation = db.messages.where("sessionId").equals(event.sessionId).toArray()
+      }
+    })
+    try {
+      const session = await createSession({ title: "Writer" }, undefined, { initialMessage })
+      const rows = await atCreation
+      expect(rows).toMatchObject([
+        {
+          ...initialMessage,
+          sessionId: session.id,
+          projectId: session.projectId,
+        },
+      ])
+      const current = await getSession(session.id)
+      expect(current).toMatchObject({
+        transcriptRevision: 1,
+        lastMessagePreview: "Write the article",
+        lastMessageAt: expect.any(Number),
+      })
+      expect(session).toEqual(current)
+      expect(current).not.toHaveProperty("initialMessage")
+    } finally {
+      stop()
+    }
+  })
+
+  it("rolls back both rows and the creation event if initial persistence fails, then retries once", async () => {
+    const db = getDb()
+    const before = await db.sessions.count()
+    const listener = jest.fn()
+    const stop = subscribeChatLifecycleEvents(listener)
+    const fail = () => {
+      throw new Error("initial seed persistence failed")
+    }
+    db.messages.hook("creating", fail)
+    try {
+      await expect(
+        createSession({ title: "Writer" }, undefined, { initialMessage })
+      ).rejects.toThrow("initial seed persistence failed")
+      expect(await db.sessions.count()).toBe(before)
+      expect(await db.messages.get(initialMessage.id)).toBeUndefined()
+      expect(listener).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: "session-created" })
+      )
+    } finally {
+      db.messages.hook("creating").unsubscribe(fail)
+      stop()
+    }
+    const session = await createSession({ title: "Writer" }, undefined, { initialMessage })
+    expect(await db.sessions.count()).toBe(before + 1)
+    expect(await db.messages.get(initialMessage.id)).toMatchObject({ sessionId: session.id })
+  })
+})
 
 describe("createSession — without default preset", () => {
   it("atomically creates a caller-keyed session without replacing the winning row", async () => {
@@ -1816,6 +1878,7 @@ describe("bulkDeleteSessions", () => {
             parts: [],
           })) as never
         )
+        for (const id of sessionIds) await saveSessionArtifact(id, id)
         await db.sessions.toArray()
         await db.sessions.where("parentSessionId").equals("encrypted-session").toArray()
         if (outcome === "rollback") {
@@ -1826,6 +1889,9 @@ describe("bulkDeleteSessions", () => {
             for (const id of sessionIds) {
               expect(await db.sessions.get(id)).toBeDefined()
               expect(await db.messages.get(`message-${id}`)).toBeDefined()
+              expect(await db.artifacts.get(id)).toBeDefined()
+              expect(await db.artifactVersions.get(id)).toBeDefined()
+              expect(await db.artifactPublications.get(id)).toBeDefined()
               expect(await db.syncTombstones.get(["sessions", id])).toBeUndefined()
             }
           } finally {
@@ -1836,6 +1902,9 @@ describe("bulkDeleteSessions", () => {
           for (const id of sessionIds) {
             expect(await db.sessions.get(id)).toBeUndefined()
             expect(await db.messages.get(`message-${id}`)).toBeUndefined()
+            expect(await db.artifacts.get(id)).toBeUndefined()
+            expect(await db.artifactVersions.get(id)).toBeUndefined()
+            expect(await db.artifactPublications.get(id)).toBeUndefined()
             expect(await db.syncTombstones.get(["sessions", id])).toBeDefined()
           }
         }
@@ -2036,6 +2105,113 @@ describe("bulkDeleteSessions", () => {
     })
   }
 
+  it("commits claim revocations and job cancellations before an account switch", async () => {
+    const source = getDb()
+    const session = await createSession({ title: "Closing account" })
+    const { createMemoryEvidence, enqueueMemoryJob } = await import("./memory-governance")
+    const evidence = await createMemoryEvidence({
+      id: "switch-evidence",
+      kind: "message",
+      sourceId: "turn",
+      sessionId: session.id,
+      contaminationState: "clean",
+      reviewed: false,
+    })
+    const job = await enqueueMemoryJob({
+      dedupeKey: "switch-job",
+      kind: "project-claim-revalidate",
+      scope: "workspace",
+      provenance: "system",
+      evidenceIds: [evidence.id],
+      sessionId: session.id,
+    })
+    const deletion = (await prepareBulkDeleteSessions([session.id]))!
+    await source.transaction("rw", deletion.tables, async (tx) =>
+      deletion.deleteInsideTransaction(tx)
+    )
+
+    const account = "session-deletion-after-commit"
+    activateAccountDatabase(account, "web-standalone")
+    const next = getDb()
+    try {
+      activateAccountContentCipher(await AccountContentCipher.createForTesting(account, next.name))
+      await next.memoryEvidence.put(evidence)
+      await next.memoryJobs.put(job)
+      await deletion.finish(true)
+      expect(await next.memoryEvidence.get(evidence.id)).toEqual(evidence)
+      expect(await next.memoryJobs.get(job.id)).toEqual(job)
+    } finally {
+      await next.delete()
+      clearAccountDatabaseSelection()
+    }
+    const reopened = getDb()
+    expect(reopened.name).toBe(source.name)
+    expect(await reopened.sessions.get(session.id)).toBeUndefined()
+    expect((await reopened.memoryEvidence.get(evidence.id))?.validationState).toBe("revoked")
+    expect((await reopened.memoryJobs.get(job.id))?.status).toBe("cancelled")
+  })
+
+  it("collects media in the database that committed the session deletion", async () => {
+    const active = getDb()
+    const source = new CogniaDB("scoped-session-media")
+    const hash = "same-media"
+    const session = await createSession({ title: "Other account" })
+    await putSessionAsset({
+      sessionId: session.id,
+      assetId: "preview",
+      filename: "preview.txt",
+      mediaType: "text/plain",
+      blob: new Blob(["preview"]),
+      temporary: true,
+    })
+    clearSessionDataMock.mockClear()
+    await seedMedia(hash)
+    try {
+      await source.sessions.add(session)
+      await source.messageMedia.put((await active.messageMedia.get(hash))!)
+      await source.messageMediaRefs.put({
+        messageId: "attachment",
+        sessionId: session.id,
+        hash,
+      })
+
+      const { createMemoryEvidence, enqueueMemoryJob } = await import("./memory-governance")
+      const evidence = await createMemoryEvidence({
+        id: "scoped-session-evidence",
+        kind: "message",
+        sourceId: "attachment",
+        sessionId: session.id,
+        contaminationState: "clean",
+        reviewed: false,
+      })
+      const job = await enqueueMemoryJob({
+        dedupeKey: "scoped-session-job",
+        kind: "project-claim-revalidate",
+        scope: "workspace",
+        provenance: "system",
+        evidenceIds: [],
+        sessionId: session.id,
+      })
+      await source.memoryEvidence.put(evidence)
+      await source.memoryJobs.put(job)
+      await deleteSession(session.id, { db: source, assertActive: () => undefined })
+      expect((await source.memoryEvidence.get(evidence.id))?.validationState).toBe("revoked")
+      expect((await source.memoryJobs.get(job.id))?.status).toBe("cancelled")
+      expect(await active.memoryEvidence.get(evidence.id)).toEqual(evidence)
+      expect(await active.memoryJobs.get(job.id)).toEqual(job)
+
+      expect(await source.sessions.get(session.id)).toBeUndefined()
+      expect(await active.sessions.get(session.id)).toBeDefined()
+      expect(await active.messageMedia.get(hash)).toBeDefined()
+      expect(await source.messageMedia.get(hash)).toBeUndefined()
+      expect(await getSessionAsset(session.id, "preview")).toBeDefined()
+      expect(clearSessionDataMock).not.toHaveBeenCalled()
+      expect(releaseSandboxSessionMock).not.toHaveBeenCalled()
+    } finally {
+      await source.delete()
+    }
+  })
+
   it("deletes owned state and only unreferenced candidate media, preserving ordinary branches", async () => {
     const parent = await createSession({ title: "parent" })
     const child = await createSession({
@@ -2186,15 +2362,24 @@ describe("bulkDeleteSessions", () => {
   })
 
   it("revokes the claims that cited each deleted conversation", async () => {
-    // Post-commit, alongside the other derived-view cleanups: a claim whose
-    // whole source conversation is gone must stop being injected.
     const a = await createSession({ title: "a" })
     const b = await createSession({ title: "b" })
-    mockRevokeClaimsForSession.mockClear()
+    const c = await createSession({ title: "survivor" })
+    const { createMemoryEvidence } = await import("./memory-governance")
+    for (const { id } of [a, b, c]) {
+      await createMemoryEvidence({
+        id,
+        kind: "message",
+        sourceId: "turn",
+        sessionId: id,
+        contaminationState: "clean",
+        reviewed: false,
+      })
+    }
     await bulkDeleteSessions([a.id, b.id])
-    expect(mockRevokeClaimsForSession.mock.calls.map(([id]) => id).sort()).toEqual(
-      [a.id, b.id].sort()
-    )
+    const evidence = await getDb().memoryEvidence.bulkGet([a.id, b.id, c.id])
+    expect(evidence.map((row) => row?.sessionId)).toEqual([a.id, b.id, c.id])
+    expect(evidence.map((row) => row?.validationState)).toEqual(["revoked", "revoked", undefined])
   })
 
   it("removes every session in the list and leaves the rest untouched", async () => {
@@ -2552,9 +2737,174 @@ describe("deleteSession — /loop + goal cascade (v79)", () => {
   })
 })
 
+async function saveSessionArtifact(id: string, sessionId: string) {
+  const db = getDb()
+  const source = { sessionId, title: id, content: id, version: 1, createdAt: 1 }
+  await db.artifacts.put({ ...source, id, messageId: id, type: "html", updatedAt: 1 })
+  await db.artifactVersions.put({ id, artifactId: id, content: id, version: 1, createdAt: 1 })
+  await db.artifactPublications.put({
+    publicationId: id,
+    artifactId: id,
+    title: id,
+    content: id,
+    kind: "html",
+    sourceVersion: 1,
+    digest: "a".repeat(64),
+    hostBuild: "test",
+    createdAt: 1,
+  })
+}
+
 describe("deleteSession — artifact store purge", () => {
   beforeEach(() => {
     clearSessionDataMock.mockReset()
+  })
+
+  it("removes durable sources in a cold window and spares Files and installed apps", async () => {
+    const db = getDb()
+    const a = await createSession({ title: "A" })
+    const b = await createSession({ title: "B" })
+    const c = await createSession({ title: "C" })
+    await saveSessionArtifact("drop", a.id)
+    await saveSessionArtifact("keep", a.id)
+    await saveSessionArtifact("app", b.id)
+    await saveSessionArtifact("second", b.id)
+    await saveSessionArtifact("other", c.id)
+    await db.libraryItems.put({
+      key: "artifact:keep",
+      kind: "artifact",
+      sourceId: "keep",
+      originSessionId: a.id,
+      favoritedAt: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await db.artifactAppInstalls.put({
+      installId: "install",
+      sessionId: b.id,
+      artifactId: "app",
+      publicationId: "app",
+      state: "disabled",
+      operationGeneration: 1,
+      displayName: "App",
+      icon: { kind: "tile", glyph: "A", background: "#123456" },
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await bulkDeleteSessions([a.id, b.id])
+    for (const table of [db.artifacts, db.artifactVersions, db.artifactPublications]) {
+      expect((await table.toCollection().primaryKeys()).sort()).toEqual(["app", "keep", "other"])
+    }
+    expect(await db.artifactAppInstalls.get("install")).toBeDefined()
+    expect(clearSessionDataMock).toHaveBeenCalledWith(a.id, {
+      artifactIds: new Set(["keep"]),
+      canvasIds: new Set(),
+    })
+    expect(clearSessionDataMock).toHaveBeenCalledWith(b.id, {
+      artifactIds: new Set(["app"]),
+      canvasIds: new Set(),
+    })
+  })
+
+  it.each([undefined, "old-session"])(
+    "preserves a favorite by its source key when its origin is %s",
+    async (originSessionId) => {
+      const db = getDb()
+      const s = await createSession({ title: "Files item" })
+      await saveSessionArtifact("saved", s.id)
+      const { setLibraryItemFavorite } = await import("./files-library-items")
+      await setLibraryItemFavorite({ kind: "artifact", sourceId: "saved", originSessionId }, true)
+      await deleteSession(s.id)
+      expect(await db.artifacts.get("saved")).toBeDefined()
+      expect(await db.artifactVersions.get("saved")).toBeDefined()
+      expect(await db.artifactPublications.get("saved")).toBeDefined()
+      expect(clearSessionDataMock).toHaveBeenCalledWith(s.id, {
+        artifactIds: new Set(["saved"]),
+        canvasIds: new Set(),
+      })
+    }
+  )
+
+  it("rechecks a newly frozen attached child before deleting its subtree", async () => {
+    const db = getDb()
+    const parent = await createSession({ title: "Parent" })
+    const child = await createSession({ title: "Child" })
+    await db.sessions.update(child.id, {
+      parentSessionId: parent.id,
+      attachedChild: {
+        parentSessionId: parent.id,
+        lifecycleOwnerSessionId: parent.id,
+        status: "running",
+        context: { mode: "full" },
+        workspace: "shared",
+        createdAt: 1,
+      },
+    })
+    await saveSessionArtifact("child-source", child.id)
+    const deletion = (await prepareBulkDeleteSessions([parent.id]))!
+    await db.sessions.update(child.id, {
+      handoffLock: { ticketId: "ticket", state: "frozen", at: 1 },
+    })
+    try {
+      await expect(
+        db.transaction("rw", deletion.tables, async (tx) => deletion.deleteInsideTransaction(tx))
+      ).rejects.toMatchObject({ code: "session_handoff_locked" })
+    } finally {
+      await deletion.finish(false)
+    }
+    for (const id of [parent.id, child.id]) {
+      expect(await db.sessions.get(id)).toBeDefined()
+      expect(await db.syncTombstones.get(["sessions", id])).toBeUndefined()
+    }
+    expect(await db.artifacts.get("child-source")).toBeDefined()
+    expect(await db.artifactVersions.get("child-source")).toBeDefined()
+    expect(await db.artifactPublications.get("child-source")).toBeDefined()
+    expect(clearSessionDataMock).not.toHaveBeenCalled()
+  })
+
+  it("respects the storage cleanup scope for a source and its children", async () => {
+    const db = getDb()
+    const s = await createSession({ title: "partial cleanup" })
+    await saveSessionArtifact("remote", s.id)
+    await saveSessionArtifact("mine", s.id)
+    await deleteSession(s.id, {
+      db,
+      assertActive: () => {},
+      allowsCleanupRow: (table, row) =>
+        table !== "artifacts" || (row as { id: string }).id !== "remote",
+    })
+    for (const table of [db.artifacts, db.artifactVersions, db.artifactPublications]) {
+      expect(await table.toCollection().primaryKeys()).toEqual(["remote"])
+    }
+    expect(clearSessionDataMock).toHaveBeenCalledWith(s.id, {
+      artifactIds: new Set(["remote"]),
+      canvasIds: new Set(),
+    })
+  })
+
+  it("rolls the source, history and publication back with the conversation", async () => {
+    const s = await createSession({ title: "rollback" })
+    await saveSessionArtifact("draft", s.id)
+    const deletion = (await prepareBulkDeleteSessions([s.id]))!
+    const db = getDb()
+    try {
+      await expect(
+        db.transaction("rw", deletion.tables, async (tx) => {
+          await deletion.deleteInsideTransaction(tx)
+          expect(await db.artifacts.get("draft")).toBeUndefined()
+          expect(await db.artifactVersions.get("draft")).toBeUndefined()
+          expect(await db.artifactPublications.get("draft")).toBeUndefined()
+          throw new Error("force rollback")
+        })
+      ).rejects.toThrow("force rollback")
+    } finally {
+      await deletion.finish(false)
+    }
+    expect(await db.sessions.get(s.id)).toBeDefined()
+    expect(await db.artifacts.get("draft")).toBeDefined()
+    expect(await db.artifactVersions.get("draft")).toBeDefined()
+    expect(await db.artifactPublications.get("draft")).toBeDefined()
+    expect(clearSessionDataMock).not.toHaveBeenCalled()
   })
 
   it("drops the deleted session's artifacts from the persisted store", async () => {
@@ -2996,6 +3346,8 @@ describe("archive / unarchive", () => {
     const after = await getSession(s.id)
     expect(after).toBeDefined()
     expect("archivedAt" in (after as object)).toBe(false)
+    expect(after!.updatedAt).toBeGreaterThan(s.updatedAt)
+    expect(after!.lastMessageAt).toBe(s.lastMessageAt ?? s.updatedAt)
   })
 
   it("bulkArchiveSessions archives every id in one pass and no-ops on empty", async () => {

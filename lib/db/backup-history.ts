@@ -55,7 +55,7 @@ export async function appendBackupHistory(
   }
   await db.transaction("rw", db.backupHistory, async () => {
     await db.backupHistory.put(row)
-    await pruneOldest(HISTORY_CAP)
+    await pruneOldest(db, HISTORY_CAP)
   })
   return row
 }
@@ -117,8 +117,7 @@ export async function deleteBackupHistory(id: string): Promise<void> {
 }
 
 /** Prune to the newest `keep` entries. Runs inside the caller's transaction. */
-async function pruneOldest(keep: number): Promise<void> {
-  const db = getDb()
+async function pruneOldest(db: ReturnType<typeof getDb>, keep: number): Promise<void> {
   const total = await db.backupHistory.count()
   if (total <= keep) return
   const toRemove = total - keep

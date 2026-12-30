@@ -57,6 +57,31 @@ const flush = async () => {
 }
 
 describe("persistMessages → trigger.chat.message", () => {
+  it.each(["replace", "delta"] as const)(
+    "does not send %s content to another activation while loading workflow code",
+    async (operation) => {
+      const session = await createSession({
+        title: "trigger-scope",
+        kind: "direct",
+        characterId: "char_scope",
+      })
+      const { activateAccountDatabase, clearAccountDatabaseSelection } = await import("./schema")
+      const { commitMessageDelta } = await import("./messages")
+      findMatchingWorkflowsMock.mockImplementationOnce(() => {
+        activateAccountDatabase("workflow-switch", "web-standalone")
+        clearAccountDatabaseSelection()
+        return [{ workflowId: "wf_scope", nodeId: "node", params: {} }]
+      })
+      dispatchTriggerMock.mockResolvedValue(undefined)
+      const upserts = [userMessage("private-trigger", "source only")]
+      if (operation === "replace") await persistMessages(session.id, upserts)
+      else await commitMessageDelta(session.id, { upserts })
+      await flush()
+      expect(findMatchingWorkflowsMock).toHaveBeenCalledTimes(1)
+      expect(dispatchTriggerMock).not.toHaveBeenCalled()
+    }
+  )
+
   it("fires the trigger once per new user message", async () => {
     const session = await createSession({ title: "t", kind: "direct", characterId: "char_x" })
     findMatchingWorkflowsMock.mockReturnValue([

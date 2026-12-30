@@ -3,7 +3,7 @@
  */
 
 import type { IssueActor } from "@cognia/plugin-contract/types/issues/index"
-import { getDb } from "./schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { createIssueProject, deleteIssueProject } from "./issue-projects"
 import { createIssue, deleteIssue, getIssue, holdIssueCompletion } from "./issues"
@@ -13,6 +13,7 @@ import {
   bindIssueRunDispatch,
   claimIssueRun,
   isUnboundIssueRun,
+  issueRunStopKey,
   IssueRunActiveError,
   IssueRunRequestKeyError,
   deleteIssueRuns,
@@ -184,6 +185,60 @@ describe("claimIssueRun", () => {
     expect(started!.payload).toMatchObject({ by: { kind: "agent", id: "wk1" } })
   })
 
+  it("T005 rolls back both the pending claim and its event after revocation during insert", async () => {
+    const table = getDb().issueRuns
+    const switchAccount = () => {
+      activateAccountDatabase("switch-during-claim")
+      clearAccountDatabaseSelection()
+    }
+    table.hook("creating", switchAccount)
+    let error: unknown
+    try {
+      await claimIssueRun({
+        issueId,
+        projectId: "w1",
+        adapterId: "fake",
+        kind: "agent-task",
+        by: HUMAN,
+        pendingDispatchId: "pending",
+      })
+    } catch (cause) {
+      error = cause
+    } finally {
+      table.hook("creating").unsubscribe(switchAccount)
+    }
+    expect((await listIssueEvents({ issueId })).map((event) => event.kind)).not.toContain(
+      "run_started"
+    )
+    expect(await listIssueRuns({ issueId })).toEqual([])
+    expect(error).toMatchObject({ code: "database_scope_changed" })
+  })
+
+  it("T005 preserves dispatch intent until binding or settlement", async () => {
+    const input = {
+      issueId,
+      projectId: "w",
+      adapterId: "fake",
+      kind: "agent-task" as const,
+      by: { kind: "human" as const },
+      pendingDispatchId: "first",
+    }
+    const run = await claimIssueRun(input)
+    expect(await getIssueRun(run.id)).toMatchObject({ pendingDispatchId: "first", targetId: "" })
+    const bound = await bindIssueRunDispatch(
+      run.id,
+      { targetId: "accepted", status: "running" },
+      "todo"
+    )
+    expect(bound).not.toHaveProperty("pendingDispatchId")
+    await settleIssueRun(run.id, { status: "succeeded" })
+    const other = await claimIssueRun({ ...input, pendingDispatchId: "second" })
+    expect(await getIssueRun(other.id)).toMatchObject({ pendingDispatchId: "second" })
+    expect(
+      await settleIssueRun(other.id, { status: "failed", error: "engine refused" })
+    ).not.toHaveProperty("pendingDispatchId")
+  })
+
   it("writes an unbound queued claim and appends run_started in one go", async () => {
     const run = await claimIssueRun({
       issueId,
@@ -290,6 +345,15 @@ describe("bindIssueRunDispatch", () => {
 
 describe("markIssueRunStopUnconfirmed", () => {
   const stop = { at: 5, reason: "cancel requested", stopRequested: { dispatchRefused: true } }
+
+  it("T005 preserves the takeover key through a legacy run's first retry", async () => {
+    const run = await start()
+    const prior = { ...run, stopUnconfirmed: stop }
+    await getDb().issueRuns.put(prior)
+    const retry = (await markIssueRunStopUnconfirmed(run.id, { ...stop, at: 9 }))!
+    expect(retry.stopUnconfirmed!.at).toBe(9)
+    expect(issueRunStopKey(retry)).toBe(issueRunStopKey(prior))
+  })
 
   it("records a stop on a claim the engine has not accepted, when asked to require that", async () => {
     const claim = await claimIssueRun({
@@ -474,6 +538,30 @@ describe("linkIssueRunArtifact", () => {
 })
 
 describe("settleIssueRun", () => {
+  it("T005 rolls back a refused dispatch and its event after revocation during the settlement read", async () => {
+    const run = await start()
+    const table = getDb().issueRuns
+    const onRead = <T>(row: T) => {
+      activateAccountDatabase("switch-during-stop")
+      clearAccountDatabaseSelection()
+      return row
+    }
+    table.hook("reading", onRead)
+    let error: unknown
+    try {
+      await settleIssueRun(run.id, { status: "cancelled" })
+    } catch (cause) {
+      error = cause
+    } finally {
+      table.hook("reading").unsubscribe(onRead)
+    }
+    expect((await getIssueRun(run.id))!.status).toBe("running")
+    expect((await listIssueEvents({ issueId })).map((event) => event.kind)).not.toContain(
+      "run_cancelled"
+    )
+    expect(error).toMatchObject({ code: "database_scope_changed" })
+  })
+
   it("succeeded: stamps endedAt, summary, artifacts and run_succeeded", async () => {
     const run = await start()
     const settled = await settleIssueRun(

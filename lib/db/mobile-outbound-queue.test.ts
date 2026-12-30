@@ -44,6 +44,7 @@ import {
   renewClaim,
   retryDeadletter,
   supersededHostStateDraftIds,
+  vacuumSent,
   withdrawQueuedAction,
   withdrawUnsentHostStateMessages,
 } from "./mobile-outbound-queue"
@@ -330,6 +331,11 @@ describe("mobile outbound queue target isolation", () => {
       })
     })
 
+    it("refuses a new route until its own database is active", () => {
+      setActiveRuntimeTargetContext(scope.accountId, "host-other")
+      expect(() => captureOutboundQueueScope()).toThrow("outbound_queue_scope_changed")
+    })
+
     it("requires a runtime target whose account owns the database", () => {
       clearActiveRuntimeTargetContext()
       expect(() => captureOutboundQueueScope()).toThrow("requires an active account")
@@ -516,6 +522,141 @@ describe("mobile outbound queue target isolation", () => {
       status: "conflicted",
       rejectionCode: "host_state_revision_conflict",
       currentRevision: 2,
+    })
+  })
+
+  describe("mirrored plugin switch order", () => {
+    const input = {
+      command: "plugin_set_enabled" as const,
+      payload: { id: "reader", enabled: true },
+    }
+    const channel = "plugin-enabled:reader"
+    const legacy = (id: string, enabled: boolean, createdAt: number) =>
+      enqueue({
+        ...scope,
+        ...input,
+        id,
+        nowMs: createdAt,
+        payload: { id: "reader", enabled },
+      })
+
+    it("allocates scoped sequences in the insert transaction independently of other targets", async () => {
+      const captured = captureOutboundQueueScope()
+      await enqueue({ ...input, ...scope, targetId: "other", channel, clientSeq: 20 })
+      await enqueue({ ...input, ...scope, accountId: "other", channel, clientSeq: 30 })
+      const pair = await Promise.all(
+        ["z-first", "a-last"].map((id) =>
+          enqueueInScope(captured, { ...input, channel, id, nowMs: 10 })
+        )
+      )
+      expect(pair.map((row) => row.clientSeq)).toEqual([1, 2])
+      expect(await claimNext(10, scope)).toMatchObject({ id: "z-first", clientSeq: 1 })
+      expect(await claimNext(10, scope)).toBeNull()
+    })
+
+    it("orders legacy retries before later legacy and newly sequenced toggles", async () => {
+      const first = await legacy("old", false, 1)
+      await legacy("next", true, 3)
+      await getDb().mobileOutboundQueue.update(first.id, { attempts: 1, nextAttemptAt: 100 })
+      await enqueueInScope(captureOutboundQueueScope(), {
+        ...input,
+        id: "current",
+        payload: { id: "reader", enabled: false },
+        channel,
+        nowMs: 4,
+      })
+      await enqueue({
+        ...input,
+        ...scope,
+        id: "peer",
+        payload: { id: "notes", enabled: true },
+        nowMs: 6,
+      })
+      expect(await claimNext(10, scope)).toMatchObject({ id: "peer" })
+      await markSent("peer")
+      expect(await claimNext(10, scope)).toBeNull()
+      for (const id of ["old", "next", "current"]) {
+        const row = await claimNext(100, scope)
+        expect(row).toMatchObject({ id, channel })
+        if (id === "old") expect(row?.idempotencyKey).toBe(first.idempotencyKey)
+        expect(await claimNext(100, scope)).toBeNull()
+        await markSent(id)
+      }
+    })
+
+    it("holds a new toggle behind a live legacy claim and a recovered retry", async () => {
+      await legacy("claimed", false, 1)
+      await getDb().mobileOutboundQueue.update("claimed", { status: "sending", claimedAt: 2 })
+      await enqueueInScope(captureOutboundQueueScope(), { ...input, channel, id: "new", nowMs: 3 })
+      expect(await claimNext(4, scope)).toBeNull()
+      expect(await releaseStaleClaims(scope, 500, 300)).toBe(1)
+      expect(await claimNext(500, scope)).toMatchObject({ id: "claimed" })
+      await markSent("claimed")
+      expect(await claimNext(500, scope)).toMatchObject({ id: "new" })
+    })
+
+    it("keeps only the receipts needed to reconcile pre-upgrade toggles across the runner's vacuum", async () => {
+      await legacy("older", false, 1)
+      await legacy("applied", true, 2)
+      await markSent("applied")
+      await enqueue({
+        ...scope,
+        ...input,
+        id: "peer",
+        payload: { id: "notes", enabled: false },
+        nowMs: 3,
+      })
+      await markSent("peer")
+      await enqueue({ ...scope, ...input, targetId: "other", id: "remote", nowMs: 4 })
+      await markSent("remote")
+      expect(await vacuumSent(0)).toBe(2)
+      expect(await claimNext(10, scope)).toBeNull()
+      expect(await vacuumSent(0)).toBe(1)
+      expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+    })
+
+    it("checks the outcome before replaying a retry overtaken by a live pre-upgrade command", async () => {
+      await legacy("old", false, 1)
+      await legacy("sending", true, 2)
+      const queue = getDb().mobileOutboundQueue
+      await queue.update("sending", { status: "sending", claimedAt: 3 })
+      expect(await claimNext(4, scope)).toBeNull()
+      await markSent("sending")
+      expect(await claimNext(10, scope)).toBeNull()
+    })
+
+    it("does not replay an unslotted retry a newer toggle already delivered", async () => {
+      await legacy("old", false, 1)
+      await getDb().mobileOutboundQueue.update("old", { attempts: 1, nextAttemptAt: 100 })
+      await legacy("applied", true, 2)
+      await markSent("applied")
+      expect(await claimNext(100, scope)).toBeNull()
+      expect(await getDb().mobileOutboundQueue.get("old")).toBeUndefined()
+      expect(await getDb().mobileOutboundQueue.get("applied")).toMatchObject({ status: "sent" })
+    })
+
+    it("does not let another scope's receipt or an unrelated command retire an old toggle", async () => {
+      const old = await legacy("old", false, 1)
+      const queue = getDb().mobileOutboundQueue
+      for (const [id, patch] of [
+        ["other-account", { accountId: "other" }],
+        ["other-target", { targetId: "other" }],
+        ["other-command", { command: "skill_set_enabled" as const }],
+        ["other-plugin", { payload: { id: "editor", enabled: true } }],
+      ] as const) {
+        await queue.put({ ...old, ...patch, id, status: "sent", createdAt: 2 })
+      }
+      expect(await claimNext(100, scope)).toMatchObject({ id: "old", channel })
+    })
+
+    it("treats a user's retry of an old terminal toggle as a new turn at the tail", async () => {
+      await legacy("failed", false, 1)
+      await getDb().mobileOutboundQueue.update("failed", { status: "deadlettered" })
+      await enqueueInScope(captureOutboundQueueScope(), { ...input, channel, id: "new", nowMs: 3 })
+      await retryDeadletter("failed", 8)
+      expect(await claimNext(8, scope)).toMatchObject({ id: "new" })
+      await markSent("new")
+      expect(await claimNext(8, scope)).toMatchObject({ id: "failed", channel, clientSeq: 2 })
     })
   })
 

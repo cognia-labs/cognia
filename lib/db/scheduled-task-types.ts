@@ -1,3 +1,5 @@
+import type { TaskMissedSummary } from "@/types/scheduler"
+import type { PluginScheduleRegistration } from "@/lib/plugin/core/lifecycle-state"
 import type { DBScheduledTask as ContractScheduledTaskRow } from "@cognia/plugin-contract/lib/db/scheduled-task-types"
 
 /**
@@ -18,9 +20,22 @@ export interface DBScheduledTask extends ContractScheduledTaskRow {
   /** True for new rows and after an explicit placement (including global) or legacy backfill. */
   workspaceResolved?: true
   pendingStarts?: string
+  /** Admissions holding a manual run before dispatch, including on hosts that omit run history. */
+  pendingManualCharges?: string[]
+  definitionRevision?: string
+  processRevision?: string
+  expiredFromRevision?: string | null
+  alarmActivation?: string
+  pluginSuspension?: string
+  pluginRegistration?: PluginScheduleRegistration
+  monitorRevision?: string
+  intervalAnchorMs?: number
+  missedSummary?: TaskMissedSummary
+  consumedDependencies?: Record<string, string>
   /** The last Host counts included locally during one offline take-back. */
   takeBackLedger?: {
     operationId: string
+    nextRunAtMs?: number
     runCount: number
     successCount: number
     failureCount: number
@@ -36,6 +51,9 @@ export interface DBScheduledTask extends ContractScheduledTaskRow {
 
 /** One execution attempt of a scheduled task, as persisted. */
 export interface DBTaskExecution {
+  runRevision?: string
+  statsApplied?: true
+  monitorRevision?: string
   id: string
   taskId: string
   taskName: string
@@ -46,6 +64,8 @@ export interface DBTaskExecution {
   error?: string
   retryAttempt: number
   originExecutionId?: string
+  originRunRevision?: string
+  backfillBatchId?: string
   duration?: number
   scheduledFor?: string // ISO date string
   triggerSource?: string
@@ -66,4 +86,9 @@ export interface DBTaskExecution {
    * recovers the unstarted work instead of cancelling it as interrupted.
    */
   dispatch?: "queued" | "starting"
+  startNotificationClaimed?: true
+  admissionId?: string
+  leaseUntil?: number
+  parked?: boolean
+  drainingStatus?: string
 }

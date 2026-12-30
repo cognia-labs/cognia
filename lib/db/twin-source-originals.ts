@@ -122,14 +122,13 @@ export async function readTwinSourceOriginal(
 
 /**
  * Drop the owner rows of `sourceIds`. Run it inside the transaction that
- * deletes the sources; it returns the media keys they held, for
- * `collectReleasedTwinSourceOriginals` once that transaction has committed.
+ * deletes the sources and collects the released originals.
  */
 export async function releaseTwinSourceOriginalRefs(
-  sourceIds: readonly string[]
+  sourceIds: readonly string[],
+  db: ReturnType<typeof getDb>
 ): Promise<string[]> {
   if (sourceIds.length === 0) return []
-  const db = getDb()
   const owners = sourceIds.map(twinSourceOriginalOwnerKey)
   const refs = await db.messageMediaRefs.where("messageId").anyOf(owners).toArray()
   if (refs.length === 0) return []
@@ -137,10 +136,13 @@ export async function releaseTwinSourceOriginalRefs(
   return [...new Set(refs.map((ref) => ref.hash))]
 }
 
-/** Delete released bytes nothing else holds. Call after the releasing transaction. */
-export async function collectReleasedTwinSourceOriginals(mediaKeys: readonly string[]) {
+/** Check other owners and delete unreferenced bytes in the releasing transaction. */
+export async function collectReleasedTwinSourceOriginals(
+  mediaKeys: readonly string[],
+  db: ReturnType<typeof getDb>
+) {
   if (mediaKeys.length === 0) return 0
-  return collectUnreferencedMessageMedia(mediaKeys, { graceMs: 0 })
+  return collectUnreferencedMessageMedia(mediaKeys, { db, graceMs: 0 })
 }
 
 /** Every media key a Twin source holds (backup exports these bytes). */
@@ -157,7 +159,7 @@ export async function listTwinSourceOriginalMediaKeys(): Promise<string[]> {
  * arrived gets its row back; a source whose bytes did not is what it really
  * is now — text only — and loses its `original`; a row whose source is gone is
  * dropped. Run inside a transaction over `twinSources`, `messageMedia` and
- * `messageMediaRefs`; returns the media keys released, for collection after.
+ * `messageMediaRefs`. Collect the released keys in that same transaction.
  */
 export async function reconcileTwinSourceOriginals(db = getDb()): Promise<string[]> {
   const refs = await db.messageMediaRefs

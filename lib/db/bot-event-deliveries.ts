@@ -12,7 +12,8 @@
  */
 
 import Dexie from "dexie"
-import { getDb } from "@/lib/db/schema"
+import { getDb, type CogniaDB } from "@/lib/db/schema"
+import { botDeliveryResourceKeys } from "./bot-types"
 import { heldAsLeftOver } from "@/lib/runtime/boot-replay"
 import { isBotTriggerArmed } from "./bot-installations"
 import { deleteBotRunStepsForRuns } from "./bot-run-steps"
@@ -1033,6 +1034,55 @@ export function countBotDeliveries(
     .botEventDeliveries.where("[installationId+status]")
     .equals([installationId, status])
     .count()
+}
+
+async function ensureDeliveryResourceIndex(db: CogniaDB, installationId: string) {
+  const markers = db.table("storageLayout")
+  const id = `bot-delivery-resources-v296:${installationId}`
+  if (await markers.get(id)) return
+  const table = db.botEventDeliveries
+  await db.transaction("rw", markers, table, async () => {
+    if (await markers.get(id)) return
+    await table
+      .where("installationId")
+      .equals(installationId)
+      .filter((row) => !row.syncedFromHost && !row.resourceKey && !!row.envelope?.resource?.id)
+      .modify((row) => {
+        Object.assign(row, botDeliveryResourceKeys(installationId, row.envelope.resource!.id))
+      })
+    await markers.put({ id })
+  })
+}
+
+export async function botDeliveryRange(
+  db: CogniaDB,
+  installationId: string,
+  query?: { resourceId?: string; resourceIdPrefix?: string }
+) {
+  const table = db.botEventDeliveries
+  const resource = query?.resourceId || query?.resourceIdPrefix
+  if (resource) {
+    const keys = botDeliveryResourceKeys(installationId, resource)
+    const key = query?.resourceId ? keys.resourceKey : keys.resourceGroupKey
+    if (key) {
+      await ensureDeliveryResourceIndex(db, installationId)
+      return table
+        .where(
+          query?.resourceId
+            ? "[installationId+resourceKey+receivedAt]"
+            : "[installationId+resourceGroupKey+receivedAt]"
+        )
+        .between(
+          [installationId, key, Dexie.minKey],
+          [installationId, key, Dexie.maxKey],
+          true,
+          true
+        )
+    }
+  }
+  return table
+    .where("[installationId+receivedAt]")
+    .between([installationId, Dexie.minKey], [installationId, Dexie.maxKey], true, true)
 }
 
 export async function listBotDeliveries(query: {

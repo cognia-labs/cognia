@@ -291,7 +291,8 @@ describe("createWorkflow", () => {
 
     expect(syncWorkflowTriggersMock).not.toHaveBeenCalled()
     expect(unsyncWorkflowTriggersMock).toHaveBeenCalledWith(
-      expect.objectContaining({ id: wf.id, nodes: wf.nodes })
+      expect.objectContaining({ id: wf.id, nodes: wf.nodes }),
+      undefined
     )
   })
 
@@ -388,7 +389,8 @@ describe("updateWorkflow / replaceWorkflow", () => {
 
     await updateWorkflow(wf.id, { nodes: [manualNode("updated-trigger")] })
     expect(unsyncWorkflowTriggersMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ id: wf.id, nodes: [manualNode("updated-trigger")] })
+      expect.objectContaining({ id: wf.id, nodes: [manualNode("updated-trigger")] }),
+      undefined
     )
 
     const replacement = {
@@ -397,7 +399,8 @@ describe("updateWorkflow / replaceWorkflow", () => {
     }
     await replaceWorkflow(replacement)
     expect(unsyncWorkflowTriggersMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ id: wf.id, nodes: [manualNode("replacement-trigger")] })
+      expect.objectContaining({ id: wf.id, nodes: [manualNode("replacement-trigger")] }),
+      undefined
     )
   })
 
@@ -1373,4 +1376,29 @@ it("forwards a failed update projection without rolling back the authoritative p
     ok: false,
     error: "native runtime unavailable",
   })
+})
+
+it("rolls back a saved definition if its matching recovery copy cannot be removed", async () => {
+  const wf = await createWorkflow({ name: "Before" })
+  const db = getDb()
+  const copy = {
+    workflowId: wf.id,
+    workflow: { ...wf, name: "Draft" },
+    baseDigest: "base",
+    updatedAt: 1,
+  }
+  await db.workflowUnsavedEdits.put(copy)
+  const rejectDelete = () => {
+    throw new Error("draft removal failed")
+  }
+  db.workflowUnsavedEdits.hook("deleting", rejectDelete)
+  try {
+    await expect(
+      replaceWorkflow({ ...wf, name: "After" }, { expectedUpdatedAt: wf.updatedAt, recovery: copy })
+    ).rejects.toThrow("draft removal failed")
+  } finally {
+    db.workflowUnsavedEdits.hook("deleting").unsubscribe(rejectDelete)
+  }
+  expect((await db.workflows.get(wf.id))?.name).toBe("Before")
+  expect(await db.workflowUnsavedEdits.get(wf.id)).toEqual(copy)
 })

@@ -8,6 +8,8 @@ import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
 import type { ScheduledTask } from "@/types/scheduler"
+import { taskOccurrenceTarget } from "@/lib/scheduler/task-revision"
+import { scheduledTask } from "@/lib/scheduler/task-wire"
 
 import type { HostFacts } from "./host-facts"
 import {
@@ -22,6 +24,7 @@ import {
   portableScheduledTask,
   remoteItemIdFor,
   remoteStatus,
+  remoteTaskSnapshot,
   removeCompanionFromHost,
   removeFromHost,
   setCompanionOwner,
@@ -223,6 +226,18 @@ describe("remoteItemIdFor", () => {
 })
 
 describe("portableScheduledTask", () => {
+  it("T066 transfers the next recurring slot without restoring earlier skipped slots", () => {
+    const nextRunAt = new Date("2030-01-03T09:00:00Z")
+    const portable = portableScheduledTask(
+      task({
+        trigger: { type: "cron", cronExpression: "0 9 * * *", timezone: "UTC" },
+        nextRunAt,
+      }),
+      "paused"
+    )
+    expect(portable).toMatchObject({ nextRunAt: nextRunAt.toISOString() })
+  })
+
   it("leaves this machine's timer, owner and run times behind, with dates as strings", () => {
     const portable = portableScheduledTask(
       task({
@@ -486,15 +501,95 @@ describe("armOnHost", () => {
 })
 
 describe("removeFromHost and remoteStatus", () => {
+  it.each(["interval", "once"] as const)(
+    "T066 revives the remote %s override before restoring ownership",
+    async (type) => {
+      const runAt = new Date("2030-04-20T10:45:00Z")
+      const replacesSlot = new Date("2030-04-20T11:00:00Z")
+      const trigger =
+        type === "once"
+          ? { type, runAt }
+          : { type, intervalMs: 3_600_000, nextRunOverride: { runAt, replacesSlot } }
+      const row = task({
+        trigger,
+        nextRunAt: runAt,
+        definitionRevision: "v2",
+        provenance: { kind: "migration", operationId: OP, at: 1 },
+      })
+      const call = fakeTransport({ scheduled_task_get: () => JSON.parse(JSON.stringify(row)) })
+      const snapshot = await remoteTaskSnapshot(row.id, context(call).transport, OP)
+      const timing = { trigger, nextRunAt: runAt }
+      expect(snapshot?.timing).toEqual(timing)
+      expect(snapshot?.target).toEqual({
+        expectedCreatedAt: row.createdAt.toISOString(),
+        expectedUpdatedAt: row.updatedAt.toISOString(),
+        expectedDefinitionRevision: "v2",
+        expectedNextRunAt: runAt.toISOString(),
+      })
+      await setLocalOwner(
+        "scheduled-task",
+        row.id,
+        undefined,
+        "active",
+        snapshot!.runStats,
+        OP,
+        snapshot!.timing
+      )
+      expect(mockSetTaskOwner).toHaveBeenCalledWith(row.id, undefined, {
+        status: "active",
+        runStats: snapshot!.runStats,
+        takeBackOperationId: OP,
+        timing,
+      })
+    }
+  )
+
+  it("T066 revives timing after retrying a serialized companion journal", async () => {
+    const runAt = new Date("2030-04-20T10:30:00Z")
+    const replacesSlot = new Date("2030-04-20T11:00:00Z")
+    const timing = {
+      trigger: {
+        type: "interval" as const,
+        intervalMs: 3_600_000,
+        nextRunOverride: { runAt, replacesSlot },
+      },
+      nextRunAt: runAt,
+      intervalAnchorMs: Date.parse("2030-04-20T10:00:00Z"),
+    }
+    const companion = {
+      kind: "scheduled-task" as const,
+      id: "d1",
+      label: "D",
+      localStatus: "active",
+    }
+    const stats = { runCount: 3, successCount: 3, failureCount: 0 }
+    await setCompanionOwner(
+      companion,
+      undefined,
+      "active",
+      stats,
+      OP,
+      JSON.parse(JSON.stringify(timing))
+    )
+    expect(mockSetTaskOwner).toHaveBeenCalledWith("d1", undefined, {
+      status: "active",
+      runStats: stats,
+      takeBackOperationId: OP,
+      timing,
+    })
+  })
+
   it("sends only the journaled counters in a valid device-plane deletion request", async () => {
-    const call = fakeTransport()
+    const call = fakeTransport({ scheduled_task_delete: () => true })
     const expectedRunStats = { runCount: 3, successCount: 2, failureCount: 1 }
+    const target = taskOccurrenceTarget(task())
     await removeFromHost("scheduled-task", "task-1", {
       ...context(call),
+      target,
       expectedRunStats: { ...expectedRunStats, lastRunAt: new Date() },
     })
     expect(call).toHaveBeenCalledWith("scheduled_task_delete", {
-      taskId: "task-1",
+      target: { taskId: "task-1", ...target },
       adminLease: "lease",
       confirmStop: true,
       expectedRunStats,
@@ -503,14 +598,31 @@ describe("removeFromHost and remoteStatus", () => {
     const device = JSON.parse(
       readFileSync("crates/cognia-headless-contract/assets/device-plane-overrides.json", "utf8")
     )
-    const validate = new Ajv({ strict: false }).compile(device.commands[command].inputSchema)
+    const ajv = new Ajv({ strict: false })
+    ajv.addFormat(
+      "date-time",
+      (value: string) => scheduledTask.shape.createdAt.safeParse(value).success
+    )
+    const validate = ajv.compile(device.commands[command].inputSchema)
     expect(validate(payload)).toBe(true)
+    expect(
+      validate({
+        ...payload,
+        target: { ...target, taskId: "task-1", expectedNextRunAt: "invalid" },
+      })
+    ).toBe(false)
   })
 
   it("removes each kind through its own command", async () => {
-    const call = fakeTransport()
+    const call = fakeTransport({ scheduled_task_delete: () => true })
     const ctx = { transport: { call } as never, adminLease: "lease", operationId: OP }
-    await removeFromHost("scheduled-task", "task-1", ctx)
+    const target = taskOccurrenceTarget(task())
+    const expectedRunStats = { runCount: 3, successCount: 3, failureCount: 0 }
+    await expect(removeFromHost("scheduled-task", "task-1", ctx)).rejects.toThrow(
+      "invalid_task_ledger"
+    )
+    expect(call).not.toHaveBeenCalled()
+    await removeFromHost("scheduled-task", "task-1", { ...ctx, target, expectedRunStats })
     await removeFromHost("bot-installation", "boti_x", ctx)
     await removeFromHost("connector-instance", "cai_1", ctx)
     expect(call.mock.calls.map(([name]) => name)).toEqual([
@@ -519,7 +631,8 @@ describe("removeFromHost and remoteStatus", () => {
       "adapter_instance_mutate",
     ])
     expect(call.mock.calls[0]![1]).toEqual({
-      taskId: "task-1",
+      target: { taskId: "task-1", ...target },
+      expectedRunStats,
       confirmStop: true,
       adminLease: "lease",
     })
@@ -658,6 +771,16 @@ describe("checkItem with a workspace that travels (ADR-0224 A11)", () => {
 })
 
 describe("checkItem", () => {
+  it("keeps an attachment cleanup on the machine whose files were previewed", async () => {
+    const { getTemplateById } = await import("@/lib/scheduler/task-templates")
+    const draft = getTemplateById("cleanup-temp")!.getInput()
+    const item = loadedTask({ type: draft.type, payload: draft.payload })
+    const checks = await checkItem(item, facts(), "headless", false)
+    expect(checks.blockers).toContainEqual({
+      kind: "machine-bound",
+      reason: { kind: "machine-maintenance", taskType: "attachment-upload-cleanup" },
+    })
+  })
   it("lists everything a task names that the host lacks", async () => {
     const checks = await checkItem(
       loadedTask({
@@ -860,8 +983,14 @@ describe("a connector's chat schedules", () => {
     mockGetTask.mockImplementation(async (id) => (id === "d1" ? digest("d1") : undefined))
     const call = fakeTransport({
       scheduled_task_import: () => ({ imported: 1 }),
+      scheduled_task_delete: () => true,
       scheduled_task_get: (args) =>
-        args.taskId === "d1" ? task({ id: "d1", status: "paused" }) : null,
+        args.taskId === "d1"
+          ? digest("d1", {
+              status: "paused",
+              provenance: { kind: "migration", operationId: OP, at: 1 },
+            })
+          : null,
     })
     const companion = {
       kind: "scheduled-task" as const,
@@ -902,6 +1031,7 @@ describe("a connector's chat schedules", () => {
     expect(call).toHaveBeenCalledWith(
       "scheduled_task_delete",
       expect.objectContaining({
+        target: { taskId: "d1", ...taskOccurrenceTarget(task({ id: "d1" })) },
         expectedRunStats: { runCount: 3, successCount: 3, failureCount: 0 },
       })
     )

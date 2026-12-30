@@ -15,6 +15,12 @@ import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { loggers } from "@cognia/logging"
 import {
+  applyBackupRetention,
+  readBackupInterval,
+  BackupIntervalChanged,
+  type IntervalBackupPermit,
+} from "@/lib/data/backup-interval"
+import {
   getBackupDestinationsSettings,
   resolveGoogleDriveBackupConfig,
   updateBackupDestinationsSettings,
@@ -26,14 +32,9 @@ import {
   ConnectionUnavailableError,
 } from "@/lib/plugin/auth/connection-manager"
 import type { BackupDestinationSnapshot } from "@cognia/plugin-contract/types/plugin/plugin-backup-destinations"
-import { backupHttpRequest, parseJsonBody, type BackupHttpFn } from "./http"
-import {
-  expiredSnapshots,
-  LATEST_POINTER,
-  resolveRetainCount,
-  SNAPSHOT_RE,
-  type SnapshotMeta,
-} from "./webdav"
+import { backupHttpRequest, parseJsonBody, type BackupHttpFn, type BackupWriteHttp } from "./http"
+import { BackupUploadRejected } from "./registry"
+import { expiredSnapshots, LATEST_POINTER, SNAPSHOT_RE, type SnapshotMeta } from "./webdav"
 
 const log = loggers.export
 const DRIVE_API = "https://www.googleapis.com/drive/v3"
@@ -44,12 +45,18 @@ const MULTIPART_BOUNDARY = "cognia_backup_boundary_7f3a"
 
 export type GoogleDriveUploadResult =
   | { ok: true; remotePath: string; fileId: string }
-  | { ok: false; error: string; code?: "not-configured" | "not-connected" | "http" }
+  | {
+      ok: false
+      error: string
+      code?: "not-configured" | "not-connected" | "http"
+      uploadUncertain?: true
+    }
 
 export interface GoogleDriveDestinationDeps {
   credentialContext?: PersonalCredentialContext
   now?: () => number
   assertActive?: () => void
+  intervalPermit?: IntervalBackupPermit
   http?: BackupHttpFn
   config?: ResolvedGoogleDriveBackupConfig
 }
@@ -107,6 +114,28 @@ export async function ensureGoogleDriveFolder(
   http: BackupHttpFn = backupHttpRequest,
   assertActive: () => void = () => undefined
 ): Promise<string> {
+  const folderId = await resolveDriveFolder(config, token, http)
+  assertActive()
+  if (config.folderId !== folderId) {
+    await updateBackupDestinationsSettings((current) => {
+      const profile = resolveGoogleDriveBackupConfig(current.googleDrive)
+      return current.googleDrive &&
+        profile?.clientId === config.clientId &&
+        profile.folderName === config.folderName &&
+        profile.folderId === config.folderId
+        ? { ...current, googleDrive: { ...current.googleDrive, folderId } }
+        : current
+    }, assertActive).catch(() => undefined)
+    assertActive()
+  }
+  return folderId
+}
+
+async function resolveDriveFolder(
+  config: ResolvedGoogleDriveBackupConfig,
+  token: string,
+  http: BackupHttpFn
+): Promise<string> {
   if (config.folderId) {
     // Verify the remembered id still exists (a user may have trashed it).
     const check = await http({
@@ -138,18 +167,7 @@ export async function ensureGoogleDriveFolder(
     }
     folderId = parsed.id
   }
-  const resolved = folderId
-  await updateBackupDestinationsSettings(
-    (current) => ({
-      ...current,
-      googleDrive: current.googleDrive
-        ? { ...current.googleDrive, folderId: resolved }
-        : current.googleDrive,
-    }),
-    assertActive
-  ).catch(() => undefined)
-  assertActive()
-  return resolved
+  return folderId
 }
 
 function multipartBody(metadata: Record<string, unknown>, content: string): string {
@@ -185,9 +203,9 @@ async function createFile(
   })
   const parsed = parseJsonBody<{ id?: string; error?: { message?: string } }>(response.body)
   if (response.status !== 200 || !parsed?.id) {
-    throw new Error(
-      parsed?.error?.message ?? `Google Drive upload failed (HTTP ${response.status})`
-    )
+    const message = parsed?.error?.message ?? `Google Drive upload failed (HTTP ${response.status})`
+    if (response.status >= 400) throw new BackupUploadRejected(message)
+    throw new Error(message)
   }
   return parsed.id
 }
@@ -213,12 +231,12 @@ async function updateFileContent(
 }
 
 async function pruneSnapshots(
-  http: BackupHttpFn,
+  http: BackupWriteHttp,
   token: string,
   folderId: string,
-  uploaded: string
+  uploaded: string,
+  intervalPermit?: IntervalBackupPermit
 ): Promise<void> {
-  const retain = await resolveRetainCount()
   try {
     const files = await listFiles(
       http,
@@ -226,18 +244,25 @@ async function pruneSnapshots(
       `'${escapeQuery(folderId)}' in parents and trashed = false and name contains 'cognia-backup-'`,
       { orderBy: "name desc" }
     )
-    for (const stale of expiredSnapshots(files, uploaded, retain)) {
-      try {
-        await http({
-          url: `${DRIVE_API}/files/${encodeURIComponent(stale.id)}`,
-          method: "DELETE",
-          headers: authHeaders(token),
-        })
-      } catch (error) {
-        rethrowConnectionError(error)
-        // Best-effort; a failed prune doesn't fail the upload.
-      }
-    }
+    await applyBackupRetention(
+      (retain) => expiredSnapshots(files, uploaded, retain),
+      async (stale, permit) => {
+        try {
+          await http(
+            {
+              url: `${DRIVE_API}/files/${encodeURIComponent(stale.id)}`,
+              method: "DELETE",
+              headers: authHeaders(token),
+            },
+            permit
+          )
+        } catch (error) {
+          rethrowConnectionError(error)
+          // Best-effort; a failed prune doesn't fail the upload.
+        }
+      },
+      intervalPermit
+    )
   } catch (error) {
     rethrowConnectionError(error)
     // Listing failed — non-fatal, the snapshot is already uploaded.
@@ -252,7 +277,7 @@ export async function uploadSnapshotToGoogleDrive(
 ): Promise<GoogleDriveUploadResult> {
   const assertActive = deps.assertActive ?? (() => undefined)
   assertActive()
-  const settings = await getBackupDestinationsSettings()
+  const settings = await getBackupDestinationsSettings(deps.intervalPermit)
   const config = deps.config ?? resolveGoogleDriveBackupConfig(settings.googleDrive)
   if (!config)
     return { ok: false, code: "not-configured", error: "Google Drive backup is not configured." }
@@ -268,11 +293,14 @@ export async function uploadSnapshotToGoogleDrive(
     }
   }
   const { http, token, assertCurrent } = context
+  let write: "pending" | "requested" | "stored" = "pending"
 
   try {
-    const folderId = await ensureGoogleDriveFolder(config, token, http, assertActive)
+    const folderId = await resolveDriveFolder(config, token, http)
     const snapshotName = meta.filename
+    write = "requested"
     const fileId = await createFile(http, token, folderId, snapshotName, envelopeJson)
+    write = "stored"
 
     const latest = await listFiles(
       http,
@@ -282,17 +310,18 @@ export async function uploadSnapshotToGoogleDrive(
     if (latest[0]) await updateFileContent(http, token, latest[0].id, envelopeJson)
     else await createFile(http, token, folderId, LATEST_POINTER, envelopeJson)
 
-    await pruneSnapshots(http, token, folderId, snapshotName)
+    await pruneSnapshots(http, token, folderId, snapshotName, deps.intervalPermit)
     await assertCurrent()
     const stamp = new Date(deps.now?.() ?? Date.now()).toISOString()
     await updateBackupDestinationsSettings(
       (current) => ({
         ...current,
         googleDrive: current.googleDrive
-          ? { ...current.googleDrive, lastSyncAt: stamp }
+          ? { ...current.googleDrive, folderId, lastSyncAt: stamp }
           : current.googleDrive,
       }),
-      assertActive
+      assertActive,
+      deps.intervalPermit
     ).catch(() => undefined)
     assertActive()
     await assertCurrent()
@@ -302,7 +331,16 @@ export async function uploadSnapshotToGoogleDrive(
     rethrowConnectionError(err)
     const error = err instanceof Error ? err.message : String(err)
     log.error("google_drive_upload_failed", undefined, { error })
-    return { ok: false, code: "http", error }
+    return {
+      ok: false,
+      code: "http",
+      error,
+      ...((write === "stored" ||
+        (write === "requested" &&
+          !(err instanceof BackupUploadRejected || err instanceof BackupIntervalChanged))) && {
+        uploadUncertain: true as const,
+      }),
+    }
   }
 }
 
@@ -314,13 +352,15 @@ function rethrowConnectionError(error: unknown): void {
 /** Every request, including retention/list/download, carries the same connection revision. */
 async function driveContext(deps: GoogleDriveDestinationDeps) {
   const lease = await getGoogleDriveCredentialLease(deps.credentialContext)
-  const http: BackupHttpFn = async (request) => {
+  const http: BackupWriteHttp = async (request, permit = deps.intervalPermit) => {
     deps.assertActive?.()
     await lease.assertCurrent()
     try {
-      return await runPersonalEgressOperation(deps.credentialContext ?? {}, () =>
-        (deps.http ?? backupHttpRequest)(request)
-      )
+      return await runPersonalEgressOperation(deps.credentialContext ?? {}, async () => {
+        if (permit && request.method !== "GET") await readBackupInterval(permit)
+        deps.assertActive?.()
+        return (deps.http ?? backupHttpRequest)(request)
+      })
     } finally {
       deps.assertActive?.()
       await lease.assertCurrent()

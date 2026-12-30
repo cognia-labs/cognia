@@ -2,6 +2,8 @@ import "fake-indexeddb/auto"
 
 import {
   __enableDbRuntimeForTesting,
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
   __resetDbForTesting,
   getDb,
   LEGACY_COGNIA_DB_NAME,
@@ -23,6 +25,7 @@ import {
   listAgentTeamEvidence,
   markAgentTeamCheckpoint,
   purgeAgentTeamRun,
+  purgeManagedChildSessions,
   purgeAgentTeam,
   putAgentTeamContent,
   putAgentTeamEvidenceContent,
@@ -910,6 +913,22 @@ describe("durable AgentTeam runtime persistence", () => {
       expect(await getAgentTeamRun("run-race")).toBeUndefined()
     }
   )
+
+  it("stops deleting gateway tasks when the original account closes", async () => {
+    const children = ["first", "second"].map((id) =>
+      contractChild({ id, sessionId: `cognia-gateway:${id}:native` })
+    )
+    mockAgentInvoke.mockImplementationOnce(async () => activateAccountDatabase("changed-team"))
+    try {
+      await expect(purgeManagedChildSessions(children)).rejects.toThrow()
+      expect(mockAgentInvoke).toHaveBeenCalledTimes(1)
+      expect(mockAgentInvoke).toHaveBeenCalledWith("external_agent_delete_gateway_task", {
+        taskId: "first",
+      })
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
 
   it("deduplicates managed task cleanup across resumed child attempts", async () => {
     await createAgentTeamRun({

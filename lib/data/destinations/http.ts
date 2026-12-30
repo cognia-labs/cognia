@@ -9,6 +9,7 @@
  * text parts), so a single `{status, headers, body}` shape covers both paths.
  */
 
+import type { IntervalBackupPermit } from "@/lib/data/backup-interval"
 import { isTauri } from "@/lib/platform/detect"
 import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"
 import { lowerHeaders } from "@/lib/utils/headers"
@@ -28,6 +29,11 @@ export interface BackupHttpResponse {
 }
 
 export type BackupHttpFn = (request: BackupHttpRequest) => Promise<BackupHttpResponse>
+
+export type BackupWriteHttp = (
+  request: BackupHttpRequest,
+  permit?: IntervalBackupPermit
+) => Promise<BackupHttpResponse>
 
 const DEFAULT_TIMEOUT_MS = 60_000
 

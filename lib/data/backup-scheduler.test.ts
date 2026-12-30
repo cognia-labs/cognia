@@ -26,6 +26,7 @@ jest.mock("@/lib/db/schema", () => ({
 jest.mock("./crypto", () => ({ sha256Hex: async (value: string) => `hash:${value}` }))
 const mockGetSettings = jest.fn()
 const mockSaveSettings = jest.fn(async (_input?: unknown) => undefined)
+const mockListHistory = jest.fn<Promise<unknown[]>, []>(async () => [])
 const mockAppendHistory = jest.fn(async (_input?: unknown) => undefined)
 const mockGetLatestSuccessful = jest.fn(async (): Promise<unknown> => undefined)
 const mockBuildPackage = jest.fn()
@@ -59,6 +60,7 @@ jest.mock("@/lib/db/settings", () => ({
 }))
 jest.mock("@/lib/db/backup-history", () => ({
   appendBackupHistory: (input: unknown) => mockAppendHistory(input),
+  listBackupHistory: () => mockListHistory(),
   getLatestSuccessful: () => mockGetLatestSuccessful(),
 }))
 jest.mock("@/lib/data/build-package", () => ({
@@ -111,6 +113,7 @@ import { defaultExportFileName } from "./build-package"
 import {
   maybeUploadToWebDav,
   runScheduledBackupOnce,
+  runScheduledBackupDetailed,
   startBackupScheduler,
   writeEncryptedLocalBackup,
   type ScheduledBackupMessages,
@@ -793,7 +796,7 @@ it("treats directory enumeration as best-effort and records write/key failures",
 
 it("normalizes Windows destinations and sorts multiple retention candidates", async () => {
   const now = new Date("2026-11-11T00:00:00.123Z")
-  mockGetSettings.mockResolvedValueOnce({
+  mockGetSettings.mockResolvedValue({
     backupAutoSchedule: {
       enabled: true,
       intervalDays: 1,
@@ -837,6 +840,16 @@ it("preserves every WebDAV outcome in backup history", async () => {
   await maybeUploadToWebDav(true, pkg as never, "plain", messages)
   expect(mockAppendHistory).toHaveBeenLastCalledWith(
     expect.objectContaining({ success: false, errorMessage: "remote unavailable" })
+  )
+
+  mockUpload.mockRejectedValueOnce(new Error("acknowledgement lost"))
+  await maybeUploadToWebDav(true, pkg as never, "plain", messages)
+  expect(mockAppendHistory).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      success: false,
+      result: { status: "upload-uncertain" },
+      errorMessage: "acknowledgement lost",
+    })
   )
 
   mockEncrypt.mockRejectedValueOnce("encryption failed")
@@ -960,7 +973,7 @@ it("fans interval backups through the registry, preserves producer/readiness, an
         success: false,
         producer: "interval",
         errorMessage: "quota",
-        result: { status: "failed" },
+        result: { status: "upload-uncertain" },
       }),
     ])
   } finally {
@@ -1032,29 +1045,21 @@ it("re-checks live retention settings after writing so stale pre-write schedule 
     "cognia-backup-2026-01-01-interval-20260101T000000000Z-owner-" + "a".repeat(64) + ".enc.cbk",
     "cognia-backup-2026-01-02-interval-20260102T000000000Z-owner-" + "a".repeat(64) + ".enc.cbk",
   ])
-  // Initial read before write: enabled in /old-dir with retainCount: 1.
-  // Second read after write: user disabled schedule, changed dir to /new-dir, raised retainCount to 5.
-  mockGetSettings
-    .mockResolvedValueOnce({
-      backupAutoSchedule: {
-        enabled: true,
-        intervalDays: 1,
-        dirPath: "/old-dir",
-        retainCount: 1,
-      },
-    })
-    .mockResolvedValueOnce({
-      backupAutoSchedule: {
-        enabled: false,
-        intervalDays: 1,
-        dirPath: "/new-dir",
-        retainCount: 5,
-      },
-    })
-
+  mockGetSettings.mockResolvedValue({
+    backupAutoSchedule: { enabled: true, intervalDays: 1, dirPath: "/old-dir", retainCount: 1 },
+  })
   const ran = await runScheduledBackupOnce({
     filesystem: {
-      writeTextFile: jest.fn(async () => undefined),
+      writeTextFile: jest.fn(async () => {
+        mockGetSettings.mockResolvedValue({
+          backupAutoSchedule: {
+            enabled: false,
+            intervalDays: 1,
+            dirPath: "/new-dir",
+            retainCount: 5,
+          },
+        })
+      }),
       readDirNames,
       remove,
     },
@@ -1116,3 +1121,388 @@ it("prunes oldest backups when maxTotalMb is exceeded while always keeping the n
   expect(remove).not.toHaveBeenCalledWith(`/dir/${f2}`)
   expect(remove).not.toHaveBeenCalledWith(`/dir/${writtenName}`)
 })
+
+it("distinguishes a disabled or not-yet-due interval from a failed write", async () => {
+  mockGetSettings.mockResolvedValueOnce({ backupAutoSchedule: { enabled: false } })
+  await expect(runScheduledBackupDetailed({ filesystem: null, messages })).resolves.toEqual({
+    status: "skipped",
+    reason: "disabled",
+  })
+  mockShouldRun.mockReturnValueOnce(false)
+  await expect(runScheduledBackupDetailed({ filesystem: null, messages })).resolves.toEqual({
+    status: "skipped",
+    reason: "not-due",
+  })
+  await expect(runScheduledBackupDetailed({ filesystem: null, messages })).resolves.toEqual({
+    status: "failed",
+    reason: messages.missingDestination,
+  })
+})
+
+it.each(["disabled", "quota", "directory", "size-limit", "stat", "between-removals", "read-error"])(
+  "ends the retention pass after a policy change during %s",
+  async (change) => {
+    const schedule = {
+      enabled: true,
+      dirPath: "/old",
+      intervalDays: 1,
+      retainCount: 1,
+      maxTotalMb: 2,
+    }
+    let current = schedule
+    const revoke = () => {
+      if (change === "read-error")
+        mockGetSettings.mockRejectedValue(new Error("settings unavailable"))
+      else if (change === "directory") current = { ...schedule, dirPath: "/new" }
+      else if (change === "quota") current = { ...schedule, retainCount: 20 }
+      else if (change === "size-limit") current = { ...schedule, maxTotalMb: 200 }
+      else current = { ...schedule, enabled: false }
+    }
+    mockGetSettings.mockImplementation(async () => ({ backupAutoSchedule: current }))
+    mockPrune.mockImplementation(jest.requireActual("./scheduler").pruneScheduledBackups)
+    const remove = jest.fn(async () => {
+      if (change === "between-removals") revoke()
+    })
+    const outcome = await runScheduledBackupDetailed({
+      messages,
+      filesystem: {
+        writeTextFile: async () => {},
+        readDirNames: async () => {
+          if (change !== "stat" && change !== "between-removals") revoke()
+          return [1, 2, 3].map((day) => intervalFileName(new Date(Date.UTC(2026, 0, day))))
+        },
+        statSize: async () => {
+          if (change === "stat") revoke()
+          return 1
+        },
+        remove,
+      },
+    })
+    expect(outcome.status).toBe("completed")
+    expect(remove).toHaveBeenCalledTimes(change === "between-removals" ? 1 : 0)
+  }
+)
+
+it.each([
+  "disabled-at-write",
+  "disabled-at-readiness",
+  "disabled-after-first",
+  "local-receipt",
+  "remote-receipt",
+] as const)("isolates interval backup destinations on %s", async (mode) => {
+  const { registerBackupDestination } = await import("./destinations/registry")
+  let enabled = true
+  mockGetSettings.mockImplementation(async () => ({
+    backupAutoSchedule: { enabled, dirPath: "/old", intervalDays: 1, retainCount: 1 },
+  }))
+  mockGetSyncPassphrase.mockReturnValue("fixture")
+  mockEncrypt.mockResolvedValue(
+    JSON.stringify({ version: "enc-v1", kdf: {}, ciphertext: "sample" })
+  )
+  const missingReceipt =
+    mode === "local-receipt"
+      ? "local"
+      : mode === "remote-receipt"
+        ? "plugin:interval/alpha"
+        : undefined
+  mockAppendHistory.mockImplementation(async (row) => {
+    if (missingReceipt && (row as { destination?: string }).destination === missingReceipt)
+      throw new Error("storage")
+  })
+  const uploads: string[] = []
+  const disposers = ["alpha", "beta"].map((id) =>
+    registerBackupDestination(
+      {
+        id,
+        label: id,
+        readiness: async () => {
+          if (mode === "disabled-at-readiness") enabled = false
+          return { state: "ready" }
+        },
+        upload: async () => {
+          uploads.push(id)
+          if (mode === "disabled-after-first") enabled = false
+          return { remoteId: id, bytes: 42 }
+        },
+      },
+      { pluginId: "interval", declarations: [{ id, label: id }] }
+    )
+  )
+  try {
+    const result = await runScheduledBackupDetailed({
+      messages,
+      filesystem: {
+        writeTextFile: async () => {
+          if (mode === "disabled-at-write") enabled = false
+        },
+        readDirNames: async () => [],
+        remove: async () => {},
+      },
+    })
+    expect(uploads).toEqual(
+      missingReceipt ? ["alpha", "beta"] : mode === "disabled-after-first" ? ["alpha"] : []
+    )
+    expect(result.status).toBe("completed")
+    if (missingReceipt) {
+      expect(result).toMatchObject({ unrecorded: [missingReceipt] })
+      expect(mockAppendHistory).not.toHaveBeenCalledWith(
+        expect.objectContaining({ success: false })
+      )
+      expect(mockAppendHistory).toHaveBeenCalledWith(
+        expect.objectContaining({ destination: "plugin:interval/beta", success: true })
+      )
+    }
+  } finally {
+    mockAppendHistory.mockResolvedValue(undefined)
+    for (const dispose of disposers) dispose()
+  }
+})
+
+it("keeps a confirmed plugin upload when the interval is disabled during retention", async () => {
+  const { registerBackupDestination } = await import("./destinations/registry")
+  let enabled = true
+  mockGetSettings.mockImplementation(async () => ({
+    backupAutoSchedule: { enabled, dirPath: "/data", intervalDays: 1, retainCount: 1 },
+  }))
+  mockGetSyncPassphrase.mockReturnValue("fixture")
+  mockEncrypt.mockResolvedValue(
+    JSON.stringify({ version: "enc-v1", kdf: {}, ciphertext: "sample" })
+  )
+  const destination = "plugin:interval/library"
+  mockListHistory.mockResolvedValueOnce([{ destination, result: { remoteId: "old" } }])
+  const remove = jest.fn(async () => {})
+  const list = jest.fn(async () => {
+    enabled = false
+    return [{ remoteId: "old", label: "Old", createdAt: "2026-05-02T12:00:00.000Z", bytes: 10 }]
+  })
+  const dispose = registerBackupDestination(
+    {
+      id: "library",
+      label: "Library",
+      readiness: async () => ({ state: "ready" }),
+      upload: async () => ({ remoteId: "new", bytes: 10 }),
+      list,
+      delete: remove,
+    },
+    { pluginId: "interval", declarations: [{ id: "library", label: "Library" }] }
+  )
+  try {
+    const result = await runScheduledBackupDetailed({
+      messages,
+      filesystem: {
+        writeTextFile: async () => {},
+        readDirNames: async () => [],
+        remove: async () => {},
+      },
+    })
+    expect(result.status).toBe("completed")
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(remove).not.toHaveBeenCalled()
+    expect(mockAppendHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ destination, success: true })
+    )
+  } finally {
+    dispose()
+  }
+})
+
+it.each(["stop", "account", "overlap"])(
+  "does not admit a stale interval after key loading on %s",
+  async (mode) => {
+    jest.useFakeTimers()
+    let resolve!: (value: boolean) => void
+    mockLoadPersistedSyncPassphrase.mockReturnValueOnce(
+      new Promise<boolean>((done) => {
+        resolve = done
+      })
+    )
+    const writeTextFile = jest.fn(async () => {})
+    const stop = startBackupScheduler({
+      messages,
+      intervalMs: 50,
+      filesystem: { writeTextFile, readDirNames: async () => [], remove: async () => {} },
+    })
+    try {
+      if (mode === "stop") stop()
+      else if (mode === "account") mockDatabase = { name: "account-b" }
+      else await jest.advanceTimersByTimeAsync(150)
+      resolve(false)
+      await jest.advanceTimersByTimeAsync(0)
+      expect(mockLoadPersistedSyncPassphrase).toHaveBeenCalledTimes(1)
+      expect(writeTextFile).toHaveBeenCalledTimes(mode === "overlap" ? 1 : 0)
+      expect(mockNotifyRemoteNewer).toHaveBeenCalledTimes(mode === "overlap" ? 1 : 0)
+      if (mode === "account") {
+        await jest.advanceTimersByTimeAsync(50)
+        expect(writeTextFile).toHaveBeenCalledTimes(1)
+      }
+    } finally {
+      stop()
+      jest.useRealTimers()
+    }
+  }
+)
+
+it("stops a pending local write when the interval producer is stopped", async () => {
+  jest.useFakeTimers()
+  let finish!: (value: unknown) => void
+  mockBuildPackage.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve
+    })
+  )
+  const writeTextFile = jest.fn(async () => {})
+  const stop = startBackupScheduler({
+    messages,
+    filesystem: { writeTextFile, readDirNames: async () => [], remove: async () => {} },
+  })
+  try {
+    await jest.advanceTimersByTimeAsync(0)
+    expect(mockBuildPackage).toHaveBeenCalledTimes(1)
+    stop()
+    finish(pkg)
+    await jest.advanceTimersByTimeAsync(0)
+    expect(writeTextFile).not.toHaveBeenCalled()
+    expect(mockAppendHistory).not.toHaveBeenCalled()
+  } finally {
+    stop()
+    jest.useRealTimers()
+  }
+})
+
+it("does not apply an old interval to a new WebDAV target chosen during the local write", async () => {
+  let remoteDir = "/original"
+  mockGetSettings.mockImplementation(async () => ({
+    backupAutoSchedule: { enabled: true, dirPath: "/old", intervalDays: 1, retainCount: 1 },
+    webdavSync: { enabled: true, remoteDir },
+  }))
+  mockGetSyncPassphrase.mockReturnValue("fixture")
+  const outcome = await runScheduledBackupDetailed({
+    messages,
+    filesystem: {
+      writeTextFile: async () => {
+        remoteDir = "/replacement"
+      },
+      readDirNames: async () => [],
+      remove: async () => {},
+    },
+  })
+  expect(outcome.status).toBe("completed")
+  expect(mockUpload).not.toHaveBeenCalled()
+  expect(mockAppendHistory).toHaveBeenCalledTimes(1)
+})
+
+it.each(["key", "encoding", "stream"])(
+  "withdraws an old directory before publication during %s",
+  async (phase) => {
+    let dirPath = "/old"
+    mockGetSettings.mockImplementation(async () => ({
+      backupAutoSchedule: { enabled: true, dirPath, intervalDays: 1, retainCount: 2 },
+    }))
+    mockGetAutoKey.mockImplementationOnce(async () => {
+      if (phase === "key") dirPath = "/replacement"
+      return "test"
+    })
+    mockEncrypt.mockImplementationOnce(async () => {
+      if (phase === "encoding") dirPath = "/replacement"
+      return "encrypted"
+    })
+    const writeTextFile = jest.fn()
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "backup-interval-stream-"))
+    if (phase === "stream") dirPath = directory
+    mockBuildStream.mockImplementationOnce(async function* () {
+      yield new TextEncoder().encode('{"manifest":{}}\n')
+      dirPath = "/replacement"
+    })
+    try {
+      const outcome = await runScheduledBackupDetailed({
+        messages,
+        filesystem:
+          phase === "stream"
+            ? createNodeBackupFilesystem("test")
+            : { writeTextFile, readDirNames: async () => [], remove: async () => {} },
+      })
+      expect(writeTextFile).not.toHaveBeenCalled()
+      expect(await fs.readdir(directory)).toEqual([])
+      expect(mockAppendHistory).not.toHaveBeenCalled()
+      expect(outcome.status).toBe("skipped")
+    } finally {
+      mockBuildStream.mockReset()
+      mockEncrypt.mockReset()
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  }
+)
+it("does not stamp a replaced WebDAV profile after uploading its predecessor", async () => {
+  let remoteDir = "/old"
+  mockGetSettings.mockImplementation(async () => ({
+    backupAutoSchedule: { enabled: true, dirPath: "/test", intervalDays: 1, retainCount: 2 },
+    webdavSync: { enabled: true, remoteDir },
+  }))
+  mockGetSyncPassphrase.mockReturnValue("test")
+  mockUpload.mockImplementationOnce(async () => {
+    remoteDir = "/replacement"
+    return { ok: true, remotePath: "/old/test", etag: "predecessor" }
+  })
+  await runScheduledBackupDetailed({
+    messages,
+    filesystem: {
+      writeTextFile: async () => {},
+      readDirNames: async () => [],
+      remove: async () => {},
+    },
+  })
+  expect(mockUpload).toHaveBeenCalled()
+  expect(mockSaveSettings).not.toHaveBeenCalledWith(
+    expect.objectContaining({ webdavSync: expect.anything() })
+  )
+  expect(mockAppendHistory).toHaveBeenCalledWith(
+    expect.objectContaining({ success: true, destination: "webdav" })
+  )
+})
+it("reports a committed interval with missing history to the automatic loop", async () => {
+  jest.useFakeTimers()
+  mockAppendHistory.mockRejectedValueOnce(new Error("quota"))
+  const log = jest.fn()
+  const stop = startBackupScheduler({
+    messages,
+    log,
+    filesystem: {
+      writeTextFile: async () => {},
+      readDirNames: async () => [],
+      remove: async () => {},
+    },
+  })
+  try {
+    await jest.advanceTimersByTimeAsync(0)
+    expect(mockAppendHistory).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith("warn", "backup_receipt_unrecorded")
+    expect(mockNotifyRemoteNewer).toHaveBeenCalledTimes(1)
+  } finally {
+    stop()
+    jest.useRealTimers()
+  }
+})
+
+it.each([0, -1, 0.5])(
+  "T038 retains the new local file and old backups for invalid retainCount %p",
+  async (retainCount) => {
+    const now = new Date("2026-08-16T03:00:00Z")
+    const old = intervalFileName(new Date("2026-08-15T03:00:00Z"))
+    const current = intervalFileName(now)
+    mockGetSettings.mockResolvedValue({
+      backupAutoSchedule: { enabled: true, intervalDays: 1, dirPath: "/srv/backups", retainCount },
+    })
+    mockPrune.mockImplementation((...args) =>
+      jest.requireActual("./scheduler").pruneScheduledBackups(...args)
+    )
+    const filesystem = {
+      writeTextFile: jest.fn(async () => undefined),
+      readDirNames: jest.fn(async () => [old, current]),
+      remove: jest.fn(async () => undefined),
+    }
+    const result = await runScheduledBackupDetailed({ filesystem, messages, now: () => now })
+    expect(result.status).toBe("completed")
+    expect(filesystem.writeTextFile).toHaveBeenCalledWith("/srv/backups/" + current, "encrypted")
+    expect(filesystem.remove).not.toHaveBeenCalled()
+  }
+)

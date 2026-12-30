@@ -1,5 +1,5 @@
 import { createTemplateDefinition } from "@/lib/templates/contracts"
-import { DexieTemplateRepository } from "./template-platform"
+import { DexieTemplateRepository, type TemplateInstanceRecord } from "./template-platform"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 
@@ -28,6 +28,87 @@ async function makeDraft(id = "skill.summary") {
 }
 
 describe("DexieTemplateRepository", () => {
+  it("retires historical plugin templates by their saved owner after their definitions disappear", async () => {
+    const repository = new DexieTemplateRepository()
+    const table = getDb().templateInstances
+    const draft = await makeDraft()
+    const row = (id: string, definitionId: string, pluginId: string): TemplateInstanceRecord => ({
+      id,
+      idempotencyKey: id,
+      bindingFingerprint: id,
+      source: {
+        definitionId,
+        version: null,
+        revision: 1,
+        status: "draft",
+        contentHash: draft.contentHash,
+        snapshot: { ...draft, id: definitionId, provenance: { source: "plugin", pluginId } },
+      },
+      resources: [],
+      baseline: null,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const imported = row("imported", "skill.review", "reviews")
+    imported.source.snapshot.provenance.source = "marketplace"
+    await table.bulkPut([
+      imported,
+      row("dynamic", "reviews:dynamic", "reviews"),
+      row("dynamic-collision", "reviews:dynamic", "other"),
+      row("packaged", "skill.review", "reviews"),
+      row("unlisted", "retired.v1", "reviews"),
+      row("collision", "skill.review", "other"),
+      { ...row("detached", "reviews:detached", "reviews"), detachedAt: 2 },
+      ...Array.from({ length: 256 }, (_, i) =>
+        row(`other-${i}`, `reviews-other:${i}`, "reviews-other")
+      ),
+    ])
+    const read = new Set<string>()
+    const observe = (value: TemplateInstanceRecord) => {
+      read.add(value.id)
+      return value
+    }
+    table.hook("reading", observe)
+    const where = jest.spyOn(table, "where")
+    try {
+      expect(await repository.markPluginInstancesUnavailable("reviews", 7)).toBe(3)
+      expect(await repository.markPluginInstancesUnavailable("reviews", 9)).toBe(0)
+      expect(where).toHaveBeenCalledWith(
+        "[source.snapshot.provenance.source+source.snapshot.provenance.pluginId]"
+      )
+      expect([...read].some((id) => id.startsWith("other-"))).toBe(false)
+    } finally {
+      where.mockRestore()
+      table.hook("reading").unsubscribe(observe)
+    }
+    expect(await table.get("dynamic")).toMatchObject({ sourceUnavailableAt: 7, updatedAt: 7 })
+    expect(await table.get("packaged")).toMatchObject({ sourceUnavailableAt: 7, updatedAt: 7 })
+    expect(await table.get("unlisted")).toMatchObject({ sourceUnavailableAt: 7, updatedAt: 7 })
+    expect(await table.get("imported")).toEqual(imported)
+    expect((await table.get("collision"))?.sourceUnavailableAt).toBeUndefined()
+    expect((await table.get("dynamic-collision"))?.sourceUnavailableAt).toBeUndefined()
+    expect((await table.get("detached"))?.sourceUnavailableAt).toBeUndefined()
+    expect(await table.where("updatedAt").equals(1).count()).toBe(260)
+
+    const late = row("late", "skill.review", "reviews")
+    const fresh = row("fresh", "skill.review", "reviews")
+    await table.bulkPut([late, fresh])
+    const beforeRebind = { ...late, source: { ...late.source, revision: 0 } }
+    expect(await repository.markPluginInstancesUnavailable("reviews", 12, beforeRebind)).toBe(0)
+    expect(await repository.markPluginInstancesUnavailable("other", 12, late)).toBe(0)
+    expect(await repository.markPluginInstancesUnavailable("reviews", 12, late)).toBe(1)
+    expect(await table.get("late")).toMatchObject({ sourceUnavailableAt: 12, updatedAt: 12 })
+    expect(await table.get("fresh")).toEqual(fresh)
+    const updated = { ...late, updatedAt: 14, baseline: "committed" }
+    await repository.putInstance(updated, late)
+    expect(await table.get("late")).toEqual({ ...updated, sourceUnavailableAt: 12 })
+    await repository.putInstance({ ...fresh, detachedAt: 14 })
+    await expect(repository.putInstance({ ...fresh, updatedAt: 15 }, fresh)).rejects.toThrow(
+      /changed|detached/i
+    )
+    expect((await table.get("fresh"))?.detachedAt).toBe(14)
+  })
+
   it("persists optimistic drafts in the account database", async () => {
     const repository = new DexieTemplateRepository()
     const first = await makeDraft()
@@ -132,6 +213,66 @@ describe("DexieTemplateRepository", () => {
     ])
   })
 
+  it("restores the remaining package release without sending a deletion to paired clients", async () => {
+    const repository = new DexieTemplateRepository()
+    const draft = await makeDraft("shared")
+    const definition = await createTemplateDefinition({
+      ...draft,
+      status: "published",
+      version: "1.0.0",
+      revision: 1,
+      provenance: { source: "plugin", packageId: "first", pluginId: "author" },
+      contentHash: undefined,
+    })
+    for (const id of ["first", "second"]) {
+      const pluginId = id === "first" ? "author" : "peer"
+      await repository.importPackage(
+        {
+          key: id + "@1.0.0",
+          source: "plugin",
+          pluginId,
+          fingerprint: id,
+          trust: "unsigned",
+          importedAt: id === "first" ? 1 : 2,
+          manifest: {
+            schemaVersion: 1,
+            apiVersion: "cognia.ai/templates/v1",
+            id,
+            version: "1.0.0",
+            name: id,
+            entrypoints: [definition.id],
+            definitions: [
+              {
+                id: definition.id,
+                version: "1.0.0",
+                path: "definitions/shared.json",
+                sha256: definition.contentHash,
+              },
+            ],
+            assets: [],
+          },
+        },
+        [{ ...definition, provenance: { source: "plugin", packageId: id, pluginId } }]
+      )
+    }
+
+    expect(await repository.removePackage("second@1.0.0", 10)).toEqual({
+      definitions: 0,
+      instances: 0,
+    })
+    expect(await repository.getRelease(definition.id, "1.0.0")).toMatchObject({
+      provenance: definition.provenance,
+    })
+    const deletions = () =>
+      getDb().syncTombstones.where("table").equals("templateDefinitions").count()
+    expect(await deletions()).toBe(0)
+    expect(await repository.removePackage("first@1.0.0", 12)).toEqual({
+      definitions: 1,
+      instances: 0,
+    })
+    expect(await deletions()).toBe(1)
+  })
+
   it("tombstones the package key and every release it actually removed", async () => {
     const repository = new DexieTemplateRepository()
     const draft = await makeDraft("skill.packaged")
@@ -179,7 +320,57 @@ describe("DexieTemplateRepository", () => {
       [release]
     )
 
-    expect(await repository.removePackage("com.example.packaged@2.0.0")).toBe(1)
+    const imported: TemplateInstanceRecord = {
+      id: "installed",
+      idempotencyKey: "operation",
+      bindingFingerprint: "binding",
+      source: {
+        definitionId: release.id,
+        version: release.version,
+        revision: release.revision,
+        status: release.status,
+        contentHash: release.contentHash,
+        snapshot: release,
+      },
+      baseline: null,
+      resources: [],
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const peer = {
+      ...imported,
+      id: "plugin",
+      source: {
+        ...imported.source,
+        snapshot: { ...release, provenance: { source: "plugin" as const, pluginId: "local" } },
+      },
+    }
+    const detached = { ...imported, id: "detached", detachedAt: 1 }
+    const alreadyScoped = { ...imported, id: "scoped", projectId: "personal" }
+    await getDb().templateInstances.bulkAdd([imported, peer, detached, alreadyScoped])
+    expect(await repository.removePackage("com.example.packaged@2.0.0", 12)).toEqual({
+      definitions: 1,
+      instances: 2,
+    })
+    expect(await repository.getInstance(peer.id)).toEqual(peer)
+    expect(await repository.getInstance(detached.id)).toEqual(detached)
+    expect(await repository.getInstance(imported.id)).toEqual({
+      ...imported,
+      sourceUnavailableAt: 12,
+      updatedAt: 12,
+    })
+    expect(await repository.backfillInstanceWorkspaces("default")).toBe(3)
+    expect(await repository.backfillInstanceWorkspaces("second")).toBe(0)
+    expect(await repository.getInstance(alreadyScoped.id)).toEqual({
+      ...alreadyScoped,
+      sourceUnavailableAt: 12,
+      updatedAt: 12,
+    })
+    await repository.putInstance({ ...peer, updatedAt: 20 }, peer)
+    expect(await repository.getInstance(peer.id)).toMatchObject({
+      updatedAt: 20,
+      projectId: "default",
+    })
 
     const db = getDb()
     expect(await db.templatePackages.get("com.example.packaged@2.0.0")).toBeUndefined()

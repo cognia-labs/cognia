@@ -19,7 +19,13 @@ jest.mock("@/lib/ai/agent/external/agent-transport", () => ({
 }))
 
 import Dexie from "dexie"
-import { getDb } from "./schema"
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
+import { libraryPinOwner } from "./files-library-items"
+import { LIBRARY_REF_SESSION_ID } from "./message-media-refs"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { getSettings, saveSettings } from "./settings"
 import { loggers } from "@cognia/logging"
@@ -553,6 +559,122 @@ describe("project-scope helper", () => {
       }
     }
 
+    it.each([
+      ["delete", "A"],
+      ["detach", "A"],
+      ["delete", "B"],
+      ["detach", "B"],
+    ] as const)(
+      "retains the file and pin of a moved artifact on %s with artifact label %s",
+      async (mode, label) => {
+        const db = getDb()
+        await db.sessions.put({
+          id: "moved",
+          projectId: "B",
+          title: "B",
+          createdAt: 1,
+          updatedAt: 1,
+        } as never)
+        for (const sessionId of ["moved", "gone"]) {
+          const id = "artifact-" + sessionId
+          const key = "artifact:" + id
+          await db.artifacts.put({
+            id,
+            sessionId,
+            projectId: sessionId === "moved" ? label : "A",
+            type: "code",
+            updatedAt: 1,
+          } as never)
+          await db.artifactVersions.put({
+            id,
+            artifactId: id,
+            version: 1,
+            content: "body",
+            projectId: "A",
+            createdAt: 1,
+          })
+          await db.libraryItems.put({
+            key,
+            kind: "artifact",
+            sourceId: id,
+            projectId: "A",
+            favoritedAt: 1,
+            mediaHash: id,
+            createdAt: 1,
+            updatedAt: 1,
+          })
+          await db.messageMediaRefs.put({
+            messageId: libraryPinOwner(key),
+            sessionId: LIBRARY_REF_SESSION_ID,
+            hash: id,
+          })
+        }
+        let landing: string | undefined
+        if (mode === "delete") await deleteProjectCascade("A")
+        else landing = await detachProjectContents("A")
+        expect(await db.libraryItems.get("artifact:artifact-moved")).toMatchObject({
+          originSessionId: "moved",
+          projectId: "B",
+          favoritedAt: 1,
+        })
+        expect((await db.artifacts.get("artifact-moved"))?.projectId).toBe("B")
+        expect((await db.artifactVersions.get("artifact-moved"))?.projectId).toBe("B")
+        expect(await db.messageMediaRefs.where("hash").equals("artifact-moved").count()).toBe(1)
+        const orphan = await db.libraryItems.get("artifact:artifact-gone")
+        if (landing) expect(orphan?.projectId).toBe(landing)
+        else expect(orphan).toBeUndefined()
+        expect(await db.messageMediaRefs.where("hash").equals("artifact-gone").count()).toBe(
+          landing ? 1 : 0
+        )
+      }
+    )
+
+    it.each(["delete", "detach"])(
+      "rolls back %s when the Host changes while recording the removal",
+      async (mode) => {
+        const db = getDb()
+        await db.sessions.put({
+          id: "late",
+          projectId: "A",
+          title: "A",
+          createdAt: 1,
+          updatedAt: 1,
+        } as never)
+        await db.artifacts.put({
+          id: "late-file",
+          sessionId: "late",
+          projectId: "A",
+          type: "code",
+          updatedAt: 1,
+        } as never)
+        const switchTarget = async () => setActiveRuntimeTargetContext("acct_local", "host-after")
+        try {
+          const removal =
+            mode === "delete"
+              ? deleteProjectCascade("A", [], undefined, switchTarget)
+              : detachProjectContents("A", switchTarget)
+          await expect(removal).rejects.toMatchObject({ code: "workspace_changed_during_removal" })
+          expect((await db.sessions.get("late"))?.projectId).toBe("A")
+          expect((await db.artifacts.get("late-file"))?.projectId).toBe("A")
+        } finally {
+          clearActiveRuntimeTargetContext()
+        }
+      }
+    )
+
+    it("leaves cleanup to the original workspace when the account changes at commit", async () => {
+      await seedProjectMedia()
+      try {
+        const result = await deleteProjectCascade("A", [], undefined, async () => {
+          Dexie.currentTransaction!.on("complete", () => activateAccountDatabase("changed-project"))
+        })
+        expect(result.residue).toEqual(["media", "runtime-objects", "vectors"])
+        expect(mockDropCollection).not.toHaveBeenCalled()
+      } finally {
+        clearAccountDatabaseSelection()
+      }
+    })
+
     it("removes derived session indexes and only unreferenced candidate media", async () => {
       await seedProjectMedia()
       await deleteProjectCascade("A")
@@ -898,8 +1020,24 @@ describe("project-scope helper", () => {
         },
       ])
 
-      await deleteProjectCascade("A")
-
+      const swept: string[][] = []
+      const observeSweep = () => {
+        swept.push(Dexie.currentTransaction!.storeNames)
+      }
+      db.agentTeamContentObjects.hook("deleting", observeSweep)
+      try {
+        await deleteProjectCascade("A")
+      } finally {
+        db.agentTeamContentObjects.hook("deleting").unsubscribe(observeSweep)
+      }
+      expect(swept).toEqual([
+        expect.arrayContaining([
+          "agentTeamTrajectory",
+          "agentTeamEvidence",
+          "agentTeamRetrospectives",
+          "agentTeamContentObjects",
+        ]),
+      ])
       expect(await db.agentTeamRuns.get("runA")).toBeUndefined()
       expect(await db.agentTeamTrajectory.get("runA:1")).toBeUndefined()
       expect(await db.agentTeamContentObjects.get("hashA")).toBeUndefined()
@@ -1032,8 +1170,14 @@ describe("project-scope helper", () => {
 
     it("refuses to delete a conversation frozen for a handoff, leaving the workspace whole", async () => {
       const db = getDb()
+      mockDeleteExternalSession.mockClear()
       await db.sessions.put({
         id: "locked",
+        engineSession: {
+          engine: "external",
+          agentId: "agent",
+          nativeId: "cognia-gateway:frozen:native",
+        },
         title: "l",
         projectId: "A",
         createdAt: 1,
@@ -1049,6 +1193,7 @@ describe("project-scope helper", () => {
         createdAt: 1,
       } as never)
       await expect(deleteProjectCascade("A")).rejects.toThrow(/handoff/)
+      expect(mockDeleteExternalSession).not.toHaveBeenCalled()
       expect(await db.messages.get("ml")).toBeDefined()
     }, 30000)
 
@@ -1192,6 +1337,7 @@ describe("project-scope helper", () => {
         item("image:own", "project-a", "s1"),
         item("image:relabelled", "project-c", "s1"),
         item("image:shared", undefined, "s1"),
+        { ...item("artifact:draft", undefined, "s1"), kind: "artifact", sourceId: "draft" },
         item("image:moved-out", "project-a", "s2"),
         item("upload:loose", "project-a"),
         item("image:orphan", "project-a", "gone"),
@@ -1206,6 +1352,7 @@ describe("project-scope helper", () => {
         "image:own": DEFAULT_PROJECT_ID,
         "image:relabelled": DEFAULT_PROJECT_ID,
         "image:shared": undefined,
+        "artifact:draft": DEFAULT_PROJECT_ID,
         "image:moved-out": "project-b",
         "upload:loose": DEFAULT_PROJECT_ID,
         "image:orphan": DEFAULT_PROJECT_ID,

@@ -30,6 +30,31 @@ describe("TemplateCatalog", () => {
     expect(after.definitions.map((definition) => definition.id)).toEqual(["skill.one"])
   })
 
+  it("hides only a returning plugin release's own tombstone", async () => {
+    const catalog = new TemplateCatalog()
+    const definition = await draft("demo.plugin:daily", "plugin")
+    const release = { ...definition, status: "published" as const, version: "2.0.0" }
+    const retired = { ...release, status: "tombstone" as const }
+    const previous = { ...retired, version: "1.0.0" }
+    const other = {
+      ...retired,
+      provenance: { ...retired.provenance, pluginId: "other.plugin" },
+    }
+    catalog.replaceSource("tombstone:plugin:demo.plugin", [previous, retired])
+    expect(catalog.get(release.id, release.version)).toEqual(retired)
+    const dispose = catalog.register("plugin:demo.plugin", release)
+    expect(catalog.get(release.id, release.version)).toEqual(release)
+    expect(catalog.get(release.id)).toEqual(release)
+    expect(catalog.get(release.id, previous.version)).toEqual(previous)
+    expect(catalog.query({ status: "tombstone" })).toEqual([previous])
+    catalog.replaceSource("tombstone:plugin:other.plugin", [other])
+    expect(catalog.query({ status: "tombstone" })).toEqual([previous, other])
+    expect(catalog.get(release.id)).toEqual(release)
+    dispose()
+    expect(catalog.query({ status: "tombstone" })).toEqual([previous, retired, other])
+    expect(catalog.get(release.id)?.status).toBe("tombstone")
+  })
+
   it("notifies subscribers for plugin registration and teardown", async () => {
     const catalog = new TemplateCatalog()
     const listener = jest.fn()

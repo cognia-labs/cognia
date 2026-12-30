@@ -167,6 +167,25 @@ describe("InMemoryTemplateRepository packages", () => {
     await expect(repo.putPackage(pkg("pack.one", "fp-2"))).rejects.toThrow(/immutable/)
   })
 
+  it("keeps a different owner's release when a package lists the same identity", async () => {
+    const repo = new InMemoryTemplateRepository()
+    const owned = await release("skill.one", "1.0.0")
+    owned.provenance = { source: "plugin", pluginId: "peer" }
+    await repo.putRelease(owned)
+    const pack = pkg("pack.one", "file-fp")
+    pack.manifest.definitions = [
+      {
+        id: owned.id,
+        version: owned.version!,
+        path: "definitions/one.json",
+        sha256: owned.contentHash,
+      },
+    ]
+    await repo.putPackage(pack)
+    expect(await repo.removePackage(pack.key, 12)).toEqual({ definitions: 0, instances: 0 })
+    expect(await repo.getRelease(owned.id, owned.version!)).toEqual(owned)
+  })
+
   it("imports a package and its releases in one step", async () => {
     const repo = new InMemoryTemplateRepository()
     await repo.importPackage(pkg("pack.one", "fp-1"), [await release("skill.one", "1.0.0")])
@@ -259,6 +278,80 @@ describe("InMemoryTemplateRepository instances", () => {
     baseline: null,
     createdAt: 1,
     updatedAt: 1,
+  })
+
+  it("only retires a late write while the original source and binding are still current", async () => {
+    const repo = new InMemoryTemplateRepository()
+    const definition = await release("skill.one", "1.0.0")
+    const original = instance("late")
+    const late = {
+      ...original,
+      source: {
+        ...original.source,
+        contentHash: definition.contentHash,
+        snapshot: { ...definition, provenance: { source: "plugin" as const, pluginId: "reviews" } },
+      },
+    }
+    await repo.putInstance({ ...late, id: "fresh" })
+    await repo.putInstance(late)
+    for (const stale of [
+      { ...late, source: { ...late.source, revision: 2 } },
+      { ...late, source: { ...late.source, version: "2.0.0" } },
+      { ...late, source: { ...late.source, contentHash: "changed" } },
+      { ...late, idempotencyKey: "other" },
+      { ...late, bindingFingerprint: "changed" },
+      { ...late, updatedAt: 2 },
+    ]) {
+      expect(await repo.markPluginInstancesUnavailable("reviews", 9, stale)).toBe(0)
+    }
+    expect(await repo.markPluginInstancesUnavailable("reviews", 9, late)).toBe(1)
+    expect(await repo.markPluginInstancesUnavailable("reviews", 11, late)).toBe(0)
+    expect((await repo.getInstance("late"))?.sourceUnavailableAt).toBe(9)
+    expect((await repo.getInstance("fresh"))?.sourceUnavailableAt).toBeUndefined()
+    const updated = { ...late, updatedAt: 11, baseline: "committed" }
+    await repo.putInstance(updated, late)
+    expect(await repo.getInstance("late")).toEqual({ ...updated, sourceUnavailableAt: 9 })
+    const rebound = { ...late, source: { ...late.source, revision: 2 } }
+    await repo.putInstance(rebound)
+    await expect(repo.putInstance(updated, late)).rejects.toThrow(/changed/i)
+    expect(await repo.getInstance("late")).toEqual(rebound)
+  })
+
+  it("retires saved plugin sources once and leaves unrelated or detached instances alone", async () => {
+    const repo = new InMemoryTemplateRepository()
+    const definition = await release("reviews:daily", "1.0.0")
+    for (const [id, definitionId] of [
+      ["daily", "reviews:daily"],
+      ["packaged", "summary"],
+      ["unlisted", "previous.v1"],
+      ["other", "reviews-other:daily"],
+      ["detached", "reviews:detached"],
+    ]) {
+      const row = instance(id)
+      await repo.putInstance({
+        ...row,
+        detachedAt: id === "detached" ? 1 : undefined,
+        source: {
+          ...row.source,
+          definitionId,
+          snapshot: {
+            ...definition,
+            id: definitionId,
+            provenance: {
+              source: "plugin",
+              pluginId: id === "other" ? "reviews-other" : "reviews",
+            },
+          },
+        },
+      })
+    }
+    expect(await repo.markPluginInstancesUnavailable("reviews", 5)).toBe(3)
+    expect(await repo.markPluginInstancesUnavailable("reviews", 8)).toBe(0)
+    expect((await repo.getInstance("daily"))?.sourceUnavailableAt).toBe(5)
+    expect((await repo.getInstance("packaged"))?.updatedAt).toBe(5)
+    expect((await repo.getInstance("unlisted"))?.sourceUnavailableAt).toBe(5)
+    expect((await repo.getInstance("other"))?.sourceUnavailableAt).toBeUndefined()
+    expect((await repo.getInstance("detached"))?.sourceUnavailableAt).toBeUndefined()
   })
 
   it("round-trips an instance and lists it", async () => {

@@ -5,7 +5,7 @@
 import { onIssueEvent } from "@/lib/issues/event-bus"
 import type { IssueEvent } from "@cognia/plugin-contract/types/issues/index"
 import { createDbTestFixture } from "./test-fixture"
-import { getDb } from "./schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "./schema"
 import {
   __resetIssueEventClockForTesting,
   appendIssueEvent,
@@ -84,6 +84,53 @@ describe("publishing to the bus", () => {
     const off = onIssueEvent((event) => seen.push(event))
     return { seen, off }
   }
+
+  function rotateAccount() {
+    activateAccountDatabase("wakeup-event-rotation")
+    clearAccountDatabaseSelection()
+  }
+
+  it.each(["before", "during"] as const)(
+    "T005 never writes or publishes an old run event after rotation %s its append",
+    async (phase) => {
+      const { seen, off } = collect()
+      const db = getDb()
+      if (phase === "during") db.issueEvents.hook("creating", rotateAccount)
+      let failure: unknown
+      try {
+        await db.transaction("rw", db.issueEvents, async () => {
+          if (phase === "before") rotateAccount()
+          await appendIssueEvent({
+            issueId: "rotated",
+            payload: { kind: "artifact_linked", href: "/a", label: "A", runId: "run-a" },
+          })
+        })
+      } catch (cause) {
+        failure = cause
+      } finally {
+        db.issueEvents.hook("creating").unsubscribe(rotateAccount)
+        off()
+      }
+      expect(seen).toEqual([])
+      expect(await listIssueEvents({ issueId: "rotated" })).toEqual([])
+      expect(failure).toMatchObject({ code: "database_scope_changed" })
+    }
+  )
+
+  it("T005 only publishes committed events to the account that wrote them", async () => {
+    const { seen, off } = collect()
+    const db = getDb()
+    try {
+      await db.transaction("rw", db.issueEvents, async () => {
+        await appendIssueEvent({ issueId: "committed", payload: { kind: "created", by: HUMAN } })
+        rotateAccount()
+      })
+    } finally {
+      off()
+    }
+    expect(seen).toEqual([])
+    expect(await listIssueEvents({ issueId: "committed" })).toHaveLength(1)
+  })
 
   it("publishes a stand-alone append as soon as it is written", async () => {
     const { seen, off } = collect()

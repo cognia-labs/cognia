@@ -5,6 +5,8 @@ import {
   type BackupDestinationBody,
   type PluginBackupDestinationId,
 } from "@cognia/plugin-contract/types/plugin/plugin-backup-destinations"
+import type { AppSettings } from "@cognia/agent-config-types"
+import type { IntervalBackupPermit } from "@/lib/data/backup-interval"
 import type { BackupDestination } from "@/types/scheduler"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import {
@@ -14,11 +16,13 @@ import {
   withPluginExecutionContext,
 } from "@/lib/plugin/core/invocation-identity"
 
+export class BackupUploadRejected extends Error {}
+
 export interface RegisteredBackupDestination extends BackupDestinationContribution {
   id: BackupDestination
   pluginId?: string
   /** Host-only opt-in flags for legacy interval schedules; never passed to plugins. */
-  intervalEnabled?: (settings: import("@cognia/agent-config-types").AppSettings) => boolean
+  intervalEnabled?: (settings: AppSettings, original?: AppSettings) => boolean
   /** Host invocation proof is passed only to built-ins, never plugin callbacks. */
   readiness(
     signal: AbortSignal,
@@ -37,7 +41,8 @@ export interface RegisteredBackupDestination extends BackupDestinationContributi
     input: Parameters<BackupDestinationContribution["upload"]>[0],
     signal: AbortSignal,
     assertActive?: () => void,
-    credentialContext?: PersonalCredentialContext
+    credentialContext?: PersonalCredentialContext,
+    intervalPermit?: IntervalBackupPermit
   ): ReturnType<BackupDestinationContribution["upload"]>
 }
 

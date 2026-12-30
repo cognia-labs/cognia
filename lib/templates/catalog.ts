@@ -33,6 +33,11 @@ export class TemplateCatalog {
   getSnapshot = (): TemplateCatalogSnapshot => this.snapshot
   getServerSnapshot = (): TemplateCatalogSnapshot => this.snapshot
 
+  getSourceDefinitions(sourceId: string): readonly TemplateDefinitionEnvelope[] {
+    const source = this.sources.get(sourceId)
+    return source ? [...source.values()] : []
+  }
+
   replaceSource(sourceId: string, definitions: readonly TemplateDefinitionEnvelope[]): void {
     const next = new Map<string, TemplateDefinitionEnvelope>()
     for (const definition of definitions) {
@@ -122,10 +127,14 @@ export class TemplateCatalog {
   }
 
   get(id: string, version?: string | null): TemplateDefinitionEnvelope | undefined {
-    return this.snapshot.definitions.find(
-      (definition) =>
-        definition.id === id && (version === undefined || definition.version === version)
-    )
+    let retired: TemplateDefinitionEnvelope | undefined
+    for (const definition of this.snapshot.definitions) {
+      if (definition.id !== id || (version !== undefined && definition.version !== version))
+        continue
+      if (definition.status !== "tombstone") return definition
+      retired ??= definition
+    }
+    return retired
   }
 
   query(query: TemplateCatalogQuery = {}): TemplateDefinitionEnvelope[] {
@@ -158,8 +167,14 @@ export class TemplateCatalog {
 
   private changed(): void {
     this.revision += 1
-    const definitions = [...this.sources.values()]
-      .flatMap((source) => [...source.values()])
+    const definitions = [...this.sources]
+      .flatMap(([sourceId, source]) => {
+        const live = sourceId.startsWith("tombstone:plugin:")
+          ? this.sources.get(sourceId.slice("tombstone:".length))
+          : undefined
+        const entries = [...source.values()]
+        return live ? entries.filter((definition) => !live.has(catalogKey(definition))) : entries
+      })
       .sort((left, right) => {
         const byName = left.metadata.name.localeCompare(right.metadata.name)
         if (byName !== 0) return byName

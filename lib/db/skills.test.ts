@@ -23,7 +23,7 @@ import {
 } from "./skills"
 import { createResource, listResourcesForSkill } from "./skill-resources"
 import { parseSkillMarkdown } from "@/lib/skills/markdown-io"
-import { getDb } from "./schema"
+import { CogniaDB, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { seedBuiltInSkills } from "@/lib/skills/builtin-seed"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
@@ -297,6 +297,24 @@ describe("listEnabledSkillsByIds", () => {
         ...(capabilityOverlay ? { capabilityOverlay } : {}),
       } as unknown as Project)
     }
+
+    it("T005 selects the skill and workspace overlay from the same scheduled account", async () => {
+      const host = await createSkill({ name: "Shared ID", content: "new account" })
+      await workspace("w", { skill: { [host.id]: false } })
+      const pinned = new CogniaDB("scheduled-skill-owner")
+      try {
+        await pinned.skills.put({ ...host, content: "original account" })
+        const workspaceRow = (await getDb().projects.get("w"))!
+        await pinned.projects.put({
+          ...workspaceRow,
+          capabilityOverlay: { skill: { [host.id]: true } },
+        })
+        const rows = await listEnabledSkillsByIds([host.id], { projectId: "w" }, pinned)
+        expect(rows.map((row) => row.content)).toEqual(["original account"])
+      } finally {
+        await pinned.delete()
+      }
+    })
 
     it("drops a skill the named workspace switched off", async () => {
       const a = await createSkill({ name: "A", content: "x" })

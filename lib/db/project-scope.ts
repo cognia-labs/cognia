@@ -5,16 +5,22 @@
 // wrap isolation one level out (DB-name prefix / keyring namespace) with zero
 // changes to the per-table accessors. See `docs/.../adr` Subsystem Map.
 
-import type { Collection, Table } from "dexie"
+import Dexie, { type Collection, type Table } from "dexie"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { getDb } from "./schema"
+import { captureProjectRemovalScope } from "./projects"
+import { libraryItemKey } from "./files-library-types"
+import { resolveProjectLibraryItemOrigins } from "./files-library-items"
 import { tombstoneAgentTurnOperations } from "./shared-run-journal"
 import { getSettings, saveSettings } from "./settings"
 import { buildDefaultProject, DEFAULT_PROJECT_ID } from "./project-defaults"
-import { purgeProjectBuckets } from "@/lib/project/project-bucket-purge"
+import { purgeProjectBuckets, transferProjectArtifacts } from "@/lib/project/project-bucket-purge"
 import { loggers } from "@cognia/logging"
-import { collectUnreferencedMessageMedia } from "./message-media-refs"
+import {
+  collectUnreferencedMessageMedia,
+  sweepUnreferencedMessageMedia,
+} from "./message-media-refs"
 import { managedGatewayLinksOf } from "@/lib/ai/agent/external/session/session-models"
 import { stampOrganizationalWrite } from "./session-row-stamps"
 import { removeMessageProjections, searchProjectionStores } from "./chat-search-text"
@@ -230,7 +236,39 @@ function relabelRow(table: string, row: Record<string, unknown>, projectId: stri
 
 /** The tables a move re-stamps, for a caller opening the transaction. */
 export function sessionOwnedRowTables(db: ReturnType<typeof getDb>) {
-  return [...SESSION_OWNED_TABLES.map((name) => db.table(name)), db.libraryItems]
+  return [
+    ...SESSION_OWNED_TABLES.map((name) => db.table(name)),
+    db.libraryItems,
+    db.artifactVersions,
+  ]
+}
+
+async function transferArtifacts(
+  db: ReturnType<typeof getDb>,
+  artifactIds: readonly string[],
+  projectId: string,
+  sessionIds: readonly string[] = [],
+  detached?: string,
+  scope?: { isActive(): boolean }
+) {
+  if (artifactIds.length) {
+    await db.artifactVersions
+      .where("artifactId")
+      .anyOf([...artifactIds])
+      .modify({ projectId })
+  }
+  let root = Dexie.currentTransaction!
+  while (root.parent) root = root.parent
+  root.on("complete", () => {
+    if ((scope && !scope.isActive()) || db !== getDb()) return
+    Dexie.ignoreTransaction(() => {
+      transferProjectArtifacts(
+        { artifactIds: new Set(artifactIds), sessionIds: new Set(sessionIds) },
+        projectId,
+        detached
+      )
+    })
+  })
 }
 
 /**
@@ -247,21 +285,33 @@ export async function restampSessionOwnedRows(
   db: ReturnType<typeof getDb> = getDb()
 ): Promise<void> {
   await db.transaction("rw", sessionOwnedRowTables(db), async () => {
+    const artifactIds: string[] = []
     for (const name of SESSION_OWNED_TABLES) {
       await db
         .table(name)
         .where("sessionId")
         .equals(sessionId)
         .modify((row: Record<string, unknown>) => {
+          if (name === "artifacts") artifactIds.push(row.id as string)
           if (row.projectId !== projectId) relabelRow(name, row, projectId, now)
         })
     }
-    // Files items kept from the conversation (ADR-0200) are keyed by origin.
+    await transferArtifacts(db, artifactIds, projectId, [sessionId])
+    // Older Files entries can lack the origin index even though the source is still present.
+    if (artifactIds.length) {
+      await db.libraryItems
+        .where(":id")
+        .anyOf(artifactIds.map((id) => libraryItemKey("artifact", id)))
+        .modify((row) => {
+          if (row.originSessionId === sessionId) return false
+          row.originSessionId = sessionId
+        })
+    }
     await db.libraryItems
       .where("originSessionId")
       .equals(sessionId)
       .modify((row) => {
-        if (row.projectId !== undefined && row.projectId !== projectId) row.projectId = projectId
+        if (row.kind === "artifact" || row.projectId !== undefined) row.projectId = projectId
       })
   })
 }
@@ -372,8 +422,11 @@ export async function assertWorkspaceAppsConfirmed(
 }
 
 /** Preview and commit use the cascade's exact ownership, including moved conversations. */
-export async function workspaceAppInstalls(projectId: string, sessionIds: readonly string[]) {
-  const db = getDb()
+export async function workspaceAppInstalls(
+  projectId: string,
+  sessionIds: readonly string[],
+  db = getDb()
+) {
   if (!(await db.artifactAppInstalls.count())) return []
   const { owned } = await partitionSessionOwnedRows(db, "artifacts", projectId, sessionIds)
   return owned.length ? db.artifactAppInstalls.where("artifactId").anyOf(owned).toArray() : []
@@ -383,7 +436,8 @@ async function relabelPartitionElsewhere(
   db: ReturnType<typeof getDb>,
   name: SessionOwnedTable,
   elsewhere: ReadonlyMap<string, readonly string[]>,
-  now: number
+  now: number,
+  scope: ReturnType<typeof captureProjectRemovalScope>
 ): Promise<void> {
   for (const [owner, keys] of elsewhere) {
     await db
@@ -391,6 +445,7 @@ async function relabelPartitionElsewhere(
       .where(":id")
       .anyOf([...keys])
       .modify((row: Record<string, unknown>) => relabelRow(name, row, owner, now))
+    if (name === "artifacts") await transferArtifacts(db, keys, owner, [], undefined, scope)
   }
 }
 
@@ -459,16 +514,19 @@ export async function detachProjectContents(
   projectId: string,
   settle?: () => Promise<void>
 ): Promise<string> {
-  const fallback = await ensureDefaultProject()
+  const scope = captureProjectCleanup(projectId)
+  const fallback = await ensureDefaultProject(scope)
+  scope.assertActive()
   if (fallback.id === projectId) {
     throw new Error("the Default workspace cannot be detached into itself")
   }
-  const db = getDb()
+  const { db } = scope
   const now = Date.now()
   const tables = [
     ...PROJECT_SCOPED_TABLES.map((name) => db.table(name)),
     db.sessionFolders,
     db.libraryItems,
+    db.artifactVersions,
     ...(settle ? [db.projects] : []),
   ]
   await db.transaction("rw", tables, async () => {
@@ -477,6 +535,8 @@ export async function detachProjectContents(
     const sessionIds = projectSessions.map((session) => session.id)
     for (const name of SESSION_OWNED_TABLES) {
       const { owned, elsewhere } = await partitionSessionOwnedRows(db, name, projectId, sessionIds)
+      if (name === "artifacts")
+        await transferArtifacts(db, owned, fallback.id, sessionIds, projectId, scope)
       if (owned.length > 0) {
         await db
           .table(name)
@@ -484,7 +544,7 @@ export async function detachProjectContents(
           .anyOf(owned)
           .modify((row: Record<string, unknown>) => relabelRow(name, row, fallback.id, now))
       }
-      await relabelPartitionElsewhere(db, name, elsewhere, now)
+      await relabelPartitionElsewhere(db, name, elsewhere, now, scope)
     }
     for (const name of PROJECT_SCOPED_TABLES) {
       if (SESSION_OWNED_SET.has(name)) continue
@@ -519,7 +579,9 @@ export async function detachProjectContents(
       }
     }
     await relabelLibraryItemsForRemovedProject(db, projectId, fallback.id, sessionIds)
+    scope.assertActive()
     await settle?.()
+    scope.assertActive()
   })
   return fallback.id
 }
@@ -558,10 +620,10 @@ async function relabelLibraryItemsForRemovedProject(
       .where("originSessionId")
       .anyOf([...sessionIds])
       .modify((row) => {
-        if (row.projectId !== undefined) row.projectId = landingId
+        if (row.kind === "artifact" || row.projectId !== undefined) row.projectId = landingId
       })
   }
-  const labeled = await db.libraryItems.where("projectId").equals(projectId).toArray()
+  const labeled = await resolveProjectLibraryItemOrigins(db, projectId)
   const originIds = [...new Set(labeled.flatMap((row) => row.originSessionId ?? []))]
   const holders = new Map(
     (await db.sessions.bulkGet(originIds)).flatMap((session) =>
@@ -578,14 +640,17 @@ async function relabelLibraryItemsForRemovedProject(
  * Cleanup a committed "delete data" cascade does after its transaction, and
  * may not finish: unreferenced media bytes, orphaned Squad content objects and
  * the remote vector collection. None of it is reachable from a workspace any
- * more, so a failure leaves residue, not data; it is reported and
- * {@link retryProjectCleanup} finishes it.
+ * more. A failed step or a change of account leaves work for {@link retryProjectCleanup}.
  */
 export type ProjectCleanupStep = "media" | "runtime-objects" | "vectors"
 
 export interface ProjectCascadeResult {
-  /** Steps that failed after the data was deleted, in the order they ran. */
+  /** Steps still owed in plan order, including any skipped after a change of account. */
   residue: ProjectCleanupStep[]
+}
+
+function captureProjectCleanup(projectId: string) {
+  return { ...captureProjectRemovalScope(projectId), db: getDb() }
 }
 
 export async function deleteProjectCascade(
@@ -599,22 +664,27 @@ export async function deleteProjectCascade(
    */
   settle?: (owed: ProjectCleanupStep[]) => Promise<void>
 ): Promise<ProjectCascadeResult> {
-  const { deleteOutboundJobs } = await import("./outbound-jobs")
-  const { jobExecutionTables } = await import("./execution-runs")
+  const scope = captureProjectCleanup(projectId)
+  const { db } = scope
+  const cleanup: ProjectCleanupStep[] = ["media", "runtime-objects", "vectors"]
+  const { deleteOutboundJobs, outboundDeletionTables } = await import("./outbound-jobs")
   const { deleteLibraryItemsForProjectInTransaction, libraryProjectCascadeTables } =
     await import("./files-library-items")
-  const db = getDb()
+  scope.assertActive()
   // Native histories live outside Dexie. Remove them before the transaction
   // drops their durable links; a host failure leaves the workspace retryable.
   const sessionsBeforeCleanup = await scopedWhere(db.sessions, projectId).toArray()
+  assertNoHandoffLock(sessionsBeforeCleanup)
   const installs = await workspaceAppInstalls(
     projectId,
-    sessionsBeforeCleanup.map((s) => s.id)
+    sessionsBeforeCleanup.map((s) => s.id),
+    db
   )
   if (installs.length) {
     assertAppsConfirmed(projectId, installs, confirmedInstallIds)
     if (!uninstallForDeletion)
       throw new Error("Installed apps cannot be uninstalled on this device.")
+    scope.assertActive()
     await uninstallForDeletion(installs.map((install) => install.installId))
   }
   const runIds = (await db.agentTeamRuns
@@ -631,11 +701,11 @@ export async function deleteProjectCascade(
   )
   if (managedSessionLinks.length > 0) {
     const { cleanupManagedExternalAgentSessions } = await import("./sessions")
-    await cleanupManagedExternalAgentSessions(sessionsBeforeCleanup)
+    await cleanupManagedExternalAgentSessions(sessionsBeforeCleanup, scope)
   }
   if (childrenBeforeCleanup.some((row) => row.sessionId?.startsWith("cognia-gateway:"))) {
     const { purgeManagedChildSessions } = await import("./agent-team-runtime")
-    await purgeManagedChildSessions(childrenBeforeCleanup)
+    await purgeManagedChildSessions(childrenBeforeCleanup, scope)
   }
   const cleanedSessionLinks = new Set(managedSessionLinks.map((link) => link.nativeId))
   const cleanedChildLinks = new Set(childrenBeforeCleanup.map((row) => row.sessionId))
@@ -649,7 +719,7 @@ export async function deleteProjectCascade(
     ...[...tableNames, "connectorInboundJobs", "syncTombstones", "sharedRunJournals"].map((t) =>
       db.table(t)
     ),
-    ...jobExecutionTables(db),
+    ...outboundDeletionTables(db),
     ...libraryProjectCascadeTables(db),
     db.artifactAppInstalls,
     db.sessionFolders,
@@ -658,7 +728,7 @@ export async function deleteProjectCascade(
   ]
   const orphanCandidates = new Set<string>()
 
-  await db.transaction("rw", tables, async () => {
+  const removed = await db.transaction("rw", tables, async () => {
     const now = Date.now()
     const projectSessions = await scopedWhere(db.sessions, projectId).toArray()
     if (
@@ -783,7 +853,7 @@ export async function deleteProjectCascade(
         const name = t as SessionOwnedTable
         const owned = ownedOf(name)
         if (owned.length > 0) await db.table(name).bulkDelete(owned)
-        await relabelPartitionElsewhere(db, name, partitions.get(name)!.elsewhere, now)
+        await relabelPartitionElsewhere(db, name, partitions.get(name)!.elsewhere, now, scope)
       } else if (t === "outboundQueue") {
         await deleteOutboundJobs(db.outboundQueue.where("projectId").equals(projectId))
       } else {
@@ -817,55 +887,56 @@ export async function deleteProjectCascade(
       await db.sessionFolders.bulkDelete(deletedFolderIds)
     }
     await removeMessageProjections(db, deletedMessageIds)
-    await settle?.(["media", "runtime-objects", "vectors"])
+    scope.assertActive()
+    await settle?.(cleanup)
+    scope.assertActive()
+    return {
+      artifactIds: new Set(artifactIds),
+      sessionIds: new Set(sessionIds),
+      canvasIds: new Set(parentIds.get("canvasDocuments")),
+    }
   })
 
-  purgeProjectBuckets(projectId)
-
-  const residue: ProjectCleanupStep[] = []
-  // Re-check shared references after commit, keeping the normal upload grace
-  // period. A failure leaves unreferenced bytes, not data: reported, retried.
-  if (orphanCandidates.size > 0) {
-    try {
-      await collectUnreferencedMessageMedia(orphanCandidates)
-    } catch (error) {
-      loggers.store.warn("project media cleanup failed", { projectId, error: String(error) })
-      residue.push("media")
-    }
-  }
-  try {
-    await sweepOrphanedRuntimeObjects()
-  } catch (error) {
-    loggers.store.warn("project runtime object cleanup failed", { projectId, error: String(error) })
-    residue.push("runtime-objects")
-  }
-  try {
-    await purgeProjectVectorCollection(projectId)
-  } catch (error) {
-    loggers.store.warn("project vector cleanup failed", { projectId, error: String(error) })
-    residue.push("vectors")
-  }
+  if (scope.isActive()) purgeProjectBuckets(projectId, undefined, removed)
+  const residue = await runProjectCleanup(projectId, cleanup, scope, () =>
+    collectUnreferencedMessageMedia(orphanCandidates, { db })
+  )
   return { residue }
 }
 
 /**
  * Finish the cleanup a committed cascade left behind. Media is swept whole:
  * the candidates died with the transaction, and an unreferenced blob is
- * unreferenced whichever workspace it came from. Returns the steps that still
- * failed.
+ * unreferenced whichever workspace it came from. Returns the steps still owed.
  */
 export async function retryProjectCleanup(
   projectId: string,
   steps: readonly ProjectCleanupStep[]
 ): Promise<ProjectCleanupStep[]> {
+  const scope = captureProjectCleanup(projectId)
+  return runProjectCleanup(projectId, steps, scope, () =>
+    sweepUnreferencedMessageMedia({ db: scope.db })
+  )
+}
+
+async function runProjectCleanup(
+  projectId: string,
+  steps: readonly ProjectCleanupStep[],
+  scope: ReturnType<typeof captureProjectCleanup>,
+  collectMedia: () => Promise<number>
+): Promise<ProjectCleanupStep[]> {
   const remaining: ProjectCleanupStep[] = []
   for (const step of new Set(steps)) {
+    if (!scope.isActive()) {
+      remaining.push(step)
+      continue
+    }
     try {
-      if (step === "media") await collectUnreferencedMessageMedia()
-      else if (step === "runtime-objects") await sweepOrphanedRuntimeObjects()
-      else await purgeProjectVectorCollection(projectId)
+      if (step === "media") await collectMedia()
+      else if (step === "runtime-objects") await sweepOrphanedRuntimeObjects(scope.db)
+      else await purgeProjectVectorCollection(projectId, scope)
     } catch (error) {
-      loggers.store.warn("project cleanup retry failed", { projectId, step, error: String(error) })
+      loggers.store.warn(`project ${step} cleanup failed`, { projectId, error: String(error) })
       remaining.push(step)
     }
   }
@@ -877,21 +948,33 @@ export async function retryProjectCleanup(
  * digest may be referenced by more than one run. Collect live references and
  * remove only unreferenced objects.
  */
-async function sweepOrphanedRuntimeObjects(): Promise<void> {
-  const db = getDb()
-  const [trajectory, evidence, retrospectives] = await Promise.all([
-    db.agentTeamTrajectory.toArray(),
-    db.agentTeamEvidence.toArray(),
-    db.agentTeamRetrospectives.toArray(),
-  ])
-  const liveContentHashes = new Set<string>([
-    ...trajectory.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
-    ...evidence.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
-    ...retrospectives.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
-  ])
-  const contentHashes = (await db.agentTeamContentObjects.toCollection().primaryKeys()) as string[]
-  const orphanedHashes = contentHashes.filter((hash) => !liveContentHashes.has(hash))
-  if (orphanedHashes.length > 0) await db.agentTeamContentObjects.bulkDelete(orphanedHashes)
+async function sweepOrphanedRuntimeObjects(db: ReturnType<typeof getDb>): Promise<void> {
+  await db.transaction(
+    "rw",
+    [
+      db.agentTeamTrajectory,
+      db.agentTeamEvidence,
+      db.agentTeamRetrospectives,
+      db.agentTeamContentObjects,
+    ],
+    async () => {
+      const [trajectory, evidence, retrospectives] = await Promise.all([
+        db.agentTeamTrajectory.toArray(),
+        db.agentTeamEvidence.toArray(),
+        db.agentTeamRetrospectives.toArray(),
+      ])
+      const liveContentHashes = new Set<string>([
+        ...trajectory.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
+        ...evidence.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
+        ...retrospectives.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
+      ])
+      const contentHashes = (await db.agentTeamContentObjects
+        .toCollection()
+        .primaryKeys()) as string[]
+      const orphanedHashes = contentHashes.filter((hash) => !liveContentHashes.has(hash))
+      if (orphanedHashes.length > 0) await db.agentTeamContentObjects.bulkDelete(orphanedHashes)
+    }
+  )
 }
 
 /**
@@ -908,7 +991,10 @@ async function sweepOrphanedRuntimeObjects(): Promise<void> {
  * The dynamic import keeps `lib/db` free of a static dependency on the
  * project-knowledge module.
  */
-async function purgeProjectVectorCollection(projectId: string): Promise<void> {
+async function purgeProjectVectorCollection(
+  projectId: string,
+  scope: ReturnType<typeof captureProjectRemovalScope>
+): Promise<void> {
   const { dropProjectVectorCollection } = await import("@/lib/project-knowledge/ingest/persist")
-  await dropProjectVectorCollection(projectId)
+  await dropProjectVectorCollection(projectId, scope)
 }

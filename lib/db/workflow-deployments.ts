@@ -6,33 +6,41 @@ import type {
   WorkflowExecutionBinding,
   WorkflowVersion,
 } from "@cognia/plugin-contract/types/workflow/deployment"
-import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
-import { getDb } from "./schema"
+import type {
+  VisualWorkflow,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import { type CogniaDB, getDb } from "./schema"
 
 export async function listWorkflowVersions(workflowId: string): Promise<WorkflowVersion[]> {
   return getDb().workflowVersions.where("workflowId").equals(workflowId).sortBy("sequence")
 }
 
-export async function getWorkflowVersion(versionId: string): Promise<WorkflowVersion | undefined> {
-  return getDb().workflowVersions.get(versionId)
+export async function getWorkflowVersion(
+  versionId: string,
+  db = getDb()
+): Promise<WorkflowVersion | undefined> {
+  return db.workflowVersions.get(versionId)
 }
 
 export async function getWorkflowDeployment(
   workflowId: string,
   environment = "production",
-  accountId = getActiveAccountId()
+  accountId = getActiveAccountId(),
+  db = getDb()
 ): Promise<WorkflowDeployment | undefined> {
-  return getDb()
-    .workflowDeployments.where("[accountId+workflowId+environment]")
+  return db.workflowDeployments
+    .where("[accountId+workflowId+environment]")
     .equals([accountId, workflowId, environment])
     .first()
 }
 
 export async function getWorkflowDeploymentById(
   deploymentId: string,
-  accountId = getActiveAccountId()
+  accountId = getActiveAccountId(),
+  db = getDb()
 ): Promise<WorkflowDeployment | undefined> {
-  const deployment = await getDb().workflowDeployments.get(deploymentId)
+  const deployment = await db.workflowDeployments.get(deploymentId)
   return deployment?.accountId === accountId ? deployment : undefined
 }
 
@@ -49,20 +57,36 @@ type DeploymentProvenance = {
   idempotencyKey?: string
 }
 
+export class InvalidWorkflowVersionError extends Error {
+  constructor(deploymentId: string) {
+    super(`Workflow deployment ${deploymentId} points to an invalid version`)
+  }
+}
+
+export function hasWorkflowTriggerBinding(
+  workflow: VisualWorkflow,
+  triggerId: string,
+  triggerKind: WorkflowNodeKind
+): boolean {
+  const trigger = workflow.nodes.find((node) => node.id === triggerId)
+  return trigger?.type === triggerKind && trigger.data.disabled !== true
+}
+
 async function hydrateWorkflowDeployment(
+  db: CogniaDB,
   deployment: WorkflowDeployment | undefined,
   versionId: string | undefined,
   provenance: DeploymentProvenance,
   defaults: { entrypoint: WorkflowEntrypoint; caller: string }
 ): Promise<ResolvedWorkflowDeployment | undefined> {
   if (!deployment || !versionId) return undefined
-  const version = await getWorkflowVersion(versionId)
+  const version = await getWorkflowVersion(versionId, db)
   if (
     !version ||
     version.workflowId !== deployment.workflowId ||
     version.accountId !== deployment.accountId
   ) {
-    throw new Error(`Workflow deployment ${deployment.id} points to an invalid version`)
+    throw new InvalidWorkflowVersionError(deployment.id)
   }
   return {
     deployment: { ...deployment, versionId, revision: deployment.revision },
@@ -83,12 +107,13 @@ async function hydrateWorkflowDeployment(
 export async function resolveWorkflowDeployment(
   workflowId: string,
   environment = "production",
-  provenance: { entrypoint?: WorkflowEntrypoint; caller?: string; idempotencyKey?: string } = {},
-  accountId = getActiveAccountId()
+  provenance: DeploymentProvenance = {},
+  accountId = getActiveAccountId(),
+  db = getDb()
 ): Promise<ResolvedWorkflowDeployment | undefined> {
-  const deployment = await getWorkflowDeployment(workflowId, environment, accountId)
+  const deployment = await getWorkflowDeployment(workflowId, environment, accountId, db)
   if (!deployment || deployment.status !== "active") return undefined
-  return hydrateWorkflowDeployment(deployment, deployment.versionId, provenance, {
+  return hydrateWorkflowDeployment(db, deployment, deployment.versionId, provenance, {
     entrypoint: "trigger",
     caller: "internal",
   })
@@ -96,11 +121,12 @@ export async function resolveWorkflowDeployment(
 
 export async function resolveWorkflowDeploymentById(
   deploymentId: string,
-  provenance: { entrypoint?: WorkflowEntrypoint; caller?: string; idempotencyKey?: string } = {}
+  provenance: DeploymentProvenance = {}
 ): Promise<ResolvedWorkflowDeployment | undefined> {
-  const deployment = await getWorkflowDeploymentById(deploymentId)
+  const db = getDb()
+  const deployment = await getWorkflowDeploymentById(deploymentId, getActiveAccountId(), db)
   if (!deployment || deployment.status !== "active") return undefined
-  return hydrateWorkflowDeployment(deployment, deployment.versionId, provenance, {
+  return hydrateWorkflowDeployment(db, deployment, deployment.versionId, provenance, {
     entrypoint: "http",
     caller: "anonymous",
   })
@@ -111,9 +137,11 @@ export async function resolveLockedWorkflowDeployment(
   locked: WorkflowDependencyBinding,
   provenance: DeploymentProvenance = {}
 ): Promise<ResolvedWorkflowDeployment | undefined> {
-  const deployment = await getWorkflowDeploymentById(locked.deploymentId)
+  const db = getDb()
+  const deployment = await getWorkflowDeploymentById(locked.deploymentId, getActiveAccountId(), db)
   if (!deployment || deployment.workflowId !== locked.workflowId) return undefined
   const resolved = await hydrateWorkflowDeployment(
+    db,
     { ...deployment, revision: locked.deploymentRevision },
     locked.versionId,
     provenance,
