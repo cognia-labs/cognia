@@ -273,16 +273,23 @@ async function acquireDelegationWorkspace(
   }
   if (isTauri() || isHeadlessHost()) {
     try {
-      const [{ acquireWorkspaceBundle }, { openWorkspaceBundleTurnLease }] = await Promise.all([
+      const [
+        { acquireWorkspaceBundle },
+        { openWorkspaceBundleTurnLease },
+        { bundleProvisioningForPath },
+      ] = await Promise.all([
         import("@/lib/task-workspace/client"),
         import("@/lib/task-workspace/run-lease"),
+        import("@/lib/task-workspace/workspace-provisioning"),
       ])
+      const provisioning = await bundleProvisioningForPath(sourceRoot).catch(() => ({}))
       const bundle = await acquireWorkspaceBundle({
         ownerType: "team",
         ownerRef: `team-delegation:${delegationId}`,
         environmentKind: "managed",
         base: { kind: "localHead" },
         roots: [{ logicalRootId: primary.repositoryId, role: "primary", sourceRoot }],
+        ...provisioning,
       })
       const primaryLease =
         bundle.leases.find((l) => l.logicalRootId === primary.repositoryId) ?? bundle.leases[0]

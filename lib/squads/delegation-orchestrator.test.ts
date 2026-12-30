@@ -64,6 +64,25 @@ jest.mock("@/lib/db/execution-runs", () => ({
   listChildExecutionRuns: async (parentRunId: string) =>
     [...rows.values()].filter((row) => row.parentRunId === parentRunId),
 }))
+let headlessHost = false
+jest.mock("@/lib/platform/detect", () => {
+  const actual = jest.requireActual<typeof import("@/lib/platform/detect")>("@/lib/platform/detect")
+  return { ...actual, isHeadlessHost: () => headlessHost || actual.isHeadlessHost() }
+})
+const acquireBundleMock = jest.fn()
+jest.mock("@/lib/task-workspace/client", () => ({
+  acquireWorkspaceBundle: (input: unknown) => acquireBundleMock(input),
+}))
+jest.mock("@/lib/task-workspace/run-lease", () => ({
+  openWorkspaceBundleTurnLease: async () => ({
+    settle: async () => undefined,
+    abort: async () => undefined,
+  }),
+}))
+const provisioningMock = jest.fn()
+jest.mock("@/lib/task-workspace/workspace-provisioning", () => ({
+  bundleProvisioningForPath: (sourceRoot: string) => provisioningMock(sourceRoot),
+}))
 const liveRuns: Record<string, string> = {}
 const squadOfRun: Record<string, string> = {}
 jest.mock("./squad/squad-run-records", () => ({
@@ -1663,6 +1682,51 @@ describe("4C delegation isolation, waiting settlement, and durable persistence",
     expect(lastLaunch().input.target).toMatchObject({
       workingDirectory: "/plain-notes",
     })
+  })
+
+  it.each([
+    [
+      "with what the repository's workspace declares",
+      { provisioning: { setup: ["pnpm install"] } },
+    ],
+    ["without a declaration that cannot be read", new Error("unreadable")],
+  ])("prepares a standalone delegation's own worktree %s", async (_name, declared) => {
+    const team = useAgentTeamStore.getState().createTeam({ name: "Solo", task: "t" })
+    useAgentTeamStore.setState((s) => ({
+      teams: {
+        ...s.teams,
+        [team.id]: {
+          ...s.teams[team.id],
+          config: { ...s.teams[team.id].config, workingDir: "/solo-repo" },
+        },
+      },
+    }))
+    const failed = declared instanceof Error
+    provisioningMock.mockImplementation(async () => {
+      if (failed) throw declared
+      return declared
+    })
+    acquireBundleMock.mockResolvedValue({
+      leases: [{ logicalRootId: "primary", aliasPath: "/wt/solo" }],
+    })
+    autoOutcome = { status: "completed", text: "done" }
+    headlessHost = true
+    try {
+      await delegateToExternal({
+        sourceTeamId: team.id,
+        sourceTaskId: "task-solo",
+        targetAgentId: "codex",
+        prompt: "build it",
+        reason: "own worktree",
+      }).completionPromise
+    } finally {
+      headlessHost = false
+    }
+    expect(provisioningMock).toHaveBeenCalledWith("/solo-repo")
+    const bundle = acquireBundleMock.mock.calls.at(-1)![0]
+    expect(bundle).toMatchObject({ roots: [{ sourceRoot: "/solo-repo" }] })
+    expect(bundle.provisioning).toEqual(failed ? undefined : { setup: ["pnpm install"] })
+    expect(lastLaunch().input.target).toMatchObject({ workingDirectory: "/wt/solo" })
   })
 
   it("keeps completionPromise pending on A2A waiting until parked settlement arrives, preserving result and releasing worktree", async () => {
