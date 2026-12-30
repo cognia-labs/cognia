@@ -1,4 +1,7 @@
 {
+  "automatic": "自动启用",
+  "controlHost": "已配对主机",
+  "controlLocal": "本机",
   "disableFailed": "无法停用 {name}",
   "disableQueued": "{name} 将在所连接的主机上停用",
   "disabled": "已停用 {name}",
@@ -9,6 +12,7 @@
   "queuedHint": "更改已发送到主机，将在它下次与本设备同步时生效。",
   "runsOnHost": "在所连接的主机上运行",
   "runsOnHostHint": "本设备是所连接主机的镜像。开启或关闭此插件的操作会发送到那台主机，插件在那里运行。",
+  "toggleAria": "切换 {name}",
   "uninstallBlocked": {
     "builtin": "内置插件随 Cognia 一起提供，无法卸载。你可以将其停用。",
     "hostOffline": "所连接的主机不在线，等它恢复后再试。",

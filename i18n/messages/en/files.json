@@ -217,6 +217,7 @@
     "library_folder_not_found": "That folder no longer exists.",
     "library_folder_parent_missing": "The parent folder no longer exists.",
     "library_folder_style_invalid": "That color or icon isn’t available.",
+    "library_item_trash_changed": "The selection in Trash changed. Refresh and try again.",
     "library_item_not_found": "That folder no longer exists.",
     "library_item_not_owned": "Only files uploaded to Files can be deleted here.",
     "library_item_owned": "This file belongs to Files. Delete it from the Trash instead.",

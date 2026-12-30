@@ -1,7 +1,9 @@
 {
   "backAria": "返回我的",
   "empty": "尚未安装任何插件。",
+  "loading": "正在加载插件…",
+  "noResults": "没有匹配的插件。",
   "title": "插件",
-  "toggleAria": "切换插件状态",
+  "toggleAria": "切换 {name}",
   "toggleFailed": "切换失败：{message}"
 }

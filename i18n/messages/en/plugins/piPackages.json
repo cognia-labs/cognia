@@ -67,6 +67,7 @@
     "declined": "The prepare step wasn't approved.",
     "binaryMissing": "{program} wasn't found on this machine. Install it, then retry.",
     "timeout": "The prepare step ({program}) timed out after {seconds}s.",
+    "outputLimit": "The prepare step ({program}) stopped because its output exceeded the limit.",
     "exitCode": "The prepare step ({program}) exited with code {code}.",
     "markerMissing": "The prepare step finished but didn't produce its marker file.",
     "needsPrepare": "Run the prepare step first.",

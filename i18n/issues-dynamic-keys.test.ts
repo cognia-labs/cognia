@@ -149,6 +149,7 @@ const WAKEUP_WRITE_ERRORS = exhaustive<Exclude<IssueWakeupWriteError["reason"], 
   "target-other-workspace": true,
   "pr-unobservable": true,
   "not-a-wakeup": true,
+  "wakeup-changed": true,
 })
 
 /** Every pause reason a wakeup records, and every delivery a fire becomes. */

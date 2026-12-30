@@ -14,7 +14,11 @@
   "fields": {
     "autoReject": "{seconds} 秒后自动拒绝",
     "binary": "二进制文件：",
+    "changes": "逐行变更",
     "defaultReason": "未提供理由。",
+    "evaluation": "使用 {target} 评测 {dataset}",
+    "evaluationScorers": "评分器 · {scorers}",
+    "evaluationSize": "样本数 × 每条重复次数 · {cases} × {k} = 预计调用目标 {total} 次",
     "morePending": "还有 {count} 个待处理",
     "permission": "权限：",
     "plugin": "插件：",

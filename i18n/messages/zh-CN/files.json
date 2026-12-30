@@ -217,6 +217,7 @@
     "library_folder_not_found": "该文件夹已不存在。",
     "library_folder_parent_missing": "上级文件夹已不存在。",
     "library_folder_style_invalid": "该颜色或图标不可用。",
+    "library_item_trash_changed": "回收站中的所选项目已变化，请刷新后重试。",
     "library_item_not_found": "该文件夹已不存在。",
     "library_item_not_owned": "只有上传到文件的内容才能在这里删除。",
     "library_item_owned": "此文件属于文件，请从回收站中删除。",

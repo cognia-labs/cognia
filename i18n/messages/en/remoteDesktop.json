@@ -7,6 +7,8 @@
     "unmanagedNote": "Only sessions opened here share one controller and are audited. A VNC client that connects to the same server directly bypasses Cognia.",
     "loadFailed": "Could not load remote desktops",
     "retry": "Retry",
+    "loadingProviders": "Loading remote desktop providers…",
+    "providersFailed": "Could not load remote desktop providers.",
     "providerMissing": "Provider not installed",
     "providerUnavailable": "{name} is unavailable",
     "classPrivate": "LAN",

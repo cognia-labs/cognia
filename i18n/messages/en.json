@@ -3704,6 +3704,7 @@
     "resume": "Resume",
     "retry": "Retry",
     "reviewResult": "Review result",
+    "runChanged": "The task or schedule changed. Review it again.",
     "scheduleAgain": "Schedule again",
     "scheduleLabel": "Planned time (optional)",
     "sent": {
@@ -5754,6 +5755,8 @@
       "editTargetHint": "Only the edit target receives the AI's revision proposal. Click another chip to switch.",
       "empty": "No changes to review",
       "emptyDescription": "When the assistant proposes a revision to this artifact, its diff appears here for you to accept or reject hunk by hunk.",
+      "fullReviewProperties": "Accepting all changes will update the document properties.",
+      "fullReviewTitle": "Accepting all changes will rename this document to “{title}”.",
       "hunkDelete": "Deletion",
       "hunkInsert": "Insertion",
       "hunkReplace": "Replacement",
@@ -12184,7 +12187,7 @@
         "cancelRun": "Stops this run. The task keeps its schedule and will run again.",
         "create": "It will run on its own at these times until you pause or delete it.",
         "delete": "Deletes the task and its run history. This cannot be undone.",
-        "runNow": "Runs once now. Its normal schedule is unchanged.",
+        "runNow": "This run counts toward the total, even if it fails. If it uses the last allowed run, the active task expires.",
         "setStatus": "The task stays in your list; its schedule follows the new status.",
         "stopProcess": "Kills the process the task started. The task keeps its schedule.",
         "update": "Only the fields shown change. A new payload replaces the old one entirely."
@@ -24979,6 +24982,7 @@
       "library_item_not_owned": "Only files uploaded to Files can be deleted here.",
       "library_item_owned": "This file belongs to Files. Delete it from the Trash instead.",
       "library_item_source_missing": "This item’s content is no longer stored on this device.",
+      "library_item_trash_changed": "The selection in Trash changed. Refresh and try again.",
       "session_asset_identity_conflict": "A different file with the same identity already exists.",
       "session_asset_invalid_extraction": "The file’s extracted text didn’t match the file.",
       "session_asset_invalid_original": "The file couldn’t be read.",
@@ -30555,11 +30559,11 @@
       "baseBranchHint": "The branch the pull request targets; the head branch is derived from the issue identifier.",
       "baseBranchStacked": "Set by the stack: a pull request has one base.",
       "cancel": "Cancel run",
-      "cancelAwaitingEngineHint": "The engine had not accepted the run yet. Whatever it accepts is stopped as soon as it answers, and the run lock stays held until then. If it never answers, the run is released automatically; or record a reason to force-release now.",
-      "cancelAwaitingEngineTitle": "Cancel waiting for the engine",
-      "cancelRequested": "Cancel requested. The run ends once its engine stops the work it is accepting.",
+      "cancelAwaitingEngineHint": "The engine has not confirmed whether the run started. The lock stays in place to prevent duplicate runs. Check that the work has stopped before you enter a reason and take over.",
+      "cancelAwaitingEngineTitle": "Waiting for the engine to confirm the run",
+      "cancelRequested": "Cancellation requested. The run stays locked until the engine confirms it has stopped or a person takes over.",
       "cancelled": "Run cancelled",
-      "cancelledDuringDispatch": "{identifier}: the run was cancelled before its engine accepted it.",
+      "cancelledDuringDispatch": "The run for {identifier} was cancelled during dispatch.",
       "description": "Choose the execution engine. This is the confirmation — the engine starts as soon as you press Run.",
       "dispatchFailed": "The engine did not accept the run: {error}",
       "engineLabel": "Execution engine",
@@ -30611,7 +30615,7 @@
       "steerSend": "Send to the agent",
       "steerSent": "Sent to the running agent",
       "steerUnavailable": "This run's engine does not take input while it works. Leave a comment, or cancel and run again.",
-      "stopUnconfirmedHint": "The engine did not confirm stopping, so the run lock remains held to prevent overlapping runs. Retry Cancel, or record a reason to force-release and take over.",
+      "stopUnconfirmedHint": "The run stays locked to prevent it from starting twice. Check that the engine has stopped the work before you enter a reason and take over.",
       "stopUnconfirmedTitle": "Stop not yet confirmed",
       "stoppingDuringDispatch": "{identifier}: the run was cancelled, but its engine has not confirmed it stopped yet.",
       "submit": "Run",
@@ -30810,7 +30814,8 @@
         "not-a-wakeup": "That wakeup no longer exists.",
         "pr-unobservable": "This project is not bound to a GitHub repository in import mode, so a merge would never be seen.",
         "target-missing": "The issue to watch no longer exists.",
-        "target-other-workspace": "The issue to watch is in another workspace."
+        "target-other-workspace": "The issue to watch is in another workspace.",
+        "wakeup-changed": "The wakeup changed or the scheduler refused the operation. Refresh and try again."
       },
       "expires": "expires {when}",
       "expiresIn": {
@@ -36636,8 +36641,10 @@
     "plugins": {
       "backAria": "Back to Me",
       "empty": "No plugins installed.",
+      "loading": "Loading plugins…",
+      "noResults": "No matching plugins.",
       "title": "Plugins",
-      "toggleAria": "Toggle plugin",
+      "toggleAria": "Toggle {name}",
       "toggleFailed": "Toggle failed: {message}"
     },
     "providers": {
@@ -40904,6 +40911,7 @@
         "reload": "Reload",
         "remove": "Remove",
         "removing": "Removing…",
+        "saving": "Saving…",
         "search": "Search packages",
         "update": "Update"
       },
@@ -41117,7 +41125,10 @@
         "fallbackLabel": "Cognia will edit",
         "outputLabel": "Output",
         "overlapWarning": "This overlaps something you already have.",
-        "removeBody": "This removes the entry from {scope} settings. Nothing else about your Pi setup changes.",
+        "record": "Save to settings",
+        "recordFailureToast": "Could not save {name} to Pi settings.",
+        "recordTitle": "Save {name} to Pi settings",
+        "removeBody": "This removes the package entry and its filters from {scope} settings.",
         "removeFailureToast": "Could not remove {name}: {message}",
         "removeFailureToastNoReason": "Could not remove {name}. Pi reported no reason; try again.",
         "removeSuccessToast": "Removed {name}",
@@ -41163,20 +41174,23 @@
         "title": "Pi is not set up on this machine"
       },
       "presets": {
-        "alreadyApplied": "Everything in this stack is installed.",
+        "alreadyApplied": "All packages in this stack are configured.",
         "appliedToast": "{count, plural, =1 {Installed 1 package} other {Installed # packages}}",
         "apply": "Apply",
         "applying": "Applying…",
         "balanced": "Balanced",
         "balancedHint": "Adds planning, MCP through a single adapter, bounded subagents, and Git helpers.",
-        "description": "Three coherent stacks. Applying one installs what is missing; it never removes anything you already have.",
+        "description": "Review the missing packages before applying a stack. Existing packages stay in place.",
         "partialToast": "Installed {ok} of {total}; {failed} failed.",
         "power": "Power",
         "powerHint": "Adds sandboxing, goal continuation, diagnostics and web access. Use only after the balanced stack has run cleanly for a week.",
+        "recordedPartialToast": "Recorded {ok} of {total} packages in Pi settings. {failed} failed.",
+        "recordedToast": "{count, plural, =1 {Recorded 1 package} other {Recorded # packages}} in Pi settings for the next launch.",
+        "reviewTitle": "Review the {name} stack",
         "starter": "Starter",
         "starterHint": "One policy layer and one footer. Nothing that adds a tool schema.",
         "title": "Recommended stacks",
-        "willInstall": "{count, plural, =1 {Installs 1 package} other {Installs # packages}}"
+        "willInstall": "{count, plural, =1 {Review 1 package} other {Review # packages}}"
       },
       "scope": {
         "confirmProjectAction": "Write to project",
@@ -42185,7 +42199,11 @@
       "fields": {
         "autoReject": "Auto-reject in {seconds}s",
         "binary": "Binary:",
+        "changes": "Changes by line",
         "defaultReason": "No reason supplied.",
+        "evaluation": "Evaluate {dataset} against {target}",
+        "evaluationScorers": "Scorers · {scorers}",
+        "evaluationSize": "Case count × repetitions per case · {cases} × {k} = {total} target calls planned",
         "morePending": "{count} more pending",
         "permission": "Permission:",
         "plugin": "Plugin:",
@@ -42647,7 +42665,7 @@
       "sectionDependencies": "Dependency graph",
       "sectionResources": "Rate limits",
       "sectionSchedules": "Scheduled jobs",
-      "sectionTables": "Plugin data tables",
+      "sectionTables": "Stored plugin data",
       "subtab": {
         "capabilities": "Capabilities",
         "configure": "Configure",
@@ -42714,7 +42732,7 @@
       "dataManagement": {
         "deleting": "Deleting…",
         "mirroredBlocked": "This plugin's data lives on the desktop that runs it. Delete it there.",
-        "purgeFailed": "Couldn't delete the data for {pluginId}.",
+        "purgeFailed": "Couldn’t finish clearing {pluginId}. Check what remains before retrying.",
         "purged": "{count, plural, =0 {{pluginId} had no stored tables left to clear.} one {Deleted the data in # table for {pluginId}.} other {Deleted the data in # tables for {pluginId}.}}",
         "tableCount": "{count, plural, one {# table} other {# tables}}"
       },
@@ -43250,6 +43268,7 @@
         "dependencyMissing": "It needs plugins that aren't enabled: {dependencies}.",
         "dirtyRuntime": "Its last run didn't shut down cleanly. Retry the cleanup from the plugin's details first.",
         "frontendTrust": "It runs unsandboxed code in the app. Trust it in the plugin's Permissions section to load it.",
+        "hostChanged": "Your account or Host changed. Check the current selection and try again.",
         "hostNoHost": "This needs the Cognia desktop app or a connected Host.",
         "hostNotAllowed": "This device may use the connected Host but not administer it.",
         "hostOffline": "The connected Host is offline. Try again once it is back.",
@@ -43425,6 +43444,9 @@
       "view": "View full license"
     },
     "lifecycleFeedback": {
+      "automatic": "Started automatically",
+      "controlHost": "Paired Host",
+      "controlLocal": "This device",
       "disableFailed": "Couldn't disable {name}",
       "disableQueued": "{name} will be disabled on the connected Host",
       "disabled": "{name} disabled",
@@ -43435,6 +43457,7 @@
       "queuedHint": "The change is sent to the Host and applied the next time it syncs with this device.",
       "runsOnHost": "Runs on the connected Host",
       "runsOnHostHint": "This device mirrors the connected Host. Turning this plugin on or off is sent to that Host, which is where it runs.",
+      "toggleAria": "Toggle {name}",
       "uninstallBlocked": {
         "builtin": "Built-in plugins ship with Cognia and can't be uninstalled. Disable it instead.",
         "hostOffline": "The connected Host is offline. Try again once it is back.",
@@ -44043,6 +44066,7 @@
         "notHosted": "This package can't be loaded into hosted sessions.",
         "notOnDisk": "This plugin isn't installed in a folder (built-in plugins can't ship Pi packages), so Pi has nothing to read.",
         "notPrepared": "The package's prepare step hasn't run yet.",
+        "outputLimit": "The prepare step ({program}) stopped because its output exceeded the limit.",
         "piVersion": "This package needs Pi {version} or newer; this host runs {installed}.",
         "resolutionFailed": "The package couldn't be loaded.",
         "symlinksCreated": "The prepare step created a symbolic link ({path}), and Cognia refuses to load plugins that contain links. The plugin author needs a prepare step that installs without links.",
@@ -49193,6 +49217,7 @@
       "endpoint": "{host}:{port}",
       "hostOutdated": "{host} cannot broker remote desktops yet. Update it to open them from here.",
       "loadFailed": "Could not load remote desktops",
+      "loadingProviders": "Loading remote desktop providers…",
       "noPassword": "No password",
       "noViewOnly": "Full control only (cannot be made read-only)",
       "open": "Open",
@@ -49202,6 +49227,7 @@
       "pinned": "Pinned to {ip}",
       "providerMissing": "Provider not installed",
       "providerUnavailable": "{name} is unavailable",
+      "providersFailed": "Could not load remote desktop providers.",
       "retry": "Retry",
       "unmanagedNote": "Only sessions opened here share one controller and are audited. A VNC client that connects to the same server directly bypasses Cognia.",
       "viewOnly": "View-only password"
@@ -50989,6 +51015,7 @@
     "adminRequired": "Administrator privileges required",
     "advancedSettings": "Advanced Settings",
     "agenda": {
+      "atLeast": "At least {count} runs",
       "densityCell": "{date}: {count} runs",
       "densityLabel": "Runs per day over the next {days} days",
       "empty": "Nothing scheduled in the next two weeks",
@@ -50999,6 +51026,7 @@
       "times": "×{count}",
       "today": "Today",
       "tomorrow": "Tomorrow",
+      "truncated": "Preview limited. At least {count} runs are scheduled.",
       "until": "until {time}"
     },
     "all": "All",
@@ -51104,6 +51132,7 @@
     },
     "back": "Back",
     "backfill": {
+      "approveReplay": "I understand that repeating successful runs may repeat their effects.",
       "confirm": "Run backfill",
       "counts": {
         "accepted": "{count} accepted",
@@ -51113,20 +51142,33 @@
         "pending": "{count} queued",
         "skipped": "{count} skipped"
       },
-      "description": "Re-run the schedule slots that fall inside a past time range. Runs are executed in order and do not affect the live schedule.",
+      "description": "Check previous outcomes before replaying past slots. The scheduler checks again at submission and leaves the next automatic run unchanged.",
       "end": "To",
       "endMustBePast": "The range must be in the past",
+      "endTime": "End time",
       "error": "Backfill failed: {message}",
       "inProgress": "Running…",
+      "loading": "Checking previous outcomes…",
+      "mode": {
+        "all": "Rerun all except running slots",
+        "failed": "Only failed slots",
+        "missing": "Only missing slots"
+      },
+      "noneEligible": "No slots match the selected replay policy.",
       "open": "Backfill past runs…",
+      "parallelism": "Maximum parallel runs in this batch",
       "rangeInvalid": "End must be after start",
+      "scope": "Slots to process",
+      "serial": "The task overlap policy allows one run at a time.",
       "slotCount": "{count, plural, =0 {No slots in this range} one {# slot will run} other {# slots will run}}",
-      "slotCountCapped": "{count}+ slots (capped) will run",
+      "slotCountCapped": "Preview and replay are limited to the first {count} slots.",
       "start": "From",
+      "startTime": "Start time",
       "statuses": {
         "cancelled": "Cancelled",
         "completed": "Completed",
         "failed": "Failed",
+        "missing": "Missing",
         "pending": "Queued",
         "running": "Running",
         "skipped": "Skipped"
@@ -51134,6 +51176,7 @@
       "stoppedEarly": "Backfill stopped early: {accepted} of {requested} slots processed",
       "success": "{count, plural, one {# run} other {# runs}} completed",
       "summaryHeader": "Backfill finished ({total, plural, one {# slot} other {# slots}} processed)",
+      "taskChanged": "The task changed. Refresh the schedule and review the slots again.",
       "title": "Backfill past runs",
       "unsupportedTrigger": "Backfill is only available for cron and interval tasks"
     },
@@ -51214,6 +51257,7 @@
       "pause": "{count, plural, =1 {Paused 1 item} other {Paused # items}}",
       "resume": "{count, plural, =1 {Resumed 1 item} other {Resumed # items}}"
     },
+    "bulkHidden": "{n} hidden selections excluded from these actions",
     "bulkPartialFailure": "{count, plural, =1 {1 item could not be updated} other {# items could not be updated}}",
     "bulkPartialFailureMore": "{hidden, plural, =1 {and 1 more} other {and # more}}",
     "calendar": {
@@ -51250,9 +51294,12 @@
     },
     "clearSearch": "Clear search",
     "clearSelection": "Clear selection",
+    "cloneDraft": "Review this paused copy before saving. Project: {project}. Deadline: {deadline}. It inherits the schedule, configuration and follow-up tasks. Run history and one-time rescheduling are excluded.",
     "cloneFailed": "Could not duplicate this task",
+    "cloneNoDeadline": "None",
     "cloneSuccess": "Duplicated as “{name}”",
     "cloneTask": "Clone Task",
+    "cloneUnassigned": "Unassigned",
     "close": "Close",
     "code": "code:",
     "command": "Command",
@@ -51325,7 +51372,8 @@
         "delivered": "Delivered",
         "failed": "Failed",
         "queued": "Queued",
-        "skipped": "Skipped"
+        "skipped": "Skipped",
+        "unknown": "Unknown"
       },
       "channels": {
         "desktop": "Desktop",
@@ -51334,29 +51382,45 @@
         "toast": "Toast",
         "webhook": "Webhook"
       },
+      "eventChannel": "{event} · {channel}",
+      "events": {
+        "auto-paused": "Auto-paused",
+        "complete": "Completed",
+        "error": "Failed",
+        "needs-approval": "Approval needed",
+        "progress": "In progress",
+        "start": "Started"
+      },
       "reasons": {
         "already-sent": "This event was already announced",
         "already-told": "The suggestions were already waiting from an earlier report",
+        "delivery": "The desktop app could not submit the notification",
         "delivery-target-missing": "The conversation has no delivery address yet. The bot has to receive a message there first",
         "expired": "The message was out of date before it could be sent",
         "held-as-draft": "Held as a draft for you to approve",
         "im-target-missing": "No IM conversation configured",
         "no-channel": "No connector serves this conversation",
         "no-conversation": "No IM conversation to send to",
+        "no-failed-channels": "No failed channels to retry",
         "no-session": "This conversation is not bound to a chat",
         "nothing-to-decide": "No suggestion was waiting for a decision",
         "notifications-disabled": "Notifications disabled",
         "opt-in-off": "Proactive messages are off for this conversation",
         "os-permission": "The system does not allow Cognia to show notifications",
+        "permission": "The operating system denied notification permission",
         "pii-blocked": "Blocked: the message contains personal data",
         "platform-unconfirmed": "Sent, but the platform has not confirmed it",
         "preferences": "Held back by your notification settings",
         "queue-record-gone": "The queued message is no longer in the outbound queue",
         "quiet-hours": "Held back by quiet hours",
+        "resend-in-progress": "Another window is already retrying this notification",
         "routine-maintenance": "Suppressed for routine maintenance",
         "snoozed": "This notification is snoozed",
+        "target-changed": "The notification destination changed. Nothing was sent to the new destination.",
         "unavailable": "Not available on this device",
         "unchanged": "Suppressed: monitored result unchanged",
+        "unsupported": "Desktop notifications are unavailable on this device",
+        "webhook-failed": "The webhook did not confirm delivery. Check the destination and try again.",
         "webhook-url-missing": "Webhook URL is not configured"
       },
       "resend": "Resend notification",
@@ -51368,13 +51432,15 @@
       "resendSkipped": "Nothing was sent: {reason}",
       "resendSuccess": "Notification resent",
       "resending": "Resending...",
+      "retryFailedChannels": "Retry failed channels",
       "sectionTitle": "Notification Delivery",
       "statuses": {
         "delivered": "Delivered",
         "failed": "Delivery failed",
         "partial": "Partial delivery",
         "queued": "Queued for delivery",
-        "skipped": "Delivery skipped"
+        "skipped": "Delivery skipped",
+        "unknown": "Delivery unknown"
       }
     },
     "dependencies": {
@@ -51385,20 +51451,28 @@
       "title": "Task Dependencies"
     },
     "dependencyGraph": {
+      "blockedByCycle": "Blocked by a cycle",
       "close": "Close",
       "cycleWarning": "A dependency cycle was detected — highlighted in red.",
       "dependsOn": "Depends on",
+      "edge": {
+        "dependency": "Dependency",
+        "failure": "On failure",
+        "success": "On success"
+      },
       "empty": "No dependency links yet",
       "fullGraphDescription": "Tasks linked by their run-order dependencies.",
       "fullGraphTitle": "Task dependency graph",
       "nodeAria": "Task {name}, click to open",
       "openFullGraph": "Full graph",
+      "relationships": "Task relationships",
       "requiredBy": "Required by",
       "title": "Dependencies"
     },
     "dependsOn": "Depends On",
     "description": "Description",
     "descriptionPlaceholder": "Describe what this task does",
+    "desktopTestAccepted": "Desktop app accepted the notification request",
     "destination": "Destination",
     "detail": {
       "agentSignIn": "Agent sign-in",
@@ -51418,6 +51492,8 @@
       "createdBy": "Created by",
       "createdByUser": "You",
       "degradedReasons": "The platform reports this task as degraded",
+      "historyLoadFailed": "Could not load run history. Some runs may be missing.",
+      "historyPageFailed": "Could not load older runs.",
       "identifier": "Identifier",
       "metadataState": "Metadata",
       "nextRunIn": "next {when}",
@@ -51561,16 +51637,21 @@
         "tauri": "the desktop app",
         "web": "the browser"
       },
+      "loading": "Checking the paired host…",
       "reason": {
         "deprecated-type": "This task type is deprecated and has no executor.",
         "desktop-only": "Only available in the desktop app.",
         "missing-capability": "Needs the {missing} capability, which this host does not provide.",
         "missing-host-filesystem": "Needs a host filesystem (desktop app or cloud host)."
       },
-      "unavailableTitle": "Not available on {host}"
+      "unavailable": "Could not check which tasks the paired host supports. Check the connection.",
+      "unavailableTitle": "Not available on {host}",
+      "unsupportedOperation": "Update the paired host to use this action."
     },
     "importError": "Import failed: {message}",
     "importExport": {
+      "affected": "Removing {count} tasks on {host}",
+      "empty": "This file contains no tasks.",
       "exportAll": "Export all tasks",
       "exportDescription": "Download your scheduled tasks as a JSON file",
       "exportSelected": "Export selected ({count})",
@@ -51578,10 +51659,34 @@
       "importDescription": "Import scheduled tasks from a JSON file",
       "importResult": "{imported} imported, {skipped} skipped, {errors} errors",
       "importTitle": "Import Tasks",
+      "issue": {
+        "active": "Wait for active and queued tasks to finish before replacing them.",
+        "deprecated": "This task type has been retired.",
+        "duplicateId": "Task ID “{detail}” appears more than once.",
+        "hostChanged": "The scheduler host changed. Review the file on the current host before importing.",
+        "invalidDate": "Check the dates in this task.",
+        "invalidFields": "Check these fields — {detail}.",
+        "invalidFormat": "Choose a version 1 scheduler export containing a tasks array.",
+        "invalidJson": "This file is not valid JSON.",
+        "missingFields": "Enter a task ID and name.",
+        "owned": "Remove system scheduling or take back remote tasks before replacing them.",
+        "paused": "The task was saved and paused because scheduling failed.",
+        "project": "The workspace is missing on this host.",
+        "reference": "Check the task dependencies and follow-up task IDs.",
+        "row": "Row {row} — {reason}",
+        "rowFailed": "This task could not be imported. Check its settings.",
+        "scheduleFailed": "The task was saved, but scheduling failed. Check its status before retrying.",
+        "stale": "Tasks changed after the preview. Review the replacement again.",
+        "task": "“{name}” — {reason}",
+        "timing": "The scheduler has not confirmed the replacement. Refresh the list to check its status.",
+        "unknown": "Could not import tasks. Check the file and the scheduler connection.",
+        "unsupported": "This host cannot run this task type."
+      },
       "mergeMode": "Merge with existing tasks",
       "preview": "{count} task(s) found in file",
+      "readError": "The selected file could not be read.",
       "replaceMode": "Replace all existing tasks",
-      "replaceWarning": "This will delete all existing tasks before importing",
+      "replaceWarning": "Replacing tasks also removes all existing execution history, including for matching tasks.",
       "selectFile": "Select JSON file"
     },
     "importSuccess": "{count} task(s) imported successfully",
@@ -51590,21 +51695,33 @@
     "interval": "Interval",
     "intervalMinutes": "Interval (minutes)",
     "intervalSeconds": "Interval (seconds)",
-    "intervalTooShort": "Interval must be at least 1 minute",
+    "intervalTooShort": "Interval must be at least 1 second",
     "invalidJson": "Invalid JSON",
     "itemActions": {
+      "accepted": "The host accepted the request to run {name}",
+      "accountChanged": "The account changed. Refresh the task list and try again.",
+      "alreadyRunning": "This task is already running.",
+      "backupUnrecorded": "Could not save the backup history for {count, plural, =1 {one destination} other {# destinations}}. Check the backups before running again.",
       "cancelled": "{name} was cancelled",
+      "copyName": "{name} (copy)",
       "created": "Added {name} to the schedule",
       "deleted": "Deleted {name}",
+      "disabled": "The backup schedule is disabled.",
       "finished": "{name} finished",
+      "manageMirror": "Manage this system schedule from its app task.",
+      "missingTask": "Task not found",
+      "notDue": "The next backup is not due yet.",
       "paused": "Paused {name}",
       "queued": "{name} will run when the current run finishes",
+      "requestNotSaved": "Could not save the run request on this device. The task was not sent to the host.",
       "resumed": "Resumed {name}",
       "runFailed": "{name} failed",
       "saved": "Saved {name}",
       "skipped": "{name} did not run",
       "started": "{name} is running",
       "starting": "Starting {name}…",
+      "taskChanged": "The task changed. Refresh the schedule and reopen the task.",
+      "unconfirmed": "The host has not confirmed whether {name} started. Retrying will reuse this request.",
       "viewRun": "View run"
     },
     "jitter": {
@@ -51645,6 +51762,16 @@
     "loading": "Loading…",
     "loadingScheduler": "Loading scheduler",
     "logs": "Logs",
+    "manualException": {
+      "confirm": "Run once",
+      "deadline": "The deadline was {date}.",
+      "effect": "This manual run counts toward the total, even if it fails. This does not restart the automatic schedule or set a new run time.",
+      "limit": "The automatic run limit has been reached.",
+      "once": "This one-time schedule has ended.",
+      "systemEffect": "This requests one run from the system scheduler without setting a new run time.",
+      "target": "Task {id}.",
+      "title": "Run expired task “{name}” once?"
+    },
     "maxMissedRuns": "Max Missed Runs",
     "maxRetries": "Max Retries",
     "maxRetryDelayMs": "Max Retry Delay (ms)",
@@ -51678,6 +51805,12 @@
         "desc": "Skip missed slots and wait for the next scheduled occurrence",
         "title": "Skip missed"
       }
+    },
+    "missedSummary": {
+      "exact": "{due} due, {replayed} replayed, {skipped} skipped, {expired} expired",
+      "minimum": "At least {due} due, {replayed} replayed, {skipped} skipped, {expired} expired",
+      "period": "Missed period",
+      "range": "{start} – {end}"
     },
     "mobile": {
       "backToList": "Tasks",
@@ -51734,6 +51867,54 @@
       "title": "Notifications"
     },
     "notifications": "Notifications",
+    "notify": {
+      "auto-paused": {
+        "body": "The scheduled task “{name}” was paused after {count} consecutive failures. Resume it from the scheduler once the issue is fixed.",
+        "title": "Task Auto-Paused: {name}"
+      },
+      "awaitingAcceptance": {
+        "body": "The scheduled task “{name}” has a result ready for your review.",
+        "title": "Task Awaiting Acceptance: {name}"
+      },
+      "awaitingAnswer": {
+        "body": "The agent stopped the scheduled task “{name}” to ask: {reason}. Open the run and answer in chat to let it go on.",
+        "title": "Agent Has a Question: {name}"
+      },
+      "complete": {
+        "body": "The scheduled task “{name}” has completed. {duration}",
+        "title": "Task Completed: {name}"
+      },
+      "completed": "Completed successfully.",
+      "duration": "Completed in {time}.",
+      "error": {
+        "body": "The scheduled task “{name}” failed: {reason}",
+        "title": "Task Failed: {name}"
+      },
+      "needs-approval": {
+        "body": "The scheduled task “{name}” stopped at a step that required approval ({reason}). It was not retried. Approve the step, then run the task again.",
+        "title": "Task Needs Approval: {name}"
+      },
+      "noApproval": "needs approval",
+      "pause": "Pause task",
+      "progress": {
+        "body": "Task “{name}” is in progress...",
+        "title": "Task Progress: {name}"
+      },
+      "resume": "Resume schedule",
+      "retry": "Retry now",
+      "runAgain": "Run again",
+      "runOnce": "Run once",
+      "several": "several",
+      "start": {
+        "body": "The scheduled task “{name}” has started execution.",
+        "title": "Task Started: {name}"
+      },
+      "test": {
+        "body": "This is a test notification from the scheduler.",
+        "title": "Notification Test"
+      },
+      "unknownError": "Unknown error"
+    },
     "notifyChannels": {
       "desktop": "Desktop",
       "im": "IM",
@@ -52047,6 +52228,7 @@
       "oneOffOverride": "Next-run override",
       "oneOffOverrideReplaces": "Moved from {from} to {to} (regular schedule resumes after)",
       "removeExcludedDate": "Remove excluded date {date}",
+      "rescheduleBeforeEnd": "Choose a time before the task ends at {when}.",
       "rescheduleConfirm": "Reschedule",
       "rescheduleFailed": "Could not reschedule the next run",
       "rescheduleMustBeFuture": "Please choose a future date and time.",
@@ -52065,12 +52247,15 @@
     "plugin": "Plugin",
     "pluginJobNotFound": "Plugin job not found.",
     "processes": {
+      "alreadyFinished": "It had already finished before the stop request.",
       "exitCode": "exit {code}",
       "noPid": "No PID recorded",
       "none": "Nothing is running for this task right now.",
       "pid": "PID {pid}",
       "stop": "Stop",
       "stopFailed": "Could not stop it",
+      "stopSourceUnknown": "It has ended. The host did not report which request stopped it.",
+      "stopUnconfirmed": "The host has not confirmed the stop. Check the latest status.",
       "stopped": "Stopped",
       "title": "Processes",
       "watching": "Watching: {condition}"
@@ -52086,6 +52271,7 @@
       "description": "Let the operating system wake Cognia to run this task",
       "failed": "Failed to promote the task to the system scheduler",
       "notPromotable": "This task cannot be promoted",
+      "precision": "The OS wake will be {delay} ms later than scheduled.",
       "remove": "Remove system promotion",
       "removeFailed": "Failed to remove the system promotion",
       "removed": "System promotion removed — the in-app timer owns the task again",
@@ -52182,6 +52368,7 @@
     "save": "Save Task",
     "saving": "Saving...",
     "schedule": "Schedule",
+    "schedulerDegraded": "Some schedules unavailable",
     "schedulerIdle": "Scheduler idle",
     "schedulerRunning": "Running",
     "schedulerStopped": "Scheduler stopped",
@@ -52261,6 +52448,7 @@
       },
       "status": {
         "activeTotal": "{active} active / {total} total",
+        "degraded": "Some schedules unavailable",
         "description": "Live indicators for the in-app scheduler loop",
         "idle": "Idle",
         "openScheduler": "Open Scheduler",
@@ -52340,8 +52528,11 @@
     "successful": "Successful",
     "systemAction": "Action",
     "systemActionType": "Action Type",
+    "systemArgumentLines": "Use a separate line for each argument. Spaces within a line stay together.",
+    "systemConfirmationFailed": "The task or approval request changed. Cancel this request and review the task again.",
     "systemCronExpression": "Cron Expression",
     "systemDefault": "System default",
+    "systemLocalTimezone": "Use the system timezone",
     "systemRunAt": "Run At",
     "systemRunLevel": "Run Level",
     "systemScheduler": "System Scheduler",
@@ -52351,7 +52542,53 @@
     "systemTaskNotFound": "System task not found.",
     "systemTasks": "System Tasks",
     "systemTrigger": "Trigger",
+    "systemTriggerNotes": {
+      "linux": {
+        "cron": "systemd uses OnCalendar and catches up on missed runs.",
+        "interval": "systemd uses OnUnitActiveSec for intervals and OnBootSec for the first run.",
+        "on_boot": "The timer runs after the user’s systemd instance starts.",
+        "once": "systemd uses a fixed calendar time and catches up on a missed run."
+      },
+      "macos": {
+        "cron": "launchd accepts wildcards and fixed values. Steps, ranges and lists are unavailable.",
+        "interval": "Anchored launchd intervals use whole minutes and must divide one hour evenly.",
+        "on_logon": "launchd runs the task at login or when the user agent restarts.",
+        "once": "launchd rounds up to the next local minute and attempts the task once. It cannot wake a sleeping device."
+      },
+      "windows": {
+        "cron": "Windows Task Scheduler uses the local calendar. A month restriction needs a fixed day of the month.",
+        "interval": "Use whole minutes from 1 minute to 31 days.",
+        "on_boot": "Running at startup requires administrator privileges.",
+        "on_logon": "The task runs when the specified user signs in."
+      }
+    },
     "systemTriggerType": "Trigger Type",
+    "systemValidation": {
+      "admin": "This task will run with administrator privileges.",
+      "app": "Enter the application path.",
+      "appScript": "This system scheduler cannot run scripts. Create a Script Task in the app scheduler and copy your script there.",
+      "boot": "This task will run when the system starts.",
+      "command": "Enter a command to run.",
+      "cron": "This scheduler cannot use the current cron expression. Check the supported values and ranges.",
+      "cronFields": "Use a cron expression with exactly five fields.",
+      "date": "Enter a valid run date and time.",
+      "directories": "The command accesses system directories.",
+      "emptyScript": "Enter the script to run.",
+      "interval": "The scheduler cannot run this interval. Check its duration and start time.",
+      "language": "Choose a script language.",
+      "localTimezone": "This scheduler uses the system timezone. Select the system timezone for this task.",
+      "logon": "This task will run when the user signs in.",
+      "name": "Enter a task name.",
+      "nameLength": "Use at most 255 characters for the task name.",
+      "outsideSandbox": "This script will run outside the sandbox with full system access.",
+      "precision": "The system schedules one attempt at minute precision. Sleep may delay delivery.",
+      "scriptPrivileges": "The script will run with the selected privileges. Review its contents before saving.",
+      "shortInterval": "Intervals under 60 seconds may slow down your system.",
+      "trigger": "This scheduler does not support the selected trigger. Check the trigger settings.",
+      "unsupportedAction": "This form cannot edit the selected action on this host.",
+      "warning": "The system scheduler reported a warning. Review the trigger and permissions before saving."
+    },
+    "systemValidationFailed": "Could not validate this system task. Check the fields and try again.",
     "tags": "Tags",
     "tagsInput": {
       "full": "Up to {max} tags",
@@ -52368,6 +52605,7 @@
       "agent": "AI Agent",
       "agent-team": "Squad",
       "ai-generation": "AI Generation",
+      "attachment-upload-cleanup": "Temporary attachment cleanup",
       "background-command": "Background Command",
       "backup": "Backup",
       "chat": "Conversation",
@@ -52404,10 +52642,19 @@
     "tasks": "Tasks",
     "templateGallery": {
       "allCategories": "All",
-      "description": "Choose a template to quickly create a task",
+      "cleanupConsent": "I approve scheduled removal of eligible temporary uploads.",
+      "cleanupCount": "Eligible now: {count}",
+      "cleanupFailed": "The temporary attachment store could not be read.",
+      "cleanupLoading": "Checking temporary uploads…",
+      "cleanupLocal": "Select this device to preview eligible uploads.",
+      "cleanupScope": "Only expired, unused uploads in Cognia’s temporary attachment store on this device are eligible. Queued messages, active turns and completed attachments are preserved. Eligibility is checked again at every run.",
+      "description": "Choose a template to review its settings before saving.",
       "fromTemplate": "From Template",
+      "healthHint": "Enter the HTTP or HTTPS endpoint to check.",
+      "healthPreview": "GET with a 10 second timeout",
+      "healthTarget": "Health check URL",
       "title": "Task Templates",
-      "useTemplate": "Use Template"
+      "useTemplate": "Review draft"
     },
     "templates": "Quick Create from Template",
     "terminalReason": "Last terminal reason",
@@ -52417,6 +52664,7 @@
       "concurrencyBlocked": "Skipped: host concurrency limit reached",
       "conditionMet": "Paused: monitor stop condition satisfied",
       "contactLost": "Skipped: out of contact with the device it was moved from",
+      "deliveryUncertain": "The agent may have received this task. Check before retrying.",
       "deprecatedType": "Skipped: deprecated task type",
       "ended": "Stopped: schedule end time reached",
       "executionError": "Execution error",
@@ -52424,6 +52672,7 @@
       "executorFailure": "Executor returned failure",
       "executorNotFound": "Executor not found",
       "interruptedOnRestart": "Interrupted by app restart",
+      "manualReviewChanged": "The task changed. Review it again before running.",
       "maxRunsReached": "Stopped: max run limit reached",
       "missedRunCoalesced": "Skipped: coalesced into latest missed slot",
       "missedRunSkipped": "Skipped: missed run policy",
@@ -52437,13 +52686,23 @@
       "queueExpired": "Skipped: queued start expired before resume",
       "retryChainActive": "Skipped: retry chain active",
       "retryScheduled": "Failed: retry scheduled",
+      "retryUnavailable": "Failed. Could not save this retry.",
+      "runtimeExceeded": "Stopped after exceeding the time limit.",
       "schedulerStopped": "Cancelled: scheduler stopped",
+      "turnIncomplete": "The agent stopped before finishing the task.",
+      "unsupportedOnHost": "This host cannot run this task type.",
       "userCancelled": "Cancelled by user",
+      "wakeupDeferred": "Waiting for the current run to finish.",
+      "wakeupPausedIssueClosed": "Paused because the issue is closed.",
+      "wakeupPausedLoop": "Paused to prevent a repeating wake-up.",
+      "wakeupPausedRate": "Paused after reaching the hourly wake-up limit.",
+      "wakeupRefused": "The agent could not accept this issue.",
       "workspaceArchived": "Skipped: its workspace is archived. Restore the workspace to run it."
     },
     "testChannel": "Test",
     "testFailed": "Test failed",
     "testSuccess": "Test passed",
+    "testWebhookInvalid": "Enter an HTTP or HTTPS webhook URL.",
     "testing": "Testing...",
     "time": "Time",
     "timeline": {
@@ -52486,7 +52745,7 @@
     "triggerPreview": {
       "event": "Runs whenever the event fires, so there is no fixed time.",
       "invalid": "Fix the expression to see when it runs.",
-      "none": "No run falls within the next year.",
+      "none": "No upcoming runs match this schedule.",
       "past": "This time has already passed.",
       "title": "{count, plural, =1 {Next run} other {Next # runs}}",
       "titleNone": "Next runs"
@@ -55586,6 +55845,7 @@
       "themePack": {
         "active": "Active",
         "apply": "Apply",
+        "applyFailed": "Could not save “{name}”. Your previous appearance was kept.",
         "applyPartial": "Applied “{name}” ({applied} applied; skipped: {skipped}).",
         "applySkippedAll": "Could not apply “{name}” (skipped: {skipped}).",
         "applySuccess": "Applied theme pack “{name}”.",
@@ -60855,7 +61115,8 @@
           "cancelled": "Cancelled",
           "failed": "Failed",
           "skipped": "Skipped: not ready",
-          "success": "Succeeded"
+          "success": "Succeeded",
+          "upload-uncertain": "Upload not confirmed"
         },
         "settings": "Plugin settings",
         "snapshot": "Snapshot",
@@ -62038,10 +62299,24 @@
           "manage": "Manage server",
           "none": "Nothing to do here",
           "resume": "Resume",
-          "review": "Review and enable"
+          "review": "Review and enable",
+          "test": "Test connection"
         },
         "blockedUpstreamHint": "Cognia is not admitted to this vendor's catalog yet, so this method cannot be connected.",
+        "check": {
+          "checking": "Checking the server…",
+          "desktop": "Open Cognia Desktop on the same computer as the MCP server to test this connection.",
+          "empty": "The server returned no available capabilities. Check its tools and permissions.",
+          "failed": "Connection test failed. Check that the server is running and review the server settings before retrying.",
+          "untested": "Not tested",
+          "verified": "Connection tested. Discovered {count} capabilities after tool restrictions. Access still depends on permissions."
+        },
         "empty": "No service definitions are installed. Enabling a plugin that ships one adds it here.",
+        "gateway": {
+          "local": "Local MCP gateway available.",
+          "missing": "No MCP gateway available.",
+          "paired": "Paired gateway. Server tests require the desktop app."
+        },
         "providerKind": {
           "browser": "Website",
           "integration": "Integration",
@@ -65070,17 +65345,35 @@
         }
       },
       "dataManagement": {
-        "deleteButton": "Delete data",
+        "account": "Local account {account}",
+        "deleteButton": "Clear tables and sync data",
         "deleteDialog": {
           "cancel": "Cancel",
           "confirm": "Delete",
-          "description": "This will permanently delete all IndexedDB data for {pluginId}. The plugin itself will not be uninstalled, but all stored records will be erased and cannot be recovered.",
-          "title": "Delete plugin data?"
+          "description": "Permanently delete {pluginId}’s table records, data snapshots and derived sync data for {account}? Saved entries, preferences, credentials and the plugin stay in place. Sync may download records again.",
+          "entry": "Delete the saved entry “{key}” for {pluginId} in {account}? This cannot be undone. Other entries, preferences and tables stay in place.",
+          "preferences": "Reset all local preferences saved by {pluginId} in {account}? This cannot be undone. Saved entries, tables, the configuration in Configure and credentials stay in place.",
+          "title": "Delete the selected plugin data?"
         },
-        "emptyForAll": "No plugins have custom data tables or synced sources.",
-        "emptyForPlugin": "This plugin has no custom data tables or synced sources.",
-        "purged": "Deleted stored plugin data for {pluginId}.",
-        "syncCount": "Synced sources: {count}"
+        "deleteEntry": "Delete entry",
+        "disableFirst": "Disable the plugin first so it stops writing saved entries and preferences. Disabling preserves your data.",
+        "emptyForAll": "No plugins have stored entries, local preferences, tables or sync sources here.",
+        "emptyForPlugin": "This plugin has no saved entries, local preferences, tables or sync sources here.",
+        "encryptedEntry": "{key} · encrypted · {size}",
+        "entry": "{key} · {size}",
+        "entryRemoved": "Deleted the selected entry for {pluginId}.",
+        "preferences": "Local preferences · {size}",
+        "preferencesReset": "Reset local preferences for {pluginId}.",
+        "purged": "Cleared tables, snapshots and sync data for {pluginId}.",
+        "registeredPartial": "Readable tables and snapshots · about {size}",
+        "registeredSize": "Tables and snapshots · about {size}",
+        "resetPreferences": "Reset preferences",
+        "savedEntries": "Saved entries · {count} · {size}",
+        "scopeChanged": "The active account or storage location changed. Reopen the Data tab to review it.",
+        "selectEntry": "Choose a saved entry",
+        "syncCount": "Synced sources: {count}",
+        "unavailable": "Local storage is unavailable. Saved entries and preferences could not be checked.",
+        "unnamed": "Unnamed entry"
       },
       "description": "Plugins are managed in the /plugins workspace. This launcher shows status at a glance and links into the workspace.",
       "developerMode": {
@@ -67207,6 +67500,16 @@
       },
       "lastError": {
         "label": "Last error"
+      },
+      "plugin": {
+        "browser": "A plain browser has no local OS sandbox. Open Cognia Desktop or a CLI Host with an OS sandbox backend to use these tools.",
+        "checking": "Checking local OS sandbox…",
+        "failed": "Local OS sandbox check failed. Check the Host’s sandbox installation and permissions.",
+        "mobile": "Sandboxed Tools are unavailable on mobile. Open Cognia Desktop or a CLI Host instead.",
+        "paired": "A paired Host keeps its OS sandbox check local. Open the Host’s desktop app or CLI to verify access. This browser cannot run the local tools.",
+        "retry": "Check again",
+        "unverified": "The local OS sandbox has not passed its check.",
+        "verified": "Local OS sandbox verified ({backend})."
       },
       "policy": {
         "allowlist": {
@@ -84310,6 +84613,7 @@
       "headerName": "Use a header name: letters, digits, and dashes, with no spaces",
       "invalid": "Invalid value",
       "invalidFormat": "Invalid format",
+      "invalidPluginArguments": "Re-enter the plugin arguments as a JSON object or a double-quoted expression that returns one.",
       "invalidType": "Expected {expected}",
       "invalidUrl": "Enter a valid http(s) URL or a '{{ }}' expression",
       "loopBatchSizeMode": "Batch size only applies to \"for each\" loops",

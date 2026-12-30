@@ -9,6 +9,7 @@
   "headerName": "请输入请求头名称：字母、数字和短划线，不能包含空格",
   "invalid": "无效值",
   "invalidFormat": "格式无效",
+  "invalidPluginArguments": "请重新输入插件参数。可填写 JSON 对象，或用英文双引号包裹返回对象的表达式。",
   "invalidType": "应为 {expected}",
   "invalidUrl": "请输入有效的 http(s) URL 或 '{{ }}' 表达式",
   "loopBatchSizeMode": "批次大小仅适用于「遍历数组」循环",

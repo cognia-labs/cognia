@@ -895,6 +895,7 @@
     "active": "使用中",
     "apply": "应用",
     "applyPartial": "已部分应用主题包「{name}」（已应用 {applied} 项；已跳过：{skipped}）。",
+    "applyFailed": "主题包「{name}」保存失败，已保留原有外观。",
     "applySkippedAll": "未能应用主题包「{name}」（已跳过：{skipped}）。",
     "applySuccess": "已应用主题包「{name}」。",
     "builtinSection": "内置主题包",

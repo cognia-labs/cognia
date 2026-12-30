@@ -63,7 +63,7 @@
       "pending": "{count} queued",
       "skipped": "{count} skipped"
     },
-    "description": "Re-run the schedule slots that fall inside a past time range. Runs are executed in order and do not affect the live schedule.",
+    "description": "Check previous outcomes before replaying past slots. The scheduler checks again at submission and leaves the next automatic run unchanged.",
     "end": "To",
     "endMustBePast": "The range must be in the past",
     "error": "Backfill failed: {message}",
@@ -71,7 +71,8 @@
     "open": "Backfill past runs…",
     "rangeInvalid": "End must be after start",
     "slotCount": "{count, plural, =0 {No slots in this range} one {# slot will run} other {# slots will run}}",
-    "slotCountCapped": "{count}+ slots (capped) will run",
+    "noneEligible": "No slots match the selected replay policy.",
+    "slotCountCapped": "Preview and replay are limited to the first {count} slots.",
     "start": "From",
     "statuses": {
       "cancelled": "Cancelled",
@@ -79,13 +80,27 @@
       "failed": "Failed",
       "pending": "Queued",
       "running": "Running",
-      "skipped": "Skipped"
+      "skipped": "Skipped",
+      "missing": "Missing"
     },
     "stoppedEarly": "Backfill stopped early: {accepted} of {requested} slots processed",
     "success": "{count, plural, one {# run} other {# runs}} completed",
     "summaryHeader": "Backfill finished ({total, plural, one {# slot} other {# slots}} processed)",
+    "taskChanged": "The task changed. Refresh the schedule and review the slots again.",
     "title": "Backfill past runs",
-    "unsupportedTrigger": "Backfill is only available for cron and interval tasks"
+    "unsupportedTrigger": "Backfill is only available for cron and interval tasks",
+    "mode": {
+      "missing": "Only missing slots",
+      "failed": "Only failed slots",
+      "all": "Rerun all except running slots"
+    },
+    "scope": "Slots to process",
+    "approveReplay": "I understand that repeating successful runs may repeat their effects.",
+    "parallelism": "Maximum parallel runs in this batch",
+    "serial": "The task overlap policy allows one run at a time.",
+    "startTime": "Start time",
+    "endTime": "End time",
+    "loading": "Checking previous outcomes…"
   },
   "backup": {
     "destination": "Backup Destination",
@@ -158,6 +173,7 @@
   },
   "bulkDelete": "Delete",
   "bulkDeleteDescription": "This will delete {n} selected tasks across all kinds. This action cannot be undone.",
+  "bulkHidden": "{n} hidden selections excluded from these actions",
   "bulkDeleteTitle": "Delete selected tasks?",
   "bulkPartialFailure": "{count, plural, =1 {1 item could not be updated} other {# items could not be updated}}",
   "bulkPartialFailureMore": "{hidden, plural, =1 {and 1 more} other {and # more}}",
@@ -192,7 +208,8 @@
       "delivered": "Delivered",
       "failed": "Failed",
       "queued": "Queued",
-      "skipped": "Skipped"
+      "skipped": "Skipped",
+      "unknown": "Unknown"
     },
     "channels": {
       "desktop": "Desktop",
@@ -224,9 +241,17 @@
       "snoozed": "This notification is snoozed",
       "unavailable": "Not available on this device",
       "unchanged": "Suppressed: monitored result unchanged",
-      "webhook-url-missing": "Webhook URL is not configured"
+      "webhook-failed": "The webhook did not confirm delivery. Check the destination and try again.",
+      "webhook-url-missing": "Webhook URL is not configured",
+      "permission": "The operating system denied notification permission",
+      "delivery": "The desktop app could not submit the notification",
+      "unsupported": "Desktop notifications are unavailable on this device",
+      "no-failed-channels": "No failed channels to retry",
+      "target-changed": "The notification destination changed. Nothing was sent to the new destination.",
+      "resend-in-progress": "Another window is already retrying this notification"
     },
     "resend": "Resend notification",
+    "retryFailedChannels": "Retry failed channels",
     "resendCount": "Resend attempts",
     "resendFailed": "Notification resend failed",
     "resendFailedWith": "Notification resend failed: {error}",
@@ -241,7 +266,17 @@
       "failed": "Delivery failed",
       "partial": "Partial delivery",
       "queued": "Queued for delivery",
-      "skipped": "Delivery skipped"
+      "skipped": "Delivery skipped",
+      "unknown": "Delivery unknown"
+    },
+    "eventChannel": "{event} · {channel}",
+    "events": {
+      "start": "Started",
+      "progress": "In progress",
+      "complete": "Completed",
+      "error": "Failed",
+      "needs-approval": "Approval needed",
+      "auto-paused": "Auto-paused"
     }
   },
   "cloneSuccess": "Duplicated as “{name}”",
@@ -319,6 +354,13 @@
     "title": "Task Dependencies"
   },
   "dependencyGraph": {
+    "blockedByCycle": "Blocked by a cycle",
+    "relationships": "Task relationships",
+    "edge": {
+      "dependency": "Dependency",
+      "success": "On success",
+      "failure": "On failure"
+    },
     "close": "Close",
     "cycleWarning": "A dependency cycle was detected — highlighted in red.",
     "dependsOn": "Depends on",
@@ -454,10 +496,15 @@
       "missing-capability": "Needs the {missing} capability, which this host does not provide.",
       "missing-host-filesystem": "Needs a host filesystem (desktop app or cloud host)."
     },
-    "unavailableTitle": "Not available on {host}"
+    "unavailableTitle": "Not available on {host}",
+    "loading": "Checking the paired host…",
+    "unavailable": "Could not check which tasks the paired host supports. Check the connection.",
+    "unsupportedOperation": "Update the paired host to use this action."
   },
   "importError": "Import failed: {message}",
   "importExport": {
+    "affected": "Removing {count} tasks on {host}",
+    "empty": "This file contains no tasks.",
     "exportAll": "Export all tasks",
     "exportDescription": "Download your scheduled tasks as a JSON file",
     "exportSelected": "Export selected ({count})",
@@ -467,8 +514,32 @@
     "importTitle": "Import Tasks",
     "mergeMode": "Merge with existing tasks",
     "preview": "{count} task(s) found in file",
+    "readError": "The selected file could not be read.",
+    "issue": {
+      "invalidJson": "This file is not valid JSON.",
+      "invalidFormat": "Choose a version 1 scheduler export containing a tasks array.",
+      "duplicateId": "Task ID “{detail}” appears more than once.",
+      "invalidFields": "Check these fields — {detail}.",
+      "invalidDate": "Check the dates in this task.",
+      "missingFields": "Enter a task ID and name.",
+      "hostChanged": "The scheduler host changed. Review the file on the current host before importing.",
+      "stale": "Tasks changed after the preview. Review the replacement again.",
+      "owned": "Remove system scheduling or take back remote tasks before replacing them.",
+      "active": "Wait for active and queued tasks to finish before replacing them.",
+      "reference": "Check the task dependencies and follow-up task IDs.",
+      "project": "The workspace is missing on this host.",
+      "deprecated": "This task type has been retired.",
+      "unsupported": "This host cannot run this task type.",
+      "rowFailed": "This task could not be imported. Check its settings.",
+      "timing": "The scheduler has not confirmed the replacement. Refresh the list to check its status.",
+      "scheduleFailed": "The task was saved, but scheduling failed. Check its status before retrying.",
+      "paused": "The task was saved and paused because scheduling failed.",
+      "unknown": "Could not import tasks. Check the file and the scheduler connection.",
+      "row": "Row {row} — {reason}",
+      "task": "“{name}” — {reason}"
+    },
     "replaceMode": "Replace all existing tasks",
-    "replaceWarning": "This will delete all existing tasks before importing",
+    "replaceWarning": "Replacing tasks also removes all existing execution history, including for matching tasks.",
     "selectFile": "Select JSON file"
   },
   "importSuccess": "{count} task(s) imported successfully",
@@ -477,7 +548,7 @@
   "interval": "Interval",
   "intervalMinutes": "Interval (minutes)",
   "intervalSeconds": "Interval (seconds)",
-  "intervalTooShort": "Interval must be at least 1 minute",
+  "intervalTooShort": "Interval must be at least 1 second",
   "invalidJson": "Invalid JSON",
   "jitter": {
     "help": "Random delay (0–N s) added to each fire to avoid load spikes. 0 disables.",
@@ -566,6 +637,54 @@
     "title": "Notifications"
   },
   "notifications": "Notifications",
+  "notify": {
+    "auto-paused": {
+      "title": "Task Auto-Paused: {name}",
+      "body": "The scheduled task “{name}” was paused after {count} consecutive failures. Resume it from the scheduler once the issue is fixed."
+    },
+    "awaitingAcceptance": {
+      "title": "Task Awaiting Acceptance: {name}",
+      "body": "The scheduled task “{name}” has a result ready for your review."
+    },
+    "awaitingAnswer": {
+      "title": "Agent Has a Question: {name}",
+      "body": "The agent stopped the scheduled task “{name}” to ask: {reason}. Open the run and answer in chat to let it go on."
+    },
+    "complete": {
+      "title": "Task Completed: {name}",
+      "body": "The scheduled task “{name}” has completed. {duration}"
+    },
+    "completed": "Completed successfully.",
+    "duration": "Completed in {time}.",
+    "error": {
+      "title": "Task Failed: {name}",
+      "body": "The scheduled task “{name}” failed: {reason}"
+    },
+    "needs-approval": {
+      "title": "Task Needs Approval: {name}",
+      "body": "The scheduled task “{name}” stopped at a step that required approval ({reason}). It was not retried. Approve the step, then run the task again."
+    },
+    "noApproval": "needs approval",
+    "pause": "Pause task",
+    "progress": {
+      "title": "Task Progress: {name}",
+      "body": "Task “{name}” is in progress..."
+    },
+    "resume": "Resume schedule",
+    "retry": "Retry now",
+    "runAgain": "Run again",
+    "runOnce": "Run once",
+    "several": "several",
+    "start": {
+      "title": "Task Started: {name}",
+      "body": "The scheduled task “{name}” has started execution."
+    },
+    "test": {
+      "title": "Notification Test",
+      "body": "This is a test notification from the scheduler."
+    },
+    "unknownError": "Unknown error"
+  },
   "notifyChannels": {
     "desktop": "Desktop",
     "im": "IM",
@@ -606,6 +725,12 @@
   "operationRunNow": "Run Task Now",
   "operationUpdate": "Update Task",
   "overdue": "Overdue",
+  "missedSummary": {
+    "minimum": "At least {due} due, {replayed} replayed, {skipped} skipped, {expired} expired",
+    "exact": "{due} due, {replayed} replayed, {skipped} skipped, {expired} expired",
+    "period": "Missed period",
+    "range": "{start} – {end}"
+  },
   "missedRunPolicies": {
     "boundedAll": {
       "desc": "Replay missed slots oldest-first within the catch-up window, up to the max missed runs limit",
@@ -857,6 +982,9 @@
     "stop": "Stop",
     "stopped": "Stopped",
     "stopFailed": "Could not stop it",
+    "alreadyFinished": "It had already finished before the stop request.",
+    "stopSourceUnknown": "It has ended. The host did not report which request stopped it.",
+    "stopUnconfirmed": "The host has not confirmed the stop. Check the latest status.",
     "pid": "PID {pid}",
     "noPid": "No PID recorded",
     "exitCode": "exit {code}",
@@ -873,6 +1001,7 @@
     "description": "Let the operating system wake Cognia to run this task",
     "failed": "Failed to promote the task to the system scheduler",
     "notPromotable": "This task cannot be promoted",
+    "precision": "The OS wake will be {delay} ms later than scheduled.",
     "remove": "Remove system promotion",
     "removeFailed": "Failed to remove the system promotion",
     "removed": "System promotion removed — the in-app timer owns the task again",
@@ -922,6 +1051,7 @@
   "save": "Save Task",
   "saving": "Saving...",
   "schedule": "Schedule",
+  "schedulerDegraded": "Some schedules unavailable",
   "schedulerIdle": "Scheduler idle",
   "schedulerRunning": "Running",
   "schedulerStopped": "Scheduler stopped",
@@ -1002,6 +1132,7 @@
     "status": {
       "activeTotal": "{active} active / {total} total",
       "description": "Live indicators for the in-app scheduler loop",
+      "degraded": "Some schedules unavailable",
       "idle": "Idle",
       "openScheduler": "Open Scheduler",
       "running": "Running",
@@ -1130,15 +1261,25 @@
     "sync": "Data Sync",
     "test": "Test / Health Check",
     "twin": "Employee Twin",
-    "workflow": "Workflow"
+    "workflow": "Workflow",
+    "attachment-upload-cleanup": "Temporary attachment cleanup"
   },
   "tasks": "Tasks",
   "templateGallery": {
     "allCategories": "All",
-    "description": "Choose a template to quickly create a task",
+    "description": "Choose a template to review its settings before saving.",
     "fromTemplate": "From Template",
     "title": "Task Templates",
-    "useTemplate": "Use Template"
+    "useTemplate": "Review draft",
+    "cleanupScope": "Only expired, unused uploads in Cognia’s temporary attachment store on this device are eligible. Queued messages, active turns and completed attachments are preserved. Eligibility is checked again at every run.",
+    "cleanupConsent": "I approve scheduled removal of eligible temporary uploads.",
+    "cleanupCount": "Eligible now: {count}",
+    "cleanupLocal": "Select this device to preview eligible uploads.",
+    "cleanupFailed": "The temporary attachment store could not be read.",
+    "cleanupLoading": "Checking temporary uploads…",
+    "healthTarget": "Health check URL",
+    "healthPreview": "GET with a 10 second timeout",
+    "healthHint": "Enter the HTTP or HTTPS endpoint to check."
   },
   "templates": "Quick Create from Template",
   "terminalReason": "Last terminal reason",
@@ -1154,6 +1295,7 @@
     "executorFailure": "Executor returned failure",
     "executorNotFound": "Executor not found",
     "interruptedOnRestart": "Interrupted by app restart",
+    "manualReviewChanged": "The task changed. Review it again before running.",
     "maxRunsReached": "Stopped: max run limit reached",
     "missedRunCoalesced": "Skipped: coalesced into latest missed slot",
     "missedRunSkipped": "Skipped: missed run policy",
@@ -1167,6 +1309,16 @@
     "pluginVetoed": "Skipped: denied by plugin",
     "queueExpired": "Skipped: queued start expired before resume",
     "retryChainActive": "Skipped: retry chain active",
+    "retryUnavailable": "Failed. Could not save this retry.",
+    "runtimeExceeded": "Stopped after exceeding the time limit.",
+    "unsupportedOnHost": "This host cannot run this task type.",
+    "deliveryUncertain": "The agent may have received this task. Check before retrying.",
+    "turnIncomplete": "The agent stopped before finishing the task.",
+    "wakeupPausedLoop": "Paused to prevent a repeating wake-up.",
+    "wakeupPausedRate": "Paused after reaching the hourly wake-up limit.",
+    "wakeupPausedIssueClosed": "Paused because the issue is closed.",
+    "wakeupDeferred": "Waiting for the current run to finish.",
+    "wakeupRefused": "The agent could not accept this issue.",
     "retryScheduled": "Failed: retry scheduled",
     "schedulerStopped": "Cancelled: scheduler stopped",
     "userCancelled": "Cancelled by user",
@@ -1411,7 +1563,9 @@
     "times": "×{count}",
     "until": "until {time}",
     "showMoreDays": "{count, plural, one {Show # more day} other {Show # more days}}",
-    "showFewerDays": "Show fewer days"
+    "showFewerDays": "Show fewer days",
+    "truncated": "Preview limited. At least {count} runs are scheduled.",
+    "atLeast": "At least {count} runs"
   },
   "kindSummary": {
     "activeOfTotal": "{active}/{total} active"
@@ -1451,6 +1605,8 @@
     "metadataState": "Metadata",
     "nextRunIn": "next {when}",
     "noOsRunHistory": "The operating system keeps no run history for this task.",
+    "historyLoadFailed": "Could not load run history. Some runs may be missing.",
+    "historyPageFailed": "Could not load older runs.",
     "noSelectionBody": "Pick something from the list to see what it does, when it runs and what it has done.",
     "noSelectionTitle": "Select a scheduled item",
     "originTitle": "Origin",
@@ -1524,7 +1680,19 @@
   "timeout": "Timeout",
   "noTags": "No tags",
   "itemActions": {
+    "accepted": "The host accepted the request to run {name}",
+    "accountChanged": "The account changed. Refresh the task list and try again.",
+    "taskChanged": "The task changed. Refresh the schedule and reopen the task.",
+    "copyName": "{name} (copy)",
+    "missingTask": "Task not found",
+    "alreadyRunning": "This task is already running.",
+    "manageMirror": "Manage this system schedule from its app task.",
+    "disabled": "The backup schedule is disabled.",
+    "notDue": "The next backup is not due yet.",
     "starting": "Starting {name}…",
+    "requestNotSaved": "Could not save the run request on this device. The task was not sent to the host.",
+    "backupUnrecorded": "Could not save the backup history for {count, plural, =1 {one destination} other {# destinations}}. Check the backups before running again.",
+    "unconfirmed": "The host has not confirmed whether {name} started. Retrying will reuse this request.",
     "started": "{name} is running",
     "finished": "{name} finished",
     "runFailed": "{name} failed",
@@ -1545,7 +1713,7 @@
     "event": "Runs whenever the event fires, so there is no fixed time.",
     "invalid": "Fix the expression to see when it runs.",
     "past": "This time has already passed.",
-    "none": "No run falls within the next year."
+    "none": "No upcoming runs match this schedule."
   },
   "cleanupRuns": {
     "title": "Clean up old runs?",
@@ -1595,6 +1763,7 @@
     "oneOffOverride": "Next-run override",
     "oneOffOverrideReplaces": "Moved from {from} to {to} (regular schedule resumes after)",
     "removeExcludedDate": "Remove excluded date {date}",
+    "rescheduleBeforeEnd": "Choose a time before the task ends at {when}.",
     "rescheduleConfirm": "Reschedule",
     "rescheduleFailed": "Could not reschedule the next run",
     "rescheduleMustBeFuture": "Please choose a future date and time.",
@@ -1623,5 +1792,69 @@
       "outputChanged": "When output changes",
       "outputMatches": "When output matches pattern"
     }
+  },
+  "testWebhookInvalid": "Enter an HTTP or HTTPS webhook URL.",
+  "desktopTestAccepted": "Desktop app accepted the notification request",
+  "systemArgumentLines": "Use a separate line for each argument. Spaces within a line stay together.",
+  "systemConfirmationFailed": "The task or approval request changed. Cancel this request and review the task again.",
+  "systemValidationFailed": "Could not validate this system task. Check the fields and try again.",
+  "systemLocalTimezone": "Use the system timezone",
+  "systemValidation": {
+    "name": "Enter a task name.",
+    "nameLength": "Use at most 255 characters for the task name.",
+    "cronFields": "Use a cron expression with exactly five fields.",
+    "cron": "This scheduler cannot use the current cron expression. Check the supported values and ranges.",
+    "interval": "The scheduler cannot run this interval. Check its duration and start time.",
+    "shortInterval": "Intervals under 60 seconds may slow down your system.",
+    "date": "Enter a valid run date and time.",
+    "emptyScript": "Enter the script to run.",
+    "language": "Choose a script language.",
+    "scriptPrivileges": "The script will run with the selected privileges. Review its contents before saving.",
+    "appScript": "This system scheduler cannot run scripts. Create a Script Task in the app scheduler and copy your script there.",
+    "unsupportedAction": "This form cannot edit the selected action on this host.",
+    "outsideSandbox": "This script will run outside the sandbox with full system access.",
+    "admin": "This task will run with administrator privileges.",
+    "boot": "This task will run when the system starts.",
+    "logon": "This task will run when the user signs in.",
+    "directories": "The command accesses system directories.",
+    "command": "Enter a command to run.",
+    "app": "Enter the application path.",
+    "localTimezone": "This scheduler uses the system timezone. Select the system timezone for this task.",
+    "trigger": "This scheduler does not support the selected trigger. Check the trigger settings.",
+    "precision": "The system schedules one attempt at minute precision. Sleep may delay delivery.",
+    "warning": "The system scheduler reported a warning. Review the trigger and permissions before saving."
+  },
+  "systemTriggerNotes": {
+    "linux": {
+      "cron": "systemd uses OnCalendar and catches up on missed runs.",
+      "interval": "systemd uses OnUnitActiveSec for intervals and OnBootSec for the first run.",
+      "once": "systemd uses a fixed calendar time and catches up on a missed run.",
+      "on_boot": "The timer runs after the user’s systemd instance starts."
+    },
+    "macos": {
+      "cron": "launchd accepts wildcards and fixed values. Steps, ranges and lists are unavailable.",
+      "interval": "Anchored launchd intervals use whole minutes and must divide one hour evenly.",
+      "once": "launchd rounds up to the next local minute and attempts the task once. It cannot wake a sleeping device.",
+      "on_logon": "launchd runs the task at login or when the user agent restarts."
+    },
+    "windows": {
+      "cron": "Windows Task Scheduler uses the local calendar. A month restriction needs a fixed day of the month.",
+      "interval": "Use whole minutes from 1 minute to 31 days.",
+      "on_boot": "Running at startup requires administrator privileges.",
+      "on_logon": "The task runs when the specified user signs in."
+    }
+  },
+  "cloneDraft": "Review this paused copy before saving. Project: {project}. Deadline: {deadline}. It inherits the schedule, configuration and follow-up tasks. Run history and one-time rescheduling are excluded.",
+  "cloneUnassigned": "Unassigned",
+  "cloneNoDeadline": "None",
+  "manualException": {
+    "title": "Run expired task “{name}” once?",
+    "target": "Task {id}.",
+    "limit": "The automatic run limit has been reached.",
+    "deadline": "The deadline was {date}.",
+    "once": "This one-time schedule has ended.",
+    "effect": "This manual run counts toward the total, even if it fails. This does not restart the automatic schedule or set a new run time.",
+    "systemEffect": "This requests one run from the system scheduler without setting a new run time.",
+    "confirm": "Run once"
   }
 }

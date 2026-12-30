@@ -101,6 +101,7 @@
   "resume": "Resume",
   "retry": "Retry",
   "reviewResult": "Review result",
+  "runChanged": "The task or schedule changed. Review it again.",
   "scheduleAgain": "Schedule again",
   "scheduleLabel": "Planned time (optional)",
   "sent": {

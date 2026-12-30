@@ -18,17 +18,35 @@
     }
   },
   "dataManagement": {
-    "deleteButton": "Delete data",
+    "account": "Local account {account}",
+    "deleteButton": "Clear tables and sync data",
     "deleteDialog": {
       "cancel": "Cancel",
       "confirm": "Delete",
-      "description": "This will permanently delete all IndexedDB data for {pluginId}. The plugin itself will not be uninstalled, but all stored records will be erased and cannot be recovered.",
-      "title": "Delete plugin data?"
+      "description": "Permanently delete {pluginId}’s table records, data snapshots and derived sync data for {account}? Saved entries, preferences, credentials and the plugin stay in place. Sync may download records again.",
+      "entry": "Delete the saved entry “{key}” for {pluginId} in {account}? This cannot be undone. Other entries, preferences and tables stay in place.",
+      "preferences": "Reset all local preferences saved by {pluginId} in {account}? This cannot be undone. Saved entries, tables, the configuration in Configure and credentials stay in place.",
+      "title": "Delete the selected plugin data?"
     },
-    "emptyForAll": "No plugins have custom data tables or synced sources.",
-    "emptyForPlugin": "This plugin has no custom data tables or synced sources.",
-    "purged": "Deleted stored plugin data for {pluginId}.",
-    "syncCount": "Synced sources: {count}"
+    "deleteEntry": "Delete entry",
+    "disableFirst": "Disable the plugin first so it stops writing saved entries and preferences. Disabling preserves your data.",
+    "emptyForAll": "No plugins have stored entries, local preferences, tables or sync sources here.",
+    "emptyForPlugin": "This plugin has no saved entries, local preferences, tables or sync sources here.",
+    "encryptedEntry": "{key} · encrypted · {size}",
+    "entry": "{key} · {size}",
+    "entryRemoved": "Deleted the selected entry for {pluginId}.",
+    "preferences": "Local preferences · {size}",
+    "preferencesReset": "Reset local preferences for {pluginId}.",
+    "purged": "Cleared tables, snapshots and sync data for {pluginId}.",
+    "registeredPartial": "Readable tables and snapshots · about {size}",
+    "registeredSize": "Tables and snapshots · about {size}",
+    "resetPreferences": "Reset preferences",
+    "savedEntries": "Saved entries · {count} · {size}",
+    "scopeChanged": "The active account or storage location changed. Reopen the Data tab to review it.",
+    "selectEntry": "Choose a saved entry",
+    "syncCount": "Synced sources: {count}",
+    "unavailable": "Local storage is unavailable. Saved entries and preferences could not be checked.",
+    "unnamed": "Unnamed entry"
   },
   "description": "Plugins are managed in the /plugins workspace. This launcher shows status at a glance and links into the workspace.",
   "developerMode": {

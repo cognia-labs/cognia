@@ -9,6 +9,7 @@
   "headerName": "Use a header name: letters, digits, and dashes, with no spaces",
   "invalid": "Invalid value",
   "invalidFormat": "Invalid format",
+  "invalidPluginArguments": "Re-enter the plugin arguments as a JSON object or a double-quoted expression that returns one.",
   "invalidType": "Expected {expected}",
   "invalidUrl": "Enter a valid http(s) URL or a '{{ }}' expression",
   "loopBatchSizeMode": "Batch size only applies to \"for each\" loops",

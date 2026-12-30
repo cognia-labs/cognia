@@ -72,11 +72,25 @@
   },
   "services": {
     "action": {
+      "test": "Test connection",
       "blockedUpstream": "Not available",
       "manage": "Manage server",
       "none": "Nothing to do here",
       "resume": "Resume",
       "review": "Review and enable"
+    },
+    "check": {
+      "untested": "Not tested",
+      "checking": "Checking the server…",
+      "desktop": "Open Cognia Desktop on the same computer as the MCP server to test this connection.",
+      "failed": "Connection test failed. Check that the server is running and review the server settings before retrying.",
+      "empty": "The server returned no available capabilities. Check its tools and permissions.",
+      "verified": "Connection tested. Discovered {count} capabilities after tool restrictions. Access still depends on permissions."
+    },
+    "gateway": {
+      "local": "Local MCP gateway available.",
+      "paired": "Paired gateway. Server tests require the desktop app.",
+      "missing": "No MCP gateway available."
     },
     "blockedUpstreamHint": "Cognia is not admitted to this vendor's catalog yet, so this method cannot be connected.",
     "empty": "No service definitions are installed. Enabling a plugin that ships one adds it here.",

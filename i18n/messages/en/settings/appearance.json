@@ -895,6 +895,7 @@
     "active": "Active",
     "apply": "Apply",
     "applyPartial": "Applied “{name}” ({applied} applied; skipped: {skipped}).",
+    "applyFailed": "Could not save “{name}”. Your previous appearance was kept.",
     "applySkippedAll": "Could not apply “{name}” (skipped: {skipped}).",
     "applySuccess": "Applied theme pack “{name}”.",
     "builtinSection": "Built-in theme packs",

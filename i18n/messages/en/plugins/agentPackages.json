@@ -11,6 +11,7 @@
     "reload": "Reload",
     "remove": "Remove",
     "removing": "Removing…",
+    "saving": "Saving…",
     "search": "Search packages",
     "update": "Update"
   },
@@ -224,7 +225,10 @@
     "fallbackLabel": "Cognia will edit",
     "outputLabel": "Output",
     "overlapWarning": "This overlaps something you already have.",
-    "removeBody": "This removes the entry from {scope} settings. Nothing else about your Pi setup changes.",
+    "record": "Save to settings",
+    "recordFailureToast": "Could not save {name} to Pi settings.",
+    "recordTitle": "Save {name} to Pi settings",
+    "removeBody": "This removes the package entry and its filters from {scope} settings.",
     "removeFailureToast": "Could not remove {name}: {message}",
     "removeFailureToastNoReason": "Could not remove {name}. Pi reported no reason; try again.",
     "removeSuccessToast": "Removed {name}",
@@ -270,20 +274,23 @@
     "title": "Pi is not set up on this machine"
   },
   "presets": {
-    "alreadyApplied": "Everything in this stack is installed.",
+    "alreadyApplied": "All packages in this stack are configured.",
     "appliedToast": "{count, plural, =1 {Installed 1 package} other {Installed # packages}}",
     "apply": "Apply",
     "applying": "Applying…",
     "balanced": "Balanced",
     "balancedHint": "Adds planning, MCP through a single adapter, bounded subagents, and Git helpers.",
-    "description": "Three coherent stacks. Applying one installs what is missing; it never removes anything you already have.",
+    "description": "Review the missing packages before applying a stack. Existing packages stay in place.",
     "partialToast": "Installed {ok} of {total}; {failed} failed.",
     "power": "Power",
     "powerHint": "Adds sandboxing, goal continuation, diagnostics and web access. Use only after the balanced stack has run cleanly for a week.",
+    "recordedPartialToast": "Recorded {ok} of {total} packages in Pi settings. {failed} failed.",
+    "recordedToast": "{count, plural, =1 {Recorded 1 package} other {Recorded # packages}} in Pi settings for the next launch.",
+    "reviewTitle": "Review the {name} stack",
     "starter": "Starter",
     "starterHint": "One policy layer and one footer. Nothing that adds a tool schema.",
     "title": "Recommended stacks",
-    "willInstall": "{count, plural, =1 {Installs 1 package} other {Installs # packages}}"
+    "willInstall": "{count, plural, =1 {Review 1 package} other {Review # packages}}"
   },
   "scope": {
     "confirmProjectAction": "Write to project",

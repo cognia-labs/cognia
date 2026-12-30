@@ -210,7 +210,7 @@
   "sectionDependencies": "依赖图",
   "sectionResources": "限流",
   "sectionSchedules": "定时任务",
-  "sectionTables": "插件数据表",
+  "sectionTables": "插件存储数据",
   "subtab": {
     "capabilities": "能力",
     "configure": "配置",

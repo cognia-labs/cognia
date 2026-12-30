@@ -3631,7 +3631,7 @@
       "create": "It will run on its own at these times until you pause or delete it.",
       "update": "Only the fields shown change. A new payload replaces the old one entirely.",
       "setStatus": "The task stays in your list; its schedule follows the new status.",
-      "runNow": "Runs once now. Its normal schedule is unchanged.",
+      "runNow": "This run counts toward the total, even if it fails. If it uses the last allowed run, the active task expires.",
       "cancelRun": "Stops this run. The task keeps its schedule and will run again.",
       "stopProcess": "Kills the process the task started. The task keeps its schedule.",
       "delete": "Deletes the task and its run history. This cannot be undone."

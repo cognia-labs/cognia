@@ -169,6 +169,8 @@
     "selectionRefreshUnverified": "“{title}” could not be checked against its record right now, so the checked copy was kept.",
     "selectionUnverifiedBadge": "Unverified",
     "selectionUnverifiedHint": "Taken {time}. This copy could not be checked against its record (it may not be reachable from here), so it may be out of date. It will be sent as it is unless you check it again.",
+    "fullReviewTitle": "Accepting all changes will rename this document to “{title}”.",
+    "fullReviewProperties": "Accepting all changes will update the document properties.",
     "staleBanner": "The artifact changed since this proposal was generated. Re-diff or discard.",
     "title": "Review changes",
     "viewChanges": "View changes",

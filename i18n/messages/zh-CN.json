@@ -3704,6 +3704,7 @@
     "resume": "继续",
     "retry": "重试",
     "reviewResult": "查看并验收",
+    "runChanged": "任务或定时计划已变更，请重新查看后再执行。",
     "scheduleAgain": "重新设置",
     "scheduleLabel": "计划时间（可选）",
     "sent": {
@@ -5754,6 +5755,8 @@
       "editTargetHint": "只有编辑目标会收到 AI 的修改提案。点击其他引用可切换。",
       "empty": "没有可审阅的改动",
       "emptyDescription": "当助手为此产物提出修订时，差异会显示在这里，可逐块接受或拒绝。",
+      "fullReviewProperties": "接受全部更改后，文档属性也会更新。",
+      "fullReviewTitle": "接受全部更改后，此文档将重命名为“{title}”。",
       "hunkDelete": "删除",
       "hunkInsert": "新增",
       "hunkReplace": "替换",
@@ -12184,7 +12187,7 @@
         "cancelRun": "停止这次运行，任务保留计划，之后仍会运行。",
         "create": "之后它会按这些时间自动运行，直到你暂停或删除它。",
         "delete": "删除该任务及其全部运行记录，此操作不可撤销。",
-        "runNow": "立即运行一次，原有计划不变。",
+        "runNow": "本次执行计入累计次数，失败也计入。如果用完最后一次执行机会，启用中的任务将过期。",
         "setStatus": "任务仍保留在列表中，按新状态决定是否运行。",
         "stopProcess": "结束任务启动的进程，任务保留计划。",
         "update": "只修改列出的字段；新的载荷会整体替换原有载荷。"
@@ -24979,6 +24982,7 @@
       "library_item_not_owned": "只有上传到文件的内容才能在这里删除。",
       "library_item_owned": "此文件属于文件，请从回收站中删除。",
       "library_item_source_missing": "此项内容已不在本设备上。",
+      "library_item_trash_changed": "回收站中的所选项目已变化，请刷新后重试。",
       "session_asset_identity_conflict": "已存在标识相同但内容不同的文件。",
       "session_asset_invalid_extraction": "文件的提取文本与文件不一致。",
       "session_asset_invalid_original": "无法读取该文件。",
@@ -30555,11 +30559,11 @@
       "baseBranchHint": "Pull request 的目标分支；源分支由议题编号自动推导。",
       "baseBranchStacked": "由所叠加的分支决定：一个 PR 只有一个基分支。",
       "cancel": "取消运行",
-      "cancelAwaitingEngineHint": "引擎尚未接收这次运行。它一响应，已接收的工作就会被停止，在此之前运行锁保持不变。如果引擎一直没有响应，运行会自动释放；也可以填写原因后立即强制释放。",
-      "cancelAwaitingEngineTitle": "取消正在等待引擎响应",
-      "cancelRequested": "已请求取消。引擎停止正在接收的工作后，运行即结束。",
+      "cancelAwaitingEngineHint": "目前无法确认引擎是否已开始执行。为避免重复执行，运行锁会保留。请先确认执行已停止，再填写原因并接管。",
+      "cancelAwaitingEngineTitle": "正在等待引擎确认运行状态",
+      "cancelRequested": "已请求取消。引擎确认停止或人工接管后，运行锁才会释放。",
       "cancelled": "运行已取消",
-      "cancelledDuringDispatch": "{identifier}：运行在执行引擎接受之前已被取消。",
+      "cancelledDuringDispatch": "{identifier} 的运行在派发期间已取消。",
       "description": "选择执行引擎。这一步就是确认 —— 按下「运行」后引擎立即启动。",
       "dispatchFailed": "执行引擎没有接受这次运行：{error}",
       "engineLabel": "执行引擎",
@@ -30611,7 +30615,7 @@
       "steerSend": "发送给 Agent",
       "steerSent": "已发送给运行中的 Agent",
       "steerUnavailable": "这次运行的引擎在工作时不接受输入。请留言，或取消后重新运行。",
-      "stopUnconfirmedHint": "未能确认底层引擎已停止，因此运行锁继续保持以防并发重跑。请重试取消，或填写原因后强制释放并接管。",
+      "stopUnconfirmedHint": "为避免重复执行，本次运行仍处于锁定状态。请先确认引擎已停止执行，再填写原因并接管。",
       "stopUnconfirmedTitle": "尚未确认引擎停止",
       "stoppingDuringDispatch": "{identifier}：运行已被取消，但执行引擎尚未确认停止。",
       "submit": "运行",
@@ -30810,7 +30814,8 @@
         "not-a-wakeup": "这个唤醒已不存在。",
         "pr-unobservable": "此项目未以导入模式绑定 GitHub 仓库，合并永远不会被观察到。",
         "target-missing": "要关注的议题已不存在。",
-        "target-other-workspace": "要关注的议题属于另一个工作空间。"
+        "target-other-workspace": "要关注的议题属于另一个工作空间。",
+        "wakeup-changed": "唤醒规则已更改，或调度器拒绝了本次操作。请刷新后重试。"
       },
       "expires": "{when}到期",
       "expiresIn": {
@@ -36636,8 +36641,10 @@
     "plugins": {
       "backAria": "返回我的",
       "empty": "尚未安装任何插件。",
+      "loading": "正在加载插件…",
+      "noResults": "没有匹配的插件。",
       "title": "插件",
-      "toggleAria": "切换插件状态",
+      "toggleAria": "切换 {name}",
       "toggleFailed": "切换失败：{message}"
     },
     "providers": {
@@ -40904,6 +40911,7 @@
         "reload": "重新加载",
         "remove": "移除",
         "removing": "正在移除…",
+        "saving": "正在保存…",
         "search": "搜索扩展包",
         "update": "更新"
       },
@@ -41117,7 +41125,10 @@
         "fallbackLabel": "Cognia 将编辑",
         "outputLabel": "输出",
         "overlapWarning": "它与你已有的某个包重叠。",
-        "removeBody": "这会从 {scope} 配置中删除该条目。你的 Pi 设置的其他部分不受影响。",
+        "record": "保存到设置",
+        "recordFailureToast": "无法将 {name} 保存到 Pi 设置。",
+        "recordTitle": "将 {name} 保存到 Pi 设置",
+        "removeBody": "这会从{scope}设置中移除该扩展包的条目及其筛选规则。",
         "removeFailureToast": "无法移除 {name}：{message}",
         "removeFailureToastNoReason": "无法移除 {name}。Pi 未给出原因，请重试。",
         "removeSuccessToast": "已移除 {name}",
@@ -41163,20 +41174,23 @@
         "title": "本机尚未配置 Pi"
       },
       "presets": {
-        "alreadyApplied": "这套组合中的包都已安装。",
+        "alreadyApplied": "此组合的所有包均已配置。",
         "appliedToast": "{count, plural, other {已安装 # 个包}}",
         "apply": "应用",
         "applying": "正在应用…",
         "balanced": "均衡",
         "balancedHint": "加入规划、经由单一适配器的 MCP、受限的子 agent，以及 Git 辅助。",
-        "description": "三套自洽的组合。应用其中一套只会补齐缺失的包，绝不会移除你已有的任何东西。",
+        "description": "应用组合前可查看缺少的包，已配置的包会保留。",
         "partialToast": "已安装 {ok} / {total} 个，{failed} 个失败。",
         "power": "进阶",
         "powerHint": "加入沙箱、目标续跑、诊断与 web 访问。请在均衡组合稳定运行一周之后再用。",
+        "recordedPartialToast": "已在 Pi 设置中记录 {ok} 个包，共 {total} 个，{failed} 个失败。",
+        "recordedToast": "已在 Pi 设置中记录 {count} 个包，将在下次启动 Pi 时加载。",
+        "reviewTitle": "确认“{name}”组合",
         "starter": "入门",
         "starterHint": "一个策略层加一个底栏。不引入任何工具 schema。",
         "title": "推荐组合",
-        "willInstall": "{count, plural, other {将安装 # 个包}}"
+        "willInstall": "查看 {count} 个包"
       },
       "scope": {
         "confirmProjectAction": "写入项目",
@@ -42185,7 +42199,11 @@
       "fields": {
         "autoReject": "{seconds} 秒后自动拒绝",
         "binary": "二进制文件：",
+        "changes": "逐行变更",
         "defaultReason": "未提供理由。",
+        "evaluation": "使用 {target} 评测 {dataset}",
+        "evaluationScorers": "评分器 · {scorers}",
+        "evaluationSize": "样本数 × 每条重复次数 · {cases} × {k} = 预计调用目标 {total} 次",
         "morePending": "还有 {count} 个待处理",
         "permission": "权限：",
         "plugin": "插件：",
@@ -42647,7 +42665,7 @@
       "sectionDependencies": "依赖图",
       "sectionResources": "限流",
       "sectionSchedules": "定时任务",
-      "sectionTables": "插件数据表",
+      "sectionTables": "插件存储数据",
       "subtab": {
         "capabilities": "能力",
         "configure": "配置",
@@ -42714,7 +42732,7 @@
       "dataManagement": {
         "deleting": "删除中…",
         "mirroredBlocked": "该插件的数据保存在运行它的桌面端，请在桌面端删除。",
-        "purgeFailed": "无法删除 {pluginId} 的数据。",
+        "purgeFailed": "未能完成 {pluginId} 的清理，请先检查剩余数据再重试。",
         "purged": "{count, plural, =0 {{pluginId} 没有可清除的数据表。} other {已删除 {pluginId} 的 # 张数据表中的数据。}}",
         "tableCount": "{count, plural, other {# 张表}}"
       },
@@ -43250,6 +43268,7 @@
         "dependencyMissing": "它依赖尚未启用的插件：{dependencies}。",
         "dirtyRuntime": "它上次运行没有正常退出。请先在插件详情中重试清理。",
         "frontendTrust": "它会在应用中运行未经沙箱隔离的代码。请在插件的“权限”部分信任它后再加载。",
+        "hostChanged": "账号或主机已切换，请确认当前选择后重试。",
         "hostNoHost": "此操作需要 Cognia 桌面应用，或先连接一台主机。",
         "hostNotAllowed": "本设备可以使用所连接的主机，但无权管理它。",
         "hostOffline": "所连接的主机不在线，等它恢复后再试。",
@@ -43425,6 +43444,9 @@
       "view": "查看完整许可证"
     },
     "lifecycleFeedback": {
+      "automatic": "自动启用",
+      "controlHost": "已配对主机",
+      "controlLocal": "本机",
       "disableFailed": "无法停用 {name}",
       "disableQueued": "{name} 将在所连接的主机上停用",
       "disabled": "已停用 {name}",
@@ -43435,6 +43457,7 @@
       "queuedHint": "更改已发送到主机，将在它下次与本设备同步时生效。",
       "runsOnHost": "在所连接的主机上运行",
       "runsOnHostHint": "本设备是所连接主机的镜像。开启或关闭此插件的操作会发送到那台主机，插件在那里运行。",
+      "toggleAria": "切换 {name}",
       "uninstallBlocked": {
         "builtin": "内置插件随 Cognia 一起提供，无法卸载。你可以将其停用。",
         "hostOffline": "所连接的主机不在线，等它恢复后再试。",
@@ -44043,6 +44066,7 @@
         "notHosted": "此包不能加载到托管会话。",
         "notOnDisk": "此插件没有安装在文件夹中（内置插件不能携带 Pi 包），Pi 无从读取。",
         "notPrepared": "此包的准备步骤尚未运行。",
+        "outputLimit": "准备步骤（{program}）的输出超过限制，进程已停止。",
         "piVersion": "此包需要 Pi {version} 或更新版本；当前主机为 {installed}。",
         "resolutionFailed": "无法加载此包。",
         "symlinksCreated": "准备步骤创建了符号链接（{path}），而 Cognia 拒绝加载包含链接的插件。需要插件作者提供不创建链接的准备步骤。",
@@ -49193,6 +49217,7 @@
       "endpoint": "{host}:{port}",
       "hostOutdated": "{host} 暂不支持远程桌面中转。更新后即可从这里打开。",
       "loadFailed": "无法加载远程桌面",
+      "loadingProviders": "正在加载远程桌面提供方…",
       "noPassword": "无密码",
       "noViewOnly": "仅完全控制（无法设为只读）",
       "open": "打开",
@@ -49202,6 +49227,7 @@
       "pinned": "已固定为 {ip}",
       "providerMissing": "未安装提供方",
       "providerUnavailable": "{name} 不可用",
+      "providersFailed": "无法加载远程桌面提供方。",
       "retry": "重试",
       "unmanagedNote": "只有从这里打开的会话共享同一个控制者并记入审计。直接连接同一服务器的 VNC 客户端会绕过 Cognia。",
       "viewOnly": "只读密码"
@@ -50989,6 +51015,7 @@
     "adminRequired": "需要管理员权限",
     "advancedSettings": "高级设置",
     "agenda": {
+      "atLeast": "至少 {count} 次",
       "densityCell": "{date}：{count} 次运行",
       "densityLabel": "未来 {days} 天每天的运行次数",
       "empty": "未来两周没有计划中的运行",
@@ -50999,6 +51026,7 @@
       "times": "×{count}",
       "today": "今天",
       "tomorrow": "明天",
+      "truncated": "预览已截断，计划执行至少 {count} 次。",
       "until": "直到 {time}"
     },
     "all": "全部",
@@ -51104,6 +51132,7 @@
     },
     "back": "返回",
     "backfill": {
+      "approveReplay": "我已了解重做成功的时隙可能重复产生实际操作。",
       "confirm": "执行回填",
       "counts": {
         "accepted": "已受理 {count}",
@@ -51113,20 +51142,33 @@
         "pending": "等待执行 {count}",
         "skipped": "已跳过 {count}"
       },
-      "description": "补跑落在过去某个时间范围内的调度槽位。按顺序执行，不影响实时调度。",
+      "description": "请先核对历史执行结果。提交时会再次核实，不改变下一次自动执行时间。",
       "end": "结束",
       "endMustBePast": "范围必须在过去",
+      "endTime": "结束时间",
       "error": "回填失败：{message}",
       "inProgress": "运行中…",
+      "loading": "正在核对历史结果…",
+      "mode": {
+        "all": "重做所有未运行中的时隙",
+        "failed": "仅重试失败时隙",
+        "missing": "仅补缺失时隙"
+      },
+      "noneEligible": "当前所选范围内没有符合补跑条件的槽位。",
       "open": "回填历史运行…",
+      "parallelism": "本批次最大并行数",
       "rangeInvalid": "结束必须晚于开始",
+      "scope": "重处理范围",
+      "serial": "此任务的重叠策略仅允许串行执行。",
       "slotCount": "{count, plural, =0 {该范围内没有槽位} other {将运行 # 个槽位}}",
-      "slotCountCapped": "将运行 {count}+ 个槽位（已封顶）",
+      "slotCountCapped": "仅预览和处理前 {count} 个时隙。",
       "start": "开始",
+      "startTime": "起始时间",
       "statuses": {
         "cancelled": "已取消",
         "completed": "已完成",
         "failed": "失败",
+        "missing": "缺失",
         "pending": "等待执行",
         "running": "运行中",
         "skipped": "已跳过"
@@ -51134,6 +51176,7 @@
       "stoppedEarly": "回填已提前终止：已处理 {accepted}/{requested} 个槽位",
       "success": "已完成 {count} 次运行",
       "summaryHeader": "回填已结束（共处理 {total} 个槽位）",
+      "taskChanged": "任务已更改，请刷新计划并重新核对要回填的时间。",
       "title": "回填历史运行",
       "unsupportedTrigger": "回填仅支持 cron 和间隔类任务"
     },
@@ -51214,6 +51257,7 @@
       "pause": "{count, plural, other {已暂停 # 项}}",
       "resume": "{count, plural, other {已恢复 # 项}}"
     },
+    "bulkHidden": "已排除当前不可见的 {n} 项选择",
     "bulkPartialFailure": "{count, plural, other {# 个条目未能更新}}",
     "bulkPartialFailureMore": "{hidden, plural, other {等另外 # 个}}",
     "calendar": {
@@ -51250,9 +51294,12 @@
     },
     "clearSearch": "清空搜索",
     "clearSelection": "清除选择",
+    "cloneDraft": "保存前请核对暂停状态的副本。所属项目为{project}，截止时间为{deadline}。沿用计划、配置和后续任务，不复制执行记录和单次改期。",
     "cloneFailed": "无法创建该任务的副本",
+    "cloneNoDeadline": "无限期",
     "cloneSuccess": "已创建副本“{name}”",
     "cloneTask": "克隆任务",
+    "cloneUnassigned": "未指定",
     "close": "关闭",
     "code": "代码：",
     "command": "命令",
@@ -51325,7 +51372,8 @@
         "delivered": "已送达",
         "failed": "送达失败",
         "queued": "已入队",
-        "skipped": "已跳过"
+        "skipped": "已跳过",
+        "unknown": "未知"
       },
       "channels": {
         "desktop": "桌面通知",
@@ -51334,29 +51382,45 @@
         "toast": "应用内提示",
         "webhook": "Webhook"
       },
+      "eventChannel": "{event} · {channel}",
+      "events": {
+        "auto-paused": "自动暂停",
+        "complete": "完成",
+        "error": "失败",
+        "needs-approval": "需要审批",
+        "progress": "进行中",
+        "start": "开始"
+      },
       "reasons": {
         "already-sent": "该事件已通知过",
         "already-told": "这些建议在之前的报告中已经提醒过",
+        "delivery": "桌面端未能提交通知",
         "delivery-target-missing": "该会话还没有可用的投递地址，需要机器人先在其中收到一条消息",
         "expired": "消息在发送前已过期",
         "held-as-draft": "已存为草稿，等待你批准",
         "im-target-missing": "未配置 IM 对话目标",
         "no-channel": "没有连接器负责该会话",
         "no-conversation": "没有可发送的 IM 会话",
+        "no-failed-channels": "没有需要重试的失败渠道",
         "no-session": "该会话未绑定到聊天",
         "nothing-to-decide": "没有等待你决定的建议",
         "notifications-disabled": "未启用通知",
         "opt-in-off": "该会话已关闭主动消息",
         "os-permission": "系统不允许 Cognia 显示通知",
+        "permission": "操作系统拒绝了通知权限",
         "pii-blocked": "已拦截：消息包含个人信息",
         "platform-unconfirmed": "已发出，但平台尚未确认",
         "preferences": "按你的通知设置未发送",
         "queue-record-gone": "出站队列中已没有这条消息",
         "quiet-hours": "勿扰时段内未发送",
+        "resend-in-progress": "其他窗口正在重发这条通知",
         "routine-maintenance": "例行维护通知已静默",
         "snoozed": "该通知已稍后提醒",
+        "target-changed": "通知目标已变更，未向新目标重发",
         "unavailable": "此设备不支持该渠道",
         "unchanged": "已抑制：监测结果无变化",
+        "unsupported": "此设备无法使用桌面通知",
+        "webhook-failed": "Webhook 未确认送达。请检查接收地址后重试。",
         "webhook-url-missing": "未配置 Webhook 地址"
       },
       "resend": "重发通知",
@@ -51368,13 +51432,15 @@
       "resendSkipped": "未发送：{reason}",
       "resendSuccess": "通知已重发",
       "resending": "正在重发...",
+      "retryFailedChannels": "仅重试失败的渠道",
       "sectionTitle": "通知交付",
       "statuses": {
         "delivered": "已送达",
         "failed": "交付失败",
         "partial": "部分送达",
         "queued": "等待发送",
-        "skipped": "未发送"
+        "skipped": "未发送",
+        "unknown": "送达状态未知"
       }
     },
     "dependencies": {
@@ -51385,20 +51451,28 @@
       "title": "任务依赖"
     },
     "dependencyGraph": {
+      "blockedByCycle": "受上游循环阻塞",
       "close": "关闭",
       "cycleWarning": "检测到依赖环 —— 已用红色高亮。",
       "dependsOn": "依赖于",
+      "edge": {
+        "dependency": "前置依赖",
+        "failure": "失败后执行",
+        "success": "成功后执行"
+      },
       "empty": "暂无依赖关系",
       "fullGraphDescription": "按运行先后依赖关系连接的任务。",
       "fullGraphTitle": "任务依赖关系图",
       "nodeAria": "任务 {name}，点击打开",
       "openFullGraph": "全量依赖图",
+      "relationships": "任务关系",
       "requiredBy": "被依赖",
       "title": "依赖关系"
     },
     "dependsOn": "依赖任务",
     "description": "描述",
     "descriptionPlaceholder": "描述此任务的用途",
+    "desktopTestAccepted": "桌面端已受理通知请求",
     "destination": "目标位置",
     "detail": {
       "agentSignIn": "Agent 登录",
@@ -51418,6 +51492,8 @@
       "createdBy": "创建者",
       "createdByUser": "你",
       "degradedReasons": "平台报告此任务处于降级状态",
+      "historyLoadFailed": "运行记录加载失败，部分记录可能未显示。",
+      "historyPageFailed": "较早的运行记录加载失败。",
       "identifier": "标识",
       "metadataState": "元数据",
       "nextRunIn": "下次 {when}",
@@ -51561,16 +51637,21 @@
         "tauri": "桌面应用",
         "web": "浏览器"
       },
+      "loading": "正在读取配对主机的能力…",
       "reason": {
         "deprecated-type": "该任务类型已弃用，没有执行器。",
         "desktop-only": "仅在桌面应用中可用。",
         "missing-capability": "需要 {missing} 能力，而此宿主不提供。",
         "missing-host-filesystem": "需要宿主文件系统（桌面应用或云端主机）。"
       },
-      "unavailableTitle": "在{host}上不可用"
+      "unavailable": "无法读取配对主机支持的功能，请检查连接。",
+      "unavailableTitle": "在{host}上不可用",
+      "unsupportedOperation": "配对主机尚不支持这项操作，请先升级主机。"
     },
     "importError": "导入失败：{message}",
     "importExport": {
+      "affected": "将删除{host}上的 {count} 个任务",
+      "empty": "此文件不含任何任务。",
       "exportAll": "导出全部任务",
       "exportDescription": "将定时任务下载为 JSON 文件",
       "exportSelected": "导出已选 ({count})",
@@ -51578,10 +51659,34 @@
       "importDescription": "从 JSON 文件导入定时任务",
       "importResult": "已导入 {imported}，跳过 {skipped}，错误 {errors}",
       "importTitle": "导入任务",
+      "issue": {
+        "active": "请等待运行中和排队中的任务结束后再执行替换。",
+        "deprecated": "此任务类型已停用。",
+        "duplicateId": "任务 ID「{detail}」重复。",
+        "hostChanged": "调度主机已切换。请在当前主机上重新预览文件后再导入。",
+        "invalidDate": "请检查此任务的日期。",
+        "invalidFields": "请检查以下字段「{detail}」。",
+        "invalidFormat": "请选择包含 tasks 数组的第 1 版计划任务导出文件。",
+        "invalidJson": "文件不是有效的 JSON。",
+        "missingFields": "请填写任务 ID 和名称。",
+        "owned": "请先取消系统调度或收回远程任务，再执行替换。",
+        "paused": "调度失败，任务已保存并暂停。",
+        "project": "此主机上找不到对应的工作区。",
+        "reference": "请检查任务依赖和后续任务 ID。",
+        "row": "第 {row} 行，{reason}",
+        "rowFailed": "此任务导入失败，请检查任务设置。",
+        "scheduleFailed": "任务已保存，但调度失败。请先检查任务状态再重试。",
+        "stale": "预览后任务已发生变化，请重新确认要替换的任务。",
+        "task": "任务「{name}」，{reason}",
+        "timing": "调度器尚未确认替换结果，请刷新任务列表查看状态。",
+        "unknown": "导入失败，请检查文件及调度器连接。",
+        "unsupported": "此主机无法运行此类任务。"
+      },
       "mergeMode": "与现有任务合并",
       "preview": "文件中包含 {count} 个任务",
+      "readError": "无法读取所选文件。",
       "replaceMode": "替换所有现有任务",
-      "replaceWarning": "导入前将删除所有现有任务",
+      "replaceWarning": "替换会删除所有现有任务及其执行历史，包括与文件中 ID 相同的任务。",
       "selectFile": "选择 JSON 文件"
     },
     "importSuccess": "成功导入 {count} 个任务",
@@ -51590,21 +51695,33 @@
     "interval": "间隔",
     "intervalMinutes": "间隔（分钟）",
     "intervalSeconds": "间隔（秒）",
-    "intervalTooShort": "间隔至少为 1 分钟",
+    "intervalTooShort": "间隔至少为 1 秒",
     "invalidJson": "无效的 JSON",
     "itemActions": {
+      "accepted": "宿主已接受运行“{name}”的请求",
+      "accountChanged": "账号已切换，请刷新任务列表后重试。",
+      "alreadyRunning": "此任务正在运行。",
+      "backupUnrecorded": "有 {count} 个目标的备份记录未能保存。再次运行前，请先核对这些目标中的备份。",
       "cancelled": "「{name}」已取消",
+      "copyName": "{name}（副本）",
       "created": "已将「{name}」加入定时任务",
       "deleted": "已删除「{name}」",
+      "disabled": "备份计划已停用。",
       "finished": "「{name}」已运行完成",
+      "manageMirror": "请在对应的应用任务中管理此系统计划。",
+      "missingTask": "找不到任务",
+      "notDue": "尚未到下一次备份时间。",
       "paused": "已暂停「{name}」",
       "queued": "「{name}」将在当前运行结束后开始",
+      "requestNotSaved": "无法在此设备上保存运行请求，任务尚未发送到主机。",
       "resumed": "已恢复「{name}」",
       "runFailed": "「{name}」运行失败",
       "saved": "已保存「{name}」",
       "skipped": "「{name}」未运行",
       "started": "「{name}」正在运行",
       "starting": "正在启动「{name}」…",
+      "taskChanged": "任务已变更，请刷新列表后重新打开任务。",
+      "unconfirmed": "主机尚未确认「{name}」是否已启动。重试将复用这次请求。",
       "viewRun": "查看运行"
     },
     "jitter": {
@@ -51645,6 +51762,16 @@
     "loading": "加载中…",
     "loadingScheduler": "正在加载调度器",
     "logs": "日志",
+    "manualException": {
+      "confirm": "仅执行一次",
+      "deadline": "截止时间为 {date}。",
+      "effect": "本次手动执行计入累计次数，失败也计入。本次执行不会恢复自动调度，也不会设置新的执行时间。",
+      "limit": "自动执行次数已耗尽。",
+      "once": "一次性计划已结束。",
+      "systemEffect": "本次只向系统调度器请求执行一次，不会设置新的执行时间。",
+      "target": "目标任务为 {id}。",
+      "title": "手动运行一次已过期的任务“{name}”？"
+    },
     "maxMissedRuns": "最大补跑次数",
     "maxRetries": "最大重试次数",
     "maxRetryDelayMs": "最大重试间隔（毫秒）",
@@ -51678,6 +51805,12 @@
         "desc": "跳过离线或休眠期间的漏跑，等待下一次计划时间",
         "title": "跳过漏跑"
       }
+    },
+    "missedSummary": {
+      "exact": "应执行 {due} 次，已补跑 {replayed} 次，跳过 {skipped} 次，过期 {expired} 次",
+      "minimum": "至少应执行 {due} 次，已补跑 {replayed} 次，跳过 {skipped} 次，过期 {expired} 次",
+      "period": "漏跑时段",
+      "range": "{start} – {end}"
     },
     "mobile": {
       "backToList": "任务",
@@ -51734,6 +51867,54 @@
       "title": "通知"
     },
     "notifications": "通知",
+    "notify": {
+      "auto-paused": {
+        "body": "定时任务“{name}”已连续失败 {count} 次。解决问题后，可在定时任务中恢复运行。",
+        "title": "任务已自动暂停 · {name}"
+      },
+      "awaitingAcceptance": {
+        "body": "定时任务“{name}”已有结果，请查看并验收。",
+        "title": "任务待验收 · {name}"
+      },
+      "awaitingAnswer": {
+        "body": "Agent 在定时任务“{name}”中停下来提问：{reason}。请打开这次运行，在聊天中回答，它会接着做。",
+        "title": "Agent 有问题要问你 · {name}"
+      },
+      "complete": {
+        "body": "定时任务“{name}”已完成。{duration}",
+        "title": "任务完成 · {name}"
+      },
+      "completed": "运行成功。",
+      "duration": "耗时 {time}。",
+      "error": {
+        "body": "定时任务“{name}”运行失败，原因是{reason}。",
+        "title": "任务失败 · {name}"
+      },
+      "needs-approval": {
+        "body": "定时任务“{name}”在需要审批的步骤停止（{reason}），未自动重试。请审批后重新运行。",
+        "title": "任务需要审批 · {name}"
+      },
+      "noApproval": "等待审批",
+      "pause": "暂停任务",
+      "progress": {
+        "body": "任务“{name}”正在运行。",
+        "title": "任务进度 · {name}"
+      },
+      "resume": "恢复调度",
+      "retry": "立即重试",
+      "runAgain": "重新运行",
+      "runOnce": "运行一次",
+      "several": "多",
+      "start": {
+        "body": "定时任务“{name}”已开始运行。",
+        "title": "任务开始 · {name}"
+      },
+      "test": {
+        "body": "这是一条来自定时任务的测试通知。",
+        "title": "通知测试"
+      },
+      "unknownError": "未知错误"
+    },
     "notifyChannels": {
       "desktop": "桌面通知",
       "im": "IM 消息",
@@ -52047,6 +52228,7 @@
       "oneOffOverride": "单次改期",
       "oneOffOverrideReplaces": "仅本次从 {from} 改期至 {to}（之后恢复原周期）",
       "removeExcludedDate": "移除例外日期 {date}",
+      "rescheduleBeforeEnd": "请选择早于任务截止时间（{when}）的运行时间。",
       "rescheduleConfirm": "确认改期",
       "rescheduleFailed": "无法改期下一次运行",
       "rescheduleMustBeFuture": "请选择未来的日期和时间。",
@@ -52065,12 +52247,15 @@
     "plugin": "插件",
     "pluginJobNotFound": "未找到该插件任务。",
     "processes": {
+      "alreadyFinished": "收到停止请求时已结束。",
       "exitCode": "退出码 {code}",
       "noPid": "未记录 PID",
       "none": "该任务当前没有正在运行的进程。",
       "pid": "PID {pid}",
       "stop": "停止",
       "stopFailed": "停止失败",
+      "stopSourceUnknown": "已结束。主机没有说明是哪次请求停止了它。",
+      "stopUnconfirmed": "主机尚未确认停止，请查看最新状态。",
       "stopped": "已停止",
       "title": "进程",
       "watching": "监视中：{condition}"
@@ -52086,6 +52271,7 @@
       "description": "让操作系统唤醒 Cognia 来运行此任务",
       "failed": "促升到系统调度器失败",
       "notPromotable": "此任务无法促升",
+      "precision": "系统将比计划时间晚 {delay} 毫秒唤醒应用。",
       "remove": "取消系统促升",
       "removeFailed": "取消系统促升失败",
       "removed": "已取消系统促升——应用内计时器重新接管此任务",
@@ -52182,6 +52368,7 @@
     "save": "保存任务",
     "saving": "保存中...",
     "schedule": "计划",
+    "schedulerDegraded": "部分计划未生效",
     "schedulerIdle": "调度器空闲",
     "schedulerRunning": "运行中",
     "schedulerStopped": "调度器已停止",
@@ -52261,6 +52448,7 @@
       },
       "status": {
         "activeTotal": "启用 {active} / 共 {total}",
+        "degraded": "部分计划未生效",
         "description": "应用内调度器循环的实时指标",
         "idle": "待机",
         "openScheduler": "打开调度器",
@@ -52340,8 +52528,11 @@
     "successful": "成功",
     "systemAction": "动作",
     "systemActionType": "动作类型",
+    "systemArgumentLines": "每行一个参数，行内空格不会拆分参数。",
+    "systemConfirmationFailed": "任务或确认请求已变化。请取消本次请求并重新核对任务。",
     "systemCronExpression": "Cron 表达式",
     "systemDefault": "系统默认",
+    "systemLocalTimezone": "使用系统时区",
     "systemRunAt": "运行时间",
     "systemRunLevel": "运行级别",
     "systemScheduler": "系统调度器",
@@ -52351,7 +52542,53 @@
     "systemTaskNotFound": "未找到该系统任务。",
     "systemTasks": "系统任务",
     "systemTrigger": "触发器",
+    "systemTriggerNotes": {
+      "linux": {
+        "cron": "systemd 使用 OnCalendar，并补跑错过的任务。",
+        "interval": "systemd 使用 OnUnitActiveSec 设置间隔，使用 OnBootSec 安排首次运行。",
+        "on_boot": "用户的 systemd 实例启动后，定时器才会运行。",
+        "once": "systemd 使用固定日历时间，错过后会补跑。"
+      },
+      "macos": {
+        "cron": "launchd 支持通配符和固定值，不支持步长、范围或列表。",
+        "interval": "带有起始时间的 launchd 间隔须为整分钟，且能整除一小时。",
+        "on_logon": "登录或用户代理重启时，launchd 会运行此任务。",
+        "once": "launchd 将时间向上取整到本地下一分钟，只尝试一次，无法唤醒休眠设备。"
+      },
+      "windows": {
+        "cron": "Windows 任务计划程序使用本地日历。限定月份时还需指定月内的日期。",
+        "interval": "间隔须为整分钟，范围为 1 分钟至 31 天。",
+        "on_boot": "开机运行需要管理员权限。",
+        "on_logon": "指定用户登录时将运行此任务。"
+      }
+    },
     "systemTriggerType": "触发类型",
+    "systemValidation": {
+      "admin": "此任务将以管理员权限运行。",
+      "app": "请输入应用路径。",
+      "appScript": "此系统调度器无法运行脚本。请在应用内调度器中创建脚本任务，并将脚本复制到新任务中。",
+      "boot": "系统启动时将运行此任务。",
+      "command": "请输入要运行的命令。",
+      "cron": "当前调度器不支持此 cron 表达式，请检查可用值和范围。",
+      "cronFields": "请输入包含 5 个字段的 cron 表达式。",
+      "date": "请输入有效的运行日期和时间。",
+      "directories": "该命令涉及系统目录。",
+      "emptyScript": "请输入要运行的脚本。",
+      "interval": "调度器无法使用此间隔，请检查间隔长度和开始时间。",
+      "language": "请选择脚本语言。",
+      "localTimezone": "此调度器使用系统时区，请为任务选择系统所在时区。",
+      "logon": "用户登录时将运行此任务。",
+      "name": "请填写任务名称。",
+      "nameLength": "任务名称不能超过 255 个字符。",
+      "outsideSandbox": "此脚本将在沙盒外运行，可完全访问系统。",
+      "precision": "系统按分钟精度安排一次运行尝试。设备休眠可能导致延迟。",
+      "scriptPrivileges": "脚本将以所选权限运行，请在保存前仔细检查脚本内容。",
+      "shortInterval": "小于 60 秒的间隔可能影响系统性能。",
+      "trigger": "此调度器不支持所选触发方式，请检查触发设置。",
+      "unsupportedAction": "当前主机上的此操作无法在本表单中编辑。",
+      "warning": "系统调度器返回了警告，请在保存前检查触发设置和运行权限。"
+    },
+    "systemValidationFailed": "系统任务校验失败，请检查字段后重试。",
     "tags": "标签",
     "tagsInput": {
       "full": "最多 {max} 个标签",
@@ -52368,6 +52605,7 @@
       "agent": "AI Agent",
       "agent-team": "小队",
       "ai-generation": "AI 生成",
+      "attachment-upload-cleanup": "临时附件清理",
       "background-command": "后台命令",
       "backup": "备份",
       "chat": "对话",
@@ -52404,10 +52642,19 @@
     "tasks": "任务",
     "templateGallery": {
       "allCategories": "全部",
-      "description": "选择模板快速创建任务",
+      "cleanupConsent": "我同意定时删除符合条件的临时上传记录。",
+      "cleanupCount": "当前可清理 {count} 项",
+      "cleanupFailed": "无法读取临时附件库。",
+      "cleanupLoading": "正在核对临时上传记录…",
+      "cleanupLocal": "请选择本设备以预览可清理的上传记录。",
+      "cleanupScope": "仅清理本设备 Cognia 临时附件库中过期且未使用的上传记录。保留排队消息、进行中的对话和已使用的附件。每次执行都会重新检查清理条件。",
+      "description": "选择模板，核对设置后再保存。",
       "fromTemplate": "从模板创建",
+      "healthHint": "请输入要检查的 HTTP 或 HTTPS 服务地址。",
+      "healthPreview": "发送 GET 请求，超时为 10 秒",
+      "healthTarget": "健康检查地址",
       "title": "任务模板",
-      "useTemplate": "使用模板"
+      "useTemplate": "查看草稿"
     },
     "templates": "从模板快速创建",
     "terminalReason": "最近终态原因",
@@ -52417,6 +52664,7 @@
       "concurrencyBlocked": "已跳过：达到主机并发上限",
       "conditionMet": "已暂停：满足监测停止条件",
       "contactLost": "已跳过：与移出它的设备失联",
+      "deliveryUncertain": "智能体可能已收到此任务，请确认后再重试。",
       "deprecatedType": "已跳过：任务类型已弃用",
       "ended": "已停止：已过结束时间",
       "executionError": "执行异常",
@@ -52424,6 +52672,7 @@
       "executorFailure": "执行器返回失败",
       "executorNotFound": "未找到执行器",
       "interruptedOnRestart": "应用重启导致中断",
+      "manualReviewChanged": "任务状态已变化，请重新确认后再运行。",
       "maxRunsReached": "已停止：达到最大运行次数",
       "missedRunCoalesced": "已跳过：已合并至最新一次漏跑",
       "missedRunSkipped": "已跳过：按策略跳过漏跑",
@@ -52437,13 +52686,23 @@
       "queueExpired": "已跳过：排队项在恢复前已过期",
       "retryChainActive": "已跳过：存在进行中的重试链",
       "retryScheduled": "失败：已安排重试",
+      "retryUnavailable": "执行失败，无法保存本次重试。",
+      "runtimeExceeded": "超过运行时限，已停止。",
       "schedulerStopped": "已取消：调度器已停止",
+      "turnIncomplete": "智能体已停止，任务尚未完成。",
+      "unsupportedOnHost": "当前主机不支持此任务类型。",
       "userCancelled": "用户已取消",
+      "wakeupDeferred": "正在等待当前执行结束。",
+      "wakeupPausedIssueClosed": "关联事项已关闭，已暂停唤醒。",
+      "wakeupPausedLoop": "为避免重复唤醒，已暂停。",
+      "wakeupPausedRate": "达到每小时唤醒上限，已暂停。",
+      "wakeupRefused": "智能体无法接收此事项。",
       "workspaceArchived": "已跳过：所属工作区已归档。恢复工作区后即可运行。"
     },
     "testChannel": "测试",
     "testFailed": "测试失败",
     "testSuccess": "测试通过",
+    "testWebhookInvalid": "请输入有效的 HTTP 或 HTTPS Webhook 地址。",
     "testing": "测试中...",
     "time": "时间",
     "timeline": {
@@ -52486,7 +52745,7 @@
     "triggerPreview": {
       "event": "在事件触发时运行，没有固定时间。",
       "invalid": "修正表达式后即可预览运行时间。",
-      "none": "未来一年内没有运行。",
+      "none": "当前计划没有后续执行时间。",
       "past": "这个时间已经过去了。",
       "title": "{count, plural, =1 {下次运行} other {接下来 # 次运行}}",
       "titleNone": "下次运行"
@@ -55586,6 +55845,7 @@
       "themePack": {
         "active": "使用中",
         "apply": "应用",
+        "applyFailed": "主题包「{name}」保存失败，已保留原有外观。",
         "applyPartial": "已部分应用主题包「{name}」（已应用 {applied} 项；已跳过：{skipped}）。",
         "applySkippedAll": "未能应用主题包「{name}」（已跳过：{skipped}）。",
         "applySuccess": "已应用主题包「{name}」。",
@@ -60855,7 +61115,8 @@
           "cancelled": "已取消",
           "failed": "失败",
           "skipped": "已跳过：尚未就绪",
-          "success": "成功"
+          "success": "成功",
+          "upload-uncertain": "上传结果未确认"
         },
         "settings": "插件设置",
         "snapshot": "快照",
@@ -62038,10 +62299,24 @@
           "manage": "管理服务器",
           "none": "此处无需操作",
           "resume": "恢复",
-          "review": "审阅并启用"
+          "review": "审阅并启用",
+          "test": "测试连接"
         },
         "blockedUpstreamHint": "Cognia 尚未获准进入该服务方的目录，因此暂时无法通过此方式连接。",
+        "check": {
+          "checking": "正在检查服务器…",
+          "desktop": "请在运行 MCP 服务器的同一台电脑打开 Cognia 桌面端并测试连接。",
+          "empty": "服务器没有返回可用能力。请检查工具和权限。",
+          "failed": "连接测试失败。请检查服务器是否运行，核对服务器设置后重试。",
+          "untested": "尚未测试",
+          "verified": "连接测试通过。应用工具限制后发现 {count} 项能力，使用时仍需相应权限。"
+        },
         "empty": "尚未安装任何服务定义。启用附带服务的插件后会出现在这里。",
+        "gateway": {
+          "local": "本机 MCP 网关可用。",
+          "missing": "没有可用的 MCP 网关。",
+          "paired": "已配对网关。测试服务器需要使用桌面端。"
+        },
         "providerKind": {
           "browser": "网站",
           "integration": "集成",
@@ -65070,17 +65345,35 @@
         }
       },
       "dataManagement": {
-        "deleteButton": "删除数据",
+        "account": "本地账户 {account}",
+        "deleteButton": "清空表和同步数据",
         "deleteDialog": {
           "cancel": "取消",
           "confirm": "删除",
-          "description": "这将永久删除 {pluginId} 的所有 IndexedDB 数据。插件本身不会被卸载，但所有已存储的记录将被擦除，无法恢复。",
-          "title": "删除插件数据？"
+          "description": "确定永久删除账户 {account} 下 {pluginId} 的表记录、数据快照和同步派生数据吗？插件、保存项、偏好和凭据都会保留。后续同步可能重新下载记录。",
+          "entry": "确定删除账户 {account} 下 {pluginId} 的保存项“{key}”吗？此操作无法撤销，其他保存项、偏好和数据表都会保留。",
+          "preferences": "确定重置账户 {account} 下 {pluginId} 保存的全部本地偏好吗？此操作无法撤销。保存项、数据表、配置页中的设置和凭据都会保留。",
+          "title": "删除所选插件数据？"
         },
-        "emptyForAll": "尚无插件拥有自定义数据表或同步来源。",
-        "emptyForPlugin": "该插件没有自定义数据表或同步来源。",
-        "purged": "已删除 {pluginId} 存储的插件数据。",
-        "syncCount": "同步来源：{count}"
+        "deleteEntry": "删除保存项",
+        "disableFirst": "请先禁用插件，避免它继续写入保存项和偏好。禁用会保留数据。",
+        "emptyForAll": "此处没有插件保存项、本地偏好、数据表或同步来源。",
+        "emptyForPlugin": "该插件在此处没有保存项、本地偏好、数据表或同步来源。",
+        "encryptedEntry": "{key} · 已加密 · {size}",
+        "entry": "{key} · {size}",
+        "entryRemoved": "已删除 {pluginId} 的所选保存项。",
+        "preferences": "本地偏好 · {size}",
+        "preferencesReset": "已重置 {pluginId} 的本地偏好。",
+        "purged": "已清空 {pluginId} 的表记录、快照和同步数据。",
+        "registeredPartial": "可读取的数据表和快照 · 约 {size}",
+        "registeredSize": "数据表和快照 · 约 {size}",
+        "resetPreferences": "重置偏好",
+        "savedEntries": "保存项 · {count} 项 · {size}",
+        "scopeChanged": "当前账户或存储位置已变更，请重新打开数据页核对。",
+        "selectEntry": "选择保存项",
+        "syncCount": "同步来源：{count}",
+        "unavailable": "本地存储不可用，无法检查保存项和偏好。",
+        "unnamed": "未命名保存项"
       },
       "description": "插件在 /plugins 工作台中管理。此入口一览状态并提供进入工作台的链接。",
       "developerMode": {
@@ -67207,6 +67500,16 @@
       },
       "lastError": {
         "label": "最近错误"
+      },
+      "plugin": {
+        "browser": "普通浏览器没有本机系统沙箱。请在具备系统沙箱后端的 Cognia 桌面端或命令行宿主中使用这些工具。",
+        "checking": "正在检查本机系统沙箱…",
+        "failed": "本机系统沙箱检查失败。请检查宿主的沙箱安装和权限。",
+        "mobile": "移动端不支持沙箱工具。请使用 Cognia 桌面端或命令行宿主。",
+        "paired": "配对宿主仅支持在本机检查系统沙箱。请在宿主的桌面端或命令行中验证。当前浏览器无法运行本机沙箱工具。",
+        "retry": "重新检查",
+        "unverified": "本机系统沙箱尚未通过检查。",
+        "verified": "本机系统沙箱已验证（{backend}）。"
       },
       "policy": {
         "allowlist": {
@@ -84310,6 +84613,7 @@
       "headerName": "请输入请求头名称：字母、数字和短划线，不能包含空格",
       "invalid": "无效值",
       "invalidFormat": "格式无效",
+      "invalidPluginArguments": "请重新输入插件参数。可填写 JSON 对象，或用英文双引号包裹返回对象的表达式。",
       "invalidType": "应为 {expected}",
       "invalidUrl": "请输入有效的 http(s) URL 或 '{{ }}' 表达式",
       "loopBatchSizeMode": "批次大小仅适用于「遍历数组」循环",

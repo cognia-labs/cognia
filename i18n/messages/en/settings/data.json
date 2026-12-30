@@ -1032,6 +1032,7 @@
     "results": {
       "success": "Succeeded",
       "failed": "Failed",
+      "upload-uncertain": "Upload not confirmed",
       "skipped": "Skipped: not ready",
       "cancelled": "Cancelled"
     },

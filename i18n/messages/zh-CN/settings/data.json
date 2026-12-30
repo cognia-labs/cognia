@@ -1032,6 +1032,7 @@
     "results": {
       "success": "成功",
       "failed": "失败",
+      "upload-uncertain": "上传结果未确认",
       "skipped": "已跳过：尚未就绪",
       "cancelled": "已取消"
     },

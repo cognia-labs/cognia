@@ -7,6 +7,8 @@
     "unmanagedNote": "只有从这里打开的会话共享同一个控制者并记入审计。直接连接同一服务器的 VNC 客户端会绕过 Cognia。",
     "loadFailed": "无法加载远程桌面",
     "retry": "重试",
+    "loadingProviders": "正在加载远程桌面提供方…",
+    "providersFailed": "无法加载远程桌面提供方。",
     "providerMissing": "未安装提供方",
     "providerUnavailable": "{name} 不可用",
     "classPrivate": "局域网",

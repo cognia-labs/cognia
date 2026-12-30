@@ -67,6 +67,7 @@
     "declined": "准备步骤未获批准。",
     "binaryMissing": "本机未找到 {program}。请安装后重试。",
     "timeout": "准备步骤（{program}）在 {seconds} 秒后超时。",
+    "outputLimit": "准备步骤（{program}）的输出超过限制，进程已停止。",
     "exitCode": "准备步骤（{program}）以退出码 {code} 结束。",
     "markerMissing": "准备步骤已结束，但没有生成其标记文件。",
     "needsPrepare": "请先运行准备步骤。",

@@ -14,7 +14,11 @@
   "fields": {
     "autoReject": "Auto-reject in {seconds}s",
     "binary": "Binary:",
+    "changes": "Changes by line",
     "defaultReason": "No reason supplied.",
+    "evaluation": "Evaluate {dataset} against {target}",
+    "evaluationScorers": "Scorers · {scorers}",
+    "evaluationSize": "Case count × repetitions per case · {cases} × {k} = {total} target calls planned",
     "morePending": "{count} more pending",
     "permission": "Permission:",
     "plugin": "Plugin:",

@@ -1,4 +1,7 @@
 {
+  "automatic": "Started automatically",
+  "controlHost": "Paired Host",
+  "controlLocal": "This device",
   "disableFailed": "Couldn't disable {name}",
   "disableQueued": "{name} will be disabled on the connected Host",
   "disabled": "{name} disabled",
@@ -9,6 +12,7 @@
   "queuedHint": "The change is sent to the Host and applied the next time it syncs with this device.",
   "runsOnHost": "Runs on the connected Host",
   "runsOnHostHint": "This device mirrors the connected Host. Turning this plugin on or off is sent to that Host, which is where it runs.",
+  "toggleAria": "Toggle {name}",
   "uninstallBlocked": {
     "builtin": "Built-in plugins ship with Cognia and can't be uninstalled. Disable it instead.",
     "hostOffline": "The connected Host is offline. Try again once it is back.",

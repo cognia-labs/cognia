@@ -72,11 +72,25 @@
   },
   "services": {
     "action": {
+      "test": "测试连接",
       "blockedUpstream": "暂不可用",
       "manage": "管理服务器",
       "none": "此处无需操作",
       "resume": "恢复",
       "review": "审阅并启用"
+    },
+    "check": {
+      "untested": "尚未测试",
+      "checking": "正在检查服务器…",
+      "desktop": "请在运行 MCP 服务器的同一台电脑打开 Cognia 桌面端并测试连接。",
+      "failed": "连接测试失败。请检查服务器是否运行，核对服务器设置后重试。",
+      "empty": "服务器没有返回可用能力。请检查工具和权限。",
+      "verified": "连接测试通过。应用工具限制后发现 {count} 项能力，使用时仍需相应权限。"
+    },
+    "gateway": {
+      "local": "本机 MCP 网关可用。",
+      "paired": "已配对网关。测试服务器需要使用桌面端。",
+      "missing": "没有可用的 MCP 网关。"
     },
     "blockedUpstreamHint": "Cognia 尚未获准进入该服务方的目录，因此暂时无法通过此方式连接。",
     "empty": "尚未安装任何服务定义。启用附带服务的插件后会出现在这里。",

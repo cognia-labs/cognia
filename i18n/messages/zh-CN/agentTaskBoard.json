@@ -101,6 +101,7 @@
   "resume": "继续",
   "retry": "重试",
   "reviewResult": "查看并验收",
+  "runChanged": "任务或定时计划已变更，请重新查看后再执行。",
   "scheduleAgain": "重新设置",
   "scheduleLabel": "计划时间（可选）",
   "sent": {

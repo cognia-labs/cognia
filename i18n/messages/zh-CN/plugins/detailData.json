@@ -13,7 +13,7 @@
   "dataManagement": {
     "deleting": "删除中…",
     "mirroredBlocked": "该插件的数据保存在运行它的桌面端，请在桌面端删除。",
-    "purgeFailed": "无法删除 {pluginId} 的数据。",
+    "purgeFailed": "未能完成 {pluginId} 的清理，请先检查剩余数据再重试。",
     "purged": "{count, plural, =0 {{pluginId} 没有可清除的数据表。} other {已删除 {pluginId} 的 # 张数据表中的数据。}}",
     "tableCount": "{count, plural, other {# 张表}}"
   },

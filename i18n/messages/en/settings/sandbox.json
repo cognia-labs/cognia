@@ -1,4 +1,14 @@
 {
+  "plugin": {
+    "browser": "A plain browser has no local OS sandbox. Open Cognia Desktop or a CLI Host with an OS sandbox backend to use these tools.",
+    "paired": "A paired Host keeps its OS sandbox check local. Open the Host’s desktop app or CLI to verify access. This browser cannot run the local tools.",
+    "mobile": "Sandboxed Tools are unavailable on mobile. Open Cognia Desktop or a CLI Host instead.",
+    "failed": "Local OS sandbox check failed. Check the Host’s sandbox installation and permissions.",
+    "unverified": "The local OS sandbox has not passed its check.",
+    "checking": "Checking local OS sandbox…",
+    "verified": "Local OS sandbox verified ({backend}).",
+    "retry": "Check again"
+  },
   "backend": {
     "label": "Backend"
   },

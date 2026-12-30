@@ -1,7 +1,9 @@
 {
   "backAria": "Back to Me",
   "empty": "No plugins installed.",
+  "loading": "Loading plugins…",
+  "noResults": "No matching plugins.",
   "title": "Plugins",
-  "toggleAria": "Toggle plugin",
+  "toggleAria": "Toggle {name}",
   "toggleFailed": "Toggle failed: {message}"
 }

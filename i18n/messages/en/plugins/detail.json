@@ -210,7 +210,7 @@
   "sectionDependencies": "Dependency graph",
   "sectionResources": "Rate limits",
   "sectionSchedules": "Scheduled jobs",
-  "sectionTables": "Plugin data tables",
+  "sectionTables": "Stored plugin data",
   "subtab": {
     "capabilities": "Capabilities",
     "configure": "Configure",

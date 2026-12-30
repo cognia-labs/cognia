@@ -169,6 +169,8 @@
     "selectionRefreshUnverified": "暂时无法将“{title}”与原记录核对，已保留之前核对过的副本。",
     "selectionUnverifiedBadge": "未核对",
     "selectionUnverifiedHint": "快照于 {time}。这份副本无法与原记录核对（可能暂时无法从这里读取原记录），内容可能已过时。若不重新核对，将按现有内容发送。",
+    "fullReviewTitle": "接受全部更改后，此文档将重命名为“{title}”。",
+    "fullReviewProperties": "接受全部更改后，文档属性也会更新。",
     "staleBanner": "此提案生成后 Artifact 已变化，请重新比对或丢弃。",
     "title": "审阅改动",
     "viewChanges": "查看改动",
