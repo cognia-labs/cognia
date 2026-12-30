@@ -529,6 +529,23 @@ describe("DSH host process transport", () => {
     }
   })
 
+  it("tells a refused prompt from one whose receipt never came", async () => {
+    const f = fixture()
+    await f.transport.start(f.handlers)
+    f.setRespond(false)
+    const refused = f.transport
+      .prompt("s1", [{ type: "text", text: "hello" }])
+      .catch((error: unknown) => error)
+    f.wire({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "unknown session" } })
+    expect(await refused).toMatchObject({ message: expect.stringContaining("unknown session") })
+    expect(await refused).not.toHaveProperty("errorCode")
+    const lost = f.transport
+      .prompt("s1", [{ type: "text", text: "hello" }])
+      .catch((error: unknown) => error)
+    f.emit("exit", { code: 1 })
+    expect(await lost).toMatchObject({ errorCode: "turn_delivery_uncertain" })
+  })
+
   it("rejects malformed enqueue receipts", async () => {
     const f = fixture()
     await f.transport.start(f.handlers)

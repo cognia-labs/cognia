@@ -663,7 +663,8 @@ describe("current OpenCode V2 adapter", () => {
       systemPrompt: "System",
       briefMode: true,
       instructionEnvelope: {
-        developerInstructions: "Developer",
+        // Hosts fill both fields with the same text; it is one instruction.
+        developerInstructions: "System",
         customInstructions: "Custom",
         skillsSummary: "Skills",
         projectContextSummary: "Project",
@@ -683,7 +684,7 @@ describe("current OpenCode V2 adapter", () => {
     expect(client.session.instructions.entry.put).toHaveBeenCalledWith({
       sessionID: "s1",
       key: "cognia",
-      value: "System\n\nDeveloper\n\nCustom\n\nSkills\n\nProject\n\nKeep responses concise.",
+      value: "System\n\nCustom\n\nProject\n\nSkills\n\nAnswer concisely.",
     })
   })
 
@@ -1140,6 +1141,42 @@ describe("current OpenCode V2 adapter", () => {
     await stream.next()
     await expect(stream.next()).rejects.toThrow(/timed out/)
     expect(client.session.interrupt).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])(
+    "tells a prompt OpenCode refused from one it may have taken, observed=%s",
+    async (observed) => {
+      const status = (value: number) =>
+        Object.assign(new Error(`UnexpectedStatus: ${value}`), { cause: { status: value } })
+      for (const [error, code] of [
+        [new Error("Transport: socket closed"), "turn_delivery_uncertain"],
+        [status(503), "turn_delivery_uncertain"],
+        [status(422), undefined],
+        [Object.assign(new Error("Skill not found"), { _tag: "InvalidRequestError" }), undefined],
+      ] as const) {
+        await adapter.connect(config)
+        await adapter.createSession()
+        const stop = observed ? adapter.subscribeSessionEvents("s1", () => undefined) : undefined
+        client.session.prompt.mockRejectedValueOnce(error)
+        // The connection that lost the answer often loses the interrupt too.
+        client.session.interrupt.mockRejectedValueOnce(new Error("interrupt failed"))
+        const result = await adapter.execute("s1", message)
+        expect(result).toMatchObject({ success: false, error: error.message })
+        expect(result.errorCode).toBe(code)
+        stop?.()
+        await adapter.disconnect()
+      }
+    }
+  )
+
+  it("is uncertain about a turn whose event stream ends under way", async () => {
+    await adapter.connect(config)
+    await adapter.createSession()
+    client.event.subscribe.mockImplementation(() => streamEvents(event("server.connected")))
+    await expect(adapter.execute("s1", message)).resolves.toMatchObject({
+      success: false,
+      errorCode: "turn_delivery_uncertain",
+    })
   })
 
   it("cleans up and interrupts when submitting a prompt fails", async () => {

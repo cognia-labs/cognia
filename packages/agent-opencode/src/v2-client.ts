@@ -19,6 +19,8 @@ import type { SessionCreateOptions, SessionListOptions } from "@cognia/agent-con
 import type { AgentFetch, AgentOutboundGate } from "@cognia/agent-contracts/host"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
+import { composeInstructions } from "@cognia/agent-runtime-kit/session-instructions"
+import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 import { OPENCODE_V2_CURRENT_VERSION, type OpenCodeV2ServiceDiscovery } from "./discovery"
 import { OPENCODE_V2_EXECUTION_SEMANTICS, OPENCODE_V2_PROTOCOL } from "./manifest"
 import type { OpenCodeAuthClient } from "./v2-auth"
@@ -71,6 +73,22 @@ function isSessionNotFound(error: unknown): boolean {
     error !== null &&
     (error as { _tag?: unknown })._tag === "SessionNotFoundError"
   )
+}
+
+/**
+ * Marks a failure after the submit: it may hide a turn that ran. A typed error
+ * or a 4xx is OpenCode refusing the prompt before it admits it. A command that
+ * failed is neither, because it had started.
+ */
+function submittedFailure(error: unknown): unknown {
+  const { _tag, cause } = (error ?? {}) as { _tag?: unknown; cause?: { status?: unknown } }
+  const refused =
+    (typeof _tag === "string" && _tag !== "CommandExecutionError") ||
+    (typeof cause?.status === "number" && cause.status < 500)
+  if (refused) return error
+  return Object.assign(error instanceof Error ? error : new Error(String(error)), {
+    errorCode: TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
+  })
 }
 
 function string(value: unknown): string | undefined {
@@ -973,13 +991,8 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
     }
   ): Promise<void> {
     const instruction = [
-      options?.systemPrompt,
-      options?.instructionEnvelope?.developerInstructions,
-      options?.instructionEnvelope?.customInstructions,
-      options?.instructionEnvelope?.skillsSummary,
-      options?.instructionEnvelope?.projectContextSummary,
+      composeInstructions(options ?? {}),
       options?.context ? JSON.stringify(this.instructionContext(options)) : undefined,
-      options?.briefMode ? "Keep responses concise." : undefined,
     ]
       .filter(Boolean)
       .join("\n\n")
@@ -1332,6 +1345,7 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
     this.updateSession(sessionId, { status: "executing" })
     const iterator = client.event.subscribe({ signal: controller.signal })[Symbol.asyncIterator]()
     let completed = false
+    let failed = false
     const interruptOnAbort = () => {
       if (turn.submitted && !completed) {
         turn.interrupt ??= client.session.interrupt(
@@ -1403,6 +1417,10 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
         }
         if (completed) break
       }
+    } catch (error) {
+      failed = true
+      // The caller's own abort reason goes back as it came.
+      throw turn.submitted && !options?.signal?.aborted ? submittedFailure(error) : error
     } finally {
       clearTimeout(timer)
       options?.signal?.removeEventListener("abort", abort)
@@ -1417,7 +1435,10 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
           { sessionID: sessionId },
           { signal: AbortSignal.timeout(5_000) }
         )
-        await turn.interrupt
+        await turn.interrupt.catch((error: unknown) => {
+          // What ended the turn is what its caller needs to know.
+          if (!failed) throw error
+        })
       }
     }
   }
@@ -1461,6 +1482,7 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
     options?.signal?.addEventListener("abort", abort, { once: true })
     const timer = setTimeout(abort, options?.timeout ?? this._config?.timeout ?? 300000)
     let completed = false
+    let failed = false
     try {
       if (options?.signal?.aborted) abort()
       controller.signal.throwIfAborted()
@@ -1490,6 +1512,9 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
         if (event.type === "done") completed = true
         yield event
       }
+    } catch (error) {
+      failed = true
+      throw turn.submitted && !options?.signal?.aborted ? submittedFailure(error) : error
     } finally {
       clearTimeout(timer)
       options?.signal?.removeEventListener("abort", abort)
@@ -1501,7 +1526,9 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
           { sessionID: sessionId },
           { signal: AbortSignal.timeout(5000) }
         )
-        await turn.interrupt
+        await turn.interrupt.catch((error: unknown) => {
+          if (!failed) throw error
+        })
       }
       this.updateSession(sessionId, { status: channel.running ? "executing" : "active" })
       if (!channel.listeners.size) this.stopChannel(sessionId)

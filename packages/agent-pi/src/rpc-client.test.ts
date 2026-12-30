@@ -13,7 +13,6 @@ import {
   buildPiSystemPrompt,
   PiResourceLimitError,
   PiSessionNotFoundError,
-  PI_TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
   PiTurnDeliveryUncertainError,
   PiVersionError,
   isCogniaHandshake,
@@ -1141,6 +1140,35 @@ describe("PiRpcClientAdapter — sessions", () => {
     await iterator.return?.()
     await adapter.disconnect()
   })
+
+  it("sends no prompt after a cancel while the process is being replaced", async () => {
+    const host = createFakeHost()
+    const adapter = await connected(host)
+    const session = await adapter.createSession({ cwd: "/w", systemPrompt: "Initial" })
+    const events: ExternalAgentEvent[] = []
+    const ended = (async () => {
+      for await (const event of adapter.prompt(
+        session.id,
+        {
+          id: "next",
+          role: "user",
+          content: [{ type: "text", text: "next turn" }],
+          timestamp: new Date(),
+        },
+        { systemPrompt: "Updated" }
+      ))
+        events.push(event)
+    })()
+    await adapter.cancel(session.id)
+    await ended
+    expect(events).toEqual([
+      expect.objectContaining({ type: "done", success: false, stopReason: "cancelled" }),
+    ])
+    expect(host.lastCommand("prompt")).toBeUndefined()
+    expect(adapter.getSession(session.id)?.status).toBe("active")
+    await adapter.disconnect()
+  })
+
   it.each(["plan", "dontAsk"] as const)(
     "keeps projected tools visible under %s without allowing native writes",
     async (permissionMode) => {
@@ -1542,6 +1570,18 @@ describe("buildPiSystemPrompt", () => {
     expect(prompt).toContain("Follow the repo rules.")
     expect(prompt).toContain("A Next.js app.")
     expect(prompt).toContain("Answer concisely.")
+  })
+
+  it("sends text the host filled into both instruction fields once", () => {
+    expect(
+      buildPiSystemPrompt(
+        {
+          systemPrompt: "RULES",
+          instructionEnvelope: { hash: "h", developerInstructions: "RULES" },
+        },
+        outboundGate
+      )
+    ).toBe("RULES")
   })
 
   it("returns nothing when there is nothing to inject", () => {
@@ -1972,7 +2012,7 @@ describe("PiRpcClientAdapter — streaming", () => {
     const firstResult = await adapter.execute("sess-1", message, { timeout: 20 })
     expect(firstResult.success).toBe(false)
     expect(firstResult.error).toContain("Pi RPC command timed out: prompt")
-    expect(firstResult.errorCode).toBe(PI_TURN_DELIVERY_UNCERTAIN_ERROR_CODE)
+    expect(firstResult.errorCode).toBe("turn_delivery_uncertain")
     expect(host.killed).toContain("agent-1:sess-1")
 
     // Late frames from turn A after retirement must be dropped completely.

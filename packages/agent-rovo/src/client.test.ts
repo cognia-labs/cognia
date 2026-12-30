@@ -236,3 +236,199 @@ describe("Rovo Dev native lifecycle", () => {
     await s.adapter.disconnect()
   })
 })
+
+describe("Rovo Dev turn ownership", () => {
+  /** A service whose turns end when the test says so, and whose requests it can hold. */
+  function service(hold: (path: string) => Promise<void> | undefined = () => undefined) {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = []
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const fetch = jest.fn<ReturnType<AgentFetch>, Parameters<AgentFetch>>(async (url, init) => {
+      const path = new URL(String(url)).pathname
+      calls.push({ path, body: init?.body ? JSON.parse(String(init.body)) : {} })
+      await hold(path)
+      if (path === "/healthcheck") return Response.json({ status: "healthy" })
+      if (path === "/v3/sessions/current_session")
+        return Response.json({ id: "s", workspace_path: "/workspace" })
+      if (path === "/v3/stream_chat")
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              stream = c
+              init?.signal?.addEventListener("abort", () => c.error(new Error("aborted")), {
+                once: true,
+              })
+            },
+          })
+        )
+      return Response.json({})
+    })
+    const adapter = new RovoDevAdapter({
+      fetch,
+      outboundGate: () => true,
+      redactDiagnostic: (s) => s,
+      approvalPolicy: () => null,
+      launch: async () => ({ endpoint: "http://127.0.0.1:1234", close: async () => {} }),
+    })
+    const config = {
+      id: "rovo",
+      protocol: "rovo-http",
+      transport: "http",
+      process: { command: "acli", cwd: "/workspace" },
+    } as ExternalAgentConfig
+    return {
+      adapter,
+      config,
+      fetch,
+      emit: (kind: string) => stream.enqueue(new TextEncoder().encode(`event: ${kind}\n\n`)),
+      complete: () => {
+        stream.enqueue(new TextEncoder().encode("event: close\n\n"))
+        stream.close()
+      },
+      count: (path: string) => calls.filter((call) => call.path === path).length,
+      prompts: () =>
+        calls
+          .filter((call) => call.path === "/v3/set_chat_message")
+          .map((call) => String(call.body.message)),
+    }
+  }
+  const terminals = (events: ExternalAgentEvent[]) =>
+    events.filter((event) => event.type === "done" || event.type === "session_end")
+  const deferred = () => {
+    let resolve!: () => void
+    let reject!: (error: Error) => void
+    const promise = new Promise<void>((yes, no) => {
+      resolve = yes
+      reject = no
+    })
+    void promise.catch(() => undefined)
+    return { promise, resolve, reject }
+  }
+  /** Drives the turn to its first event, which Rovo Dev's stream answers. */
+  async function start(iterable: AsyncIterable<ExternalAgentEvent>) {
+    const iterator = iterable[Symbol.asyncIterator]()
+    await iterator.next()
+    return { [Symbol.asyncIterator]: () => iterator }
+  }
+
+  it.each([
+    ["is answered late", (hold: ReturnType<typeof deferred>) => hold.resolve()],
+    ["fails late", (hold: ReturnType<typeof deferred>) => hold.reject(new Error("HTTP 500"))],
+  ])("keeps the next turn running when the previous turn's cancel %s", async (_name, settle) => {
+    const hold = deferred()
+    const s = service((path) => (path === "/v3/cancel" ? hold.promise : undefined))
+    await s.adapter.connect(s.config)
+    await s.adapter.createSession()
+
+    const first = await start(s.adapter.prompt("s", message))
+    const cancelling = s.adapter.cancel("s")
+    s.complete()
+    expect(terminals(await collect(first))).toHaveLength(1)
+
+    const second = await start(s.adapter.prompt("s", message))
+    settle(hold)
+    await expect(cancelling).resolves.toBeUndefined()
+    s.complete()
+    const events = await collect(second)
+    expect(events.some((event) => event.type === "error")).toBe(false)
+    expect(terminals(events)).toEqual([expect.objectContaining({ success: true })])
+  })
+
+  it("never sends the prompt of a turn cancelled while it was being prepared", async () => {
+    const hold = deferred()
+    const reached = deferred()
+    const s = service((path) => {
+      if (path !== "/v3/sessions/s/restore") return undefined
+      reached.resolve()
+      return hold.promise
+    })
+    await s.adapter.connect(s.config)
+    await s.adapter.createSession()
+    const events = collect(s.adapter.prompt("s", message))
+    await reached.promise
+    await s.adapter.cancel("s")
+    hold.resolve()
+    expect(terminals(await events)).toEqual([
+      expect.objectContaining({ success: false, stopReason: "cancelled" }),
+    ])
+    expect(s.prompts()).toEqual([])
+    expect(s.count("/v3/cancel")).toBe(0)
+  })
+
+  it("treats an already aborted signal as a cancelled turn", async () => {
+    const s = service()
+    await s.adapter.connect(s.config)
+    await s.adapter.createSession()
+    expect(await collect(s.adapter.prompt("s", message, { signal: AbortSignal.abort() }))).toEqual([
+      expect.objectContaining({ type: "done", stopReason: "cancelled" }),
+    ])
+    expect(s.prompts()).toEqual([])
+  })
+
+  it("marks a lost prompt request as uncertain and a refused one as not delivered", async () => {
+    for (const refused of [false, true]) {
+      const s = service()
+      const answer = s.fetch.getMockImplementation()!
+      s.fetch.mockImplementation(async (url, init) => {
+        if (!String(url).endsWith("/v3/set_chat_message")) return answer(url, init)
+        if (refused) return new Response("busy", { status: 409 })
+        throw new Error("socket hang up")
+      })
+      await s.adapter.connect(s.config)
+      await s.adapter.createSession()
+      const events = await collect(s.adapter.prompt("s", message))
+      expect(events.find((event) => event.type === "error")?.code).toBe(
+        refused ? undefined : "turn_delivery_uncertain"
+      )
+      expect(terminals(events)).toEqual([expect.objectContaining({ success: false })])
+    }
+  })
+
+  it("accepts an empty MCP list and refuses one it would have to inject", async () => {
+    const s = service()
+    await s.adapter.connect(s.config)
+    const none = { mcpServers: [], context: { custom: { mcpServers: [] } } }
+    await s.adapter.createSession(none)
+    const turn = await start(s.adapter.prompt("s", message, none))
+    s.complete()
+    expect(terminals(await collect(turn))).toEqual([expect.objectContaining({ success: true })])
+    const servers = [{ name: "x", command: "x", args: [], env: [] }]
+    await expect(s.adapter.createSession({ mcpServers: servers })).rejects.toThrow(/MCP/)
+    const one = { context: { custom: { mcpServers: servers } } }
+    await expect(s.adapter.createSession(one)).rejects.toThrow(/MCP/)
+    await expect(collect(s.adapter.prompt("s", message, one))).rejects.toThrow(/MCP/)
+  })
+
+  it("puts the instructions into the conversation once, and again only when they change", async () => {
+    const s = service()
+    await s.adapter.connect(s.config)
+    const named = (text: string) => ({
+      systemPrompt: text,
+      instructionEnvelope: { hash: text, developerInstructions: text },
+    })
+    await s.adapter.createSession(named("RULES"))
+    for (const options of [named("RULES"), named("RULES"), named("CHANGED"), {}]) {
+      const turn = await start(s.adapter.prompt("s", message, options))
+      s.complete()
+      await collect(turn)
+    }
+    expect(s.prompts()).toEqual([
+      "RULES\n\nquestion",
+      "question",
+      "CHANGED\n\nquestion",
+      "question",
+    ])
+  })
+
+  it("repeats the instructions after Rovo Dev cleared the conversation", async () => {
+    const s = service()
+    await s.adapter.connect(s.config)
+    await s.adapter.createSession({ systemPrompt: "RULES" })
+    for (const cleared of [true, false, false]) {
+      const turn = await start(s.adapter.prompt("s", message, { systemPrompt: "RULES" }))
+      if (cleared) s.emit("clear")
+      s.complete()
+      await collect(turn)
+    }
+    expect(s.prompts()).toEqual(["RULES\n\nquestion", "RULES\n\nquestion", "question"])
+  })
+})

@@ -81,6 +81,8 @@ import {
   type PiStreamState,
 } from "./rpc-events"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
+import { composeInstructions } from "@cognia/agent-runtime-kit/session-instructions"
+import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 import {
   PI_ALL_RUNTIME_TOOLS,
   PI_TOOL_POLICY_ENV,
@@ -675,6 +677,8 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   private readonly sessionEpoch = new Map<string, number>()
   private readonly startingSessions = new Map<string, Promise<ExternalAgentSession>>()
   private readonly evictedSessions = new Set<string>()
+  /** Turns whose Pi process is still being replaced, so there is no run to abort yet. */
+  private readonly preparingTurns = new Set<{ sessionId: string; cancelled: boolean }>()
   private readonly shellAbortedSessions = new Set<string>()
   private probeSeq = 0
   private connectionGeneration = 0
@@ -1373,7 +1377,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
               this.dispatchError(
                 createdRecord,
                 `Pi process exited with code ${payload.code}`,
-                hadInFlightTurn ? PI_TURN_DELIVERY_UNCERTAIN_ERROR_CODE : undefined
+                hadInFlightTurn ? TURN_DELIVERY_UNCERTAIN_ERROR_CODE : undefined
               )
             this.finishQueues(createdRecord)
           })
@@ -1923,41 +1927,58 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     if (!promptInputPassesGate(message, this.outboundGate, { sessionId })) {
       throw new PiOutboundBlockedError()
     }
-    const existingRecord = this.processes.get(sessionId)
-    if (existingRecord?.retiring) {
-      this.requireProcess(sessionId)
-    }
-    const currentOptions = existingRecord?.createOptions ?? this.sessionOptions.get(sessionId)
-    if (currentOptions && options) {
-      const nextOptions = { ...currentOptions }
-      for (const key of [
-        "systemPrompt",
-        "instructionEnvelope",
-        "briefMode",
-        "context",
-        "permissionMode",
-        "allowedTools",
-        "nativePolicy",
-      ] as const) {
-        if (options[key] !== undefined) Object.assign(nextOptions, { [key]: options[key] })
+    const preparing = { sessionId, cancelled: options?.signal?.aborted ?? false }
+    this.preparingTurns.add(preparing)
+    try {
+      const existingRecord = this.processes.get(sessionId)
+      if (existingRecord?.retiring) {
+        this.requireProcess(sessionId)
       }
-      if (options.workingDirectory !== undefined) nextOptions.cwd = options.workingDirectory
-      if (JSON.stringify(nextOptions) !== JSON.stringify(currentOptions)) {
-        // Pi has no RPC system-prompt setter. Resume its persisted conversation
-        // in a fresh process so the next turn receives current instructions,
-        // policy and MCP scopes before any model request is made.
-        await this.resumeSession(sessionId, nextOptions)
+      const currentOptions = existingRecord?.createOptions ?? this.sessionOptions.get(sessionId)
+      if (currentOptions && options) {
+        const nextOptions = { ...currentOptions }
+        for (const key of [
+          "systemPrompt",
+          "instructionEnvelope",
+          "briefMode",
+          "context",
+          "permissionMode",
+          "allowedTools",
+          "nativePolicy",
+        ] as const) {
+          if (options[key] !== undefined) Object.assign(nextOptions, { [key]: options[key] })
+        }
+        if (options.workingDirectory !== undefined) nextOptions.cwd = options.workingDirectory
+        if (JSON.stringify(nextOptions) !== JSON.stringify(currentOptions)) {
+          // Pi has no RPC system-prompt setter. Resume its persisted conversation
+          // in a fresh process so the next turn receives current instructions,
+          // policy and MCP scopes before any model request is made.
+          await this.resumeSession(sessionId, nextOptions)
+        }
       }
+      // Recovery is only before a new turn. Never replay a prompt whose tool
+      // effects may already have reached the host before an unexpected exit.
+      if (
+        (this.processes.get(sessionId)?.exited && !this.processes.get(sessionId)?.retiring) ||
+        this.sessionRestarts.has(sessionId) ||
+        (!this.processes.has(sessionId) &&
+          (this.evictedSessions.has(sessionId) || this.shellAbortedSessions.has(sessionId)))
+      ) {
+        await this.resumeSession(sessionId)
+      }
+    } finally {
+      this.preparingTurns.delete(preparing)
     }
-    // Recovery is only before a new turn. Never replay a prompt whose tool
-    // effects may already have reached the host before an unexpected exit.
-    if (
-      (this.processes.get(sessionId)?.exited && !this.processes.get(sessionId)?.retiring) ||
-      this.sessionRestarts.has(sessionId) ||
-      (!this.processes.has(sessionId) &&
-        (this.evictedSessions.has(sessionId) || this.shellAbortedSessions.has(sessionId)))
-    ) {
-      await this.resumeSession(sessionId)
+    if (preparing.cancelled || options?.signal?.aborted) {
+      // A cancel that has returned must not be followed by the prompt.
+      yield {
+        type: "done",
+        sessionId,
+        timestamp: new Date(),
+        success: false,
+        stopReason: "cancelled",
+      }
+      return
     }
     const record = this.requireProcess(sessionId)
     if (record.busy || record.nativeRunning || record.shellRunning) {
@@ -2356,6 +2377,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   // ------------------------------------------------------------- turn control
 
   async cancel(sessionId: string): Promise<void | ExternalAgentSessionInputQueue> {
+    for (const turn of this.preparingTurns) if (turn.sessionId === sessionId) turn.cancelled = true
     const record = this.processes.get(sessionId)
     if (!record || record.exited || record.disposing) return
     if (record.cancelPromise) return record.cancelPromise
@@ -3502,15 +3524,7 @@ export function buildPiSystemPrompt(
   options: SessionCreateOptions,
   gate: AgentOutboundGate
 ): string | undefined {
-  const envelope = options.instructionEnvelope
-  const pieces = [
-    options.systemPrompt,
-    envelope?.developerInstructions,
-    envelope?.customInstructions,
-    envelope?.projectContextSummary,
-    envelope?.skillsSummary,
-    options.briefMode ? "Answer concisely." : undefined,
-  ].filter((piece): piece is string => Boolean(piece && piece.trim()))
+  const pieces = [composeInstructions(options)].filter(Boolean)
 
   if (options.context) {
     const { workingDirectory: _cwd, custom, ...semantic } = options.context
@@ -3728,16 +3742,13 @@ export class PiProcessExitedError extends Error {
   }
 }
 
-/** Structured error code preventing automatic prompt replay after uncertain delivery. */
-export const PI_TURN_DELIVERY_UNCERTAIN_ERROR_CODE = "turn_delivery_uncertain"
-
 /**
  * Raised when a Pi prompt may already have reached the process, so its
  * delivery outcome is unknown. The process is retired to prevent late frames
  * from bleeding into a later turn, and callers must never auto-retry it.
  */
 export class PiTurnDeliveryUncertainError extends Error {
-  readonly errorCode = PI_TURN_DELIVERY_UNCERTAIN_ERROR_CODE
+  readonly errorCode = TURN_DELIVERY_UNCERTAIN_ERROR_CODE
   readonly reasonCode = "execution_failed"
   readonly retryable = false
   readonly deliveryUncertain = true

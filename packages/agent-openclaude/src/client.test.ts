@@ -1,5 +1,9 @@
 import type { AgentProcessHost, AgentProcessOutputEvent } from "@cognia/agent-contracts/host"
-import type { ExternalAgentConfig } from "@cognia/agent-contracts/external-agent"
+import type {
+  ExternalAgentConfig,
+  ExternalAgentEvent,
+  ExternalAgentExecutionOptions,
+} from "@cognia/agent-contracts/external-agent"
 import { OpenClaudeAdapter, type OpenClaudeDeps } from "./client"
 
 function harness() {
@@ -536,5 +540,212 @@ describe("OpenClaude native stream-json", () => {
     })
     expect(await turn).toMatchObject({ success: true, finalResponse: "recovered" })
     await h.adapter.disconnect()
+  })
+})
+
+describe("OpenClaude instructions and turn ownership", () => {
+  const message = {
+    id: "u",
+    role: "user" as const,
+    content: [{ type: "text" as const, text: "go" }],
+    timestamp: new Date(),
+  }
+  /** The same text under both names, as the hosts send it. */
+  const named = (text: string) => ({
+    systemPrompt: text,
+    instructionEnvelope: { hash: text, developerInstructions: text },
+  })
+  const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+  const terminals = (events: ExternalAgentEvent[]) =>
+    events.filter((event) => event.type === "done" || event.type === "session_end")
+
+  function setup() {
+    const h = harness()
+    const spawns = () => (h.processHost.spawn as jest.Mock).mock.calls.map(([spec]) => spec)
+    const flag = (args: string[], name: string) =>
+      args.flatMap((arg, index) => (arg === name ? [args[index + 1]] : []))
+    const start = (id: string, options?: ExternalAgentExecutionOptions) => {
+      const events: ExternalAgentEvent[] = []
+      const ended = (async () => {
+        for await (const event of h.adapter.prompt(id, message, options)) events.push(event)
+        return events
+      })()
+      return { events, ended }
+    }
+    const turn = async (id: string, options?: ExternalAgentExecutionOptions) => {
+      const { ended } = start(id, options)
+      await tick()
+      h.emit(spawns().at(-1).id, {
+        type: "result",
+        subtype: "success",
+        session_id: id,
+        result: "ok",
+      })
+      return ended
+    }
+    return {
+      ...h,
+      start,
+      turn,
+      spawns,
+      prompts: () => h.sends.filter((frame) => frame.type === "user"),
+      launches: () =>
+        spawns().map(({ args }) => ({
+          instructions: flag(args, "--append-system-prompt"),
+          opened: ["--session-id", "--resume"].filter((name) => args.includes(name)),
+          mode: flag(args, "--permission-mode"),
+          model: flag(args, "--model"),
+        })),
+    }
+  }
+
+  it("binds the instructions at launch and accepts turns that repeat them", async () => {
+    const h = setup()
+    await h.adapter.connect(h.config)
+    const session = await h.adapter.createSession({ cwd: "/work", ...named("RULES") })
+    for (const options of [named("RULES"), named("RULES"), {}])
+      expect(terminals(await h.turn(session.id, options))).toEqual([
+        expect.objectContaining({ success: true }),
+      ])
+    expect(h.launches()).toEqual([
+      { instructions: ["RULES"], opened: ["--session-id"], mode: ["default"], model: [] },
+    ])
+    expect(JSON.stringify(h.prompts())).not.toContain("RULES")
+    await h.adapter.disconnect()
+  })
+
+  it("continues the same conversation in a new process when the instructions change", async () => {
+    const h = setup()
+    await h.adapter.connect(h.config)
+    const session = await h.adapter.createSession({ cwd: "/work", ...named("ONE") })
+    // Nothing is stored yet, so there is nothing `--resume` could open.
+    await h.turn(session.id, { ...named("TWO"), permissionMode: "plan", model: "m" })
+    await h.turn(session.id, named("THREE"))
+    await h.turn(session.id)
+    expect(h.launches()).toEqual([
+      { instructions: ["ONE"], opened: ["--session-id"], mode: ["default"], model: [] },
+      { instructions: ["TWO"], opened: ["--session-id"], mode: ["default"], model: [] },
+      { instructions: ["THREE"], opened: ["--resume"], mode: ["plan"], model: ["m"] },
+    ])
+    expect(h.processHost.kill).toHaveBeenCalledTimes(2)
+    expect(h.prompts()).toHaveLength(3)
+    expect(h.adapter.getSession(session.id)).toBe(session)
+    expect(session.status).toBe("active")
+    await h.adapter.disconnect()
+  })
+
+  it("binds the instructions of a resumed session", async () => {
+    const h = setup()
+    await h.adapter.connect(h.config)
+    const session = await h.adapter.resumeSession("stored", { cwd: "/work", ...named("RULES") })
+    await h.turn(session.id, named("RULES"))
+    expect(h.launches()).toEqual([
+      { instructions: ["RULES"], opened: ["--resume"], mode: ["default"], model: [] },
+    ])
+    await h.adapter.disconnect()
+  })
+
+  it.each(["cancel", "close"] as const)(
+    "sends no prompt after a %s during the relaunch",
+    async (how) => {
+      const h = setup()
+      await h.adapter.connect(h.config)
+      const session = await h.adapter.createSession({ cwd: "/work", ...named("ONE") })
+      let release!: () => void
+      jest
+        .mocked(h.processHost.kill)
+        .mockImplementationOnce(() => new Promise<void>((resolve) => (release = resolve)))
+      const { ended } = h.start(session.id, named("TWO"))
+      await tick()
+      await expect(h.start(session.id).ended).rejects.toThrow(/active turn/)
+      if (how === "cancel") await h.adapter.cancel(session.id)
+      else await h.adapter.closeSession(session.id)
+      release()
+      if (how === "cancel") {
+        expect(await ended).toEqual([
+          expect.objectContaining({ type: "done", success: false, stopReason: "cancelled" }),
+        ])
+        expect(h.prompts()).toEqual([])
+        expect(terminals(await h.turn(session.id, named("TWO")))).toEqual([
+          expect.objectContaining({ success: true }),
+        ])
+        expect(h.spawns()).toHaveLength(2)
+      } else {
+        await expect(ended).rejects.toThrow(/closed/)
+        expect(h.spawns()).toHaveLength(1)
+        expect(h.adapter.getSession(session.id)).toBeUndefined()
+      }
+      await h.adapter.disconnect()
+    }
+  )
+
+  it("treats an already aborted signal as a cancelled turn and keeps the process", async () => {
+    const h = setup()
+    await h.adapter.connect(h.config)
+    const session = await h.adapter.createSession({ cwd: "/work" })
+    expect(await h.start(session.id, { signal: AbortSignal.abort() }).ended).toEqual([
+      expect.objectContaining({ type: "done", success: false, stopReason: "cancelled" }),
+    ])
+    expect(h.prompts()).toEqual([])
+    expect(h.processHost.kill).not.toHaveBeenCalled()
+    await h.adapter.disconnect()
+  })
+
+  it("ends a failed transport with one terminal frame and says whether the prompt arrived", async () => {
+    for (const lost of ["send", "before output", "after output"]) {
+      const h = setup()
+      await h.adapter.connect(h.config)
+      const session = await h.adapter.createSession({ cwd: "/work" })
+      if (lost === "send")
+        jest.mocked(h.processHost.send).mockRejectedValueOnce(new Error("broken pipe"))
+      const { ended } = h.start(session.id)
+      await tick()
+      const pid = h.spawns()[0].id
+      if (lost === "after output")
+        h.emit(pid, {
+          type: "stream_event",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: "part" } },
+        })
+      if (lost !== "send") h.exit(pid)
+      const events = await ended
+      expect(terminals(events)).toEqual([expect.objectContaining({ type: "done", success: false })])
+      expect(events.find((event) => event.type === "error")?.code).toBe(
+        lost === "after output" ? undefined : "turn_delivery_uncertain"
+      )
+      await h.adapter.disconnect()
+    }
+  })
+
+  it("tells a cancelled turn, a timed out one and a failed one apart", async () => {
+    for (const [how, expected] of [
+      ["cancel", { error: undefined, stopReason: "cancelled" }],
+      ["timeout", { error: "OpenClaude turn timed out", stopReason: undefined }],
+      ["failure", { error: "no credit", stopReason: undefined }],
+    ] as const) {
+      const h = setup()
+      h.deps.cancelTimeoutMs = 1000
+      await h.adapter.connect(h.config)
+      const session = await h.adapter.createSession({ cwd: "/work" })
+      const { ended } = h.start(session.id, how === "timeout" ? { timeout: 5 } : {})
+      await tick()
+      const cancelling = how === "cancel" ? h.adapter.cancel(session.id) : undefined
+      if (how === "timeout") await new Promise((resolve) => setTimeout(resolve, 20))
+      h.emit(h.spawns()[0].id, {
+        type: "result",
+        subtype: "error_during_execution",
+        is_error: true,
+        session_id: session.id,
+        result: how === "failure" ? "no credit" : "",
+      })
+      await cancelling
+      const events = await ended
+      const error = events.find((event) => event.type === "error")
+      expect(error?.type === "error" ? error.error : undefined).toBe(expected.error)
+      expect(terminals(events)).toEqual([expect.objectContaining({ type: "done", success: false })])
+      expect((events.at(-1) as { stopReason?: string }).stopReason).toBe(expected.stopReason)
+      // The agent answered, so its failure is no reason to send the prompt again.
+      expect(events.some((event) => event.type === "message_start")).toBe(true)
+      await h.adapter.disconnect()
+    }
   })
 })

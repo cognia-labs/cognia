@@ -73,12 +73,10 @@ describe("mapA2aResult", () => {
     expect(rendered).toContain('"blob":""')
     expect(rendered).toContain("[data]")
     expect(mapA2aResult({ status: { state: "TASK_STATE_WORKING" } } as never, {}).done).toBe(false)
+    // `final` closes the stream. It is no news about a task in an unknown state.
     expect(
-      mapA2aResult({ status: { state: "TASK_STATE_UNSPECIFIED" }, final: true } as never, {}).done
-    ).toBe(true)
-    expect(mapA2aResult({ status: { state: "TASK_STATE_UNSPECIFIED" } } as never, {}).done).toBe(
-      false
-    )
+      mapA2aResult({ status: { state: "TASK_STATE_UNSPECIFIED" }, final: true } as never, {})
+    ).toEqual({ events: [], done: false })
     expect(
       mapA2aResult(
         { task: { id: "empty", status: { state: "TASK_STATE_COMPLETED" } } } as never,
@@ -196,7 +194,8 @@ describe("mapA2aResult", () => {
         { contextId: "c" }
       )
       expect(done).toBe(true)
-      expect(events.at(-1)).toMatchObject({ type: "error", code: state })
+      expect(events.at(-2)).toMatchObject({ type: "error", code: state })
+      expect(events.at(-1)).toMatchObject({ type: "done", success: false })
     }
   })
 
@@ -665,6 +664,7 @@ describe("A2aClientAdapter", () => {
     const events = await collect(a.prompt(session.id, userMessage("hello")))
     expect(events).toEqual([
       expect.objectContaining({ type: "error", error: expect.stringContaining("PII") }),
+      expect.objectContaining({ type: "done", success: false }),
     ])
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
@@ -1193,7 +1193,9 @@ describe("A2aClientAdapter", () => {
     const events = (await collect(a.prompt(session.id, userMessage("x")))) as Array<{
       type: string
     }>
-    expect(events.at(-1)).toMatchObject({ type: "error" })
+    // A server error may come after the agent took the message.
+    expect(events.at(-2)).toMatchObject({ type: "error", code: "turn_delivery_uncertain" })
+    expect(events.at(-1)).toMatchObject({ type: "done", success: false })
   })
 
   it("surfaces a JSON-RPC error body (HTTP 200) as an error event", async () => {
@@ -1219,6 +1221,8 @@ describe("A2aClientAdapter", () => {
     expect(err).toBeDefined()
     expect(err?.error).toContain("-32001")
     expect(err?.error).toContain("Task not found")
+    expect(err).not.toHaveProperty("code")
+    expect(events.at(-1)).toMatchObject({ type: "done", success: false })
   })
 
   it("surfaces a JSON-RPC error frame inside the SSE stream", async () => {
@@ -1504,7 +1508,320 @@ describe("A2aClientAdapter — following a task to its end", () => {
     first.fail()
     await done
     expect(calls).toEqual(["message/stream"])
-    expect(events.at(-1)).toMatchObject({ type: "error", error: "connection reset" })
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: "error",
+        error: "connection reset",
+        code: "turn_delivery_uncertain",
+      }),
+      expect.objectContaining({ type: "done", success: false }),
+    ])
+  })
+
+  it.each([
+    ["the connection was refused", { code: "ECONNREFUSED" }, false],
+    ["the name did not resolve", { code: "ENOTFOUND" }, false],
+    ["the connection was reset", { code: "ECONNRESET" }, true],
+    ["nothing says why", undefined, true],
+  ])(
+    "leaves a message to be sent again only when it never left: %s",
+    async (_, cause, uncertain) => {
+      const { fetchImpl } = agent(true, {
+        "message/stream": [
+          () => {
+            throw new TypeError("fetch failed", {
+              ...(cause ? { cause: Object.assign(new Error("connect"), cause) } : {}),
+            })
+          },
+        ],
+      })
+      const { events, done } = await run(fetchImpl)
+      await done
+      expect(events.map((e) => e.type)).toEqual(["error", "done"])
+      expect(events[0]?.code).toBe(uncertain ? "turn_delivery_uncertain" : undefined)
+    }
+  )
+
+  it("asks about its task when the stream reports an error in the middle", async () => {
+    const { fetchImpl, calls } = agent(true, {
+      "message/stream": [
+        sse(status("working"), {
+          jsonrpc: "2.0",
+          id: 1,
+          error: { code: -32603, message: "upstream closed" },
+        }),
+      ],
+      "tasks/resubscribe": [sse(task("working"), status("completed", "done"))],
+    })
+    const { events, done } = await run(fetchImpl)
+    await done
+    expect(calls).toEqual(["message/stream", "tasks/resubscribe"])
+    expect(events.some((e) => e.type === "error")).toBe(false)
+    expect(texts(events)).toEqual(["done"])
+    expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+  })
+
+  describe("a stream that is final without saying how the task ended", () => {
+    const final = { "message/stream": [sse(status("unknown", undefined, { final: true }))] }
+
+    it("reads the task instead of calling it a success", async () => {
+      const { fetchImpl, calls } = agent(true, {
+        "message/stream": [sse(status("unknown", undefined, { final: true }))],
+        "tasks/resubscribe": [
+          sse({ jsonrpc: "2.0", id: 2, error: { code: -32004, message: "terminal" } }),
+        ],
+        "tasks/get": [json(task("completed", "the answer"))],
+      })
+      const { events, done } = await run(fetchImpl)
+      await done
+      expect(calls).toEqual(["message/stream", "tasks/resubscribe", "tasks/get"])
+      expect(texts(events)).toEqual(["the answer"])
+      expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+    })
+
+    it("fails with the task's id when the agent cannot say either", async () => {
+      const { fetchImpl } = agent(true, {
+        ...final,
+        "tasks/resubscribe": [sse(task("unknown"))],
+        "tasks/get": [json(task("unknown"))],
+        "tasks/cancel": [json(task("canceled"))],
+      })
+      const { a, session, events, done } = await run(fetchImpl)
+      await done
+      expect(events.at(-2)).toMatchObject({
+        type: "error",
+        error: expect.stringContaining("task-1"),
+        code: "turn_delivery_uncertain",
+      })
+      expect(events.filter((e) => e.type === "done")).toEqual([
+        expect.objectContaining({ success: false }),
+      ])
+      // The task can still be reached.
+      await a.cancel(session.id)
+      expect(fetchImpl).toHaveBeenLastCalledWith(
+        "https://x/rpc",
+        expect.objectContaining({ body: expect.stringContaining("task-1") })
+      )
+    })
+  })
+
+  describe("cancelling the task of a running turn", () => {
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 5))
+    const ends = (events: Array<Record<string, unknown>>) =>
+      events.filter((e) => e.type === "done" || e.type === "session_end")
+
+    it.each([
+      ["the stream says it in the same moment", true],
+      ["the stream never says it", false],
+    ])("ends the turn once as cancelled when %s", async (_, repeats) => {
+      const stream = live(status("working", "on it"))
+      const { fetchImpl, calls } = agent(true, {
+        "message/stream": [stream.response],
+        "tasks/cancel": [
+          () =>
+            ({
+              ok: true,
+              status: 200,
+              json: async () => {
+                if (repeats) stream.say(status("canceled"))
+                return task("canceled")
+              },
+            }) as unknown as Response,
+        ],
+      })
+      const { a, session, events, done } = await run(fetchImpl)
+      await settled()
+      expect(a.getSession(session.id)?.status).toBe("executing")
+      await Promise.all([a.cancel(session.id), done])
+      expect(ends(events)).toEqual([
+        expect.objectContaining({ type: "done", success: false, stopReason: "cancelled" }),
+      ])
+      expect(events.some((e) => e.type === "error")).toBe(false)
+      expect(calls).toEqual(["message/stream", "tasks/cancel"])
+      expect(a.getSession(session.id)?.status).toBe("idle")
+    })
+
+    it("ends the turn once as cancelled when the stream says it first", async () => {
+      const stream = live(status("working"))
+      const { fetchImpl } = agent(true, {
+        "message/stream": [stream.response],
+        "tasks/cancel": [
+          async () => {
+            stream.say(status("canceled"))
+            await settled()
+            return json(task("canceled"))
+          },
+        ],
+      })
+      const { a, session, events, done } = await run(fetchImpl)
+      await settled()
+      await a.cancel(session.id)
+      await done
+      expect(ends(events)).toEqual([
+        expect.objectContaining({ type: "done", success: false, stopReason: "cancelled" }),
+      ])
+    })
+
+    it.each([
+      ["refuses", () => json({ error: { code: -32004, message: "cannot be cancelled" } })],
+      ["does not confirm it", () => json(task("working"))],
+    ])("keeps the turn running when the agent %s", async (_, answer) => {
+      const stream = live(status("working"))
+      const { fetchImpl } = agent(true, {
+        "message/stream": [stream.response],
+        "tasks/cancel": [answer],
+      })
+      const { a, session, events, done } = await run(fetchImpl)
+      await settled()
+      await a.cancel(session.id).catch(() => undefined)
+      await settled()
+      expect(ends(events)).toEqual([])
+      expect(a.getSession(session.id)?.status).toBe("executing")
+      stream.say(status("completed", "finished anyway"))
+      await done
+      expect(texts(events)).toEqual(["finished anyway"])
+      expect(ends(events)).toEqual([expect.objectContaining({ type: "done", success: true })])
+    })
+
+    it("takes a refusal as the end of a task that had already finished", async () => {
+      const stream = live(status("working"))
+      const { fetchImpl } = agent(true, {
+        "message/stream": [stream.response],
+        "tasks/cancel": [json({ error: { code: -32002, message: "not cancelable" } })],
+        "tasks/get": [json(task("completed", "just made it"))],
+      })
+      const { a, session, events, done } = await run(fetchImpl)
+      await settled()
+      await a.cancel(session.id)
+      await done
+      expect(texts(events)).toEqual(["just made it"])
+      expect(ends(events)).toEqual([expect.objectContaining({ type: "done", success: true })])
+    })
+
+    it("cancels a task as soon as the agent names it when the stop came earlier", async () => {
+      const stream = live()
+      const { fetchImpl, calls } = agent(true, {
+        "message/stream": [stream.response],
+        "tasks/cancel": [json(task("canceled"))],
+      })
+      const { a, session, events, done } = await run(fetchImpl)
+      await settled()
+      await a.cancel(session.id)
+      expect(calls).toEqual(["message/stream"])
+      stream.say(status("working"))
+      await done
+      expect(calls).toEqual(["message/stream", "tasks/cancel"])
+      expect(ends(events)).toEqual([
+        expect.objectContaining({ type: "done", success: false, stopReason: "cancelled" }),
+      ])
+    })
+
+    it("asks the agent once when the owner's signal and a cancel come together", async () => {
+      const stream = live(status("working"))
+      const { fetchImpl, calls } = agent(true, {
+        "message/stream": [stream.response],
+        "tasks/cancel": [json(task("canceled"))],
+      })
+      const owner = new AbortController()
+      const { a, session, events, done } = await run(fetchImpl, owner.signal)
+      await settled()
+      owner.abort()
+      await Promise.all([a.cancel(session.id), done])
+      expect(calls).toEqual(["message/stream", "tasks/cancel"])
+      expect(events.some((e) => e.type === "error")).toBe(false)
+      expect(ends(events)).toEqual([
+        expect.objectContaining({ type: "done", success: false, stopReason: "cancelled" }),
+      ])
+    })
+
+    it("tells its owner when the task it stopped waiting for may still run", async () => {
+      const stream = live(status("working"))
+      const { fetchImpl } = agent(true, {
+        "message/stream": [stream.response],
+        "tasks/cancel": [json({ error: { code: -32004, message: "cannot be cancelled" } })],
+      })
+      const owner = new AbortController()
+      const { events, done } = await run(fetchImpl, owner.signal)
+      await settled()
+      owner.abort()
+      await done
+      expect(events.slice(-2)).toEqual([
+        expect.objectContaining({
+          type: "error",
+          error: expect.stringMatching(/task-1 may still be running.*cannot be cancelled/),
+        }),
+        expect.objectContaining({ type: "done", success: false, stopReason: "cancelled" }),
+      ])
+    })
+  })
+
+  it("ends the turn when its session is closed", async () => {
+    const stream = live(status("working"))
+    const { fetchImpl } = agent(true, { "message/stream": [stream.response] })
+    const { a, events, done } = await run(fetchImpl)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await a.disconnect()
+    await done
+    expect(events.slice(-2)).toEqual([
+      expect.objectContaining({ type: "error", code: "turn_delivery_uncertain" }),
+      expect.objectContaining({ type: "done", success: false }),
+    ])
+  })
+
+  it("does not repeat an old question as the reply to an answer that got lost", async () => {
+    const { fetchImpl, calls } = agent(true, {
+      "message/stream": [
+        sse(status("input-required", "which one?")),
+        () => {
+          throw new TypeError("connection reset")
+        },
+        () => {
+          throw new TypeError("connection reset")
+        },
+      ],
+      "tasks/resubscribe": [
+        sse(task("input-required", "which one?")),
+        sse(task("working"), status("completed", "that one")),
+      ],
+    })
+    const { a, session, done } = await run(fetchImpl)
+    await done
+    const lost = (await collect(a.prompt(session.id, userMessage("the first")))) as unknown[]
+    expect(lost).toEqual([
+      expect.objectContaining({
+        type: "error",
+        error: expect.stringContaining("task-1 still waits for input"),
+        code: "turn_delivery_uncertain",
+      }),
+      expect.objectContaining({ type: "done", success: false }),
+    ])
+    // The task moved on, so the agent has the answer although nobody heard it say so.
+    const taken = (await collect(
+      a.prompt(session.id, userMessage("the first"))
+    )) as unknown as Array<Record<string, unknown>>
+    expect(texts(taken)).toEqual(["that one"])
+    expect(taken.at(-1)).toMatchObject({ type: "done", success: true })
+    expect(calls.filter((m) => m === "message/stream")).toHaveLength(3)
+  })
+
+  it("stops naming a task the agent has forgotten", async () => {
+    const { fetchImpl } = agent(false, {
+      "message/send": [
+        json(task("input-required")),
+        json({ error: { code: -32001, message: "Task not found" } }),
+        json(task("completed", "fresh")),
+      ],
+    })
+    const { a, session, done } = await run(fetchImpl)
+    await done
+    const refused = (await collect(a.prompt(session.id, userMessage("answer")))) as Array<{
+      type: string
+    }>
+    expect(refused.map((e) => e.type)).toEqual(["error", "done"])
+    await collect(a.prompt(session.id, userMessage("again")))
+    const last = JSON.parse(String(fetchImpl.mock.lastCall?.[1]?.body)).params.message
+    expect(last).not.toHaveProperty("taskId")
+    expect(last.contextId).toBe("ctx-1")
   })
 
   it("does not wait for ever on a request that never answers", async () => {
@@ -1631,12 +1948,14 @@ describe("A2aClientAdapter — following a task to its end", () => {
     const { fetchImpl } = agent(false, {
       "message/send": [json(task("working"))],
       "tasks/get": [json(task("working"))],
+      "tasks/cancel": [json(task("canceled"))],
     })
     const controller = new AbortController()
     const { events, done } = await run(fetchImpl, controller.signal)
     await jest.advanceTimersByTimeAsync(0)
     controller.abort()
     await done
+    expect(events.some((e) => e.type === "error")).toBe(false)
     expect(events.at(-1)).toMatchObject({ type: "done", success: false, stopReason: "cancelled" })
   })
 
@@ -1856,7 +2175,7 @@ describe("A2aClientAdapter — sessions across processes", () => {
     expect(await a.canResumeSession(session.id)).toBe(true)
   })
 
-  it("surfaces offline-completed artifacts on resumeSession and once on the next turn without targeting the terminal task (ADV06)", async () => {
+  it("hands an offline-completed task to the session's watcher as its own turn, not to the next answer (ADV06)", async () => {
     const { store, rows } = memoryStore()
     const sessionId = await firstProcess(store)
     const completed = taskResult("completed")
@@ -1893,26 +2212,42 @@ describe("A2aClientAdapter — sessions across processes", () => {
     })
     expect(rows.get(sessionId)?.taskId).toBeUndefined()
 
-    const firstTurnEvents = await collect(next.prompt(sessionId, userMessage("Follow up")))
-    expect(firstTurnEvents).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: "artifact_update",
-          artifactId: "task-1:finished-offline",
-          blocks: [{ type: "text", text: "OFFLINE_RESULT_FIXTURE" }],
-        }),
-      ])
+    // A watcher that left before anything was handed over took nothing with it.
+    next.subscribeSessionEvents(sessionId, () => {
+      throw new Error("not subscribed")
+    })()
+    const watched: unknown[] = []
+    next.subscribeSessionEvents(sessionId, (event) => watched.push(event))
+    expect(watched).toEqual([])
+    const firstTurn = await next.execute(sessionId, userMessage("Follow up"))
+    expect(firstTurn).toMatchObject({ success: true, finalResponse: "completed" })
+    expect(firstTurn.messages.flatMap((message) => message.content)).not.toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining("OFFLINE_RESULT_FIXTURE") })
     )
+    expect(watched).toEqual([
+      expect.objectContaining({ type: "session_start", sessionId }),
+      expect.objectContaining({
+        type: "message_delta",
+        sessionId,
+        delta: { type: "text", text: "completed" },
+      }),
+      expect.objectContaining({
+        type: "artifact_update",
+        sessionId,
+        artifactId: "task-1:finished-offline",
+        blocks: [{ type: "text", text: "OFFLINE_RESULT_FIXTURE" }],
+      }),
+      expect.objectContaining({ type: "done", sessionId, success: true }),
+    ])
     expect(sentMessage(sent, 1).taskId).toBeUndefined()
     expect(sentMessage(sent, 1).contextId).toBe("ctx-1")
 
-    // Recovered events are drained once and not duplicated on subsequent turns.
-    const secondTurnEvents = await collect(next.prompt(sessionId, userMessage("Another turn")))
-    expect(
-      secondTurnEvents.some(
-        (ev) => ev.type === "artifact_update" && ev.artifactId === "task-1:finished-offline"
-      )
-    ).toBe(false)
+    // It is handed over once.
+    const again = jest.fn()
+    next.subscribeSessionEvents(sessionId, again)
+    const second = await next.execute(sessionId, userMessage("Another turn"))
+    expect(second.finalResponse).toBe("completed")
+    expect(again).not.toHaveBeenCalled()
 
     // Offline failed task exposes error in metadata.recoveredTask without poisoning the next turn's stream.
     const { store: failStore } = memoryStore()

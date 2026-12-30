@@ -9,12 +9,7 @@ import type {
   ExternalAgentResult,
   AcpPermissionResponse,
 } from "@cognia/agent-contracts/external-agent"
-import {
-  BaseProtocolAdapter,
-  createTurnUsageTracker,
-  foldUsageUpdate,
-  mergeTurnUsage,
-} from "./base-adapter"
+import { BaseProtocolAdapter } from "./base-adapter"
 
 class TestAdapter extends BaseProtocolAdapter {
   readonly protocol = "test"
@@ -553,6 +548,39 @@ describe("BaseProtocolAdapter.execute", () => {
     })
     expect(result.success).toBe(true)
     expect(result.finalResponse).toBe("recovered answer")
+    expect(result.error).toBeUndefined()
+  })
+
+  it("keeps the reply and tools of a turn that never reported its end", async () => {
+    const a = new TestAdapter()
+    a.events = [
+      { type: "tool_use_start", toolUseId: "t1", toolName: "write", timestamp: new Date() },
+      { type: "tool_result", toolUseId: "t1", result: "ok", timestamp: new Date() },
+      { type: "message_delta", delta: { type: "text", text: "half" }, timestamp: new Date() },
+    ] as ExternalAgentEvent[]
+    const s = await a.createSession()
+    const message: ExternalAgentMessage = {
+      id: "m",
+      role: "user",
+      content: [{ type: "text", text: "x" }],
+      timestamp: new Date(),
+    }
+    const ended = await a.execute(s.id, message)
+    expect(ended).toMatchObject({
+      success: false,
+      errorCode: "turn_incomplete",
+      finalResponse: "half",
+      toolCalls: [{ id: "t1", status: "completed" }],
+    })
+
+    a.throwAfterEvents = true
+    const broken = await a.execute(s.id, message)
+    expect(broken).toMatchObject({
+      success: false,
+      error: "stream broken mid-turn",
+      finalResponse: "half",
+    })
+    expect(broken.messages.at(-1)?.role).toBe("assistant")
   })
 
   it("captures tokenUsage from the done event", async () => {
@@ -789,251 +817,6 @@ describe("turn usage folding", () => {
     const result = await adapter.execute("s1", message)
     expect(result.success).toBe(false)
     expect(result.tokenUsage).toMatchObject({ promptTokens: 30, completionTokens: 5 })
-  })
-})
-
-describe("createTurnUsageTracker", () => {
-  const at = new Date()
-  it("says when the turn's figure changed and lets `done` settle it", () => {
-    const usage = createTurnUsageTracker()
-    expect(
-      usage.observe({
-        type: "message_delta",
-        sessionId: "s",
-        timestamp: at,
-        delta: { type: "text", text: "x" },
-      } as ExternalAgentEvent)
-    ).toBe(false)
-    expect(usage.current()).toBeUndefined()
-    expect(
-      usage.observe({
-        type: "message_end",
-        sessionId: "s",
-        timestamp: at,
-        messageId: "m",
-        tokenUsage: { promptTokens: 4, completionTokens: 1, totalTokens: 5 },
-      })
-    ).toBe(true)
-    expect(usage.current()?.totalTokens).toBe(5)
-    expect(usage.observe({ type: "done", sessionId: "s", timestamp: at, success: true })).toBe(
-      false
-    )
-    expect(
-      usage.observe({
-        type: "done",
-        sessionId: "s",
-        timestamp: at,
-        success: true,
-        tokenUsage: { promptTokens: 9, completionTokens: 2, totalTokens: 11 },
-      })
-    ).toBe(true)
-    expect(usage.current()).toMatchObject({ promptTokens: 9, completionTokens: 2, totalTokens: 11 })
-  })
-})
-
-describe("foldUsageUpdate", () => {
-  it("records occupancy without inventing a prompt/completion split", () => {
-    const folded = foldUsageUpdate(undefined, { used: 30, size: 1000 })
-    expect(folded).toEqual({
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 30,
-      contextTokens: 30,
-      modelContextWindow: 1000,
-    })
-  })
-
-  it("never overwrites a real breakdown with an occupancy figure", () => {
-    // `used` is context occupancy, not the turn's tokens. Letting it win would
-    // silently halve a caller's accounting on any agent that sends both.
-    const folded = foldUsageUpdate(
-      { promptTokens: 900, completionTokens: 100, totalTokens: 1000 },
-      { used: 30, size: 1000 }
-    )
-    expect(folded.totalTokens).toBe(1000)
-    expect(folded.contextTokens).toBe(30)
-  })
-
-  it("omits a zero window rather than claiming the model has none", () => {
-    expect(foldUsageUpdate(undefined, { used: 5, size: 0 })).not.toHaveProperty(
-      "modelContextWindow"
-    )
-  })
-
-  it("ignores a null cost", () => {
-    expect(foldUsageUpdate(undefined, { used: 5, size: 10, cost: null })).not.toHaveProperty(
-      "providerCost"
-    )
-  })
-
-  it("folds a carried token breakdown over the occupancy figure", () => {
-    // Devin's usage_update carries a turn-relative `tokenUsage` alongside the
-    // context occupancy. The breakdown wins the split fields; `used` stays the
-    // context reading.
-    const folded = foldUsageUpdate(undefined, {
-      used: 30,
-      size: 1000,
-      tokenUsage: {
-        promptTokens: 90,
-        completionTokens: 10,
-        totalTokens: 100,
-        reasoningTokens: 4,
-        cacheReadTokens: 6,
-      },
-    })
-    expect(folded).toEqual({
-      promptTokens: 90,
-      completionTokens: 10,
-      totalTokens: 100,
-      reasoningTokens: 4,
-      cacheReadTokens: 6,
-      contextTokens: 30,
-      modelContextWindow: 1000,
-    })
-  })
-
-  it("replaces, not sums, a token breakdown on a later usage_update", () => {
-    // Each observation is cumulative-within-the-turn: the latest figure is the
-    // whole spend so far, not another increment.
-    const first = foldUsageUpdate(undefined, {
-      used: 10,
-      size: 1000,
-      tokenUsage: { promptTokens: 5, completionTokens: 2, totalTokens: 7 },
-    })
-    const second = foldUsageUpdate(first, {
-      used: 12,
-      size: 1000,
-      tokenUsage: { promptTokens: 6, completionTokens: 4, totalTokens: 10 },
-    })
-    expect(second).toMatchObject({
-      promptTokens: 6,
-      completionTokens: 4,
-      totalTokens: 10,
-      contextTokens: 12,
-    })
-  })
-
-  it("keeps a prior breakdown when a later update carries none", () => {
-    const first = foldUsageUpdate(undefined, {
-      used: 10,
-      size: 1000,
-      tokenUsage: { promptTokens: 5, completionTokens: 2, totalTokens: 7 },
-    })
-    const second = foldUsageUpdate(first, { used: 12, size: 1000 })
-    expect(second).toMatchObject({ promptTokens: 5, completionTokens: 2, totalTokens: 7 })
-  })
-
-  it("folds a live per-turn provider cost over the cumulative standard field", () => {
-    const folded = foldUsageUpdate(undefined, {
-      used: 10,
-      size: 1000,
-      tokenUsage: {
-        promptTokens: 5,
-        completionTokens: 2,
-        totalTokens: 7,
-        providerCost: { amount: 1.6, currency: "ACU" },
-      },
-    })
-    expect(folded).toMatchObject({ providerCost: { amount: 1.6, currency: "ACU" } })
-
-    // `event.cost` is cumulative across the session; the per-turn delta the
-    // vendor tokenUsage carries is what turn accounting needs.
-    const withStandard = foldUsageUpdate(undefined, {
-      used: 10,
-      size: 1000,
-      cost: { amount: 9.9, currency: "ACU" },
-      tokenUsage: {
-        promptTokens: 5,
-        completionTokens: 2,
-        totalTokens: 7,
-        providerCost: { amount: 1.6, currency: "ACU" },
-      },
-    })
-    expect(withStandard).toMatchObject({ providerCost: { amount: 1.6, currency: "ACU" } })
-  })
-
-  it("keeps session_context occupancy and cumulative cost out of turn tokens and spend", () => {
-    const folded = foldUsageUpdate(undefined, {
-      used: 5000,
-      size: 128000,
-      cost: { amount: 0.42, currency: "USD" },
-      usageScope: "session_context",
-    })
-    expect(folded).toEqual({
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 0,
-      contextTokens: 5000,
-      modelContextWindow: 128000,
-    })
-    expect(folded.providerCost).toBeUndefined()
-
-    const tracker = createTurnUsageTracker()
-    const changed = tracker.observe({
-      type: "usage_update",
-      sessionId: "s1",
-      timestamp: new Date(),
-      used: 5000,
-      size: 128000,
-      cost: { amount: 0.42, currency: "USD" },
-      usageScope: "session_context",
-    })
-    expect(changed).toBe(false)
-    // With only occupancy + cumulative cost and no turn usage, turn spend stays unknown.
-    expect(tracker.current()).toBeUndefined()
-
-    // Once real turn usage arrives on done, occupancy attaches without leaking cumulative cost.
-    tracker.observe({
-      type: "done",
-      sessionId: "s1",
-      timestamp: new Date(),
-      success: true,
-      tokenUsage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 },
-    })
-    expect(tracker.current()).toEqual({
-      promptTokens: 10,
-      completionTokens: 2,
-      totalTokens: 12,
-      contextTokens: 5000,
-      modelContextWindow: 128000,
-    })
-  })
-})
-
-describe("mergeTurnUsage", () => {
-  const final = { promptTokens: 7, completionTokens: 3, totalTokens: 10 }
-
-  it("returns whichever one exists", () => {
-    expect(mergeTurnUsage(final, undefined)).toBe(final)
-    expect(mergeTurnUsage(undefined, final)).toBe(final)
-    expect(mergeTurnUsage(undefined, undefined)).toBeUndefined()
-  })
-
-  it("does not let a streamed partial dilute a final breakdown", () => {
-    const merged = mergeTurnUsage(final, {
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 30,
-      contextTokens: 30,
-    })
-    expect(merged).toMatchObject({ promptTokens: 7, completionTokens: 3, totalTokens: 10 })
-  })
-
-  it("carries forward only what the final figure structurally cannot hold", () => {
-    const merged = mergeTurnUsage(final, {
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 0,
-      contextTokens: 30,
-      modelContextWindow: 900,
-      providerCost: { amount: 1.5 },
-    })
-    expect(merged).toMatchObject({
-      totalTokens: 10,
-      contextTokens: 30,
-      modelContextWindow: 900,
-      providerCost: { amount: 1.5 },
-    })
   })
 })
 

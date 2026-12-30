@@ -25,11 +25,7 @@ export type {
   SessionCreateOptions,
   SessionListOptions,
 } from "@cognia/agent-contracts/adapter"
-export {
-  BaseProtocolAdapter,
-  foldUsageUpdate,
-  mergeTurnUsage,
-} from "@cognia/agent-runtime-kit/base-adapter"
+export { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
 
 /**
  * Registry for protocol adapters

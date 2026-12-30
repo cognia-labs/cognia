@@ -8,6 +8,7 @@
  */
 
 import { contentBlocksText, externalContentFromBlock } from "./content-blocks"
+import { createTurnAccumulator } from "./turn-accumulator"
 import type {
   ExternalAgentAdapterCore,
   SessionCreateOptions,
@@ -16,7 +17,6 @@ import type {
 import type {
   AcpAvailableCommand,
   AcpCapabilities,
-  AcpContentBlock,
   AcpElicitationResponse,
   AcpPermissionResponse,
   AcpToolInfo,
@@ -27,7 +27,6 @@ import type {
   ExternalAgentMessage,
   ExternalAgentResult,
   ExternalAgentSession,
-  ExternalAgentTokenUsage,
 } from "@cognia/agent-contracts/external-agent"
 import {
   resolveCommandCompactionCapability,
@@ -37,158 +36,6 @@ import {
   type ExternalAgentProviderUndoCapability,
   type ExternalAgentSessionInputQueue,
 } from "@cognia/agent-contracts/session-operations"
-
-/**
- * Fold a context-window `usage_update` into the running usage.
- *
- * The protocol reports OCCUPANCY (`used` / `size`) and a cumulative cost, not a
- * prompt/completion split — see `canonical-contract.ts`. So `used` becomes
- * `contextTokens`, `size` becomes the window, and `totalTokens` is only filled
- * when nothing better has arrived: overwriting a real breakdown with an
- * occupancy figure would silently halve a caller's token accounting.
- *
- * Agents that DO report accounting (Devin's `cognition.ai/*` usage meta) attach
- * a turn-relative `tokenUsage` — those figures win outright: each observation
- * is cumulative-within-the-turn, so the latest replaces rather than sums.
- */
-export function foldUsageUpdate(
-  current: ExternalAgentTokenUsage | undefined,
-  event: {
-    used: number
-    size: number
-    cost?: { amount: number; currency: string } | null
-    usageScope?: "session_context"
-    tokenUsage?: ExternalAgentTokenUsage
-  }
-): ExternalAgentTokenUsage {
-  const base: ExternalAgentTokenUsage = current ?? {
-    promptTokens: 0,
-    completionTokens: 0,
-    totalTokens: 0,
-  }
-  const live = event.tokenUsage
-  const sessionContextOnly = event.usageScope === "session_context"
-  const totalTokens = live?.totalTokens ?? base.totalTokens
-  return {
-    ...base,
-    promptTokens: live?.promptTokens ?? base.promptTokens,
-    completionTokens: live?.completionTokens ?? base.completionTokens,
-    totalTokens: !sessionContextOnly && totalTokens === 0 ? event.used : totalTokens,
-    ...(live?.reasoningTokens === undefined ? {} : { reasoningTokens: live.reasoningTokens }),
-    ...(live?.cacheReadTokens === undefined ? {} : { cacheReadTokens: live.cacheReadTokens }),
-    ...(live?.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: live.cacheWriteTokens }),
-    contextTokens: event.used,
-    ...(event.size > 0 ? { modelContextWindow: event.size } : {}),
-    // `event.cost` is the CUMULATIVE session figure; a per-turn delta carried
-    // by the vendor tokenUsage wins over it for turn accounting. When the
-    // producer marks `usageScope: "session_context"`, cumulative session cost
-    // stays out of turn spend altogether.
-    ...(!sessionContextOnly && event.cost
-      ? { providerCost: { amount: event.cost.amount, currency: event.cost.currency } }
-      : {}),
-    ...(live?.providerCost === undefined ? {} : { providerCost: live.providerCost }),
-  }
-}
-
-/**
- * The turn's usage: the terminal figure when there is one, otherwise the last
- * streamed one.
- *
- * Not a deep merge. When `done` reports usage it is the adapter's final,
- * authoritative accounting and must not be diluted by an earlier partial —
- * except for the two fields `done` structurally cannot carry on some adapters
- * (the live context window, and a provider-reported cost that only ever
- * arrives on a `usage_update`), which are carried forward when the final
- * figure is silent about them.
- */
-export function mergeTurnUsage(
-  final: ExternalAgentTokenUsage | undefined,
-  streamed: ExternalAgentTokenUsage | undefined
-): ExternalAgentTokenUsage | undefined {
-  if (!final) return streamed
-  if (!streamed) return final
-  return {
-    ...final,
-    ...(final.contextTokens === undefined && streamed.contextTokens !== undefined
-      ? { contextTokens: streamed.contextTokens }
-      : {}),
-    ...(final.modelContextWindow === undefined && streamed.modelContextWindow !== undefined
-      ? { modelContextWindow: streamed.modelContextWindow }
-      : {}),
-    ...(final.providerCost === undefined && streamed.providerCost !== undefined
-      ? { providerCost: streamed.providerCost }
-      : {}),
-  }
-}
-
-/**
- * One turn's token usage, read from its events the same way everywhere: the
- * host's collect-all `execute()`, the external manager's streaming path and a
- * run budget all settle on {@link TurnUsageTracker.current}.
- *
- * `usage_update` and `message_end` are the running figure, `done` the
- * authoritative final one; {@link mergeTurnUsage} combines them.
- */
-export interface TurnUsageTracker {
-  /** Fold one event in. True when the turn's figure changed. */
-  observe(event: ExternalAgentEvent): boolean
-  current(): ExternalAgentTokenUsage | undefined
-}
-
-export function createTurnUsageTracker(): TurnUsageTracker {
-  let finalUsage: ExternalAgentTokenUsage | undefined
-  let streamedUsage: ExternalAgentTokenUsage | undefined
-  let sessionContext: { contextTokens: number; modelContextWindow?: number } | undefined
-  return {
-    observe(event) {
-      switch (event.type) {
-        case "usage_update":
-          if (event.usageScope === "session_context" && !event.tokenUsage) {
-            // Occupancy & cumulative session cost stay in the session gauge and
-            // must not fabricate turn token or cost spend.
-            sessionContext = {
-              contextTokens: event.used,
-              ...(event.size > 0 ? { modelContextWindow: event.size } : {}),
-            }
-            return false
-          }
-          // A context-window report. It carries occupancy rather than a
-          // prompt/completion split, so it can only FILL what nothing else
-          // has said — never overwrite a real breakdown with zeros.
-          streamedUsage = foldUsageUpdate(streamedUsage, event)
-          return true
-        case "message_end":
-          // Folded, not assigned. `message_end` carries a prompt/completion
-          // breakdown and, on several adapters, nothing else — so replacing
-          // outright discards the live context window and the provider cost a
-          // preceding `usage_update` had already established.
-          if (!event.tokenUsage) return false
-          streamedUsage = mergeTurnUsage(event.tokenUsage, streamedUsage)
-          return true
-        case "done":
-          if (!event.tokenUsage) return false
-          finalUsage = event.tokenUsage
-          return true
-        default:
-          return false
-      }
-    },
-    current() {
-      const resolved = mergeTurnUsage(finalUsage, streamedUsage)
-      if (!resolved || !sessionContext) return resolved
-      return {
-        ...resolved,
-        ...(resolved.contextTokens === undefined
-          ? { contextTokens: sessionContext.contextTokens }
-          : {}),
-        ...(resolved.modelContextWindow === undefined &&
-        sessionContext.modelContextWindow !== undefined
-          ? { modelContextWindow: sessionContext.modelContextWindow }
-          : {}),
-      }
-    },
-  }
-}
 
 /**
  * Base class for protocol adapters providing common functionality.
@@ -330,90 +177,41 @@ export abstract class BaseProtocolAdapter
     options?: ExternalAgentExecutionOptions
   ): Promise<ExternalAgentResult> {
     const startTime = Date.now()
-    const messages: ExternalAgentMessage[] = [message]
     const steps: ExternalAgentResult["steps"] = []
-    const toolCalls: ExternalAgentResult["toolCalls"] = []
-
-    let currentText = ""
-    let currentThinking = ""
-    const contentBlocks: AcpContentBlock[] = []
-    const artifacts = new Map<string, AcpContentBlock[]>()
-    let success = true
-    let error: string | undefined
-    let errorCode: string | undefined
-    let stopReason: import("@cognia/agent-contracts/external-agent").AcpStopReason | undefined
-    let taskPause:
-      import("@cognia/agent-contracts/external-agent").ExternalAgentTaskPause | undefined
-    // Reading only `done` (which is what this used to do) meant every adapter
-    // that reports usage mid-stream and settles without repeating it —
-    // OpenCode, and any ACP agent that sends `usage_update` — returned a
-    // result with no usage at all, while the events the caller had just seen
-    // carried it.
-    const usage = createTurnUsageTracker()
+    const turn = createTurnAccumulator()
+    // The reply as far as it got: a turn that fails half-way keeps its text.
+    const collected = () => {
+      const media = turn.mediaBlocks()
+      const messages: ExternalAgentMessage[] = [message]
+      if (turn.text || turn.thinking || media.length) {
+        messages.push({
+          id: this.generateMessageId(),
+          role: "assistant",
+          content: [
+            ...(turn.thinking ? [{ type: "thinking" as const, thinking: turn.thinking }] : []),
+            ...(turn.text ? [{ type: "text" as const, text: turn.text }] : []),
+            ...media.map(externalContentFromBlock),
+          ],
+          timestamp: new Date(),
+        })
+      }
+      return {
+        sessionId,
+        finalResponse: turn.text + contentBlocksText(media),
+        messages,
+        steps,
+        toolCalls: turn.toolCalls(),
+        duration: Date.now() - startTime,
+      }
+    }
 
     try {
       for await (const event of this.prompt(sessionId, message, options)) {
         // Call event callback if provided
         options?.onEvent?.(event)
-        usage.observe(event)
+        turn.observe(event)
 
         switch (event.type) {
-          case "artifact_update":
-            artifacts.set(event.artifactId, event.blocks)
-            break
-          case "content_block_start":
-          case "content_block_delta":
-            if (event.role === "user") break
-            if (event.channel === "thought") {
-              if (event.block.type === "text") currentThinking += event.block.text
-              break
-            }
-            if (event.block.type === "text") {
-              currentText += event.block.text
-            } else {
-              contentBlocks.push(event.block)
-            }
-            break
-          case "message_delta":
-            if (event.delta.type === "text") {
-              currentText += event.delta.text
-            } else if (event.delta.type === "thinking") {
-              currentThinking += event.delta.text
-            }
-            break
-
-          case "tool_use_start":
-            toolCalls.push({
-              id: event.toolUseId,
-              name: event.toolName,
-              input: {},
-              status: "pending",
-            })
-            break
-
-          case "tool_use_end":
-            {
-              const toolCall = toolCalls.find((tc) => tc.id === event.toolUseId)
-              if (toolCall) {
-                toolCall.input = event.input
-              }
-            }
-            break
-
-          case "tool_result":
-            {
-              const toolCall = toolCalls.find((tc) => tc.id === event.toolUseId)
-              if (toolCall) {
-                toolCall.result = event.result
-                toolCall.status = event.isError ? "error" : "completed"
-                if (event.isError) {
-                  toolCall.error =
-                    typeof event.result === "string" ? event.result : JSON.stringify(event.result)
-                }
-              }
-            }
-            break
-
           case "permission_request":
             if (options?.onPermissionRequest) {
               const response = await options.onPermissionRequest(event.request)
@@ -435,72 +233,14 @@ export abstract class BaseProtocolAdapter
           case "progress":
             options?.onProgress?.(event.progress, event.message)
             break
-
-          case "error":
-            success = false
-            error = event.error
-            if (event.code) errorCode = event.code
-            break
-
-          case "done":
-            if (event.stopReason) stopReason = event.stopReason
-            if (event.taskPause) taskPause = event.taskPause
-            // A `done` frame cannot un-say a refusal the agent already
-            // reported and never answered. Pi settles EVERY turn with
-            // `agent_settled` -> `done{success: true}`, including one whose
-            // `message_end` carried `stopReason: "error"` (an insufficient
-            // balance, a model outside the plan). Taking `done` at its word
-            // there overwrote the failure and returned a successful turn with
-            // an empty `finalResponse`, so the CLI printed nothing at all and
-            // exited 0, and a headless `run` reported no error to report.
-            //
-            // Narrow on purpose: only a turn that produced NO assistant text
-            // is downgraded. An agent that hits a recoverable error, retries
-            // and then answers still settles as the success it is.
-            success =
-              event.success &&
-              !(
-                error !== undefined &&
-                currentText === "" &&
-                contentBlocks.length === 0 &&
-                ![...artifacts.values()].some((blocks) => blocks.length > 0)
-              )
-            break
         }
       }
 
-      const mediaBlocks = [...contentBlocks, ...[...artifacts.values()].flat()]
-      // Build final response message, retaining binary bodies and replacements.
-      if (currentText || currentThinking || mediaBlocks.length) {
-        messages.push({
-          id: this.generateMessageId(),
-          role: "assistant",
-          content: [
-            ...(currentThinking ? [{ type: "thinking" as const, thinking: currentThinking }] : []),
-            ...(currentText ? [{ type: "text" as const, text: currentText }] : []),
-            ...mediaBlocks.map(externalContentFromBlock),
-          ],
-          timestamp: new Date(),
-        })
-      }
-
-      return {
-        success,
-        sessionId,
-        finalResponse: currentText + contentBlocksText(mediaBlocks),
-        messages,
-        steps,
-        toolCalls,
-        duration: Date.now() - startTime,
-        tokenUsage: usage.current(),
-        error,
-        ...(errorCode ? { errorCode } : {}),
-        ...(stopReason ? { stopReason } : {}),
-        ...(taskPause ? { taskPause } : {}),
-      }
+      const { status: _status, success, error, ...outcome } = turn.outcome()
+      return { ...collected(), success, tokenUsage: turn.usage(), error, ...outcome }
     } catch (err) {
       // A turn that throws mid-stream has still spent what it reported.
-      const spent = usage.current()
+      const spent = turn.usage()
       const caughtErrorCode =
         err &&
         typeof err === "object" &&
@@ -508,13 +248,8 @@ export abstract class BaseProtocolAdapter
           ? (err as { errorCode: string }).errorCode
           : undefined
       return {
+        ...collected(),
         success: false,
-        sessionId,
-        finalResponse: "",
-        messages,
-        steps,
-        toolCalls,
-        duration: Date.now() - startTime,
         ...(spent ? { tokenUsage: spent } : {}),
         error: err instanceof Error ? err.message : String(err),
         ...(caughtErrorCode ? { errorCode: caughtErrorCode } : {}),

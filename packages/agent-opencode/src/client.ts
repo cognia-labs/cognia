@@ -22,7 +22,6 @@ import type {
   Permission as OcPermission,
   SessionStatus as OcSessionStatus,
   TextPart as OcTextPart,
-  ToolPart as OcToolPart,
   ReasoningPart as OcReasoningPart,
   Pty as OcPty,
 } from "@opencode-ai/sdk/client"
@@ -36,6 +35,7 @@ import type {
 } from "@cognia/agent-contracts/host"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
+import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 import { OPENCODE_SERVER_EXECUTION_SEMANTICS, OPENCODE_SERVER_PROTOCOL } from "./manifest"
 import { isExternalAgentAlreadyRunningError } from "@cognia/agent-runtime-kit/spawn-reclaim"
 import {
@@ -101,6 +101,12 @@ function isAsyncPromptUnsupported(error: unknown): boolean {
   if (status === 404 || status === 405 || status === 501) return true
   const message = error instanceof Error ? error.message : String(error)
   return /\b(?:async\s+not\s+supported|not\s+implemented|method\s+not\s+allowed)\b/i.test(message)
+}
+
+/** The server answered and refused, so the prompt was not taken. */
+function isRefusal(error: unknown): boolean {
+  const status = (error as { status?: unknown } | undefined)?.status
+  return typeof status === "number" && status < 500
 }
 
 function formatOpenCodeError(error: unknown, fallback = "Unknown error"): string {
@@ -284,15 +290,69 @@ class SessionEventQueue {
     if (this.failure) throw this.failure
   }
 }
+
+/** How long OpenCode has, after an error, to start the run of a prompt it took. */
+const RUN_START_GRACE_MS = 5_000
+
+/**
+ * Notices a prompt whose run never starts. OpenCode reports a failure before
+ * the run with `session.error` alone: the session was never busy, so it never
+ * goes idle either. It reports a file it cannot read the same way and starts
+ * the run all the same, so the error by itself does not end the turn.
+ */
+class RunStartWatch {
+  private started = false
+  private timer?: ReturnType<typeof setTimeout>
+  constructor(private readonly neverStarted: () => void) {}
+  /** `current` is false for the messages of a turn that has ended. */
+  observe(event: OcEvent, current: boolean) {
+    if (this.started) return
+    if (sessionActivity(event).running) {
+      this.started = true
+      this.stop()
+    } else if (event.type === "message.updated" && current) {
+      this.stop()
+    } else if (event.type === "session.error") {
+      this.stop()
+      this.timer = setTimeout(this.neverStarted, RUN_START_GRACE_MS)
+    }
+  }
+  stop() {
+    clearTimeout(this.timer)
+  }
+}
 interface SessionSubscription {
   controller: AbortController
   listeners: Set<(event: ExternalAgentEvent) => void>
   ready: Promise<void>
   failure?: Error
   queue?: SessionEventQueue
+  /** Of the turn that owns `queue`. */
+  start?: RunStartWatch
   running: boolean
   discarding?: boolean
   interrupt?: Promise<unknown>
+}
+
+/** How the running turn stands, read from its messages and errors. */
+interface TurnOutcome {
+  tokenUsage?: ExternalAgentTokenUsage
+  /** The last error the assistant has not got past. */
+  error?: string
+  /** That error is the turn having been aborted. */
+  aborted?: boolean
+}
+
+/** What the event stream has said about a session's messages. */
+interface SessionMessages {
+  /** Whose each message is. `past` ones belong to a turn that has ended. */
+  owners: Map<string, "user" | "assistant" | "past">
+  /** Part events that came before the message they belong to. */
+  unowned: Map<string, OcEvent[]>
+  /** The text passed on per text or reasoning part. */
+  texts: Map<string, { type: "text" | "reasoning"; text: string }>
+  /** How much of its call was passed on per tool part. */
+  tools: Map<string, { toolUseId: string; told: "started" | "called" | "ended" }>
 }
 
 interface PendingOpenCodeInteraction {
@@ -382,12 +442,8 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
   private sessionClients = new Map<string, OpencodeClient>()
   private abortControllers: Map<string, AbortController> = new Map()
   private sessionSystemPrompts: Map<string, string> = new Map()
-  // Latest assistant-message outcome (tokens / cost / error / finish) per
-  // session, captured from `message.updated` and folded into the turn's `done`.
-  private assistantOutcome: Map<
-    string,
-    { tokenUsage?: ExternalAgentTokenUsage; error?: string; finishReason?: string }
-  > = new Map()
+  /** Present once the assistant said, did or failed at something in the running turn. */
+  private assistantOutcome: Map<string, TurnOutcome> = new Map()
   private sessionModels: Map<string, AcpSessionModelState> = new Map()
   private sessionModelOverrides: Map<string, string> = new Map()
   private sessionConfigOptions: Map<string, AcpConfigOption[]> = new Map()
@@ -403,8 +459,7 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
   private pendingInteractions = new Map<string, PendingOpenCodeInteraction>()
   private summarizeUnsupported = false
   private subscriptions = new Map<string, SessionSubscription>()
-  /** Accumulated full text per `${sessionId}:${partId}` when a server omits incremental `delta`. */
-  private streamedPartText = new Map<string, string>()
+  private sessionMessages = new Map<string, SessionMessages>()
 
   /** Agent id of an auto-spawned `opencode serve` process, if any. */
   private spawnedServerId: string | null = null
@@ -786,7 +841,8 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
     this._sessions.clear()
     this.sessionClients.clear()
     this.pendingInteractions.clear()
-    this.streamedPartText.clear()
+    this.assistantOutcome.clear()
+    this.sessionMessages.clear()
     this.baseUrl = ""
     this.requestFetch = undefined
     this._connectionStatus = "disconnected"
@@ -915,9 +971,8 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
     this.sessionModels.delete(sessionId)
     this.sessionModelOverrides.delete(sessionId)
     this.sessionConfigOptions.delete(sessionId)
-    for (const key of this.streamedPartText.keys()) {
-      if (key.startsWith(`${sessionId}:`)) this.streamedPartText.delete(key)
-    }
+    this.assistantOutcome.delete(sessionId)
+    this.sessionMessages.delete(sessionId)
   }
 
   // ============================================================================
@@ -1106,6 +1161,38 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
 
     let asyncPromptAccepted = false
     let asyncPromptDispatched = false
+    // From then on nobody may send the prompt again on their own.
+    let serverMayHavePrompt = false
+    let neverStarted = false
+    // A file the server reads itself can fail without stopping the prompt, and
+    // whatever still delays the run may outlast the grace.
+    const runMayFollow = parts.some((part) => part.type === "file" && !part.url.startsWith("data:"))
+    const lateRunWarning = (): ExternalAgentEvent[] =>
+      runMayFollow
+        ? [
+            {
+              type: "error",
+              sessionId,
+              timestamp: new Date(),
+              error:
+                this.assistantOutcome.get(sessionId)?.error ?? "OpenCode did not start the turn",
+              code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
+              recoverable: false,
+            },
+          ]
+        : []
+    const start = new RunStartWatch(() => {
+      if (this.subscriptions.get(sessionId)?.start === start) {
+        for (const event of [
+          ...lateRunWarning(),
+          ...this.finishTurn(sessionId, { success: false }),
+        ])
+          this.publishSessionEvent(sessionId, event)
+      } else {
+        neverStarted = true
+        abortController.abort()
+      }
+    })
     try {
       const channel = this.subscriptions.get(sessionId)
       if (channel) {
@@ -1124,6 +1211,7 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
           throw new Error("OpenCode session already has an active turn")
         const queue = new SessionEventQueue()
         channel.queue = queue
+        channel.start = start
         channel.interrupt = undefined
         let submitted = false
         let completed = false
@@ -1145,6 +1233,7 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
           // A failure after this point is never replayed through synchronous prompt.
           asyncPromptAccepted = true
           submitted = true
+          serverMayHavePrompt = true
           unwrap(
             await this.getSdkClient(sessionId).session.promptAsync({
               path: { id: sessionId },
@@ -1163,6 +1252,7 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
             await interrupt()
           }
           if (channel.queue === queue) channel.queue = undefined
+          if (channel.start === start) channel.start = undefined
           if (!channel.listeners.size) this.stopSubscription(sessionId)
         }
         return
@@ -1178,6 +1268,7 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
       // Mark dispatched before sending so an ambiguous transport error / lost
       // response never replays the same turn synchronously via session.prompt.
       asyncPromptDispatched = true
+      serverMayHavePrompt = true
       unwrap(
         await this.getSdkClient(sessionId).session.promptAsync({
           path: { id: sessionId },
@@ -1188,9 +1279,16 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
       asyncPromptAccepted = true
 
       // Translate and forward the streamed events for this session.
-      yield* this.streamSessionEvents(sessionId, events, abortController.signal)
+      yield* this.streamSessionEvents(sessionId, events, abortController.signal, start)
+      // The SDK ends its stream quietly on an abort.
+      abortController.signal.throwIfAborted()
       donePayload = { success: true }
     } catch (error) {
+      if (neverStarted) {
+        yield* lateRunWarning()
+        donePayload = { success: false }
+        return
+      }
       if (abortController.signal.aborted) {
         donePayload = { success: false, stopReason: "cancelled" }
         return
@@ -1206,6 +1304,9 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
           sessionId,
           timestamp: new Date(),
           error: error instanceof Error ? error.message : String(error),
+          ...(serverMayHavePrompt && !isRefusal(error)
+            ? { code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE }
+            : {}),
           recoverable: true,
         }
         donePayload = { success: false }
@@ -1219,7 +1320,7 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
           body: promptBody,
         })
         const result = unwrap<{ info: OcMessage; parts: OcPart[] }>(resp)
-        yield* this.emitEventsFromMessage(sessionId, result)
+        yield* this.translateAnswer(sessionId, result)
         donePayload = { success: true }
       } catch (syncError) {
         yield {
@@ -1227,33 +1328,26 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
           sessionId,
           timestamp: new Date(),
           error: syncError instanceof Error ? syncError.message : String(syncError),
+          ...(isRefusal(syncError) ? {} : { code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE }),
           recoverable: false,
         }
         donePayload = { success: false }
       }
     } finally {
+      start.stop()
       clearTimeout(turnTimeout)
       options?.signal?.removeEventListener("abort", onAbort)
       // Aborting the controller tears down the SSE fetch now that the turn is
       // over (whether it completed, errored, or was cancelled).
       abortController.abort()
-      this.abortControllers.delete(sessionId)
+      // A cancelled turn gives its place up at once, so the next one may run already.
+      const current = this.abortControllers.get(sessionId)
+      const superseded = current !== undefined && current !== abortController
+      if (!superseded) this.abortControllers.delete(sessionId)
 
       if (donePayload) {
-        // Fold the assistant's token usage and any provider/output-length error
-        // captured from message.updated into the terminal done event, so a
-        // streamed turn reports usage and an errored turn is not marked success.
-        const outcome = this.assistantOutcome.get(sessionId)
-        this.assistantOutcome.delete(sessionId)
-        const success = donePayload.success && !outcome?.error
-        yield {
-          type: "done",
-          sessionId,
-          timestamp: new Date(),
-          ...donePayload,
-          success,
-          ...(outcome?.tokenUsage ? { tokenUsage: outcome.tokenUsage } : {}),
-        }
+        if (superseded) yield { type: "done", sessionId, timestamp: new Date(), ...donePayload }
+        else yield* this.finishTurn(sessionId, donePayload)
       }
     }
   }
@@ -2303,11 +2397,7 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
               (properties?.part as { sessionID?: string } | undefined)?.sessionID ??
               (event.type.startsWith("session.") ? info?.id : undefined)
             if (owner !== sessionId) continue
-            const idle =
-              event.type === "session.idle" ||
-              (event.type === "session.status" && event.properties.status.type === "idle")
-            const running =
-              event.type === "session.status" && event.properties.status.type !== "idle"
+            const { idle, running } = sessionActivity(event)
             if (running && !channel.running) {
               channel.discarding = false
               channel.running = true
@@ -2322,18 +2412,17 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
             }
             for (const translated of this.translateSdkEvent(sessionId, event))
               this.publishSessionEvent(sessionId, translated)
-            if (idle && (channel.running || channel.queue)) {
-              const outcome = this.assistantOutcome.get(sessionId)
-              this.assistantOutcome.delete(sessionId)
+            channel.start?.observe(event, this.isCurrentMessage(sessionId, event))
+            // OpenCode goes idle twice after a failed turn, and the second one
+            // may come when the next turn already waits for its first event.
+            if (
+              idle &&
+              (channel.running || (channel.queue && this.assistantOutcome.has(sessionId)))
+            ) {
               channel.running = false
               this.updateSession(sessionId, { status: "active" })
-              this.publishSessionEvent(sessionId, {
-                type: "done",
-                sessionId,
-                timestamp: new Date(),
-                success: !outcome?.error,
-                ...(outcome?.tokenUsage ? { tokenUsage: outcome.tokenUsage } : {}),
-              })
+              for (const event of this.finishTurn(sessionId, { success: true }))
+                this.publishSessionEvent(sessionId, event)
             }
           }
           if (!channel.controller.signal.aborted)
@@ -2358,12 +2447,8 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
                 recoverable: false,
               })
               if (channel.running)
-                this.publishSessionEvent(sessionId, {
-                  type: "done",
-                  sessionId,
-                  timestamp: new Date(),
-                  success: false,
-                })
+                for (const event of this.finishTurn(sessionId, { success: false }))
+                  this.publishSessionEvent(sessionId, event)
             }
             this.updateSession(sessionId, { status: "error" })
           }
@@ -2417,49 +2502,87 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
   private async *streamSessionEvents(
     sessionId: string,
     events: OcEventStream,
-    signal: AbortSignal
+    signal: AbortSignal,
+    start: RunStartWatch
   ): AsyncIterable<ExternalAgentEvent> {
-    let receivedAssistantMessage = false
+    let started = false
 
     // `event.subscribe()` yields `Event` objects directly (a `{ type, properties }`
     // discriminated union) — unlike `global.event()`, there is no `.payload`
     // wrapper. The stream is torn down by aborting the signal passed to
     // `subscribe()`, which makes this loop end.
     for await (const event of events.stream) {
-      if (signal.aborted) break
+      if (signal.aborted) return
+      yield* this.translateSdkEvent(sessionId, event)
 
-      const translated = this.translateSdkEvent(sessionId, event)
-
-      for (const evt of translated) {
-        yield evt
-
-        if (evt.type === "message_delta" || evt.type === "message_end") {
-          receivedAssistantMessage = true
-        }
-
-        if (evt.type === "done") {
-          return
-        }
-      }
-
-      // Check if session is idle after receiving assistant messages
-      if (receivedAssistantMessage && event.type === "session.status") {
-        const statusEvt = event as { properties: { sessionID: string; status: OcSessionStatus } }
-        if (statusEvt.properties.sessionID === sessionId) {
-          const status = statusEvt.properties.status
-          if (status.type === "idle") {
-            return
-          }
-        }
-      }
-
-      if (receivedAssistantMessage && event.type === "session.idle") {
-        const idleEvt = event as { properties: { sessionID: string } }
-        if (idleEvt.properties.sessionID === sessionId) {
-          return
-        }
-      }
+      const properties = (event as unknown as OpenCodeWireEvent).properties
+      const info = properties?.info as { sessionID?: string } | undefined
+      if ((properties?.sessionID ?? info?.sessionID) !== sessionId) continue
+      start.observe(event, this.isCurrentMessage(sessionId, event))
+      const { idle, running } = sessionActivity(event)
+      if (running) started = true
+      // An idle before anything of this turn is the previous turn's.
+      if (idle && (started || this.assistantOutcome.has(sessionId))) return
     }
+    if (!signal.aborted) throw new Error("OpenCode event stream ended before the turn did")
+  }
+
+  /**
+   * The turn's last events, the final one its terminal frame. OpenCode still
+   * updates a finished turn's messages (after a failure it aborts the open tool
+   * calls once it is idle already, and it prunes old output later), and none of
+   * that belongs to the turn that comes next.
+   */
+  private finishTurn(
+    sessionId: string,
+    ended: { success: boolean; stopReason?: "cancelled" }
+  ): ExternalAgentEvent[] {
+    const base = { sessionId, timestamp: new Date() }
+    const outcome = this.assistantOutcome.get(sessionId)
+    this.assistantOutcome.delete(sessionId)
+    const messages = this.messagesOf(sessionId)
+    for (const id of messages.owners.keys()) messages.owners.set(id, "past")
+    if (messages.unowned.size)
+      this.logger.debug("Dropped OpenCode parts whose message was never announced", {
+        messages: [...messages.unowned.keys()],
+      })
+    const open = [...messages.tools.values()].filter(({ told }) => told !== "ended")
+    messages.unowned.clear()
+    messages.texts.clear()
+    messages.tools.clear()
+    return [
+      ...open.map(({ toolUseId }) => ({
+        ...base,
+        type: "tool_result" as const,
+        toolUseId,
+        result: "Tool execution aborted",
+        isError: true,
+      })),
+      {
+        ...base,
+        type: "done",
+        ...ended,
+        ...(outcome?.aborted ? { stopReason: "cancelled" as const } : {}),
+        success: ended.success && !outcome?.error,
+        ...(outcome?.tokenUsage ? { tokenUsage: outcome.tokenUsage } : {}),
+      },
+    ]
+  }
+
+  private isCurrentMessage(sessionId: string, event: OcEvent): boolean {
+    return (
+      event.type === "message.updated" &&
+      this.messagesOf(sessionId).owners.get(event.properties.info.id) !== "past"
+    )
+  }
+
+  private messagesOf(sessionId: string): SessionMessages {
+    let messages = this.sessionMessages.get(sessionId)
+    if (!messages) {
+      messages = { owners: new Map(), unowned: new Map(), texts: new Map(), tools: new Map() }
+      this.sessionMessages.set(sessionId, messages)
+    }
+    return messages
   }
 
   // ============================================================================
@@ -2467,34 +2590,136 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
   // ============================================================================
 
   /**
-   * Compute incremental text for a `message.part.updated` event. Uses the
-   * server-supplied `delta` directly when present; otherwise deduplicates
-   * cumulative `fullText` updates per part ID so repeated full snapshots emit
-   * only the unseen suffix.
+   * The text of a part snapshot that was not passed on yet. Servers send the
+   * snapshots with a `delta`, after `message.part.delta` events, or alone.
    */
-  private dedupPartText(
-    sessionId: string,
-    partId: string | undefined,
-    delta: string | undefined,
-    fullText: string | undefined
+  private unseenText(
+    { texts }: SessionMessages,
+    part: OcTextPart | OcReasoningPart,
+    delta: string | undefined
   ): string | undefined {
-    const key = partId ? `${sessionId}:${partId}` : undefined
-    if (typeof delta === "string" && delta.length > 0) {
-      if (key) {
-        const next =
-          typeof fullText === "string" ? fullText : (this.streamedPartText.get(key) ?? "") + delta
-        this.streamedPartText.set(key, next)
+    const seen = texts.get(part.id)?.text ?? ""
+    const full = part.text || seen + (delta ?? "")
+    // A final snapshot may have lost the whitespace its deltas ended with.
+    if (!delta && seen && seen.startsWith(full)) return undefined
+    texts.set(part.id, { type: part.type, text: full })
+    if (delta) return delta
+    return full.startsWith(seen) ? full.slice(seen.length) : full
+  }
+
+  /**
+   * Whether a part event speaks for the assistant in the running turn. OpenCode
+   * echoes the user's own message in the same events, and only the message tells
+   * them apart, so a part that comes first waits for it.
+   */
+  private isAssistantPart(sessionId: string, messageId: string, event: OcEvent): boolean {
+    const { owners, unowned } = this.messagesOf(sessionId)
+    const owner = owners.get(messageId)
+    if (!owner) unowned.set(messageId, [...(unowned.get(messageId) ?? []), event])
+    return owner === "assistant"
+  }
+
+  private translatePart(
+    sessionId: string,
+    part: OcPart,
+    delta: string | undefined,
+    timestamp: Date
+  ): ExternalAgentEvent[] {
+    const messages = this.messagesOf(sessionId)
+    const events: ExternalAgentEvent[] = []
+    switch (part.type) {
+      case "text": {
+        const text = this.unseenText(messages, part, delta)
+        if (text)
+          events.push({
+            type: "message_delta",
+            sessionId,
+            timestamp,
+            delta: { type: "text", text },
+          })
+        break
       }
-      return delta
+      case "reasoning": {
+        const thinking = this.unseenText(messages, part, delta)
+        if (thinking) events.push({ type: "thinking", sessionId, timestamp, thinking })
+        break
+      }
+      case "tool": {
+        const { state } = part
+        const told = messages.tools.get(part.id)?.told
+        if (told === "ended") break
+        const toolUseId = part.callID ?? part.id
+        const title = readOpenCodeToolTitle(state)
+        const settled = state.status === "completed" || state.status === "error"
+        if (!told)
+          events.push({
+            type: "tool_use_start",
+            sessionId,
+            timestamp,
+            toolUseId,
+            toolName: part.tool ?? "unknown",
+            title,
+            rawInput: state.input,
+          })
+        // A pending call has no arguments yet; from `running` on they are final.
+        if (state.status !== "pending" && told !== "called")
+          events.push({
+            type: "tool_use_end",
+            sessionId,
+            timestamp,
+            toolUseId,
+            input: state.input ?? {},
+          })
+        if (state.status === "running" && told)
+          events.push({
+            type: "tool_call_update",
+            sessionId,
+            timestamp,
+            toolCallId: toolUseId,
+            status: "in_progress",
+            title,
+            rawInput: state.input,
+          })
+        if (settled)
+          events.push({
+            type: "tool_result",
+            sessionId,
+            timestamp,
+            toolUseId,
+            result: state.status === "completed" ? state.output : state.error,
+            isError: state.status === "error",
+            toolName: part.tool,
+            title,
+            rawInput: state.input,
+          })
+        messages.tools.set(part.id, {
+          toolUseId,
+          told: settled ? "ended" : state.status === "pending" ? "started" : "called",
+        })
+        break
+      }
     }
-    if (typeof fullText !== "string" || fullText.length === 0) return undefined
-    if (!key) return fullText
-    const previous = this.streamedPartText.get(key)
-    this.streamedPartText.set(key, fullText)
-    if (!previous) return fullText
-    if (fullText === previous) return undefined
-    if (fullText.startsWith(previous)) return fullText.slice(previous.length)
-    return fullText
+    this.noteProgress(sessionId, events)
+    return events
+  }
+
+  /** An assistant that answers or acts after an error has got past it. */
+  private noteProgress(sessionId: string, events: ExternalAgentEvent[]): void {
+    if (events.length === 0) return
+    const before: TurnOutcome = this.assistantOutcome.get(sessionId) ?? {}
+    const { tokenUsage, ...failure } = before
+    const recovered = events.some(
+      (event) => event.type === "message_delta" || event.type === "tool_use_start"
+    )
+    this.assistantOutcome.set(sessionId, { tokenUsage, ...(recovered ? {} : failure) })
+  }
+
+  private noteError(sessionId: string, error: string, name: unknown): void {
+    this.assistantOutcome.set(sessionId, {
+      ...this.assistantOutcome.get(sessionId),
+      error,
+      aborted: name === "MessageAbortedError",
+    })
   }
 
   /**
@@ -2512,6 +2737,8 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
     const events: ExternalAgentEvent[] = []
     const interactive = this.translateCurrentInteractionEvent(sessionId, event, now)
     if (interactive) return interactive
+    const textDelta = this.translatePartDelta(sessionId, event, now)
+    if (textDelta) return textDelta
 
     switch (event.type) {
       case "server.connected":
@@ -2531,11 +2758,15 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
 
       case "message.updated": {
         const { info } = event.properties
-        // Only process assistant messages. Parts arrive via message.part.updated;
-        // this event carries the turn-level token usage, cost, error, and finish
-        // reason that were previously dropped (so streamed turns reported no
-        // usage and silently swallowed provider/output-length errors).
+        const { owners, unowned } = this.messagesOf(sessionId)
+        if (owners.get(info.id) === "past") break
+        owners.set(info.id, info.role)
+        const held = unowned.get(info.id) ?? []
+        unowned.delete(info.id)
+        // Parts arrive via message.part.updated; an assistant message carries
+        // the turn-level token usage, cost and error.
         if (info.role !== "assistant") break
+        for (const part of held) events.push(...this.translateSdkEvent(sessionId, part))
         const assistant = info as {
           tokens?: {
             input?: number
@@ -2545,20 +2776,18 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
           }
           cost?: number
           error?: { name?: string; data?: { message?: string } }
-          finish?: string
           time?: { completed?: number }
         }
         const tokenUsage = mapOpenCodeTokens(assistant.tokens, assistant.cost)
         const errorMessage = assistant.error
           ? assistant.error.data?.message || assistant.error.name || "Assistant error"
           : undefined
-        const prev = this.assistantOutcome.get(sessionId) ?? {}
         this.assistantOutcome.set(sessionId, {
-          tokenUsage: tokenUsage ?? prev.tokenUsage,
-          error: errorMessage ?? prev.error,
-          finishReason: assistant.finish ?? prev.finishReason,
+          ...this.assistantOutcome.get(sessionId),
+          ...(tokenUsage ? { tokenUsage } : {}),
         })
         if (errorMessage) {
+          this.noteError(sessionId, errorMessage, assistant.error?.name)
           events.push({
             type: "error",
             sessionId,
@@ -2609,85 +2838,8 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
 
       case "message.part.updated": {
         const { part, delta } = event.properties
-        // Filter to parts belonging to this session
-        if (part.sessionID !== sessionId) break
-
-        switch (part.type) {
-          case "text": {
-            const textPart = part as OcTextPart
-            const text = this.dedupPartText(sessionId, textPart.id, delta, textPart.text)
-            if (text) {
-              events.push({
-                type: "message_delta",
-                sessionId,
-                timestamp: now,
-                delta: { type: "text", text },
-              })
-            }
-            break
-          }
-
-          case "reasoning": {
-            const reasoningPart = part as OcReasoningPart
-            const thinking = this.dedupPartText(
-              sessionId,
-              reasoningPart.id,
-              delta,
-              reasoningPart.text
-            )
-            if (thinking) {
-              events.push({
-                type: "thinking",
-                sessionId,
-                timestamp: now,
-                thinking,
-              })
-            }
-            break
-          }
-
-          case "tool": {
-            const toolPart = part as OcToolPart
-            const { state } = toolPart
-
-            if (state.status === "pending" || state.status === "running") {
-              events.push({
-                type: "tool_use_start",
-                sessionId,
-                timestamp: now,
-                toolUseId: toolPart.callID ?? toolPart.id,
-                toolName: toolPart.tool ?? "unknown",
-                title: readOpenCodeToolTitle(state),
-                rawInput: state.input,
-              })
-            } else if (state.status === "completed") {
-              events.push({
-                type: "tool_result",
-                sessionId,
-                timestamp: now,
-                toolUseId: toolPart.callID ?? toolPart.id,
-                result: state.output,
-                isError: false,
-                toolName: toolPart.tool,
-                title: readOpenCodeToolTitle(state),
-                rawInput: state.input,
-              })
-            } else if (state.status === "error") {
-              events.push({
-                type: "tool_result",
-                sessionId,
-                timestamp: now,
-                toolUseId: toolPart.callID ?? toolPart.id,
-                result: state.error,
-                isError: true,
-                toolName: toolPart.tool,
-                title: readOpenCodeToolTitle(state),
-                rawInput: state.input,
-              })
-            }
-            break
-          }
-        }
+        if (part.sessionID === sessionId && this.isAssistantPart(sessionId, part.messageID, event))
+          events.push(...this.translatePart(sessionId, part, delta, now))
         break
       }
 
@@ -2759,11 +2911,13 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
         const { sessionID, error } = event.properties
         if (sessionID && sessionID !== sessionId) break
 
+        const message = formatOpenCodeError(error)
+        this.noteError(sessionId, message, error?.name)
         events.push({
           type: "error",
           sessionId,
           timestamp: now,
-          error: formatOpenCodeError(error),
+          error: message,
           recoverable: true,
         })
         break
@@ -2783,6 +2937,36 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
         this.logger.debug(`Unhandled OpenCode event type: ${event.type}`)
     }
 
+    return events
+  }
+
+  /**
+   * Current servers stream text in `message.part.delta`, which the SDK's V1 types
+   * lack, and repeat it in a snapshot only when the part ends. After a failure
+   * that snapshot comes when the session is idle already.
+   */
+  private translatePartDelta(
+    sessionId: string,
+    event: OcEvent,
+    timestamp: Date
+  ): ExternalAgentEvent[] | undefined {
+    const { type, properties } = event as unknown as OpenCodeWireEvent
+    if (type !== "message.part.delta") return undefined
+    const messageId = asOpenCodeString(properties?.messageID)
+    const partId = asOpenCodeString(properties?.partID)
+    const delta = asOpenCodeString(properties?.delta)
+    if (!messageId || !partId || !delta || properties?.field !== "text") return []
+    if (!this.isAssistantPart(sessionId, messageId, event)) return []
+    // A part this adapter did not see begin arrives whole in its snapshot.
+    const part = this.messagesOf(sessionId).texts.get(partId)
+    if (!part) return []
+    part.text += delta
+    const events: ExternalAgentEvent[] = [
+      part.type === "reasoning"
+        ? { type: "thinking", sessionId, timestamp, thinking: delta }
+        : { type: "message_delta", sessionId, timestamp, delta: { type: "text", text: delta } },
+    ]
+    this.noteProgress(sessionId, events)
     return events
   }
 
@@ -2953,99 +3137,15 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
     return undefined
   }
 
-  /**
-   * Emit events from a synchronous message response
-   */
-  private *emitEventsFromMessage(
+  /** The events of an answer that came as one response instead of a stream. */
+  private *translateAnswer(
     sessionId: string,
-    message: { info: OcMessage; parts: OcPart[] }
+    { info, parts }: { info: OcMessage; parts: OcPart[] }
   ): Iterable<ExternalAgentEvent> {
-    const now = new Date()
-
-    yield {
-      type: "message_start",
-      sessionId,
-      timestamp: now,
-      messageId: message.info.id,
-      role: "assistant",
-    }
-
-    for (const part of message.parts) {
-      switch (part.type) {
-        case "text": {
-          const textPart = part as OcTextPart
-          if (textPart.text) {
-            yield {
-              type: "message_delta",
-              sessionId,
-              timestamp: now,
-              delta: { type: "text", text: textPart.text },
-            }
-          }
-          break
-        }
-
-        case "reasoning": {
-          const reasoningPart = part as OcReasoningPart
-          if (reasoningPart.text) {
-            yield {
-              type: "thinking",
-              sessionId,
-              timestamp: now,
-              thinking: reasoningPart.text,
-            }
-          }
-          break
-        }
-
-        case "tool": {
-          const toolPart = part as OcToolPart
-          yield {
-            type: "tool_use_start",
-            sessionId,
-            timestamp: now,
-            toolUseId: toolPart.callID ?? toolPart.id,
-            toolName: toolPart.tool ?? "unknown",
-            title: readOpenCodeToolTitle(toolPart.state),
-            rawInput: toolPart.state.input,
-          }
-
-          if (toolPart.state.status === "completed") {
-            yield {
-              type: "tool_result",
-              sessionId,
-              timestamp: now,
-              toolUseId: toolPart.callID ?? toolPart.id,
-              result: toolPart.state.output,
-              isError: false,
-              toolName: toolPart.tool,
-              title: readOpenCodeToolTitle(toolPart.state),
-              rawInput: toolPart.state.input,
-            }
-          } else if (toolPart.state.status === "error") {
-            yield {
-              type: "tool_result",
-              sessionId,
-              timestamp: now,
-              toolUseId: toolPart.callID ?? toolPart.id,
-              result: toolPart.state.error,
-              isError: true,
-              toolName: toolPart.tool,
-              title: readOpenCodeToolTitle(toolPart.state),
-              rawInput: toolPart.state.input,
-            }
-          }
-          break
-        }
-      }
-    }
-
-    yield {
-      type: "message_end",
-      sessionId,
-      timestamp: now,
-      messageId: message.info.id,
-    }
+    const timestamp = new Date()
+    yield { type: "message_start", sessionId, timestamp, messageId: info.id, role: "assistant" }
+    for (const part of parts) yield* this.translatePart(sessionId, part, undefined, timestamp)
+    yield* this.translateSdkEvent(sessionId, { type: "message.updated", properties: { info } })
   }
 
   // ============================================================================
@@ -3199,6 +3299,15 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
     }
 
     this.sessionConfigOptions.set(sessionId, options)
+  }
+}
+
+/** What an event says about whether its session runs. */
+function sessionActivity(event: OcEvent): { idle: boolean; running: boolean } {
+  const status = event.type === "session.status" ? event.properties.status.type : undefined
+  return {
+    idle: event.type === "session.idle" || status === "idle",
+    running: status !== undefined && status !== "idle",
   }
 }
 

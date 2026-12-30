@@ -7,6 +7,7 @@
 
 import type {
   ExternalAgentConfig,
+  ExternalAgentEvent,
   ExternalAgentMessage,
   AcpPermissionResponse,
 } from "@cognia/agent-contracts/external-agent"
@@ -195,6 +196,18 @@ function textMessage(text: string): ExternalAgentMessage {
     content: [{ type: "text", text }],
     timestamp: new Date(),
   } as ExternalAgentMessage
+}
+
+/** The event that says whose message the parts after it belong to. */
+function messageUpdated(
+  id: string,
+  role: "user" | "assistant" = "assistant",
+  info: Record<string, unknown> = {}
+) {
+  return {
+    type: "message.updated",
+    properties: { info: { id, sessionID: "s1", role, time: { created: 1 }, ...info } },
+  }
 }
 
 async function collect<T>(iter: AsyncIterable<T>): Promise<T[]> {
@@ -652,16 +665,22 @@ describe("OpenCodeClientAdapter — streaming prompt", () => {
 
   it("translates message/tool/idle SSE events into external-agent events", async () => {
     const events = [
+      messageUpdated("m1"),
       {
         type: "message.part.updated",
-        properties: { part: { type: "text", sessionID: "s1", text: "Hello" }, delta: "Hello" },
+        properties: {
+          part: { id: "p1", type: "text", sessionID: "s1", messageID: "m1", text: "Hello" },
+          delta: "Hello",
+        },
       },
       {
         type: "message.part.updated",
         properties: {
           part: {
+            id: "p2",
             type: "tool",
             sessionID: "s1",
+            messageID: "m1",
             callID: "c1",
             tool: "bash",
             state: { status: "running", input: { cmd: "ls" } },
@@ -722,27 +741,39 @@ describe("translateSdkEvent", () => {
   const a = new OpenCodeClientAdapter(deps())
 
   it("maps reasoning parts to thinking", () => {
+    a.translateSdkEvent("s1", messageUpdated("m-reasoning") as never)
     const events = a.translateSdkEvent("s1", {
       type: "message.part.updated",
-      properties: { part: { type: "reasoning", sessionID: "s1", text: "hmm" } },
+      properties: {
+        part: {
+          id: "p-reasoning",
+          type: "reasoning",
+          sessionID: "s1",
+          messageID: "m-reasoning",
+          text: "hmm",
+        },
+      },
     } as never)
     expect(events[0]).toMatchObject({ type: "thinking", thinking: "hmm" })
   })
 
   it("maps completed tool parts to a successful tool_result", () => {
+    a.translateSdkEvent("s1", messageUpdated("m-tool") as never)
     const events = a.translateSdkEvent("s1", {
       type: "message.part.updated",
       properties: {
         part: {
+          id: "p-tool",
           type: "tool",
           sessionID: "s1",
+          messageID: "m-tool",
           callID: "c1",
           tool: "bash",
           state: { status: "completed", output: "done" },
         },
       },
     } as never)
-    expect(events[0]).toMatchObject({ type: "tool_result", isError: false, result: "done" })
+    expect(events.at(-1)).toMatchObject({ type: "tool_result", isError: false, result: "done" })
   })
 
   it("maps todo.updated to a plan_update", () => {
@@ -1298,12 +1329,13 @@ describe("OpenCodeClientAdapter — session + delegating ops", () => {
     const text = (value: string) => ({
       type: "message.part.updated",
       properties: {
-        part: { type: "text", sessionID: "s1", messageID: "m", text: value },
+        part: { id: `p-${value}`, type: "text", sessionID: "s1", messageID: value, text: value },
         delta: value,
       },
     })
     client.session.promptAsync.mockImplementation(async () => {
       push(status("busy"))
+      push(messageUpdated("owned"))
       push(text("owned"))
       push(status("idle"))
       return { data: undefined }
@@ -1321,6 +1353,7 @@ describe("OpenCodeClientAdapter — session + delegating ops", () => {
     expect(owned.filter((event) => event.type === "done")).toHaveLength(1)
     expect(background).toEqual([])
     push(status("busy"))
+    push(messageUpdated("background"))
     push(text("background"))
     push({ type: "session.updated", properties: { info: { id: "s1", title: "Native title" } } })
     push(status("idle"))
@@ -1716,12 +1749,25 @@ describe("OpenCodeClientAdapter — capabilities, config, fallback", () => {
     client.session.promptAsync = jest.fn().mockRejectedValue(new Error("async not supported"))
     client.session.prompt = jest.fn().mockResolvedValue({
       data: {
-        info: { id: "m1" },
+        info: messageUpdated("m1", "assistant", { time: { created: 1, completed: 2 } }).properties
+          .info,
         parts: [
-          { type: "text", text: "answer" },
-          { type: "reasoning", text: "thinking" },
-          { type: "tool", callID: "c1", tool: "bash", state: { status: "completed", output: "o" } },
-          { type: "tool", callID: "c2", tool: "ls", state: { status: "error", error: "boom" } },
+          { id: "p1", type: "text", text: "answer" },
+          { id: "p2", type: "reasoning", text: "thinking" },
+          {
+            id: "p3",
+            type: "tool",
+            callID: "c1",
+            tool: "bash",
+            state: { status: "completed", output: "o" },
+          },
+          {
+            id: "p4",
+            type: "tool",
+            callID: "c2",
+            tool: "ls",
+            state: { status: "error", error: "boom" },
+          },
         ],
       },
     })
@@ -1855,11 +1901,14 @@ describe("OpenCodeClientAdapter — capabilities, config, fallback", () => {
 
   it("translateSdkEvent covers text-without-delta, pending tool, and unknown events", () => {
     const a = new OpenCodeClientAdapter(deps())
+    a.translateSdkEvent("s1", messageUpdated("m1") as never)
     // Full text (no incremental delta) falls back to part.text.
     expect(
       a.translateSdkEvent("s1", {
         type: "message.part.updated",
-        properties: { part: { type: "text", sessionID: "s1", text: "full" } },
+        properties: {
+          part: { id: "p0", type: "text", sessionID: "s1", messageID: "m1", text: "full" },
+        },
       } as never)[0]
     ).toMatchObject({ type: "message_delta", delta: { text: "full" } })
     // Pending tool with no callID falls back to the part id.
@@ -1871,6 +1920,7 @@ describe("OpenCodeClientAdapter — capabilities, config, fallback", () => {
             type: "tool",
             id: "p1",
             sessionID: "s1",
+            messageID: "m1",
             tool: "read",
             state: { status: "running", input: { filePath: "a.ts" }, title: "Reading a.ts" },
           },
@@ -1891,6 +1941,7 @@ describe("OpenCodeClientAdapter — capabilities, config, fallback", () => {
             type: "tool",
             id: "p1",
             sessionID: "s1",
+            messageID: "m1",
             tool: "read",
             state: {
               status: "completed",
@@ -1981,6 +2032,7 @@ it("refuses argument denies before sending an over-narrowed native tool map", as
 
 it("deduplicates cumulative full-text message.part.updated snapshots when delta is absent", () => {
   const adapter = new OpenCodeClientAdapter(deps())
+  adapter.translateSdkEvent("s1", messageUpdated("m1") as never)
   const first = adapter.translateSdkEvent("s1", {
     type: "message.part.updated",
     properties: {
@@ -2014,4 +2066,405 @@ it("rejects non-JSON HTML responses on /config with an OpenCode V2 hint", async 
   mockCreateOpencodeClient.mockReturnValue(client)
   const adapter = new OpenCodeClientAdapter(deps())
   await expect(adapter.connect(buildConfig())).rejects.toThrow(/OpenCode V2/)
+})
+
+describe.each([
+  ["its own stream", false],
+  ["an observed session", true],
+])("OpenCode V1 turns over %s", (_name, observed) => {
+  const status = (type: string) => ({
+    type: "session.status",
+    properties: { sessionID: "s1", status: { type } },
+  })
+  const idle = [status("idle"), { type: "session.idle", properties: { sessionID: "s1" } }]
+  const part = (id: string, messageID: string, fields: Record<string, unknown>) => ({
+    type: "message.part.updated",
+    properties: { part: { id, sessionID: "s1", messageID, ...fields } },
+  })
+  const text = (id: string, messageID: string, value: string) =>
+    part(id, messageID, { type: "text", text: value })
+  const delta = (id: string, messageID: string, value: string) => ({
+    type: "message.part.delta",
+    properties: { sessionID: "s1", messageID, partID: id, field: "text", delta: value },
+  })
+  const tool = (id: string, messageID: string, state: Record<string, unknown>) =>
+    part(id, messageID, { type: "tool", callID: `call-${id}`, tool: "bash", state })
+  const failure = (message: string, name = "UnknownError") => ({
+    type: "session.error",
+    properties: { sessionID: "s1", error: { name, data: { message } } },
+  })
+  const finished = { time: { created: 1, completed: 2 } }
+
+  /** A server whose event stream lives until the client aborts it, as the SDK's does. */
+  async function setup() {
+    const streams = new Set<{ pending: unknown[]; wake?: () => void }>()
+    const push = (...events: unknown[]) => {
+      for (const stream of streams) {
+        stream.pending.push(...events)
+        stream.wake?.()
+      }
+    }
+    const client = makeFakeClient()
+    client.event.subscribe = jest.fn(async ({ signal }: { signal: AbortSignal }) => {
+      const stream: { pending: unknown[]; wake?: () => void } = {
+        pending: [{ type: "server.connected", properties: {} }],
+      }
+      streams.add(stream)
+      signal.addEventListener("abort", () => stream.wake?.(), { once: true })
+      return {
+        stream: (async function* () {
+          while (!signal.aborted) {
+            if (stream.pending.length) yield stream.pending.shift()
+            else await new Promise<void>((resolve) => (stream.wake = resolve))
+          }
+          streams.delete(stream)
+        })(),
+      }
+    }) as never
+    mockCreateOpencodeClient.mockReturnValue(client)
+    const adapter = new OpenCodeClientAdapter(deps())
+    await adapter.connect(buildConfig({ network: { endpoint: "http://x" } }))
+    await adapter.createSession()
+    const background: ExternalAgentEvent[] = []
+    if (observed) adapter.subscribeSessionEvents("s1", (event) => background.push(event))
+    /** Runs one turn that the server answers with `answer`. */
+    const run = async (answer: unknown[]) => {
+      const events: ExternalAgentEvent[] = []
+      client.session.promptAsync.mockImplementationOnce(async () => {
+        push(...answer)
+        return { data: undefined }
+      })
+      const result = await adapter.execute("s1", textMessage("hi"), {
+        onEvent: (event) => events.push(event),
+      })
+      expect(
+        events.filter((event) => event.type === "done" || event.type === "session_end")
+      ).toHaveLength(1)
+      return { events, result }
+    }
+    return { adapter, client, run, push, background }
+  }
+
+  it("keeps the text of a turn that failed, and fails it", async () => {
+    const { adapter, run } = await setup()
+    // The order of OpenCode 1.19: the clean-up comes after the session is idle.
+    const { result } = await run([
+      messageUpdated("u1", "user"),
+      text("p0", "u1", "hi"),
+      status("busy"),
+      messageUpdated("a1"),
+      text("p1", "a1", ""),
+      delta("p1", "a1", "par"),
+      delta("p1", "a1", "tial"),
+      tool("p2", "a1", { status: "pending", input: {}, raw: "" }),
+      failure("failed"),
+      ...idle,
+      text("p1", "a1", "partial"),
+      tool("p2", "a1", { status: "error", input: {}, error: "Tool execution aborted" }),
+      messageUpdated("a1", "assistant", { ...finished, error: { data: { message: "failed" } } }),
+      ...idle,
+    ])
+    expect(result).toMatchObject({ success: false, error: "failed", finalResponse: "partial" })
+    expect(result.toolCalls).toEqual([expect.objectContaining({ id: "call-p2", status: "error" })])
+
+    // Nothing of that clean-up ends or enters the next turn.
+    const { result: next } = await run([
+      text("p1", "a1", "partial"),
+      messageUpdated("a1", "assistant", { ...finished, error: { data: { message: "failed" } } }),
+      ...idle,
+      status("busy"),
+      messageUpdated("a2"),
+      text("p3", "a2", "fine"),
+      messageUpdated("a2", "assistant", finished),
+      ...idle,
+    ])
+    expect(next).toMatchObject({ success: true, finalResponse: "fine" })
+    await adapter.disconnect()
+  })
+
+  it("fails a turn that failed without a word", async () => {
+    const { adapter, run } = await setup()
+    const { result } = await run([
+      status("busy"),
+      messageUpdated("a1"),
+      failure("no credit"),
+      ...idle,
+    ])
+    expect(result).toMatchObject({ success: false, error: "no credit", finalResponse: "" })
+    await adapter.disconnect()
+  })
+
+  describe("when an error comes before the run", () => {
+    afterEach(() => jest.useRealTimers())
+
+    /** Submits a turn that OpenCode takes and answers with nothing but `failure`. */
+    async function failedBeforeRun(message = textMessage("hi")) {
+      const context = await setup()
+      jest.useFakeTimers()
+      context.client.session.promptAsync.mockImplementationOnce(async () => {
+        context.push(failure("Agent not found"))
+        return { data: undefined }
+      })
+      let ended = false
+      const turn = context.adapter
+        .execute("s1", message, { timeout: 60_000 })
+        .finally(() => (ended = true))
+      await jest.advanceTimersByTimeAsync(4_000)
+      expect(ended).toBe(false)
+      return { ...context, turn }
+    }
+
+    it("fails the turn when no run follows", async () => {
+      const { adapter, client, turn } = await failedBeforeRun()
+      await jest.advanceTimersByTimeAsync(1_000)
+      const result = await turn
+      expect(result).toMatchObject({ success: false, error: "Agent not found" })
+      // OpenCode took the prompt and dropped it: another engine may have it.
+      expect(result.errorCode).toBeUndefined()
+      expect(result.stopReason).toBeUndefined()
+      expect(client.session.abort).not.toHaveBeenCalled()
+      await adapter.disconnect()
+    })
+
+    it("lets a run that does follow finish", async () => {
+      const { adapter, push, turn } = await failedBeforeRun()
+      push(messageUpdated("u1", "user"))
+      await jest.advanceTimersByTimeAsync(10_000)
+      push(status("busy"), failure("retrying"))
+      await jest.advanceTimersByTimeAsync(10_000)
+      push(
+        messageUpdated("a1"),
+        text("p1", "a1", "done"),
+        messageUpdated("a1", "assistant", finished)
+      )
+      push(...idle)
+      await expect(turn).resolves.toMatchObject({ success: true, finalResponse: "done" })
+      await adapter.disconnect()
+    })
+
+    it("fails the turn when the stored prompt fails to run", async () => {
+      const { adapter, push, turn } = await failedBeforeRun()
+      push(messageUpdated("u1", "user"), failure("database is locked"))
+      await jest.advanceTimersByTimeAsync(5_000)
+      await expect(turn).resolves.toMatchObject({ success: false, error: "database is locked" })
+      await adapter.disconnect()
+    })
+
+    it("is uncertain when the server had a file of its own to read", async () => {
+      const { adapter, turn } = await failedBeforeRun({
+        ...textMessage("hi"),
+        content: [
+          { type: "text", text: "hi" },
+          { type: "file", path: "file:///work/notes.md", mimeType: "text/plain" },
+        ],
+      })
+      await jest.advanceTimersByTimeAsync(1_000)
+      await expect(turn).resolves.toMatchObject({
+        success: false,
+        error: "Agent not found",
+        errorCode: "turn_delivery_uncertain",
+      })
+      await adapter.disconnect()
+    })
+  })
+
+  it("completes a turn that answered after an error it could recover from", async () => {
+    const { adapter, run } = await setup()
+    // OpenCode reports a full context, compacts, and goes on.
+    const { result } = await run([
+      failure("cannot read notes.md"),
+      status("busy"),
+      messageUpdated("a1"),
+      failure("context overflow", "ContextOverflowError"),
+      messageUpdated("a1", "assistant", finished),
+      messageUpdated("a2"),
+      text("p1", "a2", "answer"),
+      messageUpdated("a2", "assistant", finished),
+      ...idle,
+    ])
+    expect(result).toMatchObject({ success: true, finalResponse: "answer" })
+    await adapter.disconnect()
+  })
+
+  it("reports a turn that was aborted at the server as cancelled", async () => {
+    const { adapter, run } = await setup()
+    const { events, result } = await run([
+      status("busy"),
+      messageUpdated("a1"),
+      text("p1", "a1", "half"),
+      failure("Aborted", "MessageAbortedError"),
+      ...idle,
+    ])
+    expect(result).toMatchObject({ success: false, finalResponse: "half" })
+    expect(events.at(-1)).toMatchObject({ type: "done", stopReason: "cancelled" })
+    await adapter.disconnect()
+  })
+
+  it("answers with the assistant's parts only, in whatever order the messages are announced", async () => {
+    const { adapter, run } = await setup()
+    const { result } = await run([
+      text("p0", "u1", "echoed question"),
+      status("busy"),
+      text("p1", "a1", "Hel"),
+      messageUpdated("u1", "user"),
+      text("p2", "u1", "echoed again"),
+      messageUpdated("a1"),
+      messageUpdated("u1", "user", { summary: { diffs: [] } }),
+      text("p1", "a1", "Hello"),
+      text("p3", "lost", "never announced"),
+      messageUpdated("a1", "assistant", finished),
+      ...idle,
+    ])
+    expect(result).toMatchObject({ success: true, finalResponse: "Hello" })
+    await adapter.disconnect()
+  })
+
+  it("streams text deltas once, also when the final snapshot repeats or trims them", async () => {
+    const { adapter, run } = await setup()
+    const { events, result } = await run([
+      status("busy"),
+      messageUpdated("a1"),
+      part("p1", "a1", { type: "reasoning", text: "" }),
+      delta("p1", "a1", "hmm"),
+      part("p1", "a1", { type: "reasoning", text: "hmm" }),
+      text("p2", "a1", ""),
+      delta("p2", "a1", "Hello "),
+      delta("p2", "a1", "world\n"),
+      text("p2", "a1", "Hello world"),
+      delta("p9", "a1", "unseen"),
+      text("p9", "a1", "unseen part"),
+      messageUpdated("a1", "assistant", finished),
+      ...idle,
+    ])
+    expect(result.finalResponse).toBe("Hello world\nunseen part")
+    expect(events.filter((event) => event.type === "message_delta")).toHaveLength(3)
+    expect(events.filter((event) => event.type === "thinking")).toHaveLength(1)
+    await adapter.disconnect()
+  })
+
+  it("tells one tool call once, with its final arguments and result", async () => {
+    const { adapter, run } = await setup()
+    const input = { command: "ls" }
+    const { events, result } = await run([
+      status("busy"),
+      messageUpdated("a1"),
+      tool("t1", "a1", { status: "pending", input: {}, raw: "" }),
+      tool("t1", "a1", { status: "running", input, time: { start: 1 } }),
+      tool("t1", "a1", { status: "running", input, title: "Listing", time: { start: 1 } }),
+      tool("t1", "a1", { status: "completed", input, output: "a.ts", title: "Listing" }),
+      // Pruning old output updates the finished part once more.
+      tool("t1", "a1", { status: "completed", input, output: "a.ts", time: { compacted: 9 } }),
+      tool("t2", "a1", { status: "error", input, error: "denied" }),
+      messageUpdated("a1", "assistant", finished),
+      ...idle,
+    ])
+    expect(result.toolCalls).toEqual([
+      { id: "call-t1", name: "bash", input, status: "completed", result: "a.ts" },
+      expect.objectContaining({ id: "call-t2", input, status: "error", error: "denied" }),
+    ])
+    const count = (type: string) => events.filter((event) => event.type === type).length
+    expect([count("tool_use_start"), count("tool_use_end"), count("tool_result")]).toEqual([
+      2, 2, 2,
+    ])
+    await adapter.disconnect()
+  })
+
+  it("ends a cancelled turn as cancelled", async () => {
+    const { adapter, client, push } = await setup()
+    client.session.promptAsync.mockImplementationOnce(async () => {
+      push(status("busy"), messageUpdated("a1"), text("p1", "a1", "half"))
+      return { data: undefined }
+    })
+    const events: ExternalAgentEvent[] = []
+    for await (const event of adapter.prompt("s1", textMessage("hi"))) {
+      events.push(event)
+      if (event.type === "message_delta") void adapter.cancel("s1")
+    }
+    expect(events.filter((event) => event.type === "done")).toEqual([
+      expect.objectContaining({ success: false, stopReason: "cancelled" }),
+    ])
+    await adapter.disconnect()
+  })
+
+  it("says that a prompt may have arrived unless the server refused it", async () => {
+    for (const [answer, code] of [
+      [() => Promise.reject(new Error("socket hang up")), "turn_delivery_uncertain"],
+      [async () => ({ error: { message: "busy" }, response: { status: 400 } }), undefined],
+    ] as const) {
+      const { adapter, client } = await setup()
+      client.session.promptAsync.mockImplementationOnce(answer as never)
+      const events = await collect(adapter.prompt("s1", textMessage("hi")))
+      const error = events.find((event) => event.type === "error")
+      expect(error?.code).toBe(code)
+      expect(events.at(-1)).toMatchObject({ type: "done", success: false })
+      expect(client.session.prompt).not.toHaveBeenCalled()
+      await adapter.disconnect()
+    }
+  })
+})
+
+describe("OpenCode V1 answers that end another way", () => {
+  async function connected(client: ReturnType<typeof makeFakeClient>) {
+    mockCreateOpencodeClient.mockReturnValue(client)
+    const adapter = new OpenCodeClientAdapter(deps())
+    await adapter.connect(buildConfig({ network: { endpoint: "http://x" } }))
+    await adapter.createSession()
+    return adapter
+  }
+
+  it("does not complete a turn whose event stream ended first", async () => {
+    const client = makeFakeClient()
+    client.event.subscribe = jest.fn().mockResolvedValue(
+      streamOf([
+        messageUpdated("a1"),
+        {
+          type: "message.part.updated",
+          properties: {
+            part: { id: "p1", sessionID: "s1", messageID: "a1", type: "text", text: "half" },
+          },
+        },
+      ])
+    )
+    const adapter = await connected(client)
+    expect(await adapter.execute("s1", textMessage("hi"))).toMatchObject({
+      success: false,
+      errorCode: "turn_delivery_uncertain",
+      finalResponse: "half",
+    })
+  })
+
+  it("fails a synchronous answer that carries an error, and keeps its text", async () => {
+    const client = makeFakeClient()
+    client.session.promptAsync = jest.fn().mockRejectedValue(new Error("async not supported"))
+    client.session.prompt = jest.fn().mockResolvedValue({
+      data: {
+        info: messageUpdated("a1", "assistant", {
+          time: { created: 1, completed: 2 },
+          error: { name: "APIError", data: { message: "overloaded" } },
+        }).properties.info,
+        parts: [{ id: "p1", type: "text", text: "half" }],
+      },
+    })
+    const adapter = await connected(client)
+    expect(await adapter.execute("s1", textMessage("hi"))).toMatchObject({
+      success: false,
+      error: "overloaded",
+      finalResponse: "half",
+    })
+  })
+
+  it("is uncertain about a synchronous prompt whose answer was lost", async () => {
+    for (const [error, code] of [
+      [new Error("socket closed"), "turn_delivery_uncertain"],
+      [Object.assign(new Error("bad request"), { status: 400 }), undefined],
+    ] as const) {
+      const client = makeFakeClient()
+      client.session.promptAsync = jest.fn().mockRejectedValue(new Error("async not supported"))
+      client.session.prompt = jest.fn().mockRejectedValue(error)
+      const adapter = await connected(client)
+      const result = await adapter.execute("s1", textMessage("hi"))
+      expect(result).toMatchObject({ success: false, error: error.message })
+      expect(result.errorCode).toBe(code)
+    }
+  })
 })

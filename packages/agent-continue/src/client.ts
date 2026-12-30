@@ -22,6 +22,10 @@ import type {
 } from "@cognia/agent-contracts/external-agent"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
+import {
+  composeInstructions,
+  turnInstructions,
+} from "@cognia/agent-runtime-kit/session-instructions"
 import { CONTINUE_EXECUTION_SEMANTICS, CONTINUE_PROTOCOL } from "./manifest"
 import { parseContinueOutput } from "./output"
 
@@ -38,7 +42,10 @@ interface RecordState {
   agentId: string
   cwd: string
   session: ExternalAgentSession
+  /** The instructions the conversation runs under. */
   preamble: string
+  /** Task context the session was created with, such as a handed-over conversation. */
+  context?: string
   history: Array<{ role: "user" | "assistant"; text: string }>
 }
 interface Turn {
@@ -108,8 +115,9 @@ export class ContinueAdapter extends BaseProtocolAdapter {
     const cwd = options.cwd ?? this._config.process?.cwd
     if (!cwd || !/^(?:\/|[A-Za-z]:[\\/])/.test(cwd) || cwd.includes("\0"))
       throw new Error("Continue requires an absolute workspace")
-    const preamble = instructions(options)
-    if (!this.deps.outboundGate(preamble))
+    const preamble = composeInstructions(options)
+    const context = taskContext(options.context)
+    if (!this.deps.outboundGate([preamble, context]))
       throw new Error("Continue instructions blocked by the PII gate")
     const now = new Date(),
       id = `continue-${crypto.randomUUID()}`
@@ -128,6 +136,7 @@ export class ContinueAdapter extends BaseProtocolAdapter {
       cwd,
       session,
       preamble,
+      ...(context ? { context } : {}),
       history: [],
     }
     await this.persist(record)
@@ -149,7 +158,7 @@ export class ContinueAdapter extends BaseProtocolAdapter {
       existing?.record ?? JSON.parse(await this.deps.fileHost.readText(statePath(cwd, id), [cwd]))
     if (!isRecord(raw, this._config.id, cwd, id))
       throw new Error("Continue history belongs to another configuration or workspace")
-    if (!this.deps.outboundGate([raw.preamble, raw.history]))
+    if (!this.deps.outboundGate([raw.preamble, raw.context, raw.history]))
       throw new Error("Continue history blocked by the PII gate")
     raw.session.createdAt = new Date(raw.session.createdAt)
     raw.session.lastActivityAt = new Date()
@@ -194,64 +203,57 @@ export class ContinueAdapter extends BaseProtocolAdapter {
     const permissionMode = mode(options.permissionMode ?? record.session.permissionMode)
     if (this._config.requireApprovalFor?.length || this._config.autoApprovePatterns?.length)
       throw new Error("Continue headless mode cannot enforce per-tool approval rules")
-    const parts: string[] = []
-    for (const part of message.content) {
-      if (part.type === "text") parts.push(part.text)
-      else if (part.type === "file" && part.encoding !== "base64") {
-        const absolute =
-          part.path.startsWith("/") || /^[A-Za-z]:/.test(part.path)
-            ? part.path
-            : `${effectiveCwd}/${part.path}`
-        if (!this.deps.fileHost.isWithinRoot(absolute, effectiveCwd))
-          throw new Error("Continue file is outside its workspace")
-        const content =
-          part.content ?? (await this.deps.fileHost.readText(absolute, [effectiveCwd]))
-        parts.push(`File context (${part.path}):\n${content}`)
-      } else throw new Error(`Continue headless adapter does not support ${part.type} content`)
-    }
-    for (const file of options.files ?? []) {
-      const absolute = file.path.startsWith("/") ? file.path : `${effectiveCwd}/${file.path}`
-      if (!this.deps.fileHost.isWithinRoot(absolute, effectiveCwd))
-        throw new Error("Continue file is outside its workspace")
-      parts.push(
-        `File context (${file.path}):\n${file.content ?? (await this.deps.fileHost.readText(absolute, [effectiveCwd]))}`
-      )
-    }
     if (options.context?.files?.length)
       throw new Error("Continue path-only execution context must be supplied as file content")
-    const userText = parts.join("\n\n")
-    const prompt = [
-      record.preamble,
-      instructions(options),
-      record.history.length
-        ? `Prior conversation (context only):\n${JSON.stringify(record.history)}`
-        : "",
-      `Current request:\n${userText}`,
-    ]
-      .filter(Boolean)
-      .join("\n\n")
-    if (prompt.length > 8 * 1024 * 1024)
-      throw new Error("Continue conversation exceeded the 8 MiB limit")
-    if (
-      !promptInputPassesGate(message, this.deps.outboundGate, { options }) ||
-      !this.deps.outboundGate(prompt)
-    )
-      throw new Error("Continue prompt or history blocked by the PII gate")
+    // The turn owns the session, and can be cancelled, from its first file read on.
     const turn: Turn = {
       id: `${this._config.id}:${id}:${crypto.randomUUID()}`,
-      cancelled: false,
+      cancelled: options.signal?.aborted ?? false,
       spawned: false,
       exited: false,
     }
     state.turn = turn
-    const base = () => ({ sessionId: id, timestamp: new Date() }),
-      messageId = this.generateMessageId()
-    const unlisten: Array<() => void> = []
-    let timer: ReturnType<typeof setTimeout> | undefined
     const abort = () => {
       void this.cancel(id).catch(() => {})
     }
     options.signal?.addEventListener("abort", abort, { once: true })
+    const preamble = turnInstructions(record.preamble, options)
+    const context = taskContext(options.context)
+    let userText: string, prompt: string
+    try {
+      userText = await this.readUserText(message, options, effectiveCwd)
+      prompt = [
+        preamble,
+        record.context,
+        context === record.context ? undefined : context,
+        record.history.length
+          ? `Prior conversation (context only):\n${JSON.stringify(record.history)}`
+          : "",
+        `Current request:\n${userText}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+      if (prompt.length > 8 * 1024 * 1024)
+        throw new Error("Continue conversation exceeded the 8 MiB limit")
+      if (
+        !promptInputPassesGate(message, this.deps.outboundGate, { options }) ||
+        !this.deps.outboundGate(prompt)
+      )
+        throw new Error("Continue prompt or history blocked by the PII gate")
+    } catch (error) {
+      options.signal?.removeEventListener("abort", abort)
+      state.turn = undefined
+      throw error
+    }
+    const base = () => ({ sessionId: id, timestamp: new Date() }),
+      messageId = this.generateMessageId()
+    const unlisten: Array<() => void> = []
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let expired: Error | undefined
+    const assertWanted = () => {
+      if (turn.cancelled) throw new Error("Continue turn was cancelled")
+      if (expired) throw expired
+    }
     let resolve!: (code: number) => void, reject!: (error: Error) => void
     const exited = new Promise<number>((yes, no) => {
       resolve = yes
@@ -266,7 +268,7 @@ export class ContinueAdapter extends BaseProtocolAdapter {
     const promptFile = promptFilePath(effectiveCwd, id)
     let promptFileWritten = false
     try {
-      options.signal?.throwIfAborted()
+      assertWanted()
       await this.deps.fileHost.writeText(promptFile, prompt, [effectiveCwd])
       promptFileWritten = true
       unlisten.push(
@@ -297,12 +299,18 @@ export class ContinueAdapter extends BaseProtocolAdapter {
         })
       )
       timer = setTimeout(
-        () => reject(new Error("Continue execution timed out")),
+        () => {
+          expired = new Error("Continue execution timed out")
+          reject(expired)
+        },
         options.timeout ?? this._config.timeout ?? 300_000
       )
       const launchEnv = this.deps.resolveLaunchEnvironment
         ? await this.deps.resolveLaunchEnvironment(this._config, this._config.process.env ?? {})
         : this._config.process.env
+      // Nothing between here and the spawn may wait: a cancel that has returned
+      // must not be followed by a process.
+      assertWanted()
       const registered = await this.deps.processHost.spawn({
         id: turn.id,
         command: this._config.process.command,
@@ -339,6 +347,7 @@ export class ContinueAdapter extends BaseProtocolAdapter {
       if (code !== 0)
         throw new Error(`Continue CLI exited with code ${code}${stderr ? `: ${stderr}` : ""}`)
       const result = parseContinueOutput(stdout)
+      record.preamble = preamble
       record.history.push(
         { role: "user", text: userText },
         { role: "assistant", text: result.text }
@@ -382,6 +391,35 @@ export class ContinueAdapter extends BaseProtocolAdapter {
       record.session.lastActivityAt = new Date()
     }
   }
+  private async readUserText(
+    message: ExternalAgentMessage,
+    options: ExternalAgentExecutionOptions,
+    cwd: string
+  ): Promise<string> {
+    const read = (absolute: string, content?: string) => {
+      if (!this.deps.fileHost.isWithinRoot(absolute, cwd))
+        throw new Error("Continue file is outside its workspace")
+      return content !== undefined
+        ? Promise.resolve(content)
+        : this.deps.fileHost.readText(absolute, [cwd])
+    }
+    const parts: string[] = []
+    for (const part of message.content) {
+      if (part.type === "text") parts.push(part.text)
+      else if (part.type === "file" && part.encoding !== "base64") {
+        const absolute =
+          part.path.startsWith("/") || /^[A-Za-z]:/.test(part.path)
+            ? part.path
+            : `${cwd}/${part.path}`
+        parts.push(`File context (${part.path}):\n${await read(absolute, part.content)}`)
+      } else throw new Error(`Continue headless adapter does not support ${part.type} content`)
+    }
+    for (const file of options.files ?? []) {
+      const absolute = file.path.startsWith("/") ? file.path : `${cwd}/${file.path}`
+      parts.push(`File context (${file.path}):\n${await read(absolute, file.content)}`)
+    }
+    return parts.join("\n\n")
+  }
   private persist(record: RecordState): Promise<void> {
     return this.deps.fileHost.writeText(
       statePath(record.cwd, record.session.id),
@@ -405,7 +443,8 @@ function mode(value?: string): "plan" | "bypassPermissions" {
 }
 function validateOptions(value: SessionCreateOptions | ExternalAgentExecutionOptions): void {
   const o = value as SessionCreateOptions & ExternalAgentExecutionOptions
-  if (o.mcpServers?.length || o.context?.custom?.mcpServers)
+  const servers = o.context?.custom?.mcpServers
+  if (o.mcpServers?.length || (Array.isArray(servers) && servers.length))
     throw new Error("Continue headless adapter does not support host MCP injection")
   if (o.additionalDirectories?.length || o.allowedTools !== undefined)
     throw new Error(
@@ -420,19 +459,29 @@ function validateArgs(args: string[]): void {
     if (!allowed.has(args[i]) || !args[i + 1] || args[i + 1].startsWith("-"))
       throw new Error(`Unsupported Continue launch argument: ${args[i]}`)
 }
-function instructions(value: SessionCreateOptions | ExternalAgentExecutionOptions): string {
-  const o = value as SessionCreateOptions
-  return [
-    o.systemPrompt,
-    o.instructionEnvelope?.developerInstructions,
-    o.instructionEnvelope?.customInstructions,
-    o.instructionEnvelope?.projectContextSummary,
-    o.instructionEnvelope?.skillsSummary,
-    o.context ? JSON.stringify(o.context) : undefined,
-    o.briefMode ? "Answer concisely." : undefined,
-  ]
-    .filter(Boolean)
-    .join("\n\n")
+/** Host routing data: paths, servers and trace ids that mean nothing to the model. */
+const ROUTING_KEYS = new Set([
+  "cwd",
+  "workingDirectory",
+  "additionalDirectories",
+  "mcpServers",
+  "chatSessionId",
+  "sessionId",
+  "turnId",
+  "traceId",
+  "spanId",
+  "parentSpanId",
+])
+function taskContext(context: object | undefined): string | undefined {
+  if (!context) return undefined
+  const semantic = (value: object) =>
+    Object.fromEntries(
+      Object.entries(value).filter(([key, entry]) => !ROUTING_KEYS.has(key) && entry !== undefined)
+    )
+  const { custom, ...rest } = semantic(context)
+  const kept = custom && typeof custom === "object" ? semantic(custom) : {}
+  const payload = { ...rest, ...(Object.keys(kept).length ? { custom: kept } : {}) }
+  return Object.keys(payload).length ? JSON.stringify(payload) : undefined
 }
 function isRecord(value: unknown, agentId: string, cwd: string, id: string): value is RecordState {
   if (!value || typeof value !== "object") return false

@@ -56,6 +56,9 @@ export class OmpRpcError extends Error {
   }
 }
 
+/** No answer came in time. The command was not replayed and may still be running. */
+export class OmpRpcTimeoutError extends OmpRpcError {}
+
 /** A rejected payload that never reached the transport or native process. */
 export class OmpLocalRequestError extends OmpProtocolError {}
 
@@ -150,7 +153,10 @@ export class OmpRpcPeer {
       () => {
         this.prompts.delete(id)
         completion.reject(
-          new OmpRpcError("OMP prompt completion timed out; execution may still be running", type)
+          new OmpRpcTimeoutError(
+            "OMP prompt completion timed out; execution may still be running",
+            type
+          )
         )
       },
       this.options.promptTimeoutMs ?? 30 * 60_000
@@ -240,7 +246,9 @@ export class OmpRpcPeer {
     const timer = setTimeout(
       () => {
         this.pending.delete(id)
-        completion.reject(new OmpRpcError(`OMP ${type} timed out; command was not replayed`, type))
+        completion.reject(
+          new OmpRpcTimeoutError(`OMP ${type} timed out; command was not replayed`, type)
+        )
       },
       timeoutMs ?? this.options.timeoutMs ?? 30_000
     )

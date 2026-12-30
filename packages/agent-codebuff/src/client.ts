@@ -25,6 +25,10 @@ import type {
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
 import {
+  composeInstructions,
+  turnInstructions,
+} from "@cognia/agent-runtime-kit/session-instructions"
+import {
   assertCodebuffNoNativeMcp,
   encodeBridgeFrame,
   parseBridgeFrame,
@@ -55,13 +59,17 @@ interface Stored {
   agentId: string
   cwd: string
   session: ExternalAgentSession
+  /** The instructions the conversation runs under; `sdkState`, once there, holds them already. */
   preamble: string
   sdkState?: unknown
 }
 interface Turn {
   id: string
   messageId: string
+  instructions: string
   events: ExternalAgentEvent[]
+  /** The bridge may have the prompt. */
+  sent: boolean
   ended: boolean
   streamed: boolean
   failed: boolean
@@ -160,7 +168,7 @@ export class CodebuffAdapter extends BaseProtocolAdapter {
         version: 1,
         agentId: this._config.id,
         cwd,
-        preamble: instructions(options),
+        preamble: composeInstructions(options),
         session: {
           id,
           agentId: this._config.id,
@@ -263,13 +271,19 @@ export class CodebuffAdapter extends BaseProtocolAdapter {
   }
   async cancel(id: string): Promise<void> {
     const state = this.states.get(id)
-    if (!state?.turn || state.turn.ended) return
-    await this.send(state, { type: "cancel", turnId: state.turn.id }).catch(() => {})
-    this.emit(state, { ...base(state), type: "done", success: false, stopReason: "cancelled" })
-    state.turn.ended = true
-    state.turn.wake?.()
+    const turn = state?.turn
+    if (!state || !turn || turn.ended) return
+    const cancelled = () =>
+      this.settle(turn, { ...base(state), type: "done", success: false, stopReason: "cancelled" })
+    if (!turn.sent) {
+      cancelled()
+      return
+    }
+    await this.send(state, { type: "cancel", turnId: turn.id }).catch(() => {})
+    // The turn may have ended on its own meanwhile, and the bridge now serves the next one.
+    if (turn.ended) return
+    cancelled()
     await this.release(state)
-    this._sessions.delete(id)
   }
   async respondToPermission(id: string, response: AcpPermissionResponse): Promise<void> {
     const state = this.states.get(id)
@@ -302,7 +316,10 @@ export class CodebuffAdapter extends BaseProtocolAdapter {
         throw new Error(`Unsupported Codebuff prompt content: ${part.type}`)
       })
       .join("\n\n")
-    const prompt = [state.record.preamble, instructions(options), text].filter(Boolean).join("\n\n")
+    const { record } = state
+    const instructions = turnInstructions(record.preamble, options)
+    const delivered = record.sdkState !== undefined && instructions === record.preamble
+    const prompt = [delivered ? "" : instructions, text].filter(Boolean).join("\n\n")
     if (
       !promptInputPassesGate(message, this.deps.outboundGate, { options }) ||
       !this.deps.outboundGate([prompt, state.record.sdkState])
@@ -311,7 +328,9 @@ export class CodebuffAdapter extends BaseProtocolAdapter {
     const turn: Turn = {
       id: crypto.randomUUID(),
       messageId: this.generateMessageId(),
+      instructions,
       events: [],
+      sent: false,
       ended: false,
       streamed: false,
       failed: false,
@@ -324,15 +343,18 @@ export class CodebuffAdapter extends BaseProtocolAdapter {
     options.signal?.addEventListener("abort", abort, { once: true })
     const timer = setTimeout(abort, options.timeout ?? this._config?.timeout ?? 300_000)
     try {
-      options.signal?.throwIfAborted()
+      if (options.signal?.aborted) abort()
       yield { ...base(state), type: "message_start", messageId: turn.messageId, role: "assistant" }
-      await this.send(state, {
-        type: "run",
-        turnId: turn.id,
-        agent: "codebuff/base@0.0.16",
-        prompt,
-        previousRun: state.record.sdkState,
-      })
+      if (!turn.ended) {
+        turn.sent = true
+        await this.send(state, {
+          type: "run",
+          turnId: turn.id,
+          agent: "codebuff/base@0.0.16",
+          prompt,
+          previousRun: state.record.sdkState,
+        }).catch((error: unknown) => this.fail(state, error))
+      }
       for (;;) {
         while (turn.events.length) yield turn.events.shift()!
         if (turn.ended) break
@@ -348,6 +370,16 @@ export class CodebuffAdapter extends BaseProtocolAdapter {
       state.record.session.status = state.closed ? "closed" : "active"
       state.record.session.lastActivityAt = new Date()
     }
+  }
+  /**
+   * Ends `turn` with its last events, the final one its terminal frame. They
+   * bypass the queue limit: a consumer that fell behind still has to be told.
+   */
+  private settle(turn: Turn, ...events: ExternalAgentEvent[]): void {
+    if (turn.ended) return
+    turn.ended = true
+    turn.events.push(...events)
+    turn.wake?.()
   }
   private emit(state: State, event: ExternalAgentEvent): void {
     const turn = state.turn
@@ -494,24 +526,32 @@ export class CodebuffAdapter extends BaseProtocolAdapter {
       )
         throw new Error("Codebuff SDK returned an unknown output shape")
       state.record.sdkState = result
+      state.record.preamble = turn.instructions
       await this.persist(state.record)
-      if (output.type === "error") {
-        turn.failed = true
-        this.emit(state, {
+      const failure: ExternalAgentEvent[] =
+        output.type === "error"
+          ? [
+              {
+                ...base(state),
+                type: "error",
+                error: this.deps.redactDiagnostic(
+                  String(output.message ?? "Codebuff provider error")
+                ),
+              },
+            ]
+          : []
+      const success = !turn.failed && failure.length === 0
+      this.settle(
+        turn,
+        ...failure,
+        { ...base(state), type: "message_end", messageId: turn.messageId },
+        {
           ...base(state),
-          type: "error",
-          error: this.deps.redactDiagnostic(String(output.message ?? "Codebuff provider error")),
-        })
-      }
-      this.emit(state, { ...base(state), type: "message_end", messageId: turn.messageId })
-      this.emit(state, {
-        ...base(state),
-        type: "done",
-        success: !turn.failed,
-        stopReason: turn.failed ? "refusal" : "end_turn",
-      })
-      turn.ended = true
-      turn.wake?.()
+          type: "done",
+          success,
+          stopReason: success ? "end_turn" : "refusal",
+        }
+      )
     } else if (frame.type === "error")
       throw new Error(this.deps.redactDiagnostic(String(frame.error ?? "Codebuff bridge failed")))
   }
@@ -616,12 +656,12 @@ export class CodebuffAdapter extends BaseProtocolAdapter {
       error instanceof Error ? error.message : "Codebuff bridge failed"
     )
     state.failReady(new Error(message))
-    if (state.turn && !state.turn.ended) {
-      this.emit(state, { ...base(state), type: "error", error: message })
-      this.emit(state, { ...base(state), type: "done", success: false, stopReason: "refusal" })
-      state.turn.ended = true
-      state.turn.wake?.()
-    }
+    if (state.turn)
+      this.settle(
+        state.turn,
+        { ...base(state), type: "error", error: message },
+        { ...base(state), type: "done", success: false, stopReason: "refusal" }
+      )
     void this.release(state).catch(() => {})
   }
   private async release(state: State): Promise<void> {
@@ -668,7 +708,8 @@ function statePath(cwd: string, id: string): string {
 }
 function validateOptions(value: SessionCreateOptions | ExternalAgentExecutionOptions): void {
   const o = value as SessionCreateOptions & ExternalAgentExecutionOptions
-  if (o.mcpServers?.length || o.context?.custom?.mcpServers)
+  const servers = o.context?.custom?.mcpServers
+  if (o.mcpServers?.length || (Array.isArray(servers) && servers.length))
     throw new Error("Codebuff SDK host MCP injection is not supported")
   if (
     o.additionalDirectories?.length ||
@@ -680,19 +721,6 @@ function validateOptions(value: SessionCreateOptions | ExternalAgentExecutionOpt
     throw new Error("Unsupported Codebuff workspace, model, file, or allowlist control")
   if (o.permissionMode && !["default", "plan", "bypassPermissions"].includes(o.permissionMode))
     throw new Error("Unsupported Codebuff permission mode")
-}
-function instructions(value: SessionCreateOptions | ExternalAgentExecutionOptions): string {
-  const o = value as SessionCreateOptions
-  return [
-    o.systemPrompt,
-    o.instructionEnvelope?.developerInstructions,
-    o.instructionEnvelope?.customInstructions,
-    o.instructionEnvelope?.projectContextSummary,
-    o.instructionEnvelope?.skillsSummary,
-    o.briefMode ? "Answer concisely." : undefined,
-  ]
-    .filter(Boolean)
-    .join("\n\n")
 }
 function isStored(value: unknown, agentId: string, cwd: string, id: string): value is Stored {
   if (!value || typeof value !== "object") return false

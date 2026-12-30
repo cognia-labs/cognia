@@ -33,6 +33,7 @@ import type {
 } from "@cognia/agent-contracts/host"
 import type { AgentExecutionSemantics } from "@cognia/agent-contracts/semantics"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
+import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
 import { ACP_EXECUTION_SEMANTICS, ACP_PROTOCOL, ACP_REMOTE_EXECUTION_SEMANTICS } from "./manifest"
 import { resolveAcpVendorProfile, type AcpVendorProfile } from "./vendor-profile"
@@ -95,11 +96,51 @@ export const MAX_RAPID_EXITS = 3
 /**
  * How long a permission or elicitation waits for a person before it resolves
  * as cancelled. The turn clock is paused for the whole wait (see
- * `promptDeadlines`), so this — not the turn timeout — bounds a decision; it
+ * `AcpTurn.deadline`), so this — not the turn timeout — bounds a decision; it
  * was 5 minutes, which cancelled an approval a phone user was still reading.
  * The wait also ends on an answer, a turn cancel, an abort, or a disconnect.
  */
 const USER_DECISION_TIMEOUT_MS = 30 * 60_000
+
+/**
+ * How long a cancelled turn keeps its session. The agent has to answer
+ * `session/prompt` after `session/cancel`; one that never does would block the
+ * session until the turn's own timeout.
+ */
+const CANCELLED_TURN_GRACE_MS = 30_000
+
+/**
+ * Errors by which an agent says that it did not take the prompt: malformed or
+ * unknown requests, `auth_required` (-32000) and `resource_not_found` (-32002).
+ * Any other error reply ends a turn the agent may have worked on.
+ */
+const PROMPT_REFUSALS: ReadonlySet<unknown> = new Set([-32600, -32601, -32602, -32000, -32002])
+
+/** The message never left, or the server turned it away. */
+class AcpNotSentError extends Error {}
+
+function acpHttpError(response: { status: number; statusText: string }): Error {
+  const message = `HTTP error: ${response.status} ${response.statusText}`
+  return response.status >= 400 && response.status < 500 && response.status !== 408
+    ? new AcpNotSentError(message)
+    : new Error(message)
+}
+
+/**
+ * A `session/prompt` without an answer. ACP updates name the session and never
+ * the prompt, so a session has one turn at a time.
+ */
+interface AcpTurn {
+  /**
+   * The configured turn timeout is an INACTIVITY window, not a budget: every
+   * inbound notification for the session restarts it, and it is paused while
+   * the agent is waiting on us.
+   */
+  deadline?: JsonRpcRequestDeadline
+  /** `session/cancel` went out for it. */
+  cancelled?: boolean
+  graceTimer?: ReturnType<typeof setTimeout>
+}
 
 type CachedAcpToolCall = Extract<AcpSessionUpdate, { sessionUpdate: "tool_call_update" }> & {
   _meta?: Record<string, unknown> | null
@@ -172,6 +213,7 @@ import type {
   AcpDynamicMcpConnectionState,
   AcpDynamicMcpHostController,
   AcpSessionUpdate,
+  AcpStopReason,
   AcpMcpServerConfig,
   AcpSessionModelState,
   AcpSessionModesState,
@@ -966,12 +1008,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     }
   >()
   private knownUrlElicitations = new Map<string, string | undefined>()
-  /**
-   * Live `session/prompt` deadlines by session. The configured turn timeout is
-   * an INACTIVITY window, not a budget: every inbound notification for the
-   * session restarts it, and it is paused while the agent is waiting on us.
-   */
-  private promptDeadlines = new Map<string, JsonRpcRequestDeadline>()
+  private activeTurns = new Map<string, AcpTurn>()
   /** Host-selected authority is distinct from a vendor's temporary native bypass. */
   private hostPermissionModes = new Map<string, AcpPermissionMode>()
   /**
@@ -2336,6 +2373,9 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       return
     }
 
+    for (const [sessionId, turn] of this.activeTurns)
+      this.failTurn(sessionId, turn, "Disconnected", { code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE })
+
     // Close all sessions (clean path only — each sends a best-effort RPC). The
     // shared teardown below clears the session map afterwards.
     for (const session of this._sessions.values()) {
@@ -2639,6 +2679,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         this.log.warn("session/close failed", { sessionId, error })
       }
     }
+    this.endClosedTurn(sessionId)
 
     // Clean up any pending permissions for this session
     for (const [requestId, pending] of this.pendingPermissions) {
@@ -2690,6 +2731,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
 
   /** Local teardown shared by close/delete. */
   private async sessionCtxCleanup(sessionId: string): Promise<void> {
+    this.endClosedTurn(sessionId)
     this.pendingSessionResumes.delete(sessionId)
     for (const [requestId, pending] of this.pendingPermissions) {
       const belongsToSession = pending.request.sessionId
@@ -3015,7 +3057,8 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
   }
 
   /**
-   * Send a prompt to the agent (streaming)
+   * Send a prompt to the agent (streaming). A session that is still working on
+   * another prompt refuses it before anything is sent: see {@link AcpTurn}.
    */
   async *prompt(
     sessionId: string,
@@ -3025,6 +3068,17 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     const session = this._sessions.get(sessionId)
     if (!session) {
       throw new Error(`Session not found: ${sessionId}`)
+    }
+    if (this.activeTurns.has(sessionId)) throw new Error("ACP turn is already in progress")
+    if (options?.signal?.aborted) {
+      yield {
+        type: "done",
+        sessionId,
+        timestamp: new Date(),
+        success: false,
+        stopReason: "cancelled",
+      }
+      return
     }
     if (!promptInputPassesGate(message, this.outboundGate, { sessionId })) {
       throw new Error("ACP outbound payload blocked by the PII gate")
@@ -3068,7 +3122,6 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         processOrigin: options.context.custom.processOrigin,
       }
     }
-    this.updateSession(sessionId, { status: "executing" })
 
     // Add message to session history
     ;(session.messages ?? (session.messages = [])).push(message)
@@ -3077,25 +3130,24 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     const eventQueue: ExternalAgentEvent[] = []
     let resolveNext: (() => void) | null = null
     let isDone = false
-    let error: Error | null = null
     let cancellationSent = false
 
     // Register event listener for this session
     const listener = (event: ExternalAgentEvent) => {
-      if (event.sessionId !== sessionId) return
-
+      if (event.sessionId !== sessionId || isDone) return
+      if (event.type === "done" || event.type === "session_end") isDone = true
+      // Here and not after the last yield: a reader may leave with the ending.
+      if (event.type === "done" && event.success && deliveredCogniaContext) {
+        this.updateSession(sessionId, {
+          metadata: {
+            ...this._sessions.get(sessionId)?.metadata,
+            cogniaSentInstructionContext: deliveredCogniaContext,
+          },
+        })
+      }
       eventQueue.push(event)
-      if (resolveNext) {
-        resolveNext()
-        resolveNext = null
-      }
-
-      if (event.type === "done" || event.type === "error") {
-        isDone = true
-        if (event.type === "error") {
-          error = new Error(event.error)
-        }
-      }
+      resolveNext?.()
+      resolveNext = null
     }
     this.addEventListener(sessionId, listener)
 
@@ -3109,11 +3161,9 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       // We send it and handle streaming updates via session/update notifications
       this.sendPromptRequest(sessionId, promptParams, options?.timeout)
 
-      // Yield events as they come
-      while (!isDone) {
+      while (!isDone || eventQueue.length > 0) {
         if (eventQueue.length > 0) {
-          const event = eventQueue.shift()!
-          yield event
+          yield eventQueue.shift()!
         } else {
           // Wait for next event
           await new Promise<void>((resolve) => {
@@ -3123,32 +3173,77 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
           })
         }
 
-        if (options?.signal?.aborted && !cancellationSent) {
+        if (options?.signal?.aborted && !cancellationSent && !isDone) {
           cancellationSent = true
-          await this.cancel(sessionId)
+          await this.cancel(sessionId).catch((error: unknown) =>
+            this.failTurn(sessionId, this.activeTurns.get(sessionId), error, {
+              code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
+              stopReason: "cancelled",
+            })
+          )
         }
-      }
-
-      // Yield any remaining events
-      while (eventQueue.length > 0) {
-        yield eventQueue.shift()!
-      }
-
-      if (error) {
-        throw error
-      }
-      if (deliveredCogniaContext && !cancellationSent) {
-        this.updateSession(sessionId, {
-          metadata: {
-            ...this._sessions.get(sessionId)?.metadata,
-            cogniaSentInstructionContext: deliveredCogniaContext,
-          },
-        })
       }
     } finally {
       this.removeEventListener(sessionId, listener)
-      this.updateSession(sessionId, { status: "idle" })
     }
+  }
+
+  /**
+   * End a turn, once: whatever arrives for it later finds it gone. The session
+   * is free from here on, and before that it is busy even when nobody reads the
+   * turn any more.
+   */
+  private endTurn(
+    sessionId: string,
+    turn: AcpTurn | undefined,
+    ...ending: ExternalAgentEvent[]
+  ): void {
+    if (!turn || this.activeTurns.get(sessionId) !== turn) return
+    this.activeTurns.delete(sessionId)
+    clearTimeout(turn.graceTimer)
+    this.toolCallStates.delete(sessionId)
+    this.turnMessageId.delete(sessionId)
+    if (this._sessions.get(sessionId)?.status === "executing")
+      this.updateSession(sessionId, { status: "idle" })
+    for (const event of ending) this.emitEvent(event)
+  }
+
+  private failTurn(
+    sessionId: string,
+    turn: AcpTurn | undefined,
+    error: unknown,
+    { code, stopReason }: { code?: string; stopReason?: AcpStopReason } = {}
+  ): void {
+    this.endTurn(
+      sessionId,
+      turn,
+      {
+        type: "error",
+        sessionId,
+        timestamp: new Date(),
+        error: error instanceof Error ? error.message : String(error),
+        ...(code ? { code } : {}),
+        recoverable: false,
+      },
+      {
+        type: "done",
+        sessionId,
+        timestamp: new Date(),
+        success: false,
+        ...(stopReason ? { stopReason } : {}),
+      }
+    )
+  }
+
+  /** Its owner closed the session, which cancels the turn and is no failure. */
+  private endClosedTurn(sessionId: string): void {
+    this.endTurn(sessionId, this.activeTurns.get(sessionId), {
+      type: "done",
+      sessionId,
+      timestamp: new Date(),
+      success: false,
+      stopReason: "cancelled",
+    })
   }
 
   /**
@@ -3332,6 +3427,23 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     void acknowledged?.catch(() => undefined)
     // session/cancel is a notification, not a request
     this.sendNotification("session/cancel", { sessionId })
+    const turn = this.activeTurns.get(sessionId)
+    if (turn) {
+      turn.cancelled = true
+      if (!acknowledgementTimeout && !turn.graceTimer) {
+        turn.graceTimer = setTimeout(
+          () =>
+            this.failTurn(
+              sessionId,
+              turn,
+              "The agent did not confirm that it stopped and may still be working",
+              { code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE, stopReason: "cancelled" }
+            ),
+          CANCELLED_TURN_GRACE_MS
+        )
+        ;(turn.graceTimer as { unref?: () => void }).unref?.()
+      }
+    }
     // ACP requires an outstanding permission request to resolve as cancelled
     // when its prompt turn is cancelled.
     for (const [requestId, pending] of this.pendingPermissions) {
@@ -3350,6 +3462,10 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       try {
         await acknowledged
       } catch (error) {
+        this.failTurn(sessionId, turn, error, {
+          code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
+          stopReason: "cancelled",
+        })
         this._connectionStatus = "error"
         this.intentionalDisconnect = true
         await this.teardownTransport()
@@ -3383,25 +3499,23 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     const priorUsage = this.cumulativeUsage.get(sessionId)
     if (priorUsage) this.turnStartUsage.set(sessionId, priorUsage)
     else this.turnStartUsage.delete(sessionId)
+    const turn: AcpTurn = {}
+    this.activeTurns.set(sessionId, turn)
+    this.updateSession(sessionId, { status: "executing" })
     // Send as request but handle response asynchronously. The timeout is an
-    // inactivity window (see `promptDeadlines`): a turn that keeps streaming,
+    // inactivity window (see `AcpTurn.deadline`): a turn that keeps streaming,
     // or waits on a permission the user is still reading, is not stalled.
-    let deadline: JsonRpcRequestDeadline | undefined
     this.sendRequest<AcpPromptResult>(
       "session/prompt",
       params as unknown as Record<string, unknown>,
       executionTimeout ?? this._config?.timeout ?? 300000,
-      (handle) => {
-        deadline = handle
-        this.promptDeadlines.set(sessionId, handle)
+      (deadline) => {
+        turn.deadline = deadline
         this.syncPromptDeadline(sessionId)
       }
     )
       .then((result) => {
-        this.retirePromptDeadline(sessionId, deadline)
-        // Turn over — retire the per-turn message id.
-        this.toolCallStates.delete(sessionId)
-        this.turnMessageId.delete(sessionId)
+        if (this.activeTurns.get(sessionId) !== turn) return
         // `PromptResponse.usage` (unstable spec field) is the authoritative
         // turn total; Devin's `cognition.ai/*` usage meta streamed during the
         // turn is the fallback. Agents reporting neither keep the honest
@@ -3444,7 +3558,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
             recoverable: false,
           })
         }
-        this.emitEvent({
+        this.endTurn(sessionId, turn, {
           type: "done",
           sessionId,
           timestamp: new Date(),
@@ -3457,8 +3571,9 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
           stopReason: result.stopReason,
         })
       })
-      .catch(async (error) => {
-        this.retirePromptDeadline(sessionId, deadline)
+      .catch(async (error: unknown) => {
+        if (this.activeTurns.get(sessionId) !== turn) return
+        const stopReason = turn.cancelled ? "cancelled" : undefined
         if (error instanceof Error && error.message === "Request timeout: session/prompt") {
           // Generic request cancellation does not end an ACP prompt turn.
           // Stop agent work and resolve pending approvals before reporting the deadline.
@@ -3471,15 +3586,12 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
             })
           }
         }
-        this.toolCallStates.delete(sessionId)
-        this.turnMessageId.delete(sessionId)
-        // Emit error event on failure
-        this.emitEvent({
-          type: "error",
-          sessionId,
-          timestamp: new Date(),
-          error: error.message,
-          recoverable: false,
+        const refused =
+          error instanceof AcpNotSentError ||
+          PROMPT_REFUSALS.has((error as { code?: unknown } | undefined)?.code)
+        this.failTurn(sessionId, turn, error, {
+          code: refused ? undefined : TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
+          stopReason,
         })
       })
   }
@@ -3594,7 +3706,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     return createGooseSessionControls({
       request: (method, params) => this.sendRequest(method, params),
       hasParent: (id) => this._sessions.has(id),
-      isBusy: (id) => this.promptDeadlines.has(id),
+      isBusy: (id) => this.activeTurns.has(id),
       outboundGate: this.outboundGate,
     })
   }
@@ -3621,6 +3733,12 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       error: error.message,
       code: "mandatory_approval_bypassed",
       recoverable: false,
+    })
+    this.endTurn(sessionId, this.activeTurns.get(sessionId), {
+      type: "done",
+      sessionId,
+      timestamp: new Date(),
+      success: false,
     })
     // The official server has no session/close capability. Stop the process,
     // not just the local session mirror, before it can continue bypassing policy.
@@ -3649,6 +3767,12 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       error: error.message,
       code: "unconfirmed_plan_mode_blocked",
       recoverable: false,
+    })
+    this.endTurn(sessionId, this.activeTurns.get(sessionId), {
+      type: "done",
+      sessionId,
+      timestamp: new Date(),
+      success: false,
     })
     this.intentionalDisconnect = true
     this._connectionStatus = "error"
@@ -4728,7 +4852,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     /** Receives the request's deadline handle (inactivity-window callers). */
     onDeadline?: (deadline: JsonRpcRequestDeadline) => void
   ): Promise<T> {
-    if (!this.peer) throw new Error("Not connected to agent")
+    if (!this.peer) throw new AcpNotSentError("Not connected to agent")
     try {
       if (!onDeadline) return await this.peer.sendRequest<T>(method, params, timeout)
       const { promise, deadline } = this.peer.sendTrackedRequest<T>(method, params, timeout)
@@ -4742,17 +4866,10 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
 
   /** Pause the session's turn clock while the agent waits on us; resume otherwise. */
   private syncPromptDeadline(sessionId: string): void {
-    const deadline = this.promptDeadlines.get(sessionId)
+    const deadline = this.activeTurns.get(sessionId)?.deadline
     if (!deadline) return
     if ((this.awaitingClient.get(sessionId) ?? 0) > 0) deadline.pause()
     else deadline.resume()
-  }
-
-  /** Retire a turn's deadline, unless a newer turn already replaced it. */
-  private retirePromptDeadline(sessionId: string, deadline: JsonRpcRequestDeadline | undefined) {
-    if (deadline && this.promptDeadlines.get(sessionId) === deadline) {
-      this.promptDeadlines.delete(sessionId)
-    }
   }
 
   /**
@@ -4820,10 +4937,10 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       outboundPayload = JSON.parse(message)
       validateAcpV1Envelope(outboundPayload)
     } catch {
-      throw new Error("ACP outbound payload is not valid JSON")
+      throw new AcpNotSentError("ACP outbound payload is not valid JSON")
     }
     if (!this.outboundGate(this.outboundGatePayload(outboundPayload))) {
-      throw new Error("ACP outbound payload blocked by the PII gate")
+      throw new AcpNotSentError("ACP outbound payload blocked by the PII gate")
     }
     if (this._config?.transport === "stdio" && this.processId && this.processHost.available) {
       await this.processHost.send(this.processId, message)
@@ -4840,7 +4957,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       )
 
       if (!response.ok) {
-        throw new Error(`HTTP error: ${response.status} ${response.statusText}`)
+        throw acpHttpError(response)
       }
       const data = await response.text()
       this.peer?.ingest(data)
@@ -4855,7 +4972,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       )
 
       if (!response.ok) {
-        throw new Error(`HTTP error: ${response.status} ${response.statusText}`)
+        throw acpHttpError(response)
       }
 
       const data = await response.text()
@@ -4863,7 +4980,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         this.peer?.ingest(data)
       }
     } else {
-      throw new Error("No active connection")
+      throw new AcpNotSentError("No active connection")
     }
   }
 
@@ -5672,7 +5789,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     // it — restart that turn's inactivity window.
     const notifiedSessionId = notification.params?.sessionId
     if (typeof notifiedSessionId === "string") {
-      this.promptDeadlines.get(notifiedSessionId)?.touch()
+      this.activeTurns.get(notifiedSessionId)?.deadline?.touch()
     }
     if (notification.method === "mcp/message") {
       void this.handleDynamicMcpMessage(
@@ -5708,9 +5825,11 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       return
     }
     const event = this.notificationToEvent(notification)
-    if (event) {
-      this.emitEvent(event)
-    }
+    if (!event) return
+    // A session that is over does not answer its prompt any more.
+    const turn = event.type === "session_end" && this.activeTurns.get(event.sessionId ?? "")
+    if (turn) this.endTurn(event.sessionId!, turn, event)
+    else this.emitEvent(event)
   }
 
   /**

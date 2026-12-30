@@ -27,6 +27,11 @@ import type {
 } from "@cognia/agent-contracts/external-agent"
 import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
+import {
+  composeInstructions,
+  turnInstructions,
+} from "@cognia/agent-runtime-kit/session-instructions"
+import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 
 import { translateDshNotification, type DshCodecWarning } from "./event-codec"
 import { DSH_SDK_EXECUTION_SEMANTICS } from "./manifest"
@@ -268,7 +273,9 @@ export class DshSdkRuntimeAdapter extends BaseProtocolAdapter {
 
   override forgetSessions(): void {
     for (const state of this.states.values()) {
-      state.queue?.fail(new Error("DeepSeek Harness runtime session was forgotten"))
+      state.queue?.fail(
+        deliveryUncertain(new Error("DeepSeek Harness runtime session was forgotten"))
+      )
       state.cleanup?.()
     }
     this.listeners.clear()
@@ -377,17 +384,15 @@ export class DshSdkRuntimeAdapter extends BaseProtocolAdapter {
     if (options?.files?.length || options?.maxSteps) {
       throw new Error("DeepSeek Harness SDK cannot apply per-prompt files or maxSteps")
     }
-    const preamble = sessionPreamble({
-      ...state.instructions,
-      ...(options?.systemPrompt === undefined ? {} : { systemPrompt: options.systemPrompt }),
-      ...(options?.instructionEnvelope === undefined
-        ? {}
-        : { instructionEnvelope: options.instructionEnvelope }),
-      ...(options?.context === undefined
-        ? {}
-        : { context: options.context as Record<string, unknown> }),
-      ...(options?.briefMode === undefined ? {} : { briefMode: options.briefMode }),
-    })
+    const preamble = sessionPreamble(
+      turnInstructions(composeInstructions(state.instructions ?? {}), options ?? {}),
+      {
+        ...state.instructions,
+        ...(options?.context === undefined
+          ? {}
+          : { context: options.context as Record<string, unknown> }),
+      }
+    )
     const contentBlocks = messageBlocks(message)
     if (preamble && preamble !== state.sentPreamble)
       contentBlocks.unshift({
@@ -428,6 +433,7 @@ export class DshSdkRuntimeAdapter extends BaseProtocolAdapter {
             type: "error",
             sessionId,
             timestamp: new Date(),
+            code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
             error: "DeepSeek Harness execution timed out",
             recoverable: false,
           })
@@ -447,7 +453,7 @@ export class DshSdkRuntimeAdapter extends BaseProtocolAdapter {
           if (state.queue !== queue) return
           state.session.status = "error"
           state.session.error = asError(error).message
-          queue.fail(asError(error))
+          queue.fail(state.admitted ? deliveryUncertain(asError(error)) : asError(error))
           state.cleanup?.()
           state.queue = undefined
           // A lost receipt may hide accepted work. Closing is the only way to
@@ -700,8 +706,15 @@ export class DshSdkRuntimeAdapter extends BaseProtocolAdapter {
         type: "error",
         sessionId: state.session.id,
         timestamp: new Date(),
+        ...(state.queue ? { code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE } : {}),
         error: reason,
         recoverable: false,
+      })
+      state.queue?.push({
+        type: "done",
+        sessionId: state.session.id,
+        timestamp: new Date(),
+        success: false,
       })
       state.queue?.end()
       state.cleanup?.()
@@ -724,7 +737,7 @@ export class DshSdkRuntimeAdapter extends BaseProtocolAdapter {
           error: error.message,
           recoverable: false,
         })
-      state.queue?.fail(error)
+      state.queue?.fail(deliveryUncertain(error))
       state.cleanup?.()
       state.queue = undefined
       state.background = false
@@ -1046,6 +1059,11 @@ function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
 
+/** Marks the failure of a turn whose prompt the runtime was given, and may have run. */
+function deliveryUncertain(error: Error): Error {
+  return Object.assign(error, { errorCode: TURN_DELIVERY_UNCERTAIN_ERROR_CODE })
+}
+
 /** Reject unsupported content before admission rather than silently truncating it. */
 function messageBlocks(message: ExternalAgentMessage): DshPromptContentBlock[] {
   if (message.role !== "user")
@@ -1104,17 +1122,10 @@ function additionalRootsNote(options: SessionCreateOptions): string | undefined 
  * Unlike Pi's buildPiSystemPrompt this must not claim system-role authority or
  * import the unrelated Pi subprocess adapter into the SDK's module graph.
  */
-function sessionPreamble(options: SessionCreateOptions): string {
-  const envelope = options.instructionEnvelope
-  const pieces = [
-    options.systemPrompt,
-    envelope?.developerInstructions,
-    envelope?.customInstructions,
-    envelope?.projectContextSummary,
-    envelope?.skillsSummary,
-    options.briefMode ? "Answer concisely." : undefined,
-    additionalRootsNote(options),
-  ].filter((piece): piece is string => typeof piece === "string" && piece.trim().length > 0)
+function sessionPreamble(instructions: string, options: SessionCreateOptions): string {
+  const pieces = [instructions, additionalRootsNote(options)].filter((piece): piece is string =>
+    Boolean(piece)
+  )
   const context = options.context
   if (context) {
     const { workingDirectory: _cwd, custom, ...semantic } = context

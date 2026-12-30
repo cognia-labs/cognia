@@ -1,5 +1,5 @@
 import * as sdk from "./external-agent-adapter"
-import * as runtime from "@cognia/agent-runtime-kit/base-adapter"
+import * as runtime from "@cognia/agent-runtime-kit"
 import type {
   AcpElicitationResponse,
   AcpPermissionResponse,

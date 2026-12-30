@@ -53,7 +53,7 @@ export const crushManifest: AgentIntegrationManifest = {
       // v1 HTTP endpoints (/v1/health, /v1/workspaces, /v1/clients, /agent,
       // /sessions, /permissions/grant, /events) and SSE envelopes (message,
       // run_complete, agent_event, permission) verified unchanged through v1.0.0.
-      // Uncertified: a version in range still asks for consent once.
+      // No version has been tested end to end; one in range runs, shown as untested.
       supportedRange: ">=0.98.2 <1.1.0",
       certifiedVersions: [],
       distributions: [],

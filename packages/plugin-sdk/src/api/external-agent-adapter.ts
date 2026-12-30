@@ -90,7 +90,7 @@ export interface ProtocolAdapter {
 
 export type ProtocolAdapterFactory = () => ProtocolAdapter
 
-export { foldUsageUpdate, mergeTurnUsage } from "@cognia/agent-runtime-kit/base-adapter"
+export { foldUsageUpdate, mergeTurnUsage } from "@cognia/agent-runtime-kit/turn-accumulator"
 
 /**
  * Compatibility surface for plugin authors. Collection, usage, artifacts and

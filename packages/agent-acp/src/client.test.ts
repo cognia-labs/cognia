@@ -237,6 +237,12 @@ function acpDeps(): AcpClientDeps {
   }
 }
 
+/** How a prompt ends that ran into its own deadline. */
+const TIMED_OUT = [
+  { type: "error", error: "Request timeout: session/prompt", code: "turn_delivery_uncertain" },
+  { type: "done", success: false },
+]
+
 describe("AcpClientAdapter — prompt deadlines and host response envelopes", () => {
   async function connectedAdapter(timeout?: number) {
     mockIsTauri.mockReturnValue(true)
@@ -549,6 +555,7 @@ describe("AcpClientAdapter — prompt deadlines and host response envelopes", ()
     jest.useFakeTimers()
     const { adapter, frames } = await connectedAdapter(1_000)
     try {
+      const events: ExternalAgentEvent[] = []
       const consume = (async () => {
         for await (const event of adapter.prompt("s", {
           id: "m",
@@ -556,10 +563,9 @@ describe("AcpClientAdapter — prompt deadlines and host response envelopes", ()
           content: [{ type: "text", text: "hello" }],
           timestamp: new Date(),
         })) {
-          void event
+          events.push(event)
         }
       })()
-      const rejection = expect(consume).rejects.toThrow("Request timeout: session/prompt")
       const permission = callPermission(
         adapter,
         { sessionId: "s", options: [ALLOW] },
@@ -573,7 +579,8 @@ describe("AcpClientAdapter — prompt deadlines and host response envelopes", ()
         params: { sessionId: "s" },
       })
       await expect(permission).resolves.toEqual({ outcome: { outcome: "cancelled" } })
-      await rejection
+      await consume
+      expect(events.slice(-2)).toMatchObject(TIMED_OUT)
       expect(adapter.getSession("s")?.status).toBe("idle")
     } finally {
       await adapter.disconnect()
@@ -595,11 +602,7 @@ describe("AcpClientAdapter — prompt deadlines and host response envelopes", ()
       const consume = (async () => {
         for await (const event of adapter.prompt("s", message)) events.push(event)
       })()
-      const outcome = consume.then(
-        () => undefined,
-        (error: Error) => error
-      )
-      return { events, outcome }
+      return { events, consume }
     }
 
     function agentUpdate(peer: JsonRpcPeer, text: string) {
@@ -622,7 +625,7 @@ describe("AcpClientAdapter — prompt deadlines and host response envelopes", ()
       jest.useFakeTimers()
       const { adapter, peer, frames } = await connectedAdapter(FIVE_MIN)
       try {
-        const { events, outcome } = startTurn(adapter)
+        const { events, consume } = startTurn(adapter)
         // An update every 4 minutes for 12 minutes, then 4 more quiet minutes:
         // 16 minutes of wall time, never 5 minutes of silence.
         for (let i = 0; i < 3; i++) {
@@ -636,7 +639,7 @@ describe("AcpClientAdapter — prompt deadlines and host response envelopes", ()
         peer.ingest(
           JSON.stringify({ jsonrpc: "2.0", id: prompt.id, result: { stopReason: "end_turn" } })
         )
-        expect(await outcome).toBeUndefined()
+        await consume
         expect(events.at(-1)).toEqual(expect.objectContaining({ type: "done", success: true }))
       } finally {
         await adapter.disconnect()
@@ -648,7 +651,7 @@ describe("AcpClientAdapter — prompt deadlines and host response envelopes", ()
       jest.useFakeTimers()
       const { adapter, peer, frames } = await connectedAdapter(FIVE_MIN)
       try {
-        const { events, outcome } = startTurn(adapter)
+        const { events, consume } = startTurn(adapter)
         await jest.advanceTimersByTimeAsync(100_000)
         // The real wire path: the agent asks, and a person takes 8 minutes.
         peer.ingest(
@@ -685,7 +688,8 @@ describe("AcpClientAdapter — prompt deadlines and host response envelopes", ()
         expect(cancels(frames)).toEqual([])
         await jest.advanceTimersByTimeAsync(2_000)
         expect(cancels(frames)).toHaveLength(1)
-        expect(await outcome).toEqual(new Error("Request timeout: session/prompt"))
+        await consume
+        expect(events.slice(-2)).toMatchObject(TIMED_OUT)
       } finally {
         await adapter.disconnect()
         jest.useRealTimers()
@@ -696,7 +700,7 @@ describe("AcpClientAdapter — prompt deadlines and host response envelopes", ()
       jest.useFakeTimers()
       const { adapter, peer, frames } = await connectedAdapter(FIVE_MIN)
       try {
-        const { outcome } = startTurn(adapter)
+        const { events, consume } = startTurn(adapter)
         await jest.advanceTimersByTimeAsync(60_000)
         agentUpdate(peer, "thinking")
         await jest.advanceTimersByTimeAsync(FIVE_MIN - 1)
@@ -707,11 +711,401 @@ describe("AcpClientAdapter — prompt deadlines and host response envelopes", ()
           method: "session/cancel",
           params: { sessionId: "s" },
         })
-        expect(await outcome).toEqual(new Error("Request timeout: session/prompt"))
+        await consume
+        expect(events.slice(-2)).toMatchObject(TIMED_OUT)
         expect(adapter.getSession("s")?.status).toBe("idle")
       } finally {
         await adapter.disconnect()
         jest.useRealTimers()
+      }
+    })
+  })
+
+  describe("one turn at a time", () => {
+    const UNCERTAIN = "turn_delivery_uncertain"
+
+    afterEach(() => jest.useRealTimers())
+
+    function start(
+      adapter: AcpClientAdapter,
+      text: string,
+      options?: Parameters<AcpClientAdapter["prompt"]>[2],
+      sessionId = "s"
+    ) {
+      const events: ExternalAgentEvent[] = []
+      const ended = (async () => {
+        for await (const event of adapter.prompt(
+          sessionId,
+          {
+            id: "m",
+            role: "user",
+            content: [{ type: "text", text }],
+            timestamp: new Date(),
+          },
+          options
+        ))
+          events.push(event)
+      })()
+      return { events, ended }
+    }
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+    const say = (peer: JsonRpcPeer, text: string, sessionId = "s") =>
+      peer.ingest(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+          },
+        })
+      )
+    type Frames = () => Array<{ id?: number; method?: string; params?: { sessionId?: string } }>
+    const prompts = (frames: Frames, sessionId = "s") =>
+      frames().filter(
+        (frame) => frame.method === "session/prompt" && frame.params?.sessionId === sessionId
+      )
+    const answer = (
+      peer: JsonRpcPeer,
+      frames: Frames,
+      reply: Record<string, unknown> = { result: { stopReason: "end_turn" } },
+      sessionId = "s"
+    ) =>
+      peer.ingest(
+        JSON.stringify({ jsonrpc: "2.0", id: prompts(frames, sessionId).at(-1)!.id, ...reply })
+      )
+    const spoken = (events: ExternalAgentEvent[]) =>
+      events.flatMap((event) =>
+        event.type === "content_block_delta" && event.block.type === "text"
+          ? [event.block.text]
+          : event.type === "message_delta" && event.delta.type === "text"
+            ? [event.delta.text]
+            : []
+      )
+    const endings = (events: ExternalAgentEvent[]) =>
+      events.filter((event) => event.type === "done" || event.type === "session_end")
+
+    it("refuses an overlapping prompt before sending it and leaves other sessions alone", async () => {
+      const { adapter, peer, frames } = await connectedAdapter()
+      try {
+        seedSession(adapter, "other", "default")
+        const first = start(adapter, "A")
+        await expect(start(adapter, "B").ended).rejects.toThrow("already in progress")
+        const parallel = start(adapter, "C", undefined, "other")
+        await flush()
+        expect(prompts(frames)).toHaveLength(1)
+
+        say(peer, "only_A")
+        say(peer, "only_C", "other")
+        answer(peer, frames)
+        answer(peer, frames, undefined, "other")
+        await Promise.all([first.ended, parallel.ended])
+
+        const second = start(adapter, "B")
+        await flush()
+        say(peer, "only_B")
+        answer(peer, frames)
+        await second.ended
+
+        expect(spoken(first.events)).toEqual(["only_A"])
+        expect(spoken(parallel.events)).toEqual(["only_C"])
+        expect(spoken(second.events)).toEqual(["only_B"])
+        for (const turn of [first, parallel, second])
+          expect(endings(turn.events)).toMatchObject([{ type: "done", success: true }])
+      } finally {
+        await adapter.disconnect()
+      }
+    })
+
+    it("stays busy until the agent answers, also when nobody reads the turn any more", async () => {
+      const { adapter, peer, frames } = await connectedAdapter()
+      try {
+        const abandoned = adapter
+          .prompt("s", {
+            id: "m",
+            role: "user",
+            content: [{ type: "text", text: "A" }],
+            timestamp: new Date(),
+          })
+          [Symbol.asyncIterator]()
+        const next = abandoned.next()
+        say(peer, "working")
+        await next
+        await abandoned.return?.(undefined)
+        expect(adapter.getSession("s")?.status).toBe("executing")
+        await expect(start(adapter, "B").ended).rejects.toThrow("already in progress")
+
+        answer(peer, frames)
+        await flush()
+        expect(adapter.getSession("s")?.status).toBe("idle")
+        const second = start(adapter, "B")
+        await flush()
+        answer(peer, frames)
+        await second.ended
+        expect(endings(second.events)).toHaveLength(1)
+      } finally {
+        await adapter.disconnect()
+      }
+    })
+
+    it("frees the session of an agent that never answers after a cancel", async () => {
+      jest.useFakeTimers()
+      const { adapter, peer, frames } = await connectedAdapter()
+      try {
+        const controller = new AbortController()
+        const first = start(adapter, "A", { signal: controller.signal })
+        controller.abort()
+        await jest.advanceTimersByTimeAsync(29_000)
+        expect(first.events).toEqual([])
+        await expect(start(adapter, "B").ended).rejects.toThrow("already in progress")
+        await jest.advanceTimersByTimeAsync(2_000)
+        await first.ended
+        expect(first.events).toMatchObject([
+          { type: "error", error: expect.stringContaining("did not confirm"), code: UNCERTAIN },
+          { type: "done", success: false, stopReason: "cancelled" },
+        ])
+
+        const lateAnswer = prompts(frames)[0].id
+        const second = start(adapter, "B")
+        await jest.advanceTimersByTimeAsync(1)
+        peer.ingest(
+          JSON.stringify({ jsonrpc: "2.0", id: lateAnswer, result: { stopReason: "cancelled" } })
+        )
+        await jest.advanceTimersByTimeAsync(1)
+        expect(second.events).toEqual([])
+        answer(peer, frames)
+        await jest.advanceTimersByTimeAsync(1)
+        await second.ended
+        expect(second.events).toMatchObject([{ type: "done", success: true }])
+      } finally {
+        await adapter.disconnect()
+      }
+    })
+
+    it.each([
+      ["with stopReason cancelled", { result: { stopReason: "cancelled" } }, []],
+      [
+        "with an error",
+        { error: { code: -32603, message: "aborted" } },
+        [{ type: "error", code: "turn_delivery_uncertain" }],
+      ],
+    ])("is cancelled when the agent answers a cancel %s", async (_case, reply, before) => {
+      const { adapter, peer, frames } = await connectedAdapter()
+      try {
+        const turn = start(adapter, "A")
+        await adapter.cancel("s")
+        expect(turn.events).toEqual([])
+        answer(peer, frames, reply)
+        await turn.ended
+        expect(turn.events).toMatchObject([
+          ...before,
+          { type: "done", success: false, stopReason: "cancelled" },
+        ])
+      } finally {
+        await adapter.disconnect()
+      }
+    })
+
+    it("sends nothing for a caller that had already given up", async () => {
+      const { adapter, frames } = await connectedAdapter()
+      try {
+        const turn = start(adapter, "A", { signal: AbortSignal.abort() })
+        await turn.ended
+        expect(turn.events).toMatchObject([
+          { type: "done", success: false, stopReason: "cancelled" },
+        ])
+        expect(prompts(frames)).toEqual([])
+      } finally {
+        await adapter.disconnect()
+      }
+    })
+
+    it.each([
+      ["refuses it", { code: -32602, message: "bad prompt" }, undefined],
+      ["asks for a login", { code: -32000, message: "auth required" }, undefined],
+      ["fails while working on it", { code: -32603, message: "model overloaded" }, UNCERTAIN],
+    ])("may send a prompt again only when the agent %s", async (_case, error, code) => {
+      const { adapter, peer, frames } = await connectedAdapter()
+      try {
+        const turn = start(adapter, "A")
+        await flush()
+        answer(peer, frames, { error })
+        await turn.ended
+        expect(turn.events).toMatchObject([
+          { type: "error", error: expect.stringContaining(error.message), recoverable: false },
+          { type: "done", success: false },
+        ])
+        expect((turn.events[0] as { code?: string }).code).toBe(code)
+        expect(adapter.getSession("s")?.status).toBe("idle")
+      } finally {
+        await adapter.disconnect()
+      }
+    })
+
+    it.each([
+      [
+        "the process exits",
+        () =>
+          mockListen.mock.calls
+            .filter(([event]) => event === "external-agent://exit")
+            .at(-1)![1]({ payload: { agentId: "proc-1", code: 1 } }),
+      ],
+      ["the host disconnects", (adapter: AcpClientAdapter) => adapter.disconnect()],
+    ])("ends with one uncertain failure when %s", async (_case, lose) => {
+      const { adapter } = await connectedAdapter()
+      try {
+        const turn = start(adapter, "A")
+        await flush()
+        await lose(adapter)
+        await turn.ended
+        expect(turn.events).toMatchObject([
+          { type: "error", code: UNCERTAIN },
+          { type: "done", success: false },
+        ])
+      } finally {
+        await adapter.disconnect()
+      }
+    })
+
+    it("cancels the turn of a session its owner closes", async () => {
+      const { adapter, peer, frames } = await connectedAdapter()
+      try {
+        const turn = start(adapter, "A")
+        await flush()
+        await adapter.closeSession("s")
+        await turn.ended
+        expect(turn.events).toMatchObject([
+          { type: "done", success: false, stopReason: "cancelled" },
+        ])
+
+        // The answer to the closed turn must not end the next one.
+        const closed = prompts(frames)[0].id
+        seedSession(adapter, "s", "default")
+        const next = start(adapter, "B")
+        await flush()
+        peer.ingest(
+          JSON.stringify({ jsonrpc: "2.0", id: closed, result: { stopReason: "cancelled" } })
+        )
+        await flush()
+        expect(next.events).toEqual([])
+        expect(adapter.getSession("s")?.status).toBe("executing")
+        answer(peer, frames)
+        await next.ended
+      } finally {
+        await adapter.disconnect()
+      }
+    })
+
+    it("goes on after an error the agent only reports, and ends once with its session", async () => {
+      const { adapter, peer, frames } = await connectedAdapter()
+      const notify = (method: string, params: Record<string, unknown>) =>
+        peer.ingest(
+          JSON.stringify({ jsonrpc: "2.0", method, params: { sessionId: "s", ...params } })
+        )
+      try {
+        const reported = start(adapter, "A")
+        await flush()
+        notify("error", { error: "retrying", recoverable: true })
+        say(peer, "answer")
+        answer(peer, frames)
+        await reported.ended
+        expect(spoken(reported.events)).toEqual(["answer"])
+        expect(endings(reported.events)).toMatchObject([{ type: "done", success: true }])
+
+        const over = start(adapter, "B")
+        await flush()
+        notify("session/ended", { reason: "completed" })
+        answer(peer, frames)
+        await over.ended
+        expect(endings(over.events)).toMatchObject([{ type: "session_end", reason: "completed" }])
+      } finally {
+        await adapter.disconnect()
+      }
+    })
+
+    it("sends the task context once although its reader leaves with the ending", async () => {
+      const { adapter, peer, frames } = await connectedAdapter()
+      const sent = () =>
+        (prompts(frames).at(-1) as unknown as { params: { prompt: Array<{ text: string }> } })
+          .params.prompt[0].text
+      const options = { systemPrompt: "Use the selected skill" }
+      const readToEnding = async () => {
+        for await (const event of adapter.prompt(
+          "s",
+          {
+            id: "m",
+            role: "user",
+            content: [{ type: "text", text: "go" }],
+            timestamp: new Date(),
+          },
+          options
+        ))
+          if (event.type === "done") return
+      }
+      try {
+        const refused = readToEnding()
+        await flush()
+        expect(sent()).toContain("Use the selected skill")
+        answer(peer, frames, { error: { code: -32602, message: "bad" } })
+        await refused
+
+        const accepted = readToEnding()
+        await flush()
+        expect(sent()).toContain("Use the selected skill")
+        answer(peer, frames)
+        await accepted
+
+        const next = readToEnding()
+        await flush()
+        expect(sent()).toBe("go")
+        answer(peer, frames)
+        await next
+      } finally {
+        await adapter.disconnect()
+      }
+    })
+
+    it("names a policy violation once", async () => {
+      const { adapter } = await connectedAdapter()
+      try {
+        ;(adapter as unknown as { _config: ExternalAgentConfig })._config = {
+          ...stdioConfig(),
+          metadata: { preset: "antigravity-acp" },
+        }
+        const turn = start(adapter, "A")
+        await flush()
+        ;(
+          adapter as unknown as { retireNativeApprovalViolation(id: string): Error }
+        ).retireNativeApprovalViolation("s")
+        await turn.ended
+        expect(turn.events).toMatchObject([
+          { type: "error", code: "mandatory_approval_bypassed" },
+          { type: "done", success: false },
+        ])
+      } finally {
+        await adapter.disconnect()
+      }
+    })
+
+    it("tells the reader why a daemon's cancel was not confirmed", async () => {
+      jest.useFakeTimers()
+      const { adapter } = await connectedAdapter()
+      try {
+        ;(adapter as unknown as { _config: ExternalAgentConfig })._config = {
+          ...stdioConfig(),
+          metadata: { preset: "hermes-agent" },
+        }
+        const controller = new AbortController()
+        const turn = start(adapter, "A", { signal: controller.signal })
+        controller.abort()
+        await jest.advanceTimersByTimeAsync(11_000)
+        await turn.ended
+        expect(turn.events).toMatchObject([
+          { type: "error", error: expect.stringContaining("may still be running") },
+          { type: "done", success: false, stopReason: "cancelled" },
+        ])
+      } finally {
+        await adapter.disconnect()
       }
     })
   })
@@ -999,6 +1393,7 @@ describe("AcpClientAdapter — timeout cancellation failure", () => {
       .spyOn(adapter, "cancel")
       .mockRejectedValue(new Error("terminal cleanup failed"))
     try {
+      const events: ExternalAgentEvent[] = []
       const consume = (async () => {
         for await (const event of adapter.prompt("s", {
           id: "m",
@@ -1006,12 +1401,12 @@ describe("AcpClientAdapter — timeout cancellation failure", () => {
           content: [{ type: "text", text: "hello" }],
           timestamp: new Date(),
         })) {
-          void event
+          events.push(event)
         }
       })()
-      const rejection = expect(consume).rejects.toThrow("Request timeout: session/prompt")
       await jest.advanceTimersByTimeAsync(1_001)
-      await rejection
+      await consume
+      expect(events.slice(-2)).toMatchObject(TIMED_OUT)
       expect(cancel).toHaveBeenCalledWith("s")
       expect(adapter.getSession("s")?.status).toBe("idle")
     } finally {

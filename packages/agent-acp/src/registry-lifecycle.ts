@@ -168,9 +168,8 @@ export function classifyRegistryAgent(
  * Build a catalog entry for a managed registry discovery.
  *
  * Deliberately carries no `supportedRange` and no `certifiedVersions`: Cognia
- * has certified nothing about a third-party registry entry. Under the version
- * policy that resolves to `supported-uncertified`, so running it takes one
- * explicit consent — which is the honest answer, not a silent pass.
+ * has certified nothing about a third-party registry entry, so whatever version
+ * is installed shows as `supported-uncertified`.
  */
 export function registryCatalogEntry(
   discovery: Extract<RegistryDiscovery, { kind: "managed" }>,

@@ -2,6 +2,7 @@ import type { ExternalAgentConfig } from "@cognia/agent-contracts/external-agent
 import type { AgentOutboundGate, AgentProcessHost, Unsubscribe } from "@cognia/agent-contracts/host"
 import { JsonRpcPeer } from "@cognia/agent-runtime-kit/json-rpc-peer"
 import { LfFrameDecoder } from "@cognia/agent-runtime-kit/lf-frame-decoder"
+import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 import type {
   DshRuntimeTransport,
   DshRuntimeTransportHandlers,
@@ -278,9 +279,15 @@ class HarnessSubprocessTransport implements DshRuntimeTransport {
         throw new Error("DeepSeek Harness returned an invalid prompt admission receipt.")
       return result.messageId
     } catch (error) {
-      throw new Error(
+      const failure = new Error(
         redactDshOutput(error instanceof Error ? error.message : String(error), this.secrets)
       )
+      // Only an answer with an error code refuses the prompt. A lost receipt,
+      // or one without an id, may hide work that was accepted.
+      const refused = typeof (error as { code?: unknown } | undefined)?.code === "number"
+      throw refused
+        ? failure
+        : Object.assign(failure, { errorCode: TURN_DELIVERY_UNCERTAIN_ERROR_CODE })
     }
   }
 

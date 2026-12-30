@@ -50,11 +50,17 @@ describe("the registered protocol set", () => {
       "a2a",
       "acp",
       "aider-cli",
+      "codebuff-sdk",
       "codex-app-server",
       "codex-siwc-app-server",
+      "continue-cli",
+      "crush-http",
       "dsh-sdk",
+      "openclaude-cli",
+      "opencode",
       "opencode-v2",
       "pi-rpc",
+      "rovo-http",
     ])
   })
 })

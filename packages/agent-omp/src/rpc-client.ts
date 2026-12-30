@@ -4,6 +4,12 @@
  * Product-level runtime registration stays outside this package.
  */
 import { OmpOperationAdapter } from "./session-operations"
+import {
+  composeInstructions,
+  turnInstructions,
+  type InstructionSources,
+} from "@cognia/agent-runtime-kit/session-instructions"
+import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 import { defineAdapterExtension } from "@cognia/agent-contracts/adapter-extension"
 import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
 import type {
@@ -22,7 +28,13 @@ import type {
   ExternalAgentSession,
 } from "@cognia/agent-contracts/external-agent"
 import { OmpHostRequests, type OmpHostRequestsOptions } from "./host-requests"
-import { OmpRpcPeer, OmpLocalRequestError, type OmpPromptTicket } from "./rpc-peer"
+import {
+  OmpRpcPeer,
+  OmpLocalRequestError,
+  OmpRpcError,
+  OmpRpcTimeoutError,
+  type OmpPromptTicket,
+} from "./rpc-peer"
 import { OmpSessionClient, type OmpRequestDispatch } from "./session-client"
 import { OMP_RPC_PROTOCOL, OMP_VERIFIED_VERSION, OMP_RPC_EXECUTION_SEMANTICS } from "./manifest"
 import {
@@ -103,6 +115,10 @@ interface Runtime {
   commandPending?: boolean
   activePrompt?: string
   requests?: OmpHostRequests
+  /** What the host set through {@link processSettings}, for the process that replaces this one. */
+  settings: Map<OmpCommandName, unknown>
+  /** Why the replacement of this process must not go on. */
+  interrupted?: Error
 }
 const transitions = new Set<OmpCommandName>([
   "new_session",
@@ -110,6 +126,24 @@ const transitions = new Set<OmpCommandName>([
   "switch_session",
   "branch",
   "fork",
+])
+/**
+ * Settings OMP keeps in the process and not in the session file. Model and
+ * thinking level are missing on purpose: the file records those.
+ */
+const processSettings = new Set<OmpCommandName>([
+  "set_ask_dialog",
+  "set_auto_compaction",
+  "set_auto_retry",
+  "set_cache_warming",
+  "set_event_filter",
+  "set_fast_mode",
+  "set_follow_up_mode",
+  "set_host_tools",
+  "set_host_uri_schemes",
+  "set_interrupt_mode",
+  "set_steering_mode",
+  "set_subagent_subscription",
 ])
 const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)))
 
@@ -119,6 +153,8 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
   readonly semantics = OMP_RPC_EXECUTION_SEMANTICS
   private runtime?: { command: string; version: string }
   private readonly live = new Map<string, Runtime>()
+  /** The old process of each session that is moving to a new one. */
+  private readonly replacing = new Map<string, Runtime>()
   private readonly locators = new Map<string, string>()
   private readonly resumeOptions = new Map<string, SessionCreateOptions>()
   private pendingCreates = 0
@@ -206,18 +242,21 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
   getResumeLocator(sessionId: string): string | undefined {
     return this.locators.get(sessionId)
   }
+  /** `replaced` is the stopped process whose session, listeners and settings the new one takes over. */
   private async start(
     options: SessionCreateOptions,
-    resumeFile?: string
+    resumeFile?: string,
+    replaced?: Runtime
   ): Promise<ExternalAgentSession> {
     if (!this.isConnected() || !this._config || !this.runtime)
       throw new Error("OMP is not connected")
-    if (this.live.size + this.pendingCreates >= (this.host.maxProcesses ?? 4))
+    const held = new Set([...this.live.keys(), ...this.replacing.keys()]).size
+    if (!replaced && held + this.pendingCreates >= (this.host.maxProcesses ?? 4))
       throw new Error("OMP process limit reached")
     if (!this.host.outboundGate(options))
       throw new Error("OMP outbound gate rejected session context")
-    this.pendingCreates++
-    let ownsReservation = true
+    let ownsReservation = !replaced
+    if (ownsReservation) this.pendingCreates++
     const generation = this.generation,
       config = this._config,
       command = this.runtime.command
@@ -237,8 +276,10 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
         throw new Error("OMP requires verified guard enforcement")
       if (generation !== this.generation || !this.isConnected())
         throw new Error("OMP disconnected during session preparation")
-      const id = this.generateSessionId(),
-        processId = `${config.id}:${id}`
+      if (replaced?.interrupted) throw replaced.interrupted
+      const id = replaced?.id ?? this.generateSessionId(),
+        // Never the replaced process's id: its late exit event would end this one.
+        processId = `${config.id}:${replaced ? this.generateSessionId() : id}`
       const peer = new OmpRpcPeer({
         outboundGate: this.host.outboundGate,
         timeoutMs: this.host.timeoutMs,
@@ -261,14 +302,17 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
         closed: false,
         transition: false,
         settledRevision: 0,
-        identityRevision: 0,
+        // Scopes approval ids, so an answer to the old process cannot reach the new one.
+        identityRevision: replaced ? replaced.identityRevision + 1 : 0,
         requestsRevision: 0,
         stateRequestSequence: 0,
-        listeners: new Set(),
+        turnReserved: replaced?.turnReserved,
+        listeners: replaced?.listeners ?? new Set(),
+        settings: new Map(replaced?.settings),
       }
       this.bindHostRequests(r)
       this.live.set(id, r)
-      this.pendingCreates--
+      if (ownsReservation) this.pendingCreates--
       ownsReservation = false
       const check = () => {
         if (r!.closed || generation !== this.generation) throw new Error("OMP startup interrupted")
@@ -330,10 +374,11 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
       const state = await peer.request("get_state")
       this.adopt(r, state)
       const now = new Date()
-      const session: ExternalAgentSession = {
+      const status = state.isSettled ? "idle" : "active"
+      const session: ExternalAgentSession = (replaced && this.updateSession(id, { status })) ?? {
         id,
         agentId: config.id,
-        status: state.isSettled ? "idle" : "active",
+        status,
         createdAt: now,
         lastActivityAt: now,
         permissionMode: options.permissionMode ?? config.defaultPermissionMode,
@@ -349,6 +394,11 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
       this._sessions.set(id, session)
       this.resumeOptions.set(id, options)
       await peer.request("set_ask_dialog", { enabled: true })
+      for (const [type, params] of r.settings)
+        await (peer.request as (type: OmpCommandName, params: unknown) => Promise<unknown>)(
+          type,
+          params
+        )
       return session
     } catch (error) {
       if (r) {
@@ -358,6 +408,42 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
       throw error
     } finally {
       if (ownsReservation) this.pendingCreates--
+    }
+  }
+  /**
+   * Moves a session to a process that runs under the turn's instructions. OMP
+   * composes its system prompt when it starts and has no command to change it,
+   * so the only way to deliver other instructions is `--resume` in a new process.
+   */
+  private async relaunch(r: Runtime, turn: InstructionSources): Promise<Runtime> {
+    if (r.state?.isSettled === false || this.shells.has(r.id))
+      throw new Error(
+        "OMP must restart to take changed instructions, and this session still has background work running"
+      )
+    const file = r.state?.sessionFile
+    if (!file) throw new Error("OMP cannot take changed instructions without a session file")
+    const { systemPrompt, instructionEnvelope, briefMode } = turn
+    const named = systemPrompt !== undefined || instructionEnvelope !== undefined
+    this.replacing.set(r.id, r)
+    try {
+      await this.stop(r, new Error("OMP session is restarting under changed instructions"))
+      await this.start(
+        {
+          ...r.options,
+          ...(named ? { systemPrompt, instructionEnvelope, briefMode } : { briefMode }),
+        },
+        file,
+        r
+      )
+      return this.getRuntime(r.id)
+    } catch (error) {
+      if (!this.live.has(r.id)) {
+        this._sessions.delete(r.id)
+        r.listeners.clear()
+      }
+      throw r.interrupted ?? error
+    } finally {
+      this.replacing.delete(r.id)
     }
   }
   private async waitGuard(r: Runtime): Promise<void> {
@@ -462,9 +548,11 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
   private async stop(r: Runtime, error: Error, kill = true): Promise<void> {
     if (!kill) r.exitObserved = true
     if (r.closing) return r.closing
+    // The session goes on in another process: only this process ends here.
+    const replaced = this.replacing.get(r.id) === r
     r.closed = true
     r.requests?.dispose()
-    this.resetOmpOperations(r.id)
+    if (!replaced) this.resetOmpOperations(r.id)
     r.peer.dispose(error)
     r.guardResolve?.()
     // Pending ticket rejection wakes the active stream; never enqueue into an overflowing sink.
@@ -488,6 +576,7 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
         for (const unsubscribe of r.unsub.splice(0)) unsubscribe()
         await r.prepared.release?.()
         this.live.delete(r.id)
+        if (replaced) return
         this._sessions.delete(r.id)
         r.listeners.clear()
       })
@@ -497,6 +586,7 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
         this.updateSession(r.id, { status: "error", error: "OMP process cleanup failed" })
         throw failure
       })
+    if (replaced) return r.closing
     this.emit(r, {
       type: "error",
       sessionId: r.id,
@@ -506,12 +596,19 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
     })
     return r.closing
   }
-  async closeSession(sessionId: string): Promise<void> {
+  /** Ends the session, also while it is between two processes. */
+  private async end(sessionId: string, error: Error): Promise<void> {
+    const replaced = this.replacing.get(sessionId)
+    if (replaced) replaced.interrupted = error
     const r = this.live.get(sessionId)
-    if (r) await this.stop(r, new Error("OMP session closed"))
+    if (r) await this.stop(r, error)
+  }
+  async closeSession(sessionId: string): Promise<void> {
+    await this.end(sessionId, new Error("OMP session closed"))
   }
   async cancel(sessionId: string): Promise<void> {
-    await this.stop(this.getRuntime(sessionId), new Error("OMP execution cancelled"))
+    if (!this.replacing.has(sessionId)) this.getRuntime(sessionId)
+    await this.end(sessionId, new Error("OMP execution cancelled"))
   }
   async respondToPermission(_sessionId: string, _response: AcpPermissionResponse): Promise<void> {
     throw new Error("OMP native permissions are answered by the verified guard broker")
@@ -597,11 +694,12 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
     return this.forkSession(sessionId, options)
   }
   getOmpSession(sessionId: string): OmpSessionClient {
-    const r = this.getRuntime(sessionId)
+    this.getRuntime(sessionId)
+    // Looked up per call: a client outlives the process it was made for.
     return new OmpSessionClient({
-      request: ((type: OmpCommandName, params: unknown) =>
-        this.command(r, type, params)) as OmpRequestDispatch,
-      prompt: (params, type) => this.beginPrompt(r, params, type),
+      request: (async (type: OmpCommandName, params: unknown) =>
+        this.command(this.getRuntime(sessionId), type, params)) as OmpRequestDispatch,
+      prompt: (params, type) => this.beginPrompt(this.getRuntime(sessionId), params, type),
     })
   }
   private async command<K extends OmpCommandName>(
@@ -646,6 +744,7 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
       const result = await (
         r.peer.request as (type: K, params: unknown) => Promise<OmpCommandMap[K]["result"]>
       )(type, params)
+      if (processSettings.has(type)) r.settings.set(type, params)
       if (transition) {
         transitionAdmitted = true
         const cancelled =
@@ -729,6 +828,8 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
       yield* this.runPrompt(sessionId, message, options)
     } finally {
       r.turnReserved = false
+      const current = this.live.get(sessionId)
+      if (current) current.turnReserved = false
     }
   }
   private async *runPrompt(
@@ -736,7 +837,7 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
     message: ExternalAgentMessage,
     options: ExternalAgentExecutionOptions
   ): AsyncIterable<ExternalAgentEvent> {
-    const r = this.getRuntime(sessionId)
+    let r = this.getRuntime(sessionId)
     if (r.sink || r.activePrompt) throw new Error("OMP session already has an active prompt")
     if (options.signal?.aborted) throw new Error("OMP prompt aborted")
     if (
@@ -744,27 +845,12 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
       options.permissionMode !== this.getSession(sessionId)?.permissionMode
     )
       throw new Error("OMP permission changes require a newly prepared session")
-    if (
-      options.systemPrompt ||
-      options.instructionEnvelope ||
-      options.cogniaModel ||
-      options.files?.length
-    )
+    if (options.cogniaModel || options.files?.length)
       throw new Error(
-        "OMP instructions, files and model binding must be prepared through the host before session creation"
+        "OMP files and model binding must be prepared through the host before session creation"
       )
-    if (options.model) {
-      const split = options.model.indexOf("/")
-      if (split < 1) throw new Error("OMP model must use provider/modelId")
-      await r.peer.request("set_model", {
-        provider: options.model.slice(0, split),
-        modelId: options.model.slice(split + 1),
-      })
-    }
-    if (options.reasoningEffort)
-      await r.peer.request("set_thinking_level", {
-        level: options.reasoningEffort as OmpCommandMap["set_thinking_level"]["params"]["level"],
-      })
+    const model = options.model?.indexOf("/")
+    if (model !== undefined && model < 1) throw new Error("OMP model must use provider/modelId")
     const params: PromptParams = { message: "", images: [] }
     for (const block of message.content) {
       if (block.type === "text") params.message += block.text
@@ -781,8 +867,9 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
     let bufferedBytes = 0
     let wake: (() => void) | undefined
     let finished = false
+    let sent = false
     let failure: Error | undefined
-    r.sink = (event) => {
+    const sink = (event: ExternalAgentEvent) => {
       const bytes = new TextEncoder().encode(JSON.stringify(event)).byteLength
       if (
         queue.length >= (this.host.maxBufferedEvents ?? 4096) ||
@@ -798,45 +885,58 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
       wake?.()
     }
     const abort = () => {
-      void this.stop(r, new Error("OMP prompt aborted")).catch(() => {})
+      void this.end(sessionId, new Error("OMP prompt aborted")).catch(() => {})
     }
     options.signal?.addEventListener("abort", abort, { once: true })
     let timer: ReturnType<typeof setTimeout> | undefined
     if (options.timeout) timer = setTimeout(abort, options.timeout)
     try {
-      const before = await r.peer.request("get_session_stats")
+      const bound = composeInstructions(r.options)
+      if (turnInstructions(bound, options) !== bound) r = await this.relaunch(r, options)
+      if (options.model)
+        await r.peer.request("set_model", {
+          provider: options.model.slice(0, model),
+          modelId: options.model.slice(model! + 1),
+        })
+      if (options.reasoningEffort)
+        await r.peer.request("set_thinking_level", {
+          level: options.reasoningEffort as OmpCommandMap["set_thinking_level"]["params"]["level"],
+        })
+      r.sink = sink
+      const { peer } = r
+      const before = await peer.request("get_session_stats")
       if (options.signal?.aborted) throw new Error("OMP prompt aborted")
       const ticket = this.beginPrompt(r, params, "prompt", true)
+      sent = true
       void ticket.ack.catch(() => {})
       void ticket.result.then(
         async (result) => {
-          try {
-            const after = await r.peer.request("get_session_stats")
-            const usage = turnUsage(before, after)
-            if (result.status === "error")
-              r.sink?.({
-                type: "error",
-                sessionId,
-                timestamp: new Date(),
-                error:
-                  typeof result.error === "string"
-                    ? result.error
-                    : (result.error?.message ?? "OMP prompt failed"),
-                recoverable: false,
-              })
-            r.sink?.({
-              type: "done",
+          // The turn has its verdict: a process that is gone before it can say
+          // what the turn cost does not undo it.
+          const tokenUsage = await peer.request("get_session_stats").then(
+            (after) => turnUsage(before, after),
+            () => undefined
+          )
+          if (result.status === "error")
+            sink({
+              type: "error",
               sessionId,
               timestamp: new Date(),
-              success: result.status === "completed",
-              tokenUsage: usage,
+              error:
+                typeof result.error === "string"
+                  ? result.error
+                  : (result.error?.message ?? "OMP prompt failed"),
+              recoverable: false,
             })
-          } catch (error) {
-            failure = asError(error)
-          } finally {
-            finished = true
-            wake?.()
-          }
+          sink({
+            type: "done",
+            sessionId,
+            timestamp: new Date(),
+            success: result.status === "completed",
+            tokenUsage,
+          })
+          finished = true
+          wake?.()
         },
         (error) => {
           failure = asError(error)
@@ -857,11 +957,21 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
         })
       }
       if (failure) throw failure
+    } catch (error) {
+      // OMP refuses a prompt by answering its command. Any other failure after
+      // the send may hide a turn that ran, so nobody may send it again.
+      const refused =
+        error instanceof OmpLocalRequestError ||
+        (error instanceof OmpRpcError && !(error instanceof OmpRpcTimeoutError))
+      if (!sent || refused) throw error
+      throw Object.assign(asError(error), { errorCode: TURN_DELIVERY_UNCERTAIN_ERROR_CODE })
     } finally {
       if (timer) clearTimeout(timer)
       options.signal?.removeEventListener("abort", abort)
+      const streaming = r.sink === sink
       r.sink = undefined
-      if (!finished && !r.closed) await this.stop(r, new Error("OMP prompt consumer closed"))
+      if (streaming && !finished && !r.closed)
+        await this.stop(r, new Error("OMP prompt consumer closed"))
     }
   }
 }

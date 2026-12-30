@@ -23,6 +23,11 @@ import type {
 } from "@cognia/agent-contracts/external-agent"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
+import {
+  composeInstructions,
+  turnInstructions,
+} from "@cognia/agent-runtime-kit/session-instructions"
+import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 import { CrushEventDecoder, readCrushStream } from "./events"
 import { CRUSH_EXECUTION_SEMANTICS, CRUSH_PROTOCOL } from "./manifest"
 
@@ -47,15 +52,27 @@ export interface CrushClientDeps {
   isToolPreApproved?: AgentToolPreApproval
   launch?: CrushServiceLauncher
 }
+interface Turn {
+  controller: AbortController
+  cancelled: boolean
+  /** `sent` from the moment the prompt may have reached Crush, `accepted` once it said so. */
+  phase: "preparing" | "sent" | "accepted"
+  /** Crush confirmed a cancel request it got after it had the prompt. */
+  stopped: boolean
+}
 interface NativeSession {
   service: CrushOwnedService
   workspaceId: string
   clientId: string
-  preamble: string
-  abort?: AbortController
+  /** The instructions this session runs under. */
+  instructions: string
+  /** The instructions its native conversation already holds. */
+  delivered?: string
+  turn?: Turn
   pending: Map<string, Record<string, unknown>>
-  cancelled: boolean
 }
+/** Crush answered and refused, so what was asked did not happen. */
+class CrushRefusal extends Error {}
 
 /** Protocol adapter communicating with Crush over its v1 HTTP and SSE API. */
 export class CrushAdapter extends BaseProtocolAdapter {
@@ -132,8 +149,8 @@ export class CrushAdapter extends BaseProtocolAdapter {
     const cwd = options.cwd ?? this._config.process?.cwd
     if (!cwd || !/^(?:\/|[A-Za-z]:[\\/])/.test(cwd) || cwd.includes("\0"))
       throw new Error("Crush requires an absolute workspace")
-    const preamble = instructions(options)
-    if (!this.deps.outboundGate(preamble))
+    const instructions = composeInstructions(options)
+    if (!this.deps.outboundGate(instructions))
       throw new Error("Crush instructions blocked by the PII gate")
     const service = this.deps.launch
       ? await this.deps.launch(this._config, cwd)
@@ -158,7 +175,7 @@ export class CrushAdapter extends BaseProtocolAdapter {
       )
       const workspaceId = nonempty(workspace.id)
       if (!workspaceId) throw new Error("Crush did not return a workspace identity")
-      state = { service, workspaceId, clientId, preamble, pending: new Map(), cancelled: false }
+      state = { service, workspaceId, clientId, instructions, pending: new Map() }
       // A workspace already open keeps the mode it was opened with, and a
       // config default may still apply: only one that asks may run here.
       const mode = workspace.permission_mode
@@ -223,18 +240,37 @@ export class CrushAdapter extends BaseProtocolAdapter {
   }
   async cancel(id: string): Promise<void> {
     const state = this.states.get(id)
-    if (!state?.abort) return
-    state.cancelled = true
+    const turn = state?.turn
+    if (!state || !turn) return
+    turn.cancelled = true
     try {
-      await this.request(
-        state.service,
-        path(state, `/agent/sessions/${encodeURIComponent(id)}/cancel`),
-        "POST"
-      )
+      // Before the prompt is sent there is nothing of this turn to stop, and the
+      // request would stop whatever else runs in the session.
+      if (turn.phase !== "preparing") {
+        const accepted = turn.phase === "accepted"
+        await this.stopNativeRun(state, id, turn.controller.signal)
+        turn.stopped = accepted
+      }
+    } catch (error) {
+      // The turn ended on its own first, and took this request down with it.
+      if (state.turn === turn) throw error
     } finally {
-      state.pending.clear()
-      state.abort.abort()
+      turn.controller.abort()
+      if (state.turn === turn) state.pending.clear()
     }
+  }
+  private async stopNativeRun(
+    state: NativeSession,
+    id: string,
+    signal?: AbortSignal
+  ): Promise<void> {
+    await this.request(
+      state.service,
+      path(state, `/agent/sessions/${encodeURIComponent(id)}/cancel`),
+      "POST",
+      undefined,
+      signal
+    )
   }
   async respondToPermission(id: string, response: AcpPermissionResponse): Promise<void> {
     const state = this.state(id),
@@ -257,11 +293,11 @@ export class CrushAdapter extends BaseProtocolAdapter {
   ): AsyncIterable<ExternalAgentEvent> {
     const state = this.state(id),
       session = this._sessions.get(id)!
-    if (state.abort) throw new Error("Crush session already has a turn in flight")
+    if (state.turn) throw new Error("Crush session already has a turn in flight")
     rejectUnsupported(options)
+    const instructions = turnInstructions(state.instructions, options)
     const prompt = [
-      state.preamble,
-      instructions(options),
+      instructions === state.delivered ? "" : instructions,
       ...message.content.map((part) => {
         if (part.type === "text") return part.text
         if (part.type === "file" && part.content !== undefined && part.encoding !== "base64")
@@ -277,8 +313,8 @@ export class CrushAdapter extends BaseProtocolAdapter {
     )
       throw new Error("Crush prompt blocked by the PII gate")
     const controller = new AbortController()
-    state.abort = controller
-    state.cancelled = false
+    const turn: Turn = { controller, cancelled: false, phase: "preparing", stopped: false }
+    state.turn = turn
     const base = () => ({ sessionId: id, timestamp: new Date() })
     const messageId = this.generateMessageId(),
       runId = crypto.randomUUID(),
@@ -291,11 +327,15 @@ export class CrushAdapter extends BaseProtocolAdapter {
     const timer = setTimeout(abort, options.timeout ?? this._config?.timeout ?? 300_000)
     session.status = "executing"
     try {
-      options.signal?.throwIfAborted()
+      if (options.signal?.aborted) abort()
+      controller.signal.throwIfAborted()
       const history: unknown = await (
         await this.request(
           state.service,
-          path(state, `/sessions/${encodeURIComponent(id)}/messages`)
+          path(state, `/sessions/${encodeURIComponent(id)}/messages`),
+          "GET",
+          undefined,
+          controller.signal
         )
       ).json()
       if (!Array.isArray(history)) throw new Error("Malformed Crush session history")
@@ -319,8 +359,12 @@ export class CrushAdapter extends BaseProtocolAdapter {
         state.service,
         path(state, `/current-session?client_id=${encodeURIComponent(state.clientId)}`),
         "POST",
-        { session_id: id }
+        { session_id: id },
+        controller.signal
       )
+      // A cancel during the requests above must not be overtaken by the prompt.
+      controller.signal.throwIfAborted()
+      turn.phase = "sent"
       await this.request(
         state.service,
         path(state, "/agent"),
@@ -328,6 +372,9 @@ export class CrushAdapter extends BaseProtocolAdapter {
         { session_id: id, run_id: runId, prompt },
         controller.signal
       )
+      turn.phase = "accepted"
+      state.instructions = instructions
+      state.delivered = instructions
       yield { ...base(), type: "message_start", messageId, role: "assistant" }
       for await (const raw of readCrushStream(events.body)) {
         const wire = object(JSON.parse(raw))
@@ -379,33 +426,32 @@ export class CrushAdapter extends BaseProtocolAdapter {
             : event
         if (decoder.ended) break
       }
-      if (!decoder.ended && !state.cancelled)
+      if (!decoder.ended && !turn.cancelled)
         throw new Error("Crush stream ended without its run_complete event")
       if (!decoder.ended) yield { ...base(), type: "done", success: false, stopReason: "cancelled" }
     } catch (error) {
-      if (!state.cancelled)
+      if (!turn.cancelled)
         yield {
           ...base(),
           type: "error",
           error: this.deps.redactDiagnostic(error instanceof Error ? error.message : String(error)),
+          ...(turn.phase === "sent" && !(error instanceof CrushRefusal)
+            ? { code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE }
+            : {}),
         }
       yield {
         ...base(),
         type: "done",
         success: false,
-        stopReason: state.cancelled ? "cancelled" : "refusal",
+        stopReason: turn.cancelled ? "cancelled" : "refusal",
       }
     } finally {
       clearTimeout(timer)
       options.signal?.removeEventListener("abort", abort)
-      if (!decoder.ended)
-        await this.request(
-          state.service,
-          path(state, `/agent/sessions/${encodeURIComponent(id)}/cancel`),
-          "POST"
-        ).catch(() => {})
+      if (!decoder.ended && turn.phase !== "preparing" && !turn.stopped)
+        await this.stopNativeRun(state, id).catch(() => {})
       controller.abort()
-      state.abort = undefined
+      state.turn = undefined
       state.pending.clear()
       session.status = "active"
       session.lastActivityAt = new Date()
@@ -433,7 +479,7 @@ export class CrushAdapter extends BaseProtocolAdapter {
       signal,
       timeout: route.includes("/events?") ? undefined : 15_000,
     })
-    if (!response.ok) throw new Error(`Crush HTTP ${response.status}`)
+    if (!response.ok) throw new CrushRefusal(`Crush HTTP ${response.status}`)
     return response
   }
 }
@@ -476,19 +522,9 @@ function nonempty(value: unknown): string | undefined {
 }
 function rejectUnsupported(options: SessionCreateOptions | ExternalAgentExecutionOptions): void {
   const o = options as SessionCreateOptions & ExternalAgentExecutionOptions
-  if (o.mcpServers?.length || o.context?.custom?.mcpServers)
+  const servers = o.context?.custom?.mcpServers
+  if (o.mcpServers?.length || (Array.isArray(servers) && servers.length))
     throw new Error("Crush host MCP injection is not supported")
   if (o.additionalDirectories?.length || o.files?.length || o.model || o.reasoningEffort)
     throw new Error("Unsupported Crush workspace, model, or file control")
-}
-function instructions(options: SessionCreateOptions | ExternalAgentExecutionOptions): string {
-  const o = options as SessionCreateOptions
-  return [
-    o.systemPrompt,
-    o.instructionEnvelope?.developerInstructions,
-    o.instructionEnvelope?.customInstructions,
-    o.briefMode ? "Answer concisely." : undefined,
-  ]
-    .filter(Boolean)
-    .join("\n\n")
 }

@@ -593,3 +593,64 @@ describe("host ports", () => {
     expect(JSON.stringify(result)).not.toContain("sk-abc123")
   })
 })
+
+describe("instructions of a session and its turns", () => {
+  const instructions = (text: string) => ({
+    systemPrompt: text,
+    instructionEnvelope: { hash: text, developerInstructions: text },
+    context: { custom: { project: "alpha" } },
+  })
+  const sentPrompt = () =>
+    jest
+      .mocked(fileHost.writeText)
+      .mock.calls.filter(([file, content]) => file.endsWith(".prompt") && content)
+      .at(-1)![1]
+
+  it("sends a text named by both fields, the session and the turn once", async () => {
+    const adapter = await connected()
+    const session = await adapter.createSession(instructions("Use descriptive names"))
+    await adapter.execute(session.id, message(), instructions("Use descriptive names"))
+    expect(sentPrompt()).toBe(
+      'Task request:\n\nUse descriptive names\n\nTask context: {"custom":{"project":"alpha"}}\n\nUpdate the greeting'
+    )
+  })
+
+  it("runs a turn under the instructions it names instead of the session's", async () => {
+    const adapter = await connected()
+    const session = await adapter.createSession(instructions("Use descriptive names"))
+    await adapter.execute(session.id, message(), instructions("Keep names short"))
+    expect(sentPrompt()).toContain("Keep names short")
+    expect(sentPrompt()).not.toContain("Use descriptive names")
+    await adapter.execute(session.id, message())
+    expect(sentPrompt()).toContain("Use descriptive names")
+  })
+})
+
+describe("a failed turn", () => {
+  it("is uncertain once the CLI ran", async () => {
+    const adapter = await connected()
+    const session = await adapter.createSession()
+    mockOnSpawn = (spawn) => {
+      emit("external-agent://stderr", { agentId: spawn.id, data: "503 unavailable" })
+      emit("external-agent://exit", { agentId: spawn.id, code: 1 })
+    }
+    await expect(adapter.execute(session.id, message())).resolves.toMatchObject({
+      success: false,
+      errorCode: "turn_delivery_uncertain",
+    })
+  })
+
+  it("shows no sign of acceptance when the CLI never started", async () => {
+    const adapter = await connected()
+    const session = await adapter.createSession()
+    mockOnSpawn = () => {
+      throw new Error("Sandbox unavailable")
+    }
+    const events: ExternalAgentEvent[] = []
+    for await (const event of adapter.prompt(session.id, message())) events.push(event)
+    expect(events).toEqual([
+      expect.objectContaining({ type: "error", code: "execution_failed" }),
+      expect.objectContaining({ type: "done", success: false }),
+    ])
+  })
+})

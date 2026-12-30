@@ -64,7 +64,7 @@ export const openClaudeManifest: AgentIntegrationManifest = Object.freeze({
       // subtypes initialize, interrupt, set_model, set_permission_mode,
       // can_use_tool) is unchanged from v0.33.0 through v0.39.0
       // (src/main.tsx, src/cli/print.ts, src/cli/structuredIO.ts at both tags).
-      // Uncertified: a version in range still asks for consent once.
+      // No version has been tested end to end; one in range runs, shown as untested.
       supportedRange: ">=0.33.0 <0.40.0",
       certifiedVersions: [],
       distributions: [],

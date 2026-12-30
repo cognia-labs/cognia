@@ -191,12 +191,12 @@ it("serializes both axes and does not start a prompt before a pending downgrade"
   const first = adapter.setSessionMode(session.id, "plan")
   const second = adapter.setSessionMode(session.id, "default")
   const prompt = jest.fn(async function* () {
+    children[0].session.status = "executing"
     yield {
-      type: "done",
+      type: "message_start",
       sessionId: session.id,
       timestamp: new Date(),
-      success: true,
-      stopReason: "end_turn",
+      role: "assistant",
     }
   })
   Object.assign(children[0], { prompt })
@@ -214,7 +214,11 @@ it("serializes both axes and does not start a prompt before a pending downgrade"
   await Promise.all([first, second, next])
   expect(calls).toEqual(["plan", "default"])
   await expect(adapter.setSessionMode(session.id, "bypassPermissions")).rejects.toThrow("finish")
+  // A reader that leaves does not stop the agent.
   await stream.return?.(undefined)
+  await expect(adapter.setSessionMode(session.id, "bypassPermissions")).rejects.toThrow("finish")
+  children[0].session.status = "idle"
+  await adapter.setSessionMode(session.id, "bypassPermissions")
   await adapter.disconnect()
 })
 

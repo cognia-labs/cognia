@@ -12,6 +12,7 @@ import {
   withPiHookChecks,
 } from "./permission"
 import type { ExternalAgentEvent } from "@cognia/agent-contracts/external-agent"
+import { createTurnAccumulator } from "@cognia/agent-runtime-kit/turn-accumulator"
 
 const TS = new Date("2026-08-14T00:00:00.000Z")
 const ctx = { sessionId: "sess-1", now: () => TS }
@@ -880,5 +881,63 @@ describe("Pi 1.1+ settled abort, post-compaction null context, and session_info_
       }),
       expect.objectContaining({ type: "done", success: true }),
     ])
+  })
+})
+
+describe("how a settled run ended", () => {
+  /** Runs a whole turn through the mapper and reads it as every host does. */
+  const settle = (events: PiEvent[]) => {
+    const streamState = {
+      toolCallsByIndex: new Map<number, string>(),
+      startedToolCalls: new Set<string>(),
+    }
+    const turn = createTurnAccumulator()
+    const mapped = events.flatMap((event) => mapPiEvent(event, { ...ctx, streamState }))
+    for (const event of mapped) turn.observe(event)
+    expect(mapped.filter((event) => event.type === "done")).toHaveLength(1)
+    return { text: turn.text, ...turn.outcome() }
+  }
+  const text = (delta: string): PiEvent => ({
+    type: "message_update",
+    assistantMessageEvent: { type: "text_delta", delta },
+  })
+  const end = (stopReason: string): PiEvent => ({
+    type: "message_end",
+    message: {
+      role: "assistant",
+      stopReason,
+      ...(stopReason === "error" ? { errorMessage: "failed" } : {}),
+    },
+  })
+  const settled: PiEvent = { type: "agent_settled", aborted: false }
+
+  it("fails a run whose last message failed, and keeps the text before it", () => {
+    expect(settle([text("partial"), end("error"), settled])).toMatchObject({
+      text: "partial",
+      status: "failed",
+      success: false,
+      error: "failed",
+    })
+    expect(settle([end("error"), settled])).toMatchObject({ text: "", success: false })
+  })
+
+  it("completes a run that failed and then answered on a retry", () => {
+    expect(
+      settle([
+        text("half"),
+        end("error"),
+        { type: "auto_retry_start", attempt: 1 },
+        text(" answer"),
+        end("stop"),
+        settled,
+      ])
+    ).toMatchObject({ status: "completed", success: true })
+  })
+
+  it("does not complete an aborted run whose Pi names the abort on its message only", () => {
+    expect(settle([text("half"), end("aborted"), { type: "agent_settled" }])).toMatchObject({
+      text: "half",
+      success: false,
+    })
   })
 })

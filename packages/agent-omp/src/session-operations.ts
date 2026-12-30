@@ -65,7 +65,7 @@ export abstract class OmpOperationAdapter extends BaseProtocolAdapter {
   private queuedInputs = new Map<string, ExternalAgentSessionInputQueue>()
   private controls = new Map<string, ExternalAgentSessionRuntimeControls>()
   private clearing = new Set<string>()
-  private shells = new Map<string, { cancelled: boolean }>()
+  protected readonly shells = new Map<string, { cancelled: boolean }>()
   private permissionSequence = 0
 
   /** Called by the process-owning adapter after a successful transition or teardown. */

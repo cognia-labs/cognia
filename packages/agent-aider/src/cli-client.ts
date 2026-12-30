@@ -23,6 +23,11 @@ import type {
 } from "@cognia/agent-contracts/host"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
+import {
+  composeInstructions,
+  turnInstructions,
+} from "@cognia/agent-runtime-kit/session-instructions"
+import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 import { AIDER_CLI_EXECUTION_SEMANTICS, AIDER_CLI_PROTOCOL } from "./manifest"
 
 const SESSION_ID = /^aider-[0-9a-f-]{36}$/
@@ -402,7 +407,7 @@ export class AiderCliClientAdapter extends BaseProtocolAdapter {
     let success = false
     let error: string | undefined
     let errorReported = false
-    let timedOut = false
+    let began = false
     const secrets = Object.entries(this._config?.process?.env ?? {})
       .filter(([key, value]) => /KEY|TOKEN|SECRET|PASSWORD/i.test(key) && value)
       .map(([, value]) => value)
@@ -410,6 +415,8 @@ export class AiderCliClientAdapter extends BaseProtocolAdapter {
       this.redactDiagnostic(
         secrets.reduce((text, secret) => text.split(secret).join("[REDACTED]"), value)
       )
+    // A CLI that ran may have edited files and written to its chat history.
+    const failureCode = () => (began ? TURN_DELIVERY_UNCERTAIN_ERROR_CODE : "execution_failed")
     try {
       if (turn.cancelled) return
       const texts: string[] = []
@@ -455,11 +462,15 @@ export class AiderCliClientAdapter extends BaseProtocolAdapter {
       }
       for (const file of options.context?.files ?? [])
         filenames.push(workspaceFile(this.files, file, record.cwd))
-      const instructions = preamble({
-        ...options,
-        context: options.context as Record<string, unknown> | undefined,
-      })
-      const payload = [record.preamble, instructions, ...texts].filter(Boolean).join("\n\n")
+      const session: NonNullable<SessionRecord["instructions"]> = record.instructions ?? {
+        systemPrompt: record.preamble,
+      }
+      const instructions = new Set([
+        turnInstructions(composeInstructions(session), options),
+        contextNote(session.context),
+        contextNote(options.context as Record<string, unknown> | undefined),
+      ])
+      const payload = [...instructions, ...texts].filter(Boolean).join("\n\n")
       if (!payload.trim() && images.length === 0)
         throw new Error("Aider prompt must contain text or an image")
       const existingFiles = await Promise.all(
@@ -527,7 +538,13 @@ export class AiderCliClientAdapter extends BaseProtocolAdapter {
       if (turn.cancelled) return
       const messageId = this.generateMessageId()
       record.session.status = "executing"
-      emit({ ...base(), type: "message_start", messageId, role: "assistant" })
+      // Output can arrive before the answer to spawn. Nothing earlier shows that
+      // Aider took the prompt, so nothing earlier may start its message.
+      const begin = () => {
+        if (began) return
+        began = true
+        emit({ ...base(), type: "message_start", messageId, role: "assistant" })
+      }
       let output = ""
       let stderr = ""
       let receivedBytes = 0
@@ -559,6 +576,7 @@ export class AiderCliClientAdapter extends BaseProtocolAdapter {
       unlisten.push(
         await this.processHost.onStdoutRaw((event) => {
           if (event.processId !== turn.id) return
+          begin()
           try {
             const bytes = Uint8Array.from(atob(event.data), (char) => char.charCodeAt(0))
             receivedBytes += bytes.length
@@ -596,6 +614,7 @@ export class AiderCliClientAdapter extends BaseProtocolAdapter {
         env: this._config!.process!.env ?? {},
         framing: "raw",
       })
+      begin()
       // Output listeners filter on the id chosen before spawn: a host that
       // registered the child under another id would starve them.
       if (registered !== turn.id) {
@@ -606,10 +625,7 @@ export class AiderCliClientAdapter extends BaseProtocolAdapter {
       turn.settleSpawn()
       if (turn.cancelled && turn.spawned) await this.processHost.kill(turn.id)
       timeout = setTimeout(
-        () => {
-          timedOut = true
-          rejectExit(new Error("Aider execution timed out"))
-        },
+        () => rejectExit(new Error("Aider execution timed out")),
         options.timeout ?? this._config?.timeout ?? 300_000
       )
       const code = await exited
@@ -634,7 +650,7 @@ export class AiderCliClientAdapter extends BaseProtocolAdapter {
     } catch (failure) {
       error = redact(failure instanceof Error ? failure.message : String(failure))
       errorReported = true
-      emit({ ...base(), type: "error", code: timedOut ? "timeout" : "execution_failed", error })
+      emit({ ...base(), type: "error", code: failureCode(), error })
     } finally {
       turn.settleSpawn()
       if (timeout) clearTimeout(timeout)
@@ -665,7 +681,7 @@ export class AiderCliClientAdapter extends BaseProtocolAdapter {
         success = false
         error ??= redact(String(failure))
       }
-      if (error && !errorReported) emit({ ...base(), type: "error", error })
+      if (error && !errorReported) emit({ ...base(), type: "error", code: failureCode(), error })
       emit({
         ...base(),
         type: "done",
@@ -784,44 +800,32 @@ function textValue(value: unknown): string | undefined {
 }
 
 function preamble(options: SessionCreateOptions): string {
-  const envelope = options.instructionEnvelope
-  const pieces = [
-    options.systemPrompt,
-    envelope?.developerInstructions,
-    envelope?.customInstructions,
-    envelope?.projectContextSummary,
-    envelope?.skillsSummary,
-    options.briefMode ? "Answer concisely." : undefined,
-  ].filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
-  if (options.context) {
-    const {
-      workingDirectory: _workingDirectory,
-      files: _files,
-      custom,
-      ...context
-    } = options.context
-    if (custom && typeof custom === "object" && !Array.isArray(custom)) {
-      const semantic = Object.fromEntries(
-        Object.entries(custom).filter(
-          ([key]) =>
-            ![
-              "cwd",
-              "workingDirectory",
-              "additionalDirectories",
-              "mcpServers",
-              "traceId",
-              "spanId",
-              "parentSpanId",
-              "sessionId",
-              "turnId",
-            ].includes(key)
-        )
+  return [composeInstructions(options), contextNote(options.context)].filter(Boolean).join("\n\n")
+}
+
+function contextNote(source: SessionCreateOptions["context"]): string | undefined {
+  if (!source) return undefined
+  const { workingDirectory: _workingDirectory, files: _files, custom, ...context } = source
+  if (custom && typeof custom === "object" && !Array.isArray(custom)) {
+    const semantic = Object.fromEntries(
+      Object.entries(custom).filter(
+        ([key]) =>
+          ![
+            "cwd",
+            "workingDirectory",
+            "additionalDirectories",
+            "mcpServers",
+            "traceId",
+            "spanId",
+            "parentSpanId",
+            "sessionId",
+            "turnId",
+          ].includes(key)
       )
-      if (Object.keys(semantic).length) context.custom = semantic
-    }
-    if (Object.keys(context).length) pieces.push(`Task context: ${JSON.stringify(context)}`)
+    )
+    if (Object.keys(semantic).length) context.custom = semantic
   }
-  return pieces.join("\n\n")
+  return Object.keys(context).length ? `Task context: ${JSON.stringify(context)}` : undefined
 }
 
 function isSessionRecord(

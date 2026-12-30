@@ -1179,7 +1179,13 @@ describe("DeepSeek Harness current protocol adapter", () => {
     transport.running = false
     transport.handlers?.onClosed("exit code 1")
     expect(await events).toMatchObject([
-      { type: "error", error: "exit code 1", recoverable: false },
+      {
+        type: "error",
+        error: "exit code 1",
+        recoverable: false,
+        code: "turn_delivery_uncertain",
+      },
+      { type: "done", success: false },
     ])
     expect(session.status).toBe("error")
   })
@@ -1241,7 +1247,11 @@ describe("DeepSeek Harness current protocol adapter", () => {
       await tick()
       jest.advanceTimersByTime(10)
       expect(await stream).toMatchObject([
-        { type: "error", error: expect.stringContaining("timed out") },
+        {
+          type: "error",
+          error: expect.stringContaining("timed out"),
+          code: "turn_delivery_uncertain",
+        },
         { type: "done", success: false },
       ])
       expect(transport.closed).toBe(1)
@@ -1320,6 +1330,48 @@ describe("DeepSeek Harness current protocol adapter", () => {
       await third
     }
   )
+  it("sends instructions once and replaces them with the ones a turn names", async () => {
+    const { adapter, transport } = await connected()
+    const instructions = (text: string) => ({
+      systemPrompt: text,
+      instructionEnvelope: { hash: text, developerInstructions: text },
+    })
+    const session = await adapter.createSession(instructions("Be careful"))
+    const turn = async (text: string) => {
+      const result = adapter.execute(session.id, MESSAGE, instructions(text))
+      transport.turn(session.id)
+      await result
+      return transport.prompts.at(-1)!.contentBlocks
+    }
+    const wrapped = (text: string) => ({
+      type: "text",
+      text: `[Cognia session instructions]\n${text}\n[/Cognia session instructions]\n\n`,
+    })
+    expect(await turn("Be careful")).toEqual([wrapped("Be careful"), ...MESSAGE.content])
+    expect(await turn("Be careful")).toEqual(MESSAGE.content)
+    expect(await turn("Be quick")).toEqual([wrapped("Be quick"), ...MESSAGE.content])
+  })
+  it("reports a turn that breaks off after its receipt as uncertain", async () => {
+    for (const breakOff of [
+      (transport: FakeTransport, sessionId: string) =>
+        transport.turn(sessionId, "wrong", "completed", "other-receipt"),
+      (_transport: FakeTransport, _sessionId: string, adapter: DshSdkClientAdapter) =>
+        adapter.forgetSessions(),
+    ]) {
+      const { adapter, transport, session } = await connected()
+      const stream = collect(adapter.prompt(session.id, MESSAGE))
+      await tick()
+      breakOff(transport, session.id, adapter)
+      await expect(stream).rejects.toMatchObject({ errorCode: "turn_delivery_uncertain" })
+    }
+  })
+  it("leaves a refused prompt free to be sent again", async () => {
+    const { adapter, transport, session } = await connected()
+    transport.receipt = Promise.reject(new Error("refused"))
+    const failure = await collect(adapter.prompt(session.id, MESSAGE)).catch((error) => error)
+    expect(failure).toMatchObject({ message: "refused" })
+    expect(failure).not.toHaveProperty("errorCode")
+  })
   it("accepts routing-only context without inserting a preamble", async () => {
     const { adapter, transport } = await connected()
     const session = await adapter.createSession({

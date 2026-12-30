@@ -50,9 +50,14 @@ export function decodeRovoEvent(kind: string, value: unknown): RovoWireEvent {
   return { kind, data }
 }
 
+function assertFrameSize(length: number): void {
+  if (length > 2 * 1024 * 1024) throw new Error("Rovo SSE frame exceeded the 2 MiB limit")
+}
+
 /**
  * Reads an HTTP SSE response body into decoded `RovoWireEvent` items.
- * Preserves event names (including payload-free `close` frames) and enforces a 2 MiB frame limit.
+ * Preserves event names (including payload-free `close` frames) and refuses a frame over 2 MiB,
+ * however many complete frames one network read brings.
  */
 export async function* readRovoStream(
   body: ReadableStream<Uint8Array>
@@ -83,14 +88,14 @@ export async function* readRovoStream(
     for (;;) {
       const { done, value } = await reader.read()
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
-      if (buffer.length > 2 * 1024 * 1024)
-        throw new Error("Rovo SSE frame exceeded the 2 MiB limit")
       let match: RegExpExecArray | null
       while ((match = /\r?\n\r?\n/.exec(buffer))) {
+        assertFrameSize(match.index)
         const event = decode(buffer.slice(0, match.index))
         buffer = buffer.slice(match.index + match[0].length)
         if (event) yield event
       }
+      assertFrameSize(buffer.length)
       if (done) break
     }
     if (buffer.trim()) throw new Error("Incomplete Rovo SSE frame")

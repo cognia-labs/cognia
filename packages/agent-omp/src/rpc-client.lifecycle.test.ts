@@ -7,6 +7,7 @@ import type {
 } from "@cognia/agent-contracts/host"
 import type {
   ExternalAgentConfig,
+  ExternalAgentEvent,
   ExternalAgentMessage,
 } from "@cognia/agent-contracts/external-agent"
 
@@ -356,5 +357,198 @@ test("cancelled prompt ignores late completion after listeners are removed", asy
   expect(f.adapter.getSession(f.session.id)).toBeUndefined()
   expect(f.release).toHaveBeenCalledTimes(1)
   expect(f.host.kill).toHaveBeenCalledTimes(1)
+  await f.adapter.disconnect()
+})
+
+describe("instructions named by a turn", () => {
+  const instructions = (text: string) => ({
+    systemPrompt: text,
+    instructionEnvelope: { hash: text, developerInstructions: text },
+  })
+  const prepared = {
+    cwd: "/safe",
+    sessionDir: "/safe/sessions",
+    trustedExtensionPath: "/safe/guard.ts",
+    nonce: "nonce",
+    enforcement: {
+      isolatedExtensions: true,
+      providerEgressControlled: true,
+      rebindingVerified: true,
+    },
+  }
+  async function bound(overrides: Partial<OmpAdapterOptions> = {}) {
+    const prepareSession = jest.fn<
+      ReturnType<OmpAdapterOptions["prepareSession"]>,
+      Parameters<OmpAdapterOptions["prepareSession"]>
+    >(async () => prepared)
+    const f = fixture({ prepareSession, ...overrides })
+    await f.adapter.connect(config)
+    const session = await f.adapter.createSession({ cwd: "/project", ...instructions("Be brief") })
+    const prompts = () => f.commands.filter((command) => command.type === "prompt")
+    const run = async (options: Parameters<typeof f.adapter.prompt>[2]) => {
+      const sent = prompts().length
+      const events: ExternalAgentEvent[] = []
+      const turn = (async () => {
+        for await (const event of f.adapter.prompt(session.id, message, options)) events.push(event)
+      })()
+      void turn.catch(() => {})
+      await until(() => prompts().length > sent)
+      f.emitMany(result(prompts().at(-1)!.id))
+      await turn
+      return events
+    }
+    return { ...f, session, prepareSession, prompts, run }
+  }
+
+  test("the session's own instructions need no new process", async () => {
+    const f = await bound()
+    expect(await f.run(instructions("Be brief"))).toEqual([
+      expect.objectContaining({ type: "done", success: true }),
+    ])
+    expect(f.host.spawn).toHaveBeenCalledTimes(1)
+    expect(f.host.kill).not.toHaveBeenCalled()
+    await f.adapter.disconnect()
+  })
+
+  test("other instructions resume the same session in a new process", async () => {
+    const onEvent = jest.fn()
+    const f = await bound({ onEvent })
+    const client = f.adapter.getOmpSession(f.session.id)
+    const listener = jest.fn()
+    f.adapter.subscribeSessionEvents(f.session.id, listener)
+    await client.setSteeringMode({ mode: "all" })
+    const [first] = jest.mocked(f.host.spawn).mock.calls[0]
+
+    await f.run(instructions("Be thorough"))
+
+    expect(f.prepareSession).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ cwd: "/project", ...instructions("Be thorough") }),
+      "/safe/native.jsonl"
+    )
+    expect(f.host.kill).toHaveBeenCalledTimes(1)
+    const [second] = jest.mocked(f.host.spawn).mock.calls[1]
+    expect(second.args).toEqual(expect.arrayContaining(["--resume", "/safe/native.jsonl"]))
+    expect(f.adapter.getSession(f.session.id)).toMatchObject({
+      createdAt: f.session.createdAt,
+      status: "idle",
+    })
+    // The old process says goodbye late; the new one is not it.
+    for (const exited of [...f.exits]) exited({ processId: first.id, code: 0 })
+    expect(f.commands.filter((command) => command.type === "set_steering_mode")).toHaveLength(2)
+    await expect(client.getState()).resolves.toMatchObject({ sessionId: "native" })
+    const seen = [...onEvent.mock.calls, ...listener.mock.calls].map(([event]) => event)
+    expect(seen.filter((event) => event.type === "error")).toEqual([])
+    f.emitMany({ type: "command_output", text: "still subscribed" })
+    expect(listener).toHaveBeenCalled()
+
+    // What the new process runs under is now the session's own.
+    await f.run(instructions("Be thorough"))
+    expect(f.host.spawn).toHaveBeenCalledTimes(2)
+    await f.adapter.disconnect()
+  })
+
+  test("a turn cancelled between the two processes starts and sends nothing", async () => {
+    const f = await bound()
+    const preparing = deferred<typeof prepared>()
+    f.prepareSession.mockImplementationOnce(() => preparing.promise)
+    const next = f.adapter
+      .prompt(f.session.id, message, instructions("Be thorough"))
+      [Symbol.asyncIterator]()
+      .next()
+    void next.catch(() => {})
+    await until(() => f.prepareSession.mock.calls.length === 2)
+    await f.adapter.cancel(f.session.id)
+    preparing.resolve(prepared)
+    await expect(next).rejects.toThrow("OMP execution cancelled")
+    expect(f.host.spawn).toHaveBeenCalledTimes(1)
+    expect(f.prompts()).toHaveLength(0)
+    expect(f.adapter.getSession(f.session.id)).toBeUndefined()
+    expect(f.adapter.getResumeLocator(f.session.id)).toBe("/safe/native.jsonl")
+    await f.adapter.disconnect()
+  })
+
+  test("the session keeps its process slot while it restarts", async () => {
+    const f = await bound({ maxProcesses: 1 })
+    const preparing = deferred<typeof prepared>()
+    f.prepareSession.mockImplementationOnce(() => preparing.promise)
+    const turn = f.run(instructions("Be thorough"))
+    await until(() => f.prepareSession.mock.calls.length === 2)
+    await expect(f.adapter.createSession()).rejects.toThrow(/process limit/)
+    preparing.resolve(prepared)
+    await expect(turn).resolves.toEqual([expect.objectContaining({ type: "done" })])
+    await f.adapter.disconnect()
+  })
+
+  test("background work is not ended for other instructions", async () => {
+    const f = await bound()
+    f.state.isSettled = false
+    await f.adapter.getOmpSession(f.session.id).getState()
+    const turn = f.adapter.prompt(f.session.id, message, instructions("Be thorough"))
+    await expect(turn[Symbol.asyncIterator]().next()).rejects.toThrow(/background work/)
+    expect(f.host.kill).not.toHaveBeenCalled()
+    expect(f.prompts()).toHaveLength(0)
+    await f.run(instructions("Be brief"))
+    await f.adapter.disconnect()
+  })
+})
+
+describe("a prompt that failed after it was sent", () => {
+  async function sent() {
+    const f = await started()
+    f.held.add("prompt")
+    const next = f.adapter.prompt(f.session.id, message)[Symbol.asyncIterator]().next()
+    void next.catch(() => {})
+    await until(() => f.commands.some((command) => command.type === "prompt"))
+    return { ...f, next, prompt: f.commands.find((command) => command.type === "prompt")! }
+  }
+
+  test("is reported as uncertain when the process ends", async () => {
+    const f = await sent()
+    f.exit()
+    await expect(f.next).rejects.toMatchObject({
+      message: expect.stringContaining("OMP process exited"),
+      errorCode: "turn_delivery_uncertain",
+    })
+    await f.adapter.disconnect()
+  })
+
+  test("is reported as uncertain when nothing answers", async () => {
+    const f = await sent()
+    await expect(f.next).rejects.toMatchObject({ errorCode: "turn_delivery_uncertain" })
+    await f.adapter.disconnect()
+  })
+
+  test("may be sent again when OMP refused it", async () => {
+    const f = await sent()
+    f.emitMany({
+      type: "response",
+      id: f.prompt.id,
+      command: "prompt",
+      success: false,
+      error: "No model configured",
+    })
+    const failure = await f.next.catch((error: unknown) => error)
+    expect(failure).toMatchObject({ message: "No model configured" })
+    expect(failure).not.toHaveProperty("errorCode")
+    await f.adapter.disconnect()
+  })
+})
+
+test("a finished turn stays finished when the process ends before it reports the cost", async () => {
+  const f = await started()
+  const events: ExternalAgentEvent[] = []
+  const turn = (async () => {
+    for await (const event of f.adapter.prompt(f.session.id, message)) events.push(event)
+  })()
+  await until(() => f.commands.some((command) => command.type === "prompt"))
+  f.held.add("get_session_stats")
+  f.emitMany(result(f.commands.find((command) => command.type === "prompt")!.id))
+  await until(
+    () => f.commands.filter((command) => command.type === "get_session_stats").length === 2
+  )
+  f.exit()
+  await turn
+  expect(events).toEqual([expect.objectContaining({ type: "done", success: true })])
   await f.adapter.disconnect()
 })

@@ -381,6 +381,9 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
     // The ONLY completion signal. `agent_end` and `turn_end` both precede
     // possible retries and queued continuations. Pi 1.1.0+ reports `aborted`
     // so cancelled runs settle as `success: false` instead of clean completion.
+    // A run whose last assistant message failed settles exactly like one that
+    // answered: only that message's stop reason tells them apart, and a retry
+    // that worked has replaced it by now.
     // Surface terminal `length` (output truncated without overflow recovery) or
     // `deferred` only here at settle time so auto-recovered compactions never
     // emit false-positive errors.
@@ -389,7 +392,7 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
       ctx.streamState?.toolCallsByIndex.clear()
       ctx.streamState?.startedToolCalls.clear()
       if (ctx.streamState) ctx.streamState.lastStopReason = undefined
-      const aborted = event.aborted === true
+      const aborted = event.aborted === true || terminalStopReason === "aborted"
       const out: ExternalAgentEvent[] = []
       if (!aborted && terminalStopReason === "length") {
         out.push({
@@ -406,7 +409,7 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
           recoverable: true,
         })
       }
-      out.push({ ...base, type: "done", success: !aborted })
+      out.push({ ...base, type: "done", success: !aborted && terminalStopReason !== "error" })
       return out
     }
 

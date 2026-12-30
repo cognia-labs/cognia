@@ -193,3 +193,211 @@ it("reports healthCheck false until a live service session is started, then prob
   await expect(s.adapter.healthCheck()).resolves.toBe(true)
   await s.adapter.disconnect()
 })
+
+describe("Crush turn ownership", () => {
+  type Hold = (path: string) => Promise<void> | undefined
+  /** A server whose turns end when the test says so, and whose requests it can hold. */
+  function server(hold: Hold = () => undefined) {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = []
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    let run = ""
+    const fetch = jest.fn<ReturnType<AgentFetch>, Parameters<AgentFetch>>(async (url, init) => {
+      const path = new URL(String(url)).pathname.replace("/v1/workspaces/w", "")
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      calls.push({ path, body })
+      await hold(path)
+      if (path === "/v1/workspaces") return Response.json({ id: "w", permission_mode: "normal" })
+      if (path === "/sessions" || path === "/sessions/s") return Response.json({ id: "s" })
+      if (path.endsWith("/messages")) return Response.json([])
+      if (path === "/events")
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              stream = c
+              init?.signal?.addEventListener("abort", () => c.error(new Error("aborted")), {
+                once: true,
+              })
+            },
+          })
+        )
+      if (path === "/agent") run = String(body.run_id)
+      return Response.json({})
+    })
+    const complete = (fields: Record<string, unknown> = { text: "ok" }) => {
+      const payload = { session_id: "s", run_id: run, ...fields }
+      stream.enqueue(
+        new TextEncoder().encode(
+          `data: ${JSON.stringify({ type: "run_complete", payload: { payload } })}\n\n`
+        )
+      )
+      stream.close()
+    }
+    const adapter = new CrushAdapter({
+      fetch,
+      outboundGate: () => true,
+      redactDiagnostic: (s) => s,
+      approvalPolicy: () => null,
+      launch: async () => ({ endpoint: "http://127.0.0.1:1234", close: async () => {} }),
+    })
+    const config = {
+      id: "cr",
+      protocol: "crush-http",
+      transport: "http",
+      process: { command: "crush", cwd: "/workspace" },
+    } as ExternalAgentConfig
+    const count = (path: string) => calls.filter((call) => call.path === path).length
+    const prompts = () =>
+      calls.filter((call) => call.path === "/agent").map((call) => String(call.body.prompt))
+    return { adapter, config, fetch, complete, count, prompts }
+  }
+  async function rest(iterator: AsyncIterator<ExternalAgentEvent>) {
+    const events: ExternalAgentEvent[] = []
+    for (let next = await iterator.next(); !next.done; next = await iterator.next())
+      events.push(next.value)
+    return events
+  }
+  const terminals = (events: ExternalAgentEvent[]) =>
+    events.filter((event) => event.type === "done" || event.type === "session_end")
+  const deferred = () => {
+    let resolve!: () => void
+    let reject!: (error: Error) => void
+    const promise = new Promise<void>((yes, no) => {
+      resolve = yes
+      reject = no
+    })
+    void promise.catch(() => undefined)
+    return { promise, resolve, reject }
+  }
+  const CANCEL = "/agent/sessions/s/cancel"
+
+  it.each([
+    ["is answered late", (hold: ReturnType<typeof deferred>) => hold.resolve()],
+    ["fails late", (hold: ReturnType<typeof deferred>) => hold.reject(new Error("HTTP 500"))],
+  ])("keeps the next turn running when the previous turn's cancel %s", async (_name, settle) => {
+    const hold = deferred()
+    const s = server((path) => (path === CANCEL ? hold.promise : undefined))
+    await s.adapter.connect(s.config)
+    await s.adapter.createSession()
+
+    const first = s.adapter.prompt("s", message)[Symbol.asyncIterator]()
+    await first.next()
+    const cancelling = s.adapter.cancel("s")
+    s.complete()
+    expect(terminals(await rest(first))).toEqual([expect.objectContaining({ success: true })])
+
+    const second = s.adapter.prompt("s", message)[Symbol.asyncIterator]()
+    await second.next()
+    settle(hold)
+    await expect(cancelling).resolves.toBeUndefined()
+    s.complete()
+    const events = await rest(second)
+    expect(events.some((event) => event.type === "error")).toBe(false)
+    expect(terminals(events)).toEqual([expect.objectContaining({ success: true })])
+  })
+
+  it("never sends the prompt of a turn cancelled while it was being prepared", async () => {
+    for (const held of ["/sessions/s/messages", "/events", "/current-session"]) {
+      const hold = deferred()
+      const reached = deferred()
+      const s = server((path) => {
+        if (path !== held) return undefined
+        reached.resolve()
+        return hold.promise
+      })
+      await s.adapter.connect(s.config)
+      await s.adapter.createSession()
+      const events = rest(s.adapter.prompt("s", message)[Symbol.asyncIterator]())
+      await reached.promise
+      await s.adapter.cancel("s")
+      hold.resolve()
+      expect(terminals(await events)).toEqual([
+        expect.objectContaining({ success: false, stopReason: "cancelled" }),
+      ])
+      expect(s.count("/agent")).toBe(0)
+      // Nothing of this turn ran, so nothing in the session is stopped for it.
+      expect(s.count(CANCEL)).toBe(0)
+    }
+  })
+
+  it("treats an already aborted signal as a cancelled turn", async () => {
+    const s = server()
+    await s.adapter.connect(s.config)
+    await s.adapter.createSession()
+    const events = await rest(
+      s.adapter.prompt("s", message, { signal: AbortSignal.abort() })[Symbol.asyncIterator]()
+    )
+    expect(events).toEqual([expect.objectContaining({ type: "done", stopReason: "cancelled" })])
+    expect(s.count("/agent")).toBe(0)
+  })
+
+  it("stops the run again when its cancel was sent before Crush had the prompt", async () => {
+    const hold = deferred()
+    const reached = deferred()
+    const s = server((path) => {
+      if (path !== "/agent") return undefined
+      reached.resolve()
+      return hold.promise
+    })
+    await s.adapter.connect(s.config)
+    await s.adapter.createSession()
+    const events = rest(s.adapter.prompt("s", message)[Symbol.asyncIterator]())
+    await reached.promise
+    await s.adapter.cancel("s")
+    hold.reject(new Error("aborted"))
+    expect(terminals(await events)).toEqual([expect.objectContaining({ stopReason: "cancelled" })])
+    expect(s.count(CANCEL)).toBe(2)
+  })
+
+  it("marks a lost prompt request as uncertain and a refused one as not delivered", async () => {
+    for (const refused of [false, true]) {
+      const s = server()
+      const answer = s.fetch.getMockImplementation()!
+      s.fetch.mockImplementation(async (url, init) => {
+        if (!new URL(String(url)).pathname.endsWith("/agent")) return answer(url, init)
+        if (refused) return new Response("busy", { status: 409 })
+        throw new Error("socket hang up")
+      })
+      await s.adapter.connect(s.config)
+      await s.adapter.createSession()
+      const events = await rest(s.adapter.prompt("s", message)[Symbol.asyncIterator]())
+      const error = events.find((event) => event.type === "error")
+      expect(error?.code).toBe(refused ? undefined : "turn_delivery_uncertain")
+      expect(terminals(events)).toEqual([expect.objectContaining({ success: false })])
+    }
+  })
+
+  it("accepts an empty MCP list and refuses one it would have to inject", async () => {
+    const s = server()
+    await s.adapter.connect(s.config)
+    const none = { mcpServers: [], context: { custom: { mcpServers: [] } } }
+    await s.adapter.createSession(none)
+    const turn = s.adapter.prompt("s", message, none)[Symbol.asyncIterator]()
+    await turn.next()
+    s.complete()
+    expect(terminals(await rest(turn))).toEqual([expect.objectContaining({ success: true })])
+    const servers = [{ name: "x", command: "x", args: [], env: [] }]
+    await expect(s.adapter.createSession({ mcpServers: servers })).rejects.toThrow(/MCP/)
+    const one = { context: { custom: { mcpServers: servers } } }
+    await expect(s.adapter.createSession(one)).rejects.toThrow(/MCP/)
+    await expect(rest(s.adapter.prompt("s", message, one)[Symbol.asyncIterator]())).rejects.toThrow(
+      /MCP/
+    )
+  })
+
+  it("puts the instructions into the conversation once, and again only when they change", async () => {
+    const s = server()
+    await s.adapter.connect(s.config)
+    const named = (text: string) => ({
+      systemPrompt: text,
+      instructionEnvelope: { hash: text, developerInstructions: text },
+    })
+    await s.adapter.createSession(named("RULES"))
+    for (const options of [named("RULES"), named("RULES"), named("CHANGED"), {}]) {
+      const turn = s.adapter.prompt("s", message, options)[Symbol.asyncIterator]()
+      await turn.next()
+      s.complete()
+      await rest(turn)
+    }
+    expect(s.prompts()).toEqual(["RULES\n\nhello", "hello", "CHANGED\n\nhello", "hello"])
+  })
+})

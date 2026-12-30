@@ -30,6 +30,7 @@ import type {
 import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
 import type { AgentFetch, AgentOutboundGate } from "@cognia/agent-contracts/host"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
+import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
 import { readServerSentEvents } from "@cognia/agent-runtime-kit/sse"
 import { A2A_EXECUTION_SEMANTICS, A2A_PROTOCOL } from "./manifest"
@@ -48,6 +49,8 @@ export const A2A_TASK_FOLLOW_MAX_DELAY_MS = 30_000
 export const A2A_TASK_FOLLOW_REQUEST_MS = 30_000
 /** How long a re-subscription may say nothing before the task is read instead. */
 export const A2A_TASK_FOLLOW_QUIET_MS = 5 * 60_000
+/** How long the agent may take to answer that a task is cancelled. */
+export const A2A_CANCEL_REQUEST_MS = 10_000
 
 /**
  * What one session needs to go on in another process: the context the agent
@@ -91,9 +94,32 @@ async function endpointKeyOf(endpoint: string, rpcEndpoint: string | undefined):
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
-/** A connection that failed while its stream was read. `cause` says how. */
+/** A stream that failed before it was over. `cause` says how. */
 class StreamBroken {
   constructor(readonly cause: unknown) {}
+}
+
+/** The connection was lost before the agent reacted to a message for its paused task. */
+class A2aUnansweredError extends Error {
+  constructor(taskId: string) {
+    super(
+      `The connection was lost before the A2A agent answered, and task ${taskId} still waits for input`
+    )
+    this.name = "A2aUnansweredError"
+  }
+}
+
+/** One message on its way to the agent, and the reply to it. */
+interface A2aTurn {
+  sessionId: string
+  /** Ends the turn's requests: with the caller's signal, or once its task is over. */
+  stop: AbortController
+  /** The task the turn is in: the one it continues, then the one the agent named. */
+  taskId?: string
+  /** The agent answered this message, so it has it. */
+  accepted: boolean
+  /** A cancel that came before the agent named a task. */
+  cancelRequested?: boolean
 }
 
 /**
@@ -269,6 +295,45 @@ export class A2aRpcError extends Error {
   }
 }
 
+class A2aHttpError extends Error {
+  constructor(
+    method: string,
+    readonly status: number
+  ) {
+    super(`A2A ${method} failed: HTTP ${status}`)
+    this.name = "A2aHttpError"
+  }
+}
+
+/** JSON-RPC and A2A (§8) errors that turn a request away before any work starts. */
+const REFUSAL_CODES: ReadonlySet<number> = new Set([
+  -32700, -32600, -32601, -32602, -32001, -32003, -32004, -32005, -32007, -32008, -32009,
+])
+const TASK_NOT_FOUND = -32001
+const TASK_NOT_CANCELABLE = -32002
+
+/** Raised before a byte of the request is written. */
+const NEVER_CONNECTED_CODES: ReadonlySet<string> = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+])
+
+/** Whether `error` proves that the agent did not take the message. */
+function provesNotDelivered(error: unknown): boolean {
+  if (error instanceof A2aRpcError) return REFUSAL_CODES.has(error.code)
+  if (error instanceof A2aHttpError)
+    return error.status >= 400 && error.status < 500 && error.status !== 408
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    const code = (cause as { code?: unknown }).code
+    if (typeof code === "string" && NEVER_CONNECTED_CODES.has(code)) return true
+  }
+  return false
+}
+
 interface AgentCard {
   name?: string
   description?: string
@@ -296,26 +361,36 @@ export interface A2aRecoveredTaskSummary {
 }
 
 const MAX_RETIRED_TASK_IDS = 64
-const retiredTaskIdsByCtx = new WeakMap<A2aSessionCtx, Set<string>>()
+/**
+ * The tasks that are over, each with the events that ended it. A task ends
+ * once, but both the stream it runs in and the answer to a cancel report it:
+ * whichever comes second is a late frame, and a turn that missed the first one
+ * reads here how its task ended.
+ */
+const retiredTasksByCtx = new WeakMap<A2aSessionCtx, Map<string, ExternalAgentEvent[]>>()
 
 function isTaskIdRetired(ctx: A2aSessionCtx, taskId: string | undefined): boolean {
-  return Boolean(taskId && retiredTaskIdsByCtx.get(ctx)?.has(taskId))
+  return Boolean(taskId && retiredTasksByCtx.get(ctx)?.has(taskId))
 }
 
-function retireTaskId(ctx: A2aSessionCtx, taskId: string | undefined): void {
+function retireTaskId(
+  ctx: A2aSessionCtx,
+  taskId: string | undefined,
+  outcome: ExternalAgentEvent[] = []
+): void {
   if (!taskId) return
   if (ctx.taskId === taskId) delete ctx.taskId
-  let retired = retiredTaskIdsByCtx.get(ctx)
+  let retired = retiredTasksByCtx.get(ctx)
   if (!retired) {
-    retired = new Set()
-    retiredTaskIdsByCtx.set(ctx, retired)
+    retired = new Map()
+    retiredTasksByCtx.set(ctx, retired)
   }
   if (retired.has(taskId)) return
   if (retired.size >= MAX_RETIRED_TASK_IDS) {
-    const oldest = retired.values().next().value
+    const oldest = retired.keys().next().value
     if (oldest !== undefined) retired.delete(oldest)
   }
-  retired.add(taskId)
+  retired.set(taskId, outcome)
 }
 
 /** Per-session A2A context (the contextId threads a multi-turn conversation). */
@@ -324,8 +399,12 @@ interface A2aSessionCtx {
   taskId?: string
   /** Offline-completed task summary recovered during `resumeSession` (ADV06). */
   recoveredTask?: A2aRecoveredTaskSummary
-  /** Substantive events from an offline-completed task, drained on next turn (ADV06). */
-  pendingRecoveryEvents?: ExternalAgentEvent[]
+  /** A task that ended offline, as the turn of its own it was; see `subscribeSessionEvents`. */
+  recoveredTurn?: ExternalAgentEvent[]
+  /** The turn that runs now. */
+  turn?: A2aTurn
+  /** The cancel on its way, so a caller's cancel and its signal ask once. */
+  cancelling?: { taskId: string; request: Promise<void> }
   options?: SessionCreateOptions
   artifacts?: Map<string, { blocks: AcpContentBlock[]; complete: boolean }>
   /**
@@ -356,6 +435,14 @@ const TERMINAL_TASK_STATES: ReadonlySet<A2aTaskState> = new Set([
   "failed",
   "rejected",
 ])
+/** The task waits for its owner and goes on with the next message. */
+const PAUSED_TASK_STATES: ReadonlySet<A2aTaskState> = new Set(["input-required", "auth-required"])
+
+/** The state a Task or a status update carries; undefined for anything else. */
+function taskStateOf(wire: A2aWireResult | undefined): A2aTaskState | undefined {
+  const result = wire && unwrapA2aResult(wire)
+  return result && "status" in result ? normalizeTaskState(result.status?.state) : undefined
+}
 
 function blocksOfParts(parts: A2aPart[] | undefined): AcpContentBlock[] {
   return (parts ?? []).flatMap((part): AcpContentBlock[] => {
@@ -554,7 +641,8 @@ export function mapA2aResult(
     // resurrected by late in-flight frames (L2).
     // Only a `completed` task may finalize buffered artifacts as `complete: true`;
     // a canceled/failed/rejected task must never falsely mark partial chunks complete.
-    retireTaskId(ctx, taskId ?? ctx.taskId)
+    // The record is this array itself, so it also holds the terminal frame added below.
+    retireTaskId(ctx, taskId ?? ctx.taskId, events)
     if (state === "completed") {
       for (const [artifactId, entry] of ctx.artifacts ?? []) {
         if (
@@ -576,7 +664,6 @@ export function mapA2aResult(
     delete ctx.artifacts
     delete ctx.lastStatusMessage
   }
-  const isFinal = "final" in result ? Boolean((result as A2aStatusUpdate).final) : false
 
   switch (state) {
     case "submitted":
@@ -613,6 +700,10 @@ export function mapA2aResult(
       events.push({ type: "done", timestamp: now, success: false, stopReason: "cancelled" })
       return { events, done: true }
     case "failed":
+      // A failed task was a running one, even when it is the first thing heard:
+      // say so, or the message looks undelivered and is sent again.
+      events.push({ type: "progress", timestamp: now, progress: 0, message: "working" })
+    // falls through
     case "rejected":
       events.push({
         type: "error",
@@ -620,11 +711,11 @@ export function mapA2aResult(
         error: `A2A task ${state}${status?.message ? `: ${textOfParts(status.message.parts)}` : ""}`,
         code: state,
       })
+      events.push({ type: "done", timestamp: now, success: false })
       return { events, done: true }
     default:
-      // Unknown — only terminate if the stream said this was the final event.
-      if (isFinal) events.push({ type: "done", timestamp: now, success: true })
-      return { events, done: isFinal }
+      // Unknown says nothing about the task, whatever the stream does next.
+      return { events, done: false }
   }
 }
 
@@ -741,6 +832,8 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
   }
 
   async disconnect(): Promise<void> {
+    for (const ctx of this.sessionCtx.values())
+      ctx.turn?.stop.abort(new Error("Disconnected from the A2A agent"))
     this.sessionCtx.clear()
     this._sessions.clear()
     this._connectionStatus = "disconnected"
@@ -823,8 +916,32 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
     return session
   }
 
+  /**
+   * A task that ended while no process followed it is a turn of its own. It
+   * goes to whoever watches the session, never into the answer to the next
+   * message; without a watcher `metadata.recoveredTask` still tells of it.
+   */
+  subscribeSessionEvents(
+    sessionId: string,
+    listener: (event: ExternalAgentEvent) => void
+  ): () => void {
+    let subscribed = true
+    // Not before the caller holds its subscription, as with any later event.
+    queueMicrotask(() => {
+      const ctx = this.sessionCtx.get(sessionId)
+      const recovered = subscribed ? ctx?.recoveredTurn : undefined
+      if (!ctx || !recovered) return
+      delete ctx.recoveredTurn
+      for (const event of recovered) listener({ ...event, sessionId })
+    })
+    return () => {
+      subscribed = false
+    }
+  }
+
   /** Ends the session here. Its record stays, so it can be resumed later. */
   async closeSession(sessionId: string): Promise<void> {
+    this.sessionCtx.get(sessionId)?.turn?.stop.abort(new Error("The A2A session was closed"))
     this._sessions.delete(sessionId)
     this.sessionCtx.delete(sessionId)
   }
@@ -891,7 +1008,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
    * Read a resumed session's task once. An ended or forgotten one leaves the
    * session; one still running or waiting for input stays its target. When an
    * offline task finished with artifacts or a final message, preserve them on
-   * both `session.metadata.recoveredTask` and `pendingRecoveryEvents` (ADV06).
+   * both `session.metadata.recoveredTask` and `recoveredTurn` (ADV06).
    * An agent that cannot be reached now keeps it too: the next turn meets it.
    */
   private async reconcileTask(ctx: A2aSessionCtx): Promise<void> {
@@ -904,9 +1021,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
         task && "status" in task ? (task as A2aTask).status?.state : undefined
       )
       if (polled && TERMINAL_TASK_STATES.has(state)) {
-        const { events } = mapA2aResult(polled, ctx)
-        retireTaskId(ctx, taskId)
-        const recoveryEvents = events.filter((ev) => ev.type !== "done")
+        const { events: recoveryEvents } = mapA2aResult(polled, ctx)
         const artifacts = recoveryEvents
           .filter(
             (ev): ev is Extract<ExternalAgentEvent, { type: "artifact_update" }> =>
@@ -930,11 +1045,8 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
           ...(text ? { text } : {}),
           ...(errorEvent ? { error: errorEvent.error } : {}),
         }
-        const substantiveRecoveryEvents = recoveryEvents.filter(
-          (ev) => ev.type === "artifact_update" || ev.type === "message_delta"
-        )
-        if (substantiveRecoveryEvents.length > 0) {
-          ctx.pendingRecoveryEvents = substantiveRecoveryEvents
+        if (text || artifacts.length > 0 || errorEvent) {
+          ctx.recoveredTurn = [{ type: "session_start", timestamp: new Date() }, ...recoveryEvents]
         }
       } else if (state === "input-required" || state === "auth-required") {
         const pauseMessage =
@@ -964,6 +1076,19 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       persist: this.persistenceFor(sessionId, Date.now()),
     }
     this.sessionCtx.set(sessionId, ctx)
+    const turn: A2aTurn = {
+      sessionId,
+      stop: new AbortController(),
+      accepted: false,
+      ...(ctx.taskId ? { taskId: ctx.taskId } : {}),
+    }
+    const signal = options?.signal
+    const onAbort = () => turn.stop.abort(signal?.reason)
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener("abort", onAbort, { once: true })
+    ctx.turn = turn
+    this.updateSession(sessionId, { status: "executing" })
+    let sent = false
 
     try {
       if (!promptInputPassesGate(message, this.outboundGate, { sessionId })) {
@@ -1022,84 +1147,151 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
         throw new Error("A2A outbound payload blocked by the PII gate")
       }
 
-      // Drain offline-recovered artifacts/messages only after outbound
-      // PII gates pass so a rejected prompt never discards recovered results.
-      if (ctx.pendingRecoveryEvents?.length) {
-        const recovered = ctx.pendingRecoveryEvents
-        delete ctx.pendingRecoveryEvents
-        for (const ev of recovered) yield ev
+      turn.stop.signal.throwIfAborted()
+      sent = true
+      let finished = false
+      for await (const event of this.runTurn(a2aMessage, ctx, turn)) {
+        if (event.type === "done") finished = true
+        yield event
       }
-
-      const streaming = this.card?.capabilities?.streaming === true
-      if (streaming) {
-        yield* this.streamPrompt(a2aMessage, ctx, options?.signal)
-      } else {
-        yield* this.sendPrompt(a2aMessage, ctx, options?.signal)
-      }
+      if (!finished) yield* this.unfinished(ctx)
     } catch (err) {
-      if (options?.signal?.aborted) {
-        yield { type: "done", timestamp: new Date(), success: false, stopReason: "cancelled" }
-        return
-      }
-      yield {
-        type: "error",
-        timestamp: new Date(),
-        error: err instanceof Error ? err.message : String(err),
+      const outcome = this.outcomeOf(ctx, turn)
+      if (signal?.aborted) {
+        yield* this.stoppedByOwner(ctx, turn, sent)
+      } else if (outcome) {
+        yield* outcome
+      } else {
+        // The next message must not name a task the agent has forgotten.
+        if (err instanceof A2aRpcError && err.code === TASK_NOT_FOUND) {
+          retireTaskId(ctx, ctx.taskId)
+          this.remember(ctx)
+        }
+        yield {
+          type: "error",
+          timestamp: new Date(),
+          error: err instanceof Error ? err.message : String(err),
+          ...(sent && (turn.accepted || !provesNotDelivered(err))
+            ? { code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE }
+            : {}),
+        }
+        yield { type: "done", timestamp: new Date(), success: false }
       }
     } finally {
+      signal?.removeEventListener("abort", onAbort)
+      this.releaseTurn(ctx, turn)
       // The turn is over once the store has what it ended with.
       await ctx.persist?.writing
     }
   }
 
-  /** Non-streaming `message/send` — one JSON-RPC response carrying a Task/Message. */
-  private async *sendPrompt(
-    message: A2aMessage,
-    ctx: A2aSessionCtx,
-    signal?: AbortSignal
-  ): AsyncIterable<ExternalAgentEvent> {
-    // `rpc` throws an A2aRpcError on a JSON-RPC error body, surfaced by the
-    // caller's catch as an `error` event.
-    const res = await this.rpc(
-      this.method("message/send", "SendMessage"),
-      this.params({ message }),
-      signal
-    )
-    const result = (res?.result ?? res) as A2aWireResult
-    const { events, done } = mapA2aResult(result, ctx)
-    this.remember(ctx)
-    for (const ev of events) yield ev
-    if (done) return
-    // The agent answered with a task it is still working on. The turn is not
-    // over until the task is; follow it instead of ending with no terminal.
-    if (yield* this.followTask(ctx, signal)) return
-    yield* this.unfinished(ctx)
+  private releaseTurn(ctx: A2aSessionCtx, turn: A2aTurn): void {
+    if (ctx.turn !== turn) return
+    delete ctx.turn
+    this.updateSession(turn.sessionId, { status: "idle" })
+  }
+
+  /** How the turn's task ended, when something other than the turn's stream learned it. */
+  private outcomeOf(ctx: A2aSessionCtx, turn: A2aTurn): ExternalAgentEvent[] | undefined {
+    const outcome = turn.taskId && retiredTasksByCtx.get(ctx)?.get(turn.taskId)
+    return outcome && outcome.length > 0 ? outcome : undefined
   }
 
   /**
-   * Streaming `message/stream` — Server-Sent Events of JSON-RPC responses.
-   * If the SSE stream drops before a terminal event, whether it ended or broke,
-   * and the agent assigned a task id, follow that task (A2A §7.9) so a transient
-   * disconnect does not strand the turn with no `done`/`error`.
+   * The owner stopped waiting. The task runs on the agent's side, so ending the
+   * request here stops nothing: the agent is asked, and a turn it did not
+   * confirm as stopped says so.
    */
-  private async *streamPrompt(
+  private async *stoppedByOwner(
+    ctx: A2aSessionCtx,
+    turn: A2aTurn,
+    sent: boolean
+  ): AsyncGenerator<ExternalAgentEvent, void, undefined> {
+    const taskId = turn.taskId
+    if (sent && taskId && !isTaskIdRetired(ctx, taskId)) {
+      let reason = "the agent did not confirm that it stopped"
+      try {
+        await this.cancelTask(ctx, taskId)
+      } catch (error) {
+        reason = error instanceof Error ? error.message : String(error)
+      }
+      if (!isTaskIdRetired(ctx, taskId)) {
+        yield {
+          type: "error",
+          timestamp: new Date(),
+          error: `A2A task ${taskId} may still be running: ${reason}`,
+          recoverable: false,
+        }
+      }
+    }
+    yield { type: "done", timestamp: new Date(), success: false, stopReason: "cancelled" }
+  }
+
+  /**
+   * Send the message, as `message/stream` where the agent streams and as
+   * `message/send` where it does not, and stay with its task until that is over.
+   * However the first request ends before then (an answer with a task still
+   * working, a stream that closed or broke, an error in the middle), the task is
+   * asked about next (A2A §7.9) and the message is never sent again.
+   */
+  private async *runTurn(
     message: A2aMessage,
     ctx: A2aSessionCtx,
-    signal?: AbortSignal
-  ): AsyncIterable<ExternalAgentEvent> {
-    const initial = await this.openSseStream(
-      this.method("message/stream", "SendStreamingMessage"),
-      this.params({ message }),
-      signal
-    )
-    const outcome = yield* this.consumeSse(initial, ctx, signal)
-    if (outcome === true) return
-    // Without a task nothing can tell how far the agent came.
-    if (outcome instanceof StreamBroken && !ctx.taskId) throw outcome.cause
-    // The stream ended without a terminal event. Follow the task, if one was
-    // created; the prompt is never sent again.
-    if (yield* this.followTask(ctx, signal)) return
+    turn: A2aTurn
+  ): AsyncGenerator<ExternalAgentEvent, void, undefined> {
+    const signal = turn.stop.signal
+    let failure: StreamBroken | undefined
+    try {
+      if (this.card?.capabilities?.streaming === true) {
+        const stream = await this.openSseStream(
+          this.method("message/stream", "SendStreamingMessage"),
+          this.params({ message }),
+          signal
+        )
+        const outcome = yield* this.consumeSse(stream, ctx, turn, signal)
+        if (outcome === true) return
+        if (outcome instanceof StreamBroken) failure = outcome
+      } else {
+        const res = await this.rpc(
+          this.method("message/send", "SendMessage"),
+          this.params({ message }),
+          signal
+        )
+        const { events, done } = this.observe((res?.result ?? res) as A2aWireResult, ctx, turn)
+        yield* events
+        if (done) return
+      }
+    } catch (error) {
+      if (signal.aborted) throw error
+      failure = new StreamBroken(error)
+    }
+    // Without a task nothing can tell how far the agent came, and a message it
+    // turned away changed nothing about the task it was meant for.
+    if (failure && (!ctx.taskId || (!turn.accepted && provesNotDelivered(failure.cause))))
+      throw failure.cause
+    if (yield* this.followTask(ctx, turn)) return
     yield* this.unfinished(ctx)
+  }
+
+  /** Map one result of the turn and remember what it says about the session. */
+  private observe(
+    result: A2aWireResult,
+    ctx: A2aSessionCtx,
+    turn: A2aTurn
+  ): ReturnType<typeof mapA2aResult> {
+    const mapped = mapA2aResult(result, ctx)
+    turn.accepted = true
+    if (ctx.taskId) turn.taskId = ctx.taskId
+    this.remember(ctx)
+    if (turn.cancelRequested && ctx.taskId) {
+      turn.cancelRequested = false
+      // The turn ends when the agent says so; a refused cancel leaves it running.
+      void this.cancelTask(ctx, ctx.taskId).catch(() => undefined)
+    }
+    // A frame of a task that is already over brings nothing but the fact.
+    return mapped.done && mapped.events.length === 0
+      ? { events: this.outcomeOf(ctx, turn) ?? [], done: true }
+      : mapped
   }
 
   /**
@@ -1116,8 +1308,9 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
    */
   private async *followTask(
     ctx: A2aSessionCtx,
-    signal?: AbortSignal
+    turn: A2aTurn
   ): AsyncGenerator<ExternalAgentEvent, boolean, undefined> {
+    const signal = turn.stop.signal
     const taskId = ctx.taskId
     if (!taskId) return false
     let deadline = Date.now() + A2A_TASK_FOLLOW_MS
@@ -1126,7 +1319,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
     let delay = A2A_TASK_FOLLOW_INITIAL_DELAY_MS
     let subscribe = this.card?.capabilities?.streaming === true
     for (;;) {
-      signal?.throwIfAborted()
+      signal.throwIfAborted()
       if (subscribe) {
         const limit = silenceLimit(signal)
         try {
@@ -1137,8 +1330,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
             limit.signal
           )
           limit.allow(within(A2A_TASK_FOLLOW_QUIET_MS))
-          const outcome = yield* this.consumeSse(stream, ctx, limit.signal, {
-            rpcErrors: "return",
+          const outcome = yield* this.consumeSse(stream, ctx, turn, limit.signal, {
             onFrame: (index) => {
               // Every subscription opens with the task as it is (A2A §7.9). Only
               // what follows is news, or an agent that closes each time after
@@ -1151,9 +1343,11 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
             },
           })
           if (outcome === true) return true
-          if (outcome === "rpc-error") subscribe = false
+          // A refused re-subscription is no failure of the turn: see above.
+          if (outcome instanceof StreamBroken && outcome.cause instanceof A2aRpcError)
+            subscribe = false
         } catch (error) {
-          if (signal?.aborted) throw error
+          if (signal.aborted || error instanceof A2aUnansweredError) throw error
           // Unreachable for now, or no such method: the read below decides.
         } finally {
           limit.stop()
@@ -1164,22 +1358,33 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
         limit.allow(within(A2A_TASK_FOLLOW_REQUEST_MS))
         const polled = await this.getTask(taskId, limit.signal)
         if (polled) {
-          const { events, done } = mapA2aResult(polled, ctx)
-          this.remember(ctx)
-          for (const ev of events) yield ev
+          this.assertAnswered(polled, taskId, turn)
+          const { events, done } = this.observe(polled, ctx, turn)
+          yield* events
           if (done) return true
+          if (taskStateOf(polled) === "unknown") {
+            yield {
+              type: "error",
+              timestamp: new Date(),
+              error: `The A2A agent cannot tell how task ${taskId} stands; it was not cancelled`,
+              code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
+              recoverable: false,
+            }
+            yield { type: "done", timestamp: new Date(), success: false }
+            return true
+          }
         }
       } catch (error) {
-        if (signal?.aborted) throw error
+        if (signal.aborted || error instanceof A2aUnansweredError) throw error
         // TaskNotFound is final: the agent no longer knows the task.
-        if (error instanceof A2aRpcError && error.code === -32001) {
+        if (error instanceof A2aRpcError && error.code === TASK_NOT_FOUND) {
           retireTaskId(ctx, taskId)
           this.remember(ctx)
           yield {
             type: "error",
             timestamp: new Date(),
             error: `A2A task ${taskId} is no longer known to the agent`,
-            code: String(error.code),
+            code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
             recoverable: false,
           }
           yield { type: "done", timestamp: new Date(), success: false }
@@ -1195,6 +1400,17 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
   }
 
   /**
+   * A message that answers a paused task got no reply, and the task is still
+   * paused: nothing shows whether the answer arrived. Reporting the old pause
+   * again would read as if the agent had taken it and asked once more.
+   */
+  private assertAnswered(result: A2aWireResult, taskId: string, turn: A2aTurn): void {
+    const state = taskStateOf(result)
+    if (!turn.accepted && state && PAUSED_TASK_STATES.has(state))
+      throw new A2aUnansweredError(taskId)
+  }
+
+  /**
    * The turn could not see its task end. Not a success, and not a cancellation:
    * the task keeps its identity, so the conversation can still reach it.
    */
@@ -1207,6 +1423,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       error: ctx.taskId
         ? `A2A task ${ctx.taskId} did not reach a terminal state while this turn followed it; it was not cancelled`
         : "A2A stream ended before a terminal task state",
+      code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
       recoverable: false,
     }
     yield { type: "done", timestamp: new Date(), success: false }
@@ -1229,24 +1446,26 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       body: JSON.stringify(this.jsonRpc(method, params)),
       ...(signal ? { signal } : {}),
     })
-    if (!response.ok || !response.body) {
-      throw new Error(`A2A ${method} failed: HTTP ${response.status}`)
-    }
+    if (!response.ok || !response.body) throw new A2aHttpError(method, response.status)
     return response
   }
 
   /**
-   * Consume one SSE response: yield mapped events, surface JSON-RPC error
-   * frames as `error` events, and return whether a terminal event was seen. A
-   * connection that broke is returned, so the caller can tell it from a fault in
-   * what the agent sent. Cancelling with `signal` throws.
+   * Consume one SSE response: yield mapped events and return whether a terminal
+   * event was seen. A connection that broke and a JSON-RPC error frame are both
+   * returned, so the caller can tell them from a stream that ended. Cancelling
+   * with `signal` throws.
+   *
+   * With `onFrame` the stream is a re-subscription: it opens with the task as it
+   * was before, which alone does not answer the message.
    */
   private async *consumeSse(
     response: Response,
     ctx: A2aSessionCtx,
-    signal?: AbortSignal,
-    options: { rpcErrors?: "fail" | "return"; onFrame?: (index: number) => void } = {}
-  ): AsyncGenerator<ExternalAgentEvent, boolean | "rpc-error" | StreamBroken, undefined> {
+    turn: A2aTurn,
+    signal: AbortSignal,
+    options: { onFrame?: (index: number) => void } = {}
+  ): AsyncGenerator<ExternalAgentEvent, boolean | StreamBroken, undefined> {
     const frames = readServerSentEvents(response.body as ReadableStream<Uint8Array>, signal)
     let broken: StreamBroken | undefined
     let index = 0
@@ -1254,7 +1473,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       try {
         yield* frames
       } catch (error) {
-        if (signal?.aborted) throw error
+        if (signal.aborted) throw error
         broken = new StreamBroken(error)
       }
     }
@@ -1266,25 +1485,17 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
         continue
       }
       const errBody = (parsed as { error?: A2aRpcErrorBody }).error
-      if (errBody && typeof errBody.code === "number") {
-        // A refused re-subscription is the follower's to interpret.
-        if (options.rpcErrors === "return") return "rpc-error"
-        yield {
-          type: "error",
-          timestamp: new Date(),
-          error: `A2A stream error ${errBody.code}: ${errBody.message}`,
-          code: String(errBody.code),
-        }
-        yield { type: "done", timestamp: new Date(), success: false }
-        return true
-      }
+      if (errBody && typeof errBody.code === "number")
+        return new StreamBroken(new A2aRpcError("stream", errBody))
       const result = ((parsed as { result?: A2aWireResult }).result ?? parsed) as A2aWireResult
-      const { events, done } = mapA2aResult(result, ctx)
-      this.remember(ctx)
+      if (options.onFrame && turn.taskId) this.assertAnswered(result, turn.taskId, turn)
+      const { events, done } = this.observe(result, ctx, turn)
       options.onFrame?.(index)
       index += 1
-      for (const ev of events) yield ev
+      yield* events
       if (done) return true
+      // `final` says that the stream is over, not how the task went.
+      if ((unwrapA2aResult(result) as Partial<A2aStatusUpdate>).final === true) return false
     }
     return broken ?? false
   }
@@ -1303,21 +1514,60 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
     // A2A has no ACP-style interactive permission prompts — no-op.
   }
 
+  /**
+   * Ask the agent to cancel the session's task. Resolving means that the agent
+   * took the request, not that the task is over: the running turn ends when its
+   * task does, whether this answer or the turn's own stream says so first.
+   */
   async cancel(sessionId: string): Promise<void> {
     const ctx = this.sessionCtx.get(sessionId)
-    if (ctx?.taskId) {
-      const taskId = ctx.taskId
-      const response = await this.rpc(
-        this.method("tasks/cancel", "CancelTask"),
-        this.params({ id: taskId })
-      )
+    if (ctx?.taskId) await this.cancelTask(ctx, ctx.taskId)
+    else if (ctx?.turn) ctx.turn.cancelRequested = true
+  }
+
+  private cancelTask(ctx: A2aSessionCtx, taskId: string): Promise<void> {
+    if (ctx.cancelling?.taskId === taskId) return ctx.cancelling.request
+    const request = this.requestCancel(ctx, taskId).finally(() => {
+      if (ctx.cancelling?.request === request) delete ctx.cancelling
+    })
+    ctx.cancelling = { taskId, request }
+    return request
+  }
+
+  private async requestCancel(ctx: A2aSessionCtx, taskId: string): Promise<void> {
+    const limit = silenceLimit()
+    try {
+      limit.allow(A2A_CANCEL_REQUEST_MS)
+      let answer: A2aWireResult | undefined
+      try {
+        const response = await this.rpc(
+          this.method("tasks/cancel", "CancelTask"),
+          this.params({ id: taskId }),
+          limit.signal
+        )
+        answer = (response?.result ?? response) as A2aWireResult | undefined
+      } catch (error) {
+        // A task that already ended is not cancelable either (A2A §3.1.5).
+        if (!(error instanceof A2aRpcError) || error.code !== TASK_NOT_CANCELABLE) throw error
+        answer = await this.getTask(taskId, limit.signal)
+        const state = taskStateOf(answer)
+        if (!state || !TERMINAL_TASK_STATES.has(state)) throw error
+      }
       // Only a confirmed terminal response retires the task. A failed or
       // nonterminal cancellation must retain its identity for recovery.
-      if (ctx.taskId === taskId && response) {
-        mapA2aResult((response.result ?? response) as A2aWireResult, ctx)
-        this.remember(ctx)
-        await ctx.persist?.writing
+      if (ctx.taskId !== taskId || !answer) return
+      mapA2aResult(answer, ctx)
+      const turn = ctx.turn
+      if (turn?.taskId === taskId && isTaskIdRetired(ctx, taskId)) {
+        // The turn need not wait for a stream that may never say it again, and
+        // the session is free even when nobody reads the turn any more.
+        turn.stop.abort(new Error(`A2A task ${taskId} is over`))
+        this.releaseTurn(ctx, turn)
       }
+      this.remember(ctx)
+      await ctx.persist?.writing
+    } finally {
+      limit.stop()
     }
   }
 
@@ -1383,7 +1633,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       body: JSON.stringify(this.jsonRpc(method, params)),
       ...(signal ? { signal } : {}),
     })
-    if (!res.ok) throw new Error(`A2A ${method} failed: HTTP ${res.status}`)
+    if (!res.ok) throw new A2aHttpError(method, res.status)
     const body = (await res.json()) as { result?: A2aWireResult; error?: A2aRpcErrorBody }
     // A JSON-RPC error is delivered with HTTP 200 and an `error` member; without
     // this check a `TaskNotFound` / `UnsupportedOperation` / method-not-found

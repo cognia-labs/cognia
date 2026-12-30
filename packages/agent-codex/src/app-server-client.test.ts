@@ -1,5 +1,6 @@
 import type {
   ExternalAgentConfig,
+  ExternalAgentEvent,
   ExternalAgentMessage,
 } from "@cognia/agent-contracts/external-agent"
 import type { AgentLogger, AgentProcessHost } from "@cognia/agent-contracts/host"
@@ -2940,6 +2941,533 @@ describe("CodexAppServerAdapter", () => {
       expect(lastWritten((m) => m.id === 901 && m.result !== undefined)).toBeDefined()
       await adapter.disconnect()
     })
+
+    /** Every event of a prompt, read to its end while the test drives the server. */
+    function record(
+      adapter: CodexAppServerAdapter,
+      sessionId: string,
+      text: string,
+      options?: Parameters<CodexAppServerAdapter["prompt"]>[2]
+    ) {
+      const events: ExternalAgentEvent[] = []
+      const ended = (async () => {
+        for await (const event of adapter.prompt(sessionId, userMessage(text), options))
+          events.push(event)
+      })()
+      const terminals = () =>
+        events.filter((event) => event.type === "done" || event.type === "session_end")
+      return { events, ended, terminals }
+    }
+    const complete = (sessionId: string, turnId: string, status = "completed") =>
+      feed("turn/completed", { threadId: sessionId, turn: { id: turnId, status } })
+    const say = (sessionId: string, turnId: string, delta: string) =>
+      feed("item/agentMessage/delta", {
+        threadId: sessionId,
+        turnId,
+        itemId: `text-${turnId}`,
+        delta,
+      })
+    const spoken = (events: ExternalAgentEvent[]) =>
+      events.flatMap((event) =>
+        event.type === "message_delta" && event.delta.type === "text" ? [event.delta.text] : []
+      )
+    function answerTurns(...ids: string[]) {
+      responders["turn/start"] = () => ({ turn: { id: ids.shift() } })
+    }
+
+    describe("what an earlier turn left behind", () => {
+      it("keeps late output of an ended turn out of the next one", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A", "B")
+        const first = record(adapter, session.id, "first")
+        await flush()
+        complete(session.id, "A")
+        await first.ended
+
+        const second = record(adapter, session.id, "second")
+        await flush()
+        say(session.id, "A", "late words")
+        feed("item/completed", {
+          threadId: session.id,
+          turnId: "A",
+          item: { id: "late", type: "commandExecution", status: "completed", command: "ls" },
+        })
+        feed("error", {
+          threadId: session.id,
+          turnId: "A",
+          willRetry: false,
+          error: { message: "late failure" },
+        })
+        say(session.id, "B", "the answer")
+        complete(session.id, "B")
+        await second.ended
+
+        expect(spoken(second.events)).toEqual(["the answer"])
+        expect(second.events.map((event) => event.type)).not.toEqual(
+          expect.arrayContaining(["error"])
+        )
+        expect(
+          second.events.some((event) => "toolUseId" in event && event.toolUseId === "late")
+        ).toBe(false)
+        await adapter.disconnect()
+      })
+
+      it("sorts what arrives before the new turn has its id", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        holdAdmission()
+        const turn = record(adapter, session.id, "go")
+        const start = lastWritten((m) => m.method === "turn/start")!
+        say(session.id, "A", "late words")
+        say(session.id, "B", "the ")
+        say(session.id, "B", "answer")
+        await flush()
+        expect(turn.events).toEqual([])
+        admit(start.id, "B")
+        await flush()
+        complete(session.id, "B")
+        await turn.ended
+        expect(spoken(turn.events)).toEqual(["the ", "answer"])
+        await adapter.disconnect()
+      })
+
+      it("still records the files an ended turn changed", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("B")
+        const turn = record(adapter, session.id, "go")
+        await flush()
+        recordToolFileChanges.mockClear()
+        const changes = [{ path: "/work/a.ts", kind: "update" }]
+        feed("item/completed", {
+          threadId: session.id,
+          turnId: "A",
+          item: { id: "patch", type: "fileChange", status: "completed", changes },
+        })
+        expect(recordToolFileChanges).toHaveBeenCalledTimes(1)
+        expect(recordToolFileChanges).toHaveBeenCalledWith(session.id, "patch", changes)
+        complete(session.id, "B")
+        await turn.ended
+        await adapter.disconnect()
+      })
+    })
+
+    describe("generated images", () => {
+      const image = (sessionId: string, turnId: string) =>
+        feed("item/completed", {
+          threadId: sessionId,
+          turnId,
+          item: { id: "img", type: "imageGeneration", status: "completed", fileId: "file_1" },
+        })
+      const link = {
+        type: "artifact_update",
+        artifactId: "codex-image:img",
+        blocks: [{ type: "resource_link", uri: "codex-file://file_1" }],
+      }
+      const answerImage = () => {
+        const read = lastWritten((m) => m.method === "thread/images/read")!
+        stdoutCb?.({
+          agentId: "proc-1",
+          data: JSON.stringify({
+            id: read.id,
+            result: { result: "data:image/png;base64,iVBORw0KGgo=" },
+          }),
+        })
+      }
+
+      it("ends the turn after the image that is still being read", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A")
+        const turn = record(adapter, session.id, "draw")
+        await flush()
+        holdAdmission()
+        image(session.id, "A")
+        complete(session.id, "A")
+        await flush()
+        expect(turn.terminals()).toEqual([])
+        answerImage()
+        await turn.ended
+        expect(turn.events.slice(-2)).toMatchObject([
+          { type: "artifact_update", blocks: [{ type: "image", data: "iVBORw0KGgo=" }] },
+          { type: "done", success: true },
+        ])
+        await adapter.disconnect()
+      })
+
+      it("links an unread image when the turn is interrupted, and drops its late bytes", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A", "B")
+        const first = record(adapter, session.id, "draw")
+        await flush()
+        holdAdmission()
+        image(session.id, "A")
+        complete(session.id, "A", "interrupted")
+        await first.ended
+        expect(first.events.slice(-2)).toMatchObject([
+          link,
+          { type: "done", success: false, stopReason: "cancelled" },
+        ])
+
+        const second = record(adapter, session.id, "next")
+        await flush()
+        answerImage()
+        await flush()
+        complete(session.id, "B")
+        await second.ended
+        expect(second.events.map((event) => event.type)).toEqual(["done"])
+        await adapter.disconnect()
+      })
+
+      it("does not keep a finished turn open for a cancelled image read", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A")
+        const turn = record(adapter, session.id, "draw")
+        await flush()
+        holdAdmission()
+        image(session.id, "A")
+        complete(session.id, "A")
+        await adapter.cancel(session.id)
+        await turn.ended
+        expect(turn.events.slice(-2)).toMatchObject([link, { type: "done", success: true }])
+        expect(lastWritten((m) => m.method === "turn/interrupt")).toBeUndefined()
+        await adapter.disconnect()
+      })
+    })
+
+    describe("token usage", () => {
+      const tokens = (input: number, output: number) => ({
+        inputTokens: input,
+        outputTokens: output,
+        totalTokens: input + output,
+      })
+      const report = (
+        sessionId: string,
+        turnId: string,
+        last: [number, number],
+        total: [number, number]
+      ) =>
+        feed("thread/tokenUsage/updated", {
+          threadId: sessionId,
+          turnId,
+          tokenUsage: {
+            last: tokens(...last),
+            total: tokens(...total),
+            modelContextWindow: 272_000,
+          },
+        })
+      const usageOf = (turn: ReturnType<typeof record>) =>
+        turn.terminals().map((event) => (event.type === "done" ? event.tokenUsage : undefined))
+
+      it("does not bill a turn for the one before it", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A", "B", "C")
+        const first = record(adapter, session.id, "first")
+        await flush()
+        report(session.id, "A", [10, 5], [10, 5])
+        complete(session.id, "A")
+        await first.ended
+
+        const silent = record(adapter, session.id, "second")
+        await flush()
+        complete(session.id, "B", "failed")
+        await silent.ended
+
+        // Codex repeats its last figures when the rate limits change.
+        const repeated = record(adapter, session.id, "third")
+        await flush()
+        report(session.id, "C", [10, 5], [10, 5])
+        complete(session.id, "C", "failed")
+        await repeated.ended
+
+        expect(usageOf(first)).toMatchObject([{ totalTokens: 15 }])
+        expect(usageOf(silent)).toEqual([undefined])
+        expect(usageOf(repeated)).toEqual([undefined])
+        await adapter.disconnect()
+      })
+
+      it("adds up every request of a turn once and shows the last as the context", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A")
+        const turn = record(adapter, session.id, "tools")
+        await flush()
+        report(session.id, "A", [10, 5], [10, 5])
+        report(session.id, "A", [30, 7], [40, 12])
+        report(session.id, "A", [30, 7], [40, 12])
+        complete(session.id, "A")
+        await turn.ended
+        expect(usageOf(turn)).toEqual([
+          {
+            promptTokens: 40,
+            completionTokens: 12,
+            totalTokens: 52,
+            contextTokens: 37,
+            modelContextWindow: 272_000,
+          },
+        ])
+        await adapter.disconnect()
+      })
+
+      it("counts a late report for the thread and not for the running turn", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A", "B")
+        const first = record(adapter, session.id, "first")
+        await flush()
+        report(session.id, "A", [10, 5], [10, 5])
+        complete(session.id, "A")
+        await first.ended
+        const second = record(adapter, session.id, "second")
+        await flush()
+        report(session.id, "A", [100, 50], [110, 55])
+        report(session.id, "B", [20, 2], [130, 57])
+        complete(session.id, "B")
+        await second.ended
+        expect(usageOf(second)).toMatchObject([
+          { promptTokens: 20, completionTokens: 2, totalTokens: 22 },
+        ])
+        await adapter.disconnect()
+      })
+    })
+
+    describe("stopping", () => {
+      afterEach(() => jest.useRealTimers())
+
+      it("is idle after its turn without any word about the thread's status", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A")
+        const turn = record(adapter, session.id, "go")
+        await flush()
+        expect(adapter.getSession(session.id)?.status).toBe("executing")
+        // The status of the thread does not overrule the turn that is known.
+        feed("thread/status/changed", { threadId: session.id, status: { type: "idle" } })
+        expect(adapter.getSession(session.id)?.status).toBe("executing")
+        complete(session.id, "A")
+        await turn.ended
+        expect(adapter.getSession(session.id)?.status).toBe("idle")
+        await adapter.disconnect()
+      })
+
+      it("stays busy with a turn that Codex refuses to interrupt", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A")
+        const turn = record(adapter, session.id, "go")
+        await flush()
+        responders["turn/interrupt"] = () => ({
+          __error: { code: -32600, message: "cannot interrupt a review" },
+        })
+        await expect(adapter.cancel(session.id)).rejects.toThrow("cannot interrupt a review")
+        expect(adapter.getSession(session.id)?.status).toBe("executing")
+        await expect(iterator(adapter, session.id, userMessage("overlap")).next()).rejects.toThrow(
+          "already in progress"
+        )
+        expect(turn.terminals()).toEqual([])
+        complete(session.id, "A")
+        await turn.ended
+        expect(turn.terminals()).toMatchObject([{ type: "done", success: true }])
+        await adapter.disconnect()
+      })
+
+      it("accepts a refusal for a turn that ended meanwhile, and asks once for two cancels", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A")
+        const turn = record(adapter, session.id, "go")
+        await flush()
+        responders["turn/interrupt"] = () => {
+          complete(session.id, "A")
+          return { __error: { code: -32600, message: "no active turn to interrupt" } }
+        }
+        await Promise.all([adapter.cancel(session.id), adapter.cancel(session.id)])
+        await turn.ended
+        expect(
+          writes.map((m) => JSON.parse(m)).filter((m) => m.method === "turn/interrupt")
+        ).toHaveLength(1)
+        expect(turn.terminals()).toMatchObject([{ type: "done", success: true }])
+        await adapter.disconnect()
+      })
+
+      it("ends a confirmed interrupt whose completion never comes", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A", "B")
+        const turn = record(adapter, session.id, "go")
+        await flush()
+        jest.useFakeTimers({ doNotFake: ["queueMicrotask"] })
+        await adapter.cancel(session.id)
+        expect(adapter.getSession(session.id)?.status).toBe("executing")
+        jest.advanceTimersByTime(5000)
+        jest.useRealTimers()
+        await turn.ended
+        expect(turn.terminals()).toMatchObject([
+          { type: "done", success: false, stopReason: "cancelled" },
+        ])
+        expect(adapter.getSession(session.id)?.status).toBe("idle")
+        // Its late notifications neither revive it nor end the next turn.
+        feed("turn/started", { threadId: session.id, turn: { id: "A" } })
+        const next = record(adapter, session.id, "next")
+        await flush()
+        complete(session.id, "A", "interrupted")
+        await flush()
+        expect(next.terminals()).toEqual([])
+        complete(session.id, "B")
+        await next.ended
+        await adapter.disconnect()
+      })
+
+      it("tells an aborted owner when the turn may still be running", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        answerTurns("A")
+        responders["turn/interrupt"] = () => ({ __error: { code: -32600, message: "refused" } })
+        const controller = new AbortController()
+        const turn = record(adapter, session.id, "go", { signal: controller.signal })
+        await flush()
+        controller.abort()
+        await turn.ended
+        expect(turn.events.slice(-2)).toMatchObject([
+          { type: "error", error: expect.stringContaining("did not confirm"), recoverable: false },
+          { type: "done", success: false, stopReason: "cancelled" },
+        ])
+        expect(adapter.getSession(session.id)?.status).toBe("executing")
+        await adapter.disconnect()
+      })
+
+      it("sends nothing for an owner that had already given up", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        const turn = record(adapter, session.id, "go", { signal: AbortSignal.abort() })
+        await turn.ended
+        expect(turn.events).toMatchObject([
+          { type: "done", success: false, stopReason: "cancelled" },
+        ])
+        expect(lastWritten((m) => m.method === "turn/start")).toBeUndefined()
+        await adapter.disconnect()
+      })
+    })
+
+    describe("changed instructions", () => {
+      const options = { systemPrompt: "Answer in verse" }
+      const sentTexts = () =>
+        writes
+          .map((line) => JSON.parse(line))
+          .filter((message) => message.method === "turn/start")
+          .map((message) =>
+            (message.params.input as Array<{ text?: string }>).map((part) => part.text)
+          )
+
+      it.each([
+        ["refused", () => ({ __error: { code: -32600, message: "thread is busy" } })],
+        ["answered without a turn", () => ({})],
+      ])("go out again after a turn Codex %s", async (_case, answer) => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        responders["turn/start"] = answer
+        const lost = record(adapter, session.id, "one", options)
+        await lost.ended
+        expect(lost.terminals()).toMatchObject([{ type: "done", success: false }])
+
+        answerTurns("B", "C")
+        for (const [text, turnId] of [
+          ["two", "B"],
+          ["three", "C"],
+        ]) {
+          const turn = record(adapter, session.id, text, options)
+          await flush()
+          complete(session.id, turnId)
+          await turn.ended
+        }
+        expect(sentTexts()).toEqual([
+          [expect.stringContaining("Answer in verse"), "one"],
+          [expect.stringContaining("Answer in verse"), "two"],
+          ["three"],
+        ])
+        await adapter.disconnect()
+      })
+    })
+
+    describe("the end of a turn", () => {
+      const failure = (code?: string) => [
+        { type: "error", recoverable: false, ...(code ? { code } : {}) },
+        { type: "done", success: false },
+      ]
+
+      it("is a failure that may be sent again when Codex refuses it", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        responders["turn/start"] = () => ({ __error: { code: -32000, message: "boom" } })
+        const turn = record(adapter, session.id, "go")
+        await turn.ended
+        expect(turn.events).toMatchObject([
+          { type: "error", error: expect.stringContaining("boom") },
+          { type: "done", success: false },
+        ])
+        expect(turn.events[0]).not.toHaveProperty("code")
+        expect(adapter.getSession(session.id)?.status).toBe("idle")
+        await adapter.disconnect()
+      })
+
+      it.each([
+        ["the process exits", () => exitCb?.({ agentId: "proc-1", code: 9 })],
+        ["the host disconnects", (adapter: CodexAppServerAdapter) => adapter.disconnect()],
+        ["Codex closes the thread", () => feed("thread/closed", { threadId: "thr_1" })],
+        ["Codex deletes the thread", () => feed("thread/deleted", { threadId: "thr_1" })],
+      ])("is one uncertain failure when %s", async (_case, lose) => {
+        for (const admitted of [true, false]) {
+          resetHarness()
+          const adapter = await connectedAdapter()
+          const session = await adapter.createSession()
+          if (!admitted) holdAdmission()
+          const turn = record(adapter, session.id, "go")
+          await flush()
+          await lose(adapter)
+          await turn.ended
+          expect(turn.events).toMatchObject(failure("turn_delivery_uncertain"))
+          await adapter.disconnect()
+        }
+      })
+
+      it("is a cancelled turn and no failure when its owner closes the session", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        const turn = record(adapter, session.id, "go")
+        await flush()
+        await adapter.closeSession(session.id)
+        await turn.ended
+        expect(turn.events).toMatchObject([
+          { type: "done", success: false, stopReason: "cancelled" },
+        ])
+        await adapter.disconnect()
+      })
+
+      it("names a failure once although Codex reports it twice", async () => {
+        const adapter = await connectedAdapter()
+        const session = await adapter.createSession()
+        const turn = record(adapter, session.id, "go")
+        await flush()
+        const error = { message: "model is overloaded" }
+        feed("error", { threadId: session.id, turnId: "turn_1", willRetry: true, error })
+        feed("error", { threadId: session.id, turnId: "turn_1", willRetry: false, error })
+        feed("turn/completed", {
+          threadId: session.id,
+          turn: { id: "turn_1", status: "failed", error },
+        })
+        await turn.ended
+        expect(turn.events).toMatchObject([
+          { type: "error", recoverable: true },
+          { type: "error", recoverable: false },
+          { type: "done", success: false },
+        ])
+        await adapter.disconnect()
+      })
+    })
   })
 
   describe("native permission boundaries", () => {
@@ -3204,7 +3732,8 @@ describe("CodexAppServerAdapter", () => {
         type: "error",
         error: expect.stringContaining("process exited"),
       })
-      await expect(it.next()).rejects.toThrow("process exited")
+      expect((await it.next()).value).toMatchObject({ type: "done", success: false })
+      expect((await it.next()).done).toBe(true)
       expect(adapter.isConnected()).toBe(false)
     })
 
@@ -3476,7 +4005,12 @@ describe("CodexAppServerAdapter", () => {
         [Symbol.asyncIterator]()
       const first = it.next()
       controller.abort()
-      expect((await first).done).toBe(true)
+      expect((await first).value).toMatchObject({
+        type: "done",
+        success: false,
+        stopReason: "cancelled",
+      })
+      expect((await it.next()).done).toBe(true)
       await expect(iterator(adapter, session.id, userMessage("overlap")).next()).rejects.toThrow(
         "already in progress"
       )
@@ -4122,41 +4656,6 @@ describe("CodexAppServerAdapter", () => {
       const session = await adapter.createSession({ permissionMode: "default" })
       await adapter.setSessionMode(session.id, "acceptEdits")
       expect(adapter.getSession(session.id)?.permissionMode).toBe("acceptEdits")
-    })
-
-    it("emits an error event when turn/start rejects", async () => {
-      const adapter = await connectedAdapter()
-      const session = await adapter.createSession()
-      responders["turn/start"] = () => {
-        throw new Error("nope")
-      }
-      // Make the responder send an error response instead of a result.
-      const { sendToExternalAgent } = native
-      sendToExternalAgent.mockImplementationOnce(async (agentId: string, message: string) => {
-        writes.push(message)
-        const msg = JSON.parse(message)
-        if (msg.method === "turn/start") {
-          queueMicrotask(() =>
-            stdoutCb?.({
-              agentId,
-              data: JSON.stringify({ id: msg.id, error: { code: -32000, message: "boom" } }),
-            })
-          )
-        }
-      })
-      const it = iterator(adapter, session.id, userMessage("go"))
-      const types: string[] = []
-      // prompt() yields the error event, then rethrows it on the final next().
-      try {
-        let r = await it.next()
-        while (!r.done) {
-          types.push(r.value.type)
-          r = await it.next()
-        }
-      } catch {
-        // expected — the turn error is rethrown after the stream drains
-      }
-      expect(types).toContain("error")
     })
   })
 

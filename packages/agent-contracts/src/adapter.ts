@@ -207,7 +207,13 @@ export interface ExternalAgentAdapterCore {
   confirmSessionProcessesStopped?(sessionId: string): Promise<boolean>
   /** Close process admission, kill hosted children and verify them stopped. */
   stopSessionProcesses?(sessionId: string): Promise<void>
-  /** Send a prompt and stream the agent's events. */
+  /**
+   * Send a prompt and stream the agent's events.
+   *
+   * Every turn ends with one terminal frame: `done`, or `session_end` with its
+   * reason. A stream that stops without one is recorded as an incomplete turn,
+   * never as a success, and is not sent again.
+   */
   prompt(
     sessionId: string,
     message: ExternalAgentMessage,

@@ -29,6 +29,14 @@ import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
 import { LfFrameDecoder } from "@cognia/agent-runtime-kit/lf-frame-decoder"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
 import {
+  composeInstructions,
+  turnInstructions,
+} from "@cognia/agent-runtime-kit/session-instructions"
+import {
+  provesPromptAccepted,
+  TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
+} from "@cognia/agent-runtime-kit/turn-accumulator"
+import {
   normalizeAcpElicitationRequest,
   validateAcpElicitationResponse,
 } from "@cognia/agent-runtime-kit/elicitation"
@@ -63,8 +71,22 @@ interface PendingControl {
   reject(error: Error): void
   timer: ReturnType<typeof setTimeout>
 }
+/** A session's turn from its first preparation step on, also while no process runs it. */
+interface Turn {
+  cancelled: boolean
+  /** The host closed the session meanwhile. */
+  closed: boolean
+}
 interface NativeSession {
   session: ExternalAgentSession
+  /** What the process was launched with, for launching its successor. */
+  options: SessionCreateOptions
+  /** The `--append-system-prompt` text the process runs under. */
+  instructions: string
+  /** The model last chosen for the session, when it is not the launch one. */
+  model?: string
+  /** OpenClaude has stored the conversation, so only `--resume` opens it again. */
+  stored: boolean
   processId: string
   decoder: LfFrameDecoder
   events: ExternalAgentEvent[]
@@ -81,6 +103,10 @@ interface NativeSession {
   completedInputs: Set<string>
   killPromise?: Promise<void>
   running: boolean
+  /** The process may have this turn's prompt, and nothing it sent proves it. */
+  deliveryUnproven: boolean
+  /** Why the running turn was asked to stop. */
+  interrupted?: "cancel" | "timeout"
   controls: Map<string, PendingControl>
   approvals: Map<string, Approval>
   stopWaiters: Set<(confirmed: boolean) => void>
@@ -98,6 +124,12 @@ function object(value: unknown): ObjectValue | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as ObjectValue)
     : undefined
+}
+function encodeFrame(value: ObjectValue): string {
+  const frame = JSON.stringify(value)
+  if (new TextEncoder().encode(frame).length > MAX_FRAME_BYTES)
+    throw new Error("OpenClaude outbound frame exceeds size limit")
+  return frame
 }
 function text(value: unknown): string {
   return typeof value === "string" ? value : ""
@@ -129,6 +161,7 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
   readonly semantics = OPENCLAUDE_EXECUTION_SEMANTICS
   private readonly native = new Map<string, NativeSession>()
   private readonly owners = new Map<string, NativeSession>()
+  private readonly turns = new Map<string, Turn>()
   private unsubscribe: (() => void)[] = []
   private sequence = 0
   private generation = 0
@@ -203,6 +236,7 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
 
   async disconnect(): Promise<void> {
     ++this.generation
+    for (const turn of this.turns.values()) turn.closed = true
     const results = await Promise.allSettled(
       [...this.native.keys()].map((id) => this.closeSession(id))
     )
@@ -226,16 +260,51 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
     if (existing && existing.session.status !== "error" && this.owners.has(existing.processId)) {
       return existing.session
     }
+    if (!existing && this.turns.has(sessionId))
+      throw new Error("OpenClaude session already has an active turn")
     if (existing) {
       await this.closeSession(sessionId)
     }
     return this.open(sessionId, options, true)
   }
 
+  /**
+   * OpenClaude reads its appended system prompt at launch only (a second
+   * `initialize` is refused), so a turn under other instructions continues the
+   * same conversation in a new process.
+   */
+  private async relaunch(
+    record: NativeSession,
+    turn: Turn,
+    instructions: string
+  ): Promise<NativeSession> {
+    const { id, permissionMode } = record.session
+    await this.end(id)
+    if (turn.closed) throw new Error("OpenClaude session closed")
+    await this.open(
+      id,
+      {
+        ...record.options,
+        systemPrompt: instructions,
+        instructionEnvelope: undefined,
+        briefMode: undefined,
+        permissionMode,
+        metadata: {
+          ...record.options.metadata,
+          ...(record.model ? { selectedModel: record.model } : {}),
+        },
+      },
+      record.stored,
+      record.session
+    )
+    return this.native.get(id)!
+  }
+
   private async open(
     id: string,
     options: SessionCreateOptions,
-    resume: boolean
+    resume: boolean,
+    reopened?: ExternalAgentSession
   ): Promise<ExternalAgentSession> {
     if (!this.isConnected() || !this._config?.process)
       throw new Error("OpenClaude is not connected")
@@ -266,18 +335,10 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
           ),
         }
     }
-    const systemPrompt = [
-      options.systemPrompt,
-      options.instructionEnvelope?.developerInstructions,
-      options.instructionEnvelope?.customInstructions,
-      options.instructionEnvelope?.projectContextSummary,
-      options.instructionEnvelope?.skillsSummary,
-    ]
-      .filter(Boolean)
-      .join("\n\n")
-    if (!this.deps.outboundGate({ systemPrompt, mcpServers, context: options.context }))
+    const instructions = composeInstructions(options)
+    if (!this.deps.outboundGate({ instructions, mcpServers, context: options.context }))
       throw new Error("OpenClaude session configuration was blocked by the outbound privacy gate")
-    const session: ExternalAgentSession = {
+    const session: ExternalAgentSession = reopened ?? {
       id,
       agentId: config.id,
       status: "active",
@@ -290,8 +351,12 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
       lastActivityAt: new Date(),
       metadata: { ...options.metadata, cwd, nativeSessionId: id },
     }
+    session.status = "active"
     const record: NativeSession = {
       session,
+      options,
+      instructions,
+      stored: resume,
       processId: `${config.id}:openclaude:${++this.sequence}`,
       decoder: new LfFrameDecoder({
         label: "OpenClaude stream-json",
@@ -309,6 +374,7 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
       startedTools: new Set(),
       completedInputs: new Set(),
       running: false,
+      deliveryUnproven: false,
       controls: new Map(),
       approvals: new Map(),
       stopWaiters: new Set(),
@@ -337,7 +403,7 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
         "--mcp-config",
         JSON.stringify({ mcpServers }),
       ]
-      if (systemPrompt) args.push("--append-system-prompt", systemPrompt)
+      if (instructions) args.push("--append-system-prompt", instructions)
       const model = options.metadata?.selectedModel
       if (typeof model === "string" && model) args.push("--model", model)
       const env = await this.deps.resolveLaunchEnvironment(config, proc.env ?? {})
@@ -374,12 +440,18 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
       })
       return session
     } catch (error) {
-      await this.closeSession(id)
+      await this.end(id)
       throw error
     }
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    const turn = this.turns.get(sessionId)
+    if (turn) turn.closed = true
+    await this.end(sessionId)
+  }
+
+  private async end(sessionId: string): Promise<void> {
     const record = this.native.get(sessionId)
     if (!record) return
     this.native.delete(sessionId)
@@ -394,16 +466,13 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
     message: ExternalAgentMessage,
     options: ExternalAgentExecutionOptions = {}
   ): AsyncIterable<ExternalAgentEvent> {
-    const record = this.native.get(sessionId)
+    if (this.turns.has(sessionId)) throw new Error("OpenClaude session already has an active turn")
+    let record = this.native.get(sessionId)
     if (!record) throw new Error(`OpenClaude session not found: ${sessionId}`)
-    if (record.running) throw new Error("OpenClaude session already has an active turn")
     if (record.session.status === "error")
       throw new Error("OpenClaude session must be reopened after transport failure")
-    if (
-      !promptInputPassesGate(message, this.deps.outboundGate, {
-        systemPrompt: options.systemPrompt,
-      })
-    )
+    const instructions = turnInstructions(record.instructions, options)
+    if (!promptInputPassesGate(message, this.deps.outboundGate, { instructions }))
       throw new Error("OpenClaude prompt was blocked by the outbound privacy gate")
     const content = message.content.map((block) => {
       if (block.type === "text") return { type: "text", text: block.text }
@@ -414,12 +483,59 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
         }
       throw new Error(`OpenClaude does not support this prompt block: ${block.type}`)
     })
-    if (options.systemPrompt)
-      throw new Error("OpenClaude system instructions must be bound when creating the session")
-    if (options.permissionMode && options.permissionMode !== record.session.permissionMode)
-      await this.setSessionMode(sessionId, options.permissionMode)
-    if (options.model) await this.control(record, { subtype: "set_model", model: options.model })
+    // promptInputPassesGate already scans decoded text payloads without treating
+    // random binary image bytes as user text. Do not scan their raw base64 twice.
+    const frame = encodeFrame({
+      type: "user",
+      message: { role: "user", content },
+      parent_tool_use_id: null,
+      session_id: sessionId,
+    })
+    const turn: Turn = { cancelled: options.signal?.aborted ?? false, closed: false }
+    this.turns.set(sessionId, turn)
+    const abort = () => {
+      void this.cancel(sessionId).catch(() => undefined)
+    }
+    options.signal?.addEventListener("abort", abort, { once: true })
+    try {
+      if (!turn.cancelled && instructions !== record.instructions)
+        record = await this.relaunch(record, turn, instructions)
+      if (
+        !turn.cancelled &&
+        options.permissionMode &&
+        options.permissionMode !== record.session.permissionMode
+      )
+        await this.setSessionMode(sessionId, options.permissionMode)
+      if (!turn.cancelled && options.model) {
+        await this.control(record, { subtype: "set_model", model: options.model })
+        record.model = options.model
+      }
+      if (turn.cancelled) {
+        // A cancel that has returned must not be followed by the prompt.
+        yield {
+          type: "done",
+          sessionId,
+          timestamp: new Date(),
+          success: false,
+          stopReason: "cancelled",
+        }
+        return
+      }
+      yield* this.runTurn(record, frame, options)
+    } finally {
+      options.signal?.removeEventListener("abort", abort)
+      this.turns.delete(sessionId)
+    }
+  }
+
+  private async *runTurn(
+    record: NativeSession,
+    frame: string,
+    options: ExternalAgentExecutionOptions
+  ): AsyncIterable<ExternalAgentEvent> {
+    const sessionId = record.session.id
     record.running = true
+    record.interrupted = undefined
     record.terminal = false
     record.streamedText = false
     record.streamedThinking = false
@@ -433,26 +549,13 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
     record.events = []
     record.queuedBytes = 0
     record.session.status = "executing"
-    const abort = () => {
-      void this.cancel(sessionId).catch((error) => this.fail(record, this.error(error)))
-    }
-    options.signal?.addEventListener("abort", abort, { once: true })
     record.turnTimeoutMs = options.timeout ?? this._config?.timeout ?? 300000
     this.refreshTurnDeadline(record)
     try {
-      if (options.signal?.aborted) throw new Error("OpenClaude prompt was aborted")
-      // promptInputPassesGate already scans decoded text payloads without treating
-      // random binary image bytes as user text. Do not scan their raw base64 twice.
-      await this.write(
-        record,
-        {
-          type: "user",
-          message: { role: "user", content },
-          parent_tool_use_id: null,
-          session_id: sessionId,
-        },
-        true
-      )
+      record.deliveryUnproven = true
+      await this.deps.processHost
+        .send(record.processId, frame)
+        .catch((error: unknown) => this.fail(record, this.error(error)))
       while (!record.terminal || record.events.length) {
         const event = record.events.shift()
         if (event) {
@@ -466,7 +569,6 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
     } finally {
       clearTimeout(record.turnTimer)
       record.turnTimer = undefined
-      options.signal?.removeEventListener("abort", abort)
       if (record.running) {
         try {
           await this.cancel(sessionId)
@@ -498,8 +600,11 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
   }
 
   async cancel(id: string): Promise<void> {
+    const turn = this.turns.get(id)
+    if (turn) turn.cancelled = true
     const record = this.native.get(id)
     if (!record?.running) return
+    record.interrupted ??= "cancel"
     let release: (() => void) | undefined
     const settled = new Promise<void>((resolve, reject) => {
       const stop = (confirmed: boolean) => {
@@ -587,17 +692,10 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
     throw new Error("OpenClaude input request is no longer pending")
   }
 
-  private async write(
-    record: NativeSession,
-    value: ObjectValue,
-    promptAlreadyGated = false
-  ): Promise<void> {
-    if (!promptAlreadyGated && !this.deps.outboundGate(value))
+  private async write(record: NativeSession, value: ObjectValue): Promise<void> {
+    if (!this.deps.outboundGate(value))
       throw new Error("OpenClaude outbound payload was blocked by the privacy gate")
-    const frame = JSON.stringify(value)
-    if (new TextEncoder().encode(frame).length > MAX_FRAME_BYTES)
-      throw new Error("OpenClaude outbound frame exceeds size limit")
-    await this.deps.processHost.send(record.processId, frame)
+    await this.deps.processHost.send(record.processId, encodeFrame(value))
   }
   private control(record: NativeSession, request: ObjectValue): Promise<ObjectValue> {
     const id = `oc-control-${++this.sequence}`
@@ -654,7 +752,17 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
       return
     }
     if (!record.running) return
-    if (["stream_event", "assistant", "user"].includes(frame.type)) this.refreshTurnDeadline(record)
+    if (["stream_event", "assistant", "user", "result"].includes(frame.type)) {
+      this.refreshTurnDeadline(record)
+      // These frames answer a prompt; `system` ones also come from startup.
+      if (record.deliveryUnproven)
+        this.push(record, {
+          type: "message_start",
+          sessionId: record.session.id,
+          timestamp: new Date(),
+          role: "assistant",
+        })
+    }
     if (frame.type === "stream_event") {
       const event = object(frame.event),
         delta = object(event?.delta),
@@ -777,14 +885,18 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
           delta: { type: "text", text: text(frame.result) },
         })
       record.usage = usage(frame.usage)
-      if (!success)
+      record.stored = true
+      const cancelled = record.interrupted === "cancel" && !success
+      if (!success && !cancelled)
         this.push(record, {
           type: "error",
           sessionId: record.session.id,
           timestamp: new Date(),
           error: this.deps.redactDiagnostic(
-            text(frame.result) ||
-              (Array.isArray(frame.errors) ? frame.errors.join("; ") : "OpenClaude turn failed")
+            record.interrupted === "timeout"
+              ? "OpenClaude turn timed out"
+              : text(frame.result) ||
+                  (Array.isArray(frame.errors) ? frame.errors.join("; ") : "OpenClaude turn failed")
           ),
           recoverable: false,
         })
@@ -793,6 +905,7 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
         sessionId: record.session.id,
         timestamp: new Date(),
         success,
+        ...(cancelled ? { stopReason: "cancelled" as const } : {}),
         tokenUsage: record.usage,
       })
       record.running = false
@@ -974,6 +1087,7 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
     record.turnTimer = undefined
     if (!record.running || record.approvals.size || record.turnTimeoutMs === undefined) return
     record.turnTimer = setTimeout(() => {
+      record.interrupted ??= "timeout"
       void this.cancel(record.session.id).then(
         () => this.fail(record, new Error("OpenClaude turn timed out")),
         (error) => this.fail(record, this.error(error))
@@ -987,6 +1101,7 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
       this.fail(record, new Error("OpenClaude event buffer exceeded size limit"))
       return
     }
+    if (provesPromptAccepted(event)) record.deliveryUnproven = false
     record.events.push(event)
     record.queuedBytes += bytes
     record.wake?.()
@@ -1004,13 +1119,17 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
     record.approvals.clear()
     for (const stop of [...record.stopWaiters]) stop(false)
     if (record.running) {
-      record.events.push({
-        type: "error",
-        sessionId: record.session.id,
-        timestamp: new Date(),
-        error: this.deps.redactDiagnostic(error.message),
-        recoverable: false,
-      })
+      const base = { sessionId: record.session.id, timestamp: new Date() }
+      record.events.push(
+        {
+          ...base,
+          type: "error",
+          error: this.deps.redactDiagnostic(error.message),
+          ...(record.deliveryUnproven ? { code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE } : {}),
+          recoverable: false,
+        },
+        { ...base, type: "done", success: false }
+      )
     }
     record.session.status = "error"
     if (this.native.get(record.session.id) === record) {

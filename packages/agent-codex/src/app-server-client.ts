@@ -39,6 +39,7 @@ import {
   type AgentProcessHost,
 } from "@cognia/agent-contracts/host"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
+import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 import { withCodexMcpServers } from "./mcp-config"
 import type { CodexApprovalPolicyWire, CodexConfigRequirements } from "./config-requirements"
 import { assertCodexRequestAllowed, mapCodexConfigRequirements } from "./config-requirements"
@@ -138,6 +139,12 @@ export function validateCodexWritableRoots(
 /** Active health-probe timeout — mirrors the ACP adapter's 5s ping. */
 const HEALTH_PROBE_TIMEOUT_MS = 5000
 const COMPACTION_COMPLETION_TIMEOUT_MS = 120_000
+/** How long `turn/interrupt` may take. Codex answers once the turn is over. */
+const INTERRUPT_TIMEOUT_MS = 5000
+/** How long `turn/completed` may stay away after Codex confirmed the interrupt. */
+const INTERRUPTED_COMPLETION_MS = 5000
+/** How long the end of a turn waits for a generated image that is still being read. */
+const GENERATED_IMAGE_READ_MS = 10_000
 
 /** Minimum CLI for the 0.151 wire surface — the SDK pins ExternalMessage there. */
 const CODEX_0151_FLOOR = [0, 151, 0] as const
@@ -483,7 +490,28 @@ interface PendingTurnStart {
   completed: boolean
   interrupted: boolean
   turnId?: string
-  completions: Map<string, Record<string, unknown>>
+  /** The input begins with the session's instructions, which count as sent once Codex took it. */
+  carriesInstructions: boolean
+  /**
+   * Notifications that name a turn before this one has its id. They may belong
+   * to an earlier turn, so they wait until the id tells which.
+   */
+  held: Array<{ turnId: string; method: string; params: Record<string, unknown> }>
+}
+
+/** The turn a session is in. What it reports and reads belongs to it alone. */
+interface ActiveTurn {
+  id: string
+  /** What the turn spent, once Codex reported anything for it. */
+  usage?: ExternalAgentTokenUsage
+  /** The failure already told to the consumer; `turn/completed` repeats it. */
+  reportedError?: string
+  /** Generated images still being read: how to show each one without its bytes. */
+  images: Map<string, () => void>
+  /** Emits the terminal frame. Set once Codex reported how the turn ended. */
+  settle?: () => void
+  /** The interrupt on its way, or confirmed. Asking again would name a turn that is over. */
+  interrupt?: Promise<void>
 }
 
 interface PendingCompaction {
@@ -684,8 +712,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
 
   // Per-session streaming listeners (mirrors the ACP adapter's queue model).
   private sessionListeners = new Map<string, Set<(event: ExternalAgentEvent) => void>>()
-  // Active turn id per session, for `turn/interrupt`.
-  private activeTurns = new Map<string, string>()
+  private activeTurns = new Map<string, ActiveTurn>()
   private nativeThreads = new Map<string, CodexThreadSummary>()
   private nativeProcessGeneration = 0
   private nativeChanges = new Map<
@@ -709,8 +736,9 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
   // Otherwise a late A notification could claim a new B admission after resume.
   private revokedTurnStarts = new Map<string, Set<PendingTurnStart>>()
   private revokedTurnIds = new Map<string, Set<string>>()
-  // Latest token usage per session, folded into the `done` event.
-  private lastTokenUsage = new Map<string, ExternalAgentTokenUsage>()
+  // The thread's cumulative counters as last reported. A turn's own spend is
+  // what they grew by while it ran; see `recordTokenUsage`.
+  private threadTokens = new Map<string, TokenCounts>()
   // agentMessage / reasoning item ids that already streamed deltas, so a
   // completed item doesn't double-emit the full text.
   private streamedItems = new Set<string>()
@@ -1029,7 +1057,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         const reason = `Codex app-server process exited with code ${event.code}`
         this.log.info("Codex app-server process exited", { code: event.code })
         this.settlePendingServerRequests(reason)
-        this.resetLocalConnectionState(reason, true)
+        this.resetLocalConnectionState(reason)
         this._connectionStatus = "disconnected"
       }
     })
@@ -1067,17 +1095,17 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     this.pendingCompactions.clear()
   }
 
-  private resetLocalConnectionState(reason: string, notifySessions = false): void {
-    if (notifySessions) {
-      for (const sessionId of this._sessions.keys()) {
-        this.emit(sessionId, {
-          type: "error",
-          sessionId,
-          timestamp: new Date(),
-          error: reason,
-          recoverable: false,
-        })
-      }
+  private resetLocalConnectionState(reason: string): void {
+    for (const sessionId of this._sessions.keys()) {
+      this.emit(sessionId, {
+        type: "error",
+        sessionId,
+        timestamp: new Date(),
+        error: reason,
+        code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
+        recoverable: false,
+      })
+      this.emit(sessionId, { type: "done", sessionId, timestamp: new Date(), success: false })
     }
     this.cleanupListeners()
     this.peer?.rejectAll(reason)
@@ -1100,7 +1128,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     this.startingTurns.clear()
     this.revokedTurnStarts.clear()
     this.revokedTurnIds.clear()
-    this.lastTokenUsage.clear()
+    this.threadTokens.clear()
     this.streamedItems.clear()
     this.startedToolItems.clear()
     this.sentSystemPrompt.clear()
@@ -1417,13 +1445,17 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     this.revokedTurnIds.set(sessionId, ids)
   }
 
-  /** Revoke local ownership before any asynchronous provider cleanup. */
-  private async revokeSessionAdmission(sessionId: string): Promise<void> {
+  /**
+   * Revoke local ownership before any asynchronous provider cleanup. `reason`
+   * says why when nobody here asked for it; a session its owner closes is a
+   * cancelled turn and no failure.
+   */
+  private async revokeSessionAdmission(sessionId: string, reason?: string): Promise<void> {
     const starting = this.startingTurns.get(sessionId)
-    const turnId = this.activeTurns.get(sessionId) ?? starting?.turnId
+    const turnId = this.activeTurns.get(sessionId)?.id ?? starting?.turnId
     if (starting) {
       starting.cancelled = true
-      starting.completions.clear()
+      starting.held.length = 0
       const revoked = this.revokedTurnStarts.get(sessionId) ?? new Set<PendingTurnStart>()
       revoked.add(starting)
       this.revokedTurnStarts.set(sessionId, revoked)
@@ -1431,19 +1463,29 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     if (turnId) this.rememberRevokedTurn(sessionId, turnId)
     this.startingTurns.delete(sessionId)
     this.activeTurns.delete(sessionId)
-    this.lastTokenUsage.delete(sessionId)
+    this.threadTokens.delete(sessionId)
     this.sentSystemPrompt.delete(sessionId)
     this._sessions.delete(sessionId)
+    if (reason) {
+      this.emit(sessionId, {
+        type: "error",
+        sessionId,
+        timestamp: new Date(),
+        error: reason,
+        code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
+        recoverable: false,
+      })
+    }
     this.emit(sessionId, {
       type: "done",
       sessionId,
       timestamp: new Date(),
       success: false,
-      stopReason: "cancelled",
+      ...(reason ? {} : { stopReason: "cancelled" as const }),
     })
     if (turnId && !starting?.completed && !starting?.interrupted) {
       if (starting) starting.interrupted = true
-      await this.interruptTurn(sessionId, turnId)
+      await this.interruptTurnQuietly(sessionId, turnId)
     }
   }
 
@@ -2013,91 +2055,106 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     if (this.startingTurns.has(sessionId) || this.activeTurns.has(sessionId)) {
       throw new Error("Codex turn is already in progress")
     }
-    this.updateSession(sessionId, { status: "executing" })
     ;(session.messages ?? (session.messages = [])).push(message)
 
-    const input = this.buildTurnInput(sessionId, message, options)
+    const { input, carriesInstructions } = this.buildTurnInput(sessionId, message, options)
 
     // turn/start is a request that resolves once the turn is created; the
     // actual streaming arrives via turn/* + item/* notifications. We fire it
     // and let the notification stream drive completion.
-    yield* this.driveTurnEvents(sessionId, session, options, true, (fail) => {
-      void this.startTurn(sessionId, input, options).catch(fail)
-    })
+    yield* this.driveTurnEvents(sessionId, options, () =>
+      this.startTurn(sessionId, input, options, { carriesInstructions })
+    )
   }
 
   /**
    * Shared turn pump: registers the session listener, fires `start` once the
    * listener is live (notifications can race the admission response), then
-   * yields events until `done` / a fatal `error` / the abort signal. `ownsTurn`
-   * decides whether teardown flips the session back to idle — a message that
-   * JOINED an active turn must not; the running turn owns the status.
+   * yields events up to the turn's one terminal `done`. Whether the session is
+   * busy is not decided here: see `syncTurnStatus`.
    */
   private async *driveTurnEvents(
     sessionId: string,
-    session: ExternalAgentSession,
     options: ExternalAgentExecutionOptions | undefined,
-    ownsTurn: boolean,
-    start: (fail: (error: unknown) => void) => void
+    start: () => Promise<void>
   ): AsyncIterable<ExternalAgentEvent> {
     const queue: ExternalAgentEvent[] = []
     let resolveNext: (() => void) | null = null
     let isDone = false
-    let sawDone = false
-    let error: Error | null = null
 
     const listener = (event: ExternalAgentEvent) => {
-      if (event.sessionId !== sessionId) return
+      if (event.sessionId !== sessionId || isDone) return
       queue.push(event)
       resolveNext?.()
       resolveNext = null
       if (event.type === "done") {
         isDone = true
-        sawDone = true
-      } else if (event.type === "error" && !event.recoverable) {
-        isDone = true
-        error = new Error(event.error)
+        this.removeSessionListener(sessionId, listener)
       }
     }
     this.addSessionListener(sessionId, listener)
 
-    const fail = (err: unknown) =>
+    const end = (
+      error: { message: string; code?: string } | undefined,
+      stopReason?: AcpStopReason
+    ) => {
+      if (error) {
+        listener({
+          type: "error",
+          sessionId,
+          timestamp: new Date(),
+          error: error.message,
+          ...(error.code ? { code: error.code } : {}),
+          recoverable: false,
+        })
+      }
       listener({
-        type: "error",
+        type: "done",
         sessionId,
         timestamp: new Date(),
-        error: err instanceof Error ? err.message : String(err),
-        recoverable: false,
+        success: false,
+        ...(stopReason ? { stopReason } : {}),
       })
+    }
 
+    let stopRequested = false
     try {
-      start(fail)
+      if (options?.signal?.aborted) end(undefined, "cancelled")
+      else
+        void start().catch((err: unknown) =>
+          end({
+            message: err instanceof Error ? err.message : String(err),
+            ...(err instanceof TurnStartUncertainError
+              ? { code: TURN_DELIVERY_UNCERTAIN_ERROR_CODE }
+              : {}),
+          })
+        )
 
-      while (!isDone) {
+      for (;;) {
+        if (options?.signal?.aborted && !stopRequested && !isDone) {
+          stopRequested = true
+          try {
+            await this.cancel(sessionId)
+            // A turn without an id yet is interrupted as soon as it has one; the
+            // owner does not wait for that. A running one reports its own end.
+            if (!this.activeTurns.has(sessionId)) end(undefined, "cancelled")
+          } catch (err) {
+            end({ message: err instanceof Error ? err.message : String(err) }, "cancelled")
+          }
+        }
         if (queue.length > 0) {
           yield queue.shift()!
+        } else if (isDone) {
+          return
         } else {
           await new Promise<void>((resolve) => {
             resolveNext = resolve
             setTimeout(resolve, 100)
           })
         }
-        if (options?.signal?.aborted) {
-          await this.cancel(sessionId)
-          break
-        }
       }
-
-      while (queue.length > 0) yield queue.shift()!
-      // A turn-failure emits an `error` event for consumer parity AND a terminal
-      // `done{success:false}`; that is a graceful end, so we do not rethrow. We
-      // only throw for a hard error with no `done` (e.g. turn/start rejected or a
-      // transport break), preserving the original failure-propagation contract.
-      if (error && !sawDone) throw error
     } finally {
       this.removeSessionListener(sessionId, listener)
-      if (ownsTurn && this._sessions.get(sessionId) === session)
-        this.updateSession(sessionId, { status: "idle" })
     }
   }
 
@@ -2147,17 +2204,46 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       })
       return
     }
-    this.updateSession(sessionId, { status: "executing" })
-    yield* this.driveTurnEvents(sessionId, session, options, true, (fail) => {
-      void this.startTurn(sessionId, [], options, toolOutput).catch(fail)
-    })
+    yield* this.driveTurnEvents(sessionId, options, () =>
+      this.startTurn(sessionId, [], options, { toolOutput })
+    )
+  }
+
+  /**
+   * A session is busy exactly while it has a turn, from the request that starts
+   * it to the end Codex reports. A consumer that stops reading, or an interrupt
+   * that fails, changes nothing about that.
+   */
+  private syncTurnStatus(sessionId: string): void {
+    const busy = this.startingTurns.has(sessionId) || this.activeTurns.has(sessionId)
+    if (busy) this.updateSession(sessionId, { status: "executing" })
+    else if (this._sessions.get(sessionId)?.status === "executing")
+      this.updateSession(sessionId, { status: "idle" })
+  }
+
+  /** Codex took the turn; its id came with the reply or with `turn/started`, whichever was first. */
+  private admitTurn(sessionId: string, starting: PendingTurnStart, turnId: string): void {
+    starting.turnId = turnId
+    this.activeTurns.set(sessionId, { id: turnId, images: new Map() })
+    this.syncTurnStatus(sessionId)
+    if (starting.carriesInstructions) this.sentSystemPrompt.add(sessionId)
+    for (const held of starting.held.splice(0))
+      this.routeTurnNotification(sessionId, held.method, held.params, held.turnId)
+    if (starting.cancelled) {
+      void this.cancel(sessionId).catch((error: unknown) =>
+        this.log.warn("turn/interrupt failed", { error })
+      )
+    }
   }
 
   private async startTurn(
     sessionId: string,
     input: CodexUserInput[],
-    options?: ExternalAgentExecutionOptions,
-    toolOutput?: Record<string, unknown>
+    options: ExternalAgentExecutionOptions | undefined,
+    {
+      toolOutput,
+      carriesInstructions = false,
+    }: { toolOutput?: Record<string, unknown>; carriesInstructions?: boolean }
   ): Promise<void> {
     if (!this.peer) throw new Error("Not connected to Codex app-server")
     const starting: PendingTurnStart = {
@@ -2165,11 +2251,13 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       completed: false,
       interrupted: false,
       turnId: undefined,
-      completions: new Map<string, Record<string, unknown>>(),
+      carriesInstructions,
+      held: [],
     }
     const peer = this.peer
     let requestSent = false
     this.startingTurns.set(sessionId, starting)
+    this.syncTurnStatus(sessionId)
     try {
       const session = this._sessions.get(sessionId)
       if (this.configRequirementsRead) await this.awaitConfigRequirements()
@@ -2251,10 +2339,27 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       )
 
       if (this.startingTurns.get(sessionId) !== starting || this.peer !== peer) return
+      if (starting.cancelled) {
+        this.emit(sessionId, {
+          type: "done",
+          sessionId,
+          timestamp: new Date(),
+          success: false,
+          stopReason: "cancelled",
+        })
+        return
+      }
       requestSent = true
-      const result = await peer.sendRequest<{ turn?: { id?: string } }>("turn/start", params)
-      const turnId = result?.turn?.id
-      if (!turnId) return
+      const result = await peer
+        .sendRequest<{ turn?: { id?: string } }>("turn/start", params)
+        .catch((error: unknown) => {
+          // Only an error Codex answered with proves that it did not take the turn.
+          throw typeof (error as { code?: unknown } | undefined)?.code === "number"
+            ? error
+            : new TurnStartUncertainError(error)
+        })
+      const turnId = result?.turn?.id ?? starting.turnId
+      if (!turnId) throw new TurnStartUncertainError("Codex did not name the turn it started")
       if (this.startingTurns.get(sessionId) !== starting) {
         // Any termination invalidates ownership immediately. Retain the native
         // identity so its late notifications cannot bind a resumed admission.
@@ -2267,25 +2372,16 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
           this.peer === peer
         ) {
           starting.interrupted = true
-          await this.interruptTurn(sessionId, turnId)
+          await this.interruptTurnQuietly(sessionId, turnId)
         }
         return
       }
-      if (!starting.completed) {
-        if (!starting.turnId) {
-          starting.turnId = turnId
-          this.activeTurns.set(sessionId, turnId)
-        }
-        const completion = starting.completions.get(turnId)
-        starting.completions.clear()
-        if (completion) this.handleNotification("turn/completed", completion)
-        if (starting.cancelled && !starting.completed && !starting.interrupted) {
-          starting.interrupted = true
-          await this.interruptTurn(sessionId, this.activeTurns.get(sessionId) ?? turnId)
-        }
-      }
+      if (!starting.turnId) this.admitTurn(sessionId, starting, turnId)
     } finally {
-      if (this.startingTurns.get(sessionId) === starting) this.startingTurns.delete(sessionId)
+      if (this.startingTurns.get(sessionId) === starting) {
+        this.startingTurns.delete(sessionId)
+        this.syncTurnStatus(sessionId)
+      }
       const revoked = this.revokedTurnStarts.get(sessionId)
       // A failed/expired request does not prove the server never admitted it.
       // Keep unidentified revoked admissions fenced until connection teardown.
@@ -2305,14 +2401,14 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     opts?: { additionalContext?: CodexAdditionalContext }
   ): Promise<void> {
     if (!this.peer) throw new Error("Not connected to Codex app-server")
-    const expectedTurnId = this.activeTurns.get(sessionId)
-    if (!expectedTurnId) throw new Error("No active turn to steer")
+    const turn = this.activeTurns.get(sessionId)
+    if (!turn) throw new Error("No active turn to steer")
     if (this.unsupportedMethods.has("turn/steer")) {
       throw new Error("turn/steer is not supported by this Codex version")
     }
     const params: Record<string, unknown> = {
       threadId: sessionId,
-      expectedTurnId,
+      expectedTurnId: turn.id,
       input: [{ type: "text", text }],
     }
     // 0.151+: ephemeral context fragments merged when the steer carries input.
@@ -2325,7 +2421,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
     try {
       const result = await this.peer.sendRequest<{ turnId?: string }>("turn/steer", params)
-      if (result?.turnId) this.activeTurns.set(sessionId, result.turnId)
+      if (result?.turnId) turn.id = result.turnId
     } catch (error) {
       if (isExternalAgentMethodNotFoundError(error)) {
         this.unsupportedMethods.add("turn/steer")
@@ -2335,29 +2431,69 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
   }
 
+  /**
+   * Interrupt the running turn. Resolving means that Codex stopped it, or that
+   * it will be interrupted as soon as Codex names it; a refused interrupt
+   * rejects, and the turn and the session stay busy.
+   */
   async cancel(sessionId: string): Promise<void> {
-    const session = this._sessions.get(sessionId)
-    if (!session || session.status !== "executing") return
     const starting = this.startingTurns.get(sessionId)
-    const turnId = this.activeTurns.get(sessionId)
-    // Preserve the cancellation until admission provides an interrupt target.
-    if (!turnId && starting && !starting.completed) {
-      starting.cancelled = true
+    const turn = this.activeTurns.get(sessionId)
+    if (!turn) {
+      // Preserve the cancellation until admission provides an interrupt target.
+      if (starting && !starting.completed) starting.cancelled = true
       return
     }
-    if (turnId) {
-      if (starting) starting.interrupted = true
-      await this.interruptTurn(sessionId, turnId)
+    if (turn.settle) {
+      // Codex is done; only an image was still being read.
+      turn.settle()
+      return
     }
-    this.updateSession(sessionId, { status: "idle" })
+    if (starting) starting.interrupted = true
+    turn.interrupt ??= this.interruptTurn(sessionId, turn.id).catch((error: unknown) => {
+      turn.interrupt = undefined
+      throw error
+    })
+    await turn.interrupt
   }
 
   private async interruptTurn(sessionId: string, turnId: string): Promise<void> {
-    try {
-      await this.peer?.sendRequest("turn/interrupt", { threadId: sessionId, turnId }, 5000)
-    } catch (error) {
-      this.log.warn("turn/interrupt failed", { error })
+    const running = () => {
+      const turn = this.activeTurns.get(sessionId)
+      return turn?.id === turnId && !turn.settle
     }
+    try {
+      await this.peer?.sendRequest(
+        "turn/interrupt",
+        { threadId: sessionId, turnId },
+        INTERRUPT_TIMEOUT_MS
+      )
+    } catch (error) {
+      // The turn may have ended on its own while the request was on its way.
+      if (!running()) return
+      throw new Error(
+        `Codex did not confirm that the turn stopped: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error }
+      )
+    }
+    if (!running()) return
+    // Codex answers when the turn is over and reports `turn/completed` right
+    // after. Without that report the session would refuse every later turn.
+    const timer = setTimeout(() => {
+      if (!running()) return
+      this.rememberRevokedTurn(sessionId, turnId)
+      this.applyNotification(sessionId, "turn/completed", {
+        turn: { id: turnId, status: "interrupted" },
+      })
+    }, INTERRUPTED_COMPLETION_MS)
+    ;(timer as { unref?: () => void }).unref?.()
+  }
+
+  /** For a turn whose session is gone, so nobody is left to tell. */
+  private async interruptTurnQuietly(sessionId: string, turnId: string): Promise<void> {
+    await this.interruptTurn(sessionId, turnId).catch((error: unknown) =>
+      this.log.warn("turn/interrupt failed", { error })
+    )
   }
 
   /**
@@ -2418,7 +2554,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     sessionId: string,
     message: ExternalAgentMessage,
     options?: ExternalAgentExecutionOptions
-  ): CodexUserInput[] {
+  ): { input: CodexUserInput[]; carriesInstructions: boolean } {
     const input: CodexUserInput[] = []
 
     const instruction = this.instructionText(options)
@@ -2429,10 +2565,10 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
     // Creation/resume/fork use native developerInstructions. A changed turn
     // context uses text input because turn/start has no instruction override.
-    if (!this.sentSystemPrompt.has(sessionId)) {
+    const carriesInstructions = !this.sentSystemPrompt.has(sessionId)
+    if (carriesInstructions) {
       const sys = this.resolveSystemPrompt(sessionId)
       if (sys) input.push({ type: "text", text: sys })
-      this.sentSystemPrompt.add(sessionId)
     }
 
     for (const content of message.content) {
@@ -2443,7 +2579,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       input.push({ type: "text", text: `Attached file: ${file.path}` })
     }
     if (input.length === 0) input.push({ type: "text", text: "" })
-    return input
+    return { input, carriesInstructions }
   }
 
   /**
@@ -2613,17 +2749,75 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     this.captureNativeNotification(method, p)
     const sessionId = this.resolveSessionId(p)
     if (!sessionId) return
+    if (method === "item/completed") this.recordCompletedItem(sessionId, readObject(p.item))
+    this.routeTurnNotification(
+      sessionId,
+      method,
+      p,
+      readString(p.turnId) ?? readString(readObject(p.turn)?.id)
+    )
+  }
 
+  /** What a completed item means to the host, whichever turn it belongs to. */
+  private recordCompletedItem(sessionId: string, item?: CodexThreadItem): void {
+    if (item?.type === "contextCompaction") {
+      const pending = this.pendingCompactions.get(sessionId)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      this.pendingCompactions.delete(sessionId)
+      pending.resolve()
+    } else if (item?.type === "fileChange" && item.id && item.status === "completed") {
+      try {
+        this.onFileChanges?.(sessionId, item.id, item.changes)
+      } catch {
+        // Evidence is best effort; a failing sink must not break the turn.
+      }
+    }
+  }
+
+  /**
+   * Keep every turn's notifications to that turn. Codex still delivers what an
+   * ended turn had in flight, and the next turn's listener is the only one left
+   * to hear it. The thread's own history (`thread/read`) keeps such an item.
+   */
+  private routeTurnNotification(
+    sessionId: string,
+    method: string,
+    params: Record<string, unknown>,
+    turnId: string | undefined
+  ): void {
+    // `turn/started` is what names a turn, so it decides for itself.
+    if (turnId && method !== "turn/started") {
+      const active = this.activeTurns.get(sessionId)
+      const starting = this.startingTurns.get(sessionId)
+      if (!active && starting && !starting.completed) {
+        starting.held.push({ turnId, method, params })
+        return
+      }
+      if (active && active.id !== turnId) {
+        if (method === "thread/tokenUsage/updated") this.recordTokenUsage(sessionId, params)
+        else this.log.debug("Dropped a notification of an earlier Codex turn", { method, turnId })
+        return
+      }
+    }
+    this.applyNotification(sessionId, method, params)
+  }
+
+  private applyNotification(sessionId: string, method: string, p: Record<string, unknown>): void {
     switch (method) {
       case "error": {
         const turnError = readObject(p.error)
+        const message = readString(turnError?.message) ?? "Codex turn failed"
+        const recoverable = p.willRetry === true
+        const turn = this.activeTurns.get(sessionId)
+        if (turn && !recoverable) turn.reportedError = message
         this.emit(sessionId, {
           type: "error",
           sessionId,
           timestamp: new Date(),
-          error: readString(turnError?.message) ?? "Codex turn failed",
+          error: message,
           code: mapCodexErrorCode(turnError?.codexErrorInfo),
-          recoverable: p.willRetry === true,
+          recoverable,
         })
         return
       }
@@ -2632,49 +2826,25 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         if (!turnId || !this._sessions.has(sessionId)) return
         if (this.revokedTurnIds.get(sessionId)?.has(turnId)) return
         const starting = this.startingTurns.get(sessionId)
-        const activeTurnId = this.activeTurns.get(sessionId)
-        if (activeTurnId && activeTurnId !== turnId) return
-        if (starting?.completed) return
+        if (this.activeTurns.has(sessionId) || starting?.completed) return
         // While revoked admission A is unidentified, a notification alone
         // cannot establish whether it belongs to A or current admission B.
         // B's correlated RPC reply will activate B and replay its completion.
         if ([...(this.revokedTurnStarts.get(sessionId) ?? [])].some((revoked) => !revoked.turnId))
           return
-        this.activeTurns.set(sessionId, turnId)
-        if (starting) {
-          starting.turnId = turnId
-          const completion = starting.completions.get(turnId)
-          starting.completions.clear()
-          if (completion) this.handleNotification("turn/completed", completion)
-          if (starting.cancelled && !starting.completed && !starting.interrupted) {
-            starting.interrupted = true
-            void this.interruptTurn(sessionId, turnId)
-          }
+        if (starting) this.admitTurn(sessionId, starting, turnId)
+        else {
+          // Codex starts turns of its own, such as a compaction.
+          this.activeTurns.set(sessionId, { id: turnId, images: new Map() })
+          this.syncTurnStatus(sessionId)
         }
         return
       }
       case "turn/completed": {
         const turn = readObject(p.turn)
-        const turnId = readString(turn?.id)
-        if (!turnId || this.revokedTurnIds.get(sessionId)?.has(turnId)) return
+        const active = this.activeTurns.get(sessionId)
+        if (!active || active.settle || active.id !== readString(turn?.id)) return
         const starting = this.startingTurns.get(sessionId)
-        const activeTurnId = this.activeTurns.get(sessionId)
-        if (!activeTurnId) {
-          // A completion may beat admission. Hold it until its identity can be
-          // checked instead of letting stale turn A finish a pending turn B.
-          if (starting && !starting.completed) {
-            starting.completions.set(turnId, {
-              threadId: sessionId,
-              turn: {
-                id: turnId,
-                status: turn?.status,
-                error: turn?.error,
-              },
-            })
-          }
-          return
-        }
-        if (turnId !== activeTurnId) return
         if (starting) starting.completed = true
         const status = readString(turn?.status) ?? "completed"
         // Align failure signaling with the OpenCode/A2A adapters: a failed turn
@@ -2687,25 +2857,35 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
           const turnError = readObject(turn?.error)
           const failureMessage =
             readString(turnError?.message) ?? readString(turn?.error) ?? "Codex turn failed"
+          if (active.reportedError !== failureMessage) {
+            this.emit(sessionId, {
+              type: "error",
+              sessionId,
+              timestamp: new Date(),
+              error: failureMessage,
+              code: mapCodexErrorCode(turnError?.codexErrorInfo),
+              recoverable: false,
+            })
+          }
+        }
+        active.settle = () => {
+          if (this.activeTurns.get(sessionId) !== active) return
+          for (const showLink of active.images.values()) showLink()
+          active.images.clear()
+          this.activeTurns.delete(sessionId)
+          this.syncTurnStatus(sessionId)
           this.emit(sessionId, {
-            type: "error",
+            type: "done",
             sessionId,
             timestamp: new Date(),
-            error: failureMessage,
-            code: mapCodexErrorCode(turnError?.codexErrorInfo),
-            recoverable: false,
+            success: status === "completed",
+            stopReason: this.mapStopReason(status),
+            ...(active.usage ? { tokenUsage: active.usage } : {}),
+            nativeTurnId: active.id,
           })
         }
-        this.emit(sessionId, {
-          type: "done",
-          sessionId,
-          timestamp: new Date(),
-          success: status === "completed",
-          stopReason: this.mapStopReason(status),
-          tokenUsage: this.lastTokenUsage.get(sessionId),
-          nativeTurnId: turnId,
-        })
-        this.activeTurns.delete(sessionId)
+        // An image is part of the reply that made it, so its turn waits for it.
+        if (active.images.size === 0 || status === "interrupted") active.settle()
         return
       }
       case "turn/plan/updated": {
@@ -2724,15 +2904,14 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         return
       }
       case "thread/tokenUsage/updated": {
-        const usage = this.mapTokenUsage(p)
-        if (usage) this.lastTokenUsage.set(sessionId, usage)
+        this.recordTokenUsage(sessionId, p, this.activeTurns.get(sessionId))
         return
       }
       case "item/started":
         this.handleItemStarted(sessionId, readObject(p.item))
         return
       case "item/completed":
-        this.handleItemCompleted(sessionId, readObject(p.item), readString(p.turnId))
+        this.handleItemCompleted(sessionId, readObject(p.item))
         return
       case "item/agentMessage/delta": {
         const itemId = readString(p.itemId) ?? "agent"
@@ -2854,29 +3033,21 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       }
       case "thread/status/changed": {
         // Mirror the server-side thread status onto the local session so a
-        // wedged/errored thread is visible without waiting on turn events.
+        // wedged/errored thread is visible without waiting on turn events. A
+        // turn known here says more precisely whether the session is busy.
         const statusType = readString(readObject(p.status)?.type)
-        const s = this._sessions.get(sessionId)
-        if (!s) return
-        if (statusType === "active") this.updateSession(sessionId, { status: "executing" })
+        if (statusType === "systemError") this.updateSession(sessionId, { status: "error" })
+        else if (this.startingTurns.has(sessionId) || this.activeTurns.has(sessionId)) return
+        else if (statusType === "active") this.updateSession(sessionId, { status: "executing" })
         else if (statusType === "idle") this.updateSession(sessionId, { status: "idle" })
-        else if (statusType === "systemError") this.updateSession(sessionId, { status: "error" })
         return
       }
       case "thread/closed": {
-        if (this._sessions.has(sessionId)) {
-          this.emit(sessionId, {
-            type: "session_end",
-            sessionId,
-            timestamp: new Date(),
-            reason: "completed",
-          })
-        }
-        void this.revokeSessionAdmission(sessionId)
+        void this.revokeSessionAdmission(sessionId, "Codex closed the thread during its turn")
         return
       }
       case "thread/deleted": {
-        void this.revokeSessionAdmission(sessionId)
+        void this.revokeSessionAdmission(sessionId, "The Codex thread was deleted during its turn")
         return
       }
       case "item/fileChange/patchUpdated":
@@ -3251,7 +3422,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
   }
 
-  private handleItemCompleted(sessionId: string, item?: CodexThreadItem, turnId?: string): void {
+  private handleItemCompleted(sessionId: string, item?: CodexThreadItem): void {
     if (!item?.id) return
     const id = item.id
     switch (item.type) {
@@ -3389,13 +3560,6 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         return
       }
       case "fileChange": {
-        if (item.status === "completed") {
-          try {
-            this.onFileChanges?.(sessionId, id, item.changes)
-          } catch {
-            // Evidence is best effort; a failing sink must not break the turn.
-          }
-        }
         this.emit(sessionId, {
           type: "tool_use_end",
           sessionId,
@@ -3557,20 +3721,11 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
               complete: true,
               blocks: [{ type: "image", mimeType: inlineImage.mimeType, data: inlineImage.data }],
             })
-          } else if (fileId && turnId && !this.unsupportedMethods.has("thread/images/read")) {
-            void this.hydrateGeneratedImage(sessionId, turnId, id, savedPath, fileId)
           } else if (savedPath || fileId) {
-            const uri = savedPath ? toFileUri(savedPath) : `codex-file://${fileId}`
-            const name = savedPath ? savedPath.split(/[\\/]/).pop() || savedPath : fileId!
-            this.emit(sessionId, {
-              type: "artifact_update",
-              sessionId,
-              timestamp: new Date(),
-              artifactId: `codex-image:${id}`,
-              name,
-              complete: true,
-              blocks: [{ type: "resource_link", uri, name, mimeType: "image/png" }],
-            })
+            const turn = this.activeTurns.get(sessionId)
+            if (fileId && turn && !this.unsupportedMethods.has("thread/images/read"))
+              void this.hydrateGeneratedImage(sessionId, turn, id, savedPath, fileId)
+            else this.showImageLink(sessionId, id, savedPath, fileId)
           }
         }
         return
@@ -3745,12 +3900,6 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         return
       }
       case "contextCompaction": {
-        const pending = this.pendingCompactions.get(sessionId)
-        if (pending) {
-          clearTimeout(pending.timer)
-          this.pendingCompactions.delete(sessionId)
-          pending.resolve()
-        }
         this.emit(sessionId, {
           type: "progress",
           sessionId,
@@ -5490,46 +5639,14 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
   }
 
-  /**
-   * On-demand generated-image hydration (`thread/images/read`, Codex 0.178+).
-   * Falls back to a `resource_link` when the server does not expose the method
-   * or returns no inline image payload.
-   */
-  private async hydrateGeneratedImage(
+  private showImageLink(
     sessionId: string,
-    turnId: string,
     itemId: string,
     savedPath: string | undefined,
-    fileId: string
-  ): Promise<void> {
-    try {
-      const response = await this.callOptional<{ result?: string; url?: string }>(
-        "thread/images/read",
-        { threadId: sessionId, turnId, itemId, index: 0 }
-      )
-      const inline =
-        (response?.result ? parseInlineImageResult(response.result) : null) ??
-        (response?.url ? parseInlineImageResult(response.url) : null)
-      if (inline) {
-        const filename = savedPath
-          ? savedPath.split(/[\\/]/).pop() || `generated-image.${imageExtOf(inline.mimeType)}`
-          : `generated-image.${imageExtOf(inline.mimeType)}`
-        this.emit(sessionId, {
-          type: "artifact_update",
-          sessionId,
-          timestamp: new Date(),
-          artifactId: `codex-image:${itemId}`,
-          name: filename,
-          complete: true,
-          blocks: [{ type: "image", mimeType: inline.mimeType, data: inline.data }],
-        })
-        return
-      }
-    } catch (error) {
-      this.log.debug("thread/images/read failed; falling back to resource_link", { error })
-    }
+    fileId: string | undefined
+  ): void {
     const uri = savedPath ? toFileUri(savedPath) : `codex-file://${fileId}`
-    const name = savedPath ? savedPath.split(/[\\/]/).pop() || savedPath : fileId
+    const name = (savedPath ? savedPath.split(/[\\/]/).pop() || savedPath : fileId) ?? itemId
     this.emit(sessionId, {
       type: "artifact_update",
       sessionId,
@@ -5539,6 +5656,51 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       complete: true,
       blocks: [{ type: "resource_link", uri, name, mimeType: "image/png" }],
     })
+  }
+
+  /**
+   * On-demand generated-image hydration (`thread/images/read`, Codex 0.178+).
+   * Falls back to a `resource_link` when the server does not expose the method,
+   * returns no inline image payload, or answers after `turn` ended without it.
+   */
+  private async hydrateGeneratedImage(
+    sessionId: string,
+    turn: ActiveTurn,
+    itemId: string,
+    savedPath: string | undefined,
+    fileId: string
+  ): Promise<void> {
+    const showLink = () => this.showImageLink(sessionId, itemId, savedPath, fileId)
+    turn.images.set(itemId, showLink)
+    let inline: ReturnType<typeof parseInlineImageResult> = null
+    try {
+      const response = await this.callOptional<{ result?: string; url?: string }>(
+        "thread/images/read",
+        { threadId: sessionId, turnId: turn.id, itemId, index: 0 },
+        GENERATED_IMAGE_READ_MS
+      )
+      inline =
+        (response?.result ? parseInlineImageResult(response.result) : null) ??
+        (response?.url ? parseInlineImageResult(response.url) : null)
+    } catch (error) {
+      this.log.debug("thread/images/read failed; falling back to resource_link", { error })
+    }
+    if (this.activeTurns.get(sessionId) !== turn || !turn.images.delete(itemId)) return
+    if (inline) {
+      const filename = savedPath
+        ? savedPath.split(/[\\/]/).pop() || `generated-image.${imageExtOf(inline.mimeType)}`
+        : `generated-image.${imageExtOf(inline.mimeType)}`
+      this.emit(sessionId, {
+        type: "artifact_update",
+        sessionId,
+        timestamp: new Date(),
+        artifactId: `codex-image:${itemId}`,
+        name: filename,
+        complete: true,
+        blocks: [{ type: "image", mimeType: inline.mimeType, data: inline.data }],
+      })
+    } else showLink()
+    if (turn.images.size === 0) turn.settle?.()
   }
 
   /**
@@ -5742,32 +5904,54 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     })
   }
 
-  private mapTokenUsage(params: Record<string, unknown>): ExternalAgentTokenUsage | undefined {
+  /**
+   * Add one `thread/tokenUsage/updated` to `turn`, or without one only follow
+   * the thread's counters.
+   *
+   * App-server v2 sends `{ last, total, modelContextWindow }`: `total` is the
+   * whole thread's, and `last` is one MODEL REQUEST's, not one turn's. A turn
+   * with tools makes several requests, and Codex sends the same figures again
+   * whenever its rate limits change, also under the id of a turn that has not
+   * made a request yet. So a turn spent what `total` grew by while it ran, and
+   * nothing is known about it until `total` grows. The context gauge follows
+   * Codex itself: `last.totalTokens / modelContextWindow`.
+   */
+  private recordTokenUsage(
+    sessionId: string,
+    params: Record<string, unknown>,
+    turn?: ActiveTurn
+  ): void {
     const usage = readObject(params.usage) ?? readObject(params.tokenUsage) ?? params
-    // App-server v2 wraps two TokenUsageBreakdowns:
-    // `{ last, total, modelContextWindow }`. `last` is this turn's billable
-    // usage; using cumulative `total` here would double-count every prior turn
-    // when Cognia folds the result into session totals. The context gauge follows
-    // Codex itself: `last.totalTokens / modelContextWindow`.
-    const last = readObject(usage.last)
-    const breakdown = last ?? usage
-    const prompt = readNumber(breakdown.inputTokens) ?? readNumber(breakdown.promptTokens)
-    const completion = readNumber(breakdown.outputTokens) ?? readNumber(breakdown.completionTokens)
-    if (prompt === undefined && completion === undefined) return undefined
-    const promptTokens = prompt ?? 0
-    const completionTokens = completion ?? 0
-    const reasoningTokens = readNumber(breakdown.reasoningOutputTokens)
-    const contextTokens = last ? readNumber(last.totalTokens) : undefined
-    const modelContextWindow = readNumber(usage.modelContextWindow)
-    return {
-      promptTokens,
-      completionTokens,
-      totalTokens: readNumber(breakdown.totalTokens) ?? promptTokens + completionTokens,
-      cacheReadTokens:
-        readNumber(breakdown.cachedInputTokens) ?? readNumber(breakdown.cacheReadTokens),
-      ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
-      ...(contextTokens === undefined ? {} : { contextTokens }),
-      ...(modelContextWindow === undefined ? {} : { modelContextWindow }),
+    const last = readTokenCounts(readObject(usage.last))
+    const total = readTokenCounts(readObject(usage.total))
+    if (!total) {
+      // A build without the thread's counters reports the turn's figure itself.
+      const figure = last ?? readTokenCounts(usage)
+      if (turn && figure) turn.usage = toTokenUsage(figure)
+    } else {
+      const before = this.threadTokens.get(sessionId)
+      const grown = before && subtractTokenCounts(total, before)
+      // A late report of an earlier turn is behind what is already counted.
+      if (!turn && before && !grown) return
+      this.threadTokens.set(sessionId, total)
+      // Unseen history, or counters Codex started over: only `last` is this turn's.
+      const spent = grown ?? last
+      if (turn && spent && spent.totalTokens > 0) {
+        const { promptTokens, completionTokens, totalTokens, cacheReadTokens, reasoningTokens } =
+          toTokenUsage(spent)
+        turn.usage = {
+          promptTokens: (turn.usage?.promptTokens ?? 0) + promptTokens,
+          completionTokens: (turn.usage?.completionTokens ?? 0) + completionTokens,
+          totalTokens: (turn.usage?.totalTokens ?? 0) + totalTokens,
+          cacheReadTokens: addTokens(turn.usage?.cacheReadTokens, cacheReadTokens),
+          reasoningTokens: addTokens(turn.usage?.reasoningTokens, reasoningTokens),
+        }
+      }
+    }
+    if (turn?.usage) {
+      const contextWindow = readNumber(usage.modelContextWindow)
+      if (last) turn.usage.contextTokens = last.totalTokens
+      if (contextWindow !== undefined) turn.usage.modelContextWindow = contextWindow
     }
   }
 }
@@ -5775,6 +5959,68 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
 // ============================================================================
 // Pure parsing helpers
 // ============================================================================
+
+/** One `TokenUsageBreakdown` of the wire; a count the build does not send stays unknown. */
+interface TokenCounts {
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  cachedInputTokens?: number
+  reasoningOutputTokens?: number
+}
+
+function readTokenCounts(value: Record<string, unknown> | undefined): TokenCounts | undefined {
+  const input = readNumber(value?.inputTokens) ?? readNumber(value?.promptTokens)
+  const output = readNumber(value?.outputTokens) ?? readNumber(value?.completionTokens)
+  if (!value || (input === undefined && output === undefined)) return undefined
+  return {
+    inputTokens: input ?? 0,
+    outputTokens: output ?? 0,
+    totalTokens: readNumber(value.totalTokens) ?? (input ?? 0) + (output ?? 0),
+    cachedInputTokens: readNumber(value.cachedInputTokens) ?? readNumber(value.cacheReadTokens),
+    reasoningOutputTokens: readNumber(value.reasoningOutputTokens),
+  }
+}
+
+/** `after - before`, or undefined when a counter went backwards. */
+function subtractTokenCounts(after: TokenCounts, before: TokenCounts): TokenCounts | undefined {
+  const optional = (left?: number, right?: number) =>
+    left === undefined ? undefined : left - (right ?? 0)
+  const step: TokenCounts = {
+    inputTokens: after.inputTokens - before.inputTokens,
+    outputTokens: after.outputTokens - before.outputTokens,
+    totalTokens: after.totalTokens - before.totalTokens,
+    cachedInputTokens: optional(after.cachedInputTokens, before.cachedInputTokens),
+    reasoningOutputTokens: optional(after.reasoningOutputTokens, before.reasoningOutputTokens),
+  }
+  return Object.values(step).some((count) => count !== undefined && count < 0) ? undefined : step
+}
+
+function addTokens(left: number | undefined, right: number | undefined): number | undefined {
+  return left === undefined && right === undefined ? undefined : (left ?? 0) + (right ?? 0)
+}
+
+function toTokenUsage(counts: TokenCounts): ExternalAgentTokenUsage {
+  return {
+    promptTokens: counts.inputTokens,
+    completionTokens: counts.outputTokens,
+    totalTokens: counts.totalTokens,
+    ...(counts.cachedInputTokens === undefined
+      ? {}
+      : { cacheReadTokens: counts.cachedInputTokens }),
+    ...(counts.reasoningOutputTokens === undefined
+      ? {}
+      : { reasoningTokens: counts.reasoningOutputTokens }),
+  }
+}
+
+/** `turn/start` got no answer that says whether Codex took the turn. */
+class TurnStartUncertainError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = "TurnStartUncertainError"
+  }
+}
 
 function readObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)

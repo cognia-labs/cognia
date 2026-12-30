@@ -27,7 +27,6 @@ export class MiniMaxAcpAdapter extends IsolatedAcpAdapter {
   protected override readonly isolationId = "minimax-code"
   protected override readonly label = "MiniMax Code"
   private readonly modeChanges = new Map<string, Promise<void>>()
-  private readonly activePrompts = new Map<string, symbol>()
 
   override get capabilities() {
     return {
@@ -63,7 +62,6 @@ export class MiniMaxAcpAdapter extends IsolatedAcpAdapter {
     session: ExternalAgentSession,
     options?: SessionCreateOptions
   ): Promise<void> {
-    this.activePrompts.delete(session.id)
     await this.applyMode(
       child,
       session.id,
@@ -90,7 +88,8 @@ export class MiniMaxAcpAdapter extends IsolatedAcpAdapter {
 
   override async setSessionMode(sessionId: string, mode: AcpPermissionMode): Promise<void> {
     this.assertMode(mode)
-    if (this.activePrompts.has(sessionId))
+    // The child is busy until MiniMax has ended the turn, whoever still reads it.
+    if (this.getSession(sessionId)?.status === "executing")
       throw new Error("Wait for the MiniMax turn to finish before changing permissions")
     const child = this.owner(sessionId)
     const previous = this.modeChanges.get(sessionId)
@@ -118,7 +117,6 @@ export class MiniMaxAcpAdapter extends IsolatedAcpAdapter {
     try {
       await super.disconnect()
     } finally {
-      this.activePrompts.clear()
       this.modeChanges.clear()
     }
   }
@@ -155,13 +153,6 @@ export class MiniMaxAcpAdapter extends IsolatedAcpAdapter {
         await this.setSessionMode(sessionId, options.permissionMode)
     }
     while (this.modeChanges.has(sessionId)) await this.modeChanges.get(sessionId)
-    if (this.activePrompts.has(sessionId)) throw new Error("A MiniMax turn is already running")
-    const token = Symbol(sessionId)
-    this.activePrompts.set(sessionId, token)
-    try {
-      yield* super.prompt(sessionId, message, options)
-    } finally {
-      if (this.activePrompts.get(sessionId) === token) this.activePrompts.delete(sessionId)
-    }
+    yield* super.prompt(sessionId, message, options)
   }
 }
