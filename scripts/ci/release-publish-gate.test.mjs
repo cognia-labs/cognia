@@ -4,8 +4,10 @@ import { describe, it } from "node:test"
 import { parse } from "yaml"
 
 import {
+  desktopInstallerNames,
   REQUIRED_UPDATER_PLATFORMS,
   shouldMarkLatest,
+  standaloneCliAssetNames,
   verifyDraftReleaseCompleteness,
   verifyUpdaterManifest,
 } from "./release-publish-gate.mjs"
@@ -84,9 +86,7 @@ describe("verifyDraftReleaseCompleteness (G04, G14)", () => {
       "latest.json",
       "cognia-1.2.0.apk",
       "cognia-1.2.0.apk.sha256",
-      "cognia-agent-macos-arm64.tar.gz",
-      "cognia-agent-linux-x64.tar.gz",
-      "cognia-agent-win-x64.zip",
+      ...standaloneCliAssetNames(),
       "cognia-host-1.2.0-darwin-arm64.tar.gz",
       "cognia-host-1.2.0-darwin-arm64.tar.gz.sha256",
       "cognia-host-1.2.0-darwin-x64.tar.gz",
@@ -157,6 +157,129 @@ describe("verifyDraftReleaseCompleteness (G04, G14)", () => {
   })
 })
 
+describe("desktop and standalone CLI assets (B14)", () => {
+  const API = "https://api.github.com/repos/cognia-labs/cognia/releases/assets"
+  const UPDATER_FILES = {
+    "darwin-x86_64": "Cognia_1.2.0_x64.app.tar.gz",
+    "darwin-aarch64": "Cognia_1.2.0_aarch64.app.tar.gz",
+    "windows-x86_64": "Cognia_1.2.0_x64-setup.exe",
+    "linux-x86_64": "Cognia_1.2.0_amd64.AppImage",
+  }
+  const names = [
+    ...new Set([
+      "latest.json",
+      ...desktopInstallerNames("1.2.0"),
+      ...Object.values(UPDATER_FILES),
+      ...standaloneCliAssetNames(),
+    ]),
+  ]
+  // The shape of `gh release view --json assets` on a draft.
+  const assets = names.map((name, id) => ({
+    name,
+    state: "uploaded",
+    apiUrl: `${API}/${id}`,
+    url: `https://github.com/cognia-labs/cognia/releases/download/untagged-1/${name}`,
+  }))
+  const manifest = validManifest({
+    platforms: Object.fromEntries(
+      Object.entries(UPDATER_FILES).map(([platform, name]) => [
+        platform,
+        {
+          url: `${API}/${names.indexOf(name)}`,
+          signature: "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZQo=",
+        },
+      ])
+    ),
+  })
+  const problems = (attached, overrides = {}) =>
+    verifyDraftReleaseCompleteness({
+      release: { tagName: "v1.2.0", isDraft: true, assets: attached },
+      manifest,
+      expectedTag: "v1.2.0",
+      requireDesktop: true,
+      requireCli: true,
+      ...overrides,
+    })
+  const without = (name) => assets.filter((asset) => asset.name !== name)
+
+  it("accepts a release that has every file", () => {
+    assert.deepEqual(problems(assets), [])
+    // tauri-action once wrote browser URLs, and a draft's own differ until it is published.
+    const browser = structuredClone(manifest)
+    for (const [platform, name] of Object.entries(UPDATER_FILES))
+      browser.platforms[platform].url =
+        `https://github.com/cognia-labs/cognia/releases/download/v1.2.0/${name}`
+    assert.deepEqual(problems(assets, { manifest: browser }), [])
+  })
+
+  for (const name of desktopInstallerNames("1.2.0")) {
+    it(`reports the missing installer ${name}`, () => {
+      assert.ok(
+        problems(without(name)).includes(`draft release is missing desktop installer ${name}`)
+      )
+    })
+  }
+
+  for (const name of standaloneCliAssetNames()) {
+    it(`reports the missing CLI file ${name}`, () => {
+      assert.deepEqual(problems(without(name)), [
+        `draft release is missing standalone CLI file ${name}`,
+      ])
+    })
+  }
+
+  for (const [platform, name] of Object.entries(UPDATER_FILES)) {
+    it(`reports a ${platform} update that points at no attached file`, () => {
+      const found = problems(without(name)).filter((problem) => problem.startsWith("latest.json"))
+      assert.equal(found.length, 1)
+      assert.match(
+        found[0],
+        new RegExp(`"${platform}" downloads a file the draft release does not have`)
+      )
+    })
+  }
+
+  it("does not take a file uploaded again under a new id for the one the manifest names", () => {
+    const replaced = assets.map((asset) =>
+      asset.name === UPDATER_FILES["windows-x86_64"] ? { ...asset, apiUrl: `${API}/999` } : asset
+    )
+    assert.equal(problems(replaced).length, 1)
+  })
+
+  it("does not count an upload that broke off", () => {
+    const name = "cognia-agent-win-x64-slim.zip"
+    const partial = assets.map((asset) =>
+      asset.name === name ? { ...asset, state: "starter" } : asset
+    )
+    assert.deepEqual(problems(partial), [`draft release is missing standalone CLI file ${name}`])
+  })
+
+  it("names what this repository builds", () => {
+    const at = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")
+    const config = JSON.parse(at("src-tauri/tauri.conf.json"))
+    assert.equal(config.bundle.targets, "all")
+    for (const name of desktopInstallerNames("1.2.0"))
+      assert.ok(name.startsWith(config.productName))
+    const legs = parse(at(".github/workflows/build-tauri.yml")).jobs["build-tauri"].strategy.matrix
+      .include
+    assert.deepEqual(legs.map(({ target }) => target).sort(), [
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin",
+      "x86_64-pc-windows-msvc",
+      "x86_64-unknown-linux-gnu",
+    ])
+    const uploads = Object.values(parse(at(".github/workflows/release.yml")).jobs)
+      .flatMap((job) => job.strategy?.matrix?.include ?? [])
+      .filter(({ artifact }) => artifact?.startsWith("cognia-agent-"))
+      .flatMap(({ artifact, archive }) => [
+        `${artifact}.${archive}`,
+        `${artifact}-slim.${archive}`,
+        `${artifact}-size-report.json`,
+      ])
+    assert.deepEqual(standaloneCliAssetNames().sort(), uploads.sort())
+  })
+})
+
 describe("release workflows contract (G03, G04, G09, G10, G13, G14)", () => {
   it("keeps tagged release in draft until all assets pass completeness and curated notes are attached", () => {
     const tauri = parse(
@@ -196,6 +319,7 @@ describe("release workflows contract (G03, G04, G09, G10, G13, G14)", () => {
       s.run?.includes("release-publish-gate.mjs verify-draft")
     )
     assert.ok(verifyDraftStep)
+    assert.match(verifyDraftStep.run, /--require-desktop/)
     assert.match(verifyDraftStep.run, /--require-android/)
     assert.match(verifyDraftStep.run, /--require-cli/)
     assert.match(verifyDraftStep.run, /--require-hosts/)

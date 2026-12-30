@@ -6,8 +6,9 @@
  *   1. `latest.json` (Tauri updater manifest) exists, parses, matches the tag
  *      version, carries the exact curated updater release notes, and includes
  *      every required desktop platform with valid HTTPS url + signature (G14).
- *   2. Every promised release artifact group (Android APK, standalone CLI
- *      archives, host archives, plugin CLI checksums) is attached BEFORE
+ *   2. Every promised release artifact group (desktop installers and the files
+ *      the updater manifest points at, Android APK, standalone CLI archives,
+ *      host archives, plugin CLI checksums) is attached BEFORE
  *      flipping `draft=false`, preventing partial public releases and clobber
  *      drift on already-published releases (G04).
  *   3. `--latest` is granted ONLY when this tag is a stable release whose
@@ -19,6 +20,7 @@ import { readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { cliArchiveName, cliTarget, supportedCliTargets } from "../build/cli-bun-contract.mjs"
 import { compareSemver, loadUpdaterNotesForVersion } from "../release/release-notes.mjs"
 import { checkPluginCliArchives, PLUGIN_CLI_TARGETS } from "../release/plugin-cli-signing.mjs"
 
@@ -31,6 +33,52 @@ export const REQUIRED_UPDATER_PLATFORMS = Object.freeze([
   "windows-x86_64",
   "linux-x86_64",
 ])
+
+/** `productName` in `src-tauri/tauri.conf.json`; the bundler puts it in every file name. */
+const PRODUCT_NAME = "Cognia"
+
+/**
+ * The installers `bundle.targets: "all"` makes on each leg of the build matrix,
+ * by the names the bundler and tauri-action give them.
+ */
+export function desktopInstallerNames(version) {
+  return [
+    `${PRODUCT_NAME}_${version}_aarch64.dmg`,
+    `${PRODUCT_NAME}_${version}_x64.dmg`,
+    `${PRODUCT_NAME}_${version}_x64-setup.exe`,
+    `${PRODUCT_NAME}_${version}_x64_en-US.msi`,
+    `${PRODUCT_NAME}_${version}_amd64.AppImage`,
+    `${PRODUCT_NAME}_${version}_amd64.deb`,
+    `${PRODUCT_NAME}-${version}-1.x86_64.rpm`,
+  ]
+}
+
+/** What the standalone CLI job uploads: both variants of each target, and their sizes. */
+export function standaloneCliAssetNames() {
+  return supportedCliTargets().flatMap((name) => {
+    const target = cliTarget(name)
+    return [
+      cliArchiveName(target, "full"),
+      cliArchiveName(target, "slim"),
+      `${target.dist}-size-report.json`,
+    ]
+  })
+}
+
+/**
+ * The attached asset an updater entry downloads, if there is one. tauri-action
+ * writes the asset's API URL. That holds an id, so it is dead once a rerun has
+ * replaced the asset, although a file of the same name is attached.
+ */
+function updaterTargetAsset(url, assets) {
+  const name = decodeURIComponent(url.split("/").at(-1) ?? "")
+  return assets.find(
+    (asset) =>
+      url === asset?.apiUrl ||
+      url === asset?.url ||
+      (url.includes("/releases/download/") && name === asset?.name)
+  )
+}
 
 /** Verify Tauri's `latest.json` updater manifest before publishing. */
 export function verifyUpdaterManifest(
@@ -120,6 +168,7 @@ export function verifyDraftReleaseCompleteness({
   manifest,
   expectedTag,
   expectedNotes,
+  requireDesktop = false,
   requireAndroid = false,
   requireCli = false,
   requireHosts = false,
@@ -140,9 +189,11 @@ export function verifyDraftReleaseCompleteness({
     problems.push(`release tag (${actualTag}) does not match expected (${expectedTag})`)
   }
 
-  const assets = Array.isArray(release.assets)
-    ? release.assets.map((asset) => String(asset?.name ?? ""))
-    : []
+  // An upload that broke off leaves an asset that is listed and cannot be downloaded.
+  const attached = (Array.isArray(release.assets) ? release.assets : []).filter(
+    (asset) => asset?.state === undefined || asset.state === "uploaded"
+  )
+  const assets = attached.map((asset) => String(asset?.name ?? ""))
   const has = (re) => assets.some((name) => re.test(name))
 
   if (!has(/^latest\.json$/)) {
@@ -157,6 +208,19 @@ export function verifyDraftReleaseCompleteness({
     )
   }
 
+  if (requireDesktop) {
+    const version = String(expectedTag ?? actualTag).replace(/^v/i, "")
+    for (const name of desktopInstallerNames(version)) {
+      if (!assets.includes(name))
+        problems.push(`draft release is missing desktop installer ${name}`)
+    }
+    for (const [platform, entry] of Object.entries(manifest?.platforms ?? {})) {
+      if (typeof entry?.url !== "string" || updaterTargetAsset(entry.url, attached)) continue
+      problems.push(
+        `latest.json platform "${platform}" downloads a file the draft release does not have: ${entry.url}`
+      )
+    }
+  }
   if (requireAndroid) {
     if (!has(/\.apk$/i)) problems.push("draft release is missing signed Android .apk artifact")
     if (!has(/\.apk\.sha256$/i) && !has(/\.sha256$/i)) {
@@ -164,14 +228,9 @@ export function verifyDraftReleaseCompleteness({
     }
   }
   if (requireCli) {
-    for (const pattern of [
-      /^cognia-agent-macos-arm64\.tar\.gz$/,
-      /^cognia-agent-linux-x64\.tar\.gz$/,
-      /^cognia-agent-win-x64\.zip$/,
-    ]) {
-      if (!has(pattern)) {
-        problems.push(`draft release is missing standalone CLI archive matching ${pattern}`)
-      }
+    for (const name of standaloneCliAssetNames()) {
+      if (!assets.includes(name))
+        problems.push(`draft release is missing standalone CLI file ${name}`)
     }
   }
   if (requireHosts) {
@@ -273,6 +332,7 @@ export function main(argv = process.argv.slice(2)) {
         manifest,
         expectedTag: tag,
         expectedNotes: updaterNotes,
+        requireDesktop: Boolean(options["require-desktop"]),
         requireAndroid: Boolean(options["require-android"]),
         requireCli: Boolean(options["require-cli"]),
         requireHosts: Boolean(options["require-hosts"]),

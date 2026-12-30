@@ -382,7 +382,7 @@ jobs:
           ditto -c -k --keepParent cli/dist/bin/cognia-agent-macos-arm64-slim "$RUNNER_TEMP/cognia-agent-slim.zip"
           xcrun notarytool submit "$RUNNER_TEMP/cognia-agent-full.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
           xcrun notarytool submit "$RUNNER_TEMP/cognia-agent-slim.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
-      - run: pnpm cli:smoke:bun -- ${{ matrix.target }} --variant=all
+      - run: pnpm cli:smoke:bun -- ${{ matrix.target }} --variant=all --archive
       - name: Upload full and slim standalone archives
         shell: bash
         env:
@@ -935,6 +935,7 @@ jobs:
             --release-json "$RUNNER_TEMP/draft-release.json" \
             --manifest "$RUNNER_TEMP/latest.json" \
             --tag "$GITHUB_REF_NAME" \
+            --require-desktop \
             --require-android \
             --require-cli \
             --require-hosts \
