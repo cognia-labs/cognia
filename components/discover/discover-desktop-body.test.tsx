@@ -102,7 +102,9 @@ const queryItems: Record<string, unknown[]> = {
   ],
 }
 const mockReads = new Map<string, unknown>()
+const mockViews = jest.fn()
 function mockRead(category: string) {
+  mockViews(category)
   if (!mockReads.has(category))
     mockReads.set(category, { items: queryItems[category] ?? [], loading: false, error: null })
   return mockReads.get(category)
@@ -114,7 +116,6 @@ jest.mock("@/hooks/discover/use-discover-query", () => ({
 jest.mock("@/hooks/discover/use-held-plugin-catalogs", () => {
   const none = {
     catalogs: [],
-    installedIds: new Set(),
     loading: false,
     error: null,
     readMissing: jest.fn(),
@@ -175,6 +176,16 @@ beforeEach(() => {
 })
 
 describe("<DiscoverDesktopBody />", () => {
+  it("does not read hidden home categories while searching a pinned category", () => {
+    startAt("?category=characters")
+    render(<DiscoverDesktopBody />)
+    mockViews.mockClear()
+    const query = screen.getByRole("searchbox", { name: "searchAria" })
+    fireEvent.change(query, { target: { value: "alp" } })
+    const active = mockViews.mock.calls.map(([id]) => id).filter((id) => id !== "foryou")
+    expect(active).toEqual(["characters"])
+  })
+
   it("renders the feature shell with the desktop toolbar + grid", () => {
     // The default landing is now the aggregated "foryou" home; pin to a real
     // category to assert the grid renders.
@@ -316,7 +327,10 @@ describe("<DiscoverDesktopBody />", () => {
   it("applies the landing category once no item is open", () => {
     landingPreference = "skills"
     startAt("")
+    mockViews.mockClear()
     render(<DiscoverDesktopBody />)
+    expect(mockViews).toHaveBeenCalledWith("skills")
+    expect(mockViews).not.toHaveBeenCalledWith("plugins")
     expect(replaceMock).toHaveBeenCalledWith("/discover?category=skills", expect.any(Object))
   })
 

@@ -50,6 +50,7 @@ import { ConsoleSection } from "@/components/surface/console-section"
 import { StatStrip, type StatStripItem } from "@/components/surface/stat-strip"
 import { SubPageShell } from "@/components/mobile/me/sub-page-shell"
 import { RunApprovalsCard } from "@/components/mobile/run-approvals/run-approvals-card"
+import { PluginHostApprovalDialog } from "@/components/plugins/dialogs/plugin-host-approval-dialog"
 import { RUN_APPROVAL_PARAM } from "@/lib/execution/run-approval-tap"
 import { FloatingActionButton } from "@/components/ui/floating-action-button"
 import { BackfillDialog, TaskForm, SchedulerSkeleton } from "@/components/scheduler"
@@ -70,17 +71,18 @@ import {
   SchedulerHostSummaryLine,
   useSchedulerHostSummary,
 } from "@/components/scheduler/scheduler-host-popover"
-import { SchedulerListRow } from "@/components/scheduler/scheduler-list-row"
+import { SchedulerRows } from "@/components/scheduler/scheduler-list-pane"
 import { TaskListEmptyState } from "@/components/scheduler/empty-states"
 import { useScheduler, useSystemScheduler } from "@/hooks/scheduler"
 import { useLocalisedItems } from "@/hooks/scheduler/use-localised-items"
 import { useSchedulerListFilter } from "@/hooks/scheduler/use-scheduler-list-filter"
-import { useSchedulerSelection } from "@/hooks/scheduler/use-scheduler-selection"
-import { useUnifiedScheduledItems } from "@/hooks/scheduler/use-unified-items"
 import {
-  toUnifiedFromTaskExecution,
-  useUnifiedRecentRuns,
-} from "@/hooks/scheduler/use-unified-recent-runs"
+  useSchedulerSelection,
+  useSchedulerHistory,
+  useSchedulerDraft,
+} from "@/hooks/scheduler/use-scheduler-selection"
+import { useUnifiedScheduledItems } from "@/hooks/scheduler/use-unified-items"
+import { useUnifiedRecentRuns } from "@/hooks/scheduler/use-unified-recent-runs"
 import { useNowTicker } from "@/hooks/fleet/use-now-ticker"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { AGENDA_DAYS, buildAgenda } from "@/lib/scheduler/agenda"
@@ -96,7 +98,6 @@ import {
 import { bootstrapSchedulerSources } from "@/lib/scheduler/sources/bootstrap"
 import { getSchedulerSourceRegistry } from "@/lib/scheduler/sources/registry"
 import { defaultTaskTimezone, seedTaskDefaults } from "@/lib/scheduler/task-defaults"
-import { consumeScheduledTaskDraft } from "@/lib/scheduler/task-draft-handoff"
 import { workspaceScopeForSchedulerHost } from "@/lib/scheduler/task-workspace-binding"
 import { deriveUnifiedStatistics, filterUnifiedItems } from "@/lib/scheduler/unified-filter"
 import { COMPACT_ABOVE_TAB_BAR_BOTTOM } from "@/lib/shell/compact-shell"
@@ -106,14 +107,17 @@ import { useSchedulerStore } from "@/stores/scheduler/scheduler-store"
 import type { CreateScheduledTaskInput } from "@/types/scheduler"
 import {
   makeUnifiedId,
-  parseUnifiedId,
   unifiedKindForTaskType,
   type UnifiedScheduledItem,
 } from "@/types/scheduler/unified"
 import {
   isAppTableKind,
+  reviewedAppTask,
   taskAnnouncesOutcome,
   useSchedulerItemActions,
+  useCurrentActionHost,
+  useSchedulerRunActions,
+  useSchedulerTaskActions,
 } from "@/hooks/scheduler/use-scheduler-item-actions"
 import type { UnifiedExecutionRun } from "@/types/scheduler/unified-runs"
 
@@ -123,9 +127,10 @@ const MOBILE_RECENT_RUNS = 10
 type MobileSchedulerView = "tasks" | "activity"
 
 export default function MobileSchedulerPage() {
+  const hostRevision = useSchedulerStore((s) => s.hostRevision)
   return (
     <Suspense fallback={<SchedulerSkeleton variant="sidebar" />}>
-      <MobileSchedulerBody />
+      <MobileSchedulerBody key={hostRevision} />
     </Suspense>
   )
 }
@@ -153,7 +158,6 @@ function MobileSchedulerBody() {
   const {
     tasks,
     executions,
-    selectedTask,
     isInitialized,
     isLoading,
     createTask,
@@ -167,6 +171,7 @@ function MobileSchedulerBody() {
     cancelExecution,
     resendExecutionNotification,
     cloneTask,
+    previewBackfill,
     backfillTask,
     skipNextOccurrence,
     rescheduleNextOccurrence,
@@ -180,14 +185,30 @@ function MobileSchedulerBody() {
   useEffect(() => {
     bootstrapSchedulerSources()
   }, [])
-  const { items: rawItems, errors: sourceErrors } = useUnifiedScheduledItems({
+  const {
+    items: rawItems,
+    errors: itemErrors,
+    isLoading: loadingItems,
+    updatedAt,
+    refresh: refreshItems,
+  } = useUnifiedScheduledItems({
     registry: getSchedulerSourceRegistry(),
   })
   const items = useLocalisedItems(rawItems)
-  const tick = useNowTicker()
-  const now = Math.floor(tick / 60_000) * 60_000
+  const now = useNowTicker("minute")
   const outcomeSince = useMemo(() => outcomeWindowStart(now, OUTCOME_STRIP_DAYS), [now])
-  const { runs: recentRuns } = useUnifiedRecentRuns({ limit: 200, coverSince: outcomeSince })
+  const sourceHistory = useUnifiedRecentRuns({ limit: 200, coverSince: outcomeSince })
+  const {
+    runs: recentRuns,
+    errors: historyErrors,
+    isLoading: loadingHistory,
+    refresh: refreshHistory,
+  } = sourceHistory
+  const sourceErrors = useMemo(
+    () => ({ ...itemErrors, ...historyErrors }),
+    [itemErrors, historyErrors]
+  )
+  const incomplete = loadingItems || loadingHistory || Object.keys(sourceErrors).length > 0
 
   const host = useSchedulerHostSummary()
   const localProjectId = useProjectStore((s) => s.activeProjectId)
@@ -240,27 +261,39 @@ function MobileSchedulerBody() {
     () => orderListItems(filter.facets.visibleItems, { signalByItem, now }),
     [filter.facets.visibleItems, signalByItem, now]
   )
-  const outcomeCells = useMemo(() => buildOutcomeCells(scopedRuns, { now }), [scopedRuns, now])
+  const outcomeCells = useMemo(
+    () => buildOutcomeCells(scopedRuns, { now, incomplete }),
+    [scopedRuns, now, incomplete]
+  )
   const agenda = useMemo(
     () => buildAgenda(scopedItems, { now, days: AGENDA_DAYS }),
     [scopedItems, now]
   )
 
   // --- Selection (the address) ---
-  const selection = useSchedulerSelection(items, isInitialized)
+  const selection = useSchedulerSelection(scopedItems, isInitialized && updatedAt)
   const selectedItem = useMemo(
-    () => items.find((item) => item.unifiedId === selection.itemId) ?? null,
-    [items, selection.itemId]
+    () => scopedItems.find((item) => item.unifiedId === selection.itemId) ?? null,
+    [scopedItems, selection.itemId]
   )
-  const selectedIsAppTable = isAppTableKind(selectedItem?.kind)
-  const selectedSourceId = selectedIsAppTable ? selectedItem!.sourceId : null
-  useEffect(() => {
-    selectTask(selectedSourceId)
-  }, [selectedSourceId, selectTask])
-  const selectedAppTask = useMemo(
-    () => (selectedSourceId ? (tasksById.get(selectedSourceId) ?? selectedTask) : undefined),
-    [selectedSourceId, tasksById, selectedTask]
-  )
+  const {
+    itemRuns,
+    selectedRun,
+    selectedIsAppTable,
+    refreshSelectedRun,
+    runsLoading,
+    runsError,
+    retryHistory,
+  } = useSchedulerHistory({
+    selectedItem,
+    sourceHistory,
+    runId: mounted && compact ? selection.runId : null,
+    scopedItemIds,
+    scopedRuns,
+    executions,
+    selectTask,
+  })
+  const selectedAppTask = reviewedAppTask(selectedItem, tasksById)
   const selectedSystemTask = useMemo(
     () =>
       selectedItem?.kind === "system"
@@ -268,46 +301,26 @@ function MobileSchedulerBody() {
         : undefined,
     [selectedItem, systemTasks]
   )
-  const itemRuns = useMemo<UnifiedExecutionRun[]>(() => {
-    if (!selectedItem) return []
-    if (selectedIsAppTable) return executions.map(toUnifiedFromTaskExecution)
-    return recentRuns.filter((run) => run.itemUnifiedId === selectedItem.unifiedId)
-  }, [selectedItem, selectedIsAppTable, executions, recentRuns])
-  const itemOutcomeCells = useMemo(() => buildOutcomeCells(itemRuns, { now }), [itemRuns, now])
+  const itemOutcomeCells = useMemo(
+    () =>
+      buildOutcomeCells(
+        scopedRuns.filter((run) => run.itemUnifiedId === selectedItem?.unifiedId),
+        { now, incomplete }
+      ),
+    [scopedRuns, selectedItem?.unifiedId, now, incomplete]
+  )
   const itemSignals = useMemo(
     () => (selectedItem ? signalsForItem(signals, selectedItem.unifiedId) : []),
     [signals, selectedItem]
   )
-  const selectedRun = useMemo(() => {
-    if (!selection.runId) return null
-    return (
-      itemRuns.find((run) => run.unifiedId === selection.runId) ??
-      scopedRuns.find((run) => run.unifiedId === selection.runId) ??
-      null
-    )
-  }, [selection.runId, itemRuns, scopedRuns])
 
   // --- Sheets and dialogs ---
-  const [showCreateSheet, setShowCreateSheet] = useState(false)
-  const [createDraft, setCreateDraft] = useState<{
-    input: Partial<CreateScheduledTaskInput>
-    summary?: string
-  } | null>(null)
-  // The composer's "schedule this" hand-off used to expire here unread: the
-  // desktop route redirected to this page, and this page never looked.
-  useEffect(() => {
-    const handed = consumeScheduledTaskDraft()
-    if (!handed) return
-    queueMicrotask(() => {
-      setCreateDraft(handed)
-      setShowCreateSheet(true)
-    })
-  }, [])
-  const [showEditSheet, setShowEditSheet] = useState(false)
+  const { showCreateSheet, setShowCreateSheet, createDraft, openDraft } = useSchedulerDraft(
+    mounted && compact
+  )
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<UnifiedScheduledItem | null>(null)
   const [showBackfillDialog, setShowBackfillDialog] = useState(false)
-  const [showRescheduleDialog, setShowRescheduleDialog] = useState(false)
   const [showDependencyDialog, setShowDependencyDialog] = useState(false)
   const [view, setView] = useState<MobileSchedulerView>("tasks")
   const [refreshing, setRefreshing] = useState(false)
@@ -317,11 +330,14 @@ function MobileSchedulerBody() {
     try {
       // Both schedules, as on the desktop: the OS one feeds the attention
       // block's pending confirmations.
+      refreshItems()
+      refreshHistory()
+      refreshSelectedRun()
       await Promise.all([refresh(), refreshSystem()])
     } finally {
       setRefreshing(false)
     }
-  }, [refresh, refreshSystem])
+  }, [refresh, refreshSystem, refreshItems, refreshHistory, refreshSelectedRun])
 
   const handleSelectItem = useCallback(
     (item: UnifiedScheduledItem) => selection.selectItem(item.unifiedId),
@@ -334,65 +350,31 @@ function MobileSchedulerBody() {
     [items, selection]
   )
   const handleOpenRun = useCallback(
-    (run: UnifiedExecutionRun) => selection.openRun(run.unifiedId),
-    [selection]
+    (run: UnifiedExecutionRun) =>
+      selection.openRun(run.unifiedId, selectedItem ? run.itemUnifiedId : null),
+    [selection, selectedItem]
   )
 
+  const isCurrentHost = useCurrentActionHost()
   const handleCreate = useCallback(
     async (input: CreateScheduledTaskInput) => {
+      if (!isCurrentHost()) return
       setIsSubmitting(true)
       try {
         const created = await createTask(input)
+        if (!isCurrentHost()) return
         if (!created) {
           toast.error(useSchedulerStore.getState().error ?? t("createTaskFailed"))
           return
         }
         setShowCreateSheet(false)
-        setCreateDraft(null)
         selection.selectItem(makeUnifiedId(unifiedKindForTaskType(created.type), created.id))
         toast.success(t("itemActions.created", { name: created.name }))
       } finally {
         setIsSubmitting(false)
       }
     },
-    [createTask, selection, t]
-  )
-
-  const handleEdit = useCallback(
-    async (input: CreateScheduledTaskInput) => {
-      if (!selectedAppTask) return
-      setIsSubmitting(true)
-      try {
-        const updated = await updateTask(
-          selectedAppTask.id,
-          {
-            name: input.name,
-            description: input.description,
-            trigger: input.trigger,
-            payload: input.payload,
-            notification: input.notification,
-            config: input.config,
-            tags: input.tags,
-            endAt: input.endAt ?? null,
-            onSuccessTaskIds: input.onSuccessTaskIds ?? [],
-            onFailureTaskIds: input.onFailureTaskIds ?? [],
-          },
-          // A person's edit: a new instruction for the task's unattended runs.
-          { source: "user" }
-        )
-        if (!updated) {
-          toast.error(t("updateTaskFailed"), {
-            description: useSchedulerStore.getState().error ?? undefined,
-          })
-          return
-        }
-        setShowEditSheet(false)
-        toast.success(t("itemActions.saved", { name: updated.name }))
-      } finally {
-        setIsSubmitting(false)
-      }
-    },
-    [selectedAppTask, updateTask, t]
+    [isCurrentHost, createTask, selection, setShowCreateSheet, t]
   )
 
   const itemActionsState = useSchedulerItemActions({
@@ -401,9 +383,11 @@ function MobileSchedulerBody() {
     resumeTask,
     deleteTask,
     runs: scopedRuns,
-    onOpenRun: (runUnifiedId) => selection.openRun(runUnifiedId),
+    onOpenRun: (runUnifiedId) => selection.openRun(runUnifiedId, null),
     announcesOutcome: (item, outcome) =>
-      isAppTableKind(item.kind) && taskAnnouncesOutcome(tasksById.get(item.sourceId), outcome),
+      item.kind !== "connector" &&
+      isAppTableKind(item.kind) &&
+      taskAnnouncesOutcome(tasksById.get(item.sourceId), outcome),
   })
   const removeItem = itemActionsState.remove
   const handleDeleteConfirm = useCallback(async () => {
@@ -411,96 +395,37 @@ function MobileSchedulerBody() {
     if (!item) return
     setPendingDelete(null)
     const removed = await removeItem(item)
-    if (removed && selection.itemId === item.unifiedId) selection.clear()
+    if (removed) selection.clearIfSelected(item.unifiedId)
   }, [pendingDelete, removeItem, selection])
 
-  const handleCancelRun = useCallback(
-    async (run: UnifiedExecutionRun) => {
-      const parsed = parseUnifiedId(run.unifiedId)
-      if (!parsed || !isAppTableKind(run.kind)) {
-        toast.error(t("cancelRunUnreachable"))
-        return
-      }
-      const outcome = await cancelExecution(parsed.sourceId)
-      if (outcome.cancelled) toast.success(t("cancelRunSuccess"))
-      else if (outcome.reason === "requested") toast.info(t("cancelRunRequested"))
-      else if (outcome.reason === "already-settled") toast.info(t("cancelRunAlreadyFinished"))
-      else if (outcome.reason === "unsupported-on-remote")
-        toast.error(t("cancelRunRemoteUnsupported"))
-      else toast.error(t("cancelRunUnreachable"))
-    },
-    [cancelExecution, t]
-  )
-  const handleCancelRunId = useCallback(
-    (runUnifiedId: string) => {
-      const run = scopedRuns.find((candidate) => candidate.unifiedId === runUnifiedId)
-      if (run) void handleCancelRun(run)
-    },
-    [scopedRuns, handleCancelRun]
-  )
+  const { handleCancelRun, handleCancelRunId, handleResendNotification } = useSchedulerRunActions({
+    scopedRuns,
+    scopedItemIds,
+    cancelExecution,
+    resendExecutionNotification,
+  })
 
-  const handleResendNotification = useCallback(
-    async (run: UnifiedExecutionRun) => {
-      const parsed = parseUnifiedId(run.unifiedId)
-      if (!parsed || !isAppTableKind(run.kind)) {
-        toast.error(t("delivery.resendFailed"))
-        return
-      }
-      const outcome = await resendExecutionNotification(parsed.sourceId)
-      if (outcome.ok) toast.success(t("delivery.resendSuccess"))
-      else if (outcome.reason === "unsupported-on-remote")
-        toast.error(t("delivery.resendRemoteUnsupported"))
-      else if (outcome.reason === "no-channels") toast.info(t("delivery.resendNoChannels"))
-      else if (outcome.error) toast.error(t("delivery.resendFailedWith", { error: outcome.error }))
-      else toast.error(t("delivery.resendFailed"))
-    },
-    [resendExecutionNotification, t]
-  )
-
-  const handleCloneTask = useCallback(async () => {
-    if (!selectedAppTask) return
-    const clone = await cloneTask(selectedAppTask.id)
-    if (!clone) {
-      toast.error(t("cloneFailed"))
-      return
-    }
-    selection.selectItem(makeUnifiedId(unifiedKindForTaskType(clone.type), clone.id))
-    toast.success(t("cloneSuccess", { name: clone.name }))
-  }, [selectedAppTask, cloneTask, selection, t])
-
-  const handleSkipNextOccurrence = useCallback(async () => {
-    if (!selectedAppTask) return
-    const updated = await skipNextOccurrence(selectedAppTask.id)
-    if (!updated) {
-      toast.error(useSchedulerStore.getState().error ?? t("personalSchedule.skipFailed"))
-      return
-    }
-    toast.success(
-      t("personalSchedule.skipSuccess", {
-        name: updated.name,
-        when: updated.nextRunAt ? updated.nextRunAt.toLocaleString() : t("noSchedule"),
-      })
-    )
-  }, [selectedAppTask, skipNextOccurrence, t])
-
-  const handleRescheduleNextOccurrence = useCallback(
-    async (runAt: Date) => {
-      if (!selectedAppTask) return null
-      const updated = await rescheduleNextOccurrence(selectedAppTask.id, runAt)
-      if (!updated) {
-        toast.error(useSchedulerStore.getState().error ?? t("personalSchedule.rescheduleFailed"))
-        return null
-      }
-      toast.success(
-        t("personalSchedule.rescheduleSuccess", {
-          name: updated.name,
-          when: runAt.toLocaleString(),
-        })
-      )
-      return updated
-    },
-    [selectedAppTask, rescheduleNextOccurrence, t]
-  )
+  const {
+    editingTask,
+    reschedulingTask,
+    openEditSheet,
+    openRescheduleDialog,
+    closeTaskDialog,
+    handleEditTask,
+    isSavingEdit,
+    handleCloneTask,
+    handleSkipNextOccurrence,
+    handleRescheduleNextOccurrence,
+    handleLoadMoreRuns,
+  } = useSchedulerTaskActions({
+    selectedAppTask,
+    updateTask,
+    openDraft,
+    cloneTask,
+    skipNextOccurrence,
+    rescheduleNextOccurrence,
+    loadMoreExecutions,
+  })
 
   const { runNow: runItemNow, pause: pauseItem, resume: resumeItem } = itemActionsState
   const selectedKind = selectedItem?.kind
@@ -519,13 +444,13 @@ function MobileSchedulerBody() {
       onPause: pauseItem,
       onResume: resumeItem,
       onDelete: (item) => setPendingDelete(item),
-      onEdit: selectedKind === "app" ? () => setShowEditSheet(true) : undefined,
+      onEdit: selectedKind === "app" ? openEditSheet : undefined,
       // The same app-only extras as the desktop masthead, all of them dialogs
       // that fit a phone. Promotion is absent: it registers the task with the
       // desktop's OS scheduler, which a phone does not have.
-      onDuplicate: selectedKind === "app" ? handleCloneTask : undefined,
+      onDuplicate: selectedKind === "app" && selectedAppTask ? handleCloneTask : undefined,
       onSkipNextOccurrence: skippable ? () => void handleSkipNextOccurrence() : undefined,
-      onRescheduleNextOccurrence: reschedulable ? () => setShowRescheduleDialog(true) : undefined,
+      onRescheduleNextOccurrence: reschedulable ? openRescheduleDialog : undefined,
       onBackfill: backfillable ? () => setShowBackfillDialog(true) : undefined,
       onOpenDependencyGraph:
         selectedKind === "app" ? () => setShowDependencyDialog(true) : undefined,
@@ -535,6 +460,9 @@ function MobileSchedulerBody() {
     pauseItem,
     resumeItem,
     selectedKind,
+    selectedAppTask,
+    openEditSheet,
+    openRescheduleDialog,
     handleCloneTask,
     handleSkipNextOccurrence,
     skippable,
@@ -589,6 +517,7 @@ function MobileSchedulerBody() {
         title={t("title")}
         backAria={tMobile("appearanceBackAria")}
         testid="mobile-scheduler-page"
+        inert={showingDetail}
         bodyClassName="space-y-4 px-4 py-4 pb-28"
         headerAccessory={
           <Button
@@ -699,21 +628,13 @@ function MobileSchedulerBody() {
             ) : orderedItems.length === 0 ? (
               <TaskListEmptyState variant="filtered" onClearFilters={filter.reset} />
             ) : (
-              <div className="-mx-2 flex flex-col" role="list" data-testid="mobile-scheduler-list">
-                {orderedItems.map((item) => (
-                  <div key={item.unifiedId} role="listitem">
-                    <SchedulerListRow
-                      item={item}
-                      signal={signalByItem.get(item.unifiedId) ?? null}
-                      selected={selection.itemId === item.unifiedId}
-                      checked={false}
-                      checkable={false}
-                      onSelect={handleSelectItem}
-                      onToggleCheck={() => {}}
-                    />
-                  </div>
-                ))}
-              </div>
+              <SchedulerRows
+                mobile
+                items={orderedItems}
+                signalByItem={signalByItem}
+                selectedId={selection.itemId}
+                onSelect={handleSelectItem}
+              />
             )}
           </TabsContent>
 
@@ -736,7 +657,11 @@ function MobileSchedulerBody() {
             <ConsoleSection
               id="mobile-agenda"
               title={t("overviewPage.agendaTitle", { days: AGENDA_DAYS })}
-              meta={agenda.occurrences.length > 0 ? String(agenda.occurrences.length) : undefined}
+              meta={
+                agenda.totalCount > 0
+                  ? `${agenda.truncated ? "≥" : ""}${agenda.totalCount}`
+                  : undefined
+              }
             >
               <Agenda
                 agenda={agenda}
@@ -812,9 +737,11 @@ function MobileSchedulerBody() {
             systemTask={selectedSystemTask}
             signals={itemSignals}
             runs={itemRuns}
-            runsLoading={isLoading}
+            runsLoading={runsLoading}
+            runsError={runsError}
+            onRetryRuns={retryHistory}
             hasMoreRuns={selectedIsAppTable ? hasMoreExecutions : false}
-            onLoadMoreRuns={selectedIsAppTable ? loadMoreExecutions : undefined}
+            onLoadMoreRuns={selectedIsAppTable ? handleLoadMoreRuns : undefined}
             selectedRunId={selection.runId}
             outcomeCells={itemOutcomeCells}
             allTasks={tasks}
@@ -833,7 +760,6 @@ function MobileSchedulerBody() {
         open={showCreateSheet}
         onOpenChange={(open) => {
           setShowCreateSheet(open)
-          if (!open) setCreateDraft(null)
         }}
       >
         <SheetContent
@@ -867,7 +793,7 @@ function MobileSchedulerBody() {
         </SheetContent>
       </Sheet>
 
-      <Sheet open={showEditSheet} onOpenChange={setShowEditSheet}>
+      <Sheet open={Boolean(editingTask)} onOpenChange={closeTaskDialog}>
         <SheetContent
           side="right"
           className="w-full overflow-y-auto sm:max-w-lg"
@@ -878,25 +804,15 @@ function MobileSchedulerBody() {
             <SheetDescription>{t("editTaskDescription")}</SheetDescription>
           </SheetHeader>
           <div className="px-4 pb-6" data-testid="mobile-scheduler-edit-body">
-            {selectedAppTask ? (
+            {editingTask ? (
               <TaskForm
-                initialValues={{
-                  name: selectedAppTask.name,
-                  description: selectedAppTask.description,
-                  type: selectedAppTask.type,
-                  trigger: selectedAppTask.trigger,
-                  payload: selectedAppTask.payload,
-                  config: selectedAppTask.config,
-                  notification: selectedAppTask.notification,
-                  tags: selectedAppTask.tags,
-                  endAt: selectedAppTask.endAt,
-                  onSuccessTaskIds: selectedAppTask.onSuccessTaskIds,
-                  onFailureTaskIds: selectedAppTask.onFailureTaskIds,
-                }}
-                onSubmit={handleEdit}
-                onCancel={() => setShowEditSheet(false)}
-                isSubmitting={isSubmitting}
-                existingTasks={tasks}
+                editing
+                key={editingTask.id}
+                initialValues={editingTask}
+                onSubmit={handleEditTask}
+                onCancel={closeTaskDialog}
+                isSubmitting={isSavingEdit}
+                existingTasks={tasks.filter((task) => task.id !== editingTask.id)}
               />
             ) : null}
           </div>
@@ -904,6 +820,8 @@ function MobileSchedulerBody() {
       </Sheet>
 
       <BackfillDialog
+        key={selectedAppTask?.id}
+        previewBackfill={previewBackfill}
         open={showBackfillDialog}
         onOpenChange={setShowBackfillDialog}
         task={selectedAppTask ?? null}
@@ -922,9 +840,9 @@ function MobileSchedulerBody() {
       />
 
       <RescheduleNextDialog
-        open={showRescheduleDialog}
-        onOpenChange={setShowRescheduleDialog}
-        task={selectedAppTask ?? null}
+        open={Boolean(reschedulingTask)}
+        onOpenChange={closeTaskDialog}
+        task={reschedulingTask ?? null}
         onReschedule={handleRescheduleNextOccurrence}
       />
 
@@ -942,11 +860,14 @@ function MobileSchedulerBody() {
           if (!open) selection.openRun(null)
         }}
         run={selectedRun}
-        runs={itemRuns.length > 0 ? itemRuns : scopedRuns}
+        runs={selectedItem ? itemRuns : scopedRuns}
         onNavigate={handleOpenRun}
         onOpenItem={handleSelectUnifiedId}
         onCancelRun={handleCancelRun}
-        onResendNotification={handleResendNotification}
+        onResendNotification={async (run) => {
+          await handleResendNotification(run)
+          refreshSelectedRun()
+        }}
       />
 
       <DeleteItemDialog
@@ -958,6 +879,7 @@ function MobileSchedulerBody() {
           void handleDeleteConfirm()
         }}
       />
+      <PluginHostApprovalDialog />
     </>
   )
 }

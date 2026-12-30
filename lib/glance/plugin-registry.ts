@@ -77,7 +77,8 @@ export class GlancePluginModuleRegistry {
       )
     }
     const entryId = pluginEntryId(pluginId, def.id)
-    if (!this.modules.has(entryId)) {
+    const first = !this.modules.has(entryId)
+    if (first) {
       const count = this.countFor(pluginId)
       if (count >= GLANCE_PLUGIN_LIMITS.modulesPerPlugin) {
         throw new GlancePluginModuleError(
@@ -86,6 +87,7 @@ export class GlancePluginModuleRegistry {
       }
     }
     this.modules.set(entryId, { entryId, pluginId, def })
+    if (first) this.refreshVisibility()
     this.changed()
     return entryId
   }
@@ -95,6 +97,7 @@ export class GlancePluginModuleRegistry {
     if (!this.modules.delete(entryId)) return false
     this.data.delete(entryId)
     this.visibilityHandlers.delete(entryId)
+    this.refreshVisibility()
     this.changed()
     return true
   }
@@ -106,10 +109,15 @@ export class GlancePluginModuleRegistry {
       if (entry.pluginId !== pluginId) continue
       this.modules.delete(entryId)
       this.data.delete(entryId)
-      this.visibilityHandlers.delete(entryId)
       dropped = true
     }
-    if (dropped) this.changed()
+    for (const id of this.visibilityHandlers.keys()) {
+      if (id.startsWith(`plugin:${pluginId}:`)) this.visibilityHandlers.delete(id)
+    }
+    if (dropped) {
+      this.refreshVisibility()
+      this.changed()
+    }
   }
 
   /**
@@ -154,8 +162,14 @@ export class GlancePluginModuleRegistry {
     const next = entries ? new Set(entries) : null
     if (next && next.size > 0) this.onScreen.set(build, next)
     else this.onScreen.delete(build)
+    this.refreshVisibility()
+  }
+
+  private refreshVisibility(): void {
     const union = new Set<GlancePluginEntryId>()
-    for (const set of this.onScreen.values()) for (const id of set) union.add(id)
+    for (const set of this.onScreen.values()) {
+      for (const id of set) if (this.modules.has(id)) union.add(id)
+    }
     const flips: Array<[GlancePluginEntryId, boolean]> = []
     for (const id of this.visible) if (!union.has(id)) flips.push([id, false])
     for (const id of union) if (!this.visible.has(id)) flips.push([id, true])
@@ -191,7 +205,9 @@ export class GlancePluginModuleRegistry {
     set.add(handler)
     handler(this.visible.has(entryId))
     return () => {
-      this.visibilityHandlers.get(entryId)?.delete(handler)
+      set.delete(handler)
+      if (!set.size && this.visibilityHandlers.get(entryId) === set)
+        this.visibilityHandlers.delete(entryId)
     }
   }
 

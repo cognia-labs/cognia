@@ -16,9 +16,11 @@
  * semantic sense and ignores them elsewhere.
  */
 
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { useDocsProvidersRevision } from "@/hooks/chat/use-docs-providers"
+import { localizePluginText } from "@/hooks/plugins/use-localized-plugin-text"
 import { useMemo, useSyncExternalStore } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 
 import type { Character, McpServer, Skill, Team } from "@cognia/agent-config-types"
 import { FAVORITES_CATEGORY, type DiscoverView } from "@/lib/discover/categories"
@@ -26,7 +28,6 @@ import { favoriteKey } from "@/hooks/discover/use-discover-favorites"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import type { OcrProvider } from "@cognia/plugin-contract/types/ocr/index"
 import type { TwinDraft, TwinSource } from "@cognia/plugin-contract/types/twin/index"
-import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
 import type { ConnectorMeta } from "@/lib/connectors/adapter-metadata"
 import type { DocsProvider } from "@/lib/docs-providers"
 import type { ServiceView } from "@/lib/external-services/service-view"
@@ -41,13 +42,7 @@ import { listTeams } from "@/lib/db/teams"
 import { getDb } from "@/lib/db/schema"
 import { listConnectorMetadata } from "@/lib/connectors/adapter-metadata"
 import { listDocsProviders } from "@/lib/docs-providers/registry"
-import {
-  getExternalServiceCatalogRevision,
-  listExternalServices,
-  subscribeExternalServiceCatalog,
-} from "@/lib/external-services/catalog"
-import { buildServiceViews } from "@/lib/external-services/service-view"
-import { listServiceConnections } from "@/lib/db/external-services"
+import { useServiceViews } from "@/hooks/external-services/use-service-views"
 import {
   getIntegrationRegistryRevision,
   listRegisteredIntegrationEntries,
@@ -153,11 +148,14 @@ export interface DiscoverQueryOptions {
    * for the `favorites` filter; defaults to empty.
    */
   favoriteKeys?: ReadonlySet<string>
+  installedPlugins?: readonly PluginRow[]
 }
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set()
 
 export interface DiscoverQueryResult {
+  installedPluginIds?: ReadonlySet<string>
+  installedPlugins?: readonly PluginRow[]
   items: DiscoverItem[]
   /** True while the active category's first read is still in flight. */
   loading: boolean
@@ -171,10 +169,8 @@ export interface DiscoverCategoryRead extends DiscoverQueryResult {
 
 const EMPTY: readonly never[] = []
 
-function matchesQuery(text: string | undefined | null, trimmed: string): boolean {
-  if (trimmed.length === 0) return true
-  if (!text) return false
-  return text.toLowerCase().includes(trimmed)
+function matchesQuery(text: unknown, trimmed: string): boolean {
+  return !trimmed || (typeof text === "string" && text.toLowerCase().includes(trimmed))
 }
 
 function compareByRecent(aTs: number, bTs: number): number {
@@ -267,11 +263,6 @@ function buildIntegrations(): DiscoverIntegration[] {
   }))
 }
 
-function manifestDescription(row: PluginRow): string | undefined {
-  const description = (row.manifest as { description?: unknown } | undefined)?.description
-  return typeof description === "string" ? description : undefined
-}
-
 /** The dispatchable subagents (host built-ins + plugin overlay + user templates). */
 function buildSubagents(): Array<{ id: string; def: PluginSubagentDef }> {
   // `hidden` subagents stay dispatchable but out of the Discover browser.
@@ -300,6 +291,7 @@ export function useDiscoverCategoryRead(
 ): DiscoverCategoryRead {
   const t = useTranslations("discover")
   const tDocs = useTranslations("docsProviders")
+  const locale = useLocale()
   const trimmed = query.trim().toLowerCase()
   const sort: DiscoverSort = opts.sort ?? "name"
   const filter: DiscoverFilter = opts.filter ?? "all"
@@ -319,14 +311,6 @@ export function useDiscoverCategoryRead(
     getSlashCommandsVersion
   )
 
-  // Same treatment for the two connection registries plugins write into. Both
-  // are module-level maps populated at plugin-enable time, so a snapshot taken
-  // once would leave the catalog stuck at whatever was loaded on first paint.
-  const serviceCatalogVersion = useSyncExternalStore(
-    subscribeExternalServiceCatalog,
-    getExternalServiceCatalogRevision,
-    getExternalServiceCatalogRevision
-  )
   const integrationVersion = useSyncExternalStore(
     subscribeIntegrationRegistry,
     getIntegrationRegistryRevision,
@@ -352,7 +336,12 @@ export function useDiscoverCategoryRead(
   )
   const teamsRead = useLiveRows<Team>(category === "teams" || isFavoritesView, listTeams)
   const skillsRead = useLiveRows<Skill>(category === "skills" || isFavoritesView, listSkills)
-  const pluginsRead = useLiveRows<PluginRow>(category === "plugins" || isFavoritesView, listPlugins)
+  const includePlugins = category === "plugins" || isFavoritesView
+  const sharedPlugins = isFavoritesView ? opts.installedPlugins : undefined
+  const pluginsRead = useLiveRows<PluginRow>(
+    includePlugins && sharedPlugins === undefined,
+    listPlugins
+  )
   const mcpServersRead = useLiveRows<McpServer>(
     category === "mcpTools" || isFavoritesView,
     listMcpServers
@@ -361,10 +350,7 @@ export function useDiscoverCategoryRead(
   // Dexie read: the catalog says what EXISTS, the connection rows say what the
   // user has actually set up, and a card that cannot tell those apart is the
   // defect this category is here to avoid.
-  const serviceConnectionsRead = useLiveRows<ServiceConnection>(
-    category === "externalServices" || isFavoritesView,
-    listServiceConnections
-  )
+  const serviceConnectionsRead = useServiceViews(category === "externalServices" || isFavoritesView)
   // `importedAt` / `createdAt` are not Dexie indexes (see lib/db/schema.ts);
   // `sortBy()` sorts in memory, and the reverse puts the newest first.
   const twinSourcesRead = useLiveRows<TwinSource>(
@@ -390,9 +376,9 @@ export function useDiscoverCategoryRead(
   const charactersRaw = charactersRead?.rows
   const teamsRaw = teamsRead?.rows
   const skillsRaw = skillsRead?.rows
-  const pluginsRaw = pluginsRead?.rows
+  const pluginsRaw = sharedPlugins ?? pluginsRead?.rows
   const mcpServersRaw = mcpServersRead?.rows
-  const serviceConnectionsRaw = serviceConnectionsRead?.rows
+  const { serviceViews, loading: serviceViewsLoading } = serviceConnectionsRead
   const twinSourcesRaw = twinSourcesRead?.rows
   const twinDraftsRaw = twinDraftsRead?.rows
 
@@ -443,24 +429,30 @@ export function useDiscoverCategoryRead(
           return arr.map<DiscoverItem>((data) => ({ kind: "skill", id: data.id, data }))
         }
         case "plugins": {
-          // The same fields the plugin marketplace searches, so an installed
-          // plugin is found by whatever finds its catalog entry.
-          let arr = [...(pluginsRaw ?? EMPTY)].filter(
-            (p) =>
-              matchesQuery(p.name, trimmed) ||
-              matchesQuery(p.id, trimmed) ||
-              matchesQuery(manifestDescription(p), trimmed)
-          )
+          let arr = (pluginsRaw ?? EMPTY)
+            .map((data) => {
+              const { name, description } = localizePluginText(data, locale)
+              return { data, name: name.trim() || data.id, description }
+            })
+            .filter(
+              ({ data, name, description }) =>
+                matchesQuery(name, trimmed) ||
+                matchesQuery(description, trimmed) ||
+                matchesQuery(data.name, trimmed) ||
+                matchesQuery(data.id, trimmed) ||
+                matchesQuery(data.manifest?.name, trimmed) ||
+                matchesQuery(data.manifest?.description, trimmed)
+            )
           // `installed` is a no-op (every PluginRow is installed by definition); we
           // accept it so the same chip can target plugins + connectors uniformly.
-          if (filter === "enabled") arr = arr.filter((p) => p.enabled === true)
-          if (filter === "builtin") arr = arr.filter((p) => p.source === "builtin")
+          if (filter === "enabled") arr = arr.filter(({ data }) => isPluginSwitchOn(data))
+          if (filter === "builtin") arr = arr.filter(({ data }) => data.source === "builtin")
           if (sort === "recent") {
-            arr.sort((a, b) => compareByRecent(a.updatedAt, b.updatedAt))
+            arr.sort((a, b) => compareByRecent(a.data.updatedAt, b.data.updatedAt))
           } else {
-            arr.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id))
+            arr.sort((a, b) => a.name.localeCompare(b.name, locale))
           }
-          return arr.map<DiscoverItem>((data) => ({ kind: "plugin", id: data.id, data }))
+          return arr.map<DiscoverItem>(({ data }) => ({ kind: "plugin", id: data.id, data }))
         }
         case "mcpTools": {
           let arr = [...(mcpServersRaw ?? EMPTY)].filter(
@@ -510,20 +502,14 @@ export function useDiscoverCategoryRead(
           return arr.map<DiscoverItem>((data) => ({ kind: "docsProvider", id: data.id, data }))
         }
         case "externalServices": {
-          void serviceCatalogVersion
-          let arr = buildServiceViews(
-            listExternalServices(),
-            serviceConnectionsRaw ?? EMPTY
-          ).filter(
+          let arr = serviceViews.filter(
             (view) =>
               matchesQuery(view.label, trimmed) ||
               matchesQuery(view.description, trimmed) ||
               matchesQuery(view.serviceId, trimmed)
           )
-          // "Installed" means the user has a live connection to it, which for
-          // this plane is the only reading of installed that is not trivially
-          // true (a bundled service is always present in the catalog).
-          if (filter === "installed") arr = arr.filter((view) => view.connected)
+          if (filter === "installed")
+            arr = arr.filter((view) => view.providers.some((provider) => provider.connection))
           arr.sort((a, b) => a.label.localeCompare(b.label))
           return arr.map<DiscoverItem>((data) => ({ kind: "externalService", id: data.key, data }))
         }
@@ -680,10 +666,11 @@ export function useDiscoverCategoryRead(
               id: data.id,
               data,
             })),
-            ...buildServiceViews(
-              listExternalServices(),
-              serviceConnectionsRaw ?? EMPTY
-            ).map<DiscoverItem>((data) => ({ kind: "externalService", id: data.key, data })),
+            ...serviceViews.map<DiscoverItem>((data) => ({
+              kind: "externalService",
+              id: data.key,
+              data,
+            })),
             ...buildIntegrations().map<DiscoverItem>((data) => ({
               kind: "integration",
               id: data.id,
@@ -760,6 +747,7 @@ export function useDiscoverCategoryRead(
     }
   }, [
     category,
+    locale,
     charactersRaw,
     teamsRaw,
     skillsRaw,
@@ -769,10 +757,9 @@ export function useDiscoverCategoryRead(
     twinDraftsRaw,
     slashVersion,
     docsRevision,
-    serviceCatalogVersion,
     integrationVersion,
     mcpPresetRevision,
-    serviceConnectionsRaw,
+    serviceViews,
     trimmed,
     sort,
     filter,
@@ -800,7 +787,7 @@ export function useDiscoverCategoryRead(
       case "ocrProviders":
         return ocrPort === undefined
       case "externalServices":
-        return serviceConnectionsRaw === undefined
+        return serviceViewsLoading
       case "twinIngest":
         return twinSourcesRaw === undefined
       case "twinDrafts":
@@ -814,7 +801,7 @@ export function useDiscoverCategoryRead(
           skillsRaw === undefined ||
           pluginsRaw === undefined ||
           mcpServersRaw === undefined ||
-          serviceConnectionsRaw === undefined ||
+          serviceViewsLoading ||
           twinSourcesRaw === undefined ||
           twinDraftsRaw === undefined ||
           ocrPort === undefined
@@ -833,12 +820,18 @@ export function useDiscoverCategoryRead(
   // kinds are listed meanwhile.
   const portError = category === "ocrProviders" ? ocrError : null
   const error = readError ?? portError ?? built.error
+  const installedPluginIds = useMemo(
+    () => (category === "plugins" && pluginsRaw ? new Set(pluginsRaw.map((p) => p.id)) : undefined),
+    [category, pluginsRaw]
+  )
   return useMemo(
     () => ({
+      ...(installedPluginIds ? { installedPluginIds } : {}),
+      ...(includePlugins && pluginsRaw ? { installedPlugins: pluginsRaw } : {}),
       items: error === null ? built.items : [],
       loading: error === null && loading,
       error,
     }),
-    [built, loading, error]
+    [built, loading, error, installedPluginIds, includePlugins, pluginsRaw]
   )
 }

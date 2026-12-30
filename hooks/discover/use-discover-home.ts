@@ -105,6 +105,7 @@ export interface DiscoverSearch {
 }
 
 export interface DiscoverHomeResult {
+  installedPlugins?: DiscoverCategoryRead["installedPlugins"]
   /** Curated highlights (built-in personas/skills/teams + templates). */
   featured: DiscoverItem[]
   /** Most-recently-updated user content across kinds. */
@@ -161,22 +162,28 @@ export function sourceResultCount({ plugins, presets, cogpacks }: DiscoverSource
   return plugins.length + presets.length + cogpacks.length
 }
 
-export function useDiscoverHome(query: string): DiscoverHomeResult {
+const NO_INSTALLED_PLUGINS: ReadonlySet<string> = new Set()
+
+export function useDiscoverHome(searchText: string, active = true): DiscoverHomeResult {
+  const query = active ? searchText : ""
   const needle = query.trim().toLowerCase()
   const searching = needle.length > 0
 
   // One subscription per category. The calls are unconditional and in a fixed
   // order so React's hook order never changes; For You is the view the query
   // hook does not read, which keeps the other categories idle on the landing.
-  const characters = useDiscoverCategoryRead("characters", query)
-  const teams = useDiscoverCategoryRead("teams", query)
-  const skills = useDiscoverCategoryRead("skills", query)
-  const teamTemplates = useDiscoverCategoryRead("teamTemplates", query)
-  const agentPresets = useDiscoverCategoryRead("agentPresets", query)
-  const plugins = useDiscoverCategoryRead("plugins", query)
-  const mcpPresets = useDiscoverCategoryRead("mcpPresets", query)
-  const slashCommands = useDiscoverCategoryRead("slashCommands", query)
-  const workflowTemplates = useDiscoverCategoryRead("workflowTemplates", query)
+  const characters = useDiscoverCategoryRead(active ? "characters" : FORYOU_CATEGORY, query)
+  const teams = useDiscoverCategoryRead(active ? "teams" : FORYOU_CATEGORY, query)
+  const skills = useDiscoverCategoryRead(active ? "skills" : FORYOU_CATEGORY, query)
+  const teamTemplates = useDiscoverCategoryRead(active ? "teamTemplates" : FORYOU_CATEGORY, query)
+  const agentPresets = useDiscoverCategoryRead(active ? "agentPresets" : FORYOU_CATEGORY, query)
+  const plugins = useDiscoverCategoryRead(active ? "plugins" : FORYOU_CATEGORY, query)
+  const mcpPresets = useDiscoverCategoryRead(active ? "mcpPresets" : FORYOU_CATEGORY, query)
+  const slashCommands = useDiscoverCategoryRead(active ? "slashCommands" : FORYOU_CATEGORY, query)
+  const workflowTemplates = useDiscoverCategoryRead(
+    active ? "workflowTemplates" : FORYOU_CATEGORY,
+    query
+  )
   const mcpTools = useDiscoverCategoryRead(searching ? "mcpTools" : FORYOU_CATEGORY, query)
   const connectors = useDiscoverCategoryRead(searching ? "connectors" : FORYOU_CATEGORY, query)
   const docsProviders = useDiscoverCategoryRead(
@@ -240,6 +247,7 @@ export function useDiscoverHome(query: string): DiscoverHomeResult {
         .map((source) => searchSource(source, needle))
         .filter((result) => sourceResultCount(result) > 0)
       return {
+        installedPlugins: plugins.installedPlugins,
         featured: [],
         recent: [],
         sections: [],
@@ -258,7 +266,7 @@ export function useDiscoverHome(query: string): DiscoverHomeResult {
             (source) => !source.catalog && source.error === undefined && !source.reading
           ),
           sourcesFailure: held.error === null ? null : reasonOf(held.error),
-          installedPluginIds: held.installedIds,
+          installedPluginIds: plugins.installedPluginIds ?? NO_INSTALLED_PLUGINS,
           readSources: held.readMissing,
         },
         loading,
@@ -266,6 +274,7 @@ export function useDiscoverHome(query: string): DiscoverHomeResult {
     }
 
     return {
+      installedPlugins: plugins.installedPlugins,
       featured: flat.filter(isFeatured).slice(0, STRIP_LIMIT),
       recent: [...flat]
         .filter((i) => itemTimestamp(i) > 0)

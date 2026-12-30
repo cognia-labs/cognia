@@ -56,6 +56,7 @@ export interface SubPageShellProps {
    * a section from `components/settings/`.
    */
   settingsPanel?: boolean
+  inert?: boolean
   testid?: string
 }
 
@@ -80,6 +81,7 @@ export function SubPageShell({
   fallback,
   width = "default",
   settingsPanel = false,
+  inert,
   testid,
 }: SubPageShellProps) {
   const widthClass = width === "wide" ? "max-w-2xl lg:max-w-4xl" : "max-w-2xl"
@@ -90,6 +92,7 @@ export function SubPageShell({
       className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background safe-area-pt"
       data-bg-target="chat"
       data-testid={testid}
+      inert={inert}
     >
       <header className="sticky top-0 z-10 border-b bg-background/95 px-3 py-2 backdrop-blur-md">
         <div className={cn("mx-auto flex w-full items-center gap-2", widthClass)}>

@@ -8,7 +8,9 @@ import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/d
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
-import { saveManagedTask } from "@/lib/scheduler/managed-tasks"
+import { deleteManagedTask, saveManagedTask } from "@/lib/scheduler/managed-tasks"
+import { SchedulerError } from "@/lib/scheduler/errors"
+import { taskActionTarget } from "@/lib/scheduler/task-revision"
 import { validateCronExpression } from "@/lib/scheduler/cron-parser"
 import type {
   ScheduledTask,
@@ -101,7 +103,7 @@ function buildTask(
     trigger: { type: "cron", cronExpression, timezone: schedule.timezone },
     // What the row was built from, so a start can tell a setting that never
     // reached it from a time the person changed in the scheduler.
-    payload: { schedule, ...(stopWhenClear ? { stopWhenClear } : {}) },
+    payload: { schedule, stopWhenClear: stopWhenClear === true },
     config: configFor(existing, stopWhenClear),
     notification: existing?.notification ?? defaultNotification(),
     status: "active",
@@ -122,46 +124,60 @@ export interface SyncRadarCronResult {
   invalidExpression?: string
 }
 
-export async function syncRadarCronToScheduler(
-  { schedule, stopWhenClear }: Pick<RadarSettings, "schedule" | "stopWhenClear">,
+type RadarCronSettings = Pick<RadarSettings, "schedule" | "stopWhenClear">
+
+export function syncRadarCronToScheduler(
+  settings: RadarCronSettings,
   enabled = true,
-  scope: DatabaseScopeSnapshot = captureDatabaseScope()
+  scope: DatabaseScopeSnapshot = captureDatabaseScope(),
+  isCurrent: () => boolean = () => true
+): Promise<SyncRadarCronResult> {
+  return applyRadarSchedule(settings, enabled, scope, isCurrent, "save")
+}
+
+async function applyRadarSchedule(
+  { schedule, stopWhenClear }: RadarCronSettings,
+  enabled: boolean,
+  scope: DatabaseScopeSnapshot,
+  isCurrent: () => boolean,
+  source: "save" | "startup"
 ): Promise<SyncRadarCronResult> {
   scope.assertActive()
-  const db =
-    typeof schedulerDb.pinned === "function" ? schedulerDb.pinned(scope.databaseName) : schedulerDb
+  const db = schedulerDb.pinned(scope.databaseName, scope.databaseEpoch)
   const existing = await db.getTask(RADAR_REPORT_TASK_ID)
   scope.assertActive()
+  if (!isCurrent()) return { action: "skipped" }
 
   if (!enabled || !schedule || schedule.mode === "off") {
-    if (existing) {
-      scope.assertActive()
-      await getTaskScheduler().deleteTask(RADAR_REPORT_TASK_ID)
-      return { action: "deleted" }
-    }
+    if (!existing) return { action: "skipped" }
+    await deleteManagedTask(getTaskScheduler(), existing, "radar-report")
+    return { action: "deleted" }
+  }
+  if (source === "startup" && existing && builtFrom(existing, { schedule, stopWhenClear })) {
     return { action: "skipped" }
   }
 
-  if (schedule.mode === "custom") {
-    const raw = schedule.customCron?.trim() ?? ""
-    if (!raw) return { action: "invalid", invalidExpression: raw }
-    if (!validateCronExpression(raw).valid) {
-      return { action: "invalid", invalidExpression: raw }
+  const cronExpression = resolveRadarCron(schedule)
+  if (cronExpression === null) {
+    return { action: "invalid", invalidExpression: schedule.customCron?.trim() ?? "" }
+  }
+  const next = buildTask(cronExpression, { schedule, stopWhenClear }, existing)
+  const scheduler = getTaskScheduler()
+  const saved = await saveManagedTask(scheduler, next, existing)
+  if (existing && stoppedWhenClear(existing) && isCurrent()) {
+    scope.assertActive()
+    const resumed = await scheduler.resumeTask(saved.id, taskActionTarget(saved))
+    if (!resumed) {
+      throw new SchedulerError(
+        "SCHEDULE_FAILED",
+        "The updated Radar schedule could not be resumed",
+        {
+          taskId: saved.id,
+        }
+      )
     }
   }
-
-  const cronExpression = resolveRadarCron(schedule)
-  if (cronExpression === null) return { action: "skipped" }
-
-  const next = buildTask(cronExpression, { schedule, stopWhenClear }, existing)
-  scope.assertActive()
-  if (existing) {
-    await saveManagedTask(getTaskScheduler(), next, existing)
-    if (stoppedWhenClear(existing)) await getTaskScheduler().resumeTask(RADAR_REPORT_TASK_ID)
-    return { action: "updated" }
-  }
-  await saveManagedTask(getTaskScheduler(), next, null)
-  return { action: "created" }
+  return { action: existing ? "updated" : "created" }
 }
 
 /**
@@ -184,7 +200,7 @@ export async function saveRadarSettings(
   return syncRadarCronToScheduler(settings, settings.enabled, scope)
 }
 
-function builtFrom(row: ScheduledTask, { schedule, stopWhenClear }: RadarSettings): boolean {
+function builtFrom(row: ScheduledTask, { schedule, stopWhenClear }: RadarCronSettings): boolean {
   const applied = (row.payload?.schedule ?? {}) as Partial<RadarScheduleSettings>
   return (
     (["mode", "customCron", "timezone"] as const).every((k) => applied[k] === schedule?.[k]) &&
@@ -197,16 +213,10 @@ function builtFrom(row: ScheduledTask, { schedule, stopWhenClear }: RadarSetting
  * (the app closed, or the scheduler refused it). A row that was built from the
  * present settings is left alone, whatever the person changed on it since.
  */
-export async function reconcileRadarSchedule(): Promise<SyncRadarCronResult> {
+export async function reconcileRadarSchedule(
+  isCurrent: () => boolean = () => true
+): Promise<SyncRadarCronResult> {
   const scope = captureDatabaseScope()
   const radar = (await getSettings())?.attentionRadar
-  scope.assertActive()
-  const wanted = radar?.enabled === true && (radar.schedule?.mode ?? "off") !== "off"
-  const db =
-    typeof schedulerDb.pinned === "function" ? schedulerDb.pinned(scope.databaseName) : schedulerDb
-  const existing = await db.getTask(RADAR_REPORT_TASK_ID)
-  if (wanted && existing && builtFrom(existing, radar)) {
-    return { action: "skipped" }
-  }
-  return syncRadarCronToScheduler(radar ?? {}, wanted, scope)
+  return applyRadarSchedule(radar ?? {}, radar?.enabled === true, scope, isCurrent, "startup")
 }

@@ -40,6 +40,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import type { PluginRow } from "@/lib/db/plugin-types"
 import { favoriteKey } from "@/hooks/discover/use-discover-favorites"
 import { useDiscoverQuery, type DiscoverItem } from "@/hooks/discover/use-discover-query"
 import { FAVORITES_CATEGORY, FORYOU_CATEGORY, type DiscoverView } from "@/lib/discover/categories"
@@ -93,22 +94,30 @@ export function useDiscoverItemResolution(
   itemId: string | null,
   items: readonly DiscoverItem[],
   listLoading: boolean,
-  itemKind: string | null = null
+  itemKind: string | null = null,
+  installedPlugins?: readonly PluginRow[]
 ): DiscoverItemResolution {
   const isMeant = (item: DiscoverItem) =>
     item.id === itemId && (itemKind === null || item.kind === itemKind)
   const visible = itemId ? (items.find(isMeant) ?? null) : null
-  const needsFallback = itemId !== null && visible === null && !listLoading
+  const knownPluginCatalog = itemKind === "plugin" && installedPlugins !== undefined
+  const needsFallback = itemId !== null && visible === null && !listLoading && !knownPluginCatalog
   const keys = useMemo(
     () => (needsFallback && itemId ? discoverItemKeysForId(itemId, itemKind) : NO_KEYS),
     [needsFallback, itemId, itemKind]
   )
   const fallbackView: DiscoverView = needsFallback ? FAVORITES_CATEGORY : FORYOU_CATEGORY
-  const fallback = useDiscoverQuery(fallbackView, "", { favoriteKeys: keys })
+  const fallback = useDiscoverQuery(fallbackView, "", { favoriteKeys: keys, installedPlugins })
 
   if (itemId === null) return { status: "closed" }
   if (visible) return { status: "found", item: visible }
   if (listLoading) return { status: "loading" }
+  if (knownPluginCatalog) {
+    const data = installedPlugins.find((row) => row.id === itemId)
+    return data
+      ? { status: "found", item: { kind: "plugin", id: data.id, data } }
+      : { status: "missing" }
+  }
   const resolved = fallback.items.find(isMeant)
   if (resolved) return { status: "found", item: resolved }
   if (fallback.loading) return { status: "loading" }
@@ -122,6 +131,7 @@ export interface DiscoverItemSheetProps {
   itemKind?: string | null
   /** The list the user picked from (a category, favorites, or For You). */
   items: readonly DiscoverItem[]
+  installedPlugins?: readonly PluginRow[]
   /** True while `items` is still on its first read. */
   loading: boolean
   /** The category the page is showing, for the detail's category context. */
@@ -136,12 +146,13 @@ export function DiscoverItemSheet({
   itemId,
   itemKind = null,
   items,
+  installedPlugins,
   loading,
   category,
   onClose,
   side = "right",
 }: DiscoverItemSheetProps) {
-  const resolution = useDiscoverItemResolution(itemId, items, loading, itemKind)
+  const resolution = useDiscoverItemResolution(itemId, items, loading, itemKind, installedPlugins)
 
   return (
     <Sheet open={itemId !== null} onOpenChange={(open) => (open ? undefined : onClose())}>

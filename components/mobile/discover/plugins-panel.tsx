@@ -1,65 +1,60 @@
 "use client"
 
-/**
- * The compact plugin list for the Discover tab's `plugins` category.
- *
- * Lists installed plugins with one Switch per row. Deliberately compact: this
- * is a browse surface, not the workspace. Full management (install, detail,
- * permissions, configuration, uninstall, batch actions) lives at `/plugins`,
- * which on a phone renders `components/mobile/plugins/plugins-mobile-body.tsx`
- * and is also what `/me/plugins` shows.
- *
- * The toggle goes through `setPluginEnabledForHost`, not through a Dexie write
- * plus an unconditional `plugin_set_enabled` enqueue. This panel used to do the
- * latter, which is right on a paired phone and wrong on a desktop or a
- * standalone browser, where the local manager owns the runtime. On a paired
- * phone the toggle is queued for the Host and says so; the row shows the
- * Host's state once it answers (`lib/plugin/core/mirrored-toggle-receipt.ts`).
- */
-
+import { localizePluginText } from "@/hooks/plugins/use-localized-plugin-text"
+import { usePluginEnableGates } from "@/hooks/plugins/use-plugin-enable-gate"
+import { usePluginErrorMessage } from "@/hooks/plugins/use-plugin-error-message"
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
+import type { PluginRow } from "@/lib/db/plugin-types"
 import { CogsetSwitcher } from "@/components/plugins/cogsets/cogset-switcher"
-import { useCallback, useMemo } from "react"
-import { useTranslations } from "next-intl"
-import { useLiveQuery } from "dexie-react-hooks"
+import { useCallback } from "react"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
 import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@/components/ui/item"
 import { Switch } from "@/components/ui/switch"
-import { getDb } from "@/lib/db/schema"
 import { setPluginEnabledForHost } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 
-interface PluginRow {
-  id: string
-  name?: string
-  version?: string
-  enabled?: boolean
-}
+type PluginListRow = Pick<PluginRow, "id"> &
+  Partial<Pick<PluginRow, "name" | "version" | "enabled" | "manifest">> & {
+    lifecycle?: Pick<NonNullable<PluginRow["lifecycle"]>, "intent" | "actual">
+  }
 
-export function PluginsPanel() {
+export function PluginsPanel({
+  rows,
+  loading,
+  filtered,
+}: {
+  rows: readonly PluginListRow[]
+  loading?: boolean
+  filtered?: boolean
+}) {
   const t = useTranslations("mobile.plugins")
+  const locale = useLocale()
   const tFeedback = useTranslations("plugins.lifecycleFeedback")
-  const liveRows = useLiveQuery<PluginRow[]>(
-    () => getDb().plugins.toArray() as Promise<PluginRow[]>,
-    []
-  )
-  const rows = useMemo(() => liveRows ?? [], [liveRows])
-
-  // Declared *before* the early return so the hook order is stable.
+  const { evaluate, runsOnHost: mirrored } = usePluginEnableGates()
+  const describe = usePluginErrorMessage()
   const onToggle = useCallback(
-    async (id: string, next: boolean) => {
+    async (id: string, name: string, next: boolean) => {
       const result = await setPluginEnabledForHost(id, next)
       if (!result.ok) {
-        toast.error(t("toggleFailed", { message: result.error ?? "" }))
+        toast.error(
+          result.error
+            ? t("toggleFailed", { message: describe(result.error) })
+            : tFeedback(next ? "enableFailed" : "disableFailed", { name })
+        )
       } else if (result.queued) {
         // Queued is not applied: the Host has not answered yet.
-        const name = rows.find((row) => row.id === id)?.name ?? id
         toast.message(tFeedback(next ? "enableQueued" : "disableQueued", { name }), {
           description: tFeedback("queuedHint"),
         })
+      } else if (result.waitingForService) {
+        toast.warning(tFeedback("waitingForService", { name }), {
+          description: tFeedback("waitingForServiceHint"),
+        })
       }
     },
-    [rows, t, tFeedback]
+    [describe, t, tFeedback]
   )
 
   // The cogset control heads the panel, empty or not: a paired phone switches
@@ -67,6 +62,9 @@ export function PluginsPanel() {
   const cogsets = (
     <div className="flex" data-testid="plugins-panel-cogset">
       <CogsetSwitcher />
+      <span className="ml-auto self-center text-xs text-muted-foreground">
+        {tFeedback(mirrored ? "controlHost" : "controlLocal")}
+      </span>
     </div>
   )
 
@@ -74,7 +72,9 @@ export function PluginsPanel() {
     return (
       <div className="flex flex-col gap-2">
         {cogsets}
-        <p className="text-sm text-muted-foreground">{t("empty")}</p>
+        <p role="status" className="text-sm text-muted-foreground">
+          {t(loading ? "loading" : filtered ? "noResults" : "empty")}
+        </p>
       </div>
     )
   }
@@ -82,39 +82,56 @@ export function PluginsPanel() {
   return (
     <div className="flex flex-col gap-2">
       {cogsets}
-    <ItemGroup className="gap-2" data-testid="plugins-panel">
-      {rows.map((row) => {
-        const name = row.name ?? row.id
-        return (
-          <Item
-            key={row.id}
-            variant="outline"
-            size="sm"
-            className="bg-card"
-            data-testid={`plugin-row-${row.id}`}
-          >
-            <ItemContent>
-              <ItemTitle className="flex items-center gap-2 text-sm">
-                <span className="truncate">{name}</span>
-                {row.version ? (
-                  <Badge variant="outline" className="text-[10px]">
-                    v{row.version}
-                  </Badge>
+      <ItemGroup className="gap-2" data-testid="plugins-panel">
+        {rows.map((row) => {
+          const name = localizePluginText(row, locale).name.trim() || row.id
+          const label = name === row.id ? name : `${name} (${row.id})`
+          const checked = isPluginSwitchOn(row)
+          const gate = evaluate(row.manifest)
+          const blocked = !checked && gate.blocked
+          return (
+            <Item
+              key={row.id}
+              variant="outline"
+              size="sm"
+              className="bg-card"
+              data-testid={`plugin-row-${row.id}`}
+            >
+              <ItemContent>
+                <ItemTitle className="flex items-center gap-2 text-sm">
+                  <span className="truncate">{name}</span>
+                  {row.version ? (
+                    <Badge variant="outline" className="text-[10px]">
+                      v{row.version}
+                    </Badge>
+                  ) : null}
+                </ItemTitle>
+                {name !== row.id ? (
+                  <span className="break-all text-xs text-muted-foreground">{row.id}</span>
                 ) : null}
-              </ItemTitle>
-            </ItemContent>
-            <ItemActions>
-              <Switch
-                checked={row.enabled ?? false}
-                onCheckedChange={(next) => void onToggle(row.id, next)}
-                aria-label={t("toggleAria", { name })}
-                data-testid={`plugin-switch-${row.id}`}
-              />
-            </ItemActions>
-          </Item>
-        )
-      })}
-    </ItemGroup>
+                {blocked ? (
+                  <span className="text-xs text-muted-foreground">{gate.explanation}</span>
+                ) : row.lifecycle?.actual === "waiting" && checked ? (
+                  <span className="text-xs text-muted-foreground">
+                    {tFeedback("waitingForServiceHint")}
+                  </span>
+                ) : row.lifecycle?.intent === "auto" && checked ? (
+                  <span className="text-xs text-muted-foreground">{tFeedback("automatic")}</span>
+                ) : null}
+              </ItemContent>
+              <ItemActions>
+                <Switch
+                  checked={checked}
+                  disabled={blocked}
+                  onCheckedChange={(next) => void onToggle(row.id, label, next)}
+                  aria-label={t("toggleAria", { name: label })}
+                  data-testid={`plugin-switch-${row.id}`}
+                />
+              </ItemActions>
+            </Item>
+          )
+        })}
+      </ItemGroup>
     </div>
   )
 }

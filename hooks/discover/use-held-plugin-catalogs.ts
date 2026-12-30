@@ -10,12 +10,11 @@
  * unread, and `readMissing` fetches those when the person asks.
  */
 
-import { useCallback, useMemo } from "react"
+import { useCallback, useMemo, useSyncExternalStore } from "react"
 
 import { useLiveRows } from "@/hooks/data/use-live-rows"
-import { listPlugins } from "@/lib/db/plugins"
 import { listMarketplaceSources } from "@/lib/db/plugin-marketplace-sources"
-import type { PluginMarketplaceSourceRow, PluginRow } from "@/lib/db/plugin-types"
+import type { PluginMarketplaceSourceRow } from "@/lib/db/plugin-types"
 import type { MarketplaceCatalog } from "@/lib/plugin/package/github-marketplace"
 import {
   isFetchableSource,
@@ -38,7 +37,6 @@ export interface HeldPluginCatalog {
 export interface HeldPluginCatalogs {
   /** Saved sources, newest first, as the Plugins page orders them. */
   catalogs: HeldPluginCatalog[]
-  installedIds: ReadonlySet<string>
   /** True until the saved sources have been read from the database. */
   loading: boolean
   /** Why the saved sources could not be read, or `null`. */
@@ -48,12 +46,15 @@ export interface HeldPluginCatalogs {
 }
 
 const NO_SOURCES: readonly PluginMarketplaceSourceRow[] = []
+const idle = () => () => {}
 
 export function useHeldPluginCatalogs(active: boolean): HeldPluginCatalogs {
   const saved = useLiveRows<PluginMarketplaceSourceRow>(active, listMarketplaceSources)
-  const installed = useLiveRows<PluginRow>(active, listPlugins)
-  const held = usePluginCatalogStore((state) => state.sources)
-  const loadingRefs = usePluginCatalogStore((state) => state.loadingRefs)
+  const { sources: held, loadingRefs } = useSyncExternalStore(
+    active ? usePluginCatalogStore.subscribe : idle,
+    active ? usePluginCatalogStore.getState : usePluginCatalogStore.getInitialState,
+    usePluginCatalogStore.getInitialState
+  )
 
   const rows = saved?.rows ?? NO_SOURCES
   const catalogs = useMemo(
@@ -72,11 +73,6 @@ export function useHeldPluginCatalogs(active: boolean): HeldPluginCatalogs {
     [rows, held, loadingRefs]
   )
 
-  const installedIds = useMemo(
-    () => new Set((installed?.rows ?? []).map((row) => row.id)),
-    [installed]
-  )
-
   const readMissing = useCallback(async () => {
     const { sources } = usePluginCatalogStore.getState()
     await loadSourceCatalogs(
@@ -87,11 +83,10 @@ export function useHeldPluginCatalogs(active: boolean): HeldPluginCatalogs {
   return useMemo(
     () => ({
       catalogs,
-      installedIds,
       loading: active && saved === undefined,
       error: saved?.error ?? null,
       readMissing,
     }),
-    [catalogs, installedIds, active, saved, readMissing]
+    [catalogs, active, saved, readMissing]
   )
 }

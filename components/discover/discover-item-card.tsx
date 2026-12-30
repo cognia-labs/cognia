@@ -8,6 +8,7 @@
  * see `discover-inspector.tsx` — so this card stays purely a selector.
  */
 
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { useLocale, useTranslations } from "next-intl"
 import {
   BotIcon,
@@ -33,6 +34,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { InstalledMarker } from "@/components/plugins/_shared/installed-marker"
+import { localizePluginText } from "@/hooks/plugins/use-localized-plugin-text"
 import { useHostProfile } from "@/hooks/use-host-profile"
 import { docsProviderReach } from "@/lib/docs-providers/reach"
 import type { DiscoverItem } from "@/hooks/discover/use-discover-query"
@@ -101,10 +103,10 @@ function useItemMeta(item: DiscoverItem): ItemMeta {
     case "plugin": {
       const p = item.data
       return {
-        name: p.name || p.id,
+        name: localizePluginText(p, locale).name.trim() || p.id,
         description: p.version ? `v${p.version}` : undefined,
         builtIn: p.source === "builtin",
-        badge: p.enabled ? undefined : t("inspector.disable"),
+        badge: isPluginSwitchOn(p) ? undefined : t("inspector.disable"),
         avatar: { kind: "icon", Icon: PuzzleIcon },
       }
     }

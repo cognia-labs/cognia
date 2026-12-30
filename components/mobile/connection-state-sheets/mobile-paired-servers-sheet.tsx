@@ -1,6 +1,14 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { ArrowLeftRightIcon, CheckIcon, PlusIcon, ServerIcon, Trash2Icon } from "lucide-react"
@@ -23,7 +31,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { useBiometricBlockReason } from "@/hooks/use-biometric-block-reason"
 import { useBiometricGuard } from "@/hooks/use-biometric-guard"
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
-import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
+import { getAccountEpoch } from "@/lib/accounts/switch-barrier"
 import { impact } from "@/lib/capacitor/haptics"
 import {
   companionCredentialBook,
@@ -31,7 +39,13 @@ import {
 } from "@/lib/companion/credential-book"
 import { removeCompanionHost } from "@/lib/companion/host-removal"
 import { switchCompanionHost } from "@/lib/companion/host-orchestration"
+import { mobileCompanionAccountId } from "@/lib/companion/mobile-account"
+import {
+  getActiveRuntimeTargetContext,
+  subscribeRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
 import { DEFAULT_BIOMETRIC_GUARD } from "@cognia/agent-config-types"
+import { useAccountStore } from "@/stores/account/account-store"
 import { useSettingsStore } from "@/stores/settings"
 import { COMPANION_ADD_HOST_HREF } from "@/lib/devices/pair-entry"
 
@@ -63,7 +77,31 @@ export function mobileHostEntries(
     .sort((left, right) => Number(right.active) - Number(left.active) || left.label.localeCompare(right.label))
 }
 
+function boundAccountId() {
+  return getActiveRuntimeTargetContext()?.accountId ?? null
+}
+
 export function MobilePairedServersSheet({ open, onOpenChange }: MobilePairedServersSheetProps) {
+  const accountId = useAccountStore(mobileCompanionAccountId)
+  const revision = useAccountStore((state) => state.accountRevision)
+  const standalone = useSettingsStore((state) => state.settings?.mobileRuntimeMode === "standalone")
+  const bound = useSyncExternalStore(subscribeRuntimeTargetContext, boundAccountId, () => null)
+  if (!open || !accountId || standalone || (bound && bound !== accountId)) return null
+  return (
+    <AccountServers
+      key={`${accountId}:${revision}`}
+      accountId={accountId}
+      revision={revision}
+      onOpenChange={onOpenChange}
+    />
+  )
+}
+
+function AccountServers({
+  accountId,
+  revision,
+  onOpenChange,
+}: Pick<MobilePairedServersSheetProps, "onOpenChange"> & { accountId: string; revision: number }) {
   const t = useTranslations("mobile.connectionState.switch")
   const router = useRouter()
   const guard = useBiometricGuard()
@@ -71,7 +109,24 @@ export function MobilePairedServersSheet({ open, onOpenChange }: MobilePairedSer
     useSettingsStore((state) => state.settings?.biometricRequiredFor?.deletePairing) ??
     DEFAULT_BIOMETRIC_GUARD.deletePairing
   const blockReason = useBiometricBlockReason()
-  useBackDismiss(open, () => onOpenChange(false))
+  useBackDismiss(true, () => onOpenChange(false))
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const current = useCallback(() => {
+    const profile = useAccountStore.getState()
+    return (
+      mounted.current &&
+      profile.accountRevision === revision &&
+      mobileCompanionAccountId(profile) === accountId &&
+      (boundAccountId() ?? accountId) === accountId &&
+      useSettingsStore.getState().settings?.mobileRuntimeMode !== "standalone"
+    )
+  }, [accountId, revision])
   const [hosts, setHosts] = useState<CompanionHostRecord[]>([])
   const [activeHostId, setActiveHostId] = useState<string | null>(null)
   const [pendingHostId, setPendingHostId] = useState<string | null>(null)
@@ -82,48 +137,48 @@ export function MobilePairedServersSheet({ open, onOpenChange }: MobilePairedSer
 
   const loadHosts = useCallback(async () => {
     const book = companionCredentialBook()
-    const [records, active] = await Promise.all([
-      book.list(DEFAULT_LOCAL_ACCOUNT_ID),
-      book.getActive(DEFAULT_LOCAL_ACCOUNT_ID),
-    ])
+    const [records, active] = await Promise.all([book.list(accountId), book.getActive(accountId)])
+    if (!current()) return
     setHosts(records)
     setActiveHostId(active?.hostId ?? null)
     setNow(Date.now())
-  }, [])
+  }, [accountId, current])
 
+  const reportLoadFailure = useEffectEvent(() => {
+    if (current()) setError(t("loadFailed"))
+  })
   useEffect(() => {
-    if (!open) return
     const initialLoad = window.setTimeout(() => {
-      void loadHosts().catch(() => setError(t("loadFailed")))
+      void loadHosts().catch(reportLoadFailure)
     }, 0)
     const timer = setInterval(() => setNow(Date.now()), 30_000)
     return () => {
       clearTimeout(initialLoad)
       clearInterval(timer)
     }
-  }, [loadHosts, open, t])
+  }, [loadHosts])
 
   const entries = mobileHostEntries(hosts, activeHostId)
   const fallbackOptions = hosts.filter((host) => host.hostId !== removeCandidate?.hostId)
 
   const handleSwitch = async (entry: MobileHostEntry) => {
-    if (entry.active || pendingHostId) return
+    if (entry.active || pendingHostId || !current()) return
     setPendingHostId(entry.hostId)
     setError(null)
     try {
       await switchCompanionHost({
-        accountId: DEFAULT_LOCAL_ACCOUNT_ID,
+        accountId,
         hostId: entry.hostId,
         platform: "mobile",
       })
-      await loadHosts()
+      if (!current()) return
       void impact("light")
       toast.success(t("switchedTo", { name: entry.label }))
       onOpenChange(false)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("switchFailed"))
+      if (current()) setError(cause instanceof Error ? cause.message : t("switchFailed"))
     } finally {
-      setPendingHostId(null)
+      if (current()) setPendingHostId(null)
     }
   }
 
@@ -135,37 +190,44 @@ export function MobilePairedServersSheet({ open, onOpenChange }: MobilePairedSer
   }
 
   const confirmRemoval = async () => {
-    if (!removeCandidate || pendingHostId) return
+    if (!removeCandidate || pendingHostId || !current()) return
     const removingSoleHost = hosts.length === 1
+    const epoch = getAccountEpoch()
     setPendingHostId(removeCandidate.hostId)
     setError(null)
     try {
-      const remove = () => removeCompanionHost({
-        localAccountId: DEFAULT_LOCAL_ACCOUNT_ID,
-        hostId: removeCandidate.hostId,
-        fallbackHostId: fallbackHostId || undefined,
-        platform: "mobile",
-      })
-      const outcome = biometricRequired ? await guard(
-        {
-          reason: t("removeReason"),
-          title: t("removeTitle", { name: removeCandidate.label }),
-          description: t("removeDescription"),
-        },
-        remove
-      ) : { kind: "ok" as const, value: await remove() }
+      const remove = async () => {
+        if (!current() || epoch !== getAccountEpoch()) return
+        await removeCompanionHost({
+          localAccountId: accountId,
+          hostId: removeCandidate.hostId,
+          fallbackHostId: fallbackHostId || undefined,
+          platform: "mobile",
+        })
+      }
+      const outcome = biometricRequired
+        ? await guard(
+            {
+              reason: t("removeReason"),
+              title: t("removeTitle", { name: removeCandidate.label }),
+              description: t("removeDescription"),
+            },
+            remove
+          )
+        : { kind: "ok" as const, value: await remove() }
+      if (!current() || epoch !== getAccountEpoch()) return
       if (outcome.kind === "blocked") {
         if (outcome.reason !== "cancelled") setError(t("biometricFailed", { reason: blockReason(outcome.reason) }))
         return
       }
       toast.success(t("removed", { name: removeCandidate.label }))
       setRemoveCandidate(null)
-      await loadHosts()
       if (removingSoleHost) router.replace("/pair")
+      else await loadHosts()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("removeFailed"))
+      if (current()) setError(cause instanceof Error ? cause.message : t("removeFailed"))
     } finally {
-      setPendingHostId(null)
+      if (current()) setPendingHostId(null)
     }
   }
 
@@ -180,8 +242,12 @@ export function MobilePairedServersSheet({ open, onOpenChange }: MobilePairedSer
 
   return (
     <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="bottom" className="h-[70dvh] gap-0 p-0" data-testid="mobile-paired-servers-sheet">
+      <Sheet open onOpenChange={onOpenChange}>
+        <SheetContent
+          side="bottom"
+          className="h-[70dvh] gap-0 p-0"
+          data-testid="mobile-paired-servers-sheet"
+        >
           <SheetHeader className="px-4 pt-4">
             <SheetTitle className="flex items-center gap-2 text-base">
               <ArrowLeftRightIcon className="size-4" aria-hidden="true" />
@@ -189,7 +255,12 @@ export function MobilePairedServersSheet({ open, onOpenChange }: MobilePairedSer
             </SheetTitle>
           </SheetHeader>
           <div className="flex items-center justify-end px-4 py-2">
-            <Button size="sm" variant="outline" onClick={() => router.push(COMPANION_ADD_HOST_HREF)}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={pendingHostId !== null}
+              onClick={() => router.push(COMPANION_ADD_HOST_HREF)}
+            >
               <PlusIcon className="size-4" aria-hidden="true" />
               {t("addHost")}
             </Button>
@@ -226,7 +297,10 @@ export function MobilePairedServersSheet({ open, onOpenChange }: MobilePairedSer
                       size="icon"
                       className="h-auto shrink-0 text-muted-foreground"
                       aria-label={t("remove", { name: entry.label })}
-                      onClick={() => beginRemoval(hosts.find((host) => host.hostId === entry.hostId)!)}
+                      disabled={pendingHostId !== null}
+                      onClick={() =>
+                        beginRemoval(hosts.find((host) => host.hostId === entry.hostId)!)
+                      }
                       data-testid={`mobile-paired-remove-${entry.hostId}`}
                     >
                       <Trash2Icon className="size-4" aria-hidden="true" />

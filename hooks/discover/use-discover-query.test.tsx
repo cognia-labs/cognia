@@ -3,6 +3,12 @@
  */
 
 import { registerDocsProvider } from "@/lib/docs-providers/registry"
+import {
+  listExternalCapabilities,
+  registerExternalServices,
+  unregisterExternalServicesByPlugin,
+  type RegisteredExternalService,
+} from "@/lib/external-services/catalog"
 import { Component, type ReactNode } from "react"
 import { act, renderHook } from "@testing-library/react"
 
@@ -11,6 +17,7 @@ import type { PluginRow } from "@/lib/db/plugin-types"
 import type { TwinDraft } from "@cognia/plugin-contract/types/twin/index"
 import { templateCatalog } from "@/lib/templates/catalog"
 import { createTemplateDefinition } from "@/lib/templates/contracts"
+import starter from "@/plugins/anthropic-skills/plugin.json"
 
 // Mock each lib/db source. The hook only calls these when the active
 // category demands them; tests can assert on the call counts to confirm the
@@ -39,6 +46,7 @@ jest.mock("@/lib/db/mcp-servers", () => ({
 }))
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
+    mcpServers: { bulkGet: (ids: string[]) => mockMcpBulkGet(ids) },
     twinDrafts: {
       toCollection: () => ({
         sortBy: (field: string) => sortByMock(field),
@@ -67,13 +75,30 @@ jest.mock("@/lib/docs-providers/registry", () => ({
 }))
 const listExternalServicesMock = jest.fn<unknown[], []>(() => [])
 jest.mock("@/lib/external-services/catalog", () => ({
+  ...jest.requireActual("@/lib/external-services/catalog"),
   listExternalServices: () => listExternalServicesMock(),
   subscribeExternalServiceCatalog: () => () => {},
   getExternalServiceCatalogRevision: () => 0,
 }))
+jest.mock("@/lib/platform/capabilities", () => ({
+  ...jest.requireActual("@/lib/platform/capabilities"),
+  detectHostProfile: () => "desktop",
+}))
+jest.mock("@/lib/mcp/discovery", () => ({
+  discoverMcpServerViaSidecar: async () => ({
+    ok: true,
+    tools: [{ name: "get_design_context" }, { name: "get_metadata" }],
+    resources: [],
+    prompts: [],
+  }),
+}))
+const mockMcpBulkGet = jest.fn(async (_ids: string[]): Promise<unknown[]> => [])
 const listServiceConnectionsMock = jest.fn<Promise<unknown[]>, []>(async () => [])
 jest.mock("@/lib/db/external-services", () => ({
+  ...jest.requireActual("@/lib/db/external-services"),
   listServiceConnections: () => listServiceConnectionsMock(),
+  getServiceConnection: async (id: string) =>
+    (await listServiceConnectionsMock()).find((row) => (row as { id: string }).id === id),
 }))
 const listIntegrationEntriesMock = jest.fn<unknown[], []>(() => [])
 jest.mock("@/lib/integrations/registry", () => ({
@@ -91,6 +116,7 @@ jest.mock("@/hooks/modules/use-port", () => ({
 }))
 // The names the cards show, because the search matches those too. One stable
 // translator per namespace, as next-intl gives.
+let mockLocale = "zh-CN"
 jest.mock("next-intl", () => {
   const messages: Record<string, unknown> = {
     discover: jest.requireActual("@/i18n/messages/zh-CN/discover.json"),
@@ -98,6 +124,7 @@ jest.mock("next-intl", () => {
   }
   const translators = new Map<string, (key: string) => string>()
   return {
+    useLocale: () => mockLocale,
     useTranslations: (namespace: string) => {
       const known = translators.get(namespace)
       if (known) return known
@@ -212,6 +239,7 @@ jest.mock("dexie-react-hooks", () => {
   }
 })
 
+import { useServiceViews } from "@/hooks/external-services/use-service-views"
 import { useDiscoverCategoryRead, useDiscoverQuery } from "./use-discover-query"
 import {
   __resetMcpServerPresetsForTesting,
@@ -296,11 +324,13 @@ beforeEach(() => {
   listTeamsMock.mockReset()
   listSkillsMock.mockReset()
   listPluginsMock.mockReset()
+  mockLocale = "zh-CN"
   sortByMock.mockReset()
   twinSourcesSortByMock.mockReset()
   listDocsProvidersMock.mockReset().mockReturnValue([])
   listExternalServicesMock.mockReset().mockReturnValue([])
   listServiceConnectionsMock.mockReset().mockResolvedValue([])
+  mockMcpBulkGet.mockClear()
   listIntegrationEntriesMock.mockReset().mockReturnValue([])
 })
 
@@ -370,6 +400,45 @@ describe("useDiscoverQuery", () => {
     expect(result.current.items[0]).toEqual(expect.objectContaining({ kind: "skill", id: "s1" }))
   })
 
+  it("includes automatically active plugins in enabled without changing the persisted preference", async () => {
+    const running = {
+      ...mkPlugin("auto", "Automatic"),
+      enabled: false,
+      lifecycle: { intent: "auto", actual: "active", revision: 1, updatedAt: 1 },
+    } as PluginRow
+    const disabled = { ...mkPlugin("off", "Inactive"), enabled: false }
+    listPluginsMock.mockResolvedValue([running, disabled])
+    const { result } = renderHook(() => useDiscoverQuery("plugins", "", { filter: "enabled" }))
+    await flush()
+    expect(result.current.items.map((item) => item.id)).toEqual(["auto"])
+    expect(running.enabled).toBe(false)
+  })
+
+  it("keeps installed IDs independent of search, favorites and enabled filters", async () => {
+    const reader = { ...mkPlugin("reader", "Reader"), enabled: true }
+    const office = { ...mkPlugin("office", "Office"), enabled: false }
+    listPluginsMock.mockResolvedValue([reader, office])
+    const favoriteKeys = new Set(["plugin:office"])
+    const { result, rerender } = renderHook(
+      ({ query, filter }: { query: string; filter: "favorites" | "enabled" | "all" }) =>
+        useDiscoverQuery("plugins", query, { filter, favoriteKeys }),
+      { initialProps: { query: "", filter: "enabled" } }
+    )
+    await flush()
+    expect(result.current.items.map(({ id }) => id)).toEqual(["reader"])
+    const installed = result.current.installedPluginIds
+    expect(installed).toEqual(new Set(["reader", "office"]))
+    expect(result.current.installedPlugins).toEqual([reader, office])
+    rerender({ query: "", filter: "favorites" })
+    expect(result.current.items.map(({ id }) => id)).toEqual(["office"])
+    rerender({ query: "missing", filter: "all" })
+    expect(result.current.items).toEqual([])
+    expect(result.current.installedPluginIds).toBe(installed)
+    rerender({ query: "", filter: "all" })
+    expect(result.current.items.map(({ id }) => id)).toEqual(["office", "reader"])
+    expect(listPluginsMock).toHaveBeenCalledTimes(1)
+  })
+
   it("loads plugins, sorts by name with id fallback", async () => {
     listPluginsMock.mockResolvedValueOnce([
       mkPlugin("p1", "Zebra"),
@@ -380,6 +449,56 @@ describe("useDiscoverQuery", () => {
     await flush()
     rerender()
     expect(result.current.items.map((i) => i.id)).toEqual(["p3", "p2", "p1"])
+  })
+
+  it("matches localized and raw plugin text on a single subscription across locales", async () => {
+    const row = { ...mkPlugin(starter.id, starter.name), manifest: starter }
+    const rows = [row, mkPlugin("other", "Other")]
+    listPluginsMock.mockResolvedValue(rows)
+    const { result, rerender } = renderHook((query: string) => useDiscoverQuery("plugins", query), {
+      initialProps: "入门技能",
+    })
+    await flush()
+    for (const query of ["入门技能", "网页调研", "STARTER SKILLS", "short inline", starter.id]) {
+      rerender(query)
+      expect(result.current.items).toHaveLength(1)
+      expect(result.current.items[0].data).toBe(row)
+    }
+    rerender("入门技能")
+    expect(result.current.items[0].data).toBe(row)
+    mockLocale = "en"
+    rerender("入门技能")
+    expect(result.current.items).toEqual([])
+    rerender("starter")
+    expect(result.current.items[0].data).toBe(row)
+    expect(result.current.installedPlugins).toBe(rows)
+    expect(row.name).toBe(starter.name)
+    expect(listPluginsMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("sorts by the displayed name and retains both raw names when they differ", async () => {
+    const row = {
+      ...mkPlugin("row", "Alpha"),
+      manifest: {
+        name: "Original",
+        nameKey: "label",
+        i18n: { locales: { "zh-CN": { label: "Zulu" } } },
+      },
+    }
+    const fallback = mkPlugin("plain", "Beta")
+    listPluginsMock.mockResolvedValue([row, fallback])
+    const { result, rerender } = renderHook((query: string) => useDiscoverQuery("plugins", query), {
+      initialProps: "",
+    })
+    await flush()
+    expect(result.current.items.map((item) => item.data)).toEqual([fallback, row])
+    for (const query of ["Zulu", "Alpha", "Original"]) {
+      rerender(query)
+      expect(result.current.items.map((item) => item.data)).toEqual([row])
+    }
+    mockLocale = "en"
+    rerender("")
+    expect(result.current.items.map((item) => item.data)).toEqual([row, fallback])
   })
 
   it("loads twin drafts and reports newest-first (already reversed by querier)", async () => {
@@ -644,6 +763,27 @@ describe("useDiscoverQuery", () => {
 
   // ── Favorites pseudo-category + filter ──────────────────────────────────
 
+  it("uses the page's installed rows for a cross-kind detail lookup", async () => {
+    listTeamsMock.mockResolvedValue([])
+    listCharactersMock.mockResolvedValue([])
+    listSkillsMock.mockResolvedValue([])
+    listPluginsMock.mockResolvedValue([])
+    sortByMock.mockResolvedValue([])
+    twinSourcesSortByMock.mockResolvedValue([])
+    const favoriteKeys = new Set(["plugin:reader", "skill:reader"])
+    const reader = mkPlugin("reader", "Reader")
+    const { result, rerender } = renderHook(
+      (installedPlugins: PluginRow[]) =>
+        useDiscoverQuery("favorites", "", { favoriteKeys, installedPlugins }),
+      { initialProps: [reader] }
+    )
+    await flush()
+    expect(result.current.items).toEqual([{ id: "reader", kind: "plugin", data: reader }])
+    rerender([])
+    expect(result.current.items).toEqual([])
+    expect(listPluginsMock).not.toHaveBeenCalled()
+  })
+
   it("favorites view aggregates favorited items across kinds", async () => {
     listCharactersMock.mockResolvedValueOnce([mkChar("c1", "Alpha"), mkChar("c2", "Beta")])
     listSkillsMock.mockResolvedValueOnce([mkSkill("s1", "One"), mkSkill("s2", "Two")])
@@ -858,7 +998,7 @@ describe("useDiscoverQuery — connection planes", () => {
     hosts: ["tauri"],
   }
 
-  const figma = {
+  const figma: RegisteredExternalService = {
     pluginId: "figma-external-service",
     definition: {
       id: "figma",
@@ -879,7 +1019,8 @@ describe("useDiscoverQuery — connection planes", () => {
           kind: "mcp",
           contributionId: "figma-desktop",
           priority: 90,
-          surfaces: ["chat"],
+          surfaces: ["chat", "workflow"],
+          availability: "supported",
         },
       ],
     },
@@ -1046,7 +1187,69 @@ describe("useDiscoverQuery — connection planes", () => {
       expect(result.current.loading).toBe(true)
     })
 
-    it("folds the connection rows into the merged view", async () => {
+    it("does not read MCP settings on unrelated tabs", async () => {
+      renderHook(() => useDiscoverQuery("docsProviders", ""))
+      await flush()
+      expect(listServiceConnectionsMock).not.toHaveBeenCalled()
+      expect(mockMcpBulkGet).not.toHaveBeenCalled()
+    })
+
+    it.each(["connected", "degraded", "suspended"])(
+      "keeps an installed MCP service visible while its saved %s status is unverified",
+      async (status) => {
+        listExternalServicesMock.mockReturnValue([figma, acme])
+        listServiceConnectionsMock.mockResolvedValue([
+          {
+            id: "c1",
+            pluginId: "figma-external-service",
+            serviceId: "figma",
+            providerId: "desktop",
+            runtimeTargetId: "local",
+            status,
+            providerFingerprint: "fp",
+            providerRef: { kind: "mcp", serverId: "srv-1" },
+            enabledSurfaces: ["chat"],
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        ])
+        const { result } = renderHook(() =>
+          useDiscoverQuery("externalServices", "", { filter: "installed" })
+        )
+        await flush()
+        expect(result.current.items.map((item) => item.id)).toEqual([
+          "figma-external-service:figma",
+        ])
+        expect(result.current.items[0].data).toEqual(expect.objectContaining({ connected: false }))
+      }
+    )
+
+    afterEach(() => {
+      unregisterExternalServicesByPlugin(figma.pluginId)
+    })
+
+    it("folds a tested, current server into Discover after leaving Settings", async () => {
+      registerExternalServices(figma.pluginId, [figma.definition])
+      const servers = [
+        {
+          id: "srv-1",
+          name: "desktop",
+          transport: "http",
+          config: { url: "http://127.0.0.1:3845/mcp" },
+          enabled: true,
+          trust: { state: "trusted" },
+          toolRiskRules: [{ pattern: "get_*", risk: "read" }],
+          revision: 1,
+          managedBy: {
+            pluginId: "figma-external-service",
+            serviceId: "figma",
+            providerId: "desktop",
+            specFingerprint: "fp",
+          },
+        },
+      ]
+      mockMcpBulkGet.mockResolvedValueOnce(servers).mockResolvedValueOnce(servers)
+
       listExternalServicesMock.mockReturnValue([figma])
       listServiceConnectionsMock.mockResolvedValue([
         {
@@ -1063,13 +1266,37 @@ describe("useDiscoverQuery — connection planes", () => {
           updatedAt: "2026-01-01T00:00:00.000Z",
         },
       ])
+      const settings = renderHook(() => useServiceViews(true, "local"))
+      await flush()
+      const provider = settings.result.current.serviceViews[0].providers.find(
+        (p) => p.providerId === "desktop"
+      )!
+      await act(async () => settings.result.current.testProvider(provider))
+      expect(
+        listExternalCapabilities({ pluginId: figma.pluginId, providerId: "desktop" }).map(
+          (entry) => entry.capabilityId
+        )
+      ).toEqual(["get_design_context", "get_metadata"])
+      expect(settings.result.current.serviceViews[0].providers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            providerId: "remote",
+            mcp: expect.objectContaining({ state: "blocked" }),
+          }),
+          expect.objectContaining({
+            providerId: "desktop",
+            mcp: expect.objectContaining({ state: "verified", count: 2 }),
+          }),
+        ])
+      )
+      settings.unmount()
       const { result, rerender } = renderHook(() => useDiscoverQuery("externalServices", ""))
       await flush()
       rerender()
       expect(result.current.items[0].data).toEqual(expect.objectContaining({ connected: true }))
     })
 
-    it("filter=installed keeps only services with a live connection", async () => {
+    it("filter=installed excludes services that have never been set up", async () => {
       listExternalServicesMock.mockReturnValue([figma, acme])
       const { result, rerender } = renderHook(() =>
         useDiscoverQuery("externalServices", "", { filter: "installed" })

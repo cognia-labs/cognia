@@ -17,7 +17,14 @@
 import { useCallback, useEffect, useMemo, useRef } from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 
-import { FORYOU_CATEGORY, isValidView, type DiscoverView } from "@/lib/discover/categories"
+import { useDiscoverLayout } from "@/hooks/discover/use-discover-layout"
+import { useDiscoverPreferences } from "@/hooks/discover/use-discover-preferences"
+import {
+  FORYOU_CATEGORY,
+  isValidView,
+  resolveLandingCategory,
+  type DiscoverView,
+} from "@/lib/discover/categories"
 
 /** Sort modes exposed by the discover grid. */
 export const DISCOVER_SORTS = ["name", "recent"] as const
@@ -77,23 +84,16 @@ export function useDiscoverRouteState(): DiscoverRouteState {
   const pathname = usePathname() ?? "/discover"
   const searchParams = useSearchParams()
 
+  const { layout } = useDiscoverLayout()
+  const { preferences } = useDiscoverPreferences()
+  const item = searchParams?.get("item") || null
+  const requested = searchParams?.get("category")
+  const categoryExplicit = isValidView(requested)
   const category = useMemo<DiscoverView>(() => {
-    const raw = searchParams?.get("category") ?? null
-    // Absent / invalid `?category=` falls back to the aggregated "For You"
-    // landing (the product default); the bodies then honour any saved
-    // `landingCategory` preference via `resolveLandingCategory`.
-    return isValidView(raw) ? raw : FORYOU_CATEGORY
-  }, [searchParams])
-
-  const categoryExplicit = useMemo<boolean>(
-    () => isValidView(searchParams?.get("category") ?? null),
-    [searchParams]
-  )
-
-  const item = useMemo<string | null>(() => {
-    const raw = searchParams?.get("item")
-    return raw && raw.length > 0 ? raw : null
-  }, [searchParams])
+    if (categoryExplicit) return requested
+    if (item !== null) return FORYOU_CATEGORY
+    return resolveLandingCategory(preferences.landingCategory, layout)
+  }, [categoryExplicit, requested, item, preferences.landingCategory, layout])
 
   const itemKind = item === null ? null : searchParams?.get("kind") || null
 
@@ -151,6 +151,10 @@ export function useDiscoverRouteState(): DiscoverRouteState {
     },
     [replace]
   )
+
+  useEffect(() => {
+    if (!categoryExplicit && category !== FORYOU_CATEGORY) setCategory(category)
+  }, [categoryExplicit, category, setCategory])
 
   const setItem = useCallback(
     (id: string | null, kind?: string): void => {

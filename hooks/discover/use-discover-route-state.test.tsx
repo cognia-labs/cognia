@@ -50,6 +50,11 @@ jest.mock("next/navigation", () => ({
   },
 }))
 
+let mockLanding: string | null = null
+jest.mock("@/hooks/discover/use-discover-preferences", () => ({
+  useDiscoverPreferences: () => ({ preferences: { landingCategory: mockLanding } }),
+}))
+
 import { useDiscoverRouteState } from "./use-discover-route-state"
 import { DEFAULT_DISCOVER_CATEGORY, FORYOU_CATEGORY } from "@/lib/discover/categories"
 
@@ -61,6 +66,7 @@ function startAt(search: string): void {
 
 beforeEach(() => {
   startAt("")
+  mockLanding = null
   cachedSearchKey = ""
   cachedSearchParams = new URLSearchParams("")
   replaceMock.mockClear()
@@ -69,6 +75,29 @@ beforeEach(() => {
 })
 
 describe("useDiscoverRouteState", () => {
+  it("resolves a preferred category before its canonical URL replaces the initial route", () => {
+    mockLanding = "plugins"
+    startAt("?filter=enabled")
+    const { result, rerender } = renderHook(() => useDiscoverRouteState())
+    expect(result.current).toMatchObject({ category: "plugins", categoryExplicit: false })
+    expect(replaceMock).toHaveBeenCalledWith("/discover?filter=enabled&category=plugins")
+    rerender()
+    expect(result.current).toMatchObject({ category: "plugins", categoryExplicit: true })
+    expect(replaceMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps a cold item link on home until the sheet closes", () => {
+    mockLanding = "plugins"
+    startAt("?item=skill-1&kind=skill")
+    const { result, rerender } = renderHook(() => useDiscoverRouteState())
+    expect(result.current.category).toBe(FORYOU_CATEGORY)
+    expect(replaceMock).not.toHaveBeenCalled()
+    act(() => result.current.clearItem())
+    rerender()
+    expect(result.current.category).toBe("plugins")
+    expect(replaceMock).toHaveBeenLastCalledWith("/discover?category=plugins")
+  })
+
   it("defaults to the foryou aggregated landing when ?category= is absent", () => {
     const { result } = renderHook(() => useDiscoverRouteState())
     expect(result.current.category).toBe(FORYOU_CATEGORY)

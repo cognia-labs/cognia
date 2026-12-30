@@ -116,7 +116,6 @@ jest.mock("@/hooks/discover/use-discover-query", () => ({
 jest.mock("@/hooks/discover/use-held-plugin-catalogs", () => ({
   useHeldPluginCatalogs: () => ({
     catalogs: [],
-    installedIds: new Set(),
     loading: false,
     error: null,
     readMissing: jest.fn(),
@@ -225,7 +224,9 @@ jest.mock("@/components/mobile/discover/featured-carousel", () => ({
 // PluginsPanel, TwinSourcesPanel, TwinDraftsPanel — heavy Dexie panels not
 // under test here; replaced with simple sentinels.
 jest.mock("@/components/mobile/discover/plugins-panel", () => ({
-  PluginsPanel: () => <div data-testid="stub-plugins-panel" />,
+  PluginsPanel: ({ rows }: { rows: Array<{ id: string }> }) => (
+    <div data-testid="stub-plugins-panel">{rows.map((row) => row.id).join(",")}</div>
+  ),
 }))
 jest.mock("@/components/mobile/discover/twin-sources-panel", () => ({
   TwinSourcesPanel: ({ twinId }: { twinId: string }) => (
@@ -430,6 +431,7 @@ jest.mock("@/components/mobile/discover/skill-card", () => ({
 import { EMPTY_KEY_BY_CATEGORY } from "@/components/discover/discover-grid"
 import { DISCOVER_CATEGORIES } from "@/lib/discover/categories"
 
+import { useSettingsStore } from "@/stores/settings/settings-store"
 import { DiscoverMobileBody } from "./discover-mobile-body"
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -471,6 +473,26 @@ describe("<DiscoverMobileBody />", () => {
       render(<DiscoverMobileBody />)
       for (const { id } of DISCOVER_CATEGORIES) {
         expect(screen.getByTestId(`chip-strip-${id}`)).toBeInTheDocument()
+      }
+    })
+
+    it("applies the preferred visible plugin tab before starting any home reads", () => {
+      const previous = useSettingsStore.getState().settings
+      useSettingsStore.setState({
+        settings: {
+          ...previous,
+          discoverLayout: { pinned: ["plugins"], hidden: [] },
+          discoverDefaults: { landingCategory: "plugins" },
+        } as typeof previous,
+      })
+      const { unmount } = render(<DiscoverMobileBody />)
+      try {
+        expect(screen.getByTestId("stub-plugins-panel")).toBeInTheDocument()
+        expect(mockUseDiscoverQuery.mock.calls.map(([id]) => id)).not.toContain("skills")
+        expect(replaceMock).toHaveBeenCalledWith("/discover?category=plugins", expect.any(Object))
+      } finally {
+        unmount()
+        useSettingsStore.setState({ settings: previous })
       }
     })
 
@@ -752,6 +774,43 @@ describe("<DiscoverMobileBody />", () => {
       currentSearch = "?category=skills"
       render(<DiscoverMobileBody />)
       expect(screen.getByTestId("stub-skill-card-skill-1")).toBeInTheDocument()
+    })
+
+    it("only reads the active view across home, plugin search, home search and a pinned category", () => {
+      const { rerender } = render(<DiscoverMobileBody />)
+      const active = () =>
+        mockUseDiscoverQuery.mock.calls.map(([category]) => category).filter((c) => c !== "foryou")
+      expect(active()).toContain("plugins")
+      mockUseDiscoverQuery.mockClear()
+      currentSearch = "?category=plugins"
+      rerender(<DiscoverMobileBody />)
+      expect(active()).toEqual(["plugins"])
+      mockUseDiscoverQuery.mockClear()
+      const query = screen.getByRole("textbox", { name: "searchAria" })
+      fireEvent.change(query, { target: { value: "mcp" } })
+      expect(active()).toEqual(["plugins"])
+      mockUseDiscoverQuery.mockClear()
+      currentSearch = "?category=foryou"
+      rerender(<DiscoverMobileBody />)
+      expect(screen.getByTestId("discover-search-group-mcpTools")).toBeInTheDocument()
+      expect(active().filter((category) => category === "plugins")).toHaveLength(1)
+      mockUseDiscoverQuery.mockClear()
+      currentSearch = "?category=skills"
+      rerender(<DiscoverMobileBody />)
+      expect(active()).toEqual(["skills"])
+      expect(screen.getByTestId("stub-skill-card-skill-1")).toBeInTheDocument()
+      expect(screen.queryByTestId("discover-search-group-mcpTools")).not.toBeInTheDocument()
+    })
+
+    it("shares filtered plugin rows with the mobile inspector", () => {
+      currentSearch = "?category=plugins&filter=enabled"
+      mockUseDiscoverQuery.mockImplementation((category: string) =>
+        category === "plugins"
+          ? { items: [{ kind: "plugin", id: "office", data: { id: "office" } }], loading: false }
+          : defaultQueryImpl(category)
+      )
+      render(<DiscoverMobileBody />)
+      expect(screen.getByTestId("stub-plugins-panel")).toHaveTextContent("office")
     })
 
     it("plugins category shows the PluginsPanel stub (legacy layout)", () => {

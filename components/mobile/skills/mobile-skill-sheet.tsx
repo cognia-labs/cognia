@@ -1,10 +1,10 @@
 "use client"
 
-import { useState } from "react"
+import { useState, type ReactElement } from "react"
 import { useTranslations } from "next-intl"
 import { motion, useReducedMotion } from "motion/react"
 import { toast } from "sonner"
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -20,6 +20,7 @@ import type { Skill } from "@cognia/agent-config-types"
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
 
 interface Props {
+  children?: ReactElement
   skill: Skill
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -30,7 +31,7 @@ interface Props {
  * Resources, Validation. Edit uses a plain Textarea (no Monaco — keyboard
  * + bundle reasons). Sync UI is intentionally hidden — sync is desktop-only.
  */
-export function MobileSkillSheet({ skill, open, onOpenChange }: Props) {
+export function MobileSkillSheet({ children, skill, open, onOpenChange }: Props) {
   // Android hardware / browser back closes the sheet instead of navigating.
   useBackDismiss(open, () => onOpenChange(false))
 
@@ -56,6 +57,7 @@ export function MobileSkillSheet({ skill, open, onOpenChange }: Props) {
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
+      {children && <SheetTrigger asChild>{children}</SheetTrigger>}
       <SheetContent side="bottom" className="h-[90vh] p-0 safe-area-pb">
         <SheetHeader className="border-b px-4 py-3">
           <SheetTitle>{skill.name}</SheetTitle>

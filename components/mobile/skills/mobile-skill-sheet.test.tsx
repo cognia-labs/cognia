@@ -30,6 +30,7 @@ jest.mock("@/components/skills/skill-validation-section", () => ({
 }))
 
 import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { MobileSkillSheet } from "./mobile-skill-sheet"
 import type { Skill } from "@cognia/agent-config-types"
 
@@ -66,6 +67,21 @@ describe("MobileSkillSheet", () => {
       <MobileSkillSheet skill={makeSkill({ name: "My Skill" })} open onOpenChange={jest.fn()} />
     )
     expect(screen.getByText("My Skill")).toBeInTheDocument()
+  })
+
+  it("uses its child as the sheet trigger while closed", async () => {
+    const user = userEvent.setup()
+    const onOpenChange = jest.fn()
+    render(
+      <MobileSkillSheet skill={makeSkill()} open={false} onOpenChange={onOpenChange}>
+        <button type="button">Open skill</button>
+      </MobileSkillSheet>
+    )
+    const trigger = screen.getByRole("button", { name: "Open skill" })
+    expect(trigger).toHaveAttribute("aria-haspopup", "dialog")
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await user.click(trigger)
+    expect(onOpenChange).toHaveBeenCalledWith(true)
   })
 
   it("does not render when open is false", () => {

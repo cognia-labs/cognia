@@ -4,8 +4,6 @@ import { PluginsPanel } from "./plugins-panel"
 import { seedDb } from "@/lib/storybook/seed-db"
 import type { PluginRow } from "@/lib/db/plugin-types"
 
-// Lists installed plugins from the `plugins` Dexie table with a per-row enable
-// Switch. Empty DB → the "no plugins" copy; the seeded story shows real rows.
 const meta = {
   title: "Mobile/Discover/PluginsPanel",
   component: PluginsPanel,
@@ -40,19 +38,28 @@ function makePlugin(over: Partial<PluginRow> = {}): PluginRow {
   }
 }
 
+const rows = [
+  makePlugin({
+    id: "clipboard-history",
+    name: "Clipboard history",
+    version: "0.4.1",
+    enabled: true,
+  }),
+  makePlugin({ id: "screenshot", name: "Screenshot", version: "1.0.0", enabled: false }),
+  makePlugin({ id: "web-tools", name: "Web tools", version: "2.3.0", enabled: true }),
+]
+
 export const Seeded: Story = {
+  args: { rows },
   beforeEach: async () => {
     await seedDb(async (db) => {
-      await db.plugins.bulkPut([
-        makePlugin({ id: "clipboard-history", name: "Clipboard history", version: "0.4.1", enabled: true }),
-        makePlugin({ id: "screenshot", name: "Screenshot", version: "1.0.0", enabled: false }),
-        makePlugin({ id: "web-tools", name: "Web tools", version: "2.3.0", enabled: true }),
-      ])
+      await db.plugins.bulkPut(rows)
     })
   },
 }
 
 export const Empty: Story = {
+  args: { rows: [] },
   beforeEach: async () => {
     await seedDb(async () => {})
   },

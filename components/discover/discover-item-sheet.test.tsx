@@ -122,6 +122,20 @@ describe("<DiscoverItemSheet />", () => {
     expect(queryCalls.some((call) => call.view === "favorites")).toBe(false)
   })
 
+  it("resolves a filtered plugin from the live unfiltered rows without querying every category", () => {
+    const plugin = { id: "beta.reader", name: "Reader", enabled: false } as never
+    const { rerender, props } = renderSheet({
+      itemId: "beta.reader",
+      itemKind: "plugin",
+      category: "plugins",
+      installedPlugins: [plugin],
+    })
+    expect(screen.getByTestId("inspector-plugin-beta.reader")).toBeInTheDocument()
+    rerender(<DiscoverItemSheet {...props} installedPlugins={[]} />)
+    expect(screen.getByTestId("discover-item-sheet-missing")).toBeInTheDocument()
+    expect(queryCalls.some((call) => call.view === "favorites")).toBe(false)
+  })
+
   it("waits for the visible list before falling back", () => {
     renderSheet({ itemId: "lark", items: [], loading: true })
     expect(screen.getByTestId("discover-item-sheet-loading")).toBeInTheDocument()

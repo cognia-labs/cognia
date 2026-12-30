@@ -60,6 +60,15 @@ it("says how many suggestions wait, opens that report, and carries none of its w
   expect(JSON.stringify(input)).not.toContain("PRIVATE")
 })
 
+it("retries only the selected briefing channels", async () => {
+  mockNotify.mockResolvedValueOnce({ id: "n", channels: { toast: { status: "delivered" } } })
+  const result = await sendBriefingNotice("r/1", "t1", ["toast"])
+  expect(mockNotify.mock.calls[0][0].channels).toEqual(["center", "toast"])
+  expect(result.channels).toMatchObject([{ channel: "toast", attempts: 1 }])
+  await sendAllClearNotice("e1", "t1", ["desktop"])
+  expect(mockNotify.mock.calls[1][0].channels).toEqual(["center", "os"])
+})
+
 it("keeps what each channel did", async () => {
   const summary = () => sendBriefingNotice("r/1", "t1")
   const row = { channel: "desktop", eventType: "complete" }

@@ -310,6 +310,26 @@ describe("PluginsMobileBody", () => {
     expect(mockReplace).toHaveBeenCalledWith("/plugins", { scroll: false })
   })
 
+  it("uncovers Discover on Back while retaining the last selection", () => {
+    mockSearch = new URLSearchParams("section=discover")
+    const { rerender } = render(<PluginsMobileBody />)
+    mockSearch = new URLSearchParams("plugin=web-tools&subtab=data")
+    rerender(<PluginsMobileBody />)
+    expect(screen.getByRole("dialog", { name: "web-tools" })).toBeVisible()
+    mockSearch = new URL(mockReplace.mock.calls[0][0], "https://example.org").searchParams
+    rerender(<PluginsMobileBody />)
+    expect(screen.getByRole("dialog", { name: "web-tools" })).toBeVisible()
+
+    mockSearch = new URLSearchParams("section=discover")
+    rerender(<PluginsMobileBody />)
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(screen.getByTestId("stub-pane-discover")).toBeVisible()
+    expect(usePluginsStore.getState()).toMatchObject({
+      detailPluginId: "web-tools",
+      detailSubTab: "data",
+    })
+  })
+
   it("applies ?section= but not to a section this shell disables", () => {
     mockSearch = new URLSearchParams("section=agent-packages")
     render(<PluginsMobileBody />)

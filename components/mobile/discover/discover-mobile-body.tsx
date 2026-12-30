@@ -13,7 +13,7 @@
  * into it, and editing a character starts from its sheet.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { PlusIcon } from "lucide-react"
 import { motion, useReducedMotion } from "motion/react"
@@ -46,8 +46,6 @@ import { Button } from "@/components/ui/button"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useDiscoverFavorites } from "@/hooks/discover/use-discover-favorites"
 import { useDiscoverHome } from "@/hooks/discover/use-discover-home"
-import { useDiscoverLayout } from "@/hooks/discover/use-discover-layout"
-import { useDiscoverPreferences } from "@/hooks/discover/use-discover-preferences"
 import { useDiscoverQuery, type DiscoverItem } from "@/hooks/discover/use-discover-query"
 import { useDiscoverRouteState } from "@/hooks/discover/use-discover-route-state"
 import { useDiscoverView } from "@/hooks/discover/use-discover-view"
@@ -61,7 +59,6 @@ import { runSyncDown } from "@/lib/sync/companion-sync"
 import {
   FORYOU_CATEGORY,
   isValidView,
-  resolveLandingCategory,
   type DiscoverCategoryId,
   type DiscoverView,
 } from "@/lib/discover/categories"
@@ -127,7 +124,6 @@ export function DiscoverMobileBody() {
   const t = useTranslations("discover")
   const {
     category,
-    categoryExplicit,
     item,
     itemKind,
     sort,
@@ -162,43 +158,15 @@ export function DiscoverMobileBody() {
   const twinsSyncing = twinsQuery.isSyncing && twins.length === 0
 
   const { favoriteKeys } = useDiscoverFavorites()
-  const { layout } = useDiscoverLayout()
-  const { preferences } = useDiscoverPreferences()
   const { view } = useDiscoverView()
 
   // Press "/" (hardware keyboard) to focus search; harmless on touch-only.
   useSearchHotkey(searchRef)
 
-  // Land on the user's preferred category when the URL carries none, matching
-  // the desktop body. Falls back to their first visible category. Not while an
-  // item is open: switching category clears `?item=`, which would wipe a cold
-  // deep link before its sheet opened.
-  const landing = useMemo(
-    () => resolveLandingCategory(preferences.landingCategory, layout),
-    [preferences.landingCategory, layout]
-  )
-  useEffect(() => {
-    if (!categoryExplicit && item === null && category !== landing) {
-      setCategory(landing)
-    }
-  }, [categoryExplicit, item, category, landing, setCategory])
-
-  const charactersQuery = useDiscoverQuery("characters", query, { sort, filter, favoriteKeys })
-  const teamsQuery = useDiscoverQuery("teams", query, { sort, filter, favoriteKeys })
-  const skillsQuery = useDiscoverQuery("skills", query, { sort, filter, favoriteKeys })
-  const gridQuery = useDiscoverQuery(category, query, { sort, filter, favoriteKeys })
-  const home = useDiscoverHome(query)
-
-  const characters = charactersQuery.items
-  const teams = teamsQuery.items
-  const skills = skillsQuery.items
-
-  const featured = charactersQuery.items.flatMap((i) =>
-    i.kind === "character" && i.data.isBuiltIn ? [i.data] : []
-  )
-
   const trimmed = query.trim()
   const isHome = category === FORYOU_CATEGORY
+  const gridQuery = useDiscoverQuery(category, query, { sort, filter, favoriteKeys })
+  const home = useDiscoverHome(query, isHome)
   const isGridDriven = !OWN_UI_VIEWS.has(category)
   // `?item=` opens the item sheet on EVERY category, legacy lists included, so
   // a deep link lands on its detail wherever it points. It used to open only
@@ -261,7 +229,9 @@ export function DiscoverMobileBody() {
 
       {category === "characters" && trimmed.length === 0 ? (
         <FeaturedCarousel
-          characters={featured}
+          characters={gridQuery.items.flatMap((item) =>
+            item.kind === "character" && item.data.isBuiltIn ? [item.data] : []
+          )}
           onSelect={(c) => setItem(c.id)}
           className="pb-2"
         />
@@ -293,9 +263,9 @@ export function DiscoverMobileBody() {
                   {t("createCharacter")}
                 </Button>
               </div>
-              {charactersQuery.loading ? (
+              {gridQuery.loading ? (
                 <ListSkeleton />
-              ) : characters.length === 0 ? (
+              ) : gridQuery.items.length === 0 ? (
                 <EmptyState
                   spotIcon="profile"
                   title={trimmed.length > 0 ? t("emptyFiltered", { query }) : t("emptyCharacters")}
@@ -303,7 +273,7 @@ export function DiscoverMobileBody() {
                 />
               ) : (
                 <StaggerList className={legacyListClass}>
-                  {characters.map((it) => {
+                  {gridQuery.items.map((it) => {
                     const c = it.kind === "character" ? it.data : null
                     if (!c) return null
                     return (
@@ -320,9 +290,9 @@ export function DiscoverMobileBody() {
           ) : null}
 
           {category === "teams" ? (
-            teamsQuery.loading ? (
+            gridQuery.loading ? (
               <ListSkeleton />
-            ) : teams.length === 0 ? (
+            ) : gridQuery.items.length === 0 ? (
               <EmptyState
                 spotIcon="agent-teams"
                 title={trimmed.length > 0 ? t("emptyFiltered", { query }) : t("emptyTeams")}
@@ -330,7 +300,7 @@ export function DiscoverMobileBody() {
               />
             ) : (
               <StaggerList className={legacyListClass}>
-                {teams.map((it) => {
+                {gridQuery.items.map((it) => {
                   const tm = it.kind === "team" ? it.data : null
                   if (!tm) return null
                   return (
@@ -347,9 +317,9 @@ export function DiscoverMobileBody() {
 
           {category === "skills" ? (
             <div className="flex flex-col gap-3">
-              {skillsQuery.loading ? (
+              {gridQuery.loading ? (
                 <ListSkeleton />
-              ) : skills.length === 0 ? (
+              ) : gridQuery.items.length === 0 ? (
                 <EmptyState
                   spotIcon="skills"
                   title={trimmed.length > 0 ? t("emptyFiltered", { query }) : t("emptySkills")}
@@ -357,7 +327,7 @@ export function DiscoverMobileBody() {
                 />
               ) : (
                 <StaggerList className={legacyListClass}>
-                  {skills.map((it) => {
+                  {gridQuery.items.map((it) => {
                     const s = it.kind === "skill" ? it.data : null
                     if (!s) return null
                     return (
@@ -387,8 +357,17 @@ export function DiscoverMobileBody() {
 
           {category === "plugins" ? (
             <div className="flex flex-col gap-3">
-              <PluginsPanel />
-              <PluginMarketplaceSheet installedIds={new Set()} className="self-start" />
+              <PluginsPanel
+                rows={gridQuery.items.flatMap((item) =>
+                  item.kind === "plugin" ? [item.data] : []
+                )}
+                loading={gridQuery.loading}
+                filtered={Boolean(trimmed) || filter !== "all"}
+              />
+              <PluginMarketplaceSheet
+                installedIds={gridQuery.installedPluginIds ?? new Set()}
+                className="self-start"
+              />
             </div>
           ) : null}
 
@@ -492,6 +471,7 @@ export function DiscoverMobileBody() {
         itemKind={itemKind}
         items={inspectorItems}
         loading={inspectorLoading}
+        installedPlugins={isHome ? home.installedPlugins : gridQuery.installedPlugins}
         category={category}
         onClose={clearItem}
       />

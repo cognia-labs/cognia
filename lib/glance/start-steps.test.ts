@@ -1,6 +1,10 @@
 /** @jest-environment jsdom */
 
-jest.mock("@/lib/db/schema", () => ({ getDb: jest.fn() }))
+jest.mock("@/lib/db/schema", () => ({
+  getDb: jest.fn(),
+  captureDatabaseScope: () => ({ isActive: () => true }),
+  onActiveDatabaseChange: () => () => {},
+}))
 
 import { getDb } from "@/lib/db/schema"
 import {
@@ -112,6 +116,7 @@ describe("runGlanceStartStep", () => {
       ).resolves.toBeNull()
       expect(navigate).toHaveBeenCalledWith("/scheduler")
       expect(consumeScheduledTaskDraft()).toEqual({ input: {}, summary: undefined })
+      expect(getDbMock).not.toHaveBeenCalled()
     })
 
     it("goes straight to the phone's scheduler, which is the page that takes the draft", async () => {
@@ -119,6 +124,7 @@ describe("runGlanceStartStep", () => {
       expect(navigate).toHaveBeenCalledWith(MOBILE_SCHEDULER_ROUTE)
       expect(MOBILE_SCHEDULER_ROUTE).toBe("/me/scheduler")
       expect(consumeScheduledTaskDraft()).toEqual({ input: {}, summary: undefined })
+      expect(getDbMock).not.toHaveBeenCalled()
     })
   })
 })

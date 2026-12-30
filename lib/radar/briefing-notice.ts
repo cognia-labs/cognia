@@ -18,11 +18,13 @@ import { briefingHref } from "./briefing-link"
 import { askedBefore, radarSuggestions, suggestionKey } from "./suggestions"
 
 type Notice = Pick<NotificationInput, "title" | "body" | "href" | "dedupeKey" | "sourceRef">
+type BriefingChannels = readonly ("desktop" | "toast")[]
 
 /** Send what `compose` answers, or keep why it answers with a reason instead, as a ledger entry. */
 async function sendNotice(
   taskId: string,
-  compose: (t: RuntimeTranslator) => Promise<Notice | string>
+  compose: (t: RuntimeTranslator) => Promise<Notice | string>,
+  targets?: BriefingChannels
 ): Promise<TaskExecutionDeliverySummary> {
   const scope = captureDatabaseScope()
   const at = Date.now()
@@ -33,35 +35,59 @@ async function sendNotice(
     channels,
   })
   // The desktop is the channel that reaches a person who is not looking.
-  const row = { channel: "desktop", eventType: "complete", attemptedAt: at } as const
+  const rows = (targets ?? (["desktop"] as const)).map(
+    (channel) => ({ channel, eventType: "complete", attemptedAt: at }) as const
+  )
   try {
     const notice = await compose(await getRuntimeTranslator("radar"))
     scope.assertActive()
     if (typeof notice === "string") {
-      return summary([{ ...row, status: "skipped", attempts: 0, reason: notice }])
+      return summary(
+        rows.map((row) => ({ ...row, status: "skipped", attempts: 0, reason: notice }))
+      )
     }
     const { channels } = await notifyWithReceipt(
-      { source: "scheduler", level: "info", directed: true, groupKey: `task:${taskId}`, ...notice },
+      {
+        source: "scheduler",
+        level: "info",
+        directed: true,
+        groupKey: `task:${taskId}`,
+        ...notice,
+        ...(targets && {
+          channels: [
+            "center",
+            ...targets.map((channel) =>
+              channel === "desktop" ? ("os" as const) : ("toast" as const)
+            ),
+          ],
+        }),
+      },
       { personalContext: explicitHostPersonalSinkContext("fixed-notice") }
     )
-    return summary([
-      channelRecord(
-        "desktop",
-        channels.os ?? { status: "skipped", reason: "preferences" },
-        "complete",
-        at
-      ),
-      ...(channels.toast ? [channelRecord("toast", channels.toast, "complete", at)] : []),
-    ])
+    const recorded =
+      targets ?? (channels.toast ? (["desktop", "toast"] as const) : (["desktop"] as const))
+    return summary(
+      recorded.map((channel) =>
+        channelRecord(
+          channel,
+          channels[channel === "desktop" ? "os" : "toast"] ?? {
+            status: "skipped",
+            reason: "preferences",
+          },
+          "complete",
+          at
+        )
+      )
+    )
   } catch (error) {
-    return summary([
-      {
+    return summary(
+      rows.map((row) => ({
         ...row,
         status: "failed",
         attempts: 1,
         error: error instanceof Error ? error.message : String(error),
-      },
-    ])
+      }))
+    )
   }
 }
 
@@ -72,37 +98,47 @@ async function sendNotice(
  */
 export function sendBriefingNotice(
   reportId: string,
-  taskId: string
+  taskId: string,
+  targets?: BriefingChannels
 ): Promise<TaskExecutionDeliverySummary> {
-  return sendNotice(taskId, async (t) => {
-    const report = await getRadarReport(reportId)
-    const waiting = report ? radarSuggestions(report).filter((s) => s.status === "pending") : []
-    if (!report || waiting.length === 0) return "nothing-to-decide"
-    const asked = await askedBefore(report.generatedAt)
-    const count = waiting.filter(
-      (row) => asked.get(suggestionKey(report, row.actionIndex) ?? "") !== "open"
-    ).length
-    if (count === 0) return "already-told"
-    return {
-      title: t("notify.briefingTitle", { count }),
-      body: t("notify.briefingBody"),
-      href: briefingHref(reportId),
-      dedupeKey: `radar-report:actionable:${reportId}`,
-      sourceRef: { kind: "radar-report", id: reportId },
-    }
-  })
+  return sendNotice(
+    taskId,
+    async (t) => {
+      const report = await getRadarReport(reportId)
+      const waiting = report ? radarSuggestions(report).filter((s) => s.status === "pending") : []
+      if (!report || waiting.length === 0) return "nothing-to-decide"
+      const asked = await askedBefore(report.generatedAt)
+      const count = waiting.filter(
+        (row) => asked.get(suggestionKey(report, row.actionIndex) ?? "") !== "open"
+      ).length
+      if (count === 0) return "already-told"
+      return {
+        title: t("notify.briefingTitle", { count }),
+        body: t("notify.briefingBody"),
+        href: briefingHref(reportId),
+        dedupeKey: `radar-report:actionable:${reportId}`,
+        sourceRef: { kind: "radar-report", id: reportId },
+      }
+    },
+    targets
+  )
 }
 
 /** Say that the schedule found nothing left open and stopped, as the person asked it to. */
 export function sendAllClearNotice(
   executionId: string,
-  taskId: string
+  taskId: string,
+  targets?: BriefingChannels
 ): Promise<TaskExecutionDeliverySummary> {
-  return sendNotice(taskId, async (t) => ({
-    title: t("notify.allClearTitle"),
-    body: t("notify.allClearBody"),
-    href: settingsHref("radar"),
-    dedupeKey: `radar-report:all-clear:${executionId}`,
-    sourceRef: { kind: "scheduled-task", id: taskId },
-  }))
+  return sendNotice(
+    taskId,
+    async (t) => ({
+      title: t("notify.allClearTitle"),
+      body: t("notify.allClearBody"),
+      href: settingsHref("radar"),
+      dedupeKey: `radar-report:all-clear:${executionId}`,
+      sourceRef: { kind: "scheduled-task", id: taskId },
+    }),
+    targets
+  )
 }

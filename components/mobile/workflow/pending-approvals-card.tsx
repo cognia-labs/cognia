@@ -177,7 +177,14 @@ export function PendingApprovalsCard({
               {isLinked(a) ? <Badge variant="secondary">{t("linked")}</Badge> : null}
               <p className="text-sm font-medium leading-tight">{a.title}</p>
               {a.message ? (
-                <p className="text-xs text-muted-foreground line-clamp-3">{a.message}</p>
+                <div
+                  role="region"
+                  aria-label={a.title}
+                  tabIndex={0}
+                  className="max-h-[min(50dvh,32rem)] min-w-0 select-text overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-muted/40 p-2 font-mono text-xs leading-relaxed focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {a.message}
+                </div>
               ) : null}
               <div className="flex gap-2 pt-0.5">
                 <Button

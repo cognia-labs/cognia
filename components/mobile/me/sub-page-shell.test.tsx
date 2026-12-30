@@ -20,6 +20,18 @@ describe("<SubPageShell />", () => {
     replaceMock.mockReset()
   })
 
+  it("excludes a covered page from interaction until its detail view closes", () => {
+    const shell = (covered: boolean) => (
+      <SubPageShell title="Scheduler" backAria="Back" inert={covered}>
+        <button type="button">Open</button>
+      </SubPageShell>
+    )
+    const { rerender } = render(shell(true))
+    expect(screen.getByRole("main")).toHaveAttribute("inert")
+    rerender(shell(false))
+    expect(screen.getByRole("main")).not.toHaveAttribute("inert")
+  })
+
   it("does not mark itself a settings panel by default", () => {
     // Most /me pages are bespoke phone screens whose grouped rounded rows are
     // the iOS convention on purpose. Flattening those would be a downgrade.

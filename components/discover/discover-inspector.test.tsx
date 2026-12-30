@@ -2,8 +2,14 @@
  * @jest-environment jsdom
  */
 
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
+import zh from "@/i18n/messages/zh-CN.json"
+import starter from "@/plugins/anthropic-skills/plugin.json"
 
 import type { Character, Skill, Team } from "@cognia/agent-config-types"
 import type { PluginRow } from "@/lib/db/plugin-types"
@@ -22,8 +28,21 @@ jest.mock("@/lib/workflow/remote/host-writes", () => ({
   createAuthoredWorkflow: (...args: unknown[]) => mockCreateWorkflow(...args),
 }))
 
+let mockLocale = "en"
+let mockMirrored = false
 jest.mock("next-intl", () => ({
-  useTranslations: () => {
+  useTranslations: (namespace: string) => {
+    if (mockLocale === "zh-CN") {
+      return (key: string, values: Record<string, string> = {}) => {
+        const text = `${namespace}.${key}`
+          .split(".")
+          .reduce<unknown>((value, part) => (value as Record<string, unknown>)?.[part], zh)
+        return typeof text === "string"
+          ? text.replace(/\{(\w+)\}/g, (_, name: string) => values[name] ?? name)
+          : key
+      }
+    }
+
     const t = (key: string, vars?: Record<string, unknown>) => {
       if (vars && Object.keys(vars).length > 0) return key + ":" + JSON.stringify(vars)
       return key
@@ -31,7 +50,7 @@ jest.mock("next-intl", () => ({
     // `characterChatTitle` asks the bundle whether `chatTitle` exists.
     return Object.assign(t, { has: () => true })
   },
-  useLocale: () => "en",
+  useLocale: () => mockLocale,
 }))
 
 jest.mock("next/link", () => ({
@@ -83,6 +102,7 @@ const setPluginEnabledForHostMock = jest.fn(
   ): Promise<{ ok: boolean; queued: boolean; error?: string }> => ({ ok: true, queued: false })
 )
 jest.mock("@/lib/plugin/core/set-plugin-enabled-for-host", () => ({
+  isMirroredPluginClient: () => mockMirrored,
   setPluginEnabledForHost: (id: string, enabled: boolean) =>
     setPluginEnabledForHostMock(id, enabled),
 }))
@@ -97,6 +117,7 @@ jest.mock("@/lib/db/mobile-outbound-queue", () => ({
 const pluginUpdateMock = jest.fn().mockResolvedValue(undefined)
 const mcpUpdateMock = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/db/schema", () => ({
+  onActiveDatabaseChange: () => () => {},
   getDb: () => ({
     plugins: { update: (id: string, patch: unknown) => pluginUpdateMock(id, patch) },
     mcpServers: { update: (id: string, patch: unknown) => mcpUpdateMock(id, patch) },
@@ -424,6 +445,28 @@ describe("<DiscoverInspector />", () => {
   // (the row said "enabled" over a runtime that never started) and queued a
   // job for a host that is this process. Routing decisions belong to
   // `setPluginEnabledForHost`, which is what this asserts.
+  it("refuses an unsupported plugin before changing its intent", () => {
+    const data = {
+      ...plugin,
+      enabled: false,
+      manifest: {
+        id: plugin.id,
+        type: "frontend",
+        runtimeCompatibility: { browser: { availability: "blocked" } },
+      },
+    }
+    render(
+      <DiscoverInspector
+        category="plugins"
+        itemId={plugin.id}
+        items={[{ ...pluginItem, kind: "plugin", data }]}
+        onClose={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("discover-inspector-plugin-toggle")).toBeDisabled()
+    expect(setPluginEnabledForHostMock).not.toHaveBeenCalled()
+  })
+
   it("delegates a plugin toggle to the host-aware seam", async () => {
     const user = userEvent.setup()
     render(
@@ -659,6 +702,21 @@ describe("<DiscoverInspector />", () => {
   })
 
   // ── Phase 4 — plugin marketplace wiring ────────────────────────────────
+
+  it("does not subscribe to the plugin table again for the marketplace button", () => {
+    mockLiveQuery.mockClear()
+    render(
+      <DiscoverInspector
+        category="plugins"
+        itemId={null}
+        items={[]}
+        installedPluginIds={new Set(["filtered-out"])}
+        onClose={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("discover-marketplace-trigger")).toBeInTheDocument()
+    expect(mockLiveQuery).not.toHaveBeenCalled()
+  })
 
   it("renders the Browse marketplace CTA in the plugins empty state", () => {
     render(<DiscoverInspector category="plugins" itemId={null} items={[]} onClose={jest.fn()} />)
@@ -1079,5 +1137,121 @@ describe("DiscoverInspector — connection planes", () => {
       "href",
       "/integrations"
     )
+  })
+})
+
+describe("localized Discover plugin feedback", () => {
+  beforeEach(() => {
+    mockLocale = "zh-CN"
+  })
+
+  afterEach(() => {
+    mockLocale = "en"
+    mockMirrored = false
+    __resetRuntimeSnapshotForTesting()
+  })
+
+  function showPlugin(manifest: Record<string, unknown>) {
+    const data = { ...plugin, source: "builtin" as const, enabled: false, manifest }
+    render(
+      <DiscoverInspector
+        category="plugins"
+        itemId={data.id}
+        items={[{ kind: "plugin", id: data.id, data }]}
+        onClose={jest.fn()}
+      />
+    )
+    return screen.getByRole("switch", { name: "切换 Demo plugin" })
+  }
+
+  it("names the bundled source with the localized plugin label", () => {
+    showPlugin({ id: "demo", runtimeCompatibility: { browser: { availability: "supported" } } })
+    expect(screen.getByText(zh.plugins.source.builtin)).toBeVisible()
+    expect(screen.queryByText("builtin")).toBeNull()
+  })
+
+  it("uses the translated title in the switch, failure and uninstall confirmation", async () => {
+    const user = userEvent.setup()
+    const data = { ...plugin, id: starter.id, name: starter.name, manifest: starter }
+    const view = () => (
+      <DiscoverInspector
+        category="plugins"
+        itemId={data.id}
+        items={[{ kind: "plugin", id: data.id, data }]}
+        onClose={jest.fn()}
+      />
+    )
+    const { rerender } = render(view())
+    const name = "入门技能"
+    expect(screen.getByRole("heading", { name })).toBeVisible()
+    setPluginEnabledForHostMock.mockResolvedValueOnce({ ok: false, queued: false })
+    await user.click(screen.getByRole("switch", { name: "切换 入门技能" }))
+    expect(setPluginEnabledForHostMock).toHaveBeenCalledWith(starter.id, false)
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      zh.plugins.lifecycleFeedback.disableFailed.replace("{name}", name)
+    )
+    await user.click(screen.getByRole("button", { name: zh.discover.marketplace.uninstall }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent(zh.plugins.delete.body.replace("{name}", name))
+    await user.click(within(dialog).getByRole("button", { name: zh.plugins.delete.confirm }))
+    expect(marketUninstallMock).toHaveBeenCalledWith(starter.id)
+    expect(toastSuccessMock).toHaveBeenCalledWith(
+      zh.discover.marketplace.uninstallSuccess.replace("{name}", name)
+    )
+    mockLocale = "en"
+    rerender(view())
+    expect(screen.getByRole("heading", { name: starter.name })).toBeVisible()
+    expect(screen.getByRole("switch", { name: /Starter Skills/ })).toBeChecked()
+  })
+
+  it("explains the standalone Feishu Calendar requirement in Chinese", () => {
+    const reason = "confidential-exchange-unavailable"
+    const toggle = showPlugin({
+      id: "feishu-calendar",
+      type: "frontend",
+      runtimeCompatibility: { browser: { availability: "blocked", reason } },
+    })
+    expect(toggle).toBeDisabled()
+    expect(screen.getByText(zh.plugins.auth.runtimeSupport.reasons[reason])).toBeVisible()
+    expect(screen.queryByText(reason)).toBeNull()
+  })
+
+  it("identifies the paired server when the PDF plugin requires graphics", () => {
+    mockMirrored = true
+    setRuntimeSnapshot({
+      target: { id: "paired", kind: "companion", platform: "web" } as never,
+      vaultState: "unlocked",
+      connectionState: "online",
+      host: { compatible: true, operations: [], platform: "headless" },
+    })
+    const reason = "PDF.js processing and preview require a browser Worker and UI shell."
+    const toggle = showPlugin({
+      id: "cognia-pdf",
+      type: "frontend",
+      runtimeCompatibility: {
+        browser: { availability: "supported" },
+        headless: { availability: "blocked", reason },
+      },
+    })
+    expect(toggle).toBeDisabled()
+    expect(screen.getByText(zh.plugins.compatibility.blockedOnHost.headless)).toBeVisible()
+    expect(screen.queryByText(reason)).toBeNull()
+    expect(screen.queryByText(zh.plugins.lifecycleFeedback.enableBlocked)).toBeNull()
+  })
+
+  it("reports an uninstalled mirror row in Chinese", async () => {
+    mockMirrored = true
+    setPluginEnabledForHostMock.mockResolvedValueOnce({
+      ok: false,
+      queued: true,
+      error: "plugin_not_installed",
+    })
+    const user = userEvent.setup()
+    const toggle = showPlugin({
+      id: "demo",
+      runtimeCompatibility: { tauri: { availability: "supported" } },
+    })
+    await user.click(toggle)
+    expect(toastErrorMock).toHaveBeenCalledWith(zh.plugins.errors.codes.notFound)
   })
 })

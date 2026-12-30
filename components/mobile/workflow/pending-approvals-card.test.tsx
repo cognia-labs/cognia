@@ -95,6 +95,17 @@ describe("<PendingApprovalsCard />", () => {
     expect(container.querySelector("[data-testid=pending-approvals-card]")).toBeNull()
   })
 
+  it("shows the entire message in a keyboard-scrollable region before a decision", async () => {
+    const message = "diff --git a/example b/example\n  original\n".repeat(4000) + "END OF DIFF"
+    mockCall.mockResolvedValue({ approvals: [{ ...approval, message }] })
+    render(<PendingApprovalsCard />)
+    await screen.findByText(approval.title)
+    const review = screen.queryByRole("region", { name: approval.title })
+    expect(review).toHaveAttribute("tabindex", "0")
+    expect(review).toHaveClass("overflow-auto", "whitespace-pre-wrap")
+    expect(review?.textContent).toBe(message)
+  })
+
   it("lists pending approvals with title and message", async () => {
     render(<PendingApprovalsCard />)
     expect(await screen.findByText("Deploy v2?")).toBeInTheDocument()

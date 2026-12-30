@@ -67,6 +67,36 @@ beforeEach(() => {
 })
 
 describe("useHeldPluginCatalogs", () => {
+  it("unsubscribes from the source store when global search closes", async () => {
+    const original = usePluginCatalogStore.subscribe
+    const removed = jest.fn()
+    const subscribe = jest
+      .spyOn(usePluginCatalogStore, "subscribe")
+      .mockImplementation((listener) => {
+        const unsubscribe = original(listener)
+        return () => {
+          removed()
+          unsubscribe()
+        }
+      })
+    try {
+      const { rerender, unmount } = renderHook((active) => useHeldPluginCatalogs(active), {
+        initialProps: false,
+      })
+      await act(async () => {})
+      expect(subscribe).not.toHaveBeenCalled()
+      rerender(true)
+      await act(async () => {})
+      expect(subscribe).toHaveBeenCalledTimes(1)
+      rerender(false)
+      await act(async () => {})
+      expect(removed).toHaveBeenCalledTimes(1)
+      unmount()
+    } finally {
+      subscribe.mockRestore()
+    }
+  })
+
   it("reads nothing while idle", async () => {
     const { result } = renderHook(() => useHeldPluginCatalogs(false))
     await act(async () => {})
@@ -107,7 +137,7 @@ describe("useHeldPluginCatalogs", () => {
       ["acme/unread", "acme/unread", false, undefined],
       ["acme/failed-before", "acme/failed-before", false, "GitHub API 500"],
     ])
-    expect([...result.current.installedIds]).toEqual(["pdf"])
+    expect(listPlugins).not.toHaveBeenCalled()
     expect(fetchAllSourceEntries).not.toHaveBeenCalled()
   })
 

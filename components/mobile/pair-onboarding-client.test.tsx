@@ -70,8 +70,10 @@ let runtimeContextMock: { accountId: string; targetId: string } | null = {
   accountId: "local_acct_a",
   targetId: "host-old",
 }
+let runtimeRevisionMock = 0
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
   getActiveRuntimeTargetContext: () => runtimeContextMock,
+  getRuntimeTargetContextRevision: () => runtimeRevisionMock,
 }))
 let activeAccountIdMock: string | null = "local_acct_a"
 jest.mock("@/stores/account/account-store", () => ({
@@ -415,7 +417,10 @@ describe("<PairOnboardingClient /> — coordinator", () => {
       await user.click(screen.getByTestId("pair-submit"))
       await waitFor(() => expect(mockRegisterPairPayload).toHaveBeenCalled())
       if (source === "account") activeAccountIdMock = "local_acct_b"
-      else runtimeContextMock = { accountId: "local_acct_b", targetId: "host-new" }
+      else {
+        runtimeContextMock = { accountId: "local_acct_b", targetId: "host-new" }
+        runtimeRevisionMock++
+      }
       await act(async () => finish())
       expect(mockPairAndActivate).not.toHaveBeenCalled()
       expect(await screen.findByTestId("pair-error-start-over")).toBeVisible()

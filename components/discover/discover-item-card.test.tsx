@@ -10,6 +10,7 @@ import type { Character, Skill, Team } from "@cognia/agent-config-types"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import type { TwinDraft } from "@cognia/plugin-contract/types/twin/index"
 import type { DiscoverItem } from "@/hooks/discover/use-discover-query"
+import starter from "@/plugins/anthropic-skills/plugin.json"
 
 jest.mock("@/hooks/use-host-profile", () => ({ useHostProfile: jest.fn(() => "desktop") }))
 
@@ -17,6 +18,7 @@ import { useHostProfile } from "@/hooks/use-host-profile"
 import { DiscoverItemCard } from "./discover-item-card"
 
 const hostProfileMock = useHostProfile as jest.Mock
+let mockLocale = "en"
 
 jest.mock("next-intl", () => ({
   // Most assertions read on the raw i18n key — keep that behavior, but
@@ -28,7 +30,7 @@ jest.mock("next-intl", () => ({
     }
     return key
   },
-  useLocale: () => "en",
+  useLocale: () => mockLocale,
 }))
 
 const mkCharacter = (
@@ -73,7 +75,12 @@ const mkSkill = (
   data: { id, name, content: "", status } as unknown as Skill,
 })
 
-const mkPlugin = (id: string, name: string, enabled = true): DiscoverItem => ({
+const mkPlugin = (
+  id: string,
+  name: string,
+  enabled = true,
+  lifecycle?: PluginRow["lifecycle"]
+): Extract<DiscoverItem, { kind: "plugin" }> => ({
   kind: "plugin",
   id,
   data: {
@@ -84,6 +91,7 @@ const mkPlugin = (id: string, name: string, enabled = true): DiscoverItem => ({
     source: "builtin",
     type: "frontend",
     enabled,
+    lifecycle,
     capabilities: [],
     path: "",
     manifest: {},
@@ -162,6 +170,41 @@ describe("<DiscoverItemCard />", () => {
   it("renders the version line for plugins", () => {
     render(<DiscoverItemCard item={mkPlugin("p1", "Demo")} selected={false} onSelect={jest.fn()} />)
     expect(screen.getByText("v2.0.0")).toBeInTheDocument()
+  })
+
+  it("updates the plugin card title when the locale changes", () => {
+    const item = mkPlugin(starter.id, starter.name)
+    item.data.manifest = starter
+    const view = () => <DiscoverItemCard item={item} selected={false} onSelect={jest.fn()} />
+    const { rerender } = render(view())
+    expect(screen.getByText(starter.name)).toBeVisible()
+    mockLocale = "zh-CN"
+    rerender(view())
+    mockLocale = "en"
+    expect(screen.getByRole("button", { name: /入门技能/ })).toBeVisible()
+    expect(screen.queryByText(starter.name)).toBeNull()
+  })
+
+  it("shows the disabled badge only after an automatic service wait is switched off", () => {
+    const waiting = mkPlugin("p1", "Demo", false, {
+      intent: "auto",
+      actual: "waiting",
+      revision: 2,
+      updatedAt: 1,
+    })
+    const { rerender } = render(
+      <DiscoverItemCard item={waiting} selected={false} onSelect={jest.fn()} />
+    )
+    expect(screen.getByText("Demo")).toBeVisible()
+    expect(screen.queryByText("inspector.disable")).not.toBeInTheDocument()
+    const off = mkPlugin("p1", "Demo", false, {
+      intent: "disabled",
+      actual: "inactive",
+      revision: 3,
+      updatedAt: 2,
+    })
+    rerender(<DiscoverItemCard item={off} selected={false} onSelect={jest.fn()} />)
+    expect(screen.getByText("inspector.disable")).toBeVisible()
   })
 
   it("renders the rationale for twin drafts", () => {

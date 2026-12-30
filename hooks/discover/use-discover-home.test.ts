@@ -21,7 +21,6 @@ jest.mock("@/hooks/discover/use-discover-query", () => ({
 }))
 const noCatalogs: HeldPluginCatalogs = {
   catalogs: [],
-  installedIds: new Set(),
   loading: false,
   error: null,
   readMissing: jest.fn(async () => {}),
@@ -73,6 +72,14 @@ beforeEach(() => {
 })
 
 describe("useDiscoverHome without a query", () => {
+  it("leaves categories and source catalogs idle while another tab owns search", () => {
+    const { result } = renderHook(() => useDiscoverHome("reader", false))
+    expect(new Set(readViews)).toEqual(new Set(["foryou"]))
+    expect(heldActive).not.toContain(true)
+    expect(result.current.search).toBeNull()
+    expect(result.current.items).toEqual([])
+  })
+
   it("builds non-empty sections with group + total", () => {
     queryData.characters = items(character("c1"), character("c2"))
     queryData.workflowTemplates = items(workflowTemplate("w1"))
@@ -175,9 +182,9 @@ describe("useDiscoverHome with a query", () => {
   })
 
   it("groups what the saved sources list under each source", () => {
+    queryData.plugins = { ...EMPTY_READ, installedPluginIds: new Set(["acme.pdf"]) }
     held = {
       ...noCatalogs,
-      installedIds: new Set(["acme.pdf"]),
       catalogs: [
         source("acme/hub", {
           catalog: {

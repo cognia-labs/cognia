@@ -100,6 +100,41 @@ describe("GlancePluginModuleRegistry", () => {
   })
 
   describe("visibility", () => {
+    it("only enters visibility after declaration, including re-enable in the same layout", () => {
+      const id = "plugin:p:focus" as const
+      registry.setOnScreen("tray", [id])
+      registry.setOnScreen("phone", [id])
+      const seen: boolean[] = []
+      const subscribe = () =>
+        registry.onVisibilityChange(id, (visible) => {
+          if (visible) registry.update("p", "focus", { summary: "ready" })
+          seen.push(visible)
+        })
+      subscribe()
+      expect(seen).toEqual([false])
+      registry.register("p", { id: "focus", title: "Focus" })
+      registry.register("p", { id: "focus", title: "Re-declared" })
+      expect(registry.dataOf(id)?.data.summary).toBe("ready")
+      expect(seen).toEqual([false, true])
+      registry.setOnScreen("tray", null)
+      registry.unregisterAllByPlugin("p")
+      subscribe()
+      registry.register("p", { id: "focus", title: "Focus" })
+      registry.setOnScreen("phone", null)
+      expect(seen).toEqual([false, true, false, true, false])
+    })
+
+    it("does not deliver layout changes to pending or withdrawn subscriptions", () => {
+      const id = "plugin:p:focus" as const
+      const handler = jest.fn()
+      registry.onVisibilityChange(id, handler)
+      registry.setOnScreen("phone", [id])
+      registry.unregisterAllByPlugin("p")
+      registry.register("p", { id: "focus", title: "Focus" })
+      registry.setOnScreen("phone", null)
+      expect(handler.mock.calls).toEqual([[false]])
+    })
+
     it("tells a plugin at once, then on every flip across builds", () => {
       const id = registry.register("p", { id: "m", title: "M" })
       const handler = jest.fn()

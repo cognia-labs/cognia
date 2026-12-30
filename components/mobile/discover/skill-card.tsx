@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useId, useState } from "react"
 import { SparklesIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 
@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import {
+  Item,
   ItemActions,
   ItemContent,
   ItemDescription,
@@ -33,58 +34,60 @@ export interface SkillCardProps {
 export function SkillCard({ skill, onToggle, className }: SkillCardProps) {
   const t = useTranslations("discover")
   const tSkills = useTranslations("mobile.skills")
+  const nameId = useId()
   const [open, setOpen] = useState(false)
   const enabled = skill.status !== "disabled"
 
   return (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        onClick={() => setOpen(true)}
-        aria-label={tSkills("openSheet", { name: skill.name })}
-        className={cn(
-          "h-auto w-full items-start justify-start gap-3 rounded-md border border-transparent bg-card shadow-(--card-shadow) p-3 text-left font-normal whitespace-normal",
-          "active:bg-muted/50 transition-colors",
-          className
-        )}
-        data-testid={`skill-card-${skill.id}`}
-        data-enabled={enabled ? "true" : "false"}
+    <Item
+      className={cn(
+        "relative w-full flex-nowrap items-start gap-3 bg-card p-3 shadow-(--card-shadow) hover:bg-accent active:bg-muted/50",
+        className
+      )}
+    >
+      <ItemMedia
+        variant="icon"
+        className={cn(enabled ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground")}
       >
-        <ItemMedia
-          variant="icon"
-          className={cn(enabled ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground")}
-        >
-          <SparklesIcon className="size-5" />
-        </ItemMedia>
-        <ItemContent>
-          <ItemTitle className="flex items-center gap-2">
-            <span className="truncate">{skill.name}</span>
-            {skill.isBuiltIn ? (
-              <Badge variant="outline" className="text-[10px]">
-                {t("builtInBadge")}
-              </Badge>
-            ) : null}
-          </ItemTitle>
-          {skill.description ? (
-            <ItemDescription className="line-clamp-2">{skill.description}</ItemDescription>
+        <SparklesIcon className="size-5" />
+      </ItemMedia>
+      <ItemContent className="min-w-0">
+        <ItemTitle className="max-w-full">
+          <MobileSkillSheet skill={skill} open={open} onOpenChange={setOpen}>
+            <Button
+              type="button"
+              variant="ghost"
+              aria-label={tSkills("openSheet", { name: skill.name })}
+              className="h-auto min-w-0 shrink p-0 text-left whitespace-normal after:absolute after:inset-0 active:not-disabled:scale-none"
+              data-testid={`skill-card-${skill.id}`}
+              data-enabled={enabled ? "true" : "false"}
+            >
+              <span id={nameId} className="truncate">
+                {skill.name}
+              </span>
+            </Button>
+          </MobileSkillSheet>
+          {skill.isBuiltIn ? (
+            <Badge variant="outline" className="text-[10px]">
+              {t("builtInBadge")}
+            </Badge>
           ) : null}
-        </ItemContent>
-        <ItemActions
-          onClick={(e) => e.stopPropagation()}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <Switch
-            checked={enabled}
-            onCheckedChange={(v) => {
-              if (onToggle) onToggle(skill)
-              else void setSkillStatus(skill.id, v ? "enabled" : "disabled")
-            }}
-            aria-label={tSkills("toggleEnabled")}
-          />
-        </ItemActions>
-      </Button>
-      <MobileSkillSheet skill={skill} open={open} onOpenChange={setOpen} />
-    </>
+        </ItemTitle>
+        {skill.description ? (
+          <ItemDescription className="line-clamp-2">{skill.description}</ItemDescription>
+        ) : null}
+      </ItemContent>
+      <ItemActions className="relative" onPointerDown={(e) => e.stopPropagation()}>
+        <Switch
+          checked={enabled}
+          onCheckedChange={(v) => {
+            if (onToggle) onToggle(skill)
+            else void setSkillStatus(skill.id, v ? "enabled" : "disabled")
+          }}
+          aria-label={tSkills("toggleEnabled")}
+          aria-describedby={nameId}
+        />
+      </ItemActions>
+    </Item>
   )
 }

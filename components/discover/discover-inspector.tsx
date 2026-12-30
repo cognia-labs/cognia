@@ -38,6 +38,7 @@ import { PluginMarketplaceSheet } from "@/components/discover/plugin-marketplace
 import { SkillMarketplaceSheet } from "@/components/discover/skill-marketplace-sheet"
 import { TwinProfileCard } from "@/components/discover/twin-profile-card"
 import { DiscoverShareButton } from "@/components/discover/discover-share-button"
+import { PluginSourceBadge } from "@/components/plugins/plugin-source-badge"
 import { useShellNav } from "@/components/shell/use-shell-nav"
 import {
   AlertDialog,
@@ -54,6 +55,10 @@ import { Button } from "@/components/ui/button"
 import { SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { Switch } from "@/components/ui/switch"
 import { useDiscoverFavorites } from "@/hooks/discover/use-discover-favorites"
+import {
+  localizePluginText,
+  useLocalizedPluginText,
+} from "@/hooks/plugins/use-localized-plugin-text"
 import { usePluginMarketplace } from "@/hooks/plugins/use-plugin-marketplace"
 import { usePlatform } from "@/hooks/use-platform"
 import type {
@@ -78,9 +83,11 @@ import { getTemplateWarnings } from "@/lib/plugin/registries/agent-team-template
 import { listAdapterInstancesByType } from "@/lib/db/adapter-instances"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { enqueue } from "@/lib/db/mobile-outbound-queue"
-import { listPlugins } from "@/lib/db/plugins"
 import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import { getDb } from "@/lib/db/schema"
+import { usePluginEnableGate } from "@/hooks/plugins/use-plugin-enable-gate"
+import { usePluginErrorMessage } from "@/hooks/plugins/use-plugin-error-message"
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { setPluginEnabledForHost } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 import { setSkillStatus } from "@/lib/db/skills"
@@ -98,6 +105,7 @@ export interface DiscoverInspectorProps {
   category: DiscoverView
   itemId: string | null
   items: readonly DiscoverItem[]
+  installedPluginIds?: ReadonlySet<string>
   /** How many things the page lists, when `items` is not all of them. */
   count?: number
   onClose: () => void
@@ -115,6 +123,7 @@ export function DiscoverInspector({
   itemId,
   items,
   count = items.length,
+  installedPluginIds,
   onClose,
   className,
   presentation = "panel",
@@ -135,7 +144,9 @@ export function DiscoverInspector({
         </header>
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
           <span>{t("inspector.empty")}</span>
-          {category === "plugins" ? <PluginMarketplaceCta /> : null}
+          {category === "plugins" ? (
+            <PluginMarketplaceSheet installedIds={installedPluginIds ?? new Set()} />
+          ) : null}
           {category === "skills" ? <SkillMarketplaceSheet /> : null}
         </div>
       </section>
@@ -454,13 +465,31 @@ function PluginInspector({ plugin }: { plugin: PluginRow }) {
   const platform = usePlatform()
   const isMobile = platform === "mobile"
   const market = usePluginMarketplace()
+  const gate = usePluginEnableGate(plugin)
+  const describe = usePluginErrorMessage()
+  const checked = isPluginSwitchOn(plugin)
+  const tPlugin = useTranslations("plugins.lifecycleFeedback")
+  const name = useLocalizedPluginText(plugin).name.trim() || plugin.id
   // Routed through the shared seam rather than writing Dexie + enqueueing
   // here. This surface used to enqueue unconditionally, which on desktop
   // meant the row said "enabled" over a runtime the manager never started,
   // and queued a job for a host that is this process.
   const onToggle = async (next: boolean) => {
     const result = await setPluginEnabledForHost(plugin.id, next)
-    if (!result.ok && result.error) toast.error(result.error)
+    if (!result.ok) {
+      toast.error(
+        result.error
+          ? describe(result.error)
+          : tPlugin(next ? "enableFailed" : "disableFailed", { name })
+      )
+    } else if (result.queued)
+      toast.message(tPlugin(next ? "enableQueued" : "disableQueued", { name }), {
+        description: tPlugin("queuedHint"),
+      })
+    else if (result.waitingForService)
+      toast.warning(tPlugin("waitingForService", { name }), {
+        description: tPlugin("waitingForServiceHint"),
+      })
   }
   // Uninstall is destructive (files, tools, scheduled jobs), so it asks first
   // with the same copy as the plugin panel's confirmation.
@@ -469,7 +498,7 @@ function PluginInspector({ plugin }: { plugin: PluginRow }) {
   const onUninstall = async () => {
     try {
       await market.uninstall(plugin.id)
-      toast.success(t("marketplace.uninstallSuccess", { name: plugin.name || plugin.id }))
+      toast.success(t("marketplace.uninstallSuccess", { name }))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
@@ -482,20 +511,29 @@ function PluginInspector({ plugin }: { plugin: PluginRow }) {
   return (
     <>
       <div className="flex flex-wrap gap-2">
+        <Badge variant="outline">{tPlugin(gate.runsOnHost ? "controlHost" : "controlLocal")}</Badge>
+        {checked && plugin.lifecycle?.intent === "auto" ? (
+          <Badge variant="secondary">{tPlugin("automatic")}</Badge>
+        ) : null}
         {plugin.version ? <Badge variant="outline">v{plugin.version}</Badge> : null}
-        {plugin.source ? <Badge variant="secondary">{plugin.source}</Badge> : null}
+        {plugin.source ? <PluginSourceBadge source={plugin.source} /> : null}
       </div>
       <label className="flex items-center justify-between gap-2 rounded-md border border-transparent bg-card shadow-(--card-shadow) px-3 py-2">
-        <span className="text-sm">
-          {t(plugin.enabled ? "inspector.enable" : "inspector.disable")}
-        </span>
+        <span className="text-sm">{t(checked ? "inspector.enable" : "inspector.disable")}</span>
         <Switch
-          checked={plugin.enabled}
+          checked={checked}
+          disabled={!checked && gate.blocked}
           onCheckedChange={(v) => void onToggle(v)}
-          aria-label={t(plugin.enabled ? "inspector.disable" : "inspector.enable")}
+          aria-label={tPlugin("toggleAria", { name })}
           data-testid="discover-inspector-plugin-toggle"
         />
       </label>
+      {gate.blocked && !checked ? (
+        <p className="text-xs text-muted-foreground">{gate.explanation}</p>
+      ) : null}
+      {checked && plugin.lifecycle?.actual === "waiting" ? (
+        <p className="text-xs text-muted-foreground">{tPlugin("waitingForServiceHint")}</p>
+      ) : null}
       {allowUninstall ? (
         <Button
           type="button"
@@ -514,9 +552,7 @@ function PluginInspector({ plugin }: { plugin: PluginRow }) {
           <AlertDialogHeader>
             <AlertDialogTitle>{tDelete("title")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {tDelete(isMirroredPluginClient() ? "bodyOnHost" : "body", {
-                name: plugin.name || plugin.id,
-              })}
+              {tDelete(isMirroredPluginClient() ? "bodyOnHost" : "body", { name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -538,17 +574,6 @@ function PluginInspector({ plugin }: { plugin: PluginRow }) {
       </AlertDialog>
     </>
   )
-}
-
-/**
- * "Browse marketplace" CTA rendered in the empty-state inspector when the
- * user lands on the plugins category without selecting a row. Reads the
- * installed plugin set so the sheet can hide already-installed entries.
- */
-function PluginMarketplaceCta() {
-  const installedRows = useLiveQuery<readonly PluginRow[]>(() => listPlugins(), []) ?? []
-  const installedIds = new Set(installedRows.map((r) => r.id))
-  return <PluginMarketplaceSheet installedIds={installedIds} />
 }
 
 function TwinSourceInspector({ source }: { source: TwinSource }) {
@@ -632,7 +657,7 @@ function displayName(
     case "skill":
       return item.data.name
     case "plugin":
-      return item.data.name || item.data.id
+      return localizePluginText(item.data, locale).name.trim() || item.data.id
     case "mcpServer":
       return item.data.name
     case "connector":

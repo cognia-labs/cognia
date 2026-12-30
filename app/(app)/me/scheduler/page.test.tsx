@@ -6,7 +6,11 @@
  * confirmed delete for every kind, and the composer draft hand-off.
  */
 
-import { act, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, within, waitFor } from "@testing-library/react"
+import {
+  askForHostApproval,
+  canAskForHostApproval,
+} from "@/lib/plugin/lifecycle/host-approval-prompt"
 import type { UnifiedScheduledItem } from "@/types/scheduler/unified"
 import type { UnifiedExecutionRun } from "@/types/scheduler/unified-runs"
 
@@ -22,6 +26,8 @@ jest.mock("next/navigation", () => ({
 let compactValue = true
 jest.mock("@/hooks/ui/use-compact-layout", () => ({ useCompactLayout: () => compactValue }))
 
+const skipMock = jest.fn(async () => null)
+const rescheduleMock = jest.fn(async () => null)
 const createTaskMock = jest.fn(async () => ({ id: "new", name: "New" }))
 const updateTaskMock = jest.fn(async () => undefined)
 const pauseTaskMock = jest.fn(async () => undefined)
@@ -32,7 +38,11 @@ const selectTaskMock = jest.fn()
 const refreshMock = jest.fn(async () => undefined)
 const cancelExecutionMock = jest.fn(async () => ({ cancelled: true }))
 const loadMoreExecutionsMock = jest.fn()
-const cloneTaskMock = jest.fn(async () => ({ id: "copy", name: "Nightly (copy)", type: "chat" }))
+const cloneTaskMock = jest.fn(async () => ({
+  name: "Nightly (copy)",
+  type: "chat",
+  status: "paused",
+}))
 const backfillTaskMock = jest.fn(async () => ({
   total: 3,
   completed: 3,
@@ -45,13 +55,21 @@ const backfillTaskMock = jest.fn(async () => ({
 }))
 const refreshSystemMock = jest.fn(async () => undefined)
 
+const firstVersion = {
+  createdAt: new Date("2026-12-21T00:00:00Z"),
+  updatedAt: new Date("2026-12-22T00:00:00Z"),
+  definitionRevision: "first",
+  nextRunAt: new Date("2034-01-03T02:00:00Z"),
+  name: "Nightly",
+}
+let currentVersion = firstVersion
 const executionsRef: { current: unknown[] } = { current: [] }
 jest.mock("@/hooks/scheduler", () => ({
   useScheduler: () => ({
     tasks: [
       {
         id: "t1",
-        name: "Nightly",
+        ...currentVersion,
         type: "chat",
         status: "active",
         trigger: { type: "cron", cronExpression: "0 2 * * *" },
@@ -63,6 +81,8 @@ jest.mock("@/hooks/scheduler", () => ({
     isLoading: false,
     createTask: createTaskMock,
     updateTask: updateTaskMock,
+    skipNextOccurrence: skipMock,
+    rescheduleNextOccurrence: rescheduleMock,
     deleteTask: deleteTaskMock,
     pauseTask: pauseTaskMock,
     resumeTask: resumeTaskMock,
@@ -78,13 +98,25 @@ jest.mock("@/hooks/scheduler", () => ({
   useSystemScheduler: () => ({ tasks: [], pendingConfirmations: [], refresh: refreshSystemMock }),
 }))
 
+const refreshItemsMock = jest.fn()
+const refreshHistoryMock = jest.fn()
 let unifiedItemsRef: UnifiedScheduledItem[] = []
 jest.mock("@/hooks/scheduler/use-unified-items", () => ({
-  useUnifiedScheduledItems: () => ({ items: unifiedItemsRef, errors: {} }),
+  useUnifiedScheduledItems: () => ({
+    items: unifiedItemsRef,
+    errors: {},
+    updatedAt: { app: 1, plugin: 1, connector: 1, system: 1 },
+    refresh: refreshItemsMock,
+  }),
 }))
 let recentRunsRef: UnifiedExecutionRun[] = []
 jest.mock("@/hooks/scheduler/use-unified-recent-runs", () => ({
-  useUnifiedRecentRuns: () => ({ runs: recentRunsRef, isLoading: false }),
+  useUnifiedRecentRuns: () => ({
+    runs: recentRunsRef,
+    isLoading: false,
+    errors: {},
+    refresh: refreshHistoryMock,
+  }),
   toUnifiedFromTaskExecution: (exec: { id: string }) => ({
     unifiedId: `app:${exec.id}`,
     kind: "app",
@@ -125,22 +157,6 @@ jest.mock("@/components/mobile/run-approvals/run-approvals-card", () => ({
     <div data-testid="run-approvals-card-stub">{linkedId}</div>
   ),
 }))
-jest.mock("@/components/mobile/me/sub-page-shell", () => ({
-  SubPageShell: ({
-    children,
-    testid,
-    headerAccessory,
-  }: {
-    children: React.ReactNode
-    testid?: string
-    headerAccessory?: React.ReactNode
-  }) => (
-    <div data-testid={testid}>
-      {headerAccessory}
-      {children}
-    </div>
-  ),
-}))
 jest.mock("@/components/scheduler/scheduler-host-popover", () => ({
   SchedulerHostPopover: () => <div data-testid="host-popover" />,
   SchedulerHostStatusBadge: () => null,
@@ -160,15 +176,23 @@ jest.mock("@/components/scheduler/detail/item-detail", () => ({
     item,
     runs,
     hasMoreRuns,
+    runsLoading,
+    runsError,
+    onRetryRuns,
     actions,
   }: {
     item: { name: string }
     runs: unknown[]
     hasMoreRuns?: boolean
+    runsLoading?: boolean
+    runsError?: string
+    onRetryRuns?: () => void
     actions: {
       onDelete: (i: unknown) => void
       onPause: (i: unknown) => void
       onEdit?: () => void
+      onSkipNextOccurrence?: () => void
+      onRescheduleNextOccurrence?: () => void
       onDuplicate?: () => void
       onBackfill?: () => void
       onOpenDependencyGraph?: () => void
@@ -179,6 +203,7 @@ jest.mock("@/components/scheduler/detail/item-detail", () => ({
       data-testid="item-detail"
       data-runs={runs.length}
       data-more={String(hasMoreRuns)}
+      aria-busy={runsLoading}
       data-extras={[
         actions.onDuplicate ? "duplicate" : "",
         actions.onBackfill ? "backfill" : "",
@@ -189,17 +214,38 @@ jest.mock("@/components/scheduler/detail/item-detail", () => ({
         .join(",")}
     >
       {item.name}
+      {runsError ? <button onClick={onRetryRuns}>Retry runs</button> : null}
       <button data-testid="detail-delete" onClick={() => actions.onDelete(item)} />
       <button data-testid="detail-pause" onClick={() => actions.onPause(item)} />
-      <button data-testid="detail-edit" onClick={() => actions.onEdit?.()} />
+      <button data-testid="detail-edit" onClick={() => actions.onEdit?.()}>
+        Edit task
+      </button>
+      {actions.onSkipNextOccurrence && (
+        <button onClick={actions.onSkipNextOccurrence}>Skip next</button>
+      )}
+      {actions.onRescheduleNextOccurrence && (
+        <button onClick={actions.onRescheduleNextOccurrence}>Reschedule next</button>
+      )}
       <button data-testid="detail-duplicate" onClick={() => actions.onDuplicate?.()} />
       <button data-testid="detail-backfill" onClick={() => actions.onBackfill?.()} />
     </div>
   ),
 }))
 jest.mock("@/components/scheduler/run-detail-sheet", () => ({
-  RunDetailSheet: ({ open, run }: { open: boolean; run: { unifiedId: string } | null }) =>
-    open && run ? <div data-testid="run-sheet">{run.unifiedId}</div> : null,
+  RunDetailSheet: ({
+    open,
+    run,
+    runs,
+  }: {
+    open: boolean
+    run: UnifiedExecutionRun | null
+    runs: UnifiedExecutionRun[]
+  }) =>
+    open && run ? (
+      <div data-testid="run-sheet" data-navigation={runs.map((row) => row.unifiedId).join(",")}>
+        {run.unifiedId}
+      </div>
+    ) : null,
 }))
 jest.mock("@/components/scheduler", () => ({
   BackfillDialog: ({ open }: { open: boolean }) =>
@@ -213,6 +259,7 @@ jest.mock("@/components/scheduler", () => ({
     initialValues?: { name?: string }
   }) => (
     <button
+      aria-label="Save task"
       data-testid="task-form"
       data-name={initialValues?.name ?? ""}
       data-initial={JSON.stringify(initialValues ?? null)}
@@ -250,6 +297,16 @@ function item(
   name: string
 ): UnifiedScheduledItem {
   return {
+    ...(kind === "app"
+      ? {
+          actionTarget: {
+            expectedCreatedAt: currentVersion.createdAt.toISOString(),
+            expectedUpdatedAt: currentVersion.updatedAt.toISOString(),
+            expectedDefinitionRevision: currentVersion.definitionRevision,
+          },
+          nextRunAt: currentVersion.nextRunAt.getTime(),
+        }
+      : {}),
     unifiedId: `${kind}:${sourceId}`,
     kind,
     sourceId,
@@ -264,6 +321,7 @@ function item(
 beforeEach(() => {
   jest.clearAllMocks()
   compactValue = true
+  currentVersion = firstVersion
   searchParams = new URLSearchParams()
   unifiedItemsRef = [item("app", "t1", "Nightly"), item("workflow", "w1", "Deploy")]
   recentRunsRef = []
@@ -273,9 +331,24 @@ beforeEach(() => {
 })
 
 describe("MobileSchedulerPage", () => {
+  it("shows a paired scheduler approval and only retries on explicit confirmation", async () => {
+    render(<MobileSchedulerPage />)
+    expect(canAskForHostApproval()).toBe(true)
+    let answer!: ReturnType<typeof askForHostApproval>
+    act(() => {
+      answer = askForHostApproval({ code: "M123" })
+    })
+    const dialog = screen.getByRole("dialog", { name: "The Host is waiting for approval" })
+    expect(dialog).toHaveTextContent("M123")
+    fireEvent.click(within(dialog).getByRole("button", { name: "I approved it, continue" }))
+    await expect(answer).resolves.toBe("retry")
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
   it("bounces a wide layout to the desktop route", () => {
     compactValue = false
     render(<MobileSchedulerPage />)
+    expect(canAskForHostApproval()).toBe(false)
     expect(routerReplace).toHaveBeenCalledWith("/scheduler")
   })
 
@@ -305,6 +378,7 @@ describe("MobileSchedulerPage", () => {
     ).toBeTruthy()
     expect(screen.getByTestId("scheduler-list-row-app:t1")).toBeInTheDocument()
     expect(screen.getByTestId("scheduler-list-row-workflow:w1")).toBeInTheDocument()
+    expect(screen.getByRole("main")).not.toHaveAttribute("inert")
     expect(screen.getByTestId("mobile-scheduler-fab")).toBeInTheDocument()
     // The desktop's compact filter bar, not two rows of chips.
     expect(screen.getByTestId("scheduler-filter-bar")).toBeInTheDocument()
@@ -346,6 +420,8 @@ describe("MobileSchedulerPage", () => {
     })
     expect(refreshMock).toHaveBeenCalled()
     expect(refreshSystemMock).toHaveBeenCalled()
+    expect(refreshItemsMock).toHaveBeenCalled()
+    expect(refreshHistoryMock).toHaveBeenCalled()
   })
 
   it("offers an app task's duplicate, backfill and dependency graph, but not promotion", async () => {
@@ -359,7 +435,12 @@ describe("MobileSchedulerPage", () => {
       fireEvent.click(screen.getByTestId("detail-duplicate"))
     })
     expect(cloneTaskMock).toHaveBeenCalledWith("t1")
-    expect(routerReplace).toHaveBeenLastCalledWith("/me/scheduler?item=app%3Acopy")
+    expect(screen.getByTestId("task-form").dataset.name).toBe("Nightly (copy)")
+    expect(JSON.parse(screen.getByTestId("task-form").dataset.initial ?? "null")).toMatchObject({
+      status: "paused",
+    })
+    expect(createTaskMock).not.toHaveBeenCalled()
+    expect(routerReplace).not.toHaveBeenCalledWith("/me/scheduler?item=app%3Acopy")
   })
 
   it("saves an edit as the person's own (it is a new instruction for the task)", async () => {
@@ -373,7 +454,101 @@ describe("MobileSchedulerPage", () => {
     })
     expect(updateTaskMock).toHaveBeenCalledWith("t1", expect.objectContaining({ name: "x" }), {
       source: "user",
+      expectedCreatedAt: firstVersion.createdAt.toISOString(),
+      expectedUpdatedAt: firstVersion.updatedAt.toISOString(),
+      expectedDefinitionRevision: "first",
     })
+  })
+
+  it.each(["definition", "slot"])(
+    "rejects a phone editor when list and detail disagree on the %s",
+    (change) => {
+      searchParams = new URLSearchParams("item=app:t1")
+      currentVersion =
+        change === "definition"
+          ? { ...firstVersion, name: "Replacement", definitionRevision: "second" }
+          : { ...firstVersion, nextRunAt: new Date(firstVersion.nextRunAt.getTime() + 60_000) }
+      render(<MobileSchedulerPage />)
+      fireEvent.click(screen.getByRole("button", { name: "Edit task" }))
+      expect(screen.queryByRole("button", { name: "Save task" })).toBeNull()
+      expect(screen.queryByRole("button", { name: "Skip next" })).toBeNull()
+      expect(screen.queryByRole("button", { name: "Reschedule next" })).toBeNull()
+      expect(updateTaskMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it("T079 holds the reviewed slot in the phone reschedule dialog", async () => {
+    searchParams = new URLSearchParams("item=app:t1")
+    const view = render(<MobileSchedulerPage />)
+    fireEvent.click(screen.getByRole("button", { name: "Reschedule next" }))
+    const time = screen.getByLabelText("Time")
+    fireEvent.change(time, { target: { value: "14:15" } })
+    currentVersion = {
+      ...firstVersion,
+      definitionRevision: "second",
+      nextRunAt: new Date("2034-02-03T06:15:00Z"),
+    }
+    unifiedItemsRef = [item("app", "t1", "Replacement")]
+    view.rerender(<MobileSchedulerPage />)
+    expect(time).toHaveValue("14:15")
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reschedule" }))
+    })
+    const expected = new Date(firstVersion.nextRunAt)
+    expected.setHours(14, 15, 0, 0)
+    expect(rescheduleMock).toHaveBeenCalledWith("t1", expected, {
+      expectedCreatedAt: firstVersion.createdAt.toISOString(),
+      expectedUpdatedAt: firstVersion.updatedAt.toISOString(),
+      expectedDefinitionRevision: "first",
+      expectedNextRunAt: firstVersion.nextRunAt.toISOString(),
+    })
+  })
+
+  it("T055 keeps a phone editor bound to the task reviewed before a same-ID replacement", async () => {
+    unifiedItemsRef = [item("app", "t1", "Nightly")]
+    searchParams = new URLSearchParams("item=app:t1")
+    const view = render(<MobileSchedulerPage />)
+    fireEvent.click(screen.getByRole("button", { name: "Edit task" }))
+    currentVersion = { ...firstVersion, name: "Replacement", definitionRevision: "second" }
+    unifiedItemsRef = [item("app", "t1", "Replacement")]
+    view.rerender(<MobileSchedulerPage />)
+    const form = screen.getByRole("button", { name: "Save task" })
+    expect(form).toHaveAttribute("data-name", "Nightly")
+    await act(async () => {
+      fireEvent.click(form)
+    })
+    expect(updateTaskMock).toHaveBeenCalledWith(
+      "t1",
+      { name: "x" },
+      {
+        source: "user",
+        expectedCreatedAt: firstVersion.createdAt.toISOString(),
+        expectedUpdatedAt: firstVersion.updatedAt.toISOString(),
+        expectedDefinitionRevision: "first",
+      }
+    )
+    expect(form).toBeInTheDocument()
+  })
+
+  it("uses the selection's own pending state and retry handler even while the scheduler is idle", () => {
+    const initial = useSchedulerStore.getState()
+    const load = jest.fn(async () => {})
+    useSchedulerStore.setState({
+      selectedTaskId: "t1",
+      historyStatus: "loading",
+      loadTaskExecutions: load,
+    })
+    searchParams = new URLSearchParams("item=app:t1")
+    const { unmount } = render(<MobileSchedulerPage />)
+    try {
+      expect(screen.getByTestId("item-detail")).toHaveAttribute("aria-busy", "true")
+      act(() => useSchedulerStore.setState({ historyStatus: "error" }))
+      fireEvent.click(screen.getByRole("button", { name: "Retry runs" }))
+      expect(load).toHaveBeenCalledWith("t1")
+    } finally {
+      unmount()
+      useSchedulerStore.setState(initial)
+    }
   })
 
   it("writes a tap into the address and opens the detail from it with the full run set", () => {
@@ -396,6 +571,7 @@ describe("MobileSchedulerPage", () => {
     expect(selectTaskMock).toHaveBeenCalledWith("t1")
     expect(screen.queryByTestId("mobile-scheduler-fab")).not.toBeInTheDocument()
     // A back bar that says where it goes, not a second copy of the name.
+    expect(screen.getByRole("main")).toHaveAttribute("inert")
     expect(screen.getByTestId("mobile-scheduler-back")).toHaveTextContent("Tasks")
     expect(screen.getByTestId("mobile-scheduler-detail-overlay")).toHaveClass(
       "safe-area-pt",
@@ -403,6 +579,25 @@ describe("MobileSchedulerPage", () => {
     )
     fireEvent.click(screen.getByTestId("mobile-scheduler-back"))
     expect(routerReplace).toHaveBeenLastCalledWith("/me/scheduler")
+  })
+
+  it("keeps the newly selected task open when a previous deletion succeeds", async () => {
+    const deletion = Promise.withResolvers<boolean>()
+    deleteTaskMock.mockReturnValueOnce(deletion.promise)
+    searchParams = new URLSearchParams("item=app:t1")
+    const page = render(<MobileSchedulerPage />)
+    fireEvent.click(screen.getByTestId("detail-delete"))
+    fireEvent.click(screen.getByRole("button", { name: "Nightly" }))
+    expect(deleteTaskMock).toHaveBeenCalledTimes(1)
+    expect(deleteTaskMock).toHaveBeenCalledWith("t1", undefined, unifiedItemsRef[0].actionTarget)
+    searchParams = new URLSearchParams("item=workflow:w1")
+    page.rerender(<MobileSchedulerPage />)
+    expect(screen.getByTestId("item-detail")).toHaveTextContent("Deploy")
+    routerReplace.mockClear()
+    await act(async () => {
+      deletion.resolve(true)
+    })
+    expect(routerReplace).not.toHaveBeenCalled()
   })
 
   it("confirms a delete and routes it by kind", async () => {
@@ -423,7 +618,7 @@ describe("MobileSchedulerPage", () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId("detail-pause"))
     })
-    expect(pauseTaskMock).toHaveBeenCalledWith("t1")
+    expect(pauseTaskMock).toHaveBeenCalledWith("t1", unifiedItemsRef[0].actionTarget)
     expect(sourcePause).not.toHaveBeenCalled()
   })
 
@@ -444,6 +639,61 @@ describe("MobileSchedulerPage", () => {
     expect(screen.getByTestId("run-sheet")).toHaveTextContent("workflow:r1")
   })
 
+  it("keeps a run for another item closed when the linked task does not exist", () => {
+    recentRunsRef = [
+      {
+        unifiedId: "workflow:r1",
+        kind: "workflow",
+        itemUnifiedId: "workflow:w1",
+        itemName: "Deploy",
+        status: "succeeded",
+        startedAt: 1,
+        origin: { tableName: "t", nativeId: "r1" },
+      },
+    ]
+    searchParams = new URLSearchParams("item=workflow:gone&run=workflow:r1")
+    render(<MobileSchedulerPage />)
+    expect(screen.queryByTestId("run-sheet")).not.toBeInTheDocument()
+  })
+
+  it("does not offer another item's runs while the selected task history is loading", () => {
+    recentRunsRef = [
+      {
+        unifiedId: "app:r1",
+        kind: "app",
+        itemUnifiedId: "app:t1",
+        itemName: "Nightly",
+        status: "succeeded",
+        startedAt: 2,
+        origin: { tableName: "t", nativeId: "r1" },
+      },
+      {
+        unifiedId: "workflow:r2",
+        kind: "workflow",
+        itemUnifiedId: "workflow:w1",
+        itemName: "Deploy",
+        status: "succeeded",
+        startedAt: 1,
+        origin: { tableName: "t", nativeId: "r2" },
+      },
+    ]
+    searchParams = new URLSearchParams("item=app:t1&run=app:r1")
+    render(<MobileSchedulerPage />)
+    expect(screen.getByTestId("run-sheet")).toHaveTextContent("app:r1")
+    expect(screen.getByTestId("run-sheet")).not.toHaveAttribute(
+      "data-navigation",
+      expect.stringContaining("workflow:r2")
+    )
+  })
+
+  it("leaves a composer draft intact when a wide screen redirects to the desktop", async () => {
+    compactValue = false
+    draftRef.current = { input: { name: "Desktop draft" } }
+    render(<MobileSchedulerPage />)
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith("/scheduler"))
+    expect(draftRef.current?.input.name).toBe("Desktop draft")
+  })
+
   it("consumes a composer draft into the create sheet and lands on the created task", async () => {
     draftRef.current = { input: { name: "Remind me" }, summary: "Every morning" }
     render(<MobileSchedulerPage />)
@@ -456,6 +706,20 @@ describe("MobileSchedulerPage", () => {
     })
     expect(createTaskMock).toHaveBeenCalled()
     expect(routerReplace).toHaveBeenLastCalledWith("/me/scheduler?item=app%3Anew")
+  })
+
+  it("does not open the previous host's task after a late creation receipt", async () => {
+    const created = Promise.withResolvers<{ id: string; name: string }>()
+    createTaskMock.mockReturnValueOnce(created.promise)
+    draftRef.current = { input: { name: "Old host" } }
+    render(<MobileSchedulerPage />)
+    fireEvent.click(await screen.findByTestId("task-form"))
+    expect(createTaskMock).toHaveBeenCalled()
+    act(() => useSchedulerStore.setState((state) => ({ hostRevision: state.hostRevision + 1 })))
+    await act(async () => {
+      created.resolve({ id: "old", name: "Old host" })
+    })
+    expect(routerReplace).not.toHaveBeenCalledWith("/me/scheduler?item=app%3Aold")
   })
 
   it("keeps the saved task defaults under a handed draft, blank or not", async () => {
@@ -481,7 +745,7 @@ describe("MobileSchedulerPage", () => {
       // No summary to show: the sheet keeps its own description.
       expect(screen.getByText("Set up a new scheduled task")).toBeInTheDocument()
     } finally {
-      useSchedulerStore.setState({ permissionPolicy: policy })
+      act(() => useSchedulerStore.setState({ permissionPolicy: policy }))
     }
   })
 

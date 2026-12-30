@@ -37,7 +37,6 @@
  * left a user who does not know the gesture with only the overlay to tap.
  */
 
-import { useEffect } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { RefreshCwIcon } from "lucide-react"
@@ -61,7 +60,10 @@ import {
   pluginSectionHasControls,
   useVisiblePluginSection,
 } from "@/components/plugins/plugin-section-pane"
-import { pluginNavItem, visiblePluginSections } from "@/components/plugins/plugin-nav-config"
+import {
+  isPluginSectionSupported,
+  visiblePluginSections,
+} from "@/components/plugins/plugin-nav-config"
 import { ScrollShadowRow } from "@/components/plugins/scroll-shadow-row"
 import { ResponsiveDetailSheet } from "@/components/shared/responsive-detail-sheet"
 import { Button } from "@/components/ui/button"
@@ -88,16 +90,12 @@ export interface PluginsMobileBodyProps {
   showHeader?: boolean
 }
 
-/**
- * The same rule `visiblePluginSections` disables the toggle chips by: a
- * `desktop` section is not selectable off the Tauri shell. Module-level so the
- * predicate handed to the URL sync is stable.
- */
-function isMobileSectionAllowed(section: PluginNavSection): boolean {
-  return isTauri() || pluginNavItem(section).featureFlag !== "desktop"
+export function PluginsMobileBody(props: PluginsMobileBodyProps) {
+  usePluginsUrlSync({ isSectionAllowed: isPluginSectionSupported })
+  return <PluginsMobileView {...props} />
 }
 
-export function PluginsMobileBody({ showHeader = true }: PluginsMobileBodyProps = {}) {
+export function PluginsMobileView({ showHeader = true }: PluginsMobileBodyProps) {
   return (
     <PluginsViewProvider>
       <PluginsMobileBodyInner showHeader={showHeader} />
@@ -116,11 +114,6 @@ function PluginsMobileBodyInner({ showHeader }: { showHeader: boolean }) {
   const devtoolsEnabled = useDevtoolsGate()
   const sections = visiblePluginSections({ devtoolsEnabled, isDesktop: isTauri() })
 
-  // Same deep-link handling as the desktop panel (`?plugin=`, `?section=`, …),
-  // minus the sections this shell disables: a link must not select a section
-  // the toggle row refuses to.
-  usePluginsUrlSync({ isSectionAllowed: isMobileSectionAllowed })
-
   const detailPluginId = usePluginsStore((s) => s.detailPluginId)
   const closeDetail = usePluginsStore((s) => s.closeDetail)
   const rollbackTarget = usePluginsStore((s) => s.rollbackTarget)
@@ -131,10 +124,8 @@ function PluginsMobileBodyInner({ showHeader }: { showHeader: boolean }) {
 
   const { syncing, sync } = usePluginRegistrySync()
 
-  // The selection outlives this page; the drawer over it does not.
   const detailOpen = usePluginsStore((s) => s.detailOpen)
   const setDetailOpen = usePluginsStore((s) => s.setDetailOpen)
-  useEffect(() => () => setDetailOpen(false), [setDetailOpen])
 
   return (
     // The wallpaper only paints inside a `[data-bg-target]` subtree, and
