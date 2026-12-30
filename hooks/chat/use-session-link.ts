@@ -14,7 +14,8 @@
  * conversation, a link from another device) must say so instead of focusing a
  * session that does not exist. Its workspace becomes the active project first,
  * the same order a sidebar click uses, so the conversation is listed where it
- * opens. The link is consumed either way so a re-render cannot re-fire it.
+ * opens, and the list is asked to show it past whatever filter hides it. The
+ * link is consumed either way so a re-render cannot re-fire it.
  *
  * A link may also carry a files view (`&view=files[&path=…][&line=…]`,
  * ADR-0222): once the conversation is focused, the linked file opens — or, with
@@ -37,6 +38,7 @@ import { parseFilesViewParams, type ParsedFilesView } from "@/lib/filespace/link
 import type { OpenFileSpacePathArgs } from "@/lib/filespace/open"
 import type { OpenFileSpacePathResult } from "@/types/filespace"
 import { useChatStore } from "@/stores/chat"
+import { useUIStore } from "@/stores/ui"
 import { revealSideChat } from "@/lib/slash-commands/actions/side-chat"
 
 /** The session a session-only link names, or null (no link, or a permalink). */
@@ -117,6 +119,7 @@ export function useSessionLink({
           if (useChatStore.getState().activeSessionId !== focusId) {
             useChatStore.getState().setActiveSession(focusId)
           }
+          useUIStore.getState().requestConversationReveal(focusId)
           if (asideId && !(await revealSideChat(focusId, asideId, undefined, controller.signal))) {
             if (!cancelled) unresolved()
             return

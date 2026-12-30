@@ -62,6 +62,7 @@ export function RunOutcomePill({
 export function useRunApprovalLine(): (request: RunApprovalRequest) => string {
   const t = useTranslations("scheduler.approval")
   return (request) => {
+    if (request.awaitsAnswer) return t("awaitsAnswer")
     const parts: string[] = []
     if (request.tools.length > 0) parts.push(t("tools", { tools: request.tools.join(", ") }))
     if (request.untrustedRoots.length > 0) {

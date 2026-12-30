@@ -6,7 +6,7 @@
  * one of those returns cannot silently stop the link appearing.
  */
 
-import { runArtifactLinks } from "./run-artifact-link"
+import { runAgentSession, runArtifactLinks } from "./run-artifact-link"
 
 describe("runArtifactLinks", () => {
   it("finds the session a chat / agent / skill run wrote into", () => {
@@ -65,5 +65,58 @@ describe("runArtifactLinks", () => {
   it("ignores an empty or non-string id rather than linking nowhere", () => {
     expect(runArtifactLinks({ sessionId: "" })).toEqual([])
     expect(runArtifactLinks({ sessionId: 42 })).toEqual([])
+  })
+})
+
+describe("an external agent's run", () => {
+  const agentSession = {
+    agentId: "agent-1",
+    sessionId: "native-1",
+    cwd: "/repo",
+    projectId: "project-1",
+  }
+
+  it("links the agent's conversation as one, never as a Cognia session", () => {
+    expect(runArtifactLinks({ agentSession, finalResponse: "done" })).toEqual([
+      {
+        kind: "agent-session",
+        id: "native-1",
+        href: null,
+        agentSession: { ...agentSession, waiting: false, lastReply: "done" },
+      },
+    ])
+  })
+
+  it.each([
+    ["on its own", undefined, "Which region?"],
+    ["after what the agent had said", "Built it.", "Built it.\n\nWhich region?"],
+    ["once, when the agent streamed it too", "Built it. Which region?", "Built it. Which region?"],
+  ])("carries the question %s", (_name, finalResponse, lastReply) => {
+    expect(
+      runAgentSession({
+        agentSession,
+        finalResponse,
+        waiting: { reason: "input-required", message: "Which region?" },
+      })
+    ).toEqual({ ...agentSession, waiting: true, lastReply })
+  })
+
+  it("waits without a question when the agent gave none", () => {
+    expect(
+      runAgentSession({
+        agentSession: { agentId: "agent-1", sessionId: "native-1" },
+        waiting: { reason: "auth-required" },
+      })
+    ).toEqual({ agentId: "agent-1", sessionId: "native-1", waiting: true })
+  })
+
+  it.each([
+    [undefined],
+    [{ sessionId: "sess-1" }],
+    [{ agentSession: "native-1" }],
+    [{ agentSession: { agentId: "agent-1" } }],
+    [{ agentSession: { agentId: "", sessionId: "native-1" } }],
+  ])("has no agent conversation in %j", (output) => {
+    expect(runAgentSession(output)).toBeNull()
   })
 })

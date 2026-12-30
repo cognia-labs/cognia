@@ -2,9 +2,10 @@
  * Where a finished run's work actually landed.
  *
  * Executors have always recorded this. A `chat` / `agent` / `skill` run writes
- * `output.sessionId`, a `goal` run writes `goalId` and `sessionId`, a `plan`
- * run writes `planId`, a squad run writes `teamId`, a workflow run writes
- * `runId`. None of it was ever rendered: the run detail sheet showed the
+ * `output.sessionId`, an external agent's run writes `output.agentSession` (a
+ * conversation the agent keeps, not one of Cognia's), a `goal` run writes
+ * `goalId` and `sessionId`, a `plan` run writes `planId`, a squad run writes
+ * `teamId`, a workflow run writes `runId`. None of it was ever rendered: the run detail sheet showed the
  * output as a JSON blob, so a user whose scheduled agent had produced a whole
  * conversation overnight could see that it succeeded and had no way to reach
  * what it said.
@@ -16,10 +17,24 @@
 
 import { goalConsoleHref } from "@/lib/goal/console-prefs"
 
+/** The conversation an external agent kept on its own side during a run. */
+export interface RunAgentSession {
+  agentId: string
+  /** The agent's id for it. No Cognia conversation has this id. */
+  sessionId: string
+  /** Project directory of the run; absent when it ran on another filesystem. */
+  cwd?: string
+  projectId?: string
+  /** The agent stopped to ask a person. An answer continues the same task. */
+  waiting: boolean
+  /** What the agent last said, its question included. */
+  lastReply?: string
+}
+
 /** Where a run's product can be opened. */
 export interface RunArtifactLink {
   /** Which surface owns it. Drives the label and the icon. */
-  kind: "session" | "goal" | "plan" | "squad" | "workflow-run"
+  kind: "session" | "agent-session" | "goal" | "plan" | "squad" | "workflow-run"
   /** The owning record's id. */
   id: string
   /**
@@ -27,11 +42,46 @@ export interface RunArtifactLink {
    * root), so it is `null` and the caller focuses the session instead.
    */
   href: string | null
+  /** Set for `agent-session`: what reopening it needs. */
+  agentSession?: RunAgentSession
 }
 
 function readString(source: Record<string, unknown>, key: string): string | undefined {
   const value = source[key]
   return typeof value === "string" && value.length > 0 ? value : undefined
+}
+
+function readRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+/** The external agent's conversation behind a run, when the run left one. */
+export function runAgentSession(output: unknown): RunAgentSession | null {
+  const source = readRecord(output)
+  const session = readRecord(source?.agentSession)
+  if (!source || !session) return null
+  const agentId = readString(session, "agentId")
+  const sessionId = readString(session, "sessionId")
+  if (!agentId || !sessionId) return null
+  const cwd = readString(session, "cwd")
+  const projectId = readString(session, "projectId")
+  const waiting = readRecord(source.waiting)
+  const answer = readString(source, "finalResponse")
+  const question = waiting && readString(waiting, "message")
+  // An agent that also streams its question has it in the answer already.
+  const lastReply = [answer, question && !answer?.includes(question) ? question : undefined]
+    .filter(Boolean)
+    .join("\n\n")
+  return {
+    agentId,
+    sessionId,
+    ...(cwd ? { cwd } : {}),
+    ...(projectId ? { projectId } : {}),
+    waiting: waiting !== undefined,
+    ...(lastReply ? { lastReply } : {}),
+  }
 }
 
 /**
@@ -42,8 +92,8 @@ function readString(source: Record<string, unknown>, key: string): string | unde
  * first would bury it.
  */
 export function runArtifactLinks(output: unknown): RunArtifactLink[] {
-  if (!output || typeof output !== "object" || Array.isArray(output)) return []
-  const source = output as Record<string, unknown>
+  const source = readRecord(output)
+  if (!source) return []
   const links: RunArtifactLink[] = []
 
   const goalId = readString(source, "goalId")
@@ -58,6 +108,10 @@ export function runArtifactLinks(output: unknown): RunArtifactLink[] {
 
   const sessionId = readString(source, "sessionId")
   if (sessionId) links.push({ kind: "session", id: sessionId, href: null })
+
+  const agentSession = runAgentSession(source)
+  if (agentSession)
+    links.push({ kind: "agent-session", id: agentSession.sessionId, href: null, agentSession })
 
   // Only when nothing more specific was found: a workflow run id is the least
   // useful of these on its own, and several executors carry a `runId` that

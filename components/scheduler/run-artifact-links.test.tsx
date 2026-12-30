@@ -13,10 +13,17 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
 
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { RunArtifactLinks } from "./run-artifact-links"
+
+const reopen = jest.fn()
+jest.mock("@/lib/scheduler/open-run-agent-session", () => ({
+  openRunAgentSession: (...args: unknown[]) => reopen(...args),
+}))
+const toastError = jest.fn()
+jest.mock("sonner", () => ({ toast: { error: (text: string) => toastError(text) } }))
 
 const focusInWorkspace = jest.fn(async (_sessionId: string) => true)
 jest.mock("@/lib/chat/focus-session", () => ({
@@ -58,6 +65,60 @@ it("offers both when a goal run also names its session", async () => {
   )
   expect(screen.getByTestId("run-artifact-goal")).toBeInTheDocument()
   expect(screen.getByTestId("run-artifact-session")).toBeInTheDocument()
+})
+
+describe("an external agent's conversation", () => {
+  const agentSession = { agentId: "agent-1", sessionId: "native-1" }
+  const button = () => screen.getByTestId("run-artifact-agent-session")
+
+  beforeEach(() => {
+    reopen.mockReset()
+    toastError.mockClear()
+    focusInWorkspace.mockClear()
+  })
+
+  it("asks the agent for it, then goes to the conversation bound to it", async () => {
+    let opened!: (value: unknown) => void
+    reopen.mockReturnValue(new Promise((resolve) => (opened = resolve)))
+    render(
+      <RunArtifactLinks
+        output={{ agentSession, waiting: { reason: "input-required", message: "Which region?" } }}
+        title="Nightly"
+      />
+    )
+    expect(button()).toHaveTextContent("runArtifacts.answer")
+    await userEvent.click(button())
+    expect(reopen).toHaveBeenCalledWith(
+      { ...agentSession, waiting: true, lastReply: "Which region?" },
+      "Nightly"
+    )
+    // A second click would open a second conversation.
+    expect(button()).toBeDisabled()
+    expect(push).not.toHaveBeenCalled()
+
+    await act(async () => opened({ ok: true, chatSessionId: "chat-1" }))
+    expect(push).toHaveBeenCalledWith("/?session=chat-1")
+    expect(focusInWorkspace).not.toHaveBeenCalled()
+    expect(button()).toBeEnabled()
+  })
+
+  it("offers a finished run's conversation to go on with", () => {
+    render(<RunArtifactLinks output={{ agentSession, finalResponse: "done" }} />)
+    expect(button()).toHaveTextContent("runArtifacts.agent-session")
+  })
+
+  it.each([
+    [{ ok: false, reason: "agent-missing" }, "runArtifacts.agentMissing"],
+    [{ ok: false, reason: "resume-unsupported" }, "runArtifacts.resumeUnsupported"],
+    [{ ok: false, reason: "failed", detail: "offline" }, "runArtifacts.reopenFailed"],
+  ])("says why it could not be opened: %j", async (result, message) => {
+    reopen.mockResolvedValue(result)
+    render(<RunArtifactLinks output={{ agentSession }} />)
+    await userEvent.click(button())
+    expect(toastError).toHaveBeenCalledWith(message)
+    expect(push).not.toHaveBeenCalled()
+    expect(button()).toBeEnabled()
+  })
 })
 
 describe("without an injected opener", () => {

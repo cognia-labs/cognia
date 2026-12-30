@@ -29,6 +29,7 @@ import { aggregateDeliveryStatus } from "./delivery-status"
 import { SchedulerError } from "./errors"
 import { formatDuration } from "./format-utils"
 import { isMaintenanceTask } from "./maintenance-tasks"
+import { runAgentSession } from "./run-artifact-link"
 import {
   SCHEDULER_PAUSE_TASK_COMMAND,
   SCHEDULER_RESUME_TASK_COMMAND,
@@ -577,6 +578,13 @@ function getNotificationContent(
       const summary = execution.error
         ? truncateInline(execution.error, MAX_NOTIFICATION_ERROR_CHARS)
         : ""
+      if (runAgentSession(execution.output)?.waiting) {
+        return {
+          title: `Agent Has a Question: ${task.name}`,
+          body: `The agent stopped the scheduled task "${task.name}" to ask: ${summary || "it needs an answer"}. Open the run and answer in chat to let it go on.`,
+          icon: "✋",
+        }
+      }
       return {
         title: `Task Needs Approval: ${task.name}`,
         body: `The scheduled task "${task.name}" stopped at a step nobody was there to approve (${summary || "needs approval"}). It was not retried: allow it, then run the task again.`,

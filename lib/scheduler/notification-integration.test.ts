@@ -355,6 +355,28 @@ describe("notification-integration", () => {
       )
     })
 
+    it("tells an agent's question apart from a step to approve", async () => {
+      const waiting = {
+        ...mockExecution,
+        status: "failed" as const,
+        terminalReason: "needs-approval" as const,
+        error: "Which region?",
+        output: {
+          agentSession: { agentId: "agent-1", sessionId: "native-1" },
+          waiting: { reason: "input-required", message: "Which region?" },
+        },
+      }
+
+      await notifyTaskEvent(mockTask, waiting, "needs-approval")
+
+      expect(mockCenterNotify.mock.calls.map(([input]) => input)).toContainEqual(
+        expect.objectContaining({
+          title: "Agent Has a Question: Test Task",
+          body: expect.stringMatching(/Which region\?.*answer in chat/),
+        })
+      )
+    })
+
     it("falls back to a generic body when the threshold is unset", async () => {
       const pausedTask = { ...mockTask, config: {} } as unknown as ScheduledTask
 

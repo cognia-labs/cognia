@@ -4,6 +4,7 @@ import { renderHook, waitFor } from "@testing-library/react"
 
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
+import { useUIStore } from "@/stores/ui"
 
 import { parseSessionLink, useSessionLink } from "./use-session-link"
 
@@ -59,6 +60,7 @@ describe("useSessionLink", () => {
     expect(lookup).toHaveBeenCalledWith("s1")
     expect(setActiveProject).toHaveBeenCalledWith("proj-9")
     expect(setActiveSession).toHaveBeenCalledWith("s1")
+    expect(useUIStore.getState().pendingConversationReveal).toBe("s1")
     expect(callbacks.onOpened).toHaveBeenCalledTimes(1)
     expect(callbacks.onUnresolved).not.toHaveBeenCalled()
   })

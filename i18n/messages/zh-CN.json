@@ -50560,6 +50560,9 @@
     "appArgs": "应用参数",
     "appPath": "应用路径",
     "approval": {
+      "answerBody": "Agent 停下任务，有问题要问你。在聊天中回答后，它会从这里接着做；重新运行任务则会从头开始。",
+      "answerTitle": "等待你的回答",
+      "awaitsAnswer": "Agent 正在等待你的回答",
       "deniedTools": "被拒绝的工具",
       "fallback": "已停止，等待你的批准",
       "hintTools": "把它们加入任务的允许工具列表，或提高任务的权限模式。",
@@ -51672,8 +51675,13 @@
       "medium": "中等风险"
     },
     "runArtifacts": {
+      "agent-session": "在聊天中继续",
+      "agentMissing": "此设备没有配置这个 Agent。请在执行该任务的设备上打开这次运行。",
+      "answer": "在聊天中回答",
       "goal": "打开目标",
       "plan": "打开计划",
+      "reopenFailed": "无法重新打开 Agent 的会话：{reason}",
+      "resumeUnsupported": "这个 Agent 不支持重新打开之前的会话。",
       "session": "打开对话",
       "squad": "打开小队",
       "title": "打开这次运行的产物",

@@ -96,6 +96,17 @@ describe("RunRow", () => {
       )
     })
 
+    it("says that an agent waits for an answer, not for an approval", () => {
+      const result = {
+        agentSession: { agentId: "agent-1", sessionId: "native-1" },
+        waiting: { reason: "input-required" },
+      }
+      render(<RunRow run={blocked(result)} onOpen={jest.fn()} />)
+      expect(screen.getByTestId("run-row-approval")).toHaveTextContent(
+        "The agent is waiting for your answer"
+      )
+    })
+
     it("still says why when the result was not kept", () => {
       render(<RunRow run={blocked(undefined)} onOpen={jest.fn()} />)
       expect(screen.getByTestId("run-row-approval")).toHaveTextContent("Stopped for your approval")

@@ -50560,6 +50560,9 @@
     "appArgs": "Application Arguments",
     "appPath": "Application Path",
     "approval": {
+      "answerBody": "The agent stopped its task to ask you something. Answer in chat and it goes on from there. Running the task again starts over from the beginning.",
+      "answerTitle": "Waiting for your answer",
+      "awaitsAnswer": "The agent is waiting for your answer",
       "deniedTools": "Refused tools",
       "fallback": "Stopped for your approval",
       "hintTools": "Add them to the task's allowed tools, or raise its permission mode.",
@@ -51672,8 +51675,13 @@
       "medium": "Medium Risk"
     },
     "runArtifacts": {
+      "agent-session": "Continue in chat",
+      "agentMissing": "This agent is not set up on this device. Open the run on the device that ran it.",
+      "answer": "Answer in chat",
       "goal": "Open the goal",
       "plan": "Open the plan",
+      "reopenFailed": "Could not reopen the agent's conversation: {reason}",
+      "resumeUnsupported": "This agent cannot reopen an earlier conversation.",
       "session": "Open the conversation",
       "squad": "Open the squad",
       "title": "Open what it produced",

@@ -94,6 +94,12 @@ export interface RunApprovalRequest {
   untrustedRoots: string[]
   /** Trust could not be read, so the roots are unverified rather than untrusted. */
   unverified: boolean
+  /**
+   * An external agent asked a question and kept its conversation. There is
+   * nothing to allow: an answer there continues the task, while another run
+   * starts it over.
+   */
+  awaitsAnswer: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -117,6 +123,7 @@ export function runApprovalRequest(run: UnifiedExecutionRun): RunApprovalRequest
     tools: [...tools],
     untrustedRoots: roots.filter((root): root is string => typeof root === "string" && !!root),
     unverified: trust.unverified === true,
+    awaitsAnswer: isRecord(result.waiting) && isRecord(result.agentSession),
   }
 }
 

@@ -224,6 +224,29 @@ describe("RunDetailSheet", () => {
       )
     })
 
+    it("sends the person to the agent's conversation when it asked a question", () => {
+      render(
+        <RunDetailSheet
+          open
+          onOpenChange={() => {}}
+          run={{
+            ...blocked({
+              agentSession: { agentId: "agent-1", sessionId: "native-1" },
+              status: "needs_approval",
+              waiting: { reason: "input-required", message: "Which region?" },
+            }),
+            error: { message: "Which region?" },
+          }}
+        />
+      )
+      const section = screen.getByTestId("run-sheet-approval")
+      expect(section).toHaveTextContent("Waiting for your answer")
+      expect(section).toHaveTextContent("Which region?")
+      expect(section).toHaveTextContent("Running the task again starts over")
+      expect(section).not.toHaveTextContent("Allow what it needs")
+      expect(screen.getByTestId("run-artifact-agent-session")).toHaveTextContent("Answer in chat")
+    })
+
     it("falls back to the recorded reason when the result was not kept", () => {
       render(<RunDetailSheet open onOpenChange={() => {}} run={blocked(undefined)} />)
       expect(screen.getByTestId("run-sheet-approval")).toHaveTextContent(

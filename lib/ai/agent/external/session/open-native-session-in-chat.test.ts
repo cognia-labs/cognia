@@ -48,7 +48,12 @@ function fakeDeps(overrides: Partial<OpenNativeSessionInChatDeps> = {}) {
     setRuntime: jest.fn(() => {
       calls.push("setRuntime")
     }),
-    setLink: jest.fn(() => calls.push("setLink")),
+    setLink: jest.fn(() => {
+      calls.push("setLink")
+    }),
+    addReply: jest.fn(async () => {
+      calls.push("addReply")
+    }),
     bind: jest.fn(() => {
       calls.push("bind")
       return true
@@ -89,6 +94,28 @@ describe("openNativeSessionInChat", () => {
       agentId: "agent-1",
       sessionId: "native-1",
     })
+  })
+
+  it("opens a new conversation with the agent's last reply, in the workspace it belongs to", async () => {
+    const { deps, calls } = fakeDeps()
+    await openNativeSessionInChat(
+      "agent-1",
+      { sessionId: "native-1", projectId: "project-1", lastReply: " Which region?\n" },
+      deps
+    )
+    expect(deps.startChat).toHaveBeenCalledWith({ projectId: "project-1" })
+    expect(deps.addReply).toHaveBeenCalledWith("chat-new", "Which region?")
+    expect(calls.at(-1)).toBe("addReply")
+  })
+
+  it("does not repeat the reply in a conversation that already exists", async () => {
+    const { deps } = fakeDeps({ findChat: jest.fn(async () => "chat-old") })
+    await openNativeSessionInChat(
+      "agent-1",
+      { sessionId: "native-1", lastReply: "Which region?" },
+      deps
+    )
+    expect(deps.addReply).not.toHaveBeenCalled()
   })
 
   it("does not resume a session the agent already holds open", async () => {
@@ -218,9 +245,9 @@ describe("createOpenNativeSessionInChatDeps", () => {
       if (session) session.metadata = { cogniaSessionId: chatId }
       return Boolean(session)
     })
-    mockStartNewSession.mockImplementation(async (seed: { title?: string }) => {
+    mockStartNewSession.mockImplementation(async (seed: { title?: string; activate?: boolean }) => {
       const chat = await createSession({ title: seed.title ?? "New" })
-      useChatStore.getState().setActiveSession(chat.id)
+      if (seed.activate !== false) useChatStore.getState().setActiveSession(chat.id)
       return chat
     })
   })
@@ -233,6 +260,50 @@ describe("createOpenNativeSessionInChatDeps", () => {
     expect(live.get("native-1")?.metadata?.cogniaSessionId).toBe(chatSessionId)
 
     expect(await open("native-1")).toMatchObject({ chatSessionId, reused: true })
+  })
+
+  it("still continues the session after a restart, from the row alone", async () => {
+    const { chatSessionId } = await open("native-1")
+    expect((await getSession(chatSessionId))?.engineSession).toMatchObject({
+      engine: "external",
+      agentId: "agent-1",
+      nativeId: "native-1",
+    })
+
+    // Another process: nothing live, no marker, no link.
+    live.clear()
+    useAgentRuntimeStore.setState({ sessionExternalLinks: {} })
+    expect(await open("native-1")).toMatchObject({ chatSessionId, reused: true })
+    expect(await getDb().sessions.count()).toBe(1)
+    expect((await open("native-2")).chatSessionId).not.toBe(chatSessionId)
+  })
+
+  it("keeps what the row already knows about the session it is on", async () => {
+    const engineSession = {
+      engine: "external",
+      agentId: "agent-1",
+      nativeId: "native-1",
+      personalVisibilityDigest: "owner-only",
+    } as const
+    const chat = await createSession({ title: "Known", runtimeRef: external, engineSession })
+    expect(await open("native-1")).toMatchObject({ chatSessionId: chat.id, reused: true })
+    expect((await getSession(chat.id))?.engineSession).toEqual(engineSession)
+  })
+
+  it("writes the agent's last reply as the conversation's first message", async () => {
+    const deps = await createOpenNativeSessionInChatDeps(async (id) => {
+      live.set(id, { id })
+      return { id }
+    })
+    const { chatSessionId } = await openNativeSessionInChat(
+      "agent-1",
+      { sessionId: "native-1", lastReply: "Which region?" },
+      deps
+    )
+    const messages = await getDb().messages.where("sessionId").equals(chatSessionId).toArray()
+    expect(messages).toMatchObject([
+      { role: "assistant", parts: [{ type: "text", text: "Which region?" }] },
+    ])
   })
 
   it.each([
@@ -300,7 +371,7 @@ describe("createOpenNativeSessionInChatDeps", () => {
       mockBind.mockReturnValue(false)
     })
 
-    it("removes the empty conversation and returns to the open one", async () => {
+    it("removes the empty conversation and leaves the open one on screen", async () => {
       await expect(open("native-1")).rejects.toBeInstanceOf(NativeSessionBindError)
       expect(mockStartNewSession).toHaveBeenCalledTimes(1)
       expect((await getDb().sessions.toArray()).map((row) => row.id)).toEqual([previous])
@@ -327,7 +398,6 @@ describe("createOpenNativeSessionInChatDeps", () => {
       })
       await expect(open("native-1")).rejects.toBeInstanceOf(NativeSessionBindError)
       expect(await getSession(created)).toBeDefined()
-      expect(useChatStore.getState().activeSessionId).toBe(created)
     })
   })
 })

@@ -44,7 +44,12 @@ describe("runApprovalRequest", () => {
           workspaceTrust: { restricted: true, untrustedRoots: ["/repo", "/docs"] },
         },
       })
-    ).toEqual({ tools: ["Bash", "Edit"], untrustedRoots: ["/repo", "/docs"], unverified: false })
+    ).toEqual({
+      tools: ["Bash", "Edit"],
+      untrustedRoots: ["/repo", "/docs"],
+      unverified: false,
+      awaitsAnswer: false,
+    })
   })
 
   it("keeps an unverified trust restriction apart from an untrusted one", () => {
@@ -56,11 +61,24 @@ describe("runApprovalRequest", () => {
           workspaceTrust: { restricted: true, untrustedRoots: ["/repo"], unverified: true },
         },
       })
-    ).toEqual({ tools: [], untrustedRoots: ["/repo"], unverified: true })
+    ).toEqual({ tools: [], untrustedRoots: ["/repo"], unverified: true, awaitsAnswer: false })
+  })
+
+  it.each([
+    ["an agent with a question", { agentSession: { agentId: "a", sessionId: "n" } }, true],
+    ["an agent whose conversation was not kept", {}, false],
+  ])("tells whether an answer continues the work: %s", (_name, session, awaitsAnswer) => {
+    const result = { ...session, waiting: { reason: "input-required" } }
+    expect(runApprovalRequest({ ...base, result })).toMatchObject({ awaitsAnswer })
   })
 
   it("still answers for a row whose result was not kept", () => {
-    expect(runApprovalRequest(base)).toEqual({ tools: [], untrustedRoots: [], unverified: false })
+    expect(runApprovalRequest(base)).toEqual({
+      tools: [],
+      untrustedRoots: [],
+      unverified: false,
+      awaitsAnswer: false,
+    })
   })
 
   it("ignores malformed denial and root entries", () => {
@@ -72,7 +90,12 @@ describe("runApprovalRequest", () => {
           workspaceTrust: { untrustedRoots: [7, "", "/repo"] },
         },
       })
-    ).toEqual({ tools: ["Write"], untrustedRoots: ["/repo"], unverified: false })
+    ).toEqual({
+      tools: ["Write"],
+      untrustedRoots: ["/repo"],
+      unverified: false,
+      awaitsAnswer: false,
+    })
   })
 
   it("is null for any other outcome", () => {

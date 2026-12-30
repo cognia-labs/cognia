@@ -3031,7 +3031,7 @@ describe("executeExternalAgentTask", () => {
         success: false,
         retryable: false,
         error: expect.stringContaining("disk full"),
-        output: { sessionId: "native-1", finalResponse: "done" },
+        output: { agentSession: { sessionId: "native-1" }, finalResponse: "done" },
       })
     })
 
@@ -3070,16 +3070,18 @@ describe("executeExternalAgentTask", () => {
         error: "Which region?",
         output: {
           status: "needs_approval",
-          waiting: {
-            reason: "input-required",
-            taskId: "task-1",
-            contextId: "context-1",
-            agentId: "a",
-            externalSessionId: "native-1",
-          },
+          agentSession: { agentId: "a", sessionId: "native-1" },
+          waiting: { reason: "input-required", taskId: "task-1", contextId: "context-1" },
         },
       })
       expect(finishToolExecutionRunMock).toHaveBeenCalledWith("exec-1", true)
+    })
+
+    it("names no session to reopen for a task on Cognia's gateway", async () => {
+      executeOnExternalAgentMock.mockResolvedValueOnce(
+        answered({ sessionId: "cognia-gateway:task-1" })
+      )
+      expect((await run()).output).not.toHaveProperty("agentSession")
     })
 
     it.each([
@@ -3091,9 +3093,16 @@ describe("executeExternalAgentTask", () => {
         outcome: { kind: "placed", target },
       })
       executeOnExternalAgentMock.mockResolvedValueOnce(answered())
-      await expect(run()).resolves.toMatchObject({ success: true })
+      const result = await run()
+      expect(result).toMatchObject({ success: true })
       const options = executeOnExternalAgentMock.mock.calls.at(-1)![1] as Record<string, unknown>
       expect(options.workingDirectory).toBe(workingDirectory)
+      // The project's directory, never the isolated copy the agent worked in.
+      expect(result.output?.agentSession).toEqual({
+        agentId: "a",
+        sessionId: "native-1",
+        ...(workingDirectory ? { cwd: "/tmp" } : {}),
+      })
       expect(settleTaskWorkspaceMock.mock.calls.map(([state]) => state)).toEqual([settled])
     })
   })

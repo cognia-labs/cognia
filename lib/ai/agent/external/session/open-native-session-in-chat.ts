@@ -9,12 +9,15 @@
  * two the same way a turn does, so the conversation's next message continues
  * the agent's context instead of opening a fresh session.
  *
- * The binding made here lasts as long as the process: a turn then writes it to
- * the row (`persistExternalSession` in `hooks/chat/agent-chat-external-turn.ts`).
- * Earlier turns stay in the agent; the conversation starts with no Cognia-side
- * transcript.
+ * The binding goes on the row as well, so a first message sent after a restart
+ * still continues the session. Earlier turns stay in the agent; the conversation
+ * starts with the agent's last reply at most.
+ *
+ * Nothing here moves the UI. The caller goes to the conversation through a
+ * session link, which also switches to its workspace.
  */
 
+import type { UIMessage } from "ai"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ExternalSessionLink } from "@/stores/agent/agent-runtime-store"
 
@@ -24,6 +27,10 @@ export interface NativeSessionEntry {
   title?: string
   cwd?: string
   additionalDirectories?: string[]
+  /** Workspace a new conversation belongs to; the active one when absent. */
+  projectId?: string
+  /** What the agent last said, to open a new conversation with. */
+  lastReply?: string
 }
 
 export interface OpenNativeSessionInChatDeps {
@@ -39,15 +46,22 @@ export interface OpenNativeSessionInChatDeps {
   ) => Promise<{ id: string }>
   /** Conversation that already continues this session, if any. */
   findChat: (agentId: string, nativeSessionId: string) => Promise<string | null>
-  startChat: (seed: { title?: string; workingDir?: string }) => Promise<{ id: string }>
+  startChat: (seed: {
+    title?: string
+    workingDir?: string
+    projectId?: string
+  }) => Promise<{ id: string }>
+  /** Write the agent's last reply as the first message of a new conversation. */
+  addReply: (chatSessionId: string, text: string) => Promise<void>
   /**
-   * Take back a conversation `startChat` made for this session alone, and return
-   * to the one that was open. One somebody already wrote in stays.
+   * Take back a conversation `startChat` made for this session alone. One
+   * somebody already wrote in stays.
    */
   discardChat: (chatSessionId: string) => Promise<void>
   /** Pin the conversation's runtime lane to this agent. */
   setRuntime: (chatSessionId: string, agentId: string) => Promise<void> | void
-  setLink: (chatSessionId: string, link: ExternalSessionLink) => void
+  /** Point the conversation at the session, on the row and in this process. */
+  setLink: (chatSessionId: string, link: ExternalSessionLink) => Promise<void> | void
   /** Stamp the manager's conversation marker on the live session. */
   bind: (agentId: string, nativeSessionId: string, chatSessionId: string) => boolean
 }
@@ -96,6 +110,7 @@ export async function openNativeSessionInChat(
       await deps.startChat({
         ...(entry.title?.trim() ? { title: entry.title.trim() } : {}),
         ...(entry.cwd ? { workingDir: entry.cwd } : {}),
+        ...(entry.projectId ? { projectId: entry.projectId } : {}),
       })
     ).id
 
@@ -108,12 +123,15 @@ export async function openNativeSessionInChat(
     // Lane before link: the store refuses a link that does not match the lane
     // the conversation runs on, which for a brand-new one is the default.
     await deps.setRuntime(chatSessionId, agentId)
+    await deps.setLink(chatSessionId, { agentId, sessionId: nativeSessionId })
+    // Last: a conversation with a message in it is never taken back.
+    const reply = existing ? undefined : entry.lastReply?.trim()
+    if (reply) await deps.addReply(chatSessionId, reply)
   } catch (error) {
     // The failure the caller reports is the one above, not a failed cleanup.
     if (!existing) await deps.discardChat(chatSessionId).catch(() => undefined)
     throw error
   }
-  deps.setLink(chatSessionId, { agentId, sessionId: nativeSessionId })
   return { chatSessionId, nativeSessionId, reused: existing !== null }
 }
 
@@ -128,22 +146,22 @@ export async function createOpenNativeSessionInChatDeps(
     { getExternalAgentManager },
     { useAgentRuntimeStore },
     { startNewSession },
-    { getSession },
+    { getSession, updateEngineSession },
     { getDb },
+    { persistMessages },
     { chooseSessionRuntimeRef, sessionRuntimeRef },
-    { externalPanelLink },
+    { externalPanelLink, withExternalConversation },
     { deleteSessionsRouted },
-    { useChatStore },
   ] = await Promise.all([
     import("@/lib/ai/agent/external/manager"),
     import("@/stores/agent/agent-runtime-store"),
     import("@/lib/chat/start-session"),
     import("@/lib/db/sessions"),
     import("@/lib/db/schema"),
+    import("@/lib/db/messages"),
     import("@/lib/agent/session-runtime-choice"),
     import("@/lib/chat/engine-session"),
     import("@/lib/chat/session-archive-writes"),
-    import("@/stores/chat"),
   ])
   const manager = getExternalAgentManager()
 
@@ -163,7 +181,12 @@ export async function createOpenNativeSessionInChatDeps(
     return !chat.engineSession && lane.kind === "external" && lane.agentId === agentId
   }
 
-  let previousChatId: string | null = null
+  /** Whether the row says so, whatever this process knows. */
+  const storedOn = (chat: ChatSession, agentId: string, nativeSessionId: string): boolean => {
+    const link = externalPanelLink(chat.engineSession)
+    return link?.agentId === agentId && link.sessionId === nativeSessionId
+  }
+
   return {
     isLive: (agentId, nativeSessionId) =>
       manager.liveSessions(agentId).some((session) => session.id === nativeSessionId),
@@ -182,24 +205,35 @@ export async function createOpenNativeSessionInChatDeps(
         const chat = await getSession(chatId)
         if (chat && continues(chat, agentId, nativeSessionId)) return chatId
       }
-      return null
+      // After a restart only the rows still know the conversation.
+      const stored = await getDb()
+        .sessions.filter((chat) => storedOn(chat, agentId, nativeSessionId))
+        .toArray()
+      return stored.find((chat) => continues(chat, agentId, nativeSessionId))?.id ?? null
     },
-    startChat: (seed) => {
-      previousChatId = useChatStore.getState().activeSessionId
-      return startNewSession(seed)
-    },
+    startChat: (seed) => startNewSession({ ...seed, activate: false }),
+    addReply: (chatSessionId, text) =>
+      persistMessages(chatSessionId, [
+        { id: crypto.randomUUID(), role: "assistant", parts: [{ type: "text", text }] },
+      ] satisfies UIMessage[]),
     discardChat: async (chatSessionId) => {
       const written = await getDb().messages.where("sessionId").equals(chatSessionId).count()
-      if (written > 0) return
-      // Before the delete, which leaves nothing open in its place.
-      const chat = useChatStore.getState()
-      if (chat.activeSessionId === chatSessionId) chat.setActiveSession(previousChatId)
-      await deleteSessionsRouted([chatSessionId])
+      if (written === 0) await deleteSessionsRouted([chatSessionId])
     },
     setRuntime: (chatSessionId, agentId) =>
       chooseSessionRuntimeRef(chatSessionId, { kind: "external", agentId }),
-    setLink: (chatSessionId, link) =>
-      useAgentRuntimeStore.getState().setSessionExternalLink(chatSessionId, link),
+    setLink: async (chatSessionId, link) => {
+      await updateEngineSession(chatSessionId, (current, row) =>
+        storedOn(row, link.agentId, link.sessionId)
+          ? current
+          : withExternalConversation(
+              current,
+              { agentId: link.agentId, nativeId: link.sessionId },
+              current?.retained ?? []
+            )
+      )
+      useAgentRuntimeStore.getState().setSessionExternalLink(chatSessionId, link)
+    },
     bind: (agentId, nativeSessionId, chatSessionId) =>
       manager.bindSessionToConversation(agentId, nativeSessionId, chatSessionId),
   }

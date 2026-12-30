@@ -209,7 +209,11 @@ export function RunDetailSheet({
             ) : null}
           </div>
           {showResult ? (
-            <RunArtifactLinks output={run.result} onOpenSession={onOpenSession} />
+            <RunArtifactLinks
+              output={run.result}
+              title={run.itemName}
+              onOpenSession={onOpenSession}
+            />
           ) : null}
         </SheetHeader>
 
@@ -380,9 +384,11 @@ export function RunDetailSheet({
               >
                 <div>
                   <h3 className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
-                    {tApproval("sheetTitle")}
+                    {tApproval(approval.awaitsAnswer ? "answerTitle" : "sheetTitle")}
                   </h3>
-                  <p className="mt-1 text-muted-foreground">{tApproval("sheetBody")}</p>
+                  <p className="mt-1 text-muted-foreground">
+                    {tApproval(approval.awaitsAnswer ? "answerBody" : "sheetBody")}
+                  </p>
                   {approval.tools.length === 0 &&
                   approval.untrustedRoots.length === 0 &&
                   run.error?.message ? (

@@ -1857,8 +1857,22 @@ async function executeExternalAgentTask(
     // Whether the agent has stopped is the manager's to say (`onExecutorStopped`);
     // an answer that came back does not prove it.
     hostRunOutcome = !result.success
+    const { isGatewaySessionLink } = await import("@/lib/ai/agent/external/session/session-models")
     const output: Record<string, unknown> = {
-      sessionId: result.sessionId,
+      // The agent's own conversation. Never `sessionId`, which names one of
+      // Cognia's; `lib/scheduler/run-artifact-link.ts` reads both. The directory
+      // is the project's, not the isolated copy this run's changes came from.
+      // A task on Cognia's gateway cannot be reopened, so it is not offered.
+      ...(result.sessionId && !isGatewaySessionLink(result.sessionId)
+        ? {
+            agentSession: {
+              agentId: payload.agentId,
+              sessionId: result.sessionId,
+              ...(cwd && !isRemotePlaced ? { cwd } : {}),
+              ...(task.projectId ? { projectId: task.projectId } : {}),
+            },
+          }
+        : {}),
       finalResponse: result.finalResponse,
       duration: result.duration,
       tokenUsage: result.tokenUsage,
@@ -1904,12 +1918,8 @@ async function executeExternalAgentTask(
         output: {
           ...output,
           status: "needs_approval",
-          // Where the task can be continued.
-          waiting: {
-            ...result.taskPause,
-            agentId: payload.agentId,
-            ...(result.sessionId ? { externalSessionId: result.sessionId } : {}),
-          },
+          // An answer in `agentSession` continues this task.
+          waiting: result.taskPause,
         },
       }
     }
