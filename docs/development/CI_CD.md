@@ -605,8 +605,16 @@ uses the measured baseline in `scripts/build/cli-artifact-size.mjs` plus 1%.
 Each variant also has an independent compressed cap. Building both requires at
 least a 65% reduction for slim. A runtime upgrade must be measured again with
 `pnpm cli:build:binary -- --target darwin-arm64 --variant all --archive` and
-`pnpm cli:smoke:bun -- darwin-arm64 --variant=all`. Compare the generated size
-report with the release signing job before accepting a new baseline.
+`pnpm cli:smoke:bun -- darwin-arm64 --variant=all --archive`. Compare the generated
+size report with the release signing job before accepting a new baseline.
+`--archive` unpacks the archives into a new directory, checks each against its own
+manifest and runs that copy.
+
+The CLI has no page to draw into, so its bundles leave out what only a screen can
+use: built-in plugins whose manifest blocks `headless`
+(`scripts/build/lib/stage-builtin-plugin-assets.mjs`), and the packages and
+components listed in `scripts/build/esbuild-shared.mjs`. Windows also leaves out the
+Codebuff SDK, which runs only in the macOS and Linux sandboxes.
 
 Default development sessions use in-process caching. `pnpm dev:cached` and
 `pnpm tauri:dev:cached` set `COGNIA_DEV_CACHE=1` to select Webpack with its
@@ -986,6 +994,19 @@ $bytes = [System.IO.File]::ReadAllBytes("certificate.pfx")
 $base64 = [System.Convert]::ToBase64String($bytes)
 $base64 | Out-File certificate.txt
 ```
+
+### Windows installers
+
+`src-tauri/tauri.windows.conf.json` runs `scripts/build/check-windows-installer.mjs`
+before the installers are packed. It stops a build whose input NSIS (2 GiB) or a WiX
+cabinet (65,535 files) cannot hold, and one with a DLL beside the program that
+`src-tauri/windows/installer-hooks.nsh` does not install: the MSI bundler packs those
+DLLs by itself, the NSIS bundler does not.
+
+`bundleVCRuntime` puts the Visual C++ runtime beside the programs that import it. The
+build machine needs the Visual Studio component
+`Microsoft.VisualStudio.Component.VC.Redist.14.Latest`, which the "Desktop development
+with C++" workload includes.
 
 ### macOS code signing and notarization
 

@@ -1,4 +1,14 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "bundle": {}
+  "build": {
+    "beforeBundleCommand": "node scripts/build/check-windows-installer.mjs"
+  },
+  "bundle": {
+    "windows": {
+      "bundleVCRuntime": true,
+      "nsis": {
+        "installerHooks": "windows/installer-hooks.nsh"
+      }
+    }
+  }
 }
