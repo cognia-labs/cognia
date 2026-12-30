@@ -110,9 +110,11 @@ function stage(name, from = repoRoot) {
   // Packaging never executes source-repository hooks or installs dev tooling.
   delete manifest.devDependencies
   writeJson(path.join(directory, "package.json"), manifest)
-  const packed = JSON.parse(
+  const report = JSON.parse(
     run("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs], directory)
-  )[0]
+  )
+  // npm 12 keys the report by package name; older versions print a list.
+  const packed = Array.isArray(report) ? report[0] : report[name]
   snapshot.tarball = path.join(tarballs, packed.filename)
   snapshot.packedFiles = packed.files.map((file) => file.path)
   return snapshot
