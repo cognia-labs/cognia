@@ -6,8 +6,8 @@
  *     directory pushes to, parsed from its origin remote (`git remote` +
  *     `git_default_branch`), on its own deployment (ADR-0176);
  *   - `createResolveOctokit`: a client for that repository on that deployment,
- *     from a connected integration account (PAT or App) first and the `gh` CLI
- *     second.
+ *     from a connected GitHub account, or from the `gh` CLI where none was ever
+ *     connected.
  *
  * Shared by everything that reads or writes a repository it found on disk:
  * the Squads' PR feedback (their first user), issue sync, the outbound site
@@ -22,7 +22,7 @@ import {
 } from "@/lib/execution/personal-credential"
 import { gitDefaultBranch, gitRemotes } from "@/lib/git/commands"
 import { parseForgeRemote } from "@/lib/stack/forge/remote"
-import { getOctokitForRepo } from "./octokit-factory"
+import { getOctokitForRepo, type OctokitForRepoOptions } from "./octokit-factory"
 import { GITHUB_DOT_COM, isGithubDotCom, type GithubHost } from "./host"
 import type { OctokitLike } from "./pr-observe/types"
 import type { GitDefaultBranch, GitRemote } from "@cognia/plugin-contract/types/git/index"
@@ -190,44 +190,46 @@ export async function ghCliToken(
   }
 }
 
+/** How a repository is reached: through a connected account, or with the `gh` CLI's token. */
+export type GithubRepoAccess =
+  { kind: "account"; fetch: typeof globalThis.fetch } | { kind: "token"; token: string }
+
 /**
- * A read token for `repoFullName` on `host`: a connected integration account
- * first (Settings → Connections), then the `gh` CLI signed in to that host.
- * Null when neither has one.
+ * Access to `repoFullName` on `host`, or null when there is none.
+ *
+ * The `gh` CLI's login is only for a deployment nobody connected an account
+ * on. A connected account that cannot be used is a problem to show, and going
+ * on as whoever `gh` is signed in as would hide it (ADR-0287).
  */
-export async function resolveGithubReadTokenForRepo(
+export async function resolveGithubRepoAccess(
   repoFullName: string,
   host: GithubHost = GITHUB_DOT_COM,
   credentialContext?: PersonalCredentialContext
-): Promise<string | null> {
-  try {
-    const { resolveGithubReadToken } = await import("@/lib/integrations/github-read-credential")
-    const fromAccount = await resolveGithubReadToken(
-      repoFullName,
-      host,
-      undefined,
-      credentialContext
-    )
-    if (fromAccount) return fromAccount
-  } catch {
-    // Fall through to the CLI: a broken account store must not also take the
-    // `gh` credential away.
-  }
-  return ghCliToken(host, credentialContext)
+): Promise<GithubRepoAccess | null> {
+  const { resolveGithubReader } = await import("@/lib/integrations/github-read-credential")
+  const reader = await resolveGithubReader(repoFullName, host, credentialContext)
+  if (reader.kind === "account") return { kind: "account", fetch: reader.fetch }
+  if (reader.kind === "unusable") return null
+  const token = await ghCliToken(host, credentialContext)
+  return token ? { kind: "token", token } : null
 }
 
 export interface ResolveOctokitDeps {
-  getToken: (
+  getAccess: (
     repoFullName: string,
     host: GithubHost,
     credentialContext?: PersonalCredentialContext
-  ) => Promise<string | null>
-  build: (opts: {
-    repoFullName: string
-    mode: "pat"
-    pat: { token: string }
-    host: GithubHost
-  }) => Promise<OctokitLike>
+  ) => Promise<GithubRepoAccess | null>
+  build: (opts: OctokitForRepoOptions & { host: GithubHost }) => Promise<OctokitLike>
+}
+
+/** The client options for one kind of access. */
+export function octokitCredential(
+  access: GithubRepoAccess
+): Pick<OctokitForRepoOptions, "mode" | "pat" | "account"> {
+  return access.kind === "account"
+    ? { mode: "account", account: { fetch: access.fetch } }
+    : { mode: "pat", pat: { token: access.token } }
 }
 
 /**
@@ -239,7 +241,7 @@ export interface ResolveOctokitDeps {
  */
 export function createResolveOctokit(
   deps: ResolveOctokitDeps = {
-    getToken: resolveGithubReadTokenForRepo,
+    getAccess: resolveGithubRepoAccess,
     // The real octokit satisfies OctokitLike at runtime; its typed response
     // headers are `string | number | undefined` (vs. OctokitLike's narrower
     // `string | undefined`), so bridge across the minimal interface here.
@@ -252,10 +254,10 @@ export function createResolveOctokit(
   context?: PersonalCredentialContext
 ) => Promise<OctokitLike | null> {
   return async (repoFullName, host = GITHUB_DOT_COM, context = credentialContext) => {
-    const token = await deps.getToken(repoFullName, host, context).catch(() => null)
-    if (!token) return null
+    const access = await deps.getAccess(repoFullName, host, context).catch(() => null)
+    if (!access) return null
     try {
-      return await deps.build({ repoFullName, mode: "pat", pat: { token }, host })
+      return await deps.build({ repoFullName, host, ...octokitCredential(access) })
     } catch {
       return null
     }

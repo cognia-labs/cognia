@@ -16,9 +16,8 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { botSetupRequirements } from "@/lib/bot/installed-bot"
 import { getDb } from "@/lib/db/schema"
-import { createIntegrationAccount } from "@/lib/db/integrations"
 import { installBot, updateBotInstallation } from "@/lib/db/bot-installations"
-import { __resetAuthRegistryForTesting, getSession } from "@/lib/plugin/auth/auth-provider-registry"
+import { __resetAuthRegistryForTesting } from "@/lib/plugin/auth/auth-provider-registry"
 import {
   __resetBotsForTesting,
   botDefinitionId,
@@ -28,7 +27,10 @@ import { createBotsAPI } from "@/lib/plugin/api/bots-api"
 import { createIntegrationsAPI } from "@/lib/plugin/api/integrations-api"
 import { drainBotDeliveries } from "@/lib/bot/runtime/delivery-runner"
 import { __resetLiveBotRunsForTesting } from "@/lib/bot/runtime/live-runs"
-import { registerGithubIntegrationAuthProviders } from "./github-auth"
+import { registerExternalServicesForPlugin } from "@/lib/plugin/bridge/external-services-bridge"
+import { setGithubAccess } from "./github-access"
+import { connectGithubToken } from "./github-connection"
+import { fineGrained, installGithubHost } from "./github-test-support"
 import { __resetIntegrationRegistryForTesting, registerIntegrationDefinitions } from "./registry"
 import { publishIntegrationEvent, recoverIntegrationEventProjections } from "./events"
 import { drainIntegrationActionJobs } from "./action-runner"
@@ -229,18 +231,7 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
   global.fetch = fetch
   // The host installs these at boot; a person's approve and deny go through them.
   const controlHandlers = installExecutionRunControlHandlers()
-  const secrets = new Map<string, string>()
-  const disposeAuth = registerGithubIntegrationAuthProviders({
-    store: {
-      save: async (key, value) => void secrets.set(key, value),
-      load: async (key) => secrets.get(key) ?? null,
-      delete: async (key) => void secrets.delete(key),
-    },
-    fetch,
-    now: () => Date.now(),
-    createAppJwt: async () => "app-jwt",
-    listAccountSessionIds: async () => [],
-  })
+  const host = installGithubHost()
   registerIntegrationDefinitions({
     pluginId: delivery.manifest.id,
     definitions: [delivery.githubIntegration],
@@ -254,22 +245,20 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
     resourceProviders: { github: delivery.listGithubResources },
     accountStatusProviders: { github: delivery.checkGithubHealth },
   })
-  const session = await getSession(
-    "github-pat",
-    delivery.githubIntegration.authStrategies[0].scopes ?? [],
-    {
-      createIfNone: true,
-      forceNewSession: true,
-      configuration: { token: "pat-token", accountLabel: "cognia-bot" },
-    }
+  registerExternalServicesForPlugin(
+    delivery.manifest.id,
+    builtinArtifactManifest(delivery.manifest.id)
   )
-  const account = await createIntegrationAccount("github-delivery", {
-    integrationId: "github",
-    providerId: "github-pat",
-    authSessionId: session!.id,
-    remoteAccountId: "cognia-bot",
-    label: "cognia-bot",
-  })
+  // The Bot's own user, signed in with a token and allowed to write.
+  const { account } = await connectGithubToken(
+    {
+      token: fineGrained("bot"),
+      reach: { kind: "owner", owner: REPOSITORY.split("/")[0] },
+    },
+    { fetch }
+  )
+  await setGithubAccess(account, "write")
+  requests.length = 0
 
   const agent = jest.fn(async () => ({
     sessionId: "session",
@@ -372,7 +361,7 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
     registerHandler: () => register(true),
     dispose: () => {
       global.fetch = originalFetch
-      disposeAuth()
+      host.dispose()
       controlHandlers.dispose()
     },
   }
@@ -462,7 +451,7 @@ it("A2: answers an allowlisted question once, read-only, with a tracking comment
   const authorizations = (global.fetch as jest.Mock).mock.calls
     .filter(([, init]) => (init as RequestInit | undefined)?.method === "POST")
     .map(([, init]) => new Headers((init as RequestInit).headers).get("authorization"))
-  expect(new Set(authorizations)).toEqual(new Set(["Bearer pat-token"]))
+  expect(new Set(authorizations)).toEqual(new Set([`Bearer ${fineGrained("bot")}`]))
 
   // The tracking comment ends at its terminal state, pointing at the answer.
   const answer = [...h.github.comments.values()].find((comment) =>
@@ -557,7 +546,9 @@ it("A6: an event that arrives before the plugin registered its handler is answer
   h.github.comments.set(11, command)
   await expect(h.receive(command)).resolves.toMatchObject({ inserted: true, botDeliveries: 0 })
   h.registerHandler()
-  await expect(recoverIntegrationEventProjections({ now: () => Date.now() + HOUR })).resolves.toBe(1)
+  await expect(recoverIntegrationEventProjections({ now: () => Date.now() + HOUR })).resolves.toBe(
+    1
+  )
   await h.settle()
   expect(h.agent).toHaveBeenCalledTimes(1)
   // GitHub redelivers the same webhook: a duplicate, not a second command.

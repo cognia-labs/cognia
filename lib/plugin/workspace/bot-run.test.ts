@@ -588,7 +588,9 @@ describe("bound-account checkout", () => {
   it("clones and fetches with the bound account, never the machine's credentials", async () => {
     await acquireBotWorkspace("plugin", spec, deps)
     expect(deps.gitAccess).toHaveBeenCalledWith(
-      expect.objectContaining({ pluginId: "github-delivery", id: "account" })
+      expect.objectContaining({ pluginId: "github-delivery", id: "account" }),
+      "org/repo",
+      { pluginId: "plugin", binding: { runId: "run", slotId: "github" } }
     )
     expect(jest.mocked(deps.clone).mock.calls[0][2]).toEqual({
       allowedHosts: ["github.com"],

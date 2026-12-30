@@ -1146,10 +1146,10 @@ describe("Integration action runner", () => {
   it.each(["succeeded", "queued"] as const)(
     "round 4: refuses cross-root replay of a personal %s job through the real runner",
     async (status) => {
-      const account = await setup(undefined, undefined, "supported", "github-pat")
+      const account = await setup(undefined, undefined, "supported", "example-pat")
       const resolveCredential = jest.fn(async () => ({ accessToken: "private-pat" }))
       const disposeProvider = registerAuthenticationProvider({
-        id: "github-pat",
+        id: "example-pat",
         label: "PAT",
         pluginId: "example-delivery",
         getSessions: async () => [
@@ -1370,10 +1370,10 @@ describe("Integration action runner", () => {
           label: "GitHub",
           authStrategies: [
             {
-              id: "pat",
-              type: "personal-access-token",
-              label: "PAT",
-              providerId: "github-pat",
+              id: "github-app",
+              type: "app",
+              label: "App",
+              providerId: "github-app",
             },
           ],
           resourceKinds: ["repository"],
@@ -1398,7 +1398,7 @@ describe("Integration action runner", () => {
     })
     const account = await createIntegrationAccount("github-delivery", {
       integrationId: "github",
-      providerId: "github-pat",
+      providerId: "github-app",
       authSessionId: "opaque",
       remoteAccountId: "acct",
       label: "GitHub account",
@@ -1428,10 +1428,10 @@ describe("Integration action runner", () => {
           label: "GitHub",
           authStrategies: [
             {
-              id: "pat",
-              type: "personal-access-token",
-              label: "PAT",
-              providerId: "github-pat",
+              id: "github-app",
+              type: "app",
+              label: "App",
+              providerId: "github-app",
             },
           ],
           resourceKinds: ["repository"],
@@ -1452,7 +1452,7 @@ describe("Integration action runner", () => {
     })
     const account = await createIntegrationAccount("github-delivery", {
       integrationId: "github",
-      providerId: "github-pat",
+      providerId: "github-app",
       authSessionId: "opaque",
       remoteAccountId: "acct",
       label: "GitHub account",
@@ -2648,7 +2648,7 @@ describe("Integration action runner", () => {
     })
   })
 
-  it.each(["github-pat", "github-oauth", "feishu-user-oauth", "google-oauth", "unknown-oauth"])(
+  it.each(["github-oauth", "feishu-user-oauth", "google-oauth", "unknown-oauth"])(
     "gates %s action reads at credential resolution, preserving local and explicit Bot access",
     async (providerId) => {
       const account = await setup(
@@ -2794,10 +2794,10 @@ describe("Integration action runner", () => {
   it.each(["approval", "retry"] as const)(
     "keeps PAT job identity after the original chat finishes before %s",
     async (mode) => {
-      const account = await setup(undefined, undefined, "supported", "github-pat")
+      const account = await setup(undefined, undefined, "supported", "example-pat")
       const credential = jest.fn(async () => ({ accessToken: "personal-job-token" }))
       const dispose = registerAuthenticationProvider({
-        id: "github-pat",
+        id: "example-pat",
         label: "PAT",
         pluginId: "example-delivery",
         getSessions: async () => [

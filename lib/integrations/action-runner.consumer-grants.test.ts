@@ -670,7 +670,7 @@ it("revalidates the exact Bot connection binding before releasing a Host-held us
   await expect(
     authenticatedIntegrationRequest(consumer, accountId, url, undefined, undefined, verified)
   ).resolves.toMatchObject({ status: 200 })
-  expect(boundRead).toHaveBeenCalledWith(ref, "bot", binding)
+  expect(boundRead).toHaveBeenCalledWith(ref, "bot", binding, undefined)
   expect(read).not.toHaveBeenCalled()
   resolve.mockResolvedValue({ account: { connectionId: "different-connection" } } as never)
   await expect(

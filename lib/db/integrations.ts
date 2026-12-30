@@ -281,24 +281,58 @@ export async function updateIntegrationAccount(
   return row
 }
 
-/** Host migration writer; ordinary account patches cannot change the connection binding. */
+/**
+ * Host migration writer; ordinary account patches cannot change the connection
+ * binding. The account stays the one its subscriptions, Bots and jobs name.
+ * With `connectionRevision`, what was granted on it stays too: only where its
+ * credential is kept has changed, not what a person allowed.
+ */
 export async function bindIntegrationAccountConnection(
   pluginId: string,
   integrationAccountId: string,
-  connectionId: string
+  connectionId: string,
+  moved: Partial<
+    Pick<
+      IntegrationAccountRow,
+      "authSessionId" | "remoteAccountId" | "label" | "connectionKeyId" | "accessWhenReady"
+    >
+  > & { connectionRevision?: number } = {}
 ): Promise<IntegrationAccountRow> {
   if (typeof connectionId !== "string" || !connectionId.trim())
     throw new Error("Integration account connection reference is required")
+  const { connectionRevision, ...patch } = moved
   const db = getDb()
-  const row = await db.transaction("rw", db.integrationAccounts, async () => {
-    const existing = await getIntegrationAccount(pluginId, integrationAccountId)
-    if (!existing) throw new Error(`Integration account "${integrationAccountId}" was not found`)
-    const row = { ...existing, connectionId, updatedAt: nowIso() }
-    await db.integrationAccounts.put(row)
-    return row
-  })
-  await projectIntegrationAccount(row)
-  return row
+  const projections = () =>
+    db.serviceConnections
+      .where("pluginId")
+      .equals(pluginId)
+      .filter(
+        ({ providerRef }) =>
+          providerRef.kind === "integration" && providerRef.accountId === integrationAccountId
+      )
+      .toArray()
+  return db.transaction(
+    "rw",
+    db.integrationAccounts,
+    db.serviceConnections,
+    db.capabilityGrants,
+    async () => {
+      const existing = await getIntegrationAccount(pluginId, integrationAccountId)
+      if (!existing) throw new Error(`Integration account "${integrationAccountId}" was not found`)
+      const before = new Map((await projections()).map((row) => [row.id, row.providerFingerprint]))
+      const row = { ...existing, ...patch, connectionId, updatedAt: nowIso() }
+      await db.integrationAccounts.put(row)
+      await projectIntegrationAccount(row)
+      if (connectionRevision !== undefined)
+        for (const { id, providerFingerprint } of await projections())
+          await db.capabilityGrants
+            .where("connectionId")
+            .equals(id)
+            .filter((grant) => grant.providerFingerprint === before.get(id))
+            .modify({ providerFingerprint, connectionRevision })
+      return row
+    }
+  )
 }
 
 /**
@@ -1132,6 +1166,18 @@ export async function listDueIntegrationActionJobIds(now = nowIso()): Promise<st
     .between(["queued", Dexie.minKey], ["queued", Dexie.maxKey])
     .primaryKeys()
   return [...expired, ...retries, ...queued]
+}
+
+/**
+ * Lets the waiting jobs of these accounts run at the next drain. One that
+ * waited for something else finds it unchanged and waits again.
+ */
+export async function wakeIntegrationActionJobs(accountIds: string[], now = nowIso()) {
+  await getDb()
+    .integrationActionJobs.where("accountId")
+    .anyOf(accountIds)
+    .filter((job) => job.status === "retry_wait" && !!job.nextAttemptAt && job.nextAttemptAt > now)
+    .modify({ nextAttemptAt: now })
 }
 
 export async function listIntegrationActionJobAccounts(

@@ -4,10 +4,10 @@ import type { OctokitLike } from "@/lib/github/issues"
 import { fetchGithubIssuePage } from "@/lib/github/issues"
 import type { IssueSyncBinding } from "../types"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
-import {
-  githubReadAccountsFor,
-  resolveGithubAccountGitAccess,
-} from "@/lib/integrations/github-read-credential"
+import { resolveGithubReader } from "@/lib/integrations/github-read-credential"
+import { GithubAccountUnverified } from "@/lib/integrations/github-request"
+import { GITHUB_DOT_COM } from "@/lib/github/host"
+import { GithubSignInNeededError, MissingGithubCredentialError } from "@/lib/issues/sync-runner"
 import { getOctokitForRepo } from "@/lib/github/octokit-factory"
 import { ghCliToken } from "@/lib/github/repository-access"
 import { OUTBOUND_FENCED_ERROR } from "@/lib/policy/action-review/plan-integration"
@@ -40,8 +40,7 @@ jest.mock("@/lib/github/repository-access", () => ({
   createResolveOctokit: jest.fn(() => async () => null),
 }))
 jest.mock("@/lib/integrations/github-read-credential", () => ({
-  githubReadAccountsFor: jest.fn(),
-  resolveGithubAccountGitAccess: jest.fn(),
+  resolveGithubReader: jest.fn(),
 }))
 jest.mock("@/lib/github/octokit-factory", () => ({ getOctokitForRepo: jest.fn() }))
 jest.mock("@/lib/integrations/action-runner", () => ({ executeIntegrationAction: jest.fn() }))
@@ -1085,56 +1084,59 @@ it("uses x-ratelimit-reset when Retry-After is absent", async () => {
   }
 })
 
-it("binds the first usable read account rather than the first listed account", async () => {
-  const unavailable = { id: "first", connectionId: "wrong-connection" }
-  const selected = { id: "second", connectionId: "actual-connection", pluginId: "github-delivery" }
-  jest.mocked(githubReadAccountsFor).mockResolvedValueOnce([unavailable, selected] as never)
-  jest
-    .mocked(resolveGithubAccountGitAccess)
-    .mockRejectedValueOnce(new Error("unavailable"))
-    .mockResolvedValueOnce({ host: { id: "github.com" }, token: "test-credential" } as never)
+describe("the client a sync reads with", () => {
+  const reads = (reader: unknown) =>
+    jest.mocked(resolveGithubReader).mockResolvedValueOnce(reader as never)
   const octokit = { request: jest.fn() }
-  jest.mocked(getOctokitForRepo).mockResolvedValueOnce(octokit as never)
-  const client = await resolveGithubSyncReadClient("acme/one")
-  expect(client).toEqual({
-    octokit,
-    connectionRef: "actual-connection",
-    consumerPluginId: "github-delivery",
+  const account = { connectionId: "actual-connection", pluginId: "github-delivery" }
+  const fetch = jest.fn()
+  beforeEach(() => {
+    jest.mocked(ghCliToken).mockClear()
+    jest.mocked(getOctokitForRepo).mockReset()
+    jest.mocked(getOctokitForRepo).mockResolvedValue(octokit as never)
   })
-  expect(resolveGithubAccountGitAccess).toHaveBeenNthCalledWith(2, selected)
-  expect(getOctokitForRepo).toHaveBeenCalledWith(
-    expect.objectContaining({ repoFullName: "acme/one", pat: { token: "test-credential" } })
-  )
-  expect(ghCliToken).not.toHaveBeenCalled()
-})
 
-it("uses a named-lock target when only gh can provide a read credential", async () => {
-  jest.mocked(githubReadAccountsFor).mockResolvedValueOnce([])
-  jest.mocked(ghCliToken).mockResolvedValueOnce("cli-test-credential")
-  const octokit = { request: jest.fn() }
-  jest.mocked(getOctokitForRepo).mockResolvedValueOnce(octokit as never)
-  expect(await resolveGithubSyncReadClient("acme/one")).toEqual({ octokit })
-})
+  it("sends through the connected account and names its connection", async () => {
+    reads({ kind: "account", account, host: GITHUB_DOT_COM, fetch })
+    await expect(resolveGithubSyncReadClient("acme/one")).resolves.toEqual({
+      octokit,
+      connectionRef: "actual-connection",
+      consumerPluginId: "github-delivery",
+    })
+    expect(getOctokitForRepo).toHaveBeenCalledWith({
+      repoFullName: "acme/one",
+      mode: "account",
+      account: { fetch },
+      host: GITHUB_DOT_COM,
+    })
+    expect(ghCliToken).not.toHaveBeenCalled()
+  })
 
-it("only selects a bound read connection and never falls through to another identity or gh", async () => {
-  const selected = { id: "selected", connectionId: "bound", pluginId: "github-delivery" }
-  const other = { id: "other", connectionId: "other" }
-  jest.mocked(githubReadAccountsFor).mockResolvedValueOnce([other, selected] as never)
-  jest
-    .mocked(resolveGithubAccountGitAccess)
-    .mockResolvedValueOnce({ host: { id: "github.com" }, token: "bound-token" } as never)
-  const octokit = { request: jest.fn() }
-  jest.mocked(getOctokitForRepo).mockResolvedValueOnce(octokit as never)
-  expect(await resolveGithubSyncReadClient("acme/one", "bound" as AuthConnectionRef)).toMatchObject(
-    { connectionRef: "bound", consumerPluginId: "github-delivery" }
-  )
-  expect(resolveGithubAccountGitAccess).toHaveBeenLastCalledWith(selected)
-  jest.mocked(githubReadAccountsFor).mockResolvedValueOnce([other] as never)
-  const before = jest.mocked(ghCliToken).mock.calls.length
-  await expect(
-    resolveGithubSyncReadClient("acme/one", "bound" as AuthConnectionRef)
-  ).rejects.toThrow()
-  expect(ghCliToken).toHaveBeenCalledTimes(before)
+  it("uses a named-lock target when only gh can provide a read credential", async () => {
+    reads({ kind: "none" })
+    jest.mocked(ghCliToken).mockResolvedValueOnce("cli-test-credential")
+    await expect(resolveGithubSyncReadClient("acme/one")).resolves.toEqual({ octokit })
+  })
+
+  it("asks for a new sign-in instead of going on as whoever gh is", async () => {
+    reads({ kind: "unusable", cause: new GithubAccountUnverified("account") })
+    await expect(resolveGithubSyncReadClient("acme/one")).rejects.toThrow(GithubSignInNeededError)
+    reads({ kind: "unusable" })
+    await expect(resolveGithubSyncReadClient("acme/one")).rejects.toThrow(
+      MissingGithubCredentialError
+    )
+    expect(ghCliToken).not.toHaveBeenCalled()
+  })
+
+  it("only accepts the bound connection, and never falls through to gh", async () => {
+    const bound = "bound" as AuthConnectionRef
+    reads({ kind: "none" })
+    await expect(resolveGithubSyncReadClient("acme/one", bound)).rejects.toThrow()
+    expect(ghCliToken).not.toHaveBeenCalled()
+    const accept = jest.mocked(resolveGithubReader).mock.lastCall![3]!.accept!
+    expect(accept({ connectionId: "bound" } as never)).toBe(true)
+    expect(accept({ connectionId: "other" } as never)).toBe(false)
+  })
 })
 
 it("advances page indices for identical boundary timestamps", async () => {
@@ -1310,12 +1312,17 @@ it("caps GitHub departure verification at 50 requests", async () => {
   expect(request).toHaveBeenCalledTimes(50)
 })
 
-it.each([500, 403, 429])(
-  "stops departure verification on GitHub %s without failing the run or exposing its body",
-  async (status) => {
+it.each([
+  [500, false],
+  [403, false],
+  [403, true],
+  [429, true],
+])(
+  "stops departure verification on GitHub %s (limited: %s) without exposing its body",
+  async (status, limited) => {
     const request = jest.fn(async (_route: string, params: Record<string, unknown> = {}) => ({
       status: params.issue_number === 1 ? 404 : status,
-      headers: { "retry-after": "7" },
+      headers: limited ? { "retry-after": "7" } : {},
       data: { message: "private response body" },
     }))
     const provider = createGithubSyncProvider({ resolveOctokitOrNull: async () => ({ request }) })
@@ -1324,7 +1331,7 @@ it.each([500, 403, 429])(
       ["acme/one#1", "acme/one#2", "acme/one#3"],
       {}
     )
-    if (status === 429)
+    if (limited)
       await expect(pending).rejects.toMatchObject({
         retryAfterMs: 7000,
         message: "External sync rate limited",

@@ -21,12 +21,7 @@
  * the gate would (correctly, for plugin traffic) refuse as a secret.
  */
 
-import {
-  admitPersonalCredential,
-  LOCAL_PERSON,
-  PersonalCredentialRefusedError,
-  type PersonalCredentialContext,
-} from "@/lib/execution/personal-credential"
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import type {
   IntegrationAccount,
   IntegrationSubscription,
@@ -35,10 +30,10 @@ import { createKeyringStore } from "@/lib/credentials/keyring-store"
 import type { GithubRepoWebhook, IntegrationAccountRow } from "@/lib/db/integration-types"
 import { getIntegrationAccount, listIntegrationSubscriptions } from "@/lib/db/integrations"
 import { getDb } from "@/lib/db/schema"
-import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
-import { integrationApiBaseUrl } from "./action-runner"
+import { isUnverifiedGithubAccount } from "./github-account"
+import { githubHostForSession } from "./github-auth"
 import { neededRepositoryEvents } from "./github-event-needs"
+import { createGithubAccountFetch, GithubAccountUnverified } from "./github-request"
 import { isPubliclyDeliverableUrl } from "./webhook-url"
 
 /** Event families a repository hook can carry; App lifecycle events are not among them. */
@@ -72,25 +67,14 @@ async function hostRequest<T>(
   init: { method?: string; body?: Record<string, unknown> } = {},
   credentialContext?: PersonalCredentialContext
 ): Promise<{ status: number; data: T }> {
-  const admission = await admitPersonalCredential(credentialContext, {
-    source: "github-user",
-    person: LOCAL_PERSON,
-  })
-  if (!admission.ok) throw new PersonalCredentialRefusedError(admission)
-  const provider = getProvider(account.providerId)
-  if (!provider?.resolveRequestCredential) {
-    throw new Error(`Auth provider "${account.providerId}" cannot resolve a credential`)
-  }
-  const base = (await integrationApiBaseUrl(account)) ?? "https://api.github.com"
-  const credential = await provider.resolveRequestCredential(account.authSessionId, {
-    connectorAccountId: account.id,
-    origin: new URL(base).origin,
-  })
-  const response = await proxyFetch(`${base}${path}`, {
+  if (isUnverifiedGithubAccount(account)) throw new GithubAccountUnverified(account.id)
+  const host = await githubHostForSession(account.authSessionId)
+  if (!host) throw new Error("The GitHub account's deployment is unknown")
+  const send = createGithubAccountFetch(account, { credentialContext }, { host })
+  const response = await send(`${host.apiBaseUrl}${path}`, {
     method: init.method ?? "GET",
     headers: {
       accept: "application/vnd.github+json",
-      authorization: `Bearer ${credential.accessToken}`,
       "x-github-api-version": "2022-11-28",
       ...(init.body ? { "content-type": "application/json" } : {}),
     },

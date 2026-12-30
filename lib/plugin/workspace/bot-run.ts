@@ -119,7 +119,10 @@ export async function acquireBotWorkspace(
   // Clone through the account the installation is bound to, on that account's
   // own deployment (github.com or a GitHub Enterprise server), never through
   // whatever Git credential this machine happens to hold.
-  const access = await (deps.gitAccess ?? defaultBotGitAccess)(binding.account)
+  const access = await (deps.gitAccess ?? defaultBotGitAccess)(binding.account, repository, {
+    pluginId,
+    binding: { runId: spec.runId, slotId: spec.credentialSlot },
+  })
   const url = `${access.host.webBaseUrl}/${repository}.git`
   const cachedHead =
     allocation && deps.headOf ? await deps.headOf(destination).catch(() => null) : null
@@ -170,12 +173,14 @@ export async function acquireBotWorkspace(
   return handle
 }
 
-async function defaultBotGitAccess(
-  account: import("@cognia/plugin-contract/types/plugin/plugin-integration").IntegrationAccount
-): Promise<{ host: { id: string; webBaseUrl: string }; token: string }> {
+const defaultBotGitAccess: NonNullable<AcquireDeps["gitAccess"]> = async (
+  account,
+  repository,
+  bot
+) => {
   const { resolveGithubAccountGitAccess } =
     await import("@/lib/integrations/github-read-credential")
-  return resolveGithubAccountGitAccess(account)
+  return resolveGithubAccountGitAccess(account, repository, { bot })
 }
 
 export async function digestBotArtifact(value: unknown): Promise<string> {

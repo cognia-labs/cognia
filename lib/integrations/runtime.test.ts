@@ -28,6 +28,8 @@ const finishGithubWebhookChanges = jest.fn()
 const recoverIntegrationEventProjections = jest.fn()
 
 const sweepAccessTeardowns = jest.fn()
+const upgradeGithubAccounts = jest.fn()
+const publishGithubCredentialClaims = jest.fn(async (..._args: unknown[]) => {})
 
 jest.mock("@/lib/external-services/access-teardown", () => ({
   sweepAccessTeardowns: (...args: unknown[]) => sweepAccessTeardowns(...args),
@@ -45,6 +47,12 @@ jest.mock("./ingress-client", () => ({
 jest.mock("./github-auth", () => ({
   registerGithubIntegrationAuthProviders: (...args: unknown[]) =>
     registerGithubIntegrationAuthProviders(...args),
+}))
+jest.mock("./github-account-upgrade", () => ({
+  upgradeGithubAccounts: (...args: unknown[]) => upgradeGithubAccounts(...args),
+}))
+jest.mock("./github-credential-claims", () => ({
+  publishGithubCredentialClaims: (...args: unknown[]) => publishGithubCredentialClaims(...args),
 }))
 jest.mock("./github-delivery-recovery", () => ({
   reconcileGithubAppDeliveries: (...args: unknown[]) => reconcileGithubAppDeliveries(...args),
@@ -72,6 +80,7 @@ describe("Integration runtime", () => {
     finishGithubWebhookChanges.mockReset().mockResolvedValue(undefined)
     installIntegrationIngressRuntime.mockReset().mockReturnValue(disposeIngress)
     sweepAccessTeardowns.mockReset().mockResolvedValue(undefined)
+    upgradeGithubAccounts.mockReset().mockResolvedValue(undefined)
     recoverIntegrationEventProjections.mockReset().mockResolvedValue(0)
     jest.mocked(dispatchDiagnostic).mockReset()
   })
@@ -90,6 +99,7 @@ describe("Integration runtime", () => {
     expect(registerGithubIntegrationAuthProviders).toHaveBeenCalledTimes(1)
     expect(startLarkHostAuth).toHaveBeenCalled()
     expect(startGoogleHostAuth).toHaveBeenCalled()
+    expect(publishGithubCredentialClaims).toHaveBeenCalledTimes(1)
     expect(reconcileGithubAppDeliveries).toHaveBeenCalledTimes(1)
 
     jest.advanceTimersByTime(30_000)
@@ -111,6 +121,20 @@ describe("Integration runtime", () => {
     expect(disposeGithubAuth).toHaveBeenCalledTimes(1)
     expect(jest.mocked(startLarkHostAuth).mock.results.at(-1)!.value).toHaveBeenCalled()
     expect(jest.mocked(startGoogleHostAuth).mock.results.at(-1)!.value).toHaveBeenCalled()
+  })
+
+  it("checks earlier GitHub accounts, at first only those whose plugin runs", async () => {
+    const dispose = await startIntegrationRuntime()
+    expect(registerGithubIntegrationAuthProviders.mock.invocationCallOrder[0]).toBeLessThan(
+      upgradeGithubAccounts.mock.invocationCallOrder[0]
+    )
+    jest.advanceTimersByTime(10 * 60_000)
+    expect(upgradeGithubAccounts.mock.calls).toEqual([
+      [{ waitForPlugins: true }],
+      [{ waitForPlugins: false }],
+      [{ waitForPlugins: false }],
+    ])
+    dispose()
   })
 
   it("recovers unfinished event projections at startup and on every sweep", async () => {

@@ -32,6 +32,7 @@ import type {
   GithubIssueStateReason,
 } from "@/lib/db/github-issue-mirror-types"
 import { githubMirrorId } from "@/lib/db/github-issue-mirror"
+import { githubRetryAt } from "./rate-limit"
 
 /** Minimal surface we need from Octokit — see `pr-observe/types.ts`. */
 export interface OctokitLike {
@@ -293,35 +294,13 @@ function githubRateLimit(error: {
   data?: unknown
   message?: string
 }): ExternalSyncRateLimited | undefined {
-  const headers = Object.fromEntries(
-    Object.entries(error.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value])
-  )
   const message =
     error.data && typeof error.data === "object" && "message" in error.data
       ? String(error.data.message)
-      : (error.message ?? "")
-  if (
-    error.status !== 429 &&
-    !(
-      error.status === 403 &&
-      (headers["x-ratelimit-remaining"] === "0" || /secondary rate limit/i.test(message))
-    )
-  )
-    return undefined
-  const retry = headers["retry-after"]
-  const delay = retry
-    ? /^\d+(?:\.\d+)?$/.test(retry.trim())
-      ? Number(retry) * 1000
-      : Date.parse(retry) - Date.now()
-    : NaN
-  const reset = Number(headers["x-ratelimit-reset"]) * 1000 - Date.now()
-  return new ExternalSyncRateLimited(
-    Number.isFinite(delay) && delay >= 0
-      ? delay
-      : Number.isFinite(reset) && reset >= 0
-        ? reset
-        : 60_000
-  )
+      : error.message
+  const now = Date.now()
+  const retryAt = githubRetryAt({ status: error.status, headers: error.headers, message }, now)
+  return retryAt === undefined ? undefined : new ExternalSyncRateLimited(retryAt - now)
 }
 
 class GithubSyncHttpError extends Error {

@@ -1,0 +1,118 @@
+/** Backups written as a connected GitHub user: the account signs every request (ADR-0287). */
+import { getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { parseGithubHost } from "@/lib/github/host"
+import { connectGithubToken } from "@/lib/integrations/github-connection"
+import {
+  classic,
+  fineGrained,
+  githubUser,
+  installGithubHost,
+  installGithubPlugin,
+  scriptedGithub,
+} from "@/lib/integrations/github-test-support"
+import { getGithubBackupToken } from "./config"
+import { uploadSnapshotToGithub, verifyGithubBackupDestination } from "./github"
+import type { BackupHttpFn } from "./http"
+
+const own = fineGrained("own")
+const team = fineGrained("team")
+const credentialContext = { localAuthorization: LOCAL_PERSON_RUN } as const
+const restoreDb = setupDbTestFixture({ seeded: false })
+let host: ReturnType<typeof installGithubHost>
+let github: ReturnType<typeof scriptedGithub>
+let ref: string
+beforeEach(async () => {
+  await restoreDb()
+  host = installGithubHost()
+  installGithubPlugin()
+  github = scriptedGithub({ [own]: githubUser(42, "octo"), [team]: githubUser(42, "octo") })
+  ref = (await connectGithubToken({ token: own }, { fetch: github.fetch })).connectionRef
+  await connectGithubToken(
+    { token: team, reach: { kind: "owner", owner: "acme" } },
+    { fetch: github.fetch }
+  )
+  github.requests.length = 0
+})
+afterEach(() => host.dispose())
+
+const http: BackupHttpFn = async ({ url, method, headers }) => {
+  const response = await github.fetch(url, { method, headers })
+  return {
+    status: response.status,
+    headers: Object.fromEntries(response.headers.entries()),
+    body: await response.text(),
+  }
+}
+const credential = (sessionId = ref) =>
+  ({ kind: "auth-session", providerId: "github-pat", sessionId }) as const
+const config = (owner: string) => ({
+  owner,
+  repo: "vault",
+  repoFullName: `${owner}/vault`,
+  path: "backups",
+  credential: credential(),
+})
+const verify = (owner: string) =>
+  verifyGithubBackupDestination({ config: config(owner), http, credentialContext })
+const upload = (owner: string) =>
+  uploadSnapshotToGithub(
+    "{}",
+    { filename: "cognia-backup.enc.cbk", exportedAt: "2026-08-16T02:00:00.000Z", sizeBytes: 2 },
+    { config: config(owner), http, credentialContext }
+  )
+const keysOf = async () => (await getDb().authConnections.get(ref))!.keys!
+
+it("uses the token for the backup repository's owner, for every request", async () => {
+  github.answer = ({ method }) =>
+    method === "PUT"
+      ? { status: 201, body: { commit: { sha: "c1" } } }
+      : { body: { private: true, default_branch: "main" } }
+  await expect(upload("acme")).resolves.toMatchObject({ ok: true, commitSha: "c1" })
+  expect(new Set(github.requests.map((request) => request.token))).toEqual(new Set([team]))
+  expect(github.requests.filter((request) => request.method === "PUT")).toHaveLength(2)
+})
+
+it("has no token for an owner nobody gave one for, and sends nothing", async () => {
+  await expect(upload("globex")).resolves.toMatchObject({ ok: false, code: "no-token" })
+  expect(github.requests).toEqual([])
+})
+
+it("ends a refused token for everything else, and does not try it again", async () => {
+  github.answer = () => ({ status: 401, body: { message: "Bad credentials" } })
+  await expect(verify("acme")).resolves.toMatchObject({ ok: false, error: "Bad credentials" })
+  expect((await keysOf()).map((key) => key.status)).toEqual(["valid", "rejected"])
+  await expect(verify("acme")).resolves.toMatchObject({ ok: false, code: "no-token" })
+  expect(github.requests).toHaveLength(1)
+})
+
+it("waits when GitHub asked this person to, and says until when", async () => {
+  github.answer = () => ({ status: 403, headers: { "retry-after": "60" }, body: {} })
+  await verify("acme")
+  await expect(verify("octo")).resolves.toMatchObject({
+    ok: false,
+    error: expect.stringContaining("asked this account to wait until"),
+  })
+  expect(github.requests).toHaveLength(1)
+})
+
+it("needs the person's own authority", async () => {
+  await expect(getGithubBackupToken(credential(), undefined, "acme")).rejects.toMatchObject({
+    name: "PersonalCredentialRefusedError",
+  })
+  await expect(getGithubBackupToken(credential(), credentialContext, "acme")).resolves.toBe(team)
+})
+
+it("never offers another deployment's account, or one that is gone, to github.com", async () => {
+  const enterprise = classic("ghes")
+  github.users[enterprise] = githubUser(7, "worker")
+  const connected = await connectGithubToken(
+    { token: enterprise, host: parseGithubHost("https://ghe.acme.io")! },
+    { fetch: github.fetch }
+  )
+  for (const session of [connected.connectionRef, "session-from-an-earlier-version"])
+    await expect(
+      getGithubBackupToken(credential(session), credentialContext, "acme")
+    ).resolves.toBeNull()
+})

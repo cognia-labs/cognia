@@ -31,6 +31,16 @@ export type IntegrationAccountRow = IntegrationAccount & {
   githubWebhookUrl?: string
   deliveryCatchUp?: GithubDeliveryCatchUp
   repoWebhooks?: GithubRepoWebhook[]
+  /**
+   * The token this account had before it joined a connection with several
+   * (ADR-0287). It comes first among tokens that fit a request equally well.
+   */
+  connectionKeyId?: string
+  /**
+   * What a person had allowed before the account joined its connection. The
+   * grant names the plugin's operations, so it waits until the plugin runs.
+   */
+  accessWhenReady?: "read" | "write" | "full"
 }
 
 /** A repository webhook this Host created for a token account. */

@@ -97,6 +97,20 @@ describe("getOctokitForRepo", () => {
     ).rejects.toThrow(/requires opts\.pat\.token/)
   })
 
+  it("sends through a connected account's fetch and holds no token itself", async () => {
+    const fetch = jest.fn()
+    const octokit = (await getOctokitForRepo({
+      repoFullName: "acme/app",
+      mode: "account",
+      account: { fetch },
+    })) as unknown as { __opts: Record<string, unknown> }
+    expect(octokit.__opts).toMatchObject({ request: { fetch } })
+    expect(octokit.__opts).not.toHaveProperty("auth")
+    await expect(getOctokitForRepo({ repoFullName: "acme/app", mode: "account" })).rejects.toThrow(
+      "account"
+    )
+  })
+
   it("builds an App-mode Octokit using the supplied installation token minter", async () => {
     const mintToken = jest.fn(async () => ({
       token: "ghs_app_token",

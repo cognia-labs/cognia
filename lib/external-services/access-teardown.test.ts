@@ -9,6 +9,7 @@ import {
   claimIntegrationActionJob,
   pruneIntegrationRetention,
 } from "@/lib/db/integrations"
+import { getConnectionManager } from "@/lib/plugin/auth/connection-manager"
 import { putConnectionBinding } from "@/lib/db/connection-bindings"
 import { revokeConsumerAccess } from "@/lib/plugin/auth/revoke-consumer-access"
 import { registerDerivedDataPurger, type DerivedDataTarget } from "./derived-data-registry"
@@ -89,6 +90,47 @@ async function seed(pluginId: string) {
   await putConnectionBinding(pluginId, "vendor", ref)
   return { account, job }
 }
+
+describe("an account whose connection holds tokens a person gave it", () => {
+  const bound = async (pluginId: string) => {
+    const { id } = await createIntegrationAccount(pluginId, {
+      integrationId: "github",
+      providerId: "github-pat",
+      authSessionId: ref,
+      connectionId: ref,
+      remoteAccountId: "42",
+      label: "octo",
+    })
+    return id
+  }
+  const remove = async (pluginId: string, accountId: string) => {
+    const target = { kind: "integration-account", pluginId, accountId } as const
+    await queueAccessTeardown(target, { removeAccounts: true })
+    return runAccessTeardown(target)
+  }
+
+  it("takes the tokens along with the last account, and not before", async () => {
+    const disconnect = jest
+      .spyOn(getConnectionManager(), "disconnect")
+      .mockResolvedValue(undefined as never)
+    await getDb().authConnections.put({ id: ref, status: "connected", keys: [{}] } as never)
+    const [first, second] = [await bound("one"), await bound("two")]
+    expect((await remove("one", first)).failed).toEqual([])
+    expect(disconnect).not.toHaveBeenCalled()
+    expect((await remove("two", second)).failed).toEqual([])
+    expect(disconnect).toHaveBeenCalledWith(ref)
+    expect(await getDb().integrationAccounts.count()).toBe(0)
+    disconnect.mockRestore()
+  })
+
+  it("leaves a connection alone that its own service made", async () => {
+    const disconnect = jest.spyOn(getConnectionManager(), "disconnect")
+    await getDb().authConnections.put({ id: ref, status: "connected" } as never)
+    await remove("one", await bound("one"))
+    expect(disconnect).not.toHaveBeenCalled()
+    disconnect.mockRestore()
+  })
+})
 
 it("disconnect teardown aborts sync and removes its durable cursor token", async () => {
   await getDb().authConnections.put({ id: ref, status: "connected" } as never)

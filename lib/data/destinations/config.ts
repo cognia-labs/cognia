@@ -23,6 +23,9 @@ import type { BackupDestination } from "@/types/scheduler"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { getDb } from "@/lib/db/schema"
 import { createKeyringStore, type KeyringStore } from "@/lib/credentials/keyring-store"
+import { GITHUB_DOT_COM } from "@/lib/github/host"
+import { lowerHeaders } from "@/lib/utils/headers"
+import type { BackupHttpFn } from "./http"
 import {
   admitPersonalCredential,
   LOCAL_PERSON,
@@ -136,9 +139,68 @@ export function resolveGithubBackupConfig(
   }
 }
 
+type GithubBackupAccount = Parameters<
+  typeof import("@/lib/integrations/github-request").openGithubCredential
+>[0]
+
+/** The connected GitHub user a backup is written as, or undefined for the other credentials. */
+async function githubBackupConnection(
+  credential: ResolvedGithubBackupConfig["credential"]
+): Promise<GithubBackupAccount | undefined> {
+  if (credential.kind !== "auth-session" || credential.providerId !== "github-pat") return undefined
+  const { getAuthConnection } = await import("@/lib/db/auth-connections")
+  const row = await getAuthConnection(credential.sessionId)
+  // Backups only go to github.com; a token of another deployment is worth nothing there.
+  if (row?.providerId !== credential.providerId || row.issuer !== GITHUB_DOT_COM.webBaseUrl)
+    return undefined
+  return { id: row.id, providerId: row.providerId, authSessionId: row.id, connectionId: row.id }
+}
+
+/**
+ * How requests to GitHub go out. Through a connected account, the account picks
+ * the token for each one, respects its waits and learns of a refusal; any other
+ * credential is already in the request.
+ */
+export async function githubBackupHttp(
+  config: Pick<ResolvedGithubBackupConfig, "credential" | "owner">,
+  http: BackupHttpFn,
+  credentialContext?: PersonalCredentialContext
+): Promise<BackupHttpFn> {
+  const account = await githubBackupConnection(config.credential)
+  if (!account) return http
+  const { createGithubOctokitFetch } = await import("@/lib/integrations/github-request")
+  const send = createGithubOctokitFetch(
+    account,
+    { credentialContext },
+    {
+      owner: config.owner,
+      host: GITHUB_DOT_COM,
+      fetch: async (url, init = {}) => {
+        const answer = await http({
+          url,
+          method: init.method ?? "GET",
+          headers: lowerHeaders(new Headers(init.headers)),
+          ...(typeof init.body === "string" ? { body: init.body } : {}),
+        })
+        return new Response(answer.body || null, answer)
+      },
+    }
+  )
+  return async ({ url, method, headers, body }) => {
+    const response = await send(url, { method, headers, body })
+    return {
+      status: response.status,
+      headers: lowerHeaders(response.headers),
+      body: await response.text(),
+    }
+  }
+}
+
 export async function getGithubBackupToken(
   credential: NonNullable<GithubBackupDestinationSettings["credential"]>,
-  credentialContext?: PersonalCredentialContext
+  credentialContext?: PersonalCredentialContext,
+  /** Whose repository the backup goes to; a connected account may have a token per owner. */
+  owner?: string
 ): Promise<string | null> {
   const assertPersonal = async () => {
     const decision = await admitPersonalCredential(credentialContext, {
@@ -151,21 +213,25 @@ export async function getGithubBackupToken(
     await assertPersonal()
     return backupDestinationSecrets().load(GITHUB_TOKEN_KEY)
   }
-  // Reuse an existing GitHub auth session (built-in github-pat / github-app
-  // providers, ADR-0026 integrations). App sessions mint short-lived
-  // installation tokens through the provider's request-credential hook.
+  if (credential.providerId === "github-pat") {
+    const account = await githubBackupConnection(credential)
+    if (!account) return null
+    const { githubRefusalAnswer, openGithubCredential } =
+      await import("@/lib/integrations/github-request")
+    try {
+      const target = { access: "write" as const, ...(owner ? { owner } : {}) }
+      return (await openGithubCredential(account, target, { credentialContext })).token
+    } catch (error) {
+      // A person has to renew the token or add one for this owner first.
+      if (githubRefusalAnswer(error)) return null
+      throw error
+    }
+  }
+  // Reuse an existing GitHub App session (ADR-0026 integrations). It mints
+  // short-lived installation tokens through the provider's request-credential hook.
   const { getProvider } = await import("@/lib/plugin/auth/auth-provider-registry")
   const provider = getProvider(credential.providerId)
   if (!provider) return null
-  if (provider.management === "host") {
-    const { getConnectionManager } = await import("@/lib/plugin/auth/connection-manager")
-    const ref =
-      credential.sessionId as import("@cognia/plugin-contract/types/plugin/plugin-auth").AuthConnectionRef
-    const manager = getConnectionManager()
-    const row = await manager.getConnection(ref)
-    if (row.providerId !== credential.providerId) return null
-    return (await manager.getCredentials(ref, { credentialContext })).accessToken
-  }
   const service =
     credential.providerId === "github-app" &&
     provider.pluginId === null &&

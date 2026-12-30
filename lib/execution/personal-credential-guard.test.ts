@@ -43,8 +43,7 @@ const HOST_DISPATCH_BINDINGS: Record<string, string[]> = {
     "entry.prepare(controller.signal, options.credentialContext)",
   ],
   "lib/issues/sync/providers/github.ts": [
-    "admitPersonalCredential",
-    "credentialContext",
+    "resolveGithubReader(repoFullName, undefined, credentialContext",
     "HOST_BACKGROUND",
   ],
   "lib/issues/sync/providers/lark-api.ts": ["withLarkAuthedApi", "credentialContext"],
@@ -198,9 +197,13 @@ const ENTRIES = new Set([
   "mcpOAuthLoadEntry",
   "mcpOAuthRefresh",
   "resolveMcpRuntimeCredential",
-  "resolveGithubReadToken",
+  "resolveGithubReader",
+  "resolveGithubAccountGitAccess",
+  "resolveGithubRepoAccess",
   "githubReadAccountsFor",
-  "resolveGithubReadTokenForRepo",
+  "openGithubCredential",
+  "openConnectionKey",
+  "loadStoredGithubToken",
   "ghCliToken",
   "withUserTokenRefresh",
   "refreshUserToken",
@@ -343,8 +346,8 @@ const REVIEWED: Record<string, string[]> = {
     "gh-auth-token",
     "gh-auth-token",
     "ghCliToken",
-    "resolveGithubReadToken",
-    "resolveGithubReadTokenForRepo",
+    "resolveGithubReader",
+    "resolveGithubRepoAccess",
   ],
   "lib/connectors/adapter-registry.ts": ["keyring-user-token"],
   "lib/auth-providers/feishu/auth-retry.ts": ["connectorsLarkUserAuth", "refreshUserToken"],
@@ -435,7 +438,20 @@ const REVIEWED: Record<string, string[]> = {
     "listLarkConnections",
   ],
   "lib/lark-docs/provider.ts": ["listLarkConnections"],
-  "lib/integrations/github-issue-loop.ts": ["auth-provider-sessions", "resolveRequestCredential"],
+  // The Bot it runs for, or the person who started it, is admitted there.
+  "lib/integrations/github-issue-loop.ts": ["openGithubCredential"],
+  // Every request with a connected GitHub user (ADR-0287): the manager admits
+  // the person or the Bot bound to the account; App sessions are the Host's.
+  "lib/integrations/github-request.ts": [
+    "getCredentials",
+    "getCredentialsForBotBinding",
+    "openGithubCredential",
+    "resolveRequestCredential",
+  ],
+  // A person checking one stored token again; the manager admits them.
+  "lib/integrations/github-connection.ts": ["openConnectionKey"],
+  // Clone access for the one account a Bot installation is bound to.
+  "lib/plugin/workspace/bot-run.ts": ["resolveGithubAccountGitAccess"],
   // Settings is the person's Host UI. VS Code's raw session surface inherits
   // the Host-managed adapter's default refusal; plugin-held legacy sessions
   // remain the phase 5/6 boundary described below.
@@ -444,21 +460,13 @@ const REVIEWED: Record<string, string[]> = {
     "getGithubBackupToken",
   ],
   "lib/plugin/vscode-shim/runtime-handlers.ts": ["auth-provider-sessions"],
-  "lib/integrations/github-read-credential.ts": [
-    "githubReadAccountsFor",
-    "resolveRequestCredential",
-  ],
-  // Host account setup exchanges an explicit one-shot operator SecretRef.
-  // Repository webhook settings pass the opaque Host UI proof; backup PAT
-  // hooks require admission, while Host GitHub App installation hooks stay service.
-  "lib/integrations/github-account-setup.ts": ["resolveRequestCredential"],
-  "lib/integrations/github-repo-webhook.ts": ["resolveRequestCredential"],
+  "lib/integrations/github-read-credential.ts": ["openGithubCredential", "openGithubCredential"],
   // PAT/keyring and Drive OAuth reads require invocation admission. Only the
   // verified Host github-app installation hook stays service.
   "lib/data/destinations/config.ts": [
     "auth-provider-sessions",
     "backup-keyring-user-token",
-    "getCredentials",
+    "openGithubCredential",
     "resolveRequestCredential",
   ],
   "lib/data/destinations/builtins.ts": [
@@ -476,7 +484,7 @@ const REVIEWED: Record<string, string[]> = {
     "listGoogleConnections",
   ],
   "lib/issues/github-writeback.ts": ["githubReadAccountsFor"],
-  "lib/issues/sync/providers/github.ts": ["ghCliToken", "githubReadAccountsFor"],
+  "lib/issues/sync/providers/github.ts": ["ghCliToken", "resolveGithubReader"],
   "lib/identity/forget-profile-identity.ts": [
     "forgetProfileAuthSecrets",
     "forgetProfileAuthSecrets",
@@ -486,7 +494,7 @@ const REVIEWED: Record<string, string[]> = {
   "lib/mcp/invoke.ts": ["resolveMcpRuntimeCredential"],
   "lib/mcp/oauth-tauri.ts": ["mcpOAuthLoadEntry", "native-mcp-oauth", "native-mcp-oauth"],
   "lib/mcp/run-server-map.ts": ["resolveMcpRuntimeCredential"],
-  "lib/review/github-runtime.ts": ["resolveGithubReadTokenForRepo"],
+  "lib/review/github-runtime.ts": ["resolveGithubRepoAccess"],
 }
 
 const NON_PERSONAL_EXITS = {

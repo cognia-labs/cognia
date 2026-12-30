@@ -2,7 +2,7 @@ import { isTauri } from "@/lib/tauri"
 import {
   createResolveOctokit,
   createResolveTeamRepo,
-  resolveGithubReadTokenForRepo,
+  resolveGithubRepoAccess,
 } from "@/lib/github/repository-access"
 import type { GithubHost } from "@/lib/github/host"
 import { GitHubPullRequestProvider, type GitHubRepositoryBinding } from "./github-provider"
@@ -14,7 +14,7 @@ export interface GitHubRuntimeDeps {
    * no repository to scope the answer, this asks about github.com: a connected
    * github.com account or a `gh` login both count.
    */
-  getToken(): Promise<string | null>
+  hasCredential(): Promise<boolean>
   resolveRepository(
     repositoryRoot: string
   ): Promise<{ fullName: string; defaultBranch: string; host?: GithubHost; remote?: string } | null>
@@ -26,7 +26,7 @@ export interface GitHubRuntimeDeps {
 
 /**
  * Production GitHub adapter backed by the shared read-credential path: a
- * connected integration account first, the `gh` CLI second.
+ * connected account, or the `gh` CLI where none was ever connected.
  */
 export function createGitHubPullRequestProvider(
   deps: GitHubRuntimeDeps | undefined = undefined,
@@ -36,7 +36,8 @@ export function createGitHubPullRequestProvider(
     isLocalRuntime: isTauri,
     // No repository yet, so the owner is unknown; an empty name ranks every
     // github.com account equally.
-    getToken: () => resolveGithubReadTokenForRepo("", undefined, credentialContext),
+    hasCredential: async () =>
+      Boolean(await resolveGithubRepoAccess("", undefined, credentialContext)),
     resolveRepository: createResolveTeamRepo(),
     resolveClient: createResolveOctokit(undefined, credentialContext),
   }
@@ -50,7 +51,7 @@ export function createGitHubPullRequestProvider(
           ? "authenticated"
           : "unauthenticated"
       }
-      return (await deps.getToken()) ? "authenticated" : "unauthenticated"
+      return (await deps.hasCredential()) ? "authenticated" : "unauthenticated"
     },
     resolveRepository: async (repositoryRoot) => {
       if (!deps.isLocalRuntime()) throw new Error("GitHub pull requests require local Tauri")

@@ -135,22 +135,6 @@ describe("settings access", () => {
 })
 
 describe("github config + token", () => {
-  it("resolves a Host PAT handle only after personal admission", async () => {
-    providerSessions["github-pat"] = [
-      { id: "pat", accessToken: "host-resolved", account: { id: "person" } },
-    ]
-    const resolve = jest.fn(async () => ({ accessToken: "actual-personal-pat" }))
-    requestCredentials["github-pat"] = resolve
-    const credential = { kind: "auth-session", providerId: "github-pat", sessionId: "pat" } as const
-    await expect(getGithubBackupToken(credential)).rejects.toMatchObject({
-      name: "PersonalCredentialRefusedError",
-    })
-    expect(resolve).not.toHaveBeenCalled()
-    await expect(
-      getGithubBackupToken(credential, { localAuthorization: LOCAL_PERSON_RUN })
-    ).resolves.toBe("actual-personal-pat")
-    expect(resolve).toHaveBeenCalledTimes(1)
-  })
   it("resolves an enabled config with defaults and the keyring credential", () => {
     expect(resolveGithubBackupConfig(undefined)).toBeNull()
     expect(resolveGithubBackupConfig({ enabled: false, repo: "o/r" })).toBeNull()
@@ -184,67 +168,25 @@ describe("github config + token", () => {
     ).toBeNull()
   })
 
-  it("reuses github-pat / github-app auth sessions", async () => {
-    providerSessions["github-pat"] = [{ id: "s1", accessToken: "pat-token", account: { id: "a" } }]
+  // A connected person's account is covered in github-account.test.ts.
+  it("reuses a GitHub App session", async () => {
     providerSessions["github-app"] = [{ id: "s2", accessToken: "jwt", account: { id: "b" } }]
-    expect(
-      await getGithubBackupToken(
-        {
-          kind: "auth-session",
-          providerId: "github-pat",
-          sessionId: "s1",
-        },
-        { localAuthorization: LOCAL_PERSON_RUN }
-      )
-    ).toBe("pat-token")
-    expect(
-      await getGithubBackupToken(
-        {
-          kind: "auth-session",
-          providerId: "github-app",
-          sessionId: "s2",
-        },
-        { localAuthorization: LOCAL_PERSON_RUN }
-      )
-    ).toBe("installation-token")
+    const credential = {
+      kind: "auth-session",
+      providerId: "github-app",
+      sessionId: "s2",
+    } as const
     await expect(
-      getGithubBackupToken({ kind: "auth-session", providerId: "github-app", sessionId: "s2" })
+      getGithubBackupToken(credential, { localAuthorization: LOCAL_PERSON_RUN })
     ).resolves.toBe("installation-token")
+    await expect(getGithubBackupToken(credential)).resolves.toBe("installation-token")
     expect(resolveRequestCredential).toHaveBeenCalledWith("s2", {
       connectorAccountId: "b",
       origin: "https://api.github.com",
     })
-    expect(
-      await getGithubBackupToken(
-        {
-          kind: "auth-session",
-          providerId: "github-pat",
-          sessionId: "missing",
-        },
-        { localAuthorization: LOCAL_PERSON_RUN }
-      )
-    ).toBeNull()
-    expect(
-      await getGithubBackupToken(
-        {
-          kind: "auth-session",
-          providerId: "github-app",
-          sessionId: "s2",
-        },
-        { localAuthorization: LOCAL_PERSON_RUN }
-      )
-    ).toBe("installation-token")
-    delete providerSessions["github-pat"]
-    expect(
-      await getGithubBackupToken(
-        {
-          kind: "auth-session",
-          providerId: "github-pat",
-          sessionId: "s1",
-        },
-        { localAuthorization: LOCAL_PERSON_RUN }
-      )
-    ).toBeNull()
+    await expect(getGithubBackupToken({ ...credential, sessionId: "missing" })).resolves.toBeNull()
+    delete providerSessions["github-app"]
+    await expect(getGithubBackupToken(credential)).resolves.toBeNull()
   })
 })
 

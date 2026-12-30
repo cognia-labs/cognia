@@ -23,6 +23,7 @@ import { loggers } from "@cognia/logging"
 import {
   getBackupDestinationsSettings,
   getGithubBackupToken,
+  githubBackupHttp,
   resolveGithubBackupConfig,
   updateBackupDestinationsSettings,
   type ResolvedGithubBackupConfig,
@@ -109,9 +110,15 @@ export async function verifyGithubBackupDestination(
   if (!config)
     return { ok: false, error: "GitHub backup is not configured.", code: "not-configured" }
   const token =
-    deps.token ?? (await getGithubBackupToken(config.credential, deps.credentialContext))
+    deps.token ??
+    (await getGithubBackupToken(config.credential, deps.credentialContext, config.owner))
   if (!token) return { ok: false, error: "No GitHub token is available.", code: "no-token" }
-  const info = await fetchGithubRepoInfo(config, token, deps.http)
+  const http = await githubBackupHttp(
+    config,
+    deps.http ?? backupHttpRequest,
+    deps.credentialContext
+  )
+  const info = await fetchGithubRepoInfo(config, token, http)
   if (!info.ok) return { ok: false, error: info.error, code: "http" }
   const visibility = info.info.private ? "private" : "public"
   await updateBackupDestinationsSettings((current) => ({
@@ -240,8 +247,14 @@ export async function uploadSnapshotToGithub(
   if (!config)
     return { ok: false, code: "not-configured", error: "GitHub backup is not configured." }
   const token =
-    deps.token ?? (await getGithubBackupToken(config.credential, deps.credentialContext))
+    deps.token ??
+    (await getGithubBackupToken(config.credential, deps.credentialContext, config.owner))
   if (!token) return { ok: false, code: "no-token", error: "No GitHub token is available." }
+  // `http` above reads this for every request it sends.
+  deps = {
+    ...deps,
+    http: await githubBackupHttp(config, deps.http ?? backupHttpRequest, deps.credentialContext),
+  }
 
   try {
     const info = await fetchGithubRepoInfo(config, token, http)

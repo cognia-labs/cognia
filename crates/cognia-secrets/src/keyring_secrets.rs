@@ -108,6 +108,21 @@ pub fn get(namespace: &str, key: &str) -> Result<Option<String>, String> {
     secret_store::get(&service, key)
 }
 
+/// Namespaces whose entry names a person may look through to find credentials
+/// nothing uses any more. A name is not a secret, but it says what is stored,
+/// so every namespace is added here on purpose.
+const LISTABLE_NAMESPACES: &[&str] = &["integration-github-credentials"];
+
+/// The names stored in one namespace, sorted. Never a value.
+pub fn names(namespace: &str) -> Result<Vec<String>, String> {
+    if !LISTABLE_NAMESPACES.contains(&namespace) {
+        return Err("secret-store: the names in this namespace cannot be listed".into());
+    }
+    let mut names = secret_store::list_accounts(&service_name(namespace))?;
+    names.sort();
+    Ok(names)
+}
+
 /// Upsert a secret. Empty `value` is rejected — call {@link clear} to remove.
 pub fn set(namespace: &str, key: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
@@ -463,6 +478,19 @@ mod tests {
         assert!(
             require_generic_access(&input("docs-providers", "revision"), Some(&harmless)).is_ok()
         );
+    }
+
+    #[test]
+    fn names_lists_one_listable_namespace_without_values() {
+        let ns = "integration-github-credentials";
+        set(ns, "pat:b", "secret-b").unwrap();
+        set(ns, "app:a", "secret-a").unwrap();
+        set("names-of-another-namespace", "pat:c", "secret-c").unwrap();
+        assert_eq!(names(ns).unwrap(), vec!["app:a", "pat:b"]);
+        assert!(names("names-of-another-namespace").is_err());
+        assert!(names("docs-providers").is_err());
+        clear_many(ns, &["pat:b".into(), "app:a".into()]).unwrap();
+        assert!(names(ns).unwrap().is_empty());
     }
 
     #[test]

@@ -258,10 +258,18 @@ export interface CredentialSnapshot {
   revision: number
   tombstoned?: boolean
   credentials?: AuthCredentialSet
+  /** Secrets by key id, instead of `credentials`, for a connection with keys (ADR-0287). */
+  keys?: Record<string, string>
   /** Host-selected method, kept outside provider credential payloads. */
   authMethod?: AuthMethod
   /** Protected revocation context, usable when deleting an inactive profile. */
   lineage?: Omit<AuthLineageContext, "credentials" | "credentialRevision">
+}
+
+function validKeySecrets(keys: unknown): keys is Record<string, string> {
+  if (!keys || typeof keys !== "object") return false
+  const secrets = Object.values(keys)
+  return secrets.length > 0 && secrets.every((secret) => typeof secret === "string" && secret)
 }
 
 export class ConnectionCredentialStore {
@@ -288,6 +296,7 @@ export class ConnectionCredentialStore {
       !Number.isSafeInteger(value.revision) ||
       value.revision < 1 ||
       (!value.tombstoned &&
+        !validKeySecrets(value.keys) &&
         (!value.credentials ||
           typeof value.credentials.accessToken !== "string" ||
           !Array.isArray(value.credentials.scopes)))
@@ -312,6 +321,19 @@ export class ConnectionCredentialStore {
       throw new Error("Invalid Host auth credentials")
     return this.write(ref, expected, { credentials, lineage, authMethod })
   }
+  /** All keys of one connection share its record, so one compare-and-set covers any change to them. */
+  async commitKeys(
+    ref: string,
+    expected: CredentialSnapshot,
+    keys: Record<string, string>,
+    lineage = expected.lineage,
+    authMethod = expected.authMethod
+  ): Promise<CredentialSnapshot> {
+    if (expected.tombstoned) throw new CredentialRevisionConflict()
+    if (!validKeySecrets(keys)) throw new Error("Invalid Host auth credentials")
+    return this.write(ref, expected, { keys, lineage, authMethod })
+  }
+  /** Keys are the person's own and cannot be revoked from here, so nothing needs them afterwards. */
   tombstone(ref: string, expected: CredentialSnapshot): Promise<CredentialSnapshot> {
     return this.write(ref, expected, {
       tombstoned: true,
@@ -339,7 +361,10 @@ export class ConnectionCredentialStore {
   private async write(
     ref: string,
     expected: CredentialSnapshot,
-    value: Pick<CredentialSnapshot, "credentials" | "tombstoned" | "lineage" | "authMethod">
+    value: Pick<
+      CredentialSnapshot,
+      "credentials" | "keys" | "tombstoned" | "lineage" | "authMethod"
+    >
   ): Promise<CredentialSnapshot> {
     this.assertPersistent()
     const record = { revision: expected.revision + 1, ...value }

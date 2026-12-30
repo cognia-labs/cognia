@@ -29792,8 +29792,10 @@
       "noCredential": "没有可在此处使用的 GitHub 凭据能读取 {repository}。请连接 GitHub 账号或用 GitHub CLI 登录，然后刷新。",
       "open": "在 GitHub 中打开",
       "openConnections": "打开连接设置",
+      "openIntegrations": "打开集成页",
       "refresh": "刷新",
       "section": "GitHub 讨论",
+      "signInAgain": "读取 {repository} 所用账号的令牌已被 GitHub 拒绝。请到集成页重新登录，再刷新。",
       "truncated": "仅显示前 1,000 条评论，其余请在 GitHub 上查看。",
       "unknownAuthor": "未知作者"
     },
@@ -30270,6 +30272,7 @@
       },
       "running": "同步中…",
       "sentenceJoiner": "",
+      "signInAgain": "GitHub 不再接受这个账号的令牌，请到集成页重新登录。",
       "sourceDeleted": "来源已删除或无法访问",
       "sourceDisconnected": "来源已断开连接",
       "sourceNotOnDevice": "此设备上没有来源连接",

@@ -1,5 +1,11 @@
+import { GITHUB_PAT_PROVIDER_ID } from "./github-account"
+import { githubHostOfConnection, recheckGithubToken } from "./github-connection"
 import { reportGithubInstallation } from "./github-installation-store"
+import { GithubAccountUnverified } from "./github-request"
+import { getAuthConnection } from "@/lib/db/auth-connections"
+import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { getIntegrationAccount, updateIntegrationAccount } from "@/lib/db/integrations"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { HOST_BACKGROUND, withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import type {
@@ -89,6 +95,42 @@ export async function listIntegrationResources(
   return page
 }
 
+/**
+ * The Host knows whose token it is and which endpoint answers for it, so a
+ * plugin's probe has nothing to find out (ADR-0287). A person has every token
+ * checked, the refused ones too. Anyone else sends one ordinary request, which
+ * asks nothing of a token GitHub refused before.
+ */
+async function checkGithubAccount(
+  account: IntegrationAccountRow,
+  credentialContext?: PersonalCredentialContext,
+  verifiedBotAccount?: VerifiedBotAccount
+): Promise<IntegrationAccountStatus> {
+  const connection = account.connectionId
+    ? await getAuthConnection(account.connectionId)
+    : undefined
+  if (!connection?.keys) throw new GithubAccountUnverified(account.id)
+  if (credentialContext?.localAuthorization === LOCAL_PERSON_RUN) {
+    for (const key of connection.keys)
+      await recheckGithubToken(connection.id, key.id, credentialContext)
+  } else {
+    await authenticatedIntegrationRequest(
+      account.pluginId,
+      account.id,
+      `${githubHostOfConnection(connection).apiBaseUrl}/user`,
+      { headers: { accept: "application/vnd.github+json" } },
+      credentialContext,
+      verifiedBotAccount,
+      true
+    )
+  }
+  const { health, status } = await requireAccount(account.pluginId, account.id)
+  if (health === "revoked" && status) return status
+  const checked = { health, checkedAt: new Date().toISOString() }
+  await updateIntegrationAccount(account.pluginId, account.id, { status: checked })
+  return checked
+}
+
 export async function checkIntegrationAccountHealth(
   pluginId: string,
   integrationAccountId: string,
@@ -96,6 +138,8 @@ export async function checkIntegrationAccountHealth(
   verifiedBotAccount?: VerifiedBotAccount
 ): Promise<IntegrationAccountStatus> {
   const account = await requireAccount(pluginId, integrationAccountId)
+  if (account.providerId === GITHUB_PAT_PROVIDER_ID)
+    return checkGithubAccount(account, credentialContext, verifiedBotAccount)
   const provider = getIntegrationAccountStatusProvider(pluginId, account.integrationId)
   if (!provider) {
     throw new Error(`Integration "${account.integrationId}" does not provide health checks`)

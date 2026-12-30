@@ -14,7 +14,7 @@
 // whitelists api.github.com), so this runs in the browser shell too.
 
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
-import { isMissingGithubCredential } from "@/lib/issues/sync-runner"
+import { isGithubSignInNeeded, isMissingGithubCredential } from "@/lib/issues/sync-runner"
 import { runWorkspaceIssueSync } from "@/lib/issues/sync/runner"
 import { loggers } from "@cognia/logging"
 
@@ -60,8 +60,8 @@ export async function executeGithubIssueSyncTask(
     ]
     // Distinguished from a plain failure so the UI can say "connect GitHub"
     // rather than "sync failed", which sends the user hunting for the wrong bug.
-    const unauthorized = failures.filter((failure) =>
-      isMissingGithubCredential(failure.error)
+    const unauthorized = failures.filter(
+      ({ error }) => isMissingGithubCredential(error) || isGithubSignInNeeded(error)
     ).length
     const imported = sync.outcomes.reduce((sum, outcome) => sum + outcome.created, 0)
     const updated = sync.outcomes.reduce((sum, outcome) => sum + outcome.updated, 0)

@@ -2,6 +2,7 @@ import { getDb } from "@/lib/db/schema"
 import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
 import { createKeyringStore, type KeyringStore } from "@/lib/credentials/keyring-store"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
+import { claimGithubCredential, GITHUB_CREDENTIAL_NAMESPACE } from "./github-credential-claims"
 import {
   registerAuthenticationProvider,
   type AuthSession,
@@ -132,12 +133,35 @@ interface GithubAppMetadata {
   identity?: GithubAppIdentity
 }
 
+/**
+ * A token stored before accounts were connections (ADR-0287). Nothing writes
+ * one any more; `github-account-upgrade.ts` moves it to its connection.
+ */
 interface GithubPatMetadata {
   token: string
   accountLabel: string
-  scopes: string[]
   /** See {@link GithubAppMetadata.hostUrl}. */
   hostUrl?: string
+}
+
+/** A token an earlier version stored, waiting to be checked. */
+export interface StoredGithubToken {
+  token: string
+  host: GithubHost
+}
+
+let storedGithubToken: ((sessionId: string) => Promise<StoredGithubToken | undefined>) | undefined
+
+/**
+ * The token of an account from an earlier version, or undefined when the
+ * secret store has none. Throws when the store cannot be read, which is not
+ * the same as an account without a token.
+ */
+export async function loadStoredGithubToken(
+  sessionId: string
+): Promise<StoredGithubToken | undefined> {
+  if (!storedGithubToken) throw new Error("GitHub sign-in is not ready")
+  return storedGithubToken(sessionId)
 }
 
 interface GithubOAuthMetadata {
@@ -182,6 +206,8 @@ interface CachedInstallationToken {
 }
 
 export interface GithubIntegrationSecretStore {
+  /** False while the store cannot tell what it holds, such as a locked browser vault. */
+  isPersistent?(): boolean
   save(key: string, value: string): Promise<void>
   load(key: string): Promise<string | null>
   delete(key: string): Promise<void>
@@ -261,6 +287,7 @@ function asSecretStore(store: KeyringStore): GithubIntegrationSecretStore {
     save: (key, value) => store.save(key, value),
     load: (key) => store.load(key),
     delete: (key) => store.delete(key),
+    isPersistent: () => store.isPersistent?.() ?? true,
   }
 }
 
@@ -350,14 +377,12 @@ function configuration(options?: AuthSessionOptions): Record<string, unknown> {
 export function registerGithubIntegrationAuthProviders(
   dependencies: GithubIntegrationAuthDependencies = {}
 ): () => void {
-  const store =
-    dependencies.store ?? asSecretStore(createKeyringStore("integration-github-credentials"))
+  const store = dependencies.store ?? asSecretStore(createKeyringStore(GITHUB_CREDENTIAL_NAMESPACE))
   const fetchImpl = dependencies.fetch ?? proxyFetch
   const now = dependencies.now ?? Date.now
   const createAppJwt = dependencies.createAppJwt ?? createGithubAppJwt
   const listAccountSessionIds = dependencies.listAccountSessionIds ?? defaultListAccountSessionIds
   const knownAppSessions = new Set<string>()
-  const knownPatSessions = new Set<string>()
   const knownOAuthSessions = new Set<string>()
   const tokenCache = new Map<string, CachedInstallationToken>()
 
@@ -480,6 +505,8 @@ export function registerGithubIntegrationAuthProviders(
         scopes: [...new Set(scopes)],
       }
       const id = crypto.randomUUID()
+      // First, so that no other profile takes this credential for a leftover.
+      await claimGithubCredential(store, `${APP_PREFIX}${id}`)
       await store.save(`${APP_PREFIX}${id}`, JSON.stringify(metadata))
       knownAppSessions.add(id)
       return session(id, String(metadata.installationId), metadata.accountLabel, metadata.scopes)
@@ -529,41 +556,32 @@ export function registerGithubIntegrationAuthProviders(
     return resolved
   }
 
+  // Tokens belong to Host connections (ADR-0287), which hold and hand them
+  // out. The provider is what those connections are registered under, and it
+  // still deletes the token of an account that was never moved to one.
   const disposePat = registerAuthenticationProvider({
     id: PAT_PROVIDER_ID,
-    label: "GitHub personal access token",
+    label: "GitHub",
     pluginId: null,
-    async getSessions() {
-      const ids = new Set([...knownPatSessions, ...(await listAccountSessionIds(PAT_PROVIDER_ID))])
-      return Promise.all(
-        [...ids].map(async (id) => {
-          const metadata = await patMetadata(id)
-          return session(id, metadata.accountLabel, metadata.accountLabel, metadata.scopes)
-        })
-      )
-    },
-    async createSession(scopes, options) {
-      const values = configuration(options)
-      const metadata: GithubPatMetadata = {
-        token: requiredString(values, "token"),
-        accountLabel: requiredString(values, "accountLabel"),
-        hostUrl: optionalHostUrl(values),
-        scopes: [...new Set(scopes)],
-      }
-      const id = crypto.randomUUID()
-      await store.save(`${PAT_PREFIX}${id}`, JSON.stringify(metadata))
-      knownPatSessions.add(id)
-      return session(id, metadata.accountLabel, metadata.accountLabel, metadata.scopes)
+    management: "host",
+    getSessions: async () => [],
+    async createSession() {
+      throw new Error("GitHub tokens are connected on the Integrations page")
     },
     async removeSession(sessionId) {
-      knownPatSessions.delete(sessionId)
       await store.delete(`${PAT_PREFIX}${sessionId}`)
     },
-    async resolveRequestCredential(sessionId) {
-      const metadata = await patMetadata(sessionId)
-      return { accessToken: metadata.token }
-    },
   })
+
+  const loadStored = async (sessionId: string): Promise<StoredGithubToken | undefined> => {
+    if (!(await store.load(`${PAT_PREFIX}${sessionId}`))) {
+      if (store.isPersistent?.() === false) throw new Error("The secret store is locked")
+      return undefined
+    }
+    const metadata = await patMetadata(sessionId)
+    return { token: metadata.token, host: hostOf(metadata) }
+  }
+  storedGithubToken = loadStored
 
   const disposeOAuth = registerAuthenticationProvider({
     id: OAUTH_PROVIDER_ID,
@@ -611,6 +629,8 @@ export function registerGithubIntegrationAuthProviders(
   })
 
   const registeredHostLookup: GithubHostLookup = async (sessionId) => {
+    const connection = await getDb().authConnections.get(sessionId)
+    if (connection) return parseGithubHost(connection.issuer)
     // Either provider may own the session id, and neither knows about the
     // other's. A missing session is `undefined` rather than github.com so a
     // caller can tell "no such account" from "the public one".
@@ -642,7 +662,6 @@ export function registerGithubIntegrationAuthProviders(
       ...new Set([
         ...knownAppSessions,
         ...(await listAccountSessionIds(APP_PROVIDER_ID)),
-        ...knownPatSessions,
         ...(await listAccountSessionIds(PAT_PROVIDER_ID)),
       ]),
     ]
@@ -663,6 +682,7 @@ export function registerGithubIntegrationAuthProviders(
     if (githubHostLookup === registeredHostLookup) githubHostLookup = undefined
     if (githubAppKeyLookup === registeredAppKey) githubAppKeyLookup = undefined
     if (githubHostsList === registeredHostsList) githubHostsList = undefined
+    if (storedGithubToken === loadStored) storedGithubToken = undefined
     tokenCache.clear()
     disposeOAuth()
     disposePat()

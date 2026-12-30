@@ -1,7 +1,7 @@
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 jest.mock("@/lib/terminal/headless-exec", () => ({ runHeadlessExec: jest.fn() }))
 jest.mock("@/lib/integrations/github-read-credential", () => ({
-  resolveGithubReadToken: jest.fn(),
+  resolveGithubReader: jest.fn(),
 }))
 
 import {
@@ -9,14 +9,14 @@ import {
   createResolveTeamRepo,
   ghCliToken,
   parseGitHubRepo,
-  resolveGithubReadTokenForRepo,
+  resolveGithubRepoAccess,
 } from "./repository-access"
 import { runHeadlessExec } from "@/lib/terminal/headless-exec"
-import { resolveGithubReadToken } from "@/lib/integrations/github-read-credential"
+import { resolveGithubReader } from "@/lib/integrations/github-read-credential"
 import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "./host"
 import type { GitDefaultBranch, GitRemote } from "@cognia/plugin-contract/types/git/index"
 
-const mockAccountToken = resolveGithubReadToken as jest.Mock
+const mockReader = resolveGithubReader as jest.Mock
 const GHES = parseGithubHost("https://ghe.acme.io") as GithubHost
 
 const mockExec = runHeadlessExec as jest.Mock
@@ -241,64 +241,59 @@ describe("ghCliToken", () => {
   })
 })
 
-describe("resolveGithubReadTokenForRepo", () => {
+describe("resolveGithubRepoAccess", () => {
+  const person = { localAuthorization: LOCAL_PERSON_RUN } as const
   beforeEach(() => {
     mockExec.mockReset()
-    mockAccountToken.mockReset()
+    mockReader.mockReset()
   })
 
-  it("prefers a connected integration account over the gh CLI", async () => {
-    mockAccountToken.mockResolvedValue("ghs_installation")
-    expect(
-      await resolveGithubReadTokenForRepo("acme/app", undefined, {
-        localAuthorization: LOCAL_PERSON_RUN,
-      })
-    ).toBe("ghs_installation")
-    expect(mockAccountToken).toHaveBeenCalledWith("acme/app", GITHUB_DOT_COM, undefined, {
-      localAuthorization: LOCAL_PERSON_RUN,
+  it("goes through a connected account and leaves the gh CLI alone", async () => {
+    const fetch = jest.fn()
+    mockReader.mockResolvedValue({ kind: "account", fetch })
+    await expect(resolveGithubRepoAccess("acme/app", undefined, person)).resolves.toEqual({
+      kind: "account",
+      fetch,
     })
+    expect(mockReader).toHaveBeenCalledWith("acme/app", GITHUB_DOT_COM, person)
     expect(mockExec).not.toHaveBeenCalled()
   })
 
-  it("falls back to the gh CLI for the same host when no account has a token", async () => {
-    mockAccountToken.mockResolvedValue(null)
+  it("asks the gh CLI of the same host when nobody ever connected an account there", async () => {
+    mockReader.mockResolvedValue({ kind: "none" })
     mockExec.mockResolvedValue({ ok: true, exitCode: 0, output: "ghp_cli" })
-    expect(
-      await resolveGithubReadTokenForRepo("acme/app", GHES, {
-        localAuthorization: LOCAL_PERSON_RUN,
-      })
-    ).toBe("ghp_cli")
-    expect(mockAccountToken).toHaveBeenCalledWith("acme/app", GHES, undefined, {
-      localAuthorization: LOCAL_PERSON_RUN,
+    await expect(resolveGithubRepoAccess("acme/app", GHES, person)).resolves.toEqual({
+      kind: "token",
+      token: "ghp_cli",
     })
     expect(mockExec).toHaveBeenCalledWith(
       expect.objectContaining({ command: "gh auth token --hostname ghe.acme.io" })
     )
   })
 
-  it("falls back to the gh CLI when the account store throws", async () => {
-    mockAccountToken.mockRejectedValue(new Error("keyring locked"))
-    mockExec.mockResolvedValue({ ok: true, exitCode: 0, output: "ghp_cli" })
-    expect(
-      await resolveGithubReadTokenForRepo("acme/app", undefined, {
-        localAuthorization: LOCAL_PERSON_RUN,
-      })
-    ).toBe("ghp_cli")
+  it("never becomes whoever gh is signed in as when the connected account cannot be used", async () => {
+    mockReader.mockResolvedValue({ kind: "unusable", cause: new Error("refused") })
+    await expect(resolveGithubRepoAccess("acme/app", undefined, person)).resolves.toBeNull()
+    mockReader.mockRejectedValue(new Error("keyring locked"))
+    await expect(resolveGithubRepoAccess("acme/app", undefined, person)).rejects.toThrow("locked")
+    expect(mockExec).not.toHaveBeenCalled()
   })
 })
 
 describe("createResolveOctokit", () => {
-  it("returns null when no token is available", async () => {
+  const token = { kind: "token", token: "ghp_token" } as const
+
+  it("returns null when there is no access", async () => {
     const build = jest.fn()
-    const resolve = createResolveOctokit({ getToken: async () => null, build })
+    const resolve = createResolveOctokit({ getAccess: async () => null, build })
     expect(await resolve("acme/app")).toBeNull()
     expect(build).not.toHaveBeenCalled()
   })
 
-  it("builds a PAT octokit when a token is available", async () => {
+  it("builds a client for a token", async () => {
     const octo = { request: jest.fn() }
     const build = jest.fn(async () => octo)
-    const resolve = createResolveOctokit({ getToken: async () => "ghp_token", build })
+    const resolve = createResolveOctokit({ getAccess: async () => token, build })
     expect(await resolve("acme/app")).toBe(octo)
     expect(build).toHaveBeenCalledWith({
       repoFullName: "acme/app",
@@ -308,34 +303,38 @@ describe("createResolveOctokit", () => {
     })
   })
 
-  it("scopes both the credential and the client to an enterprise host", async () => {
-    const getToken = jest.fn(async () => "ghp_ent")
+  it("builds a client that sends through the connected account", async () => {
+    const fetch = jest.fn()
     const build = jest.fn(async () => ({ request: jest.fn() }))
-    await createResolveOctokit({ getToken, build })("acme/app", GHES)
-    expect(getToken).toHaveBeenCalledWith("acme/app", GHES, undefined)
+    await createResolveOctokit({ getAccess: async () => ({ kind: "account", fetch }), build })(
+      "acme/app"
+    )
+    expect(build).toHaveBeenCalledWith({
+      repoFullName: "acme/app",
+      mode: "account",
+      account: { fetch },
+      host: GITHUB_DOT_COM,
+    })
+  })
+
+  it("scopes both the credential and the client to an enterprise host", async () => {
+    const getAccess = jest.fn(async () => token)
+    const build = jest.fn(async () => ({ request: jest.fn() }))
+    await createResolveOctokit({ getAccess, build })("acme/app", GHES)
+    expect(getAccess).toHaveBeenCalledWith("acme/app", GHES, undefined)
     expect(build).toHaveBeenCalledWith(expect.objectContaining({ host: GHES }))
   })
 
-  it("returns null when token resolution throws", async () => {
+  it("returns null when the credential or the client fails", async () => {
+    const fail = async () => {
+      throw new Error("boom")
+    }
     const build = jest.fn()
-    const resolve = createResolveOctokit({
-      getToken: async () => {
-        throw new Error("boom")
-      },
-      build,
-    })
-    expect(await resolve("acme/app")).toBeNull()
+    expect(await createResolveOctokit({ getAccess: fail, build })("acme/app")).toBeNull()
     expect(build).not.toHaveBeenCalled()
-  })
-
-  it("returns null when the build throws", async () => {
-    const resolve = createResolveOctokit({
-      getToken: async () => "ghp_token",
-      build: async () => {
-        throw new Error("bad token")
-      },
-    })
-    expect(await resolve("acme/app")).toBeNull()
+    expect(
+      await createResolveOctokit({ getAccess: async () => token, build: fail })("acme/app")
+    ).toBeNull()
   })
 })
 
@@ -348,16 +347,18 @@ it("never executes gh auth token without Host admission", async () => {
 })
 
 it("takes the concrete invocation identity without granting a shared resolver local authority", async () => {
-  const getToken = jest.fn(async (_repo, _host, context) =>
-    context?.localAuthorization === LOCAL_PERSON_RUN ? "pat" : null
+  const getAccess = jest.fn(async (_repo, _host, context) =>
+    context?.localAuthorization === LOCAL_PERSON_RUN
+      ? ({ kind: "token", token: "pat" } as const)
+      : null
   )
   const client = { request: jest.fn() }
-  const resolve = createResolveOctokit({ getToken, build: async () => client as never })
+  const resolve = createResolveOctokit({ getAccess, build: async () => client as never })
   expect(await resolve("acme/repo", undefined, { localAuthorization: LOCAL_PERSON_RUN })).toBe(
     client
   )
   expect(await resolve("acme/repo", undefined, { executionRunId: "squad-run" })).toBeNull()
-  expect(getToken).toHaveBeenLastCalledWith("acme/repo", GITHUB_DOT_COM, {
+  expect(getAccess).toHaveBeenLastCalledWith("acme/repo", GITHUB_DOT_COM, {
     executionRunId: "squad-run",
   })
   expect(await resolve("acme/repo")).toBeNull()

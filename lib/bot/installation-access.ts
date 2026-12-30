@@ -26,6 +26,7 @@ import type { BotCredentialBinding, BotInstallationRow } from "@/lib/db/bot-type
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { getDb } from "@/lib/db/schema"
+import { isUnverifiedGithubAccount } from "@/lib/integrations/github-account"
 import { runsHere } from "@/lib/placement/ownership"
 import { sha256String } from "@/lib/utils/hash"
 
@@ -68,7 +69,10 @@ async function slotAccess(
   if (!held) return { id, bound: false, usable: false }
   const account = accounts.get(held)
   const usable = binding?.integrationAccountId
-    ? !!account?.enabled && account.health !== "revoked" && !account.installation
+    ? !!account?.enabled &&
+      account.health !== "revoked" &&
+      !account.installation &&
+      !isUnverifiedGithubAccount(account)
     : !!adapters.get(held)?.enabled
   // The remote id as well: one stored account can be signed in to as somebody else.
   const identity = [installationId, id, held, account?.remoteAccountId ?? null]

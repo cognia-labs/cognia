@@ -1,280 +1,244 @@
+import { getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-jest.mock("@/lib/execution/personal-credential", () => {
-  const actual = jest.requireActual("@/lib/execution/personal-credential")
-  return {
-    ...actual,
-    admitPersonalCredential: jest.fn(actual.admitPersonalCredential),
-  }
-})
-jest.mock("@/lib/db/integrations", () => ({ listAllIntegrationAccounts: jest.fn() }))
-jest.mock("@/lib/plugin/auth/auth-provider-registry", () => ({ getProvider: jest.fn() }))
-jest.mock("./github-auth", () => ({ githubHostForSession: jest.fn() }))
-
-import { admitPersonalCredential } from "@/lib/execution/personal-credential"
-
-import { listAllIntegrationAccounts } from "@/lib/db/integrations"
-import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
-import { githubHostForSession } from "./github-auth"
+import {
+  admitPersonalCredential,
+  type PersonalCredentialContext,
+} from "@/lib/execution/personal-credential"
 import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
-import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import { ConnectionKeyUnavailable } from "@/lib/plugin/auth/connection-keys"
+import { connectGithubToken, refuseGithubToken } from "./github-connection"
 import {
   githubReadAccountsFor,
   resolveGithubAccountGitAccess,
-  resolveGithubReadToken,
+  resolveGithubReader,
   type GithubReadCredentialDeps,
 } from "./github-read-credential"
+import { GithubAccountUnverified, needsGithubSignIn } from "./github-request"
+import {
+  classic,
+  fineGrained,
+  githubUser,
+  installGithubHost,
+  installGithubPlugin,
+  scriptedGithub,
+} from "./github-test-support"
+
+jest.mock("@/lib/execution/personal-credential", () => {
+  const actual = jest.requireActual("@/lib/execution/personal-credential")
+  return { ...actual, admitPersonalCredential: jest.fn(actual.admitPersonalCredential) }
+})
 
 const GHES = parseGithubHost("https://ghe.acme.io") as GithubHost
+const person: PersonalCredentialContext = { localAuthorization: LOCAL_PERSON_RUN }
+const app = (over: Partial<IntegrationAccountRow>): IntegrationAccountRow => ({
+  id: "app",
+  pluginId: "github-delivery",
+  integrationId: "github",
+  providerId: "github-app",
+  authSessionId: "s-app",
+  remoteAccountId: "1",
+  label: "acme",
+  enabled: true,
+  health: "healthy",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  ...over,
+})
 
-function account(over: Partial<IntegrationAccount>): IntegrationAccount {
-  return {
-    id: "acc",
-    pluginId: "github-delivery",
-    integrationId: "github",
-    providerId: "github-pat",
-    authSessionId: "s-acc",
-    remoteAccountId: "octocat",
-    label: "octocat",
-    enabled: true,
-    health: "healthy",
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    ...over,
-  }
-}
+const restoreDb = setupDbTestFixture({ seeded: false })
+let host: ReturnType<typeof installGithubHost>
+let github: ReturnType<typeof scriptedGithub>
+const ids: Record<string, number> = { octo: 1, hubot: 2 }
+beforeEach(async () => {
+  await restoreDb()
+  host = installGithubHost()
+  installGithubPlugin()
+  github = scriptedGithub({})
+})
+afterEach(() => {
+  host.dispose()
+  jest.restoreAllMocks()
+})
 
-function deps(
-  accounts: IntegrationAccount[],
-  hosts: Record<string, GithubHost | undefined>,
-  tokens: Record<string, string | null | Error> = {}
-): GithubReadCredentialDeps & { resolveToken: jest.Mock } {
-  return {
-    listAccounts: async () => accounts,
-    hostForSession: async (sessionId) => hosts[sessionId],
-    resolveToken: jest.fn(async (candidate: IntegrationAccount) => {
-      const value = tokens[candidate.id]
-      if (value instanceof Error) throw value
-      return value ?? null
-    }),
-  }
+async function connect(
+  login: string,
+  token: string,
+  options: { owner?: string; host?: GithubHost } = {}
+) {
+  github.users[token] = githubUser(ids[login], login)
+  const connected = await connectGithubToken(
+    {
+      token,
+      ...(options.host ? { host: options.host } : {}),
+      ...(options.owner ? { reach: { kind: "owner", owner: options.owner } } : {}),
+    },
+    { fetch: github.fetch }
+  )
+  return { ...connected, account: (await getDb().integrationAccounts.get(connected.account.id))! }
 }
+const refuse = async (ref: string) => {
+  const key = (await getDb().authConnections.get(ref))!.keys![0]
+  await refuseGithubToken(ref, { id: key.id, revision: key.revision })
+}
+/** App accounts have sessions of their own; these tests only need where they live. */
+const withApps = (
+  apps: IntegrationAccountRow[],
+  hosts: Record<string, GithubHost> = {}
+): Partial<GithubReadCredentialDeps> => ({
+  listAccounts: async () => [...apps, ...(await getDb().integrationAccounts.toArray())],
+  hostForSession: async (session) => {
+    if (session.startsWith("s-")) return hosts[session] ?? GITHUB_DOT_COM
+    const row = await getDb().authConnections.get(session)
+    return row && parseGithubHost(row.issuer)
+  },
+})
+const names = (accounts: IntegrationAccountRow[]) => accounts.map((account) => account.label)
 
 describe("githubReadAccountsFor", () => {
-  it("keeps only enabled, non-revoked GitHub accounts on the repository's host", async () => {
-    const accounts = [
-      account({ id: "pat", authSessionId: "s1" }),
-      account({ id: "off", authSessionId: "s2", enabled: false }),
-      account({ id: "revoked", authSessionId: "s3", health: "revoked" }),
-      account({ id: "ghes", authSessionId: "s4" }),
-      account({ id: "lark", authSessionId: "s5", providerId: "lark-oauth" }),
-      account({ id: "unknown-host", authSessionId: "s6" }),
-    ]
-    const d = deps(accounts, {
-      s1: GITHUB_DOT_COM,
-      s2: GITHUB_DOT_COM,
-      s3: GITHUB_DOT_COM,
-      s4: GHES,
-      s5: GITHUB_DOT_COM,
-    })
-    expect(
-      (
-        await githubReadAccountsFor("acme/app", GITHUB_DOT_COM, d, {
-          localAuthorization: LOCAL_PERSON_RUN,
-        })
-      ).map((a) => a.id)
-    ).toEqual(["pat"])
-    expect(
-      (
-        await githubReadAccountsFor("acme/app", GHES, d, { localAuthorization: LOCAL_PERSON_RUN })
-      ).map((a) => a.id)
-    ).toEqual(["ghes"])
+  it("offers only accounts of the repository's own deployment", async () => {
+    await connect("octo", classic("octo"))
+    await connect("hubot", classic("hubot"), { host: GHES })
+    expect(names(await githubReadAccountsFor("acme/app", GITHUB_DOT_COM, {}, person))).toEqual([
+      "octo",
+    ])
+    expect(names(await githubReadAccountsFor("acme/app", GHES, {}, person))).toEqual(["hubot"])
   })
 
-  it("ranks the owner's App install, then PATs, then other App installs", async () => {
-    const accounts = [
-      account({ id: "other-app", authSessionId: "s1", providerId: "github-app", label: "globex" }),
-      account({ id: "pat", authSessionId: "s2" }),
-      account({ id: "owner-app", authSessionId: "s3", providerId: "github-app", label: "ACME" }),
-    ]
-    const d = deps(accounts, { s1: GITHUB_DOT_COM, s2: GITHUB_DOT_COM, s3: GITHUB_DOT_COM })
-    expect(
-      (
-        await githubReadAccountsFor("acme/app", GITHUB_DOT_COM, d, {
-          localAuthorization: LOCAL_PERSON_RUN,
-        })
-      ).map((a) => a.id)
-    ).toEqual(["owner-app", "pat", "other-app"])
+  it("leaves out disabled accounts and revoked App installations, but not a refused person", async () => {
+    const { account, connectionRef } = await connect("octo", classic("octo"))
+    await refuse(connectionRef)
+    const apps = withApps([app({ health: "revoked" })])
+    expect(names(await githubReadAccountsFor("acme/app", GITHUB_DOT_COM, apps, person))).toEqual([
+      "octo",
+    ])
+    await getDb().integrationAccounts.update(account.id, { enabled: false })
+    expect(await githubReadAccountsFor("acme/app", GITHUB_DOT_COM, apps, person)).toEqual([])
   })
 
-  it("answers an empty list when the account store cannot be read", async () => {
-    const d: GithubReadCredentialDeps = {
-      listAccounts: async () => {
-        throw new Error("db closed")
-      },
-      hostForSession: async () => GITHUB_DOT_COM,
-      resolveToken: async () => "t",
-    }
+  it("puts the owner's App first and the best fitting person next", async () => {
+    await connect("octo", fineGrained("octo-acme"), { owner: "acme" })
+    await connect("hubot", classic("hubot"))
+    const apps = withApps([
+      app({ id: "other", authSessionId: "s-other", label: "globex" }),
+      app({ label: "ACME" }),
+    ])
+    const order = async (repo: string) =>
+      names(await githubReadAccountsFor(repo, GITHUB_DOT_COM, apps, person))
+    expect(await order("acme/app")).toEqual(["ACME", "octo", "hubot", "globex"])
+    // For anyone else's repository a classic token goes before one that can only be lent.
+    expect(await order("elsewhere/app")).toEqual(["hubot", "globex", "ACME", "octo"])
+  })
+
+  it("keeps people out of a run that may not act for them", async () => {
+    await connect("octo", classic("octo"))
     expect(
-      await githubReadAccountsFor("acme/app", GITHUB_DOT_COM, d, {
-        localAuthorization: LOCAL_PERSON_RUN,
-      })
-    ).toEqual([])
+      names(await githubReadAccountsFor("acme/app", GITHUB_DOT_COM, withApps([app({})])))
+    ).toEqual(["acme"])
   })
 })
 
-describe("resolveGithubReadToken", () => {
-  it("returns the first candidate's token", async () => {
-    const d = deps(
-      [account({ id: "pat", authSessionId: "s1" })],
-      { s1: GITHUB_DOT_COM },
-      {
-        pat: "ghp_pat",
-      }
-    )
-    expect(
-      await resolveGithubReadToken("acme/app", GITHUB_DOT_COM, d, {
-        localAuthorization: LOCAL_PERSON_RUN,
-      })
-    ).toBe("ghp_pat")
-    expect(d.resolveToken).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "pat" }),
-      GITHUB_DOT_COM
-    )
+describe("resolveGithubReader", () => {
+  it("says that nobody ever connected an account on this deployment", async () => {
+    await connect("octo", classic("octo"))
+    await expect(resolveGithubReader("acme/app", GHES, person)).resolves.toEqual({ kind: "none" })
   })
 
-  it("moves past a candidate whose credential cannot be resolved", async () => {
-    const d = deps(
-      [
-        account({ id: "broken", authSessionId: "s1", providerId: "github-app", label: "acme" }),
-        account({ id: "pat", authSessionId: "s2" }),
-      ],
-      { s1: GITHUB_DOT_COM, s2: GITHUB_DOT_COM },
-      { broken: new Error("token exchange 401"), pat: "ghp_pat" }
-    )
-    expect(
-      await resolveGithubReadToken("acme/app", GITHUB_DOT_COM, d, {
-        localAuthorization: LOCAL_PERSON_RUN,
-      })
-    ).toBe("ghp_pat")
+  it("signs every request with the token that fits the repository", async () => {
+    await connect("octo", fineGrained("octo-own"))
+    await connect("octo", fineGrained("octo-acme"), { owner: "acme" })
+    jest.spyOn(globalThis, "fetch").mockImplementation(github.fetch as never)
+    github.requests.length = 0
+    const reader = await resolveGithubReader("acme/app", GITHUB_DOT_COM, person)
+    if (reader.kind !== "account") throw new Error(reader.kind)
+    expect(reader.account.label).toBe("octo")
+    await reader.fetch("https://api.github.com/repos/acme/app")
+    expect(github.requests.map((request) => request.token)).toEqual([fineGrained("octo-acme")])
   })
 
-  it("never offers a github.com account's token to an enterprise host", async () => {
-    const d = deps(
-      [account({ id: "pat", authSessionId: "s1" })],
-      { s1: GITHUB_DOT_COM },
-      {
-        pat: "ghp_pat",
-      }
-    )
-    expect(
-      await resolveGithubReadToken("acme/app", GHES, d, { localAuthorization: LOCAL_PERSON_RUN })
-    ).toBeNull()
-    expect(d.resolveToken).not.toHaveBeenCalled()
+  it("does not move to somebody else when the fitting account was refused", async () => {
+    const { connectionRef } = await connect("octo", fineGrained("octo-acme"), { owner: "acme" })
+    await connect("hubot", classic("hubot"))
+    await refuse(connectionRef)
+    const reader = await resolveGithubReader("acme/app", GITHUB_DOT_COM, person)
+    expect(reader).toEqual({ kind: "unusable", cause: expect.any(ConnectionKeyUnavailable) })
+    expect(needsGithubSignIn((reader as { cause: unknown }).cause)).toBe(true)
   })
 
-  it("is null with no connected account", async () => {
-    expect(
-      await resolveGithubReadToken("acme/app", GITHUB_DOT_COM, deps([], {}), {
-        localAuthorization: LOCAL_PERSON_RUN,
-      })
-    ).toBeNull()
+  it("waits for an account that GitHub was not asked about yet", async () => {
+    await getDb().integrationAccounts.add(
+      app({ id: "old", providerId: "github-pat", authSessionId: "s-old", label: "typed" })
+    )
+    const reader = await resolveGithubReader("acme/app", GITHUB_DOT_COM, person, withApps([]))
+    expect(reader).toEqual({ kind: "unusable", cause: expect.any(GithubAccountUnverified) })
+  })
+
+  it("moves past an App whose installation token cannot be had", async () => {
+    await connect("octo", classic("octo"))
+    const { openGithubCredential } =
+      jest.requireActual<typeof import("./github-request")>("./github-request")
+    const reader = await resolveGithubReader("acme/app", GITHUB_DOT_COM, person, {
+      ...withApps([app({})]),
+      open: async (account, ...rest) => {
+        if (account.providerId === "github-app") throw new Error("token exchange failed")
+        return openGithubCredential(account, ...rest)
+      },
+    })
+    expect(reader).toMatchObject({ kind: "account", account: { label: "octo" } })
+  })
+
+  it("asks for nobody's admission when the App already reads the repository", async () => {
+    await connect("octo", classic("octo"))
+    jest.mocked(admitPersonalCredential).mockClear()
+    const reader = await resolveGithubReader("acme/app", GITHUB_DOT_COM, undefined, {
+      ...withApps([app({})]),
+      open: async () => ({ token: "ghs_installation", host: GITHUB_DOT_COM }),
+    })
+    expect(reader).toMatchObject({ kind: "account", account: { id: "app" } })
+    expect(admitPersonalCredential).not.toHaveBeenCalled()
+  })
+
+  it("uses only the account the caller accepts", async () => {
+    await connect("octo", classic("octo"))
+    const { connectionRef } = await connect("hubot", classic("hubot"))
+    const reader = await resolveGithubReader("acme/app", GITHUB_DOT_COM, person, {
+      accept: (account) => account.connectionId === connectionRef,
+    })
+    expect(reader).toMatchObject({ kind: "account", account: { label: "hubot" } })
+  })
+
+  it("has no use for a person's account in a run that may not act for them", async () => {
+    await connect("octo", classic("octo"))
+    await expect(resolveGithubReader("acme/app")).resolves.toEqual({
+      kind: "unusable",
+      cause: undefined,
+    })
   })
 })
 
 describe("resolveGithubAccountGitAccess", () => {
-  it("returns the named account's own deployment and token", async () => {
-    const ghes = account({ id: "ghes", authSessionId: "s-ghes" })
+  it("returns the named account's own deployment and the owner's token", async () => {
+    const { account } = await connect("hubot", classic("hubot"), { host: GHES })
     await expect(
-      resolveGithubAccountGitAccess(ghes, deps([], { "s-ghes": GHES }, { ghes: "ghe_token" }))
-    ).resolves.toEqual({ host: GHES, token: "ghe_token" })
+      resolveGithubAccountGitAccess(account, "acme/app", { credentialContext: person })
+    ).resolves.toMatchObject({ host: { id: "ghe.acme.io" }, token: classic("hubot") })
   })
 
-  it("never guesses github.com for an account whose deployment is unknown", async () => {
-    const lost = account({ id: "lost", authSessionId: "s-lost" })
+  it("never clones with a token GitHub refused", async () => {
+    const { account, connectionRef } = await connect("octo", classic("octo"))
+    await refuse(connectionRef)
     await expect(
-      resolveGithubAccountGitAccess(lost, deps([], {}, { lost: "token" }))
-    ).rejects.toThrow("deployment is unknown")
+      resolveGithubAccountGitAccess(account, "acme/app", { credentialContext: person })
+    ).rejects.toThrow("was refused")
   })
 
-  it("refuses a disabled, revoked, tokenless or non-GitHub account", async () => {
-    const hosts = { "s-acc": GITHUB_DOT_COM }
-    await expect(
-      resolveGithubAccountGitAccess(account({ enabled: false }), deps([], hosts, { acc: "t" }))
-    ).rejects.toThrow("disabled")
-    await expect(
-      resolveGithubAccountGitAccess(account({ health: "revoked" }), deps([], hosts, { acc: "t" }))
-    ).rejects.toThrow("revoked")
-    await expect(resolveGithubAccountGitAccess(account({}), deps([], hosts, {}))).rejects.toThrow(
-      "no usable credential"
-    )
-    await expect(
-      resolveGithubAccountGitAccess(account({ providerId: "gitlab-pat" }), deps([], hosts))
-    ).rejects.toThrow("not a GitHub account")
+  it.each([
+    [{ enabled: false }, "disabled"],
+    [{ health: "revoked" as const }, "revoked"],
+    [{ providerId: "gitlab-pat" }, "not a GitHub account"],
+    [{}, "deployment is unknown"],
+  ])("refuses %j", async (over, reason) => {
+    await expect(resolveGithubAccountGitAccess(app(over), "acme/app", {})).rejects.toThrow(reason)
   })
-})
-
-it("passes the connector identity and deployment to the host credential resolver", async () => {
-  const resolveRequestCredential = jest.fn(async () => ({ accessToken: "scoped-token" }))
-  jest
-    .mocked(listAllIntegrationAccounts)
-    .mockResolvedValue([account({ id: "work", authSessionId: "work-session" })])
-  jest.mocked(githubHostForSession).mockResolvedValue(GHES)
-  jest.mocked(getProvider).mockReturnValue({ resolveRequestCredential } as never)
-
-  expect(
-    await resolveGithubReadToken("acme/app", GHES, undefined, {
-      localAuthorization: LOCAL_PERSON_RUN,
-    })
-  ).toBe("scoped-token")
-  expect(resolveRequestCredential).toHaveBeenCalledWith("work-session", {
-    connectorAccountId: "work",
-    origin: "https://ghe.acme.io",
-  })
-})
-
-it("refuses ambient PAT fallback but preserves App service tokens and explicit Bot bindings", async () => {
-  const pat = account({ id: "personal" })
-  const service = account({ id: "service", authSessionId: "s-service", providerId: "github-app" })
-  const d = deps(
-    [pat, service],
-    { "s-acc": GITHUB_DOT_COM, "s-service": GITHUB_DOT_COM },
-    { personal: "pat", service: "installation" }
-  )
-  expect(await resolveGithubReadToken("acme/repo", GITHUB_DOT_COM, d)).toBe("installation")
-  expect(d.resolveToken).not.toHaveBeenCalledWith(pat, expect.anything())
-  d.resolveToken.mockClear()
-  expect(
-    await resolveGithubReadToken("acme/repo", GITHUB_DOT_COM, {
-      ...d,
-      listAccounts: async () => [pat],
-    })
-  ).toBeNull()
-  expect(d.resolveToken).not.toHaveBeenCalled()
-  expect(await resolveGithubAccountGitAccess(pat, d)).toEqual({
-    host: GITHUB_DOT_COM,
-    token: "pat",
-  })
-})
-
-it("does not admit or taint personal credentials when an App installation token resolves first", async () => {
-  const admitMock = jest.mocked(admitPersonalCredential)
-  admitMock.mockClear()
-  const pat = account({ id: "personal", authSessionId: "s-pat" })
-  const ownerApp = account({
-    id: "owner-app",
-    authSessionId: "s-app",
-    providerId: "github-app",
-    label: "acme",
-  })
-  const d = deps(
-    [pat, ownerApp],
-    { "s-pat": GITHUB_DOT_COM, "s-app": GITHUB_DOT_COM },
-    { personal: "pat", "owner-app": "ghs_install" }
-  )
-  expect(
-    await resolveGithubReadToken("acme/repo", GITHUB_DOT_COM, d, {
-      localAuthorization: LOCAL_PERSON_RUN,
-    })
-  ).toBe("ghs_install")
-  expect(admitMock).not.toHaveBeenCalled()
 })

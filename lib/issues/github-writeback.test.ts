@@ -24,6 +24,10 @@ jest.mock("@/lib/db/integrations", () => ({
   isIntegrationActionJobTerminal: (status: string) =>
     ["succeeded", "failed", "cancelled", "deadlettered"].includes(status),
 }))
+jest.mock("@/lib/db/auth-connections", () => ({
+  ...jest.requireActual("@/lib/db/auth-connections"),
+  getAuthConnection: async () => undefined,
+}))
 jest.mock("@/lib/integrations/github-auth", () => ({
   githubHostForSession: (...args: unknown[]) => mockHostForSession(...args),
 }))

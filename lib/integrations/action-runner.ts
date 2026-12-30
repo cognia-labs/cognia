@@ -53,6 +53,7 @@ import type {
   IntegrationActionJob,
   IntegrationAccount,
   IntegrationBotBindingRef,
+  IntegrationRequestInit,
 } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import type { ExternalCapability } from "@cognia/plugin-contract/types/external-service"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
@@ -60,8 +61,10 @@ import {
   getConnectionManager,
   ConnectionUnavailableError,
   ConnectionRevisionChanged,
+  type ConnectionCredentials,
 } from "@/lib/plugin/auth/connection-manager"
 export { ConnectionRevisionChanged } from "@/lib/plugin/auth/connection-manager"
+import { ConnectionKeyUnavailable } from "@/lib/plugin/auth/connection-keys"
 import { listConsumerGrants, listServiceConnections } from "@/lib/db/external-services"
 import {
   authorizeExternalCapability,
@@ -125,6 +128,19 @@ import {
   type IntegrationWriteDecision,
 } from "@/lib/policy/action-review/plan-integration"
 import { createActionDrain } from "./action-drain"
+import { GITHUB_PAT_PROVIDER_ID, isUnverifiedGithubAccount } from "./github-account"
+import { githubHostOfConnection } from "./github-connection"
+import {
+  assertGithubNotPaused,
+  GithubAccountUnverified,
+  githubKeyTarget,
+  githubRefusalAnswer,
+  githubRefusalMessage,
+  githubRequestTarget,
+  githubWaitUntil,
+  noteGithubAnswer,
+  type GithubAuthority,
+} from "./github-request"
 import { looksUpEarlierWrite } from "./github-write-lookup"
 import { pushHeldIntegrationJob, withdrawHeldIntegrationJob } from "./outbound-hold"
 import { isIntegrationRuntimeOwner } from "./runtime-owner"
@@ -190,6 +206,7 @@ async function authorizeAccountConnection(
   operation?: RequestOperation,
   expectedRevision?: number
 ) {
+  if (isUnverifiedGithubAccount(account)) throw new GithubAccountUnverified(account.id)
   if (account.connectionId === undefined) return undefined
   const manager = getConnectionManager()
   let connection
@@ -204,6 +221,15 @@ async function authorizeAccountConnection(
     )
       throw new ConnectionUnavailableError("provider-owner-changed")
   } catch (error) {
+    // The refusal marked the account when it came, and named the reason (ADR-0287).
+    if (
+      account.providerId === GITHUB_PAT_PROVIDER_ID &&
+      error instanceof ConnectionUnavailableError &&
+      error.reason === "needs-reauth"
+    )
+      throw new ConnectionKeyUnavailable("key-rejected", {
+        access: READ_METHODS.has(method.toUpperCase()) ? "read" : "write",
+      })
     // A revision race is not an outage: the caller re-authorizes at the new revision.
     if (error instanceof ConnectionUnavailableError || error instanceof ConnectionRevisionChanged)
       await updateIntegrationAccount(account.pluginId, account.id, {
@@ -872,11 +898,14 @@ function isRefusal(status: number | undefined): boolean {
   return status !== undefined && status >= 400 && status < 500 && status !== 408
 }
 
-/** Builtin Issue Loop only: raw git credentials obey the same job admission as HTTP. */
+/**
+ * Builtin Issue Loop only: raw git credentials obey the same job admission as
+ * HTTP. Returns who the credential is opened for.
+ */
 export async function assertIntegrationJobCredential(
   jobId: string,
   account: IntegrationAccount
-): Promise<void> {
+): Promise<GithubAuthority> {
   const job = await getIntegrationActionJob(jobId)
   if (
     !job ||
@@ -894,27 +923,46 @@ export async function assertIntegrationJobCredential(
     )
     if (bound.account.pluginId !== account.pluginId || bound.account.id !== account.id)
       throw new Error("Bot integration binding changed")
-    return
+    return { bot: { pluginId: job.botBinding.pluginId, binding: job.botBinding } }
   }
   const connection = await authorizeAccountConnection(account, "GET", {
     actionId: job.actionId,
     input: job.input,
   })
   const provider = getProvider(account.providerId)
+  const credentialContext = jobCredentialContext(job.id)
   if (
     connection
       ? connection.principalKind !== "user"
       : account.providerId === "github-app" && provider?.pluginId === null
   )
-    return
-  const admission = await admitPersonalCredential(jobCredentialContext(job.id), {
+    return { credentialContext }
+  const admission = await admitPersonalCredential(credentialContext, {
     source: account.providerId.startsWith("github") ? "github-user" : "integration-user",
     person: LOCAL_PERSON,
   })
   if (!admission.ok) throw new PersonalCredentialRefusedError(admission)
+  return { credentialContext }
 }
 
 const MAX_INTEGRATION_RESPONSE_BYTES = 8 * 1024 * 1024
+
+/** The repository owner an action works for, when the request's address names none. */
+function operationOwner({ operation }: { operation?: RequestOperation }): string | undefined {
+  const repository = operation?.input.repoFullName
+  return typeof repository === "string" ? repository.split("/")[0] || undefined : undefined
+}
+
+/** A refusal made here, as the answer a plugin written against GitHub understands. */
+function refusedAnswer<T>(error: unknown): {
+  status: number
+  headers: Record<string, string>
+  data: T
+} {
+  const answer = githubRefusalAnswer(error)
+  if (!answer) throw error
+  return { status: answer.status, headers: answer.headers, data: { message: answer.message } as T }
+}
 
 async function defaultAuthenticatedRequest<T>(
   pluginId: string,
@@ -1067,17 +1115,28 @@ async function defaultAuthenticatedRequest<T>(
   }
   const headers = new Headers(init.headers)
   const requestAuth = strategy.requestAuth ?? { type: "bearer" as const }
+  // A connection with keys is a GitHub user's (ADR-0287).
+  const keyed = connection?.keys ? connection : undefined
+  if (keyed) await assertGithubNotPaused(keyed.id)
+  const target =
+    keyed &&
+    githubKeyTarget(
+      account,
+      githubRequestTarget(url.href, init, githubHostOfConnection(keyed), operationOwner(init))
+    )
   const credential = connection
     ? await (
         init.verifiedBotAccount?.binding
           ? getConnectionManager().getCredentialsForBotBinding(
               connection.id,
               init.verifiedBotAccount.binding.pluginId,
-              init.verifiedBotAccount.binding.ref
+              init.verifiedBotAccount.binding.ref,
+              target
             )
           : getConnectionManager().getCredentials(connection.id, {
               credentialContext,
               pluginAccess,
+              target,
             })
       ).catch(async (error: unknown) => {
         if (error instanceof ConnectionUnavailableError)
@@ -1135,18 +1194,22 @@ async function defaultAuthenticatedRequest<T>(
       )
     const responseHeaders = Object.fromEntries(response.headers.entries())
     // An upstream HTTP failure is authoritative even when its body cannot be parsed.
+    // About one token, one repository or the person's quota, not the account.
+    const accountUnaffected = !!keyed && [401, 403, 429].includes(response.status)
     const degradedByStatus =
-      response.status === 401 ||
-      response.status === 403 ||
-      (!response.ok &&
-        classifyIntegrationResponse(url, response.status, undefined) === "upstream_failed")
+      !accountUnaffected &&
+      (response.status === 401 ||
+        response.status === 403 ||
+        (!response.ok &&
+          classifyIntegrationResponse(url, response.status, undefined) === "upstream_failed"))
     if (degradedByStatus) {
       await updateIntegrationAccount(pluginId, connectorAccountId, { health: "degraded" })
     }
     const contentType = response.headers.get("content-type") ?? ""
     let data: T
+    let text = ""
     try {
-      const text = await response.text()
+      text = await response.text()
       if (connection)
         await authorizeAccountConnection(
           account,
@@ -1160,7 +1223,17 @@ async function defaultAuthenticatedRequest<T>(
     } finally {
       // HTTP rejection is authoritative even if its response body is malformed.
       // Host/legacy OAuth drivers own refresh independently of the token payload.
-      if (
+      const { key } = credential as ConnectionCredentials
+      if (keyed && key)
+        await noteGithubAnswer(
+          { ref: keyed.id, key },
+          {
+            status: response.status,
+            headers: response.headers,
+            message: githubRefusalMessage(response.status, text),
+          }
+        )
+      else if (
         connection &&
         !connection.hostMetadata &&
         !connection.legacySessionId &&
@@ -1174,9 +1247,10 @@ async function defaultAuthenticatedRequest<T>(
           "api-key"
         )
     }
-    const outcome = degradedByStatus
-      ? undefined
-      : classifyIntegrationResponse(url, response.status, data)
+    const outcome =
+      degradedByStatus || accountUnaffected
+        ? undefined
+        : classifyIntegrationResponse(url, response.status, data)
     if (outcome === "success" || outcome === "empty" || outcome === "upstream_failed") {
       await updateIntegrationAccount(pluginId, connectorAccountId, {
         health: outcome === "upstream_failed" ? "degraded" : "healthy",
@@ -1414,7 +1488,7 @@ export async function authenticatedIntegrationRequest<T>(
     credentialContext: captured,
     ...(hostBound ? { hostBound } : {}),
     verifiedBotAccount,
-  })
+  }).catch(refusedAnswer<T>)
 }
 
 async function assertApprovedPublicationHead(
@@ -2034,6 +2108,9 @@ export async function runIntegrationActionJob(
   // Every write this attempt sent, by the status that came back; `undefined`
   // while no readable answer proves what the service did with it.
   const writes: (number | undefined)[] = []
+  // Why the Host sent nothing. The handler saw it as GitHub's answer and may
+  // have thrown its own error for it.
+  let notSent: unknown
   try {
     let approvedHeadSha: string | undefined
     if (job.botBinding) {
@@ -2057,6 +2134,7 @@ export async function runIntegrationActionJob(
         })
         approvedHeadSha = binding.approvedPublication?.headSha
       } catch (error) {
+        if (githubWaitUntil(error) !== undefined) throw error
         return updateIntegrationActionJob(
           job.id,
           {
@@ -2146,7 +2224,7 @@ export async function runIntegrationActionJob(
       accountId: job.accountId,
       jobId,
       signal: controller.signal,
-      authenticatedRequest: async (input, init) => {
+      authenticatedRequest: async <T>(input: string, init?: IntegrationRequestInit) => {
         if (controller.signal.aborted) throw new Error("Action cancelled or timed out")
         await assertServiceWrite()
         let verifiedBotAccount: VerifiedBotAccount | undefined
@@ -2191,7 +2269,7 @@ export async function runIntegrationActionJob(
           )
         }
         if (controller.signal.aborted) throw new Error("Action cancelled or timed out")
-        return authenticatedRequest(job.pluginId, job.accountId, input, {
+        return authenticatedRequest<T>(job.pluginId, job.accountId, input, {
           ...init,
           credentialContext: hostBoundRequestContext(job.pluginId, jobCredentialContext(job.id)),
           hostBound: true,
@@ -2203,6 +2281,10 @@ export async function runIntegrationActionJob(
             await assertActiveClaim(!READ_METHODS.has(method))
           },
           operation: { actionId: job.actionId, input: job.input },
+        }).catch((error: unknown) => {
+          const answer = refusedAnswer<T>(error)
+          notSent = error
+          return answer
         })
       },
       ...(jobAccount ? { apiBaseUrl: await integrationApiBaseUrl(jobAccount) } : {}),
@@ -2266,7 +2348,8 @@ export async function runIntegrationActionJob(
     if (controller.signal.aborted) {
       return cancelClaim("Action cancelled or timed out")
     }
-    const message = error instanceof Error ? error.message : String(error)
+    const cause = notSent ?? error
+    const message = cause instanceof Error ? cause.message : String(cause)
     const refused = writes.length > 0 && writes.every(isRefusal)
     // An earlier attempt's unknown write stays unknown until a lookup settles it.
     const unknown = !refused && (writes.length > 0 || job.remoteOutcome === "unknown")
@@ -2274,7 +2357,23 @@ export async function runIntegrationActionJob(
       ? ((await getIntegrationActionJob(jobId))?.remoteWriteStartedAt ??
         candidate.remoteWriteStartedAt)
       : null
+    // Nothing went out, so waiting for GitHub or for a person costs no attempt.
+    const waitUntil = !writes.length || refused ? githubWaitUntil(cause) : undefined
+    if (waitUntil !== undefined)
+      return updateIntegrationActionJob(
+        jobId,
+        {
+          status: "retry_wait",
+          attempts: attempts - 1,
+          error: message,
+          nextAttemptAt: new Date(waitUntil).toISOString(),
+          remoteWriteStartedAt: writeStartedAt,
+          remoteOutcome: unknown ? "unknown" : undefined,
+        },
+        condition
+      )
     const retryable =
+      !(cause instanceof ConnectionKeyUnavailable) &&
       !(error instanceof PersonalEgressDeniedError) &&
       !personalSinkHost.isPersonalSinkWithheldError(error) &&
       !(error instanceof OutboundPolicyError) &&
@@ -2286,7 +2385,7 @@ export async function runIntegrationActionJob(
       attempts < job.maxAttempts &&
       (!unknown || looksUpEarlierWrite({ ...job, remoteWriteStartedAt: writeStartedAt }))
     const nextAttemptAt = retryable
-      ? new Date(Date.now() + retryDelayMs(error, attempts)).toISOString()
+      ? new Date(Date.now() + retryDelayMs(cause, attempts)).toISOString()
       : undefined
     const failed = await updateIntegrationActionJob(
       jobId,

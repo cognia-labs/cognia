@@ -18,7 +18,7 @@ import { InlineLinkedText } from "@/components/chat/inline-linked-text"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { fetchGithubIssueComments, type GithubIssueComments } from "@/lib/issues/github-comments"
-import { isMissingGithubCredential } from "@/lib/issues/sync-runner"
+import { isGithubSignInNeeded, isMissingGithubCredential } from "@/lib/issues/sync-runner"
 import { connectionsHref } from "@/lib/settings/deep-link"
 
 export interface GithubCommentsSectionProps {
@@ -31,7 +31,7 @@ type State =
   | { status: "idle" }
   | { status: "loading" }
   | { status: "loaded"; result: GithubIssueComments }
-  | { status: "error"; noCredential: boolean }
+  | { status: "error"; credential?: "missing" | "refused" }
 
 export function GithubCommentsSection({
   target,
@@ -48,7 +48,14 @@ export function GithubCommentsSection({
         result: await load(target, undefined, { localAuthorization: LOCAL_PERSON_RUN }),
       })
     } catch (cause) {
-      setState({ status: "error", noCredential: isMissingGithubCredential(cause) })
+      setState({
+        status: "error",
+        ...(isMissingGithubCredential(cause)
+          ? { credential: "missing" }
+          : isGithubSignInNeeded(cause)
+            ? { credential: "refused" }
+            : {}),
+      })
     }
   }
 
@@ -80,7 +87,7 @@ export function GithubCommentsSection({
         <p className="text-xs text-muted-foreground">{t("githubComments.loading")}</p>
       ) : null}
 
-      {state.status === "error" && state.noCredential ? (
+      {state.status === "error" && state.credential ? (
         // Nothing this view may use can read the repository: say which,
         // and lead to where a credential is connected. Refresh retries.
         <div
@@ -88,13 +95,21 @@ export function GithubCommentsSection({
           data-testid="issue-github-comments-no-credential"
           className="flex flex-col items-start gap-2 rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground"
         >
-          <p>{t("githubComments.noCredential", { repository: target.repoFullName })}</p>
+          <p>
+            {state.credential === "refused"
+              ? t("githubComments.signInAgain", { repository: target.repoFullName })
+              : t("githubComments.noCredential", { repository: target.repoFullName })}
+          </p>
           <Button asChild size="sm" variant="outline" className="h-7 text-xs">
-            <Link href={connectionsHref()}>{t("githubComments.openConnections")}</Link>
+            {state.credential === "refused" ? (
+              <Link href="/integrations">{t("githubComments.openIntegrations")}</Link>
+            ) : (
+              <Link href={connectionsHref()}>{t("githubComments.openConnections")}</Link>
+            )}
           </Button>
         </div>
       ) : null}
-      {state.status === "error" && !state.noCredential ? (
+      {state.status === "error" && !state.credential ? (
         <p className="text-xs text-destructive" role="alert">
           {t("githubComments.failed")}
         </p>

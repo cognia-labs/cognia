@@ -7,10 +7,8 @@
  */
 
 import { getDb } from "@/lib/db/schema"
-import {
-  isIntegrationAccountRemovalPending,
-  removeIntegrationAccount,
-} from "@/lib/db/integrations"
+import { isIntegrationAccountRemovalPending, removeIntegrationAccount } from "@/lib/db/integrations"
+import { getAuthConnection } from "@/lib/db/auth-connections"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { getProvider, removeSession } from "@/lib/plugin/auth/auth-provider-registry"
 import { withAuthLock } from "@/lib/plugin/auth/connection-credentials"
@@ -139,7 +137,11 @@ async function runQueuedTeardown(target: DerivedDataTarget): Promise<DerivedData
 
 /** The account's own credential goes first: once the row is gone, nothing names it any more. */
 async function removeAccount(account: IntegrationAccountRow): Promise<void> {
-  if (!account.connectionId) {
+  const connection = account.connectionId
+    ? await getAuthConnection(account.connectionId)
+    : undefined
+  // Tokens a person gave this account; another kind of connection is its own service's to end.
+  if (!account.connectionId || connection?.keys) {
     const others = await getDb()
       .integrationAccounts.filter(
         (other) =>
@@ -151,7 +153,10 @@ async function removeAccount(account: IntegrationAccountRow): Promise<void> {
     const keeping = await Promise.all(
       others.map(async (other) => !(await isIntegrationAccountRemovalPending(other.id)))
     )
-    if (!keeping.includes(true)) {
+    if (!keeping.includes(true) && connection) {
+      const { getConnectionManager } = await import("@/lib/plugin/auth/connection-manager")
+      await getConnectionManager().disconnect(connection.id)
+    } else if (!keeping.includes(true)) {
       // A Host provider registers a little after start-up, and removing from an
       // unknown provider is a silent no-op that would leave the token behind.
       if (account.providerOwnerPluginId === null && !getProvider(account.providerId))

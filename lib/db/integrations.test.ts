@@ -47,6 +47,7 @@ import {
   updateIntegrationAccount,
   updateIntegrationSubscription,
   updateIntegrationActionJob,
+  wakeIntegrationActionJobs,
   reconcileIntegrationJobExecutions,
   cancelIntegrationActionJobsByPlugin,
 } from "./integrations"
@@ -193,6 +194,35 @@ describe("Integration persistence", () => {
       connectionId: "ref-2",
       authSessionId: "legacy",
     })
+  })
+
+  it("wakes the waiting jobs of an account, and no others", async () => {
+    const later = "2099-01-01T00:00:00.000Z"
+    const job = (accountId: string, status: "retry_wait" | "queued" | "failed") =>
+      enqueueIntegrationActionJob({
+        pluginId: "consumer",
+        integrationId: "example",
+        accountId,
+        actionId: "write",
+        input: {},
+        status,
+        risk: "write",
+        source: "manual",
+        attempts: 0,
+        maxAttempts: 3,
+        nextAttemptAt: later,
+      })
+    const [mine, done, others] = [
+      await job("mine", "retry_wait"),
+      await job("mine", "failed"),
+      await job("other", "retry_wait"),
+    ]
+    const now = "2026-12-30T10:00:00.000Z"
+    await wakeIntegrationActionJobs(["mine"], now)
+    const next = async (id: string) => (await getIntegrationActionJob(id))!.nextAttemptAt
+    expect(await next(mine.id)).toBe(now)
+    expect(await next(done.id)).toBe(later)
+    expect(await next(others.id)).toBe(later)
   })
 
   it("atomically reuses a connection-backed account under concurrent creation", async () => {

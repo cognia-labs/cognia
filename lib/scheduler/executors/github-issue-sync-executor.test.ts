@@ -2,6 +2,8 @@ const mockRun = jest.fn()
 jest.mock("@/lib/issues/sync-runner", () => ({
   isMissingGithubCredential: (error: unknown) =>
     error instanceof Error && error.name === "MissingGithubCredentialError",
+  isGithubSignInNeeded: (error: unknown) =>
+    error instanceof Error && error.name === "GithubSignInNeededError",
 }))
 // The executor now goes through the one runner that covers the mirror AND
 // every import/Lark binding. This test still drives the mirror half through
@@ -112,23 +114,26 @@ it("fails the execution when a repo failed, and names it", async () => {
   expect(result.output).toMatchObject({ written: 3, failedRepos: ["acme/two"] })
 })
 
-it("counts a missing credential separately from an ordinary failure", async () => {
-  const credentialError = new Error("no token")
-  credentialError.name = "MissingGithubCredentialError"
-  mockRun.mockResolvedValue({
-    repoCount: 2,
-    results: [],
-    failures: [
-      { repoFullName: "acme/one", error: credentialError },
-      { repoFullName: "acme/two", error: new Error("network") },
-    ],
-  })
+it.each(["MissingGithubCredentialError", "GithubSignInNeededError"])(
+  "counts a %s separately from an ordinary failure",
+  async (name) => {
+    const credentialError = new Error("no token")
+    credentialError.name = name
+    mockRun.mockResolvedValue({
+      repoCount: 2,
+      results: [],
+      failures: [
+        { repoFullName: "acme/one", error: credentialError },
+        { repoFullName: "acme/two", error: new Error("network") },
+      ],
+    })
 
-  const result = await executeGithubIssueSyncTask(task(), execution, signal)
+    const result = await executeGithubIssueSyncTask(task(), execution, signal)
 
-  expect(result.output).toMatchObject({ unauthorized: 1 })
-  expect(result.success).toBe(false)
-})
+    expect(result.output).toMatchObject({ unauthorized: 1 })
+    expect(result.success).toBe(false)
+  }
+)
 
 it("turns a thrown run into a failed execution rather than a rejected promise", async () => {
   mockRun.mockRejectedValue(new Error("dexie exploded"))

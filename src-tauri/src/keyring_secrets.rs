@@ -48,6 +48,13 @@ pub async fn secret_store_delete(input: SecretStoreInput) -> Result<(), String> 
     on_blocking_pool(move || clear(&input.namespace, &input.key)).await
 }
 
+/// The names stored in a namespace that may be listed, for a person who looks
+/// for credentials nothing uses any more. Values stay where they are.
+#[tauri::command]
+pub async fn secret_store_names(namespace: String) -> Result<Vec<String>, String> {
+    on_blocking_pool(move || names(&namespace)).await
+}
+
 /// One provider key sealed on this host by a paired device (ADR-0224).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +111,20 @@ mod tests {
         );
         secret_store_delete(input(None)).await.unwrap();
         assert_eq!(secret_store_get(input(None)).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn names_are_listed_only_where_that_was_decided() {
+        let mut stored = input(Some("token"));
+        stored.namespace = "integration-github-credentials".into();
+        stored.key = "pat:listed".into();
+        secret_store_set(stored.clone(), None).await.unwrap();
+        let names = secret_store_names(stored.namespace.clone()).await.unwrap();
+        assert!(names.contains(&"pat:listed".to_string()));
+        secret_store_delete(stored).await.unwrap();
+        assert!(secret_store_names("secret-store-command-test".into())
+            .await
+            .is_err());
     }
 
     #[tokio::test]

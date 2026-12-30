@@ -3,13 +3,12 @@
 /**
  * GitHub backup destination card (Settings → Data). Configures the private
  * repository the encrypted snapshots are committed to, the credential source
- * (a stored GitHub auth session or a keyring PAT), verifies the repository is
+ * (a connected GitHub account or a keyring PAT), verifies the repository is
  * private, and offers a manual "Sync now" that runs the same pipeline the
  * scheduled `backup` executor uses (`lib/data/destinations/sync-now.ts`).
  */
 
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import { admitPersonalCredential, LOCAL_PERSON } from "@/lib/execution/personal-credential"
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { GitBranchIcon, ShieldCheckIcon } from "lucide-react"
@@ -37,6 +36,7 @@ import {
   updateBackupDestinationsSettings,
 } from "@/lib/data/destinations/config"
 import { verifyGithubBackupDestination } from "@/lib/data/destinations/github"
+import { GITHUB_DOT_COM } from "@/lib/github/host"
 import {
   runRemoteBackupSyncNow,
   type RemoteBackupSyncPhase,
@@ -56,28 +56,25 @@ export interface GithubBackupCardProps {
 
 async function loadAuthSessions(): Promise<GithubAuthSessionOption[]> {
   try {
-    const { getProvider } = await import("@/lib/plugin/auth/auth-provider-registry")
-    const out: GithubAuthSessionOption[] = []
-    for (const providerId of ["github-pat", "github-app"] as const) {
-      const provider = getProvider(providerId)
-      if (!provider) continue
-      if (providerId !== "github-app" || provider.pluginId !== null) {
-        const decision = await admitPersonalCredential(
-          { localAuthorization: LOCAL_PERSON_RUN },
-          { source: "github-user", person: LOCAL_PERSON }
-        )
-        if (!decision.ok) return []
-      }
-      const sessions = await provider.getSessions(undefined, { silent: true })
-      for (const session of sessions) {
-        out.push({
-          providerId,
-          sessionId: session.id,
-          label: `${session.account.label} (${providerId})`,
-        })
-      }
-    }
-    return out
+    const [{ getProvider }, { listGithubConnections }] = await Promise.all([
+      import("@/lib/plugin/auth/auth-provider-registry"),
+      import("@/lib/integrations/github-connection"),
+    ])
+    const apps = (await getProvider("github-app")?.getSessions(undefined, { silent: true })) ?? []
+    return [
+      ...(await listGithubConnections())
+        .filter((row) => row.issuer === GITHUB_DOT_COM.webBaseUrl)
+        .map((row) => ({
+          providerId: "github-pat" as const,
+          sessionId: row.id,
+          label: `@${row.accountLabel}`,
+        })),
+      ...apps.map((session) => ({
+        providerId: "github-app" as const,
+        sessionId: session.id,
+        label: `${session.account.label} (GitHub App)`,
+      })),
+    ]
   } catch {
     return []
   }

@@ -35,6 +35,7 @@ const account = (id: string, overrides: Partial<IntegrationAccountRow> = {}) =>
     pluginId: "github",
     integrationId: "github",
     providerId: "github-pat",
+    connectionId: `connection-${id}`,
     authSessionId: `session-${id}`,
     remoteAccountId: `remote-${id}`,
     label: id,
@@ -100,6 +101,7 @@ describe("listBotInstallationAccess", () => {
   it.each([
     ["switched off", { enabled: false }],
     ["revoked", { health: "revoked" as const }],
+    ["a GitHub user nobody checked yet", { connectionId: undefined }],
     ["uninstalled at the service", { installation: "revoked" as const }],
     ["suspended at the service", { installation: "suspended" as const }],
   ])("reports an account that is %s as no longer usable", async (_name, change) => {

@@ -1,21 +1,17 @@
 /** @jest-environment jsdom */
 
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-jest.mock("@/lib/credentials/keyring-store", () => ({ createKeyringStore: jest.fn() }))
-jest.mock("@/lib/network/proxy-fetch", () => ({ proxyFetch: jest.fn() }))
-jest.mock("@/lib/plugin/auth/auth-provider-registry", () => ({
-  ...jest.requireActual("@/lib/plugin/auth/auth-provider-registry"),
-  getProvider: jest.fn(),
+jest.mock("@/lib/credentials/keyring-store", () => ({
+  ...jest.requireActual("@/lib/credentials/keyring-store"),
+  createKeyringStore: jest.fn(),
 }))
-jest.mock("./action-runner", () => ({ integrationApiBaseUrl: jest.fn() }))
+jest.mock("@/lib/network/proxy-fetch", () => ({ proxyFetch: jest.fn() }))
 jest.mock("./github-event-needs", () => ({
   neededRepositoryEvents: jest.fn(async () => new Set()),
 }))
 
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
-import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { integrationApiBaseUrl } from "./action-runner"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import {
   createIntegrationAccount,
@@ -26,6 +22,14 @@ import {
   updateIntegrationAccount,
 } from "@/lib/db/integrations"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { connectGithubToken } from "./github-connection"
+import {
+  fineGrained,
+  githubUser,
+  installGithubHost,
+  installGithubPlugin,
+  scriptedGithub,
+} from "./github-test-support"
 import {
   GithubRepoWebhookError,
   repoHookEvents,
@@ -88,6 +92,16 @@ class FakeRepository {
   }
 }
 
+const ingressEndpoint = {
+  id: "ep",
+  accountId: "",
+  routeId: "route-1",
+  secretHandle: "handle-1",
+  enabled: true,
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+}
+
 async function tokenAccount(over: { providerId?: string; endpoint?: false } = {}) {
   const { id } = await createIntegrationAccount("github-delivery", {
     integrationId: "github",
@@ -98,15 +112,7 @@ async function tokenAccount(over: { providerId?: string; endpoint?: false } = {}
   })
   if (over.endpoint !== false) {
     await updateIntegrationAccount("github-delivery", id, {
-      ingressEndpoint: {
-        id: "ep",
-        accountId: id,
-        routeId: "route-1",
-        secretHandle: "handle-1",
-        enabled: true,
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      },
+      ingressEndpoint: { ...ingressEndpoint, accountId: id },
     })
   }
   return (await getIntegrationAccount("github-delivery", id)) as IntegrationAccountRow
@@ -291,35 +297,64 @@ describe("syncGithubRepoWebhook", () => {
     ).toBeUndefined()
   })
 
-  it("uses the token only for a person who asked, and of the right account", async () => {
-    const resolveRequestCredential = jest.fn(async () => ({ accessToken: "scoped-token" }))
-    jest.mocked(getProvider).mockReturnValue({ resolveRequestCredential } as never)
-    jest.mocked(integrationApiBaseUrl).mockResolvedValue("https://api.github.com")
-    jest.mocked(createKeyringStore).mockReturnValue({ load: async () => "secret" } as never)
-    const answer = (status: number, data: unknown) => ({
-      status,
-      headers: new Headers({ "content-type": "application/json" }),
-      json: async () => data,
+  describe("with a connected account", () => {
+    const own = fineGrained("own")
+    const team = fineGrained("team")
+    const credentialContext = { localAuthorization: LOCAL_PERSON_RUN } as const
+    let host: ReturnType<typeof installGithubHost>
+    let github: ReturnType<typeof scriptedGithub>
+    beforeEach(() => {
+      host = installGithubHost()
+      installGithubPlugin()
+      github = scriptedGithub({ [own]: githubUser(42, "octo"), [team]: githubUser(42, "octo") })
+      github.answer = ({ method }) =>
+        method === "GET" ? { body: [] } : { status: 201, body: { id: 42 } }
+      jest.mocked(proxyFetch).mockImplementation(github.fetch as never)
+      jest.mocked(createKeyringStore).mockReturnValue({ load: async () => "secret" } as never)
     })
-    jest
-      .mocked(proxyFetch)
-      .mockResolvedValueOnce(answer(200, []) as never)
-      .mockResolvedValueOnce(answer(201, { id: 42 }) as never)
-    const account = await tokenAccount()
-    await subscribe(account, ["issues.closed"])
-    const input = { account, repoFullName: "acme/app", webhookUrl: URL }
+    afterEach(() => host.dispose())
 
-    await expect(syncGithubRepoWebhook(input)).rejects.toThrow(
-      "Personal credential github-user refused"
-    )
-    expect(resolveRequestCredential).not.toHaveBeenCalled()
-    await syncGithubRepoWebhook({
-      ...input,
-      credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+    async function connected() {
+      const { account } = await connectGithubToken({ token: own })
+      await connectGithubToken({ token: team, reach: { kind: "owner", owner: "acme" } })
+      await updateIntegrationAccount("github-delivery", account.id, { ingressEndpoint })
+      await subscribe(account, ["issues.closed"])
+      github.requests.length = 0
+      return {
+        account: (await getIntegrationAccount("github-delivery", account.id))!,
+        repoFullName: "acme/app",
+        webhookUrl: URL,
+      }
+    }
+
+    it("uses the repository owner's token, and only for a person who asked", async () => {
+      const input = await connected()
+      await expect(syncGithubRepoWebhook(input)).rejects.toThrow(
+        "Personal credential github-user refused"
+      )
+      expect(github.requests).toEqual([])
+      await expect(syncGithubRepoWebhook({ ...input, credentialContext })).resolves.toMatchObject({
+        status: "created",
+        hookId: 42,
+      })
+      expect(github.requests.map(({ method, token }) => [method, token])).toEqual([
+        ["GET", team],
+        ["POST", team],
+      ])
     })
-    expect(resolveRequestCredential).toHaveBeenCalledWith("s", {
-      connectorAccountId: account.id,
-      origin: "https://api.github.com",
+
+    it("does nothing with an account GitHub was never asked about", async () => {
+      const account = await tokenAccount()
+      await subscribe(account, ["issues.closed"])
+      await expect(
+        syncGithubRepoWebhook({
+          account,
+          repoFullName: "acme/app",
+          webhookUrl: URL,
+          credentialContext,
+        })
+      ).rejects.toThrow("has not been checked")
+      expect(github.requests).toEqual([])
     })
   })
 })

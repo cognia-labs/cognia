@@ -103,6 +103,19 @@ export class MissingGithubCredentialError extends Error {
   }
 }
 
+/** An account is connected, and GitHub refused its token or was never asked about it. */
+export class GithubSignInNeededError extends Error {
+  constructor(repoFullName: string) {
+    super(`The GitHub account for "${repoFullName}" needs a new sign-in`)
+    this.name = "GithubSignInNeededError"
+    Object.setPrototypeOf(this, GithubSignInNeededError.prototype)
+  }
+}
+
+export function isGithubSignInNeeded(error: unknown): boolean {
+  return error instanceof Error && error.name === "GithubSignInNeededError"
+}
+
 /**
  * Prefer this over `instanceof` at surface boundaries: it survives a downlevel
  * transform and a duplicated module instance, both of which would otherwise

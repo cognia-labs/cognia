@@ -3,7 +3,7 @@
  * future RPC print the same sentence from the same result.
  */
 
-import { isMissingGithubCredential } from "@/lib/issues/sync-runner"
+import { isGithubSignInNeeded, isMissingGithubCredential } from "@/lib/issues/sync-runner"
 import type { ExternalSyncOutcome } from "@/lib/external-services/sync/types"
 import type { ReportedUnownedBinding, RunWorkspaceIssueSyncResult } from "./runner"
 
@@ -22,14 +22,17 @@ export interface SyncScope {
   unowned: ReportedUnownedBinding[]
 }
 
+/** No GitHub account is connected, or the connected one needs a new sign-in. */
+export type SyncCredentialProblem = "no-credential" | "sign-in-again"
+
 export type SyncSummary =
   | { kind: "no-bindings" }
-  | { kind: "no-credential" }
+  | { kind: SyncCredentialProblem }
   | {
       kind: "failed"
       names: string[]
-      /** Every failure is a missing GitHub credential. */
-      missingCredential: boolean
+      /** Set when every failure comes from the GitHub credential. */
+      credentialProblem?: SyncCredentialProblem
       parts: Array<{ part: SyncSummaryPart; count: number }>
       scope: SyncScope
     }
@@ -99,6 +102,13 @@ function syncScopeOf(result: RunWorkspaceIssueSyncResult): SyncScope {
   }
 }
 
+function credentialProblemOf(errors: readonly unknown[]): SyncCredentialProblem | undefined {
+  if (errors.every(isMissingGithubCredential)) return "no-credential"
+  return errors.every((error) => isMissingGithubCredential(error) || isGithubSignInNeeded(error))
+    ? "sign-in-again"
+    : undefined
+}
+
 export function summarizeSync(result: RunWorkspaceIssueSyncResult): SyncSummary {
   if (result.bindingCount === 0 && result.unowned.length === 0) return { kind: "no-bindings" }
   const failures = [
@@ -109,12 +119,13 @@ export function summarizeSync(result: RunWorkspaceIssueSyncResult): SyncSummary 
   const scope = syncScopeOf(result)
   const incomplete = scope.held.length > 0 || scope.unowned.length > 0
   if (failures.length > 0) {
-    const missingCredential = failures.every((failure) => isMissingGithubCredential(failure.error))
-    if (missingCredential && scope.completed === 0 && !incomplete) return { kind: "no-credential" }
+    const credentialProblem = credentialProblemOf(failures.map((failure) => failure.error))
+    if (credentialProblem && scope.completed === 0 && !incomplete)
+      return { kind: credentialProblem }
     return {
       kind: "failed",
       names: failures.map((failure) => failure.name),
-      missingCredential,
+      ...(credentialProblem ? { credentialProblem } : {}),
       parts,
       scope,
     }
@@ -122,6 +133,11 @@ export function summarizeSync(result: RunWorkspaceIssueSyncResult): SyncSummary 
   if (incomplete) return { kind: "partial", parts, scope }
   return parts.length === 0 ? { kind: "up-to-date" } : { kind: "changed", parts }
 }
+
+const CREDENTIAL_MESSAGES = {
+  "no-credential": "sync.noCredential",
+  "sign-in-again": "sync.signInAgain",
+} as const satisfies Record<SyncCredentialProblem, string>
 
 /** `useTranslations("issues")`'s shape, narrowed to what the message needs. */
 export type SyncTranslate = (key: string, values?: Record<string, string | number>) => string
@@ -166,7 +182,8 @@ export function syncSummaryMessage(
     case "no-bindings":
       return { level: "info", message: t("sync.noBindings") }
     case "no-credential":
-      return { level: "error", message: t("sync.noCredential") }
+    case "sign-in-again":
+      return { level: "error", message: t(CREDENTIAL_MESSAGES[summary.kind]) }
     case "up-to-date":
       return { level: "success", message: t("sync.upToDate") }
     case "changed":
@@ -174,8 +191,8 @@ export function syncSummaryMessage(
     case "partial":
       return { level: "info", message: sentences(scopeSentences(summary.scope, summary.parts)) }
     case "failed": {
-      const failure = summary.missingCredential
-        ? t("sync.noCredential")
+      const failure = summary.credentialProblem
+        ? t(CREDENTIAL_MESSAGES[summary.credentialProblem])
         : t("sync.failedBindings", { names: summary.names.join(", ") })
       const { scope, parts } = summary
       const aside =

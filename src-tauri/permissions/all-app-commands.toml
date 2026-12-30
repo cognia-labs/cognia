@@ -1072,6 +1072,7 @@ commands.allow = [
   "scheduler_validate_task",
   "secret_store_delete",
   "secret_store_get",
+  "secret_store_names",
   "secret_store_set",
   "selection_toolbar_action_result",
   "selection_toolbar_capture_clipboard",

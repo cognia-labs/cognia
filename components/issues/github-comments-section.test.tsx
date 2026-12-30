@@ -6,6 +6,8 @@ jest.mock("@/lib/issues/github-comments", () => ({ fetchGithubIssueComments: jes
 jest.mock("@/lib/issues/sync-runner", () => ({
   isMissingGithubCredential: (error: unknown) =>
     error instanceof Error && error.name === "MissingGithubCredentialError",
+  isGithubSignInNeeded: (error: unknown) =>
+    error instanceof Error && error.name === "GithubSignInNeededError",
 }))
 
 import userEvent from "@testing-library/user-event"
@@ -134,6 +136,25 @@ describe("GithubCommentsSection", () => {
     expect(screen.getByRole("link", { name: "githubComments.openConnections" })).toHaveAttribute(
       "href",
       "/settings?section=connections"
+    )
+  })
+
+  it("leads to the account when GitHub refused its token", async () => {
+    const user = userEvent.setup()
+    const refused = Object.assign(new Error("refused"), { name: "GithubSignInNeededError" })
+    render(
+      <GithubCommentsSection
+        target={target}
+        load={async () => {
+          throw refused
+        }}
+      />
+    )
+    await user.click(screen.getByTestId("issue-github-comments-load"))
+    expect(await screen.findByRole("alert")).toHaveTextContent("githubComments.signInAgain")
+    expect(screen.getByRole("link", { name: "githubComments.openIntegrations" })).toHaveAttribute(
+      "href",
+      "/integrations"
     )
   })
 

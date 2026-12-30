@@ -38,6 +38,7 @@ import {
   LOCAL_PERSON,
   PersonalCredentialRefusedError,
   type PersonalCredentialContext,
+  type PersonalCredentialSource,
 } from "@/lib/execution/personal-credential"
 import {
   copyPersonalOperation,
@@ -70,7 +71,9 @@ import {
   listAuthConnections,
   putAuthConnection,
   tombstoneAuthConnection,
+  type AuthConnectionKey,
   type AuthConnectionRow,
+  type AuthKeyReach,
 } from "@/lib/db/auth-connections"
 import {
   ConnectionCredentialStore,
@@ -80,6 +83,16 @@ import {
   AuthProfileDeleted,
   type CredentialSnapshot,
 } from "./connection-credentials"
+import {
+  hasValidKey,
+  normalizeKeyReach,
+  sameKeyReach,
+  secretsOf,
+  selectConnectionKey,
+  withConnectionKey,
+  type ConnectionKeyTarget,
+  type NewConnectionKey,
+} from "./connection-keys"
 
 export { AuthRefreshRejected }
 
@@ -106,7 +119,20 @@ export interface ConnectionCredentialOptions {
   /** Issued by the Host API, never deserialized from plugin options. */
   pluginAccess?: PluginCredentialAccess
   credentialContext?: PersonalCredentialContext
+  /**
+   * What the credential is for, when the connection holds several keys.
+   * Absent means a write to nobody in particular, which borrows no key.
+   */
+  target?: ConnectionKeyTarget
 }
+
+/** Names the exact secret a request used, so its refusal ends that one and no other. */
+export interface ConnectionKeyUse {
+  id: string
+  revision: number
+}
+/** Host-side result; `key` is present for a connection with keys (ADR-0287). */
+export type ConnectionCredentials = AuthCredentialSet & { key?: ConnectionKeyUse }
 
 /** Opaque, request-scoped Host proof; a serialized object cannot authorize a driver. */
 export interface HostConnectionCredentialAuthorization {
@@ -212,6 +238,20 @@ export class ReconnectIdentityMismatch extends Error {
     this.name = "ReconnectIdentityMismatch"
   }
 }
+/** The connection already has a key for that owner; two would leave the choice to chance. */
+export class ConnectionKeyReachTaken extends Error {
+  constructor(readonly keyId: string) {
+    super("This account already has a token for that owner")
+    this.name = "ConnectionKeyReachTaken"
+  }
+}
+/** A connection without a key is nothing; disconnect it instead. */
+export class ConnectionLastKey extends Error {
+  constructor() {
+    super("This is the account's only token; remove the account instead")
+    this.name = "ConnectionLastKey"
+  }
+}
 interface ConnectOptions {
   authMethod?: AuthMethod
   /**
@@ -225,6 +265,8 @@ interface ConnectOptions {
   signal?: AbortSignal
   expectedRevision?: number
   binding?: { clientId: string; issuer: string }
+  /** Host-only: store this key instead of a credential set. */
+  key?: { value: NewConnectionKey; onStored(keyId: string, created: boolean): void }
   /** Publication is the commit point; cancellation after it starts must observe its result. */
   onCommit?: () => void
 }
@@ -320,8 +362,27 @@ function sameProvider(row: AuthConnectionRow, owner: AuthConnectionProviderIdent
     row.contractMajor === owner.contractMajor
   )
 }
+function personalSourceOf(row: AuthConnectionRow): PersonalCredentialSource {
+  if (row.hostMetadata && row.providerId === "lark") return "lark-user"
+  if (row.hostMetadata && row.providerId === "google") return "google-docs"
+  if (row.ownerPluginId === null && row.providerId.startsWith("github-")) return "github-user"
+  return "integration-user"
+}
 function terminal(row: AuthConnectionRow): boolean {
   return row.status === "revoked" || row.status === "tombstoned"
+}
+/**
+ * Whether local access ends with this state. A refused key only pauses its
+ * connection: a person renews it, and everything bound to it goes on (ADR-0287).
+ */
+function endsAccess(row: AuthConnectionRow): boolean {
+  return terminal(row) || (row.status === "needs-reauth" && !row.keys)
+}
+function withKeys(row: AuthConnectionRow, keys: AuthConnectionKey[]): AuthConnectionRow {
+  const status = hasValidKey(keys) ? "connected" : "needs-reauth"
+  return row.status === "provider-unavailable"
+    ? { ...row, keys, unavailableStatus: status }
+    : { ...row, keys, status }
 }
 function scopesChanged(a: string[], b: string[]): boolean {
   return JSON.stringify([...new Set(a)].sort()) !== JSON.stringify([...new Set(b)].sort())
@@ -403,8 +464,7 @@ export class AuthConnectionManager {
             await database!.authConnections.put(row)
             if (terminal(row))
               await database!.connectionBindings.where("connectionRef").equals(row.id).delete()
-            if (terminal(row) || row.status === "needs-reauth")
-              await queueAccessTeardown({ kind: "connection", ref: row.id })
+            if (endsAccess(row)) await queueAccessTeardown({ kind: "connection", ref: row.id })
           }
         )
       },
@@ -468,7 +528,7 @@ export class AuthConnectionManager {
         console.warn("Auth connection listener failed")
       }
     }
-    if (this.hostPersistence && (terminal(row) || row.status === "needs-reauth")) {
+    if (this.hostPersistence && endsAccess(row)) {
       // Access is already published. Local cleanup failures remain in the
       // durable journal and must not undo it or prevent vendor revocation.
       try {
@@ -619,6 +679,8 @@ export class AuthConnectionManager {
     await this.mutate(ref, async () => {
       const row = await this.store.get(ref)
       if (!row || terminal(row) || row.status === status) return
+      // Which key was refused matters there; see rejectConnectionKey.
+      if (row.keys && status === "needs-reauth") return
       if (!row.hostMetadata && status !== "needs-reauth") return
       // A late 401 must not retire a key replaced while the request was in flight.
       if (
@@ -803,6 +865,7 @@ export class AuthConnectionManager {
             status: "connected",
             identityKey,
             legacySessionId,
+            ...(current?.pausedUntil ? { pausedUntil: current.pausedUntil } : {}),
             createdAt: current?.createdAt ?? this.now(),
             updatedAt: this.now(),
           }
@@ -826,6 +889,27 @@ export class AuthConnectionManager {
             if (next.authMethod !== undefined) row.authMethod = next.authMethod
             committed = next
           }
+          let keyId: string | undefined
+          if (options.key) {
+            previous = await this.credentials.read(ref)
+            if (options.signal?.aborted) throw new ConnectionUnavailableError("cancelled")
+            const next = withConnectionKey(
+              { keys: current?.keys ?? [], secrets: previous.keys ?? {} },
+              options.key.value,
+              row.accountLabel,
+              this.now()
+            )
+            committed = await this.credentials.commitKeys(
+              ref,
+              previous,
+              next.secrets,
+              { ref, lineageId: row.lineageId, identity: identityOf(row) },
+              options.authMethod
+            )
+            row.keys = next.keys
+            row.credentialRevision = committed.revision
+            keyId = next.keyId
+          }
           if (this.provider(provider.id) !== provider) {
             row.status = "provider-unavailable"
             row.unavailableStatus = "connected"
@@ -839,16 +923,137 @@ export class AuthConnectionManager {
               await this.credentials.rollbackUnpublished(ref, committed, previous)
             throw error
           }
+          if (keyId) options.key?.onStored(keyId, !current)
           return ref
         })
       },
       "identity"
     )
   }
+  /**
+   * Stores a key the service has just confirmed, on the connection of the
+   * person it belongs to. With `reconnect`, a key of anyone else is refused.
+   */
+  async connectKey(
+    provider: AuthenticationProvider,
+    description: AuthIdentityDescription,
+    key: NewConnectionKey,
+    options: Pick<ConnectOptions, "reconnect" | "signal"> = {}
+  ): Promise<{ ref: AuthConnectionRef; keyId: string; created: boolean }> {
+    let stored: { keyId: string; created: boolean } | undefined
+    const ref = await this.connect(provider, description, undefined, undefined, {
+      ...options,
+      authMethod: "api-key",
+      key: { value: key, onStored: (keyId, created) => (stored = { keyId, created }) },
+    })
+    return { ref, ...stored! }
+  }
+  /** Applies one change to a live connection's keys; secrets and metadata move together. */
+  private async changeKeys(
+    ref: AuthConnectionRef,
+    change: (keys: AuthConnectionKey[], row: AuthConnectionRow) => AuthConnectionKey[] | undefined,
+    patch: Partial<Pick<AuthConnectionRow, "accountLabel">> = {}
+  ): Promise<void> {
+    await this.mutate(ref, async () => {
+      const row = await this.store.get(ref)
+      if (!row?.keys || terminal(row)) return
+      const keys = change(row.keys, row)
+      if (!keys) return
+      const next = { ...withKeys(row, keys), ...patch, updatedAt: this.now() }
+      if (keys.length === row.keys.length) return this.publish(next)
+      const previous = await this.credentials.read(ref)
+      const committed = await this.credentials.commitKeys(
+        ref,
+        previous,
+        secretsOf(keys, previous.keys ?? {})
+      )
+      try {
+        await this.publish({ ...next, credentialRevision: committed.revision })
+      } catch (error) {
+        await this.credentials.rollbackUnpublished(ref, committed, previous)
+        throw error
+      }
+    })
+  }
+  private changeKey(
+    ref: AuthConnectionRef,
+    use: ConnectionKeyUse,
+    change: Partial<AuthConnectionKey>,
+    patch?: Partial<Pick<AuthConnectionRow, "accountLabel">>
+  ): Promise<void> {
+    // A key replaced since then keeps the state its own check gave it.
+    return this.changeKeys(
+      ref,
+      (keys) =>
+        keys.some((key) => key.id === use.id && key.revision === use.revision)
+          ? keys.map((key) => (key.id === use.id ? { ...key, ...change } : key))
+          : undefined,
+      patch
+    )
+  }
+  /** The service refused this key. Nothing uses it again until a person renews or checks it. */
+  rejectConnectionKey(ref: AuthConnectionRef, use: ConnectionKeyUse): Promise<void> {
+    const now = this.now()
+    return this.changeKey(ref, use, { status: "rejected", checkedAt: now })
+  }
+  /** The service confirmed this key in a check a person asked for. */
+  confirmConnectionKey(
+    ref: AuthConnectionRef,
+    use: ConnectionKeyUse,
+    found: { accountLabel: string; expiresAt?: string }
+  ): Promise<void> {
+    return this.changeKey(
+      ref,
+      use,
+      { status: "valid", checkedAt: this.now(), expiresAt: found.expiresAt },
+      { accountLabel: found.accountLabel }
+    )
+  }
+  /** A person states which owner an existing key is for. */
+  stateKeyReach(ref: AuthConnectionRef, keyId: string, reach: AuthKeyReach): Promise<void> {
+    return this.changeKeys(ref, (keys, row) => {
+      const stated = normalizeKeyReach(reach, row.accountLabel)
+      const taken = keys.find((key) => key.id !== keyId && sameKeyReach(key.reach, stated))
+      if (taken) throw new ConnectionKeyReachTaken(taken.id)
+      return keys.map((key) => (key.id === keyId ? { ...key, reach: stated } : key))
+    })
+  }
+  removeConnectionKey(ref: AuthConnectionRef, keyId: string): Promise<void> {
+    return this.changeKeys(ref, (keys) => {
+      const left = keys.filter((key) => key.id !== keyId)
+      if (!left.length) throw new ConnectionLastKey()
+      return left.length === keys.length ? undefined : left
+    })
+  }
+  /** The service asked this person's requests to wait. A shorter wait never ends a longer one. */
+  async pauseConnection(ref: AuthConnectionRef, until: number): Promise<void> {
+    await this.mutate(ref, async () => {
+      const row = await this.store.get(ref)
+      if (!row || terminal(row) || (row.pausedUntil ?? 0) >= until) return
+      await this.publish({ ...row, pausedUntil: until, updatedAt: this.now() })
+    })
+  }
+  /** One key's secret whatever its state, for a check a person asked for. */
+  async openConnectionKey(
+    ref: AuthConnectionRef,
+    keyId: string,
+    credentialContext: PersonalCredentialContext
+  ): Promise<ConnectionKeyUse & { secret: string }> {
+    const row = await this.requireRow(ref)
+    const decision = await admitPersonalCredential(credentialContext, {
+      source: personalSourceOf(row),
+      person: LOCAL_PERSON,
+    })
+    if (!decision.ok) throw new PersonalCredentialRefusedError(decision)
+    const key = row.keys?.find((candidate) => candidate.id === keyId)
+    const secret = (await this.credentials.read(ref)).keys?.[keyId]
+    if (!key || !secret) throw new ConnectionUnavailableError("credentials-removed")
+    return { id: key.id, revision: key.revision, secret }
+  }
   async getCredentials(
     ref: AuthConnectionRef,
     options: ConnectionCredentialOptions = {}
-  ): Promise<AuthCredentialSet> {
+  ): Promise<ConnectionCredentials> {
     const access = options.pluginAccess && readPluginCredentialAccess(options.pluginAccess)
     // Pin before the first store await. A proof/read cannot borrow a later
     // invocation of the same plugin, even when that later run is local-person.
@@ -877,12 +1082,7 @@ export class AuthConnectionManager {
         return
       }
       const decision = await admitPersonalCredential(context, {
-        source:
-          row.hostMetadata && row.providerId === "lark"
-            ? "lark-user"
-            : row.hostMetadata && row.providerId === "google"
-              ? "google-docs"
-              : "integration-user",
+        source: personalSourceOf(row),
         person: row.hostMetadata?.person ?? LOCAL_PERSON,
       })
       if (!decision.ok) throw new PersonalCredentialRefusedError(decision)
@@ -896,8 +1096,9 @@ export class AuthConnectionManager {
   async getCredentialsForBotBinding(
     ref: AuthConnectionRef,
     pluginId: string,
-    binding: IntegrationBotBindingRef
-  ): Promise<AuthCredentialSet> {
+    binding: IntegrationBotBindingRef,
+    target?: ConnectionKeyTarget
+  ): Promise<ConnectionCredentials> {
     const acceptedBinding = { runId: binding.runId, slotId: binding.slotId }
     const assertAdmission = async () => {
       const { resolveBotIntegrationBinding } =
@@ -907,9 +1108,30 @@ export class AuthConnectionManager {
         throw new ConnectionUnavailableError("bot-binding-changed")
       await this.requireRow(ref)
     }
-    const credentials = await this.readCredentials(ref, {}, assertAdmission)
+    const credentials = await this.readCredentials(ref, { target }, assertAdmission)
     await assertAdmission()
     return credentials
+  }
+
+  private async readKey(
+    row: AuthConnectionRow,
+    target: ConnectionKeyTarget = { access: "write" },
+    assertAdmission: () => Promise<void>
+  ): Promise<ConnectionCredentials> {
+    await this.requireProvider(row)
+    const secrets = (await this.credentials.read(row.id)).keys ?? {}
+    await assertAdmission()
+    // Chosen after the read: a key refused or replaced meanwhile must not be handed out.
+    const current = await this.requireRow(row.id)
+    const key = selectConnectionKey(current.keys ?? [], target, current.accountLabel)
+    const secret = secrets[key.id]
+    if (!secret) throw new ConnectionUnavailableError("credentials-removed")
+    return {
+      accessToken: secret,
+      ...(key.expiresAt ? { expiresAt: key.expiresAt } : {}),
+      scopes: [...current.scopes],
+      key: { id: key.id, revision: key.revision },
+    }
   }
 
   private async readCredentials(
@@ -917,9 +1139,10 @@ export class AuthConnectionManager {
     options: ConnectionCredentialOptions,
     assertAdmission: () => Promise<void>,
     credentialContext?: () => PersonalCredentialContext | undefined
-  ): Promise<AuthCredentialSet> {
+  ): Promise<ConnectionCredentials> {
     await assertAdmission()
     let row = await this.requireRow(ref)
+    if (row.keys) return this.readKey(row, options.target, assertAdmission)
     if (row.status === "needs-reauth") throw new ConnectionUnavailableError("needs-reauth")
     let provider = await this.requireProvider(row)
     if (row.hostMetadata) {
@@ -1213,7 +1436,8 @@ export class AuthConnectionManager {
       if (!row || !terminal(row)) return
       // Keep failed/unavailable revocations retryable, including their tokens.
       // A deliberate local-only disconnect discards its secret immediately.
-      if (!legacySessionId && (revoked || !options.revoke)) await this.credentials.delete(ref)
+      if (!legacySessionId && (revoked || !options.revoke || row.keys))
+        await this.credentials.delete(ref)
       const status = revoked || row.status === "revoked" ? "revoked" : "tombstoned"
       // Cleanup/revocation stays retryable, but repeating an already-published
       // terminal state does not change its metadata or disconnect timestamp.
@@ -1379,7 +1603,8 @@ export class AuthConnectionManager {
           status:
             current.unavailableStatus === "needs-reauth"
               ? "needs-reauth"
-              : current.legacySessionId || (snapshot?.credentials && !snapshot.tombstoned)
+              : current.legacySessionId ||
+                  ((snapshot?.credentials || snapshot?.keys) && !snapshot.tombstoned)
                 ? "connected"
                 : "needs-reauth",
           unavailableStatus: undefined,
@@ -1475,6 +1700,8 @@ export async function forgetProfileAuthSecrets(
             const raw = await secrets.read(key)
             if (raw) {
               const record = JSON.parse(raw) as CredentialSnapshot
+              // A person's own tokens; only they can end them at the service.
+              if (record.keys) report.tokensMayRemainLive = true
               if (record.credentials) {
                 const lineage = record.lineage
                 const expected = lineage?.identity.provider

@@ -1,4 +1,4 @@
-import { MissingGithubCredentialError } from "@/lib/issues/sync-runner"
+import { GithubSignInNeededError, MissingGithubCredentialError } from "@/lib/issues/sync-runner"
 import type { RunWorkspaceIssueSyncResult } from "./runner"
 import type { IssueSyncBinding, ReconcileOutcome } from "./types"
 import { summarizeSync, summarizeSyncParts, syncSummaryMessage } from "./describe"
@@ -61,10 +61,25 @@ describe("summarizeSync", () => {
     expect(summarizeSync(result({ failures: [{ binding, error: new Error("boom") }] }))).toEqual({
       kind: "failed",
       names: ["o/r"],
-      missingCredential: false,
       parts: [],
       scope: { completed: 0, total: 1, held: [], unowned: [] },
     })
+  })
+
+  it("asks for a new sign-in when a connected account was refused", () => {
+    const failures = [
+      { binding, error: new GithubSignInNeededError("o/r") },
+      { binding, error: new MissingGithubCredentialError("o/s") },
+    ]
+    expect(summarizeSync(result({ failures }))).toEqual({ kind: "sign-in-again" })
+    // Beside work that did finish, the failure still says what to do about it.
+    expect(
+      summarizeSync(result({ bindingCount: 3, outcomes: [outcome()], failures }))
+    ).toMatchObject({ kind: "failed", credentialProblem: "sign-in-again" })
+    // Another failure among them has another reason, so no single remedy is named.
+    expect(
+      summarizeSync(result({ failures: [...failures, { binding, error: new Error("boom") }] }))
+    ).not.toHaveProperty("credentialProblem")
   })
 
   it("lists only the non-zero counts, in reading order", () => {
@@ -137,12 +152,15 @@ describe("syncSummaryMessage", () => {
       level: "error",
       message: "sync.noCredential",
     })
+    expect(syncSummaryMessage({ kind: "sign-in-again" }, t)).toEqual({
+      level: "error",
+      message: "sync.signInAgain",
+    })
     expect(
       syncSummaryMessage(
         {
           kind: "failed",
           names: ["a", "b"],
-          missingCredential: false,
           parts: [],
           scope: { completed: 0, total: 2, held: [], unowned: [] },
         },

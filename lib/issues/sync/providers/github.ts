@@ -16,11 +16,7 @@
  * without landing is an `IssueSyncPushError` (`githubPushOutcome`).
  */
 
-import {
-  admitPersonalCredential,
-  LOCAL_PERSON,
-  type PersonalCredentialContext,
-} from "@/lib/execution/personal-credential"
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { HOST_BACKGROUND } from "@/lib/plugin/core/invocation-identity"
 import {
   fetchRepoIssues,
@@ -41,7 +37,7 @@ import {
   GITHUB_INTEGRATION_ID,
   resolveGithubWritebackAccount,
 } from "@/lib/issues/github-writeback"
-import { MissingGithubCredentialError } from "@/lib/issues/sync-runner"
+import { GithubSignInNeededError, MissingGithubCredentialError } from "@/lib/issues/sync-runner"
 import { executeIntegrationAction } from "@/lib/integrations/action-runner"
 import { OUTBOUND_FENCED_ERROR } from "@/lib/policy/action-review/plan-integration"
 import type { IntegrationActionJob } from "@cognia/plugin-contract/types/plugin/plugin-integration"
@@ -152,7 +148,7 @@ export interface GithubSyncProviderDeps {
   pullRequestCiLimit?: number
 }
 
-/** Resolve the client and its exact source together; failed accounts may fall through to gh. */
+/** Resolve the client and its exact source together. */
 export async function resolveGithubSyncReadClient(
   repoFullName: string,
   connectionRef?: AuthConnectionRef,
@@ -162,33 +158,22 @@ export async function resolveGithubSyncReadClient(
   connectionRef?: ExternalSyncTarget["connectionRef"]
   consumerPluginId?: string
 }> {
-  const { githubReadAccountsFor, resolveGithubAccountGitAccess } =
-    await import("@/lib/integrations/github-read-credential")
+  const { resolveGithubReader } = await import("@/lib/integrations/github-read-credential")
+  const { needsGithubSignIn } = await import("@/lib/integrations/github-request")
   const { getOctokitForRepo } = await import("@/lib/github/octokit-factory")
-  for (const account of await githubReadAccountsFor(
+  const reader = await resolveGithubReader(
     repoFullName,
     undefined,
-    undefined,
-    credentialContext
-  )) {
-    if (connectionRef && account.connectionId !== connectionRef) continue
-    if (
-      account.providerId === "github-pat" &&
-      !(
-        await admitPersonalCredential(credentialContext, {
-          source: "github-user",
-          person: LOCAL_PERSON,
-        })
-      ).ok
-    )
-      continue
-    const access = await resolveGithubAccountGitAccess(account).catch(() => null)
-    if (!access || access.host.id !== "github.com") continue
+    credentialContext,
+    connectionRef ? { accept: (account) => account.connectionId === connectionRef } : {}
+  )
+  if (reader.kind === "account") {
+    const { account, host, fetch } = reader
     const octokit = await getOctokitForRepo({
       repoFullName,
-      mode: "pat",
-      pat: { token: access.token },
-      host: access.host,
+      mode: "account",
+      account: { fetch },
+      host,
     })
     return {
       octokit: octokit as unknown as OctokitLike,
@@ -196,7 +181,11 @@ export async function resolveGithubSyncReadClient(
       consumerPluginId: account.pluginId,
     }
   }
-  if (connectionRef) throw new MissingGithubCredentialError(repoFullName)
+  if (reader.kind === "unusable" && needsGithubSignIn(reader.cause))
+    throw new GithubSignInNeededError(repoFullName)
+  // The `gh` login stands in only where nobody connected an account (ADR-0287).
+  if (connectionRef || reader.kind === "unusable")
+    throw new MissingGithubCredentialError(repoFullName)
   const { ghCliToken } = await import("@/lib/github/repository-access")
   const token = await ghCliToken(undefined, credentialContext)
   if (!token) throw new MissingGithubCredentialError(repoFullName)

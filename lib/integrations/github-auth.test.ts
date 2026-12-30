@@ -2,7 +2,12 @@
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { getSession, __resetAuthRegistryForTesting } from "@/lib/plugin/auth/auth-provider-registry"
+import { GITHUB_DOT_COM } from "@/lib/github/host"
+import {
+  getProvider,
+  getSession,
+  __resetAuthRegistryForTesting,
+} from "@/lib/plugin/auth/auth-provider-registry"
 import {
   authenticatedGithubAppRequest,
   configuredGithubHosts,
@@ -10,6 +15,7 @@ import {
   githubAppIdentity,
   githubAppKey,
   githubHostForSession,
+  loadStoredGithubToken,
   registerGithubIntegrationAuthProviders,
   type GithubIntegrationSecretStore,
 } from "./github-auth"
@@ -191,10 +197,12 @@ describe("host-owned GitHub Integration authentication", () => {
     })
     try {
       await expect(
-        getSession("github-pat", [], {
+        getSession("github-app", [], {
           createIfNone: true,
           configuration: {
-            token: "ghp_test",
+            appId: 1,
+            installationId: 2,
+            privateKey: "key",
             accountLabel: "Plaintext",
             hostUrl: "http://ghe.example.com",
           },
@@ -205,48 +213,56 @@ describe("host-owned GitHub Integration authentication", () => {
     }
   })
 
-  it("answers github.com for an account stored before hosts existed", async () => {
-    const dispose = registerGithubIntegrationAuthProviders({
-      store: memoryStore(),
-      listAccountSessionIds: async () => [],
-    })
-    try {
-      const session = await getSession("github-pat", [], {
-        createIfNone: true,
-        configuration: { token: "ghp_test", accountLabel: "Legacy" },
-      })
-      await expect(githubHostForSession(session!.id)).resolves.toBe(
-        (await import("@/lib/github/host")).GITHUB_DOT_COM
+  describe("tokens of an earlier version", () => {
+    const store = memoryStore()
+    let dispose: () => void
+    beforeEach(async () => {
+      await store.save(
+        "pat:old",
+        JSON.stringify({ token: "ghp_old", accountLabel: "Whatever somebody typed" })
       )
-      await expect(githubHostForSession("no-such-session")).resolves.toBeUndefined()
-    } finally {
-      dispose()
-    }
-  })
-
-  it("retains PAT as an advanced host-resolved fallback", async () => {
-    const dispose = registerGithubIntegrationAuthProviders({
-      store: memoryStore(),
-      listAccountSessionIds: async () => [],
-    })
-    try {
-      const session = await getSession("github-pat", ["repo"], {
-        createIfNone: true,
-        configuration: { token: "github-pat-secret", accountLabel: "octocat" },
+      await store.save(
+        "pat:enterprise",
+        JSON.stringify({ token: "t", accountLabel: "Work", hostUrl: "https://ghe.example.com" })
+      )
+      dispose = registerGithubIntegrationAuthProviders({
+        store,
+        listAccountSessionIds: async () => ["old"],
       })
-      const provider = (await import("@/lib/plugin/auth/auth-provider-registry")).getProvider(
-        "github-pat"
-      )!
-      await expect(
-        provider.resolveRequestCredential!(session!.id, {
-          connectorAccountId: "account-1",
-          origin: "https://api.github.com",
-        })
-      ).resolves.toEqual({ accessToken: "github-pat-secret" })
-      expect(session?.accessToken).toBe("host-resolved")
-    } finally {
+    })
+    afterEach(() => dispose())
+
+    it("hands them to the check that moves them, with the deployment they belong to", async () => {
+      await expect(loadStoredGithubToken("old")).resolves.toEqual({
+        token: "ghp_old",
+        host: GITHUB_DOT_COM,
+      })
+      await expect(loadStoredGithubToken("enterprise")).resolves.toMatchObject({
+        host: { id: "ghe.example.com" },
+      })
+      await expect(loadStoredGithubToken("gone")).resolves.toBeUndefined()
+      await expect(githubHostForSession("old")).resolves.toBe(GITHUB_DOT_COM)
+      await expect(githubHostForSession("no-such-session")).resolves.toBeUndefined()
       dispose()
-    }
+      await expect(loadStoredGithubToken("old")).rejects.toThrow("not ready")
+    })
+
+    it("offers them to nobody else, and takes no new ones", async () => {
+      const provider = getProvider("github-pat")!
+      expect(provider.resolveRequestCredential).toBeUndefined()
+      await expect(provider.getSessions(undefined, { silent: true })).resolves.toEqual([])
+      await expect(
+        getSession("github-pat", ["repo"], {
+          createIfNone: true,
+          configuration: { token: "ghp_new", accountLabel: "octocat" },
+        })
+      ).rejects.toThrow("Integrations page")
+    })
+
+    it("still deletes the token of an account that is removed before the check", async () => {
+      await getProvider("github-pat")!.removeSession("old")
+      await expect(loadStoredGithubToken("old")).resolves.toBeUndefined()
+    })
   })
 
   it("stores a device-flow token as a github.com-only OAuth session keyed by account id", async () => {

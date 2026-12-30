@@ -10,6 +10,8 @@ import { pruneIntegrationRetention } from "@/lib/db/integrations"
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
 import { drainIntegrationActionJobs } from "./action-runner"
 import { installIntegrationIngressRuntime } from "./ingress-client"
+import { upgradeGithubAccounts } from "./github-account-upgrade"
+import { publishGithubCredentialClaims } from "./github-credential-claims"
 import { registerGithubIntegrationAuthProviders } from "./github-auth"
 import { reconcileGithubAppDeliveries } from "./github-delivery-recovery"
 import { finishGithubWebhookChanges } from "./github-webhook"
@@ -22,6 +24,9 @@ const RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000
 const GITHUB_RECONCILIATION_INTERVAL_MS = 15 * 60 * 1000
 const PROJECTION_RECOVERY_INTERVAL_MS = 30_000
 
+/** How soon an account that could not be checked for want of a network is tried again. */
+const GITHUB_ACCOUNT_CHECK_INTERVAL_MS = 5 * 60 * 1000
+
 /** How often the Host tries again what it still owes on a removal. */
 const TEARDOWN_INTERVAL_MS = 5 * 60 * 1000
 
@@ -30,6 +35,8 @@ type RuntimeStage =
   | "retention-prune"
   | "github-delivery-reconciliation"
   | "github-webhook-change"
+  | "github-account-check"
+  | "github-credential-claims"
   | "access-teardown"
   | "sync-renewal-install"
   | "projection-recovery"
@@ -41,6 +48,8 @@ const HOST_STAGES: ReadonlySet<RuntimeStage> = new Set([
   "sync-renewal-install",
   "github-delivery-reconciliation",
   "github-webhook-change",
+  "github-account-check",
+  "github-credential-claims",
 ])
 
 function reportRuntimeFailure(stage: RuntimeStage, error: unknown): void {
@@ -91,6 +100,13 @@ export async function startIntegrationRuntime(): Promise<() => void> {
     reconcileGithubAppDeliveries
   )
   every(GITHUB_RECONCILIATION_INTERVAL_MS, "github-webhook-change", finishGithubWebhookChanges)
+  let starting = true
+  every(GITHUB_ACCOUNT_CHECK_INTERVAL_MS, "github-account-check", () => {
+    const waitForPlugins = starting
+    starting = false
+    return upgradeGithubAccounts({ waitForPlugins })
+  })
+  void run("github-credential-claims", () => publishGithubCredentialClaims())
   void run("sync-renewal-install", syncExternalSyncRenewalSchedule)
 
   return () => {

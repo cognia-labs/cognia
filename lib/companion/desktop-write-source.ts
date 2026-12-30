@@ -51,7 +51,6 @@
  */
 
 import { personChatCapability } from "@/lib/headless/person-chat"
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { HttpCredentialStatus } from "@/lib/credentials/http-credential-store"
 import type { PluginInstallOriginRecord } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import {
@@ -669,9 +668,7 @@ export async function dispatchCommand(
     case "integration_github_account_connect_from_secret": {
       const { connectGithubAccountFromSecret } =
         await import("@/lib/integrations/github-account-setup")
-      // This paired operator command provisions an explicit Host credential;
-      // its post-setup health check is the person's direct action, without a run.
-      return connectGithubAccountFromSecret(payload, { localAuthorization: LOCAL_PERSON_RUN })
+      return connectGithubAccountFromSecret(payload)
     }
     case "bot_installation_mutate": {
       const { mutateBotInstallationOnHost } =

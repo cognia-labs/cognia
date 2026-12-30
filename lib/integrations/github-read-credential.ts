@@ -1,100 +1,115 @@
 /**
- * A read credential for one GitHub repository, from the accounts the user
- * connected in Settings → Connections.
- *
- * The write path (`action-runner.ts`) has always resolved its token from an
- * integration account. The read path — issue mirror and import, PR observation,
- * stack publishing, thread PR watch, review — used to know only `gh auth token`,
- * so a user who followed "connect an account" was still told there was no
- * credential. This is the second source those readers consult first.
+ * Which connected GitHub account reads a repository.
  *
  * Host-scoped (ADR-0176): only an account whose configured deployment is the
  * repository's deployment is a candidate. Sending a github.com token to a GHES
  * server, or the reverse, is exactly what the per-account host exists to stop.
  *
  * Order among candidates on the right host:
- *   1. a GitHub App account installed on the repository's owner — an
+ *   1. a GitHub App account installed on the repository's owner: an
  *      installation token only reaches the repositories of its installation;
- *   2. a PAT account — scoped to the user, so it reaches whatever they can;
- *   3. any other App account on that host, last, because it most likely does
- *      not cover this owner and would only produce a 404.
- * Accounts that are disabled or whose credential is known revoked are skipped.
+ *   2. a person's account, the one with the best fitting token first;
+ *   3. any other App account, because it most likely does not cover this owner
+ *      and would only produce a 404;
+ *   4. a person's account that can only lend a token for another owner.
+ *
+ * The first account that fits decides. When GitHub refused its token, nobody
+ * else's is used instead (ADR-0287): the person is told.
  */
 
 import {
   admitPersonalCredential,
   LOCAL_PERSON,
   type PersonalCredentialContext,
-  type PersonalCredentialDecision,
 } from "@/lib/execution/personal-credential"
+import { getAuthConnection, type AuthConnectionRow } from "@/lib/db/auth-connections"
 import { listAllIntegrationAccounts } from "@/lib/db/integrations"
+import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { GITHUB_DOT_COM, type GithubHost } from "@/lib/github/host"
-import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
-import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import { connectionKeyFit } from "@/lib/plugin/auth/connection-keys"
+import { GITHUB_PAT_PROVIDER_ID } from "./github-account"
+import { githubHostForSession } from "./github-auth"
+import {
+  createGithubOctokitFetch,
+  needsGithubSignIn,
+  openGithubCredential,
+  type GithubAuthority,
+} from "./github-request"
 
-const GITHUB_PROVIDER_IDS = new Set(["github-app", "github-pat"])
+const APP_PROVIDER_ID = "github-app"
+const isPersons = (account: { providerId: string }) => account.providerId === GITHUB_PAT_PROVIDER_ID
 
 export interface GithubReadCredentialDeps {
-  listAccounts: () => Promise<IntegrationAccount[]>
+  listAccounts: () => Promise<IntegrationAccountRow[]>
   hostForSession: (sessionId: string) => Promise<GithubHost | undefined>
-  resolveToken: (account: IntegrationAccount, host: GithubHost) => Promise<string | null>
-}
-
-async function defaultHostForSession(sessionId: string): Promise<GithubHost | undefined> {
-  const { githubHostForSession } = await import("./github-auth")
-  return githubHostForSession(sessionId)
-}
-
-async function defaultResolveToken(
-  account: IntegrationAccount,
-  host: GithubHost
-): Promise<string | null> {
-  const provider = getProvider(account.providerId)
-  if (!provider?.resolveRequestCredential) return null
-  const credential = await provider.resolveRequestCredential(account.authSessionId, {
-    connectorAccountId: account.id,
-    origin: new URL(host.apiBaseUrl).origin,
-  })
-  return credential.accessToken || null
+  connection: (ref: string) => Promise<AuthConnectionRow | undefined>
+  open: typeof openGithubCredential
 }
 
 const DEFAULT_DEPS: GithubReadCredentialDeps = {
   listAccounts: () => listAllIntegrationAccounts(),
-  hostForSession: defaultHostForSession,
-  resolveToken: defaultResolveToken,
+  hostForSession: githubHostForSession,
+  connection: getAuthConnection,
+  open: openGithubCredential,
 }
 
-function rank(account: IntegrationAccount, owner: string): number {
-  if (account.providerId === "github-app") {
-    return account.label.trim().toLowerCase() === owner ? 0 : 2
-  }
-  return 1
-}
+const ownerOf = (repoFullName: string) =>
+  repoFullName.split("/")[0]?.trim().toLowerCase() || undefined
 
-async function rankedAccountsOnHost(
-  repoFullName: string,
+async function accountsOnHost(
   host: GithubHost,
   deps: Pick<GithubReadCredentialDeps, "listAccounts" | "hostForSession">
-): Promise<IntegrationAccount[]> {
-  const owner = repoFullName.split("/")[0]?.trim().toLowerCase() ?? ""
-  const accounts = await deps.listAccounts().catch(() => [] as IntegrationAccount[])
-  const eligible: IntegrationAccount[] = []
-  for (const account of accounts) {
-    if (!GITHUB_PROVIDER_IDS.has(account.providerId)) continue
-    if (!account.enabled || account.health === "revoked") continue
-    const accountHost = await deps.hostForSession(account.authSessionId).catch(() => undefined)
+): Promise<IntegrationAccountRow[]> {
+  const found: IntegrationAccountRow[] = []
+  for (const account of await deps.listAccounts()) {
+    if (account.providerId !== APP_PROVIDER_ID && !isPersons(account)) continue
     // An account whose session cannot be read is not "github.com by default":
     // guessing the host is how a token reaches the wrong server.
-    if (!accountHost || accountHost.id !== host.id) continue
-    eligible.push(account)
+    const accountHost = await deps.hostForSession(account.authSessionId).catch(() => undefined)
+    if (accountHost?.id === host.id) found.push(account)
   }
+  return found
+}
+
+async function rank(
+  account: IntegrationAccountRow,
+  owner: string | undefined,
+  deps: Pick<GithubReadCredentialDeps, "connection">
+): Promise<number> {
+  if (!isPersons(account)) return account.label.trim().toLowerCase() === owner ? 0 : 4
+  const row = account.connectionId ? await deps.connection(account.connectionId) : undefined
+  // A token nobody has checked yet: ask for it before settling for less.
+  if (!row?.keys) return 3
+  const fit = connectionKeyFit(row.keys, owner, row.accountLabel)
+  return fit === 3 ? 5 : 1 + fit
+}
+
+async function ranked(
+  accounts: readonly IntegrationAccountRow[],
+  repoFullName: string,
+  deps: Pick<GithubReadCredentialDeps, "connection">
+): Promise<IntegrationAccountRow[]> {
+  const owner = ownerOf(repoFullName)
+  const usable = accounts.filter(
+    // A refused token does not hide its account: see the module comment.
+    (account) => account.enabled && (isPersons(account) || account.health !== "revoked")
+  )
+  const ranks = await Promise.all(usable.map((account) => rank(account, owner, deps)))
   // Stable: `listAllIntegrationAccounts` is newest-first, and within a rank
   // the most recently configured account stays ahead.
-  return eligible
-    .map((account, index) => ({ account, index, rank: rank(account, owner) }))
+  return usable
+    .map((account, index) => ({ account, index, rank: ranks[index] }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map((entry) => entry.account)
 }
+
+const admitted = async (credentialContext: PersonalCredentialContext | undefined) =>
+  (
+    await admitPersonalCredential(credentialContext, {
+      source: "github-user",
+      person: LOCAL_PERSON,
+    })
+  ).ok
 
 /**
  * The integration accounts that may read `repoFullName` on `host`, best first.
@@ -104,16 +119,68 @@ async function rankedAccountsOnHost(
 export async function githubReadAccountsFor(
   repoFullName: string,
   host: GithubHost = GITHUB_DOT_COM,
-  deps: Pick<GithubReadCredentialDeps, "listAccounts" | "hostForSession"> = DEFAULT_DEPS,
+  overrides: Partial<GithubReadCredentialDeps> = {},
   credentialContext?: PersonalCredentialContext
-): Promise<IntegrationAccount[]> {
-  const ranked = await rankedAccountsOnHost(repoFullName, host, deps)
-  if (!ranked.some((account) => account.providerId === "github-pat")) return ranked
-  const admission = await admitPersonalCredential(credentialContext, {
-    source: "github-user",
-    person: LOCAL_PERSON,
-  })
-  return admission.ok ? ranked : ranked.filter((account) => account.providerId !== "github-pat")
+): Promise<IntegrationAccountRow[]> {
+  const deps = { ...DEFAULT_DEPS, ...overrides }
+  const accounts = await ranked(await accountsOnHost(host, deps), repoFullName, deps)
+  if (!accounts.some(isPersons) || (await admitted(credentialContext))) return accounts
+  return accounts.filter((account) => !isPersons(account))
+}
+
+export type GithubReader =
+  /** This account reads it, through a `fetch` that signs and guards each request. */
+  | {
+      kind: "account"
+      account: IntegrationAccountRow
+      host: GithubHost
+      fetch: typeof globalThis.fetch
+    }
+  /** An account is connected and none can be used; `cause` says why the best one cannot. */
+  | { kind: "unusable"; cause?: unknown }
+  /** Nobody ever connected an account on this deployment. */
+  | { kind: "none" }
+
+/**
+ * Who reads `repoFullName` on `host`. Asks GitHub nothing itself, except for
+ * an App's installation token when none is at hand.
+ */
+export async function resolveGithubReader(
+  repoFullName: string,
+  host: GithubHost = GITHUB_DOT_COM,
+  credentialContext?: PersonalCredentialContext,
+  options: Partial<GithubReadCredentialDeps> & {
+    accept?: (account: IntegrationAccountRow) => boolean
+  } = {}
+): Promise<GithubReader> {
+  const deps = { ...DEFAULT_DEPS, ...options }
+  const connected = await accountsOnHost(host, deps)
+  if (!connected.length) return { kind: "none" }
+  const authority: GithubAuthority = { credentialContext }
+  const owner = ownerOf(repoFullName)
+  let cause: unknown
+  let personAdmitted: Promise<boolean> | undefined
+  for (const account of await ranked(connected, repoFullName, deps)) {
+    if (options.accept && !options.accept(account)) continue
+    if (isPersons(account)) {
+      personAdmitted ??= admitted(credentialContext)
+      if (!(await personAdmitted)) continue
+    }
+    try {
+      await deps.open(account, { access: "read", ...(owner ? { owner } : {}) }, authority, host)
+    } catch (error) {
+      cause ??= error
+      if (needsGithubSignIn(error)) break
+      continue
+    }
+    return {
+      kind: "account",
+      account,
+      host,
+      fetch: createGithubOctokitFetch(account, authority, { host, ...(owner ? { owner } : {}) }),
+    }
+  }
+  return { kind: "unusable", cause }
 }
 
 /**
@@ -124,44 +191,14 @@ export async function githubReadAccountsFor(
  * guessing either is how a token reaches the wrong server.
  */
 export async function resolveGithubAccountGitAccess(
-  account: IntegrationAccount,
-  deps: Pick<GithubReadCredentialDeps, "hostForSession" | "resolveToken"> = DEFAULT_DEPS
-): Promise<{ host: GithubHost; token: string }> {
-  // Explicit operator-selected Bot credentialBindings remain unchanged until
-  // ADR-0243 supplies bound-person consent, scope and needs_setup.
-  if (!GITHUB_PROVIDER_IDS.has(account.providerId))
-    throw new Error("The bound account is not a GitHub account")
-  if (!account.enabled || account.health === "revoked")
-    throw new Error("The bound GitHub account is disabled or revoked")
-  const host = await deps.hostForSession(account.authSessionId)
-  if (!host) throw new Error("The bound GitHub account's deployment is unknown")
-  const token = await deps.resolveToken(account, host)
-  if (!token) throw new Error("The bound GitHub account has no usable credential")
-  return { host, token }
-}
-
-/**
- * A token for reading `repoFullName` on `host` from a connected account, or
- * null when no connected account can supply one. Never throws.
- */
-export async function resolveGithubReadToken(
+  account: IntegrationAccountRow,
   repoFullName: string,
-  host: GithubHost = GITHUB_DOT_COM,
-  deps: GithubReadCredentialDeps = DEFAULT_DEPS,
-  credentialContext?: PersonalCredentialContext
-): Promise<string | null> {
-  const accounts = await rankedAccountsOnHost(repoFullName, host, deps)
-  let patAdmission: Promise<PersonalCredentialDecision> | undefined
-  for (const account of accounts) {
-    if (account.providerId === "github-pat") {
-      patAdmission ??= admitPersonalCredential(credentialContext, {
-        source: "github-user",
-        person: LOCAL_PERSON,
-      })
-      if (!(await patAdmission).ok) continue
-    }
-    const token = await deps.resolveToken(account, host).catch(() => null)
-    if (token) return token
-  }
-  return null
+  authority: GithubAuthority
+): Promise<{ host: GithubHost; token: string }> {
+  if (account.providerId !== APP_PROVIDER_ID && !isPersons(account))
+    throw new Error("The bound account is not a GitHub account")
+  if (!account.enabled || (!isPersons(account) && account.health === "revoked"))
+    throw new Error("The bound GitHub account is disabled or revoked")
+  const owner = ownerOf(repoFullName)
+  return openGithubCredential(account, { access: "read", ...(owner ? { owner } : {}) }, authority)
 }

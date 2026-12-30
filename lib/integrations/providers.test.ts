@@ -3,6 +3,16 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { reportGithubInstallation, saveGithubDeliveryCatchUp } from "./github-installation-store"
 import { createIntegrationAccount, getIntegrationAccount } from "@/lib/db/integrations"
+import { getDb } from "@/lib/db/schema"
+import { proxyFetch } from "@/lib/network/proxy-fetch"
+import { connectGithubToken } from "./github-connection"
+import {
+  fineGrained,
+  githubUser,
+  installGithubHost,
+  installGithubPlugin,
+  scriptedGithub,
+} from "./github-test-support"
 import { __resetIntegrationRegistryForTesting, registerIntegrationDefinitions } from "./registry"
 import { checkIntegrationAccountHealth, listIntegrationResources } from "./providers"
 import { setIntegrationAuthenticatedRequestExecutorForTesting } from "./action-runner"
@@ -10,6 +20,8 @@ import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-
 import { PersonalSinkWithheldError } from "@/lib/execution/personal-sink"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { HOST_BACKGROUND, pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
+
+jest.mock("@/lib/network/proxy-fetch", () => ({ proxyFetch: jest.fn() }))
 
 describe("Integration resource and health providers", () => {
   afterEach(() => setIntegrationAuthenticatedRequestExecutorForTesting())
@@ -56,7 +68,7 @@ describe("Integration resource and health providers", () => {
     })
     const account = await createIntegrationAccount("github-delivery", {
       integrationId: "github",
-      providerId: "github-pat",
+      providerId: "example-token",
       authSessionId: "session",
       remoteAccountId: "owner",
       label: "GitHub",
@@ -214,7 +226,7 @@ describe("Integration resource and health providers", () => {
     })
     const account = await createIntegrationAccount("github-delivery", {
       integrationId: "github",
-      providerId: "github-pat",
+      providerId: "example-token",
       authSessionId: "session",
       remoteAccountId: "octocat",
       label: "GitHub",
@@ -290,5 +302,57 @@ describe("Integration resource and health providers", () => {
         kind: "installation",
       })
     ).rejects.toThrow('resource kind "installation" is not discoverable')
+  })
+})
+
+describe("the health of a connected GitHub user", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  const own = fineGrained("own")
+  const team = fineGrained("team")
+  const person = { localAuthorization: LOCAL_PERSON_RUN } as const
+  let host: ReturnType<typeof installGithubHost>
+  let github: ReturnType<typeof scriptedGithub>
+  let accountId: string
+  beforeEach(async () => {
+    await restoreDb()
+    host = installGithubHost()
+    installGithubPlugin()
+    github = scriptedGithub({ [own]: githubUser(42, "octo"), [team]: githubUser(42, "octo") })
+    jest.mocked(proxyFetch).mockImplementation(github.fetch as never)
+    accountId = (await connectGithubToken({ token: own })).account.id
+    await connectGithubToken({ token: team, reach: { kind: "owner", owner: "acme" } })
+    github.requests.length = 0
+  })
+  afterEach(() => host.dispose())
+  const check = (context?: PersonalCredentialContext) =>
+    checkIntegrationAccountHealth("github-delivery", accountId, context)
+  const asked = () => github.requests.map(({ url, token }) => [url, token])
+
+  it("has every token checked for a person, the refused ones too", async () => {
+    github.users = { [own]: githubUser(42, "octo") }
+    await expect(check(person)).resolves.toMatchObject({ health: "healthy" })
+    await check(person)
+    const user = "https://api.github.com/user"
+    expect(asked()).toEqual([
+      [user, own],
+      [user, team],
+      [user, own],
+      [user, team],
+    ])
+  })
+
+  it("asks once for a plugin, and never with a refused token", async () => {
+    await expect(check()).resolves.toMatchObject({ health: "healthy" })
+    expect(asked()).toEqual([["https://api.github.com/user", own]])
+    github.users = {}
+    await check(person)
+    github.requests.length = 0
+    await expect(check()).resolves.toMatchObject({ health: "revoked", code: "token-refused" })
+    expect(asked()).toEqual([])
+  })
+
+  it("cannot say anything about an account GitHub was never asked about", async () => {
+    await getDb().integrationAccounts.update(accountId, { connectionId: undefined })
+    await expect(check(person)).rejects.toThrow("has not been checked")
   })
 })

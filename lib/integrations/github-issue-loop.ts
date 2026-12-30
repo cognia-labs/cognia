@@ -16,9 +16,9 @@ import {
   type CloneOptions,
   type WorkspaceHandle,
 } from "@/lib/github/workspace"
-import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { GITHUB_DOT_COM, parseGithubHost } from "@/lib/github/host"
 import { openPullRequestOnce, type PullRequestTransport } from "@/lib/github/pull-request-create"
+import { openGithubCredential, type GithubTarget } from "./github-request"
 
 interface GithubIssue {
   title?: string
@@ -49,7 +49,8 @@ interface IssueLoopCheckpoint {
 
 export interface GithubIssueLoopDependencies {
   request: IntegrationActionHandlerContext["authenticatedRequest"]
-  resolveCredential(pluginId: string, accountId: string, origin: string): Promise<string>
+  /** A token for Git; a push needs one that may write to the owner's repositories. */
+  resolveCredential(pluginId: string, accountId: string, target: GithubTarget): Promise<string>
   clone(options: CloneOptions): Promise<WorkspaceHandle>
   executeAgent(
     prompt: string,
@@ -69,23 +70,14 @@ export interface GithubIssueLoopDependencies {
 async function resolveCredential(
   pluginId: string,
   connectorAccountId: string,
-  origin: string,
+  target: GithubTarget,
   jobId: string
 ): Promise<string> {
   const account = await getIntegrationAccount(pluginId, connectorAccountId)
   if (!account?.enabled) throw new Error(`Integration account "${connectorAccountId}" is disabled`)
   const { assertIntegrationJobCredential } = await import("./action-runner")
-  await assertIntegrationJobCredential(jobId, account)
-  const provider = getProvider(account.providerId)
-  if (!provider) throw new Error(`Auth provider "${account.providerId}" is not registered`)
-  const sessions = await provider.getSessions(undefined, { silent: true })
-  const session = sessions.find((candidate) => candidate.id === account.authSessionId)
-  if (!session)
-    throw new Error(`Credential handle for account "${connectorAccountId}" is unavailable`)
-  return provider.resolveRequestCredential
-    ? (await provider.resolveRequestCredential(session.id, { connectorAccountId, origin }))
-        .accessToken
-    : session.accessToken
+  const authority = await assertIntegrationJobCredential(jobId, account)
+  return (await openGithubCredential(account, target, authority)).token
 }
 
 function checkpointFrom(output: unknown): IssueLoopCheckpoint | undefined {
@@ -99,8 +91,8 @@ function defaultDependencies(
 ): GithubIssueLoopDependencies {
   return {
     request: context.authenticatedRequest,
-    resolveCredential: (pluginId, accountId, origin) =>
-      resolveCredential(pluginId, accountId, origin, context.jobId),
+    resolveCredential: (pluginId, accountId, target) =>
+      resolveCredential(pluginId, accountId, target, context.jobId),
     clone: cloneToWorkspace,
     executeAgent,
     commitAndPush,
@@ -191,6 +183,7 @@ export async function runGithubIssueLoop(
 ): Promise<Record<string, unknown>> {
   const deps = dependencies ?? defaultDependencies(context)
   const repoFullName = text(input, "repoFullName")
+  const owner = repoFullName.split("/")[0]
   const head = text(input, "head")
   const base = text(input, "base")
   const number = issueNumber(input)
@@ -232,11 +225,10 @@ export async function runGithubIssueLoop(
       )
       await checkpoint({ checkpoint: "issue_fetched" })
 
-      const credential = await deps.resolveCredential(
-        context.pluginId,
-        context.accountId,
-        new URL(api).origin
-      )
+      const credential = await deps.resolveCredential(context.pluginId, context.accountId, {
+        owner,
+        access: "read",
+      })
       workspace = await deps.clone({
         repoFullName,
         branch: head,
@@ -284,11 +276,10 @@ export async function runGithubIssueLoop(
       await checkpoint({ checkpoint: "agent_completed", workspacePath: workspace.path })
       try {
         // Agent work may outlive a revocation or a steered identity change.
-        const pushCredential = await deps.resolveCredential(
-          context.pluginId,
-          context.accountId,
-          new URL(api).origin
-        )
+        const pushCredential = await deps.resolveCredential(context.pluginId, context.accountId, {
+          owner,
+          access: "write",
+        })
         commitSha = await deps.commitAndPush({
           workspace,
           message: `fix: resolve GitHub issue #${number}`,

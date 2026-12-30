@@ -29792,8 +29792,10 @@
       "noCredential": "No GitHub credential this view may use can read {repository}. Connect a GitHub account or sign in with the GitHub CLI, then refresh.",
       "open": "Open on GitHub",
       "openConnections": "Open Connections",
+      "openIntegrations": "Open Integrations",
       "refresh": "Refresh",
       "section": "GitHub conversation",
+      "signInAgain": "GitHub no longer accepts the token of the account that reads {repository}. Sign in again on the Integrations page, then refresh.",
       "truncated": "Only the first 1,000 comments are shown. Open the issue on GitHub for the rest.",
       "unknownAuthor": "Unknown author"
     },
@@ -30270,6 +30272,7 @@
       },
       "running": "Syncing…",
       "sentenceJoiner": " ",
+      "signInAgain": "GitHub no longer accepts this account's token. Sign in again on the Integrations page.",
       "sourceDeleted": "Source deleted or no longer accessible",
       "sourceDisconnected": "Source disconnected",
       "sourceNotOnDevice": "Source connection is not on this device",

@@ -1,5 +1,5 @@
 jest.mock("./action-runner", () => ({
-  assertIntegrationJobCredential: jest.fn(async () => undefined),
+  assertIntegrationJobCredential: jest.fn(async () => ({})),
 }))
 import { assertIntegrationJobCredential } from "./action-runner"
 jest.mock("@/lib/ai/agent/agent-executor", () => ({ executeAgent: jest.fn() }))
@@ -13,12 +13,12 @@ jest.mock("@/lib/github/workspace", () => ({
   commitAndPush: jest.fn(),
   removeWorkspace: jest.fn(),
 }))
-jest.mock("@/lib/plugin/auth/auth-provider-registry", () => ({ getProvider: jest.fn() }))
+jest.mock("./github-request", () => ({ openGithubCredential: jest.fn() }))
 
 import { executeAgent } from "@/lib/ai/agent/agent-executor"
 import { getIntegrationAccount, getIntegrationActionJob } from "@/lib/db/integrations"
 import { cloneToWorkspace, commitAndPush, removeWorkspace } from "@/lib/github/workspace"
-import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
+import { openGithubCredential } from "./github-request"
 import type { IntegrationActionHandlerContext } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { runGithubIssueLoop, type GithubIssueLoopDependencies } from "./github-issue-loop"
 
@@ -108,23 +108,16 @@ const input = {
 }
 
 describe("runGithubIssueLoop", () => {
-  it("resolves the selected connector account through the host provider on its existing origin", async () => {
+  it("clones and pushes as the selected account, on whose behalf the job runs", async () => {
     const deps = dependencies()
-    const resolveRequestCredential = jest.fn(async () => ({ accessToken: "selected-token" }))
+    const account = { id: "account-1", enabled: true, providerId: "github-app" }
+    const authority = { credentialContext: { executionRunId: "job-run" } }
     jest.mocked(getIntegrationActionJob).mockResolvedValue(undefined)
-    jest.mocked(getIntegrationAccount).mockResolvedValue({
-      id: "account-1",
-      enabled: true,
-      providerId: "github-app",
-      authSessionId: "selected-session",
-    } as never)
-    jest.mocked(getProvider).mockReturnValue({
-      getSessions: async () => [
-        { id: "other-session", accessToken: "wrong-token" },
-        { id: "selected-session", accessToken: "host-resolved" },
-      ],
-      resolveRequestCredential,
-    } as never)
+    jest.mocked(getIntegrationAccount).mockResolvedValue(account as never)
+    jest.mocked(assertIntegrationJobCredential).mockResolvedValue(authority)
+    jest
+      .mocked(openGithubCredential)
+      .mockImplementation(async (_account, { access }) => ({ token: `${access}-token` }) as never)
     jest.mocked(cloneToWorkspace).mockImplementation(deps.clone)
     jest.mocked(executeAgent).mockResolvedValue({ text: "done", finishReason: "stop" } as never)
     jest.mocked(commitAndPush).mockResolvedValue("deadbeef")
@@ -143,17 +136,17 @@ describe("runGithubIssueLoop", () => {
       expect.objectContaining({ id: "account-1" })
     )
     expect(getIntegrationAccount).toHaveBeenCalledWith("github-delivery", "account-1")
-    expect(resolveRequestCredential).toHaveBeenCalledWith("selected-session", {
-      connectorAccountId: "account-1",
-      origin: "https://ghe.acme.io",
-    })
+    expect(jest.mocked(openGithubCredential).mock.calls).toEqual([
+      [account, { owner: "o", access: "read" }, authority],
+      [account, { owner: "o", access: "write" }, authority],
+    ])
     expect(cloneToWorkspace).toHaveBeenCalledWith(
       expect.objectContaining({
-        token: "selected-token",
+        token: "read-token",
         hostUrl: "https://ghe.acme.io",
       })
     )
-    expect(commitAndPush).toHaveBeenCalledWith(expect.objectContaining({ token: "selected-token" }))
+    expect(commitAndPush).toHaveBeenCalledWith(expect.objectContaining({ token: "write-token" }))
   })
 
   it("runs the guarded issue-to-branch-to-PR path and cleans the workspace", async () => {
@@ -202,11 +195,10 @@ describe("runGithubIssueLoop", () => {
       "https://ghe.acme.io/api/v3/repos/o/r/pulls",
       expect.objectContaining({ method: "POST" })
     )
-    expect(deps.resolveCredential).toHaveBeenCalledWith(
-      "github-delivery",
-      "account-1",
-      "https://ghe.acme.io"
-    )
+    expect(deps.resolveCredential).toHaveBeenCalledWith("github-delivery", "account-1", {
+      owner: "o",
+      access: "read",
+    })
     expect(deps.clone).toHaveBeenCalledWith(
       expect.objectContaining({ hostUrl: "https://ghe.acme.io" })
     )
@@ -220,11 +212,10 @@ describe("runGithubIssueLoop", () => {
       "https://api.github.com/repos/o/r/issues/7",
       expect.anything()
     )
-    expect(deps.resolveCredential).toHaveBeenCalledWith(
-      "github-delivery",
-      "account-1",
-      "https://api.github.com"
-    )
+    expect(deps.resolveCredential).toHaveBeenCalledWith("github-delivery", "account-1", {
+      owner: "o",
+      access: "write",
+    })
   })
 
   it("keeps same-named repositories on two servers apart from read to checkpoint", async () => {
@@ -486,15 +477,12 @@ describe("runGithubIssueLoop", () => {
   })
 })
 
-it("refuses clone credentials before provider resolution when the job is not admitted", async () => {
+it("opens no credential when the job is not admitted", async () => {
   const deps = dependencies()
-  const resolveRequestCredential = jest.fn()
+  jest.mocked(openGithubCredential).mockClear()
   jest
     .mocked(getIntegrationAccount)
     .mockResolvedValue({ id: "account-1", enabled: true, providerId: "github-pat" } as never)
-  jest
-    .mocked(getProvider)
-    .mockReturnValue({ getSessions: jest.fn(), resolveRequestCredential } as never)
   jest.mocked(getIntegrationActionJob).mockResolvedValue(undefined)
   jest
     .mocked(assertIntegrationJobCredential)
@@ -502,7 +490,7 @@ it("refuses clone credentials before provider resolution when the job is not adm
   await expect(
     runGithubIssueLoop(input, { ...context, authenticatedRequest: deps.request })
   ).rejects.toThrow("personal credential refused")
-  expect(resolveRequestCredential).not.toHaveBeenCalled()
+  expect(openGithubCredential).not.toHaveBeenCalled()
 })
 
 it("re-admits personal git credentials after agent work and refuses a revoked push", async () => {

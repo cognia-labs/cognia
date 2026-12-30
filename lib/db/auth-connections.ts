@@ -8,6 +8,33 @@ import type {
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
 import { getDb } from "./schema"
 
+/** What a key reaches. The service does not say, so a person states it (ADR-0287). */
+export type AuthKeyReach =
+  /** Resources the signed-in person owns. */
+  | { kind: "self" }
+  /** Resources of one named owner, such as an organization. */
+  | { kind: "owner"; owner: string }
+  /** Everything the person can reach. */
+  | { kind: "all" }
+  /** Not stated yet: a key taken over from an account that never asked. */
+  | { kind: "unknown" }
+
+/** One of several secrets a connection holds. The secret itself is in the credential store. */
+export interface AuthConnectionKey {
+  id: string
+  reach: AuthKeyReach
+  /** The service's name for this kind of token, for display. */
+  format?: string
+  /** `rejected`: the service refused it. Only a person makes it valid again. */
+  status: "valid" | "rejected"
+  /** Grows when the secret is replaced, so a late refusal cannot end its successor. */
+  revision: number
+  addedAt: number
+  /** When the service last confirmed or refused it. */
+  checkedAt: number
+  expiresAt?: string
+}
+
 /** Device-local metadata only. Tokens must never enter Dexie or account sync. */
 export interface AuthConnectionRow {
   id: AuthConnectionRef
@@ -33,6 +60,10 @@ export interface AuthConnectionRow {
   unavailableStatus?: "connected" | "needs-reauth"
   identityKey: string
   legacySessionId?: string
+  /** Present when the connection holds one or more keys instead of one credential (ADR-0287). */
+  keys?: AuthConnectionKey[]
+  /** API requests of this identity wait until this time (epoch ms). */
+  pausedUntil?: number
   /** Host-only binding to Rust-owned credentials. Never projected to plugins or synced. */
   hostMetadata?: {
     adapterId: string

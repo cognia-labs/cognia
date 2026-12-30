@@ -6,7 +6,9 @@
  * `credentialMode`:
  *   - "app": uses `@octokit/auth-app` via {@link getInstallationToken} for
  *     auto-refreshing installation tokens.
- *   - "pat": uses `@octokit/auth-token` via {@link withPatAuth}.
+ *   - "pat": uses `@octokit/auth-token` with a token the caller holds.
+ *   - "account": a connected account signs each request itself, through its
+ *     own `fetch` (ADR-0287), so the client never holds a token.
  *
  * Each Octokit gets `@octokit/plugin-throttling` and `@octokit/plugin-retry`
  * applied so secondary rate-limit handling and idempotent retries are uniform
@@ -50,11 +52,13 @@ export function _e2eGithubBaseUrl(): string | undefined {
 export interface OctokitForRepoOptions {
   repoFullName: string
   /** Credential strategy. */
-  mode: "app" | "pat"
+  mode: "app" | "pat" | "account"
   /** App credentials (when mode === "app"). */
   app?: AppAuthConfig & { installationId: number }
   /** PAT (when mode === "pat"). */
   pat?: { token: string }
+  /** The connected account's `fetch` (when mode === "account"). */
+  account?: { fetch: typeof globalThis.fetch }
   /**
    * Optional logger for throttle / retry events. Defaults to no-op.
    * Surface via the audit log in production.
@@ -125,6 +129,17 @@ export const _throttleHandlers = (
  */
 export async function getOctokitForRepo(opts: OctokitForRepoOptions): Promise<ConfiguredOctokit> {
   const baseUrl = _resolveBaseUrl(opts.host)
+  if (opts.mode === "account") {
+    if (!opts.account) {
+      throw new Error(`Account mode requires opts.account (repo "${opts.repoFullName}")`)
+    }
+    return new ThrottledRetriedOctokit({
+      userAgent: COGNIA_UA,
+      throttle: _throttleHandlers(opts.onWarning),
+      request: { fetch: opts.account.fetch },
+      ...(baseUrl ? { baseUrl } : {}),
+    })
+  }
   if (opts.mode === "pat") {
     if (!opts.pat?.token) {
       throw new Error(`PAT mode requires opts.pat.token (repo "${opts.repoFullName}")`)
