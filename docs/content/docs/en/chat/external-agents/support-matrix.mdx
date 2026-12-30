@@ -1,0 +1,109 @@
+---
+title: Support Matrix
+description: Where each external-agent preset can be used — settings, the CLI, sub-tasks, the sandbox image and imported history — and the reason wherever it cannot.
+---
+
+# Support Matrix
+
+<Status variant="stable" />
+
+<TLDR>
+  A preset you can add in settings is not automatically one a sub-task can start, a sandbox can run or
+  an imported session can continue on. Each of those places decides for itself. This page puts their
+  answers side by side, with the reason for every "no". The table is generated from the rules the app
+  uses, so it changes when they do.
+</TLDR>
+
+## See it before you choose
+
+In **Settings → Agents → Add agent**, open the arrow beside a preset. It shows the same answers as the
+table, plus two that depend on your computer: the version installed there, and whether Cognia has
+tested that version. On a phone the same details are on the page where you confirm the new agent.
+
+## How to read it
+
+- **✓** — yes.
+- **—** — no, with the reason.
+- **?** — Cognia does not know yet. Most agents say whether they can continue a session only after they
+  connect, so an unknown is never shown as a yes.
+
+The Host is the computer that runs your agents: this one, or the one your phone or browser is paired with.
+
+"Tested" means Cognia has run its checks against that exact version. An untested version still starts;
+nothing is blocked because of it.
+
+## What decides each column
+
+| Column | Decided by |
+| --- | --- |
+| Runs | the preset (`lib/ai/agent/external/config/presets.ts`) and the platforms in `protocol/external-agent-runtimes.json` |
+| Settings | the preset's support tier: a documented-only preset is listed but cannot be added |
+| CLI | `cliBackendRefusal` in `lib/ai/agent/external/config/presets.ts`, which `/backend` uses |
+| Sub-tasks, Squads | `BUILTIN_EXECUTABLE_PRESET_IDS`: a sub-task starts a named command, so services and engines Cognia prepares first are left out |
+| Sandbox image | `deploy/bundle/agent-versions.json`, the versions the sandbox image carries; an agent that is not in it is refused inside a sandbox, never downloaded |
+| Continues a closed session | the agent package's own declaration, read by `lib/agent-ecosystem/runtime-link.ts` |
+| Continues an imported session | the importers in `lib/session-import/registry.ts`, together with that declaration; a connected agent still has to confirm it |
+| Tested versions | `certifiedVersions` and `supportedRange` in `protocol/external-agent-runtimes.json` |
+
+`lib/agent-ecosystem/preset-support.ts` collects the answers. A preset that a plugin adds is not in this
+table; in the app it shows "not on record" wherever Cognia has no information about its engine.
+
+## The matrix
+
+{/* support-matrix:start (pnpm gen:agent-support-matrix) */}
+
+| Preset | Runs | Settings | CLI | Sub-tasks, Squads | Sandbox image | Continues a closed session | Continues an imported session | Tested versions |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `openclaude` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | — you install it | ✓ restarts the engine | — no importer | none; supports `>=0.33.0 <0.40.0` |
+| `crush` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ✓ | — no importer | none; supports `>=0.98.2 <1.1.0` |
+| `continue-dev` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | — Cognia sends it again | — imports, read only | none; supports `>=1.5.47 <1.6.0` |
+| `rovo-dev` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ✓ | — no importer | none |
+| `codebuff` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — runs outside sandboxes | — Cognia sends it again | — no importer | none; supports `>=26.0.0` |
+| `auggie` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `autohand-code` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `codebuddy` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `command-code` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `kilocode` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `mistral-vibe` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `mimo-code` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `hermes-agent` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `oh-my-pi` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | ? known once connected | 18.22.2; supports `>=18.22.2 <20.0.0` |
+| `muse` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `amp` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `zcode` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `trae-cli` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `glm-acp` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `codex` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 2.16.0 (untested) | ? known once connected | ? known once connected | none |
+| `codex-acp` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 2.16.0 (untested) | ? known once connected | ? known once connected | none |
+| `codex-app-server` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 0.178.0 (untested) | ✓ | ✓ | 0.150.1; supports `>=0.149.0` |
+| `claude-code` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 0.118.1 (untested) | ? known once connected | ? known once connected | none |
+| `gemini-cli` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 0.74.0 (untested) | ? known once connected | ? known once connected | none |
+| `antigravity-acp` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `cursor-cli` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — the vendor publishes no checksum | ? known once connected | ? known once connected | none |
+| `copilot-cli` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 1.0.84 (untested) | ? known once connected | ? known once connected | none |
+| `kiro` | Host (macOS, Linux) | ✓ | ✓ | ✓ | ✓ 3.11.0 (untested) | ? known once connected | — no importer | none |
+| `qwen-code` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 0.30.3 (untested) | ? known once connected | ? known once connected | none |
+| `pi-rpc` | Host (macOS, Linux) | ✓ | ✓ | ✓ | ✓ 1.10.0 | ✓ restarts the engine | ✓ | 1.10.0; supports `>=0.85.1` |
+| `droid` | Host (macOS, Linux) | ✓ | ✓ | ✓ | ✓ 1.35.0 (untested, not on Alpine) | ? known once connected | — no importer | none |
+| `devin` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — no pinned Linux release | ? known once connected | — no importer | none |
+| `minimax-code` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `kimi` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none; supports `>=2.1.1 <3.0.0` |
+| `grok` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none; supports `>=1.0.62 <1.1.0` |
+| `cline` | Host (macOS, Linux) | ✓ | ✓ | ✓ | ✓ 3.0.76 (untested, not on Alpine) | ? known once connected | ? known once connected | none |
+| `qoder` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | — no importer | none |
+| `goose` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | ? known once connected | ? known once connected | 1.52.0; supports `>=1.52.0 <2.0.0` |
+| `aider` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — you install it | — Cognia sends it again | — imports, read only | 0.86.2; supports `>=0.86.2 <0.87.0` |
+| `opencode-acp` | Host (macOS, Linux) | ✓ | ✓ | ✓ | ✓ 2.6.4 (untested) | ? known once connected | ? known once connected | none; supports `>=1.18.14` |
+| `opencode-server` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — clashes with OpenCode V2 | ✓ | ✓ | none; supports `<2.0.0` |
+| `opencode-remote` | your server | — documented only | — documented only | — documented only | — a server to connect to | ✓ | — documented only | none |
+| `opencode-v2-service` | its own running service | ✓ | ✓ | — a service, not a command | — a server to connect to | ✓ | ✓ | none |
+| `deepseek-harness-readonly` | Host, installed by Cognia (macOS, Linux) | ✓ | ✓ | — Cognia prepares its engine first | — runs outside sandboxes | — starts empty | — no importer | none |
+| `deepseek-harness-workspace` | Host, installed by Cognia (macOS, Linux) | ✓ | ✓ | — Cognia prepares its engine first | — runs outside sandboxes | — starts empty | — no importer | none |
+| `deepseek-harness-acp` | Host, installed by Cognia (macOS, Linux) | ✓ | ✓ | — Cognia prepares its engine first | — runs outside sandboxes | ? known once connected | — no importer | none |
+
+{/* support-matrix:end */}
+
+## Related
+
+- [Ecosystem & Presets](./ecosystem-presets) — how each preset is launched and signed in.
+- [Agent Session Import](../../subsystems/session-import) — what an importer carries over.

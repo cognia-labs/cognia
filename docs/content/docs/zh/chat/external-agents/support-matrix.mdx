@@ -1,0 +1,104 @@
+---
+title: 能力对照表
+description: 每个外部 Agent 预设能在哪里使用（设置、CLI、子任务、沙箱镜像、导入的历史），以及不能使用时的原因。
+---
+
+# 能力对照表
+
+<Status variant="stable" />
+
+<TLDR>
+  能在设置里添加的预设，不一定能被子任务启动、能在沙箱里运行，或能继续导入的会话。这些地方各有自己的判断。
+  本页把它们的结论放在一起，每个“不支持”都写明原因。表格由应用实际使用的规则生成，规则变了，表格也会跟着变。
+</TLDR>
+
+## 选择之前就能看到
+
+在**设置 → Agent → 添加 Agent** 中，点开预设旁边的箭头，可以看到与表格相同的结论，另外还有两项与你的电脑有关：
+电脑上已安装的版本，以及 Cognia 是否测试过这个版本。在手机上，这些信息显示在确认添加的页面里。
+
+## 怎么读
+
+- **✓**：支持。
+- **—**：不支持，后面是原因。
+- **?**：Cognia 还不知道。多数 Agent 要连接之后才会说明能否继续会话，所以“未知”不会显示成“支持”。
+
+Host 是运行 Agent 的电脑：可以是这台电脑，也可以是手机或浏览器配对的那一台。
+
+“已测试”表示 Cognia 用这个确切版本跑过检查。没有测试过的版本照样可以启动，不会因此被拦下。
+
+## 每一列由什么决定
+
+| 列 | 依据 |
+| --- | --- |
+| 执行位置 | 预设本身（`lib/ai/agent/external/config/presets.ts`）与 `protocol/external-agent-runtimes.json` 中的平台 |
+| 设置 | 预设的支持级别：仅有文档的预设会列出，但不能添加 |
+| CLI | `lib/ai/agent/external/config/presets.ts` 中的 `cliBackendRefusal`，`/backend` 用的就是它 |
+| 子任务、Squad | `BUILTIN_EXECUTABLE_PRESET_IDS`：子任务启动的是一条命令，因此不包含服务，也不包含需要 Cognia 先准备的引擎 |
+| 沙箱镜像 | `deploy/bundle/agent-versions.json`，即沙箱镜像自带的版本；不在其中的 Agent 在沙箱里会被拒绝，不会临时下载 |
+| 继续已关闭的会话 | Agent 包自己的声明，由 `lib/agent-ecosystem/runtime-link.ts` 读取 |
+| 继续导入的会话 | `lib/session-import/registry.ts` 中的导入器，加上上面的声明；连接后仍需 Agent 确认 |
+| 已测试版本 | `protocol/external-agent-runtimes.json` 中的 `certifiedVersions` 与 `supportedRange` |
+
+这些结论由 `lib/agent-ecosystem/preset-support.ts` 汇总。插件添加的预设不在这张表里；在应用中，凡是 Cognia
+没有相关信息的地方，都会显示“没有记录”。
+
+## 对照表
+
+{/* support-matrix:start (pnpm gen:agent-support-matrix) */}
+
+| 预设 | 执行位置 | 设置 | CLI | 子任务、Squad | 沙箱镜像 | 继续已关闭的会话 | 继续导入的会话 | 已测试版本 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `openclaude` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | — 由你自己安装 | ✓ 重新启动引擎 | — 不支持导入 | 无; 支持 `>=0.33.0 <0.40.0` |
+| `crush` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ✓ | — 不支持导入 | 无; 支持 `>=0.98.2 <1.1.0` |
+| `continue-dev` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | — Cognia 重新发送内容 | — 可导入，只读 | 无; 支持 `>=1.5.47 <1.6.0` |
+| `rovo-dev` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ✓ | — 不支持导入 | 无 |
+| `codebuff` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 只在沙箱外运行 | — Cognia 重新发送内容 | — 不支持导入 | 无; 支持 `>=26.0.0` |
+| `auggie` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `autohand-code` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `codebuddy` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `command-code` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `kilocode` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `mistral-vibe` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `mimo-code` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `hermes-agent` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `oh-my-pi` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | ? 连接后才能确定 | 18.22.2; 支持 `>=18.22.2 <20.0.0` |
+| `muse` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `amp` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `zcode` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `trae-cli` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `glm-acp` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `codex` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 2.16.0 (未测试) | ? 连接后才能确定 | ? 连接后才能确定 | 无 |
+| `codex-acp` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 2.16.0 (未测试) | ? 连接后才能确定 | ? 连接后才能确定 | 无 |
+| `codex-app-server` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 0.178.0 (未测试) | ✓ | ✓ | 0.150.1; 支持 `>=0.149.0` |
+| `claude-code` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 0.118.1 (未测试) | ? 连接后才能确定 | ? 连接后才能确定 | 无 |
+| `gemini-cli` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 0.74.0 (未测试) | ? 连接后才能确定 | ? 连接后才能确定 | 无 |
+| `antigravity-acp` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `cursor-cli` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 厂商没有发布校验和 | ? 连接后才能确定 | ? 连接后才能确定 | 无 |
+| `copilot-cli` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 1.0.84 (未测试) | ? 连接后才能确定 | ? 连接后才能确定 | 无 |
+| `kiro` | Host (macOS, Linux) | ✓ | ✓ | ✓ | ✓ 3.11.0 (未测试) | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `qwen-code` | Host (macOS, Linux, Windows) | ✓ | ✓ | ✓ | ✓ 0.30.3 (未测试) | ? 连接后才能确定 | ? 连接后才能确定 | 无 |
+| `pi-rpc` | Host (macOS, Linux) | ✓ | ✓ | ✓ | ✓ 1.10.0 | ✓ 重新启动引擎 | ✓ | 1.10.0; 支持 `>=0.85.1` |
+| `droid` | Host (macOS, Linux) | ✓ | ✓ | ✓ | ✓ 1.35.0 (未测试, 不支持 Alpine) | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `devin` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 没有可固定的 Linux 版本 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `minimax-code` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `kimi` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无; 支持 `>=2.1.1 <3.0.0` |
+| `grok` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无; 支持 `>=1.0.62 <1.1.0` |
+| `cline` | Host (macOS, Linux) | ✓ | ✓ | ✓ | ✓ 3.0.76 (未测试, 不支持 Alpine) | ? 连接后才能确定 | ? 连接后才能确定 | 无 |
+| `qoder` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | — 不支持导入 | 无 |
+| `goose` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | ? 连接后才能确定 | ? 连接后才能确定 | 1.52.0; 支持 `>=1.52.0 <2.0.0` |
+| `aider` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 由你自己安装 | — Cognia 重新发送内容 | — 可导入，只读 | 0.86.2; 支持 `>=0.86.2 <0.87.0` |
+| `opencode-acp` | Host (macOS, Linux) | ✓ | ✓ | ✓ | ✓ 2.6.4 (未测试) | ? 连接后才能确定 | ? 连接后才能确定 | 无; 支持 `>=1.18.14` |
+| `opencode-server` | Host (macOS, Linux) | ✓ | ✓ | ✓ | — 与 OpenCode V2 冲突 | ✓ | ✓ | 无; 支持 `<2.0.0` |
+| `opencode-remote` | 你的服务器 | — 仅有文档 | — 仅有文档 | — 仅有文档 | — 是需要连接的服务 | ✓ | — 仅有文档 | 无 |
+| `opencode-v2-service` | 它自己正在运行的服务 | ✓ | ✓ | — 是服务，不是命令 | — 是需要连接的服务 | ✓ | ✓ | 无 |
+| `deepseek-harness-readonly` | Host，由 Cognia 安装 (macOS, Linux) | ✓ | ✓ | — 需由 Cognia 先准备引擎 | — 只在沙箱外运行 | — 从空白开始 | — 不支持导入 | 无 |
+| `deepseek-harness-workspace` | Host，由 Cognia 安装 (macOS, Linux) | ✓ | ✓ | — 需由 Cognia 先准备引擎 | — 只在沙箱外运行 | — 从空白开始 | — 不支持导入 | 无 |
+| `deepseek-harness-acp` | Host，由 Cognia 安装 (macOS, Linux) | ✓ | ✓ | — 需由 Cognia 先准备引擎 | — 只在沙箱外运行 | ? 连接后才能确定 | — 不支持导入 | 无 |
+
+{/* support-matrix:end */}
+
+## 相关页面
+
+- [生态与预设](./ecosystem-presets)：每个预设如何启动和登录。
+- [Agent 会话导入](../../subsystems/session-import)：导入时会保留哪些内容。

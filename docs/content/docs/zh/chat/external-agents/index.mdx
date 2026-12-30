@@ -126,6 +126,7 @@ flowchart TB
   <Card title="OpenCode 适配器" href="./opencode-adapter" description="OpenCode SDK + SSE 客户端，外加 ProtocolAdapter 接口、BaseProtocolAdapter.execute 事件折叠，以及按协议挑选适配器的适配器注册表。" />
   <Card title="规范契约与就绪度" href="./canonical-readiness" description="单一的有效性/分支/结果投影、执行阻断阶梯、生态就绪度探测，以及会话扩展错误分类法。" />
   <Card title="生态与预设" href="./ecosystem-presets" description="产品目录（37 个产品、43 个面）、生成运行时目录中的 46 个预设、createAgentFromPreset、插件贡献预设，以及 codex 环境变量叠加。" />
+  <Card title="能力对照表" href="./support-matrix" description="每个预设能在哪里使用（设置、CLI、子任务、沙箱镜像、导入的历史），以及不能使用时的原因。" />
   <Card title="事件翻译" href="./translation" description="ACP/OpenCode 更新 → 规范 ExternalAgentEvent → UIMessage parts；JSON-Schema→Zod 工具桥；result ⇄ SubAgentResult 转换。" />
   <Card title="可观测性与 Hooks" href="./observability-hooks" description="invoke_agent trace span、两套 Hook 系统（插件 System A + settings.json System B 经 Rust run_agent_hook），以及阻塞式 PreToolUse 权限闸门。" />
   <Card title="集成接缝" href="./integration" description="运行时与应用其余部分的连接处：聊天路由、插件 ctx.agent.runExternalAgent API、设置 UI、Rust 进程桥，以及 localStorage 持久化。" />

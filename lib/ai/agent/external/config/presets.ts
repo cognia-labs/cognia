@@ -302,3 +302,19 @@ export const BUILTIN_EXECUTABLE_PRESET_IDS = (
     !(NON_EXECUTABLE_PRESET_IDS as readonly string[]).includes(id) &&
     EXTERNAL_AGENT_PRESETS[id] !== null
 )
+
+/**
+ * Why the CLI cannot run a preset as its backend, or null when it can. The CLI
+ * starts the preset's command, or the engine Cognia installs for it, or finds
+ * its service on this computer; a preset with none of those has nothing to run.
+ */
+export function cliBackendRefusal(
+  preset: ExternalAgentPresetConfig
+): "experimental" | "no-launch" | null {
+  if (preset.supportTier === "documented-only") return "experimental"
+  const runnable =
+    Boolean(preset.process?.command?.trim()) ||
+    preset.metadata?.requiresManagedRuntime === true ||
+    preset.metadata?.localServiceDiscovery === true
+  return runnable ? null : "no-launch"
+}

@@ -5,6 +5,7 @@ import type { CodexAgentOptions } from "@cognia/plugin-contract/types/agent/exte
 import {
   EXTERNAL_AGENT_PRESETS,
   BUILTIN_EXECUTABLE_PRESET_IDS,
+  cliBackendRefusal,
   getAvailablePresets,
   getRunnablePresets,
   getPresetConfig,
@@ -625,4 +626,20 @@ it("materializes Grok Build through native ACP without a shared leader or automa
   })
   expect(BUILTIN_EXECUTABLE_PRESET_IDS).toContain("grok")
   expect(getRunnablePresets()).toContain("grok")
+})
+
+describe("cliBackendRefusal", () => {
+  const base = { ...getPresetConfig("goose")!, process: undefined, metadata: undefined }
+
+  it("accepts a command, an engine Cognia installs, and a service it can find", () => {
+    for (const id of ["goose", "deepseek-harness-acp", "opencode-v2-service"]) {
+      expect([id, cliBackendRefusal(getPresetConfig(id)!)]).toEqual([id, null])
+    }
+  })
+
+  it("says why it refuses the rest", () => {
+    expect(cliBackendRefusal(getPresetConfig("opencode-remote")!)).toBe("experimental")
+    expect(cliBackendRefusal(base)).toBe("no-launch")
+    expect(cliBackendRefusal({ ...base, process: { command: "  ", args: [] } })).toBe("no-launch")
+  })
 })

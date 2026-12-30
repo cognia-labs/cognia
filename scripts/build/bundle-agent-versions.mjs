@@ -59,6 +59,19 @@ export const INJECTION_ROOT = "/cognia"
 export const ARCHES = ["amd64", "arm64"]
 export const LIBCS = ["glibc", "musl"]
 export const SMOKE_KINDS = ["version", "syntax"]
+/**
+ * Why the bundle does not carry a runtime. `unavailable` holds the sentence a
+ * maintainer reads; this code is what the app translates for a user
+ * (`lib/agent-ecosystem/preset-support.ts`).
+ */
+export const UNAVAILABLE_REASONS = [
+  "user-installed",
+  "no-checksum",
+  "no-linux-release",
+  "command-conflict",
+  "host-managed",
+  "remote",
+]
 
 export const PATHS = {
   pins: "deploy/bundle/agent-versions.json",
@@ -228,7 +241,10 @@ export function validatePins({ pins, packageJson, lock, catalog, dockerfile, lay
       if (typeof runtime.unavailable !== "string" || !runtime.unavailable.trim()) {
         problems.push(`${runtime.id}: unavailable must state the reason`)
       }
-      const extra = Object.keys(runtime).filter((key) => key !== "id" && key !== "unavailable")
+      checkUnavailableReason(runtime, catalog, problems)
+      const extra = Object.keys(runtime).filter(
+        (key) => !["id", "reason", "unavailable"].includes(key)
+      )
       if (extra.length > 0) {
         problems.push(`${runtime.id}: an unavailable runtime carries no ${extra.join(", ")}`)
       }
@@ -338,6 +354,22 @@ export function validatePins({ pins, packageJson, lock, catalog, dockerfile, lay
     problems.push(`${id} from ${PATHS.catalog} is neither bundled nor marked unavailable`)
   }
   return problems
+}
+
+/** The reason code is known, and does not contradict the runtime's catalog row. */
+function checkUnavailableReason({ id, reason }, catalog, problems) {
+  if (!UNAVAILABLE_REASONS.includes(reason)) {
+    problems.push(`${id}: reason must be one of ${UNAVAILABLE_REASONS.join(", ")}`)
+    return
+  }
+  const row = (catalog?.runtimes ?? []).find((runtime) => runtime.runtimeId === id)
+  if (!row) return
+  if ((reason === "remote") !== (row.ownership === "remote")) {
+    problems.push(`${id}: reason ${reason} contradicts its ${row.ownership} ownership in ${PATHS.catalog}`)
+  }
+  if (reason === "user-installed" && (row.distributions ?? []).length > 0) {
+    problems.push(`${id}: reason user-installed, but ${PATHS.catalog} lists a distribution`)
+  }
 }
 
 const LAUNCH_ENV_NAME = /^[A-Z][A-Z0-9_]*$/

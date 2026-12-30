@@ -71,6 +71,28 @@ describe("check against the repository", () => {
     assert.match(validatePins(noReason).join("\n"), /cursor-agent: unavailable must state the reason/)
   })
 
+  it("holds an unavailable runtime's reason code to the known list and to the catalog", () => {
+    const withReason = (id, reason, edit = () => {}) => {
+      const inputs = clone(readRepoInputs())
+      inputs.pins.runtimes.find((runtime) => runtime.id === id).reason = reason
+      edit(inputs.catalog.runtimes.find((runtime) => runtime.runtimeId === id))
+      return validatePins(inputs).join("\n")
+    }
+    assert.match(withReason("cursor-agent", undefined), /cursor-agent: reason must be one of/)
+    assert.match(withReason("cursor-agent", "because"), /cursor-agent: reason must be one of/)
+    assert.match(withReason("kimi", "remote"), /kimi: reason remote contradicts its system ownership/)
+    assert.match(
+      withReason("opencode-remote", "user-installed"),
+      /opencode-remote: reason user-installed contradicts its remote ownership/
+    )
+    assert.match(
+      withReason("kimi", "user-installed", (row) => {
+        row.distributions = [{ provider: "npm" }]
+      }),
+      /kimi: reason user-installed, but protocol\/external-agent-runtimes\.json lists a distribution/
+    )
+  })
+
   it("refuses ranges, a stale lock, missing integrity and unexplained install scripts", () => {
     const inputs = readRepoInputs()
 

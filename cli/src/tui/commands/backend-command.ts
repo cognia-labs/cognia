@@ -14,7 +14,11 @@
  *
  * Pure handler; the App owns the drop/connect.
  */
-import { getPresetConfig, getRunnablePresets } from "@/lib/ai/agent/external/config/presets"
+import {
+  cliBackendRefusal,
+  getPresetConfig,
+  getRunnablePresets,
+} from "@/lib/ai/agent/external/config/presets"
 
 import { createEnumPickerHandler } from "./command-builders"
 import type { CommandDescriptor } from "./types"
@@ -61,12 +65,7 @@ export function backendHint(id: string, current: string): string {
 
 function isSelectableBackendPreset(id: string): boolean {
   const preset = getPresetConfig(id)
-  if (!preset || preset.supportTier === "documented-only") return false
-  return Boolean(
-    preset.process?.command ||
-    preset.metadata?.requiresManagedRuntime === true ||
-    preset.metadata?.localServiceDiscovery === true
-  )
+  return preset !== null && cliBackendRefusal(preset) === null
 }
 
 /**

@@ -9,6 +9,7 @@
     "pi-adapter",
     "canonical-readiness",
     "ecosystem-presets",
+    "support-matrix",
     "translation",
     "observability-hooks",
     "integration"

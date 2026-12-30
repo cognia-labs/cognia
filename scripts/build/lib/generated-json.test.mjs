@@ -14,6 +14,14 @@ test("loads TypeScript behind the repo's path aliases", async () => {
   assert.equal(loaded.typed, 1)
 })
 
+test("uses a stub in place of a module the generator does not need", async () => {
+  const loaded = await loadTsExports(`export { answer } from "@/lib/does-not-exist"`, {
+    stubs: { "@/lib/does-not-exist": "export const answer: number = 42" },
+  })
+  assert.equal(loaded.answer, 42)
+  await assert.rejects(loadTsExports(`export { answer } from "@/lib/does-not-exist"`))
+})
+
 test("renders expanded objects and packed short arrays", async () => {
   const text = await renderJson(join(tmpdir(), "x.json"), { a: { b: ["c", "d"] } })
   assert.equal(text, '{\n  "a": {\n    "b": ["c", "d"]\n  }\n}\n')

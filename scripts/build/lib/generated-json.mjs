@@ -14,8 +14,11 @@ export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..
 /**
  * Bundle a TypeScript module source (resolved against the repo's tsconfig
  * `paths`, so `@/…` and `@cognia/…` work) and import the result.
+ *
+ * `stubs` maps an import specifier to the module source used instead, for a
+ * module that reaches the app's UI or a device and is not needed here.
  */
-export async function loadTsExports(contents) {
+export async function loadTsExports(contents, { stubs = {} } = {}) {
   const result = await build({
     stdin: { contents, resolveDir: REPO_ROOT, loader: "ts" },
     absWorkingDir: REPO_ROOT,
@@ -25,9 +28,25 @@ export async function loadTsExports(contents) {
     format: "esm",
     platform: "node",
     logLevel: "silent",
+    plugins: [stubModules(stubs)],
   })
   const source = result.outputFiles[0].text
   return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)
+}
+
+function stubModules(stubs) {
+  return {
+    name: "stub-modules",
+    setup(builder) {
+      builder.onResolve({ filter: /./ }, ({ path }) =>
+        Object.hasOwn(stubs, path) ? { path, namespace: "stub" } : undefined
+      )
+      builder.onLoad({ filter: /./, namespace: "stub" }, ({ path }) => ({
+        contents: stubs[path],
+        loader: "ts",
+      }))
+    },
+  }
 }
 
 /**

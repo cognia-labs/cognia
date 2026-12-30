@@ -155,6 +155,7 @@
     },
     {
       "id": "opencode",
+      "reason": "command-conflict",
       "unavailable": "Legacy OpenCode V1 server cannot coexist in the bundle with OpenCode V2 (@opencode/cli) because both install the opencode binary; use opencode-acp or opencode-v2-service inside sandboxes."
     },
     {
@@ -220,22 +221,27 @@
     },
     {
       "id": "cursor-agent",
+      "reason": "no-checksum",
       "unavailable": "Cursor publishes no checksum for its agent CLI tarball, so a pinned copy cannot be verified."
     },
     {
       "id": "devin",
+      "reason": "no-linux-release",
       "unavailable": "No pinned Linux distribution is published; the runner image does not ship it either."
     },
     {
       "id": "opencode-remote",
+      "reason": "remote",
       "unavailable": "A remote runtime: nothing of it runs inside the sandbox."
     },
     {
       "id": "opencode-v2-service",
+      "reason": "remote",
       "unavailable": "A remote runtime: nothing of it runs inside the sandbox."
     },
     {
       "id": "deepseek-harness",
+      "reason": "host-managed",
       "unavailable": "Managed by the Cognia host, not a CLI launched inside the sandbox."
     },
     {
@@ -246,106 +252,132 @@
     },
     {
       "id": "kimi",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Kimi Code CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "qoder",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Qoder CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "aider",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Aider is a Python package Cognia does not distribute (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "goose",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of Goose (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "grok",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Grok Build CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "minimax-code",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the MiniMax Code CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "antigravity-acp",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Antigravity ACP server (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "auggie",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Auggie CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "autohand-code",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Autohand Code CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "codebuddy",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the CodeBuddy CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "command-code",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Command Code CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "kilocode",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Kilo Code CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "mistral-vibe",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Mistral Vibe is a Python package Cognia does not distribute (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "mimo-code",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the MiMo Code CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "hermes-agent",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Hermes Agent is a Python package Cognia does not distribute (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "oh-my-pi",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the oh-my-pi CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "muse",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Meta Muse Code CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "amp",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Amp ACP adapter (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "zcode",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of ZCode or zcode-acp-server (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "trae-cli",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of TRAE CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "glm-acp",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of glm-acp-agent (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "openclaude",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the OpenClaude CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "crush",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of Crush (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "continue-dev",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Continue CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "rovo-dev",
+      "reason": "user-installed",
       "unavailable": "A system runtime: Cognia ships no distribution of the Atlassian CLI behind Rovo Dev (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "codebuff",
+      "reason": "host-managed",
       "unavailable": "A host bridge: Cognia runs its bundled Codebuff SDK bridge with the host's own Node, and the catalog entry has no distribution, so the bundle has no pinned copy to carry."
     }
   ]
