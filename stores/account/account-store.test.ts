@@ -3670,6 +3670,46 @@ describe("device-managed mobile workspace", () => {
     expect(store.getState()).toMatchObject({ unlockedAccountId: saved.id, locked: false })
   })
 
+  describe("in the E2E artifact", () => {
+    const originalE2E = process.env.NEXT_PUBLIC_E2E
+
+    beforeEach(() => {
+      process.env.NEXT_PUBLIC_E2E = "1"
+      mockIsTauri = false
+      mockIsCapacitor = true
+      mockDesktopLocalEnabled = true
+    })
+
+    afterEach(() => {
+      if (originalE2E === undefined) delete process.env.NEXT_PUBLIC_E2E
+      else process.env.NEXT_PUBLIC_E2E = originalE2E
+    })
+
+    it("does not try the fixture password on a workspace the device already opened", async () => {
+      const saved = { ...account("local_acct_a", "Local"), protection: "device" as const }
+      mockListAccounts.mockResolvedValue([saved])
+      mockGetState.mockResolvedValue({ activeAccountId: saved.id })
+      mockUnlockBrowserVault.mockImplementation(async (_id: string, password: string) => {
+        if (password !== "device-random-secret") throw new DOMException("", "OperationError")
+      })
+      const store = makeStore()
+      await store.getState().load()
+      expect(mockUnlockBrowserVault.mock.calls).toEqual([[saved.id, "device-random-secret"]])
+      expect(store.getState()).toMatchObject({ unlockedAccountId: saved.id, locked: false })
+    })
+
+    it("still opens the browser fixture that a spec made the active account", async () => {
+      const device = { ...account("local_acct_a", "Local"), protection: "device" as const }
+      const fixture = account("acct_e2e_seed_account", "E2E")
+      mockListAccounts.mockResolvedValue([device, fixture])
+      mockGetState.mockResolvedValue({ activeAccountId: fixture.id })
+      const store = makeStore()
+      await store.getState().load()
+      expect(mockUnlockBrowserVault.mock.calls).toEqual([[fixture.id, "cognia-e2e-local-account"]])
+      expect(store.getState()).toMatchObject({ unlockedAccountId: fixture.id, locked: false })
+    })
+  })
+
   it("opens the saved mobile target before settings and other account state hydrate", async () => {
     mockIsTauri = false
     mockIsCapacitor = true

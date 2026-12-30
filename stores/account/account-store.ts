@@ -1174,10 +1174,12 @@ export function createAccountStore(
               ;[accounts, registryState] = await readAccountRegistryForBoot(dependencies.registry)
             }
           }
-          const e2eAutoUnlockAccountId = resolveE2EAutoUnlockTarget(
-            accounts,
-            registryState.activeAccountId
-          )
+          // Only the browser fixture opens with the E2E password. An account the
+          // device opened above has its own secret, so this one would fail there.
+          const e2eAutoUnlockAccountId =
+            desktopLocalAccountId || rememberedAccountId
+              ? null
+              : resolveE2EAutoUnlockTarget(accounts, registryState.activeAccountId)
           if (e2eAutoUnlockAccountId) {
             if (await browserVaultExists(e2eAutoUnlockAccountId)) {
               await unlockBrowserVault(e2eAutoUnlockAccountId, E2E_ACCOUNT_PASSWORD)
