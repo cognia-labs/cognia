@@ -139,9 +139,4 @@ describe("IntegrationActionJobList", () => {
     expect(screen.queryByRole("button", { name: /^Approve/ })).not.toBeInTheDocument()
     expect(screen.getAllByRole("button", { name: /^Cancel/ })).toHaveLength(1)
   })
-
-  it("says so when there are no jobs", async () => {
-    await show([])
-    expect(screen.getByText("No action jobs yet.")).toBeInTheDocument()
-  })
 })

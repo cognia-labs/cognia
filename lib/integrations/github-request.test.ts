@@ -51,6 +51,20 @@ describe("githubRequestTarget", () => {
     expect(found).toEqual(expected)
   })
 
+  it.each([
+    ["\n  mutation Close { closeIssue }", "write"],
+    ["fragment F on Issue { id }\nmutation { closeIssue }", "write"],
+    ["{ viewer { login } } # not a mutation", "read"],
+    ['{ search(query: "mutation \\" testing") { nodes } }', "read"],
+    [undefined, "write"],
+  ])("knows whether GraphQL changes something: %j", (query, access) => {
+    expect(target("/graphql", "POST", JSON.stringify({ query }))).toEqual({ access })
+  })
+
+  it("takes a GraphQL request it cannot read for a write", () => {
+    expect(target("/graphql", "POST", "{")).toEqual({ access: "write" })
+  })
+
   it("looks behind the API path of an Enterprise server", () => {
     expect(
       githubRequestTarget(

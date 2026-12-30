@@ -128,6 +128,19 @@ export async function setGithubAccess(account: BoundAccount, access: GithubAcces
   await forgetWaitingAccess(account)
 }
 
+/** For a new account: a plugin that stopped meanwhile gets the access when it runs again. */
+export async function startGithubAccess(
+  account: BoundAccount,
+  access: GithubAccess
+): Promise<void> {
+  try {
+    await setGithubAccess(account, access)
+  } catch (error) {
+    if (!(error instanceof GithubAccessUnavailable)) throw error
+    await getDb().integrationAccounts.update(account.id, { accessWhenReady: access })
+  }
+}
+
 const forgetWaitingAccess = (account: BoundAccount) =>
   getDb().integrationAccounts.update(account.id, { accessWhenReady: undefined })
 

@@ -289,7 +289,7 @@ export function IntegrationSubscriptionForm({
             {leftOut.length > 0 && (
               <p role="status" className="text-xs text-muted-foreground">
                 {t("subscriptions.eventsLeftOut", {
-                  events: leftOut.map((id) => eventLabel(entry, id)).join(", "),
+                  events: leftOut.map((id) => eventLabel(entry, id)).join(t("access.separator")),
                 })}
               </p>
             )}

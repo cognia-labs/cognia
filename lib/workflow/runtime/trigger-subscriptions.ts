@@ -101,7 +101,8 @@ const changeListeners = new Set<() => void>()
 export interface DeployedTriggerDefinition {
   workflowId: string
   /** The immutable version's definition — what admission will execute. */
-  definition: Pick<VisualWorkflow, "nodes" | "isTemplate" | "isBuiltIn">
+  definition: Pick<VisualWorkflow, "nodes" | "isTemplate" | "isBuiltIn"> &
+    Partial<Pick<VisualWorkflow, "name">>
 }
 
 function rebuildIndex(rows: readonly DeployedTriggerDefinition[]): void {

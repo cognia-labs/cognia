@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { useReturnFocus } from "@/hooks/ui/use-return-focus"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { changeIngressWebhook } from "@/lib/integrations/ingress-webhook"
@@ -33,6 +34,7 @@ export function IntegrationAccountWebhookDialog({
 }: IntegrationAccountWebhookDialogProps) {
   const t = useTranslations("integrations")
   const id = useId()
+  useReturnFocus()
   const [secret, setSecret] = useState("")
   const [publicBaseUrl, setPublicBaseUrl] = useState("")
   const [saving, setSaving] = useState(false)

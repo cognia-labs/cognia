@@ -29,6 +29,12 @@ const recoverIntegrationEventProjections = jest.fn()
 
 const sweepAccessTeardowns = jest.fn()
 const upgradeGithubAccounts = jest.fn()
+const onIntegrationPluginReady = jest.fn(async (..._args: unknown[]) => {})
+const stopWatchingPlugins = jest.fn()
+const onIntegrationAccountsReprojected = jest.fn((..._args: unknown[]) => stopWatchingPlugins)
+const withdrawBackupAccounts = jest.fn()
+const provideGithubBackupAccounts = jest.fn((..._args: unknown[]) => withdrawBackupAccounts)
+const listRegisteredIntegrationEntries = jest.fn((): { pluginId: string }[] => [])
 const publishGithubCredentialClaims = jest.fn(async (..._args: unknown[]) => {})
 
 jest.mock("@/lib/external-services/access-teardown", () => ({
@@ -39,6 +45,15 @@ jest.mock("./action-runner", () => ({
 }))
 jest.mock("@/lib/db/integrations", () => ({
   pruneIntegrationRetention: (...args: unknown[]) => pruneIntegrationRetention(...args),
+  onIntegrationAccountsReprojected: (...args: unknown[]) =>
+    onIntegrationAccountsReprojected(...args),
+}))
+jest.mock("@/lib/data/destinations/config", () => ({
+  provideGithubBackupAccounts: (...args: unknown[]) => provideGithubBackupAccounts(...args),
+}))
+jest.mock("./github-backup", () => ({ openGithubBackupAccount: "open" }))
+jest.mock("./registry", () => ({
+  listRegisteredIntegrationEntries: () => listRegisteredIntegrationEntries(),
 }))
 jest.mock("./ingress-client", () => ({
   installIntegrationIngressRuntime: (...args: unknown[]) =>
@@ -50,8 +65,9 @@ jest.mock("./github-auth", () => ({
 }))
 jest.mock("./github-account-upgrade", () => ({
   upgradeGithubAccounts: (...args: unknown[]) => upgradeGithubAccounts(...args),
+  onIntegrationPluginReady: (...args: unknown[]) => onIntegrationPluginReady(...args),
 }))
-jest.mock("./github-credential-claims", () => ({
+jest.mock("@/lib/credentials/github-credential-claims", () => ({
   publishGithubCredentialClaims: (...args: unknown[]) => publishGithubCredentialClaims(...args),
 }))
 jest.mock("./github-delivery-recovery", () => ({
@@ -121,6 +137,24 @@ describe("Integration runtime", () => {
     expect(disposeGithubAuth).toHaveBeenCalledTimes(1)
     expect(jest.mocked(startLarkHostAuth).mock.results.at(-1)!.value).toHaveBeenCalled()
     expect(jest.mocked(startGoogleHostAuth).mock.results.at(-1)!.value).toHaveBeenCalled()
+  })
+
+  it("looks after the accounts of each plugin as it starts, and of those already running", async () => {
+    for (const mock of [onIntegrationPluginReady, stopWatchingPlugins, withdrawBackupAccounts])
+      mock.mockClear()
+    listRegisteredIntegrationEntries.mockReturnValueOnce([
+      { pluginId: "early" },
+      { pluginId: "early" },
+    ])
+    const dispose = await startIntegrationRuntime()
+    expect(onIntegrationPluginReady.mock.calls).toEqual([["early"]])
+    const [ready] = onIntegrationAccountsReprojected.mock.lastCall as [(id: string) => unknown]
+    await ready("late")
+    expect(onIntegrationPluginReady).toHaveBeenLastCalledWith("late")
+    expect(provideGithubBackupAccounts).toHaveBeenCalledWith("open")
+    dispose()
+    expect(stopWatchingPlugins).toHaveBeenCalledTimes(1)
+    expect(withdrawBackupAccounts).toHaveBeenCalledTimes(1)
   })
 
   it("checks earlier GitHub accounts, at first only those whose plugin runs", async () => {

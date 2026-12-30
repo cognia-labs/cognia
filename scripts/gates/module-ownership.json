@@ -607,6 +607,7 @@
     "integrations": {
       "class": "module",
       "api": [
+        "lib/integrations/github-account.ts",
         "lib/integrations/github-auth.ts",
         "lib/integrations/github-read-credential.ts",
         "lib/integrations/outbound-hold.ts",

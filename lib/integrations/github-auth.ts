@@ -2,7 +2,10 @@ import { getDb } from "@/lib/db/schema"
 import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
 import { createKeyringStore, type KeyringStore } from "@/lib/credentials/keyring-store"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { claimGithubCredential, GITHUB_CREDENTIAL_NAMESPACE } from "./github-credential-claims"
+import {
+  claimGithubCredential,
+  GITHUB_CREDENTIAL_NAMESPACE,
+} from "@/lib/credentials/github-credential-claims"
 import {
   registerAuthenticationProvider,
   type AuthSession,

@@ -8336,9 +8336,6 @@ export class PluginManager {
       if (plugin.manifest.integrations?.length) {
         const { reprojectIntegrationAccountsForPlugin } = await import("@/lib/db/integrations")
         await reprojectIntegrationAccountsForPlugin(pluginId)
-        const { onIntegrationPluginReady } =
-          await import("@/lib/integrations/github-account-upgrade")
-        await onIntegrationPluginReady(pluginId)
       }
     }
 

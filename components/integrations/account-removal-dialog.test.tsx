@@ -35,10 +35,10 @@ const impact = (
 
 const onClose = jest.fn()
 const onPause = jest.fn()
-const open = (pausable = true) =>
+const open = (pausable = true, accounts = [account]) =>
   render(
     <IntegrationAccountRemovalDialog
-      account={account}
+      accounts={accounts}
       onClose={onClose}
       onPause={pausable ? onPause : undefined}
     />
@@ -121,4 +121,17 @@ it("stays open and says so when the removal could not be recorded", async () => 
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be removed")
   expect(onClose).not.toHaveBeenCalled()
   expect(screen.getByRole("button", { name: "Remove account" })).toBeEnabled()
+})
+
+it("removes every stored account behind the one the person sees", async () => {
+  const other = { ...account, id: "alias" }
+  open(true, [account, other])
+  await waitFor(() => expect(screen.getByRole("button", { name: "Remove account" })).toBeEnabled())
+  expect(mockImpact).toHaveBeenCalledWith([account, other])
+  await userEvent.click(screen.getByRole("button", { name: "Remove account" }))
+  await waitFor(() => expect(onClose).toHaveBeenCalled())
+  expect(mockDelete.mock.calls).toEqual([
+    ["example-delivery", "mine"],
+    ["example-delivery", "alias"],
+  ])
 })

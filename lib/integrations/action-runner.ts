@@ -1172,6 +1172,23 @@ async function defaultAuthenticatedRequest<T>(
     credential.accessToken,
     headers.get(requestAuth.type === "bearer" ? "authorization" : requestAuth.name) ?? "",
   ])
+  let tokenEnded = false
+  const assertStillAuthorized = async () => {
+    if (!connection) return
+    try {
+      await authorizeAccountConnection(
+        account,
+        (init.method ?? "GET").toUpperCase(),
+        init.operation,
+        connection.revision
+      )
+    } catch (error) {
+      // Another request learned meanwhile that the token is gone. GitHub has
+      // answered this one, and calling that a refusal would invite a repeat.
+      if (!(error instanceof ConnectionKeyUnavailable)) throw error
+      tokenEnded = true
+    }
+  }
   return mask.dispatch(async () => {
     init.onRemoteWrite?.("dispatched")
     const response = await proxyFetch(url, {
@@ -1185,13 +1202,7 @@ async function defaultAuthenticatedRequest<T>(
     })
     init.onRemoteWrite?.({ status: response.status })
     // Fence before parsing, and after body consumption: either may await the network.
-    if (connection)
-      await authorizeAccountConnection(
-        account,
-        (init.method ?? "GET").toUpperCase(),
-        init.operation,
-        connection.revision
-      )
+    await assertStillAuthorized()
     const responseHeaders = Object.fromEntries(response.headers.entries())
     // An upstream HTTP failure is authoritative even when its body cannot be parsed.
     // About one token, one repository or the person's quota, not the account.
@@ -1210,13 +1221,7 @@ async function defaultAuthenticatedRequest<T>(
     let text = ""
     try {
       text = await response.text()
-      if (connection)
-        await authorizeAccountConnection(
-          account,
-          (init.method ?? "GET").toUpperCase(),
-          init.operation,
-          connection.revision
-        )
+      await assertStillAuthorized()
       const json =
         contentType.includes("application/json") && !isBodylessResponse(response, init.method)
       data = (json && text.length ? JSON.parse(text) : text) as T
@@ -1248,7 +1253,7 @@ async function defaultAuthenticatedRequest<T>(
         )
     }
     const outcome =
-      degradedByStatus || accountUnaffected
+      degradedByStatus || accountUnaffected || tokenEnded
         ? undefined
         : classifyIntegrationResponse(url, response.status, data)
     if (outcome === "success" || outcome === "empty" || outcome === "upstream_failed") {

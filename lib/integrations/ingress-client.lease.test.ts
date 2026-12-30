@@ -54,20 +54,18 @@ beforeEach(async () => {
       updatedAt: "",
     },
   })
-  jest
-    .mocked(transport.call)
-    .mockImplementation(async (command) =>
-      command === "integration_ingress_poll"
-        ? [
-            {
-              routeId: "route",
-              deliveryId: "delivery",
-              claimToken: "claim",
-              claimExpiresAt: Date.now() + 5 * 60_000,
-            },
-          ]
-        : true
-    )
+  jest.mocked(transport.call).mockImplementation(async (command) =>
+    command === "integration_ingress_poll"
+      ? [
+          {
+            routeId: "route",
+            deliveryId: "delivery",
+            claimToken: "claim",
+            claimExpiresAt: Date.now() + 5 * 60_000,
+          },
+        ]
+      : true
+  )
 })
 afterAll(fixture.dispose)
 

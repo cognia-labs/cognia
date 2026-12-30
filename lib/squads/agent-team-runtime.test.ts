@@ -294,7 +294,7 @@ import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { createDeliveryGraphService } from "./delivery/delivery-graph"
 import { STACKED_DELIVERY_DEFAULTS } from "@/lib/stack/team-policy"
 import { createIntegrationAccount } from "@/lib/db/integrations"
-import { resolveGithubReadToken } from "@/lib/integrations/github-read-credential"
+import { resolveGithubReader } from "@/lib/integrations/github-read-credential"
 import { GITHUB_DOT_COM } from "@/lib/github/host"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
@@ -622,18 +622,13 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
           _host,
           context
         ) => {
-          const token = await resolveGithubReadToken(
-            repo,
-            GITHUB_DOT_COM,
-            {
-              listAccounts: async () => [account],
-              hostForSession: async () => GITHUB_DOT_COM,
-              resolveToken: async () => "personal-pat",
-            },
-            context
-          )
-          expect(token).toBe("personal-pat")
-          return token ? { request } : null
+          const reader = await resolveGithubReader(repo, GITHUB_DOT_COM, context, {
+            listAccounts: async () => [account],
+            hostForSession: async () => GITHUB_DOT_COM,
+            open: async () => ({ token: "pat" }) as never,
+          })
+          expect(reader.kind).toBe("account")
+          return reader.kind === "account" ? { request } : null
         }
         outboundSettings = {
           agentPermissions: { outboundAuthorizationByCategory: { github: "enforce" } },
@@ -932,18 +927,13 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
                 defaultBranchExists: true,
               }),
               resolveOctokit: async (repo, _host, context) => {
-                const token = await resolveGithubReadToken(
-                  repo,
-                  GITHUB_DOT_COM,
-                  {
-                    listAccounts: async () => [account],
-                    hostForSession: async () => GITHUB_DOT_COM,
-                    resolveToken: async () => "pat",
-                  },
-                  context
-                )
-                expect(token).toBe("pat")
-                return token ? { request } : null
+                const reader = await resolveGithubReader(repo, GITHUB_DOT_COM, context, {
+                  listAccounts: async () => [account],
+                  hostForSession: async () => GITHUB_DOT_COM,
+                  open: async () => ({ token: "pat" }) as never,
+                })
+                expect(reader.kind).toBe("account")
+                return reader.kind === "account" ? { request } : null
               },
               recordParent: async () => {},
               pushLayers: async () => {},

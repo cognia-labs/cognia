@@ -30,7 +30,8 @@ export function useIntegrationsData() {
   const audit = useLiveQuery(() => listIntegrationAudit(), [])
   const hasHistory = useLiveQuery(() => hasIntegrationHistory(), [])
   return {
-    accounts: accounts ?? [],
+    /** Undefined until they are read, so nobody is told they have none. */
+    accounts,
     subscriptions: subscriptions ?? [],
     openJobs: openJobs ?? [],
     finishedJobs: finished?.rows ?? [],

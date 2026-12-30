@@ -13,7 +13,7 @@ import {
   runIntegrationActionJob,
 } from "./action-runner"
 import { setGithubAccess } from "./github-access"
-import { connectGithubToken } from "./github-connection"
+import { connectGithubToken, refuseGithubToken } from "./github-connection"
 import {
   fineGrained,
   githubUser,
@@ -148,6 +148,20 @@ describe("work through a connected account", () => {
       status: "succeeded",
     })
     expect(sent()).toEqual([["GET", renewed]])
+  })
+
+  it("believes an answer that came while another request ended the token", async () => {
+    github.answer = () => ({ status: 201, body: { number: 7 } })
+    const answer = github.fetch
+    jest.mocked(proxyFetch).mockImplementationOnce((async (url: string, init: object) => {
+      const accepted = await answer(url, init)
+      const [key] = (await getDb().authConnections.get(ref))!.keys!
+      await refuseGithubToken(ref, { id: key.id, revision: key.revision })
+      return accepted
+    }) as never)
+    await expect(run("createIssue")).resolves.toMatchObject({ status: "succeeded" })
+    expect(sent()).toEqual([["POST", own]])
+    expect(await health()).toBe("revoked")
   })
 
   it("lets every job of the person wait for a limit, at no attempt's cost", async () => {

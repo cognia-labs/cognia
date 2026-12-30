@@ -168,7 +168,7 @@ describe("github config + token", () => {
     ).toBeNull()
   })
 
-  // A connected person's account is covered in github-account.test.ts.
+  // A connected person's account is covered in lib/integrations/github-backup.test.ts.
   it("reuses a GitHub App session", async () => {
     providerSessions["github-app"] = [{ id: "s2", accessToken: "jwt", account: { id: "b" } }]
     const credential = {

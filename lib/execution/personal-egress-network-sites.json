@@ -4136,19 +4136,6 @@
       "entry": "lib/integrations/action-runner.ts#authenticatedRequest; lib/integrations/action-runner.ts#runIntegrationActionJob"
     },
     {
-      "key": "lib/integrations/github-account-setup.ts::connect>response::network::27afb38cbea3:1",
-      "file": "lib/integrations/github-account-setup.ts",
-      "owner": "connect>response",
-      "kind": "network",
-      "primitive": "proxyFetch",
-      "line": 71,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "lib/integrations/github-account-setup.ts#connect>response",
-      "reason": "GitHub account setup verifies an explicitly staged user connection using fixed /user endpoint; its direct caller is Host account setup command handling.",
-      "basis": ["lib/integrations/github-account-setup.ts#connect>response"]
-    },
-    {
       "key": "lib/integrations/github-auth.ts::discoverGithubAppInstallations>response::network::730ced1ec516:1",
       "file": "lib/integrations/github-auth.ts",
       "owner": "discoverGithubAppInstallations>response",
@@ -4205,19 +4192,6 @@
       "basis": [
         "lib/integrations/github-auth.ts#registerGithubIntegrationAuthProviders>resolveAppInstallationToken>response"
       ]
-    },
-    {
-      "key": "lib/integrations/github-repo-webhook.ts::hostRequest>response::network::82c39872bd22:1",
-      "file": "lib/integrations/github-repo-webhook.ts",
-      "owner": "hostRequest>response",
-      "kind": "network",
-      "primitive": "proxyFetch",
-      "line": 73,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "lib/integrations/github-repo-webhook.ts#hostRequest>response",
-      "reason": "Repository webhook setup is called by integrations UI to configure fixed repository webhook resources under personal credential admission; it is not a model-facing generic request API.",
-      "basis": ["lib/integrations/github-repo-webhook.ts#hostRequest>response"]
     },
     {
       "key": "lib/jobs/background-jobs.ts::readSupervisorList::network::281151d0b576:1",

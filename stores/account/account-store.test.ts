@@ -219,6 +219,7 @@ const mockForgetCloudIdentity = jest.fn<
 >()
 const mockPurgeAccountLocalState = jest.fn<Promise<void>, [string]>()
 const mockPurgeAccountFiles = jest.fn<Promise<void>, [string]>()
+const mockForgetGithubCredentialClaims = jest.fn<Promise<void>, [string]>()
 const mockActivateAccountLocalState = jest.fn<Promise<void>, [string]>()
 const mockClearAccountLocalState = jest.fn<void, []>()
 const mockReadActiveRuntimeTarget = jest.fn().mockResolvedValue(null)
@@ -281,6 +282,7 @@ function makeStore() {
     dropAccountDatabase: mockDropAccountDatabase,
     purgeAccountLocalState: mockPurgeAccountLocalState,
     purgeAccountFiles: mockPurgeAccountFiles,
+    forgetGithubCredentialClaims: mockForgetGithubCredentialClaims,
     activateAccountLocalState: mockActivateAccountLocalState,
     clearAccountLocalState: mockClearAccountLocalState,
     prepareRuntimeTarget: mockPrepareRuntimeTarget,
@@ -725,6 +727,7 @@ beforeEach(() => {
   mockDropAccountDatabase.mockResolvedValue()
   mockPurgeAccountLocalState.mockResolvedValue()
   mockPurgeAccountFiles.mockReset().mockResolvedValue()
+  mockForgetGithubCredentialClaims.mockReset().mockResolvedValue()
   mockActivateAccountLocalState.mockResolvedValue()
   mockPrepareRuntimeTarget.mockResolvedValue({
     accountId: "acct_browser",
@@ -2199,6 +2202,7 @@ describe("account store switching, locking, and lifecycle", () => {
     expect(mockDropAccountDatabase).toHaveBeenCalledWith("acct_beta")
     expect(mockPurgeAccountLocalState).toHaveBeenCalledWith("acct_beta")
     expect(mockPurgeAccountFiles).toHaveBeenCalledWith("acct_beta")
+    expect(mockForgetGithubCredentialClaims).toHaveBeenCalledWith("acct_beta")
     expect(store.getState().accounts.map((item) => item.id)).toEqual(["acct_alpha"])
     expect(store.getState().unlockedAccountId).toBe("acct_alpha")
     expect(result).toMatchObject({
@@ -2219,6 +2223,7 @@ describe("account store switching, locking, and lifecycle", () => {
     mockListAccounts.mockResolvedValue([alpha, beta])
     mockGetState.mockResolvedValue({ activeAccountId: "acct_alpha" })
     mockPurgeAccountFiles.mockRejectedValueOnce(new Error("file in use"))
+    mockForgetGithubCredentialClaims.mockRejectedValueOnce(new Error("store locked"))
     const store = makeStore()
     await store.getState().load()
     await store.getState().unlockAccount("acct_alpha", "secret")

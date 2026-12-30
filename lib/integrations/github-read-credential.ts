@@ -27,9 +27,10 @@ import { listAllIntegrationAccounts } from "@/lib/db/integrations"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { GITHUB_DOT_COM, type GithubHost } from "@/lib/github/host"
 import { connectionKeyFit } from "@/lib/plugin/auth/connection-keys"
-import { GITHUB_PAT_PROVIDER_ID } from "./github-account"
+import { GITHUB_PAT_PROVIDER_ID, isUnverifiedGithubAccount } from "./github-account"
 import { githubHostForSession } from "./github-auth"
 import {
+  GithubAccountUnverified,
   createGithubOctokitFetch,
   needsGithubSignIn,
   openGithubCredential,
@@ -59,16 +60,22 @@ const ownerOf = (repoFullName: string) =>
 async function accountsOnHost(
   host: GithubHost,
   deps: Pick<GithubReadCredentialDeps, "listAccounts" | "hostForSession">
-): Promise<IntegrationAccountRow[]> {
-  const found: IntegrationAccountRow[] = []
+): Promise<{
+  accounts: IntegrationAccountRow[]
+  /** Its credential cannot be read, so it does not say where it belongs. */
+  unplaced?: IntegrationAccountRow
+}> {
+  const accounts: IntegrationAccountRow[] = []
+  let unplaced: IntegrationAccountRow | undefined
   for (const account of await deps.listAccounts()) {
     if (account.providerId !== APP_PROVIDER_ID && !isPersons(account)) continue
     // An account whose session cannot be read is not "github.com by default":
     // guessing the host is how a token reaches the wrong server.
     const accountHost = await deps.hostForSession(account.authSessionId).catch(() => undefined)
-    if (accountHost?.id === host.id) found.push(account)
+    if (!accountHost) unplaced ??= account
+    else if (accountHost.id === host.id) accounts.push(account)
   }
-  return found
+  return { accounts, ...(unplaced ? { unplaced } : {}) }
 }
 
 async function rank(
@@ -123,7 +130,7 @@ export async function githubReadAccountsFor(
   credentialContext?: PersonalCredentialContext
 ): Promise<IntegrationAccountRow[]> {
   const deps = { ...DEFAULT_DEPS, ...overrides }
-  const accounts = await ranked(await accountsOnHost(host, deps), repoFullName, deps)
+  const accounts = await ranked((await accountsOnHost(host, deps)).accounts, repoFullName, deps)
   if (!accounts.some(isPersons) || (await admitted(credentialContext))) return accounts
   return accounts.filter((account) => !isPersons(account))
 }
@@ -154,8 +161,17 @@ export async function resolveGithubReader(
   } = {}
 ): Promise<GithubReader> {
   const deps = { ...DEFAULT_DEPS, ...options }
-  const connected = await accountsOnHost(host, deps)
-  if (!connected.length) return { kind: "none" }
+  const { accounts: connected, unplaced } = await accountsOnHost(host, deps)
+  if (!connected.length) {
+    if (!unplaced) return { kind: "none" }
+    // Somebody did connect one, maybe here. That is for a person to put right.
+    return {
+      kind: "unusable",
+      ...(isUnverifiedGithubAccount(unplaced)
+        ? { cause: new GithubAccountUnverified(unplaced.id) }
+        : {}),
+    }
+  }
   const authority: GithubAuthority = { credentialContext }
   const owner = ownerOf(repoFullName)
   let cause: unknown

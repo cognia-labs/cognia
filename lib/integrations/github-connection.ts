@@ -35,13 +35,14 @@ import {
   type ConnectionKeyUse,
 } from "@/lib/plugin/auth/connection-manager"
 import type { NewConnectionKey } from "@/lib/plugin/auth/connection-keys"
-import { setGithubAccess } from "./github-access"
+import { GithubAccessUnavailable, startGithubAccess } from "./github-access"
 import {
   GITHUB_INTEGRATION_ID,
   GITHUB_PAT_PROVIDER_ID,
   GITHUB_PLUGIN_ID,
   GITHUB_TOKEN_REFUSED,
 } from "./github-account"
+import { getRegisteredIntegration } from "./registry"
 
 /** Not an OAuth client: it keeps these connections apart from ones an App makes for the same person. */
 const PERSONAL_TOKEN_CLIENT_ID = "personal-access-token"
@@ -333,12 +334,14 @@ export interface ConnectedGithubToken {
   created: boolean
 }
 
-/** Checks a token and connects it. A failure at any step leaves nothing behind. */
+/** Checks a token and connects it. When it cannot be, nothing is left behind. */
 export async function connectGithubToken(
   input: ConnectGithubTokenInput,
   deps: GithubConnectionDeps = {}
 ): Promise<ConnectedGithubToken> {
   const now = deps.now ?? Date.now
+  if (!getRegisteredIntegration(GITHUB_PLUGIN_ID, GITHUB_INTEGRATION_ID))
+    throw new GithubAccessUnavailable()
   const token = input.token.trim()
   const target = input.connectionRef ? await getAuthConnection(input.connectionRef) : undefined
   if (input.connectionRef && !target) throw new Error("The GitHub account is no longer connected")
@@ -363,11 +366,13 @@ export async function connectGithubToken(
     { reach, ...(input.replaceKeyId ? { replaceKeyId: input.replaceKeyId } : {}) },
     input.connectionRef
   )
+  let known: boolean
+  let account: IntegrationAccountRow
   try {
-    const known = (await githubAccountsOfConnection(ref)).some(
-      (account) => account.pluginId === GITHUB_PLUGIN_ID
+    known = (await githubAccountsOfConnection(ref)).some(
+      ({ pluginId }) => pluginId === GITHUB_PLUGIN_ID
     )
-    const account = await createIntegrationAccount(GITHUB_PLUGIN_ID, {
+    account = await createIntegrationAccount(GITHUB_PLUGIN_ID, {
       integrationId: GITHUB_INTEGRATION_ID,
       providerId: GITHUB_PAT_PROVIDER_ID,
       authSessionId: ref,
@@ -375,20 +380,20 @@ export async function connectGithubToken(
       remoteAccountId: found.userId,
       label: found.login,
     })
-    // Reading comes with the connection. An account that is here already keeps
-    // what a person decided, including to take it all away.
-    if (!known) await setGithubAccess(account, "read")
-    await announceGithubToken(ref, keyId, input.replaceKeyId ? "renewed" : "added", now())
-    return {
-      account: (await getDb().integrationAccounts.get(account.id)) ?? account,
-      connectionRef: ref,
-      keyId,
-      login: found.login,
-      created,
-    }
   } catch (error) {
     if (created) await getConnectionManager().disconnect(ref)
     throw error
+  }
+  // Reading comes with the connection. An account that is here already keeps
+  // what a person decided, including to take it all away.
+  if (!known) await startGithubAccess(account, "read")
+  await announceGithubToken(ref, keyId, input.replaceKeyId ? "renewed" : "added", now())
+  return {
+    account: (await getDb().integrationAccounts.get(account.id)) ?? account,
+    connectionRef: ref,
+    keyId,
+    login: found.login,
+    created,
   }
 }
 

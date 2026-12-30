@@ -1,28 +1,38 @@
 "use client"
 
 import { useState } from "react"
+import { GitBranchIcon, Trash2Icon } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { Button } from "@/components/ui/button"
-import { updateIntegrationSubscription } from "@/lib/db/integrations"
+import { Switch } from "@/components/ui/switch"
 import type { IntegrationAccountRow, IntegrationSubscriptionRow } from "@/lib/db/integration-types"
+import { updateIntegrationSubscription } from "@/lib/db/integrations"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { removeSubscription } from "@/lib/integrations/subscription-setup"
 import { subscriptionBlock } from "@/lib/integrations/subscription-state"
+import { cn } from "@/lib/utils"
 
-interface IntegrationSubscriptionListProps {
+import {
+  integrationEntryOf,
+  useIntegrationLabels,
+  type IntegrationEntry,
+} from "./integration-labels"
+
+export interface IntegrationSubscriptionListProps {
   subscriptions: IntegrationSubscriptionRow[]
   accounts: IntegrationAccountRow[]
-  /** The name of an event type, as the forms show it. */
-  eventLabel: (subscription: IntegrationSubscriptionRow, eventType: string) => string
+  entries: readonly IntegrationEntry[]
 }
 
+/** What each subscription listens to and where it leads. */
 export function IntegrationSubscriptionList({
   subscriptions,
   accounts,
-  eventLabel,
+  entries,
 }: IntegrationSubscriptionListProps) {
   const t = useTranslations("integrations")
+  const labels = useIntegrationLabels()
   const [notice, setNotice] = useState<string>()
 
   async function remove({ pluginId, id }: IntegrationSubscriptionRow) {
@@ -41,54 +51,75 @@ export function IntegrationSubscriptionList({
     }
   }
 
-  const rows = subscriptions.map((subscription) => {
-    const account = accounts.find((entry) => entry.id === subscription.accountId)
-    const resource = subscription.resourceId || t("subscriptions.allResources")
-    const block = subscriptionBlock(subscription, account)
-    return (
-      <div
-        key={subscription.id}
-        className="flex flex-wrap items-center justify-between gap-3 rounded border p-3"
-      >
-        <div className="min-w-0 flex-1 basis-64 text-xs">
-          <p className="font-medium">
-            {subscription.eventTypes
-              .map((eventType) => eventLabel(subscription, eventType))
-              .join(", ")}
-          </p>
-          <p className="break-all text-muted-foreground">{resource}</p>
-          {block && (
-            <p className={block === "paused" ? "text-muted-foreground" : "text-destructive"}>
-              {t(`subscriptions.blocked.${block}`)}
-            </p>
-          )}
-        </div>
-        <div className="flex gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            aria-label={t(
-              subscription.enabled ? "subscriptions.pauseTarget" : "subscriptions.resumeTarget",
-              { resource }
-            )}
-            onClick={() =>
-              updateIntegrationSubscription(subscription.pluginId, subscription.id, {
-                enabled: !subscription.enabled,
-              })
-            }
-          >
-            {t(subscription.enabled ? "subscriptions.pause" : "subscriptions.resume")}
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => void remove(subscription)}>
-            {t("remove")}
-          </Button>
-        </div>
-      </div>
-    )
-  })
   return (
     <>
-      {rows}
+      <ul className="divide-y divide-foreground/6">
+        {subscriptions.map((subscription) => {
+          const account = accounts.find((entry) => entry.id === subscription.accountId)
+          const entry = integrationEntryOf(entries, subscription)
+          const resource = subscription.resourceId || t("subscriptions.allResources")
+          const block = subscriptionBlock(subscription, account)
+          const name = account?.label ?? t("approvals.accountGone")
+          return (
+            <li key={subscription.id} className="flex items-center gap-3 py-3">
+              <GitBranchIcon
+                aria-hidden
+                className="size-[1.125rem] shrink-0 text-muted-foreground"
+              />
+              <div className="min-w-0 flex-1">
+                <p
+                  className={cn(
+                    "text-sm font-medium break-all",
+                    !subscription.enabled && "text-muted-foreground"
+                  )}
+                >
+                  {resource}
+                </p>
+                <p className="text-[13px] text-pretty text-muted-foreground">
+                  {subscription.eventTypes
+                    .map((type) => labels.event(entry, type))
+                    .join(t("access.separator"))}
+                </p>
+                <p className="text-[13px] text-pretty text-muted-foreground">
+                  {subscription.inboxProjectionId
+                    ? t("subscriptions.toInbox", {
+                        view: labels.inboxView(entry, subscription.inboxProjectionId),
+                        account: name,
+                      })
+                    : t("subscriptions.toListeners", { account: name })}
+                </p>
+                {block && (
+                  <p
+                    className={cn(
+                      "text-[13px]",
+                      block === "paused" ? "text-muted-foreground" : "text-destructive"
+                    )}
+                  >
+                    {t(`subscriptions.blocked.${block}`)}
+                  </p>
+                )}
+              </div>
+              <Switch
+                aria-label={t("subscriptions.switch", { resource })}
+                checked={subscription.enabled}
+                onCheckedChange={(enabled) =>
+                  void updateIntegrationSubscription(subscription.pluginId, subscription.id, {
+                    enabled,
+                  })
+                }
+              />
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={t("subscriptions.removeTarget", { resource })}
+                onClick={() => void remove(subscription)}
+              >
+                <Trash2Icon aria-hidden />
+              </Button>
+            </li>
+          )
+        })}
+      </ul>
       {notice && (
         <p role="alert" className="text-sm text-destructive">
           {notice}

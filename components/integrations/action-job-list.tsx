@@ -15,36 +15,14 @@ import {
   approveIntegrationActionJob,
   cancelIntegrationActionJob,
 } from "@/lib/integrations/action-runner"
+import { cn } from "@/lib/utils"
 import type {
   IntegrationAccount,
   IntegrationActionJob,
   PluginIntegrationDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
-const GITHUB_ACTIONS = [
-  "openPr",
-  "closePr",
-  "mergePr",
-  "reviewPr",
-  "reviewPrInline",
-  "commentPr",
-  "commentIssue",
-  "replyToReviewComment",
-  "updateComment",
-  "labelIssue",
-  "closeIssue",
-  "updateIssue",
-  "createIssue",
-  "getIssue",
-  "getPullRequest",
-  "getCommitStatus",
-  "listIssueComments",
-  "searchIssues",
-  "createRelease",
-  "generateChangelog",
-  "pushTag",
-  "runIssueLoop",
-] as const
+import { useIntegrationLabels } from "./integration-labels"
 
 const FIELDS = [
   "title",
@@ -91,11 +69,9 @@ export function IntegrationActionJobList({
   entries,
 }: IntegrationActionJobListProps) {
   const t = useTranslations("integrations")
+  const labels = useIntegrationLabels()
   const hosts = useAccountHosts(jobs.length ? accounts : NO_ACCOUNTS)
   const originNames = useOriginNames(jobs)
-
-  if (jobs.length === 0)
-    return <p className="text-sm text-muted-foreground">{t("approvals.empty")}</p>
 
   return jobs.map((job) => {
     const account = accounts.find((entry) => entry.id === job.accountId)
@@ -105,40 +81,53 @@ export function IntegrationActionJobList({
     const action = definition?.actions.find((entry) => entry.id === job.actionId)
     const hostKnown = !account || hosts?.has(account.id)
     const targets = hostKnown ? actionJobTargets(definition, job, hosts?.get(job.accountId)) : []
-    const githubAction = GITHUB_ACTIONS.find((id) => action?.operationId === `github.${id}`)
-    const name = githubAction
-      ? t(`approvals.actions.${githubAction}`)
-      : (action?.label ?? job.actionId)
+    const name = labels.action(action, job.actionId)
+    const waiting = job.status === "awaiting_approval"
     const target = targets.length ? targets.join(", ") : t("approvals.noTarget")
     const origin = actionJobOrigin(job)
     const originName = originNames.get(originKey(job))
+    const fields = actionJobFields(action, job)
     return (
       <article
         key={job.id}
         aria-label={`${name}, ${target}`}
-        className="flex flex-wrap items-start justify-between gap-3 rounded border p-3"
+        className={cn(
+          "grid min-w-0 gap-3 text-[13px]",
+          waiting
+            ? "rounded-xl bg-foreground/4 p-4"
+            : "border-b border-foreground/6 pb-3 last:border-0"
+        )}
       >
-        <div className="min-w-0 flex-1 basis-64 space-y-1 text-xs">
-          <p className="font-medium">{name}</p>
-          <p className="font-mono break-all">{target}</p>
-          <p className="text-muted-foreground">
-            {t("approvals.actingAs", { account: account?.label ?? t("approvals.accountGone") })}
-            {" · "}
-            {originName
-              ? t("approvals.originNamed", {
-                  origin: t(`approvals.origins.${origin.kind}`),
-                  name: originName,
-                })
-              : t(`approvals.origins.${origin.kind}`)}
-          </p>
-          <p className="text-muted-foreground">
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-1">
+          <div className="min-w-0 flex-1 basis-64">
+            <p className={cn("font-medium", waiting && "text-[15px] font-semibold")}>{name}</p>
+            <p className="font-mono text-xs break-all">{target}</p>
+            <p className="mt-0.5 text-pretty text-muted-foreground">
+              {t("approvals.actingAs", { account: account?.label ?? t("approvals.accountGone") })}
+              {" · "}
+              {originName
+                ? t("approvals.originNamed", {
+                    origin: t(`approvals.origins.${origin.kind}`),
+                    name: originName,
+                  })
+                : t(`approvals.origins.${origin.kind}`)}
+            </p>
+          </div>
+          <p className="shrink-0 text-muted-foreground">
             {t(`status.${job.status}`)} · {t(`risk.${job.risk}`)}
           </p>
-          <dl className="space-y-1">
-            {actionJobFields(action, job).map(({ key, text }) => {
+        </div>
+        {fields.length > 0 && (
+          <dl
+            className={cn(
+              "grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-3.5 gap-y-1.5",
+              waiting && "rounded-lg border bg-card px-3.5 py-3"
+            )}
+          >
+            {fields.map(({ key, text }) => {
               const field = FIELDS.find((entry) => entry === key)
               return (
-                <div key={key} className="grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)] gap-2">
+                <div key={key} className="contents">
                   <dt className="text-muted-foreground">
                     {field ? t(`approvals.fields.${field}`) : key}
                   </dt>
@@ -147,49 +136,49 @@ export function IntegrationActionJobList({
               )
             })}
           </dl>
-          <details>
-            <summary className="cursor-pointer text-muted-foreground">
-              {t("approvals.fullInput")}
-            </summary>
-            <pre className="mt-1 max-h-64 overflow-auto rounded bg-muted p-2 break-words whitespace-pre-wrap">
-              {JSON.stringify(job.input, null, 2)}
-            </pre>
-          </details>
-          {job.status === "awaiting_approval" && job.outbound?.held && (
-            <p className="text-muted-foreground">{t("approvals.heldByOutbound")}</p>
-          )}
-          {job.remoteOutcome === "unknown" && (
-            <p role="alert" className="text-amber-600 dark:text-amber-400">
-              {t(
-                TERMINAL.includes(job.status)
-                  ? "approvals.remoteOutcomeUnknown"
-                  : "approvals.remoteOutcomeLookup"
-              )}
-            </p>
-          )}
-        </div>
-        <div className="flex gap-2">
-          {job.status === "awaiting_approval" && (
+        )}
+        <details>
+          <summary className="cursor-pointer text-muted-foreground">
+            {t("approvals.fullInput")}
+          </summary>
+          <pre className="mt-1.5 max-h-64 overflow-auto rounded-lg bg-muted p-3 text-xs break-words whitespace-pre-wrap">
+            {JSON.stringify(job.input, null, 2)}
+          </pre>
+        </details>
+        {waiting && job.outbound?.held && (
+          <p className="text-pretty text-muted-foreground">{t("approvals.heldByOutbound")}</p>
+        )}
+        {job.remoteOutcome === "unknown" && (
+          <p role="alert" className="text-pretty text-warning-ink">
+            {t(
+              TERMINAL.includes(job.status)
+                ? "approvals.remoteOutcomeUnknown"
+                : "approvals.remoteOutcomeLookup"
+            )}
+          </p>
+        )}
+        {!TERMINAL.includes(job.status) && (
+          <div className="flex flex-wrap gap-2">
+            {waiting && (
+              <Button
+                size="sm"
+                disabled={!hostKnown}
+                aria-label={t("approvals.approveTarget", { action: name, target })}
+                onClick={() => approveIntegrationActionJob(job.id, { actor: "person" })}
+              >
+                {t("approvals.approve")}
+              </Button>
+            )}
             <Button
               size="sm"
-              disabled={!hostKnown}
-              aria-label={t("approvals.approveTarget", { action: name, target })}
-              onClick={() => approveIntegrationActionJob(job.id, { actor: "person" })}
-            >
-              {t("approvals.approve")}
-            </Button>
-          )}
-          {!TERMINAL.includes(job.status) && (
-            <Button
-              size="sm"
-              variant="outline"
+              variant={waiting ? "ghost" : "outline"}
               aria-label={t("approvals.cancelTarget", { action: name, target })}
               onClick={() => cancelIntegrationActionJob(job.id, { actor: "person" })}
             >
               {t("approvals.cancel")}
             </Button>
-          )}
-        </div>
+          </div>
+        )}
       </article>
     )
   })

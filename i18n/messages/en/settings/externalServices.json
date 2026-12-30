@@ -20,6 +20,7 @@
     "title": "Connections",
     "signIn": "Sign in to {provider}",
     "reconnect": "Reconnect",
+    "manage": "Manage on the Integrations page",
     "disconnect": "Disconnect",
     "disconnectConfirm": "Disconnect and revoke",
     "disconnectTitle": "Disconnect {account}?",

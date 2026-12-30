@@ -12,7 +12,5 @@ test("browser Integrations explains the desktop management boundary", async ({ p
       /Accounts, event subscriptions, approvals and the audit trail live in the Cognia desktop app/
     )
   ).toBeVisible()
-  for (const name of ["Accounts", "Subscriptions", "Approvals and jobs", "Audit"]) {
-    await expect(page.getByRole("heading", { name, exact: true })).toHaveCount(0)
-  }
+  await expect(page.getByRole("tab")).toHaveCount(0)
 })

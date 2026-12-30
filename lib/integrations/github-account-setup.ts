@@ -5,7 +5,7 @@ import { createKeyringStore } from "@/lib/credentials/keyring-store"
 import { listIntegrationAccounts } from "@/lib/db/integrations"
 import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { GITHUB_INTEGRATION_ID, GITHUB_PAT_PROVIDER_ID, GITHUB_PLUGIN_ID } from "./github-account"
-import { GITHUB_CREDENTIAL_NAMESPACE } from "./github-credential-claims"
+import { GITHUB_CREDENTIAL_NAMESPACE } from "@/lib/credentials/github-credential-claims"
 import { connectGithubToken, GithubTokenError } from "./github-connection"
 import { getRegisteredIntegration } from "./registry"
 

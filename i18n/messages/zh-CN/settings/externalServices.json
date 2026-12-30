@@ -20,6 +20,7 @@
     "title": "连接",
     "signIn": "登录 {provider}",
     "reconnect": "重新连接",
+    "manage": "在集成页管理",
     "disconnect": "断开连接",
     "disconnectConfirm": "断开连接并撤销授权",
     "disconnectTitle": "断开 {account} 的连接？",

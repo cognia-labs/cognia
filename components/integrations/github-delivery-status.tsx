@@ -9,17 +9,12 @@ const localTime = (iso: string) => new Date(iso).toLocaleString()
 /** What became of the events GitHub could not deliver to this device. */
 export function GithubDeliveryStatus({ account }: { account: IntegrationAccountRow }) {
   const t = useTranslations("integrations.accounts.deliveries")
-  if (account.providerId === "github-pat" && account.ingressEndpoint) {
-    return <p className="text-xs text-muted-foreground">{t("tokenAccount")}</p>
-  }
   const webhookPending = account.webhookChange && !account.webhookChange.switched && (
     <p role="status">{t("webhookPending")}</p>
   )
   const progress = account.deliveryCatchUp
   if (!progress) {
-    return webhookPending ? (
-      <div className="text-xs text-muted-foreground">{webhookPending}</div>
-    ) : null
+    return webhookPending || <p>{t("notChecked")}</p>
   }
   const { checkedAt, error, pausedUntil } = progress
   const missed = progress.missed.filter(
@@ -28,7 +23,7 @@ export function GithubDeliveryStatus({ account }: { account: IntegrationAccountR
   const gaveUp = missed.filter((entry) => entry.state === "gaveUp")
   const owed = missed.length - gaveUp.length
   return (
-    <div className="grid gap-1 text-xs text-muted-foreground">
+    <div className="grid gap-1">
       {webhookPending}
       {checkedAt && <p>{t("checked", { time: localTime(checkedAt) })}</p>}
       {pausedUntil && <p>{t("paused", { time: localTime(pausedUntil) })}</p>}
@@ -38,6 +33,9 @@ export function GithubDeliveryStatus({ account }: { account: IntegrationAccountR
         </p>
       )}
       {progress.unread.length > 0 && <p>{t("unread")}</p>}
+      {checkedAt && !error && missed.length === 0 && progress.unread.length === 0 && (
+        <p>{t("none")}</p>
+      )}
       {owed > 0 && <p>{t("owed", { count: owed })}</p>}
       {gaveUp.length > 0 && (
         <details>

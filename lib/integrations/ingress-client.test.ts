@@ -186,15 +186,16 @@ beforeEach(async () => {
   dead.length = 0
   refuseRegister = () => false
   jest.mocked(detectPlatform).mockReturnValue("tauri")
-  jest
-    .mocked(transport.call)
-    .mockImplementation(host as unknown as typeof transport.call)
+  jest.mocked(transport.call).mockImplementation(host as unknown as typeof transport.call)
   jest.mocked(transport.subscribe).mockReturnValue(jest.fn())
   normalize.mockReset().mockImplementation(async (delivery, context) => ({
     id: delivery.deliveryId,
     ...context,
   }))
-  jest.mocked(publishIntegrationEvent).mockReset().mockResolvedValue({ inserted: true } as never)
+  jest
+    .mocked(publishIntegrationEvent)
+    .mockReset()
+    .mockResolvedValue({ inserted: true } as never)
   // A fresh runtime states every route anew.
   installIntegrationIngressRuntime()()
 })
@@ -458,9 +459,11 @@ describe("dead letters", () => {
     await expect(
       listIntegrationIngressDeadletterPage("demo-delivery", account, { pageSize: 1 })
     ).resolves.toMatchObject({ total: 2, waiting: 3, nextPageToken: "next" })
-    await expect(
-      listIntegrationIngressDeadletterPage("another-plugin", account)
-    ).resolves.toEqual({ items: [], total: 0, waiting: 0 })
+    await expect(listIntegrationIngressDeadletterPage("another-plugin", account)).resolves.toEqual({
+      items: [],
+      total: 0,
+      waiting: 0,
+    })
   })
 
   it("tells a full queue from a retry and refuses another account's route", async () => {

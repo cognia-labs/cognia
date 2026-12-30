@@ -1,5 +1,6 @@
 "use client"
 
+import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -81,15 +82,17 @@ export function ConnectionRow({
             <div key={consumer.pluginId} className="space-y-2 rounded-md border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h5 className="font-medium">{consumer.name}</h5>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                  aria-label={t("connections.revokeConsumer", { plugin: consumer.name })}
-                  onClick={() => onRevokeConsumer(consumer.pluginId)}
-                >
-                  {t("connections.revoke")}
-                </Button>
+                {!view.managedAt && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    aria-label={t("connections.revokeConsumer", { plugin: consumer.name })}
+                    onClick={() => onRevokeConsumer(consumer.pluginId)}
+                  >
+                    {t("connections.revoke")}
+                  </Button>
+                )}
               </div>
               {consumer.grants.map((grant) => (
                 <div key={grant.id} className="space-y-1">
@@ -131,29 +134,35 @@ export function ConnectionRow({
               {t("connections.reconnect")}
             </Button>
           )}
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button variant="destructive" disabled={busy}>
-                {t("connections.disconnect")}
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>
-                  {t("connections.disconnectTitle", { account: connection.accountLabel })}
-                </AlertDialogTitle>
-                <AlertDialogDescription>
-                  {t("connections.disconnectDescription")}
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>{t("actions.cancel")}</AlertDialogCancel>
-                <AlertDialogAction disabled={busy} onClick={onDisconnect}>
-                  {t("connections.disconnectConfirm")}
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
+          {view.managedAt ? (
+            <Button asChild variant="outline">
+              <Link href={view.managedAt}>{t("connections.manage")}</Link>
+            </Button>
+          ) : (
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button variant="destructive" disabled={busy}>
+                  {t("connections.disconnect")}
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>
+                    {t("connections.disconnectTitle", { account: connection.accountLabel })}
+                  </AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {t("connections.disconnectDescription")}
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>{t("actions.cancel")}</AlertDialogCancel>
+                  <AlertDialogAction disabled={busy} onClick={onDisconnect}>
+                    {t("connections.disconnectConfirm")}
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          )}
         </div>
       </CardContent>
     </Card>

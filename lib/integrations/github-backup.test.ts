@@ -1,9 +1,16 @@
 /** Backups written as a connected GitHub user: the account signs every request (ADR-0287). */
+import { getGithubBackupToken, provideGithubBackupAccounts } from "@/lib/data/destinations/config"
+import {
+  uploadSnapshotToGithub,
+  verifyGithubBackupDestination,
+} from "@/lib/data/destinations/github"
+import type { BackupHttpFn } from "@/lib/data/destinations/http"
 import { getDb } from "@/lib/db/schema"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { parseGithubHost } from "@/lib/github/host"
-import { connectGithubToken } from "@/lib/integrations/github-connection"
+import { openGithubBackupAccount } from "./github-backup"
+import { connectGithubToken } from "./github-connection"
 import {
   classic,
   fineGrained,
@@ -11,10 +18,7 @@ import {
   installGithubHost,
   installGithubPlugin,
   scriptedGithub,
-} from "@/lib/integrations/github-test-support"
-import { getGithubBackupToken } from "./config"
-import { uploadSnapshotToGithub, verifyGithubBackupDestination } from "./github"
-import type { BackupHttpFn } from "./http"
+} from "./github-test-support"
 
 const own = fineGrained("own")
 const team = fineGrained("team")
@@ -23,8 +27,10 @@ const restoreDb = setupDbTestFixture({ seeded: false })
 let host: ReturnType<typeof installGithubHost>
 let github: ReturnType<typeof scriptedGithub>
 let ref: string
+let withdraw: () => void
 beforeEach(async () => {
   await restoreDb()
+  withdraw = provideGithubBackupAccounts(openGithubBackupAccount)
   host = installGithubHost()
   installGithubPlugin()
   github = scriptedGithub({ [own]: githubUser(42, "octo"), [team]: githubUser(42, "octo") })
@@ -35,7 +41,10 @@ beforeEach(async () => {
   )
   github.requests.length = 0
 })
-afterEach(() => host.dispose())
+afterEach(() => {
+  withdraw()
+  host.dispose()
+})
 
 const http: BackupHttpFn = async ({ url, method, headers }) => {
   const response = await github.fetch(url, { method, headers })
@@ -115,4 +124,9 @@ it("never offers another deployment's account, or one that is gone, to github.co
     await expect(
       getGithubBackupToken(credential(session), credentialContext, "acme")
     ).resolves.toBeNull()
+})
+
+it("has no account to offer once integrations stopped", async () => {
+  withdraw()
+  await expect(getGithubBackupToken(credential(), credentialContext, "acme")).resolves.toBeNull()
 })

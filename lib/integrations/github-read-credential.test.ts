@@ -174,6 +174,28 @@ describe("resolveGithubReader", () => {
     expect(reader).toEqual({ kind: "unusable", cause: expect.any(GithubAccountUnverified) })
   })
 
+  it.each([
+    ["lost its token", async () => undefined],
+    [
+      "sits behind a locked store",
+      async () => {
+        throw new Error("locked")
+      },
+    ],
+  ])("does not call an account that %s nobody's", async (_why, hostForSession) => {
+    const old = app({ id: "old", providerId: "github-pat", label: "typed" })
+    const reader = (listed: IntegrationAccountRow) =>
+      resolveGithubReader("acme/app", GITHUB_DOT_COM, person, {
+        listAccounts: async () => [listed],
+        hostForSession,
+      })
+    await expect(reader(old)).resolves.toEqual({
+      kind: "unusable",
+      cause: expect.any(GithubAccountUnverified),
+    })
+    await expect(reader(app({}))).resolves.toEqual({ kind: "unusable" })
+  })
+
   it("moves past an App whose installation token cannot be had", async () => {
     await connect("octo", classic("octo"))
     const { openGithubCredential } =

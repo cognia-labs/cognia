@@ -149,4 +149,34 @@ describe("withConnectionKey", () => {
     expect(add(second, "a", "unknown").keyId).toBe(first.keyId)
     expect(reaches(add(set, "s-acme", "unknown"))[1]).toEqual(["acme", "owner", "valid", 1])
   })
+
+  it.each(["unknown", "all"] as const)(
+    "renews one of several tokens taken over as %s and keeps the others",
+    (kind) => {
+      const taken = ["a", "b"].reduce<ConnectionKeySet>(
+        (current, secret) =>
+          withConnectionKey(current, { reach: { kind }, secret, onSameReach: "keep" }, LOGIN, 9),
+        { keys: [], secrets: {} }
+      )
+      const [first, second] = taken.keys
+      const next = withConnectionKey(
+        taken,
+        { reach: { kind }, secret: "new", replaceKeyId: first.id },
+        LOGIN,
+        9
+      )
+      expect(next.secrets).toEqual({ [first.id]: "new", [second.id]: "b" })
+    }
+  )
+
+  it("adds a token without a stated owner beside another one", () => {
+    const one = withConnectionKey(
+      { keys: [], secrets: {} },
+      { reach: { kind: "unknown" }, secret: "a" },
+      LOGIN,
+      9
+    )
+    const two = withConnectionKey(one, { reach: { kind: "unknown" }, secret: "b" }, LOGIN, 9)
+    expect(Object.values(two.secrets)).toEqual(["a", "b"])
+  })
 })

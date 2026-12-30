@@ -432,7 +432,13 @@ const REVIEWED: Record<string, string[]> = {
     "getHostAuthSession",
     "service-auth-exchange",
   ],
-  "components/integrations/integrations-hub.tsx": ["getHostAuthSession"],
+  // The person signing in on the Integrations page, admitted as such.
+  "lib/integrations/connect-account.ts": ["getHostAuthSession"],
+  // Says which account reads a repository, for the page; opens no credential.
+  "lib/integrations/account-consumers.ts": ["githubReadAccountsFor"],
+  // The Host itself asks GitHub once whose token an earlier version stored,
+  // and a person may ask again (ADR-0287). No run and no plugin gets here.
+  "lib/integrations/github-account-upgrade.ts": Array<string>(3).fill("loadStoredGithubToken"),
   "hooks/external-services/use-auth-connections.ts": [
     "listGoogleConnections",
     "listLarkConnections",

@@ -39,6 +39,12 @@ export async function githubCredentialsInUse(): Promise<Set<string>> {
   return names
 }
 
+/** The profiles that said what they use, by the names in the store. */
+export const githubCredentialClaimants = (names: readonly string[]) =>
+  names
+    .filter((name) => name.startsWith(CLAIMS_PREFIX))
+    .map((name) => name.slice(CLAIMS_PREFIX.length))
+
 /** What a profile said it uses, or undefined when it has not been open since it could say so. */
 export async function readGithubCredentialClaims(
   store: Pick<ClaimStore, "load">,
@@ -60,6 +66,12 @@ export async function publishGithubCredentialClaims(
   store: ClaimStore = createKeyringStore(GITHUB_CREDENTIAL_NAMESPACE)
 ): Promise<void> {
   if (githubCredentialsAreShared()) await writeClaims(store, await githubCredentialsInUse())
+}
+
+/** The profile is gone, so nothing it named is in use any more. */
+export async function forgetGithubCredentialClaims(profileId: string): Promise<void> {
+  if (githubCredentialsAreShared())
+    await createKeyringStore(GITHUB_CREDENTIAL_NAMESPACE).delete(`${CLAIMS_PREFIX}${profileId}`)
 }
 
 /** Adds one name before its credential is stored. */

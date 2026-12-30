@@ -1263,28 +1263,6 @@
       "field": "IntegrationSubscription.accountId",
       "contract": "packages/plugin-contract/src/types/plugin/plugin-integration.ts",
       "test": "lib/integrations/github-account-setup.test.ts",
-      "source": "accountId: account.id,",
-      "occurrences": 1,
-      "reason": "Integration subscriptions, events and setup results retain the connector credential key used by persisted plugin account bindings and public integration APIs."
-    },
-    {
-      "file": "lib/integrations/github-account-setup.ts",
-      "rule": "bareAccountId",
-      "scope": "connector-account",
-      "field": "IntegrationSubscription.accountId",
-      "contract": "packages/plugin-contract/src/types/plugin/plugin-integration.ts",
-      "test": "lib/integrations/github-account-setup.test.ts",
-      "source": "connectorAccountId: staging.accountId ?? `setup:${input.operationId}`,",
-      "occurrences": 1,
-      "reason": "Integration subscriptions, events and setup results retain the connector credential key used by persisted plugin account bindings and public integration APIs."
-    },
-    {
-      "file": "lib/integrations/github-account-setup.ts",
-      "rule": "bareAccountId",
-      "scope": "connector-account",
-      "field": "IntegrationSubscription.accountId",
-      "contract": "packages/plugin-contract/src/types/plugin/plugin-integration.ts",
-      "test": "lib/integrations/github-account-setup.test.ts",
       "source": "accountId: string",
       "occurrences": 1,
       "reason": "Integration subscriptions, events and setup results retain the connector credential key used by persisted plugin account bindings and public integration APIs."
@@ -1297,28 +1275,6 @@
       "contract": "packages/plugin-contract/src/types/plugin/plugin-integration.ts",
       "test": "lib/integrations/github-account-setup.test.ts",
       "source": "accountId: z.string().min(1).optional(),",
-      "occurrences": 1,
-      "reason": "Integration subscriptions, events and setup results retain the connector credential key used by persisted plugin account bindings and public integration APIs."
-    },
-    {
-      "file": "lib/integrations/github-account-setup.ts",
-      "rule": "bareAccountId",
-      "scope": "connector-account",
-      "field": "IntegrationSubscription.accountId",
-      "contract": "packages/plugin-contract/src/types/plugin/plugin-integration.ts",
-      "test": "lib/integrations/github-account-setup.test.ts",
-      "source": "if (staging.accountId && account?.id !== staging.accountId)",
-      "occurrences": 2,
-      "reason": "Integration subscriptions, events and setup results retain the connector credential key used by persisted plugin account bindings and public integration APIs."
-    },
-    {
-      "file": "lib/integrations/github-account-setup.ts",
-      "rule": "bareAccountId",
-      "scope": "connector-account",
-      "field": "IntegrationSubscription.accountId",
-      "contract": "packages/plugin-contract/src/types/plugin/plugin-integration.ts",
-      "test": "lib/integrations/github-account-setup.test.ts",
-      "source": "return { accountId: account.id, login: identity.login, health: status.health }",
       "occurrences": 1,
       "reason": "Integration subscriptions, events and setup results retain the connector credential key used by persisted plugin account bindings and public integration APIs."
     },

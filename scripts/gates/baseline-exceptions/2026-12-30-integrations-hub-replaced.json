@@ -1,0 +1,8 @@
+{
+  "file": "scripts/gates/identity-vocabulary-baseline.json",
+  "measure": "entries:components/integrations/integrations-hub.tsx.bareAccountId",
+  "allowRemoval": true,
+  "owner": "lib/integrations",
+  "repaymentPhase": "1",
+  "reason": "The Integrations hub was replaced by components/integrations/integrations-console.tsx (ADR-0287), which names its accounts integrationAccountId. The three findings are repaid, not moved."
+}

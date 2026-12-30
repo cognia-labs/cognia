@@ -13,6 +13,7 @@ import { getSettings } from "@/lib/db/settings"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { GITHUB_DOT_COM } from "@/lib/github/host"
+import { getConnectionManager } from "@/lib/plugin/auth/connection-manager"
 import { readGithubAccess } from "./github-access"
 import {
   __resetGithubAccountUpgradeForTesting,
@@ -209,12 +210,28 @@ describe("the automatic check", () => {
     await earlier("s2", team)
     await upgrade()
     await upgrade()
+    // Nor after a restart, or from another window.
+    __resetGithubAccountUpgradeForTesting()
+    await upgrade()
     expect(asked()).toHaveLength(1)
     github.users = { [own]: githubUser(42, "octo"), [team]: githubUser(42, "octo") }
     clock += 61_000
     await upgrade()
     expect(asked()).toHaveLength(3)
     expect(await connections()).toHaveLength(1)
+  })
+
+  it("asks about a token once, however many accounts hold it", async () => {
+    github.users = { [team]: githubUser(42, "octo") }
+    const refused = [await earlier("s1", own), await earlier("s2", own)]
+    const valid = [await earlier("s3", team), await earlier("s4", team)]
+    await upgrade()
+    expect(asked()).toEqual([own, team])
+    for (const id of refused) expect(await account(id)).toMatchObject({ health: "revoked" })
+    const [connection] = await connections()
+    expect(connection.keys).toHaveLength(1)
+    for (const id of valid)
+      expect(await account(id)).toMatchObject({ connectionId: connection.id, health: "healthy" })
   })
 
   it("asks once per start when the answer says nothing about the person", async () => {
@@ -287,8 +304,72 @@ describe("the automatic check", () => {
     })
   })
 
+  describe("when a person removes the account while GitHub is asked", () => {
+    let id: string
+    const remove = async () => {
+      await getDb().integrationAccounts.delete(id)
+      host.stored.delete("pat:s1")
+    }
+    /** The removal falls into the moment after the token was stored. */
+    const removeOnceStored = () => {
+      const manager = getConnectionManager()
+      const store = manager.connectKey.bind(manager)
+      return jest.spyOn(manager, "connectKey").mockImplementationOnce(async (...key) => {
+        const stored = await store(...key)
+        await remove()
+        return stored
+      })
+    }
+
+    it("stores nothing", async () => {
+      id = await earlier("s1", own)
+      const answer = github.fetch
+      github.fetch = async (...request) => {
+        await remove()
+        return answer(...request)
+      }
+      await upgrade()
+      expect(await connections()).toEqual([])
+      expect(host.everySecret()).not.toContain(own)
+    })
+
+    it("takes back a token it has just stored", async () => {
+      id = await earlier("s1", own)
+      const store = removeOnceStored()
+      await upgrade()
+      expect(store).toHaveBeenCalledTimes(1)
+      expect((await connections()).map((row) => row.status)).toEqual(["tombstoned"])
+      expect(host.everySecret()).not.toContain(own)
+    })
+
+    it("leaves the tokens the person has otherwise", async () => {
+      await connectGithubToken({ token: team }, { fetch: github.fetch })
+      id = await earlier("s1", own)
+      removeOnceStored()
+      await upgrade()
+      const [connection] = await connections()
+      expect(connection).toMatchObject({ status: "connected", keys: [{ reach: { kind: "self" } }] })
+      expect(host.everySecret()).toContain(team)
+      expect(host.everySecret()).not.toContain(own)
+    })
+  })
+
+  it("repairs an account from before its provider's owner was recorded", async () => {
+    const id = await earlier("s1", own)
+    await getDb().integrationAccounts.update(id, { providerOwnerPluginId: undefined })
+    await upgrade()
+    expect(await account(id)).toMatchObject({ providerOwnerPluginId: null })
+  })
+
   it("finishes a move that was interrupted", async () => {
     const id = await earlier("s1", own)
+    await updateBackupDestinationsSettings({
+      github: {
+        enabled: true,
+        repo: "octo/backup",
+        credential: { kind: "auth-session", providerId: "github-pat", sessionId: "s1" },
+      },
+    })
     const update = jest
       .spyOn(getDb().integrationAccounts, "put")
       .mockRejectedValueOnce(new Error("disk full"))
@@ -300,6 +381,10 @@ describe("the automatic check", () => {
     expect(others).toEqual([])
     expect(connection.keys).toHaveLength(1)
     expect(await account(id)).toMatchObject({ connectionId: connection.id })
+    // The backup never waits for the account: it would be left behind for good.
+    expect((await getSettings()).backupDestinations?.github?.credential).toMatchObject({
+      sessionId: connection.id,
+    })
   })
 })
 
@@ -316,9 +401,11 @@ describe("with the plugin", () => {
       accessWhenReady: "full",
     })
     installGithubPlugin()
-    const { reprojectIntegrationAccountsForPlugin } = await import("@/lib/db/integrations")
+    const { onIntegrationAccountsReprojected, reprojectIntegrationAccountsForPlugin } =
+      await import("@/lib/db/integrations")
+    const stop = onIntegrationAccountsReprojected(onIntegrationPluginReady)
     await reprojectIntegrationAccountsForPlugin("github-delivery")
-    await onIntegrationPluginReady("github-delivery")
+    stop()
     expect(await readGithubAccess(await account(id))).toBe("full")
     expect((await account(id)).accessWhenReady).toBeUndefined()
   })
@@ -362,7 +449,7 @@ describe("a person", () => {
     await upgrade()
     const reach = { kind: "owner", owner: "acme" } as const
     await expect(
-      signInToGithubAccount({ accountId: id, token: ` ${team}\n`, reach }, deps())
+      signInToGithubAccount({ integrationAccountId: id, token: ` ${team}\n`, reach }, deps())
     ).resolves.toMatchObject({ login: "Octo" })
     const [connection] = await connections()
     expect(connection.keys).toMatchObject([{ reach, status: "valid" }])
@@ -373,7 +460,7 @@ describe("a person", () => {
 
   it("must agree before the account goes on as somebody else", async () => {
     const id = await earlier("s1", null, "Work token")
-    const input = { accountId: id, token: own }
+    const input = { integrationAccountId: id, token: own }
     await expect(signInToGithubAccount(input, deps())).rejects.toMatchObject({
       problem: "other-person",
       detail: { login: "octo" },
@@ -390,7 +477,7 @@ describe("a person", () => {
     github.users = {}
     const id = await earlier("s1", own, "octo")
     await expect(
-      signInToGithubAccount({ accountId: id, token: team }, deps())
+      signInToGithubAccount({ integrationAccountId: id, token: team }, deps())
     ).rejects.toMatchObject({ problem: "refused" })
     expect(host.stored.has("pat:s1")).toBe(true)
   })

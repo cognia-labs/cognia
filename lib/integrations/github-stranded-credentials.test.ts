@@ -5,10 +5,11 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { isTauri, transport } from "@/lib/tauri"
 import {
   claimGithubCredential,
+  forgetGithubCredentialClaims,
   githubCredentialsInUse,
   publishGithubCredentialClaims,
   readGithubCredentialClaims,
-} from "./github-credential-claims"
+} from "@/lib/credentials/github-credential-claims"
 import {
   clearStrandedGithubCredentials,
   listStrandedGithubCredentials,
@@ -104,6 +105,34 @@ it("counts the backup's credential as used", async () => {
   })
   expect(await githubCredentialsInUse()).toEqual(new Set(["pat:backup"]))
   expect((await listStrandedGithubCredentials(deps))?.credentials).toEqual([])
+})
+
+it("leaves alone what a profile claims that this build does not list", async () => {
+  stored.set("pat:theirs", token("a"))
+  stored.set("pat:left", token("b"))
+  stored.set("claims:elsewhere", JSON.stringify(["pat:theirs"]))
+  expect(await listStrandedGithubCredentials(deps)).toEqual({
+    credentials: [{ id: "pat:left", kind: "token", label: "b" }],
+    unopenedProfiles: [],
+  })
+  // Once that profile is deleted, its credentials are leftovers too.
+  await forgetGithubCredentialClaims("elsewhere")
+  expect((await listStrandedGithubCredentials(deps))?.credentials).toHaveLength(2)
+})
+
+it("records what went even when the next one could not be cleared", async () => {
+  stored.set("pat:a", token("a"))
+  stored.set("pat:b", token("b"))
+  const answer = jest.mocked(transport.call).getMockImplementation()!
+  jest.mocked(transport.call).mockImplementation((async (...args: [string, never]) => {
+    if (args[0] === "secret_store_delete" && !stored.has("pat:a")) throw new Error("locked")
+    return answer(...args)
+  }) as never)
+  await expect(clearStrandedGithubCredentials(["pat:a", "pat:b"], deps)).rejects.toThrow("locked")
+  expect([...stored.keys()]).toEqual(["pat:b"])
+  expect(await getDb().integrationAudit.toArray()).toMatchObject([
+    { kind: "github.credentials.cleared", detail: { count: 1 } },
+  ])
 })
 
 it("clears only what a person chose and what is still unused", async () => {

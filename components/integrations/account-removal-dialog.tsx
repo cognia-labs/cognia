@@ -17,6 +17,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import { useReturnFocus } from "@/hooks/ui/use-return-focus"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import {
   readIntegrationAccountRemovalImpact,
@@ -25,7 +26,8 @@ import {
 import { deleteIntegrationAccount } from "@/lib/integrations/ingress-client"
 
 export interface IntegrationAccountRemovalDialogProps {
-  account: IntegrationAccountRow
+  /** Every stored account behind the one the person sees. */
+  accounts: IntegrationAccountRow[]
   onClose: () => void
   /** Absent when the account is paused already. */
   onPause?: () => void
@@ -36,18 +38,19 @@ export interface IntegrationAccountRemovalDialogProps {
  * it: every opening counts again.
  */
 export function IntegrationAccountRemovalDialog({
-  account,
+  accounts,
   onClose,
   onPause,
 }: IntegrationAccountRemovalDialogProps) {
   const t = useTranslations("integrations.accounts.removal")
+  useReturnFocus()
   const [impact, setImpact] = useState<IntegrationAccountRemovalImpact | "unknown">()
   const [removing, setRemoving] = useState(false)
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     let current = true
-    readIntegrationAccountRemovalImpact(account).then(
+    readIntegrationAccountRemovalImpact(accounts).then(
       (read) => current && setImpact(read),
       () => current && setImpact("unknown")
     )
@@ -56,13 +59,13 @@ export function IntegrationAccountRemovalDialog({
     }
     // What the person is asked about is what was there when they asked.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [account.id])
+  }, [])
 
   async function remove() {
     setRemoving(true)
     setFailed(false)
     try {
-      await deleteIntegrationAccount(account.pluginId, account.id)
+      for (const { pluginId, id } of accounts) await deleteIntegrationAccount(pluginId, id)
       onClose()
     } catch {
       setFailed(true)
@@ -75,7 +78,7 @@ export function IntegrationAccountRemovalDialog({
       <AlertDialogContent className={DECISION_DIALOG_CONTENT_CLASS}>
         <DecisionDialogHeader tone="danger" icon={<AlertTriangleIcon />}>
           <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
-            {t("title", { account: account.label })}
+            {t("title", { account: accounts[0].label })}
           </AlertDialogTitle>
           <AlertDialogDescription className="text-[12.5px] leading-relaxed">
             {t("description")}

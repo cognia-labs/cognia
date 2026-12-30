@@ -48,9 +48,10 @@ export function normalizeKeyReach(reach: AuthKeyReach, login: string): AuthKeyRe
   return fold(owner) === fold(login) ? { kind: "self" } : { kind: "owner", owner }
 }
 
+/** Two keys whose owner nobody stated are not known to be for the same one. */
 export function sameKeyReach(a: AuthKeyReach, b: AuthKeyReach): boolean {
   if (a.kind === "owner" && b.kind === "owner") return fold(a.owner) === fold(b.owner)
-  return a.kind === b.kind
+  return a.kind === b.kind && a.kind !== "unknown"
 }
 
 /**
@@ -172,11 +173,13 @@ export function withConnectionKey(
     checkedAt: now,
     ...(added.expiresAt ? { expiresAt: added.expiresAt } : {}),
   }
-  // One key per stated reach and one per secret: whatever this key supersedes goes.
+  // One key per secret, and one per owner: a key that a person gives another
+  // owner takes the place of the one there. Renewing it where it is does not
+  // touch the others, even those that were taken over with the same reach.
+  const arrives = added.onSameReach !== "keep" && !(previous && sameKeyReach(previous.reach, reach))
   const superseded = (other: AuthConnectionKey) =>
     other.id !== key.id &&
-    (current.secrets[other.id] === added.secret ||
-      (added.onSameReach !== "keep" && sameKeyReach(other.reach, reach)))
+    (current.secrets[other.id] === added.secret || (arrives && sameKeyReach(other.reach, reach)))
   const keys = previous
     ? current.keys.map((other) => (other.id === key.id ? key : other))
     : [...current.keys, key]

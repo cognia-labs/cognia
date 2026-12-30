@@ -202,6 +202,22 @@ it("signs in, reconnects, revokes one consumer, and disconnects only after confi
   )
 })
 
+it("lists a GitHub connection without managing it here", async () => {
+  jest
+    .mocked(listAuthConnections)
+    .mockResolvedValue([{ ...row, providerId: "github-pat", ownerPluginId: null }])
+  mount()
+  await screen.findByText("Person")
+  expect(screen.getByRole("heading", { name: "Calendar" })).toBeVisible()
+  expect(screen.getByRole("link", { name: "Manage on the Integrations page" })).toHaveAttribute(
+    "href",
+    "/integrations?account=account"
+  )
+  expect(
+    screen.queryByRole("button", { name: /Disconnect|Reconnect|Revoke/ })
+  ).not.toBeInTheDocument()
+})
+
 it("rerenders from manager changes, shows the empty state, and unsubscribes on unmount", async () => {
   const { unmount } = mount()
   await screen.findByText("Person")

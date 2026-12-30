@@ -58,11 +58,9 @@ test.describe("tauri: generic Integration ingress IPC", () => {
     await page.goto("/integrations", { waitUntil: "domcontentloaded" })
     await expect(page.getByRole("heading", { name: "Integrations", exact: true })).toBeVisible()
     await expect(page.getByText("Integration management requires the desktop app.")).toHaveCount(0)
-    await expect(
-      page.getByText("Install an Integration-capable Marketplace plugin to begin.")
-    ).toBeVisible()
-    for (const name of ["Accounts", "Subscriptions", "Approvals and jobs", "Audit"]) {
-      await expect(page.getByRole("heading", { name, exact: true })).toBeVisible()
+    await expect(page.getByRole("heading", { name: "No service is connected yet" })).toBeVisible()
+    for (const name of ["Accounts", "Subscriptions", "Approvals and jobs", "Log"]) {
+      await expect(page.getByRole("tab", { name })).toBeVisible()
     }
   })
 })

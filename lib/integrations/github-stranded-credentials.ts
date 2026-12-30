@@ -15,10 +15,11 @@ import { transport } from "@/lib/tauri"
 import { GITHUB_INTEGRATION_ID, GITHUB_PLUGIN_ID } from "./github-account"
 import {
   GITHUB_CREDENTIAL_NAMESPACE,
+  githubCredentialClaimants,
   githubCredentialsAreShared,
   githubCredentialsInUse,
   readGithubCredentialClaims,
-} from "./github-credential-claims"
+} from "@/lib/credentials/github-credential-claims"
 
 export interface StrandedGithubCredential {
   /** Its name in the secret store; says nothing about the credential itself. */
@@ -75,12 +76,19 @@ export async function listStrandedGithubCredentials(
 ): Promise<StrandedGithubCredentials | undefined> {
   if (!githubCredentialsAreShared()) return undefined
   const store = createKeyringStore(GITHUB_CREDENTIAL_NAMESPACE)
-  const stored = (await (deps.names ?? storedNames)()).filter((name) => /^(?:pat|app):./.test(name))
+  const names = await (deps.names ?? storedNames)()
+  const stored = names.filter((name) => /^(?:pat|app):./.test(name))
   if (!stored.length) return { credentials: [], unopenedProfiles: [] }
   const used = await githubCredentialsInUse()
   const unopenedProfiles: string[] = []
   const open = getActiveAccountId()
-  for (const profile of await (deps.profiles ?? localProfiles)()) {
+  const profiles = await (deps.profiles ?? localProfiles)()
+  const known = new Set([open, ...profiles.map(({ id }) => id)])
+  // A build that shares the secret store but not the list of profiles.
+  for (const id of githubCredentialClaimants(names))
+    if (!known.has(id))
+      for (const name of (await readGithubCredentialClaims(store, id)) ?? []) used.add(name)
+  for (const profile of profiles) {
     if (profile.id === open) continue
     const claims = await readGithubCredentialClaims(store, profile.id)
     if (claims) for (const name of claims) used.add(name)
@@ -109,18 +117,22 @@ export async function clearStrandedGithubCredentials(
   if (found.unopenedProfiles.length) throw new StrandedCredentialsUncertain(found.unopenedProfiles)
   const store = createKeyringStore(GITHUB_CREDENTIAL_NAMESPACE)
   let cleared = 0
-  for (const { id } of found.credentials) {
-    if (!ids.includes(id)) continue
-    await store.delete(id)
-    cleared += 1
+  try {
+    for (const { id } of found.credentials) {
+      if (!ids.includes(id)) continue
+      await store.delete(id)
+      cleared += 1
+    }
+  } finally {
+    // What is gone is gone, also when the next one failed.
+    if (cleared)
+      await appendIntegrationAudit({
+        pluginId: GITHUB_PLUGIN_ID,
+        integrationId: GITHUB_INTEGRATION_ID,
+        kind: "github.credentials.cleared",
+        outcome: "succeeded",
+        detail: { count: cleared },
+      })
   }
-  if (cleared)
-    await appendIntegrationAudit({
-      pluginId: GITHUB_PLUGIN_ID,
-      integrationId: GITHUB_INTEGRATION_ID,
-      kind: "github.credentials.cleared",
-      outcome: "succeeded",
-      detail: { count: cleared },
-    })
   return cleared
 }

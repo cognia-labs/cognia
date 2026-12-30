@@ -325,6 +325,8 @@ export interface AccountStoreDependencies {
    * composer staging copies), across all its databases.
    */
   purgeAccountFiles: (localAccountId: string) => Promise<void>
+  /** Its GitHub credentials are leftovers from now on, for a person to clear (ADR-0287). */
+  forgetGithubCredentialClaims: (localAccountId: string) => Promise<void>
   activateAccountLocalState: (localAccountId: string) => Promise<void>
   clearAccountLocalState: () => void
   prepareRuntimeTarget: (localAccountId: string) => Promise<RuntimeTargetRecord>
@@ -422,6 +424,11 @@ export function createAccountStore(
     dropAccountDatabase: dropDexieAccountDatabase,
     purgeAccountLocalState: purgeLocalStorageForAccount,
     purgeAccountFiles: purgeAccountAppData,
+    forgetGithubCredentialClaims: async (localAccountId) => {
+      const { forgetGithubCredentialClaims } =
+        await import("@/lib/credentials/github-credential-claims")
+      await forgetGithubCredentialClaims(localAccountId)
+    },
     activateAccountLocalState: activateBrowserAccountLocalState,
     clearAccountLocalState: clearBrowserAccountLocalState,
     prepareRuntimeTarget: prepareAccountRuntimeTarget,
@@ -899,6 +906,7 @@ export function createAccountStore(
           // destroyed the data.
           await clearDeviceUnlockSecret(localAccountId).catch(() => undefined)
         }
+        await dependencies.forgetGithubCredentialClaims(localAccountId).catch(() => undefined)
         const browserVaultDeleted = true
 
         set((state) => {

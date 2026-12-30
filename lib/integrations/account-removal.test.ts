@@ -51,7 +51,7 @@ it("counts what waits, what runs and what nobody knows the outcome of", async ()
   await job("elsewhere", "other", "running", "unknown")
   page.mockResolvedValue({ items: [], total: 3, waiting: 12 })
 
-  expect(await readIntegrationAccountRemovalImpact(mine)).toEqual({
+  expect(await readIntegrationAccountRemovalImpact([mine])).toEqual({
     events: { waiting: 12, deadLetters: 3 },
     sharedAddress: false,
     webhook: true,
@@ -65,18 +65,37 @@ it("counts what waits, what runs and what nobody knows the outcome of", async ()
 it("says when another account receives at the same address", async () => {
   const mine = await account("mine", "route-1")
   await account("other", "route-1")
-  expect((await readIntegrationAccountRemovalImpact(mine)).sharedAddress).toBe(true)
+  expect((await readIntegrationAccountRemovalImpact([mine])).sharedAddress).toBe(true)
 })
 
 it("does not report an unreadable queue as an empty one", async () => {
   page.mockRejectedValue(new Error("the queue is locked"))
-  const impact = await readIntegrationAccountRemovalImpact(await account("mine", "route-1"))
+  const impact = await readIntegrationAccountRemovalImpact([await account("mine", "route-1")])
   expect(impact.events).toBeUndefined()
 })
 
 it("mentions no webhook for an account that never received events", async () => {
-  expect(await readIntegrationAccountRemovalImpact(await account("mine"))).toMatchObject({
+  expect(await readIntegrationAccountRemovalImpact([await account("mine")])).toMatchObject({
     webhook: false,
     sharedAddress: false,
+  })
+})
+
+it("adds up the accounts a person sees as one, and counts a shared address once", async () => {
+  const rows = [
+    await account("first", "route-1"),
+    await account("second", "route-1"),
+    await account("third", "route-2"),
+  ]
+  await job("queued", "first", "queued")
+  await job("running", "third", "running")
+  page.mockResolvedValue({ items: [], total: 1, waiting: 2 })
+  expect(await readIntegrationAccountRemovalImpact(rows)).toEqual({
+    events: { waiting: 4, deadLetters: 2 },
+    sharedAddress: false,
+    webhook: true,
+    runningActions: 1,
+    unstartedActions: 1,
+    unknownWrites: 0,
   })
 })

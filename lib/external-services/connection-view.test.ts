@@ -159,3 +159,24 @@ it("hides terminal rows and only reconnects when the owning provider has returne
       .canReconnect
   ).toBe(false)
 })
+
+it("sends GitHub connections to the page that manages their tokens", () => {
+  const github = {
+    ...connection,
+    providerId: "github-pat",
+    ownerPluginId: null,
+  }
+  const projection = {
+    id: "p",
+    providerRef: { kind: "integration", accountId: "a/1", authConnectionRef: connection.id },
+  } as unknown as ServiceConnection
+  const managedAt = (
+    row: AuthConnectionRow,
+    projections: ServiceConnection[] = []
+  ): string | undefined => buildConnectionViews([row], projections, [], [], [], [])[0].managedAt
+  expect(managedAt(github, [projection])).toBe("/integrations?account=a%2F1")
+  expect(managedAt(github)).toBe("/integrations")
+  expect(managedAt(connection, [projection])).toBeUndefined()
+  // A plugin cannot claim it for a provider of its own.
+  expect(managedAt({ ...github, ownerPluginId: "impostor" })).toBeUndefined()
+})

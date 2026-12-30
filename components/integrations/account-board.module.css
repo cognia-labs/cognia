@@ -1,0 +1,307 @@
+/*
+ * The account board: the account on the left, a card per token, and what each
+ * token feeds, joined by cables. `data-stacked` is set from the board's own
+ * width, because the cables are routed for the same layout.
+ */
+.board {
+  --wire: color-mix(in oklab, var(--foreground) 24%, transparent);
+  --wire-hot: color-mix(in oklab, var(--foreground) 62%, transparent);
+  --board: color-mix(in oklab, var(--foreground) 4%, var(--background));
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(10.5rem, 0.72fr) minmax(0, 2.6fr);
+  column-gap: 4.5rem;
+  align-items: center;
+  padding: 1.625rem;
+  border-radius: calc(var(--radius) * 1.6);
+  background: var(--board);
+}
+
+/* Without a shadow, only the step in tone sets a card off from the board. */
+:global(.dark) .board {
+  --board: color-mix(in oklab, var(--foreground) 1.5%, var(--background));
+}
+
+.account {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.lanes {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1.375rem;
+}
+
+.lane {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  column-gap: 3.75rem;
+  align-items: center;
+}
+
+.add {
+  width: calc((100% - 3.75rem) * 0.5283);
+}
+
+.board[data-stacked="true"] {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 1.375rem;
+  padding: 1.25rem 1rem 1.125rem;
+}
+
+.board[data-stacked="true"] .account {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 1rem;
+  align-items: center;
+}
+
+.board[data-stacked="true"] .controls {
+  grid-column: 1 / -1;
+  padding-left: 4.25rem;
+}
+
+.board[data-stacked="true"] .lanes {
+  gap: 1.125rem;
+  padding-left: 3.25rem;
+}
+
+.board[data-stacked="true"] .lane {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 0.5rem;
+}
+
+.board[data-stacked="true"] .uses {
+  padding-left: 2.125rem;
+}
+
+.board[data-stacked="true"] .unused {
+  padding-left: 0;
+}
+
+.board[data-stacked="true"] .add {
+  width: 100%;
+}
+
+/* Cables */
+.wires {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.wire {
+  fill: none;
+  stroke: var(--wire);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  transition:
+    stroke calc(300ms * var(--motion-duration-scale, 1)),
+    opacity calc(300ms * var(--motion-duration-scale, 1));
+}
+
+.wire[data-look="live"][data-hot="true"] {
+  stroke: var(--wire-hot);
+}
+
+.wire[data-look="cut"] {
+  stroke: var(--destructive);
+}
+
+.wire[data-look="idle"] {
+  opacity: 0.45;
+  stroke-dasharray: 2 5;
+}
+
+.wire[data-look="waiting"] {
+  stroke-dasharray: 5 6;
+}
+
+.wire[data-look="live"][data-draw="true"] {
+  animation: draw calc(550ms * var(--motion-duration-scale, 1)) var(--ease-ink, ease-out) backwards;
+}
+
+@keyframes draw {
+  from {
+    stroke-dasharray: 1 1;
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dasharray: 1 1;
+    stroke-dashoffset: 0;
+  }
+}
+
+.cut {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pop var(--duration-spring-pop, 600ms) var(--ease-spring-pop, ease-out) backwards;
+}
+
+.cut path {
+  fill: none;
+  stroke: var(--destructive);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+}
+
+/* One request on its way to the service and back. */
+.pulse {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--foreground);
+  offset-rotate: 0deg;
+  pointer-events: none;
+  animation: travel calc(1100ms * var(--motion-duration-scale, 1)) ease-in-out infinite;
+}
+
+@keyframes travel {
+  0% {
+    offset-distance: 100%;
+  }
+  42%,
+  58% {
+    offset-distance: 0%;
+  }
+  100% {
+    offset-distance: 100%;
+  }
+}
+
+/* Sockets sit half outside their card, where the cables end. */
+.socket {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  border: 2.5px solid var(--socket, var(--success));
+  border-radius: 50%;
+  background: var(--card);
+  transition: border-color calc(300ms * var(--motion-duration-scale, 1));
+}
+
+.inlet {
+  top: 26px;
+  left: -6px;
+}
+
+.outlet {
+  top: 26px;
+  right: -6px;
+}
+
+.board[data-stacked="true"] .outlet {
+  top: auto;
+  right: auto;
+  bottom: -6px;
+  left: 12px;
+}
+
+.consumerSocket {
+  top: 50%;
+  left: -6px;
+  width: 9px;
+  height: 9px;
+  border-width: 2px;
+  margin-top: -4.5px;
+  background: var(--board);
+}
+
+.lane[data-state="refused"] {
+  --socket: var(--input);
+}
+
+.lane[data-state="refused"] .inlet {
+  --socket: var(--destructive);
+}
+
+.lane[data-state="waiting"] {
+  --socket: var(--warning);
+}
+
+.lane[data-state="checking"],
+.lane[data-state="off"] {
+  --socket: var(--input);
+}
+
+.arrive {
+  animation: arrive calc(450ms * var(--motion-duration-scale, 1)) var(--ease-ink, ease-out);
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
+/* The rest of the wait GitHub asked for, around the picture. */
+.ring {
+  position: absolute;
+  inset: -6px;
+  width: calc(100% + 12px);
+  height: calc(100% + 12px);
+  transform: rotate(-90deg);
+}
+
+.ring circle {
+  fill: none;
+  stroke: color-mix(in oklab, var(--warning) 25%, transparent);
+  stroke-width: 2.5;
+}
+
+.ring circle + circle {
+  stroke: var(--warning);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 1s linear;
+}
+
+/* Folding content keeps its height animatable without measuring it. */
+.fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows calc(280ms * var(--motion-duration-scale, 1))
+    var(--ease-ink, ease-out);
+}
+
+.fold[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.fold > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :global(html:not([data-motion-respect="off"])) .pulse {
+    display: none;
+  }
+}
+
+:global(html.reduce-motion) .pulse,
+:global(html[data-reduce-motion="true"]) .pulse {
+  display: none;
+}

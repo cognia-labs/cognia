@@ -9,6 +9,7 @@ import type {
   ServiceConnection,
 } from "@cognia/plugin-contract/types/external-service"
 import type { PluginIntegrationDef } from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import { GITHUB_PAT_PROVIDER_ID } from "@/lib/integrations/github-account"
 import type { AuthenticationProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { getHostConnectionDriver } from "@/lib/plugin/auth/connection-manager"
 
@@ -26,6 +27,11 @@ export interface ConnectionView {
   connection: AuthConnectionRow
   providerLabel: string
   canReconnect: boolean
+  /**
+   * Where the connection is managed, when that is not where it is listed: GitHub
+   * tokens are added, replaced and removed on the Integrations page only (ADR-0287).
+   */
+  managedAt?: string
   consumers: Array<{ pluginId: string; name: string; grants: ConsumerGrantView[] }>
 }
 
@@ -45,15 +51,13 @@ export function buildConnectionViews(
       const provider = providers.find(
         (item) => item.id === connection.providerId && item.pluginId === connection.ownerPluginId
       )
-      const projectionIds = new Set(
-        projections
-          .filter(
-            (row) =>
-              row.providerRef.kind === "integration" &&
-              row.providerRef.authConnectionRef === connection.id
-          )
-          .map((row) => row.id)
+      const projected = projections.flatMap(({ id, providerRef }) =>
+        providerRef.kind === "integration" && providerRef.authConnectionRef === connection.id
+          ? [{ id, accountId: providerRef.accountId }]
+          : []
       )
+      const projectionIds = new Set(projected.map(({ id }) => id))
+      const accountId = projected[0]?.accountId
       const consumers = new Map<string, ConnectionView["consumers"][number]>()
       for (const grant of grants) {
         if (
@@ -103,6 +107,11 @@ export function buildConnectionViews(
             (provider?.pluginId === null && getHostConnectionDriver(provider.id)?.reauthorize)
           ) &&
           (connection.status === "needs-reauth" || connection.status === "provider-unavailable"),
+        ...(connection.providerId === GITHUB_PAT_PROVIDER_ID && connection.ownerPluginId === null
+          ? {
+              managedAt: `/integrations${accountId ? `?account=${encodeURIComponent(accountId)}` : ""}`,
+            }
+          : {}),
         consumers: [...consumers.values()].sort((a, b) => a.name.localeCompare(b.name)),
       }
     })

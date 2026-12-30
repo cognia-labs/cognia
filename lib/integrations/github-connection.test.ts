@@ -1,12 +1,13 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getAuthConnection } from "@/lib/db/auth-connections"
+import { reprojectIntegrationAccountsForPlugin } from "@/lib/db/integrations"
 import { getDb } from "@/lib/db/schema"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { parseGithubHost } from "@/lib/github/host"
 import { getConnectionManager } from "@/lib/plugin/auth/connection-manager"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
-import { readGithubAccess, setGithubAccess } from "./github-access"
+import { readGithubAccess, refreshGithubAccess, setGithubAccess } from "./github-access"
 import {
   connectGithubToken,
   githubTokenFormat,
@@ -23,6 +24,7 @@ import {
   installGithubHost,
   installGithubPlugin,
   scriptedGithub,
+  uninstallGithubPlugin,
 } from "./github-test-support"
 
 const own = fineGrained("own")
@@ -120,11 +122,35 @@ describe("connecting a token", () => {
     }
   )
 
-  it("leaves nothing behind when the account cannot be created", async () => {
-    installGithubPlugin()
-    const { uninstallGithubPlugin } = await import("./github-test-support")
+  it("asks GitHub nothing while the plugin does not run", async () => {
     uninstallGithubPlugin()
     await expect(connect({ token: own })).rejects.toThrow("not running")
+    expect(github.requests).toEqual([])
+    expect(await getDb().authConnections.count()).toBe(0)
+  })
+
+  it("lets the account read later when the plugin stops during the check", async () => {
+    const answer = github.fetch
+    github.fetch = async (...request) => {
+      uninstallGithubPlugin()
+      return answer(...request)
+    }
+    const { account } = await connect({ token: own })
+    expect(account).toMatchObject({ accessWhenReady: "read", health: "healthy" })
+    installGithubPlugin()
+    await reprojectIntegrationAccountsForPlugin(account.pluginId)
+    await refreshGithubAccess([account])
+    expect(await readGithubAccess(account)).toBe("read")
+  })
+
+  it("leaves nothing behind when the account cannot be created", async () => {
+    const put = jest
+      .spyOn(getDb().integrationAccounts, "put")
+      .mockRejectedValueOnce(new Error("disk full"))
+    jest.spyOn(getDb().integrationAccounts, "add").mockRejectedValueOnce(new Error("disk full"))
+    await expect(connect({ token: own })).rejects.toThrow("disk full")
+    put.mockRestore()
+    jest.restoreAllMocks()
     expect((await getDb().authConnections.toArray()).map((row) => row.status)).toEqual([
       "tombstoned",
     ])

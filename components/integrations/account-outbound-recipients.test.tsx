@@ -48,6 +48,12 @@ const account = {
   authSessionId: "s",
 }
 
+const listed = (repository: string) => ({
+  recipient: repositoryTarget(repository)! as never,
+  addedAt: 1,
+  addedBy: "local-user" as const,
+})
+
 beforeEach(() => {
   mockApiBaseUrl = undefined
   mockSetRecipients.mockReset()
@@ -58,8 +64,7 @@ beforeEach(() => {
 
 describe("IntegrationAccountOutboundRecipients", () => {
   it("says what the list covers and offers the account's known repositories", async () => {
-    render(<IntegrationAccountOutboundRecipients account={account} />)
-    expect(screen.getByText("Repositories writable unattended")).toBeInTheDocument()
+    render(<IntegrationAccountOutboundRecipients accounts={[account]} />)
     expect(screen.getByText(/Any GitHub write through this account/)).toBeInTheDocument()
     // The list holds repositories only, so no kind picker is shown.
     expect(screen.queryByRole("group", { name: "Recipient kind" })).not.toBeInTheDocument()
@@ -73,7 +78,7 @@ describe("IntegrationAccountOutboundRecipients", () => {
 
   it("puts a typed owner/repo on the account's GitHub Enterprise host", async () => {
     mockApiBaseUrl = "https://ghe.corp.io/api/v3"
-    render(<IntegrationAccountOutboundRecipients account={account} />)
+    render(<IntegrationAccountOutboundRecipients accounts={[account]} />)
     // The host resolves once the account's API root is read.
     await waitFor(() => expect(mockIntegrationApiBaseUrl).toHaveBeenCalled())
     await act(async () => {
@@ -93,16 +98,7 @@ describe("IntegrationAccountOutboundRecipients", () => {
     mockSetRecipients.mockRejectedValue(new Error("not a GitHub repository"))
     render(
       <IntegrationAccountOutboundRecipients
-        account={{
-          ...account,
-          outboundRecipients: [
-            {
-              recipient: repositoryTarget("acme/api")! as never,
-              addedAt: 1,
-              addedBy: "local-user",
-            },
-          ],
-        }}
+        accounts={[{ ...account, outboundRecipients: [listed("acme/api")] }]}
       />
     )
     expect(screen.getByText("acme/api")).toBeInTheDocument()
@@ -112,5 +108,31 @@ describe("IntegrationAccountOutboundRecipients", () => {
         "Could not save the recipient list: not a GitHub repository"
       )
     )
+  })
+
+  it("shows and saves one list for the accounts of one person", async () => {
+    render(
+      <IntegrationAccountOutboundRecipients
+        accounts={[
+          { ...account, outboundRecipients: [listed("acme/api")] },
+          {
+            ...account,
+            id: "acct_2",
+            outboundRecipients: [listed("acme/api"), listed("acme/docs")],
+          },
+        ]}
+      />
+    )
+    expect(
+      screen
+        .getAllByRole("button", { name: /^Remove / })
+        .map((item) => item.getAttribute("aria-label"))
+    ).toEqual(["Remove acme/api", "Remove acme/docs"])
+    fireEvent.click(screen.getByRole("button", { name: "Remove acme/docs" }))
+    await waitFor(() => expect(mockSetRecipients).toHaveBeenCalledTimes(2))
+    for (const [index, id] of ["acct_1", "acct_2"].entries())
+      expect(mockSetRecipients).toHaveBeenNthCalledWith(index + 1, "github-delivery", id, [
+        listed("acme/api"),
+      ])
   })
 })

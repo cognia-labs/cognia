@@ -11,7 +11,9 @@
  * person. A Bot's writes have the Bot's own list, in the Bot console.
  *
  * Only a person writes it, here; the plugin API neither shows nor takes it.
- * Saved per add and remove, like the bot-account list.
+ * Saved per add and remove, like the bot-account list. Several stored accounts
+ * can be one GitHub person: the list then shows what any of them may write to,
+ * and saving it makes it the list of all of them.
  */
 
 import { useEffect, useState } from "react"
@@ -22,6 +24,7 @@ import { OutboundRecipientsEditor } from "@/components/outbound/outbound-recipie
 import { useKnownRepositories } from "@/hooks/outbound/use-known-repositories"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { setIntegrationAccountOutboundRecipients } from "@/lib/db/integrations"
+import { outboundRecipientId } from "@/lib/policy/action-review/outbound-targets"
 import type { OutboundRecipientGrant } from "@cognia/agent-config-types/action-review"
 
 const ACCOUNT_KINDS = ["repository"] as const
@@ -37,17 +40,25 @@ async function accountWebHost(
   return githubWebHost(await integrationApiBaseUrl(account))
 }
 
+type ListedAccount = Pick<
+  IntegrationAccountRow,
+  "id" | "pluginId" | "providerId" | "authSessionId" | "outboundRecipients"
+>
+
 export function IntegrationAccountOutboundRecipients({
-  account,
+  accounts,
 }: {
-  account: Pick<
-    IntegrationAccountRow,
-    "id" | "pluginId" | "providerId" | "authSessionId" | "outboundRecipients"
-  >
+  accounts: readonly ListedAccount[]
 }) {
   const t = useTranslations("outboundRecipients")
+  const [account] = accounts
   const known = useKnownRepositories(account.id)
   const [host, setHost] = useState<string>()
+  const listed = new Map(
+    accounts.flatMap(({ outboundRecipients = [] }) =>
+      outboundRecipients.map((grant) => [outboundRecipientId(grant.recipient), grant] as const)
+    )
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -65,7 +76,8 @@ export function IntegrationAccountOutboundRecipients({
 
   const save = async (next: OutboundRecipientGrant[]): Promise<boolean> => {
     try {
-      await setIntegrationAccountOutboundRecipients(account.pluginId, account.id, next)
+      for (const { pluginId, id } of accounts)
+        await setIntegrationAccountOutboundRecipients(pluginId, id, next)
       toast.success(t("saved"))
       return true
     } catch (error) {
@@ -78,13 +90,12 @@ export function IntegrationAccountOutboundRecipients({
 
   return (
     <div
-      className="space-y-2 border-t pt-2"
+      className="mt-1.5 space-y-2.5"
       data-testid={`integration-account-outbound-recipients-${account.id}`}
     >
-      <p className="text-xs font-medium">{t("integrationAccount.title")}</p>
-      <p className="text-xs text-muted-foreground">{t("integrationAccount.description")}</p>
+      <p>{t("integrationAccount.description")}</p>
       <OutboundRecipientsEditor
-        value={account.outboundRecipients ?? []}
+        value={[...listed.values()]}
         onSave={save}
         kinds={ACCOUNT_KINDS}
         knownConversations={[]}

@@ -90,9 +90,6 @@
     "components/eval/eval-lab-workspace.tsx": {
       "bareAccountId": 8
     },
-    "components/integrations/integrations-hub.tsx": {
-      "bareAccountId": 3
-    },
     "components/logging/diagnostics-workspace.tsx": {
       "bareAccountId": 2
     },

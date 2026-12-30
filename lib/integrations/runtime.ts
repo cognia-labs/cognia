@@ -6,16 +6,19 @@ import { sweepAccessTeardowns } from "@/lib/external-services/access-teardown"
 import { installExternalSyncRuntime } from "@/lib/external-services/sync/runtime"
 import { syncExternalSyncRenewalSchedule } from "@/lib/external-services/sync/renewal"
 import { createDiagnostic } from "@cognia/diagnostics"
-import { pruneIntegrationRetention } from "@/lib/db/integrations"
+import { publishGithubCredentialClaims } from "@/lib/credentials/github-credential-claims"
+import { provideGithubBackupAccounts } from "@/lib/data/destinations/config"
+import { onIntegrationAccountsReprojected, pruneIntegrationRetention } from "@/lib/db/integrations"
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
 import { drainIntegrationActionJobs } from "./action-runner"
 import { installIntegrationIngressRuntime } from "./ingress-client"
-import { upgradeGithubAccounts } from "./github-account-upgrade"
-import { publishGithubCredentialClaims } from "./github-credential-claims"
+import { onIntegrationPluginReady, upgradeGithubAccounts } from "./github-account-upgrade"
+import { openGithubBackupAccount } from "./github-backup"
 import { registerGithubIntegrationAuthProviders } from "./github-auth"
 import { reconcileGithubAppDeliveries } from "./github-delivery-recovery"
 import { finishGithubWebhookChanges } from "./github-webhook"
 import { recoverIntegrationEventProjections } from "./events"
+import { listRegisteredIntegrationEntries } from "./registry"
 import { startLarkHostAuth } from "@/lib/auth-providers/feishu/host-auth"
 import { startGoogleHostAuth } from "@/lib/auth-providers/google/host-auth"
 
@@ -80,7 +83,12 @@ export async function startIntegrationRuntime(): Promise<() => void> {
     startGoogleHostAuth(),
     installIntegrationIngressRuntime(),
     installExternalSyncRuntime(),
+    provideGithubBackupAccounts(openGithubBackupAccount),
+    onIntegrationAccountsReprojected(onIntegrationPluginReady),
   ]
+  // Plugins that were quicker than this.
+  for (const pluginId of new Set(listRegisteredIntegrationEntries().map((entry) => entry.pluginId)))
+    void onIntegrationPluginReady(pluginId)
   const run = (stage: RuntimeStage, task: () => Promise<unknown>) =>
     task().catch((error) => reportRuntimeFailure(stage, error))
   const every = (intervalMs: number, stage: RuntimeStage, task: () => Promise<unknown>) => {

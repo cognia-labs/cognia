@@ -41,4 +41,5 @@ export {
   useVisibilityAwareInterval,
   type VisibilityAwareIntervalOptions,
 } from "./use-visibility-aware-interval"
+export { useReturnFocus } from "./use-return-focus"
 export { useLiveQueryState, type LiveQueryState } from "./use-live-query-state"

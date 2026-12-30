@@ -1,66 +1,117 @@
 /**
- * What stops when an account is switched off.
+ * What uses an account, and so what stops with it.
  *
- * An account feeds everything that listens to it. A subscription feeds only
- * the inbox conversation it names: workflows and Bots listen to the account,
- * so switching a subscription off leaves them running.
+ * Workflows and Bots listen to the account itself. A subscription feeds only
+ * the inbox conversation it names, so switching one off leaves them running.
  */
 
-import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { bindingsForInstalledBot } from "@/lib/bot/events/dispatch"
 import { onBoundAccount } from "@/lib/bot/events/router"
 import { botNotRunnableReason, resolveInstalledBot } from "@/lib/bot/installed-bot"
+import { getBackupDestinationsSettings } from "@/lib/data/destinations/config"
 import { listBotInstallations } from "@/lib/db/bot-installations"
+import { listCapabilityGrants, listServiceConnections } from "@/lib/db/external-services"
+import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { listIntegrationSubscriptions } from "@/lib/db/integrations"
+import { listIssueProjects } from "@/lib/db/issue-projects"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { readDeployedTriggerDefinitions } from "@/lib/workflow/runtime/trigger-subscriptions"
+import { GITHUB_PLUGIN_ID } from "./github-account"
+import { githubReadAccountsFor } from "./github-read-credential"
 import { subscriptionBlock } from "./subscription-state"
 
-export interface IntegrationAccountConsumers {
-  /** Subscriptions in use that open or continue an inbox conversation. */
-  inbox: number
-  /** Published workflows an event of this account can start. */
-  workflows: number
-  /** Running Bots that listen to this account. */
-  bots: number
+export interface IntegrationAccountUse {
+  kind: "plugin" | "bot" | "workflow" | "inbox" | "issues" | "backup"
+  /** The same consumer has the same id, whichever stored account it was found through. */
+  id: string
+  /** The consumer's own name. Absent where there is only one of its kind. */
+  name?: string
+  /** `owner/name` of the repositories it is set up for, as far as its settings say. */
+  repositories: string[]
 }
 
-type AccountRef = Pick<IntegrationAccount, "id" | "pluginId" | "integrationId">
+export type UsedAccount = Pick<
+  IntegrationAccountRow,
+  "id" | "pluginId" | "integrationId" | "providerId" | "authSessionId" | "installation"
+>
 
-export async function countIntegrationAccountConsumers(
-  account: AccountRef
-): Promise<IntegrationAccountConsumers> {
-  const [inbox, workflows, bots] = await Promise.all([
-    countInboxSubscriptions(account),
-    countWorkflows(account),
-    countBots(account),
+const REPOSITORY = /^[^/\s]+\/[^/\s]+$/
+const repositories = (...values: unknown[]): string[] => [
+  ...new Set(
+    values.filter((value): value is string => typeof value === "string" && REPOSITORY.test(value))
+  ),
+]
+
+/** Everything set up to work through this account, in the order the page shows it. */
+export async function listIntegrationAccountUses(
+  account: UsedAccount
+): Promise<IntegrationAccountUse[]> {
+  const uses = await Promise.all([
+    plugins(account),
+    bots(account),
+    workflows(account),
+    inbox(account),
+    issues(account),
+    backup(account),
   ])
-  return { inbox, workflows, bots }
+  return uses.flat()
 }
 
-async function countInboxSubscriptions(account: AccountRef): Promise<number> {
-  const subscriptions = await listIntegrationSubscriptions(account.pluginId, account.id)
-  return subscriptions.filter(
-    (subscription) => subscription.inboxProjectionId && !subscriptionBlock(subscription, undefined)
-  ).length
+/** The plugin that owns the account and the ones a person let use it. */
+async function plugins(account: UsedAccount): Promise<IntegrationAccountUse[]> {
+  const projections = (await listServiceConnections({ pluginId: account.pluginId })).filter(
+    ({ providerRef }) => providerRef.kind === "integration" && providerRef.accountId === account.id
+  )
+  const grants = await Promise.all(projections.map(({ id }) => listCapabilityGrants(id)))
+  const ids = new Set(
+    grants.flat().flatMap(({ consumerPluginId }) => (consumerPluginId ? [consumerPluginId] : []))
+  )
+  // GitHub's own integration only passes the account on to the others.
+  if (account.pluginId === GITHUB_PLUGIN_ID) ids.delete(GITHUB_PLUGIN_ID)
+  else ids.add(account.pluginId)
+  return [...ids].sort().map((id) => ({ kind: "plugin", id, repositories: [] }))
 }
 
-async function countWorkflows(account: AccountRef): Promise<number> {
+async function inbox(account: UsedAccount): Promise<IntegrationAccountUse[]> {
+  const subscriptions = (await listIntegrationSubscriptions(account.pluginId, account.id)).filter(
+    (subscription) => subscription.inboxProjectionId && !subscriptionBlock(subscription, account)
+  )
+  if (!subscriptions.length) return []
+  return [
+    {
+      kind: "inbox",
+      id: "inbox",
+      repositories: repositories(...subscriptions.map(({ resourceId }) => resourceId)),
+    },
+  ]
+}
+
+async function workflows(account: UsedAccount): Promise<IntegrationAccountUse[]> {
   const deployed = await readDeployedTriggerDefinitions()
-  return deployed.filter(
-    ({ definition }) =>
-      !definition.isTemplate &&
-      !definition.isBuiltIn &&
-      definition.nodes.some(
-        (node) =>
-          node.type === "trigger.integration.event" &&
-          !node.data.disabled &&
-          takesEventsOf(node.data.params as Record<string, unknown> | undefined, account)
-      )
-  ).length
+  return deployed.flatMap(({ workflowId, definition }) => {
+    if (definition.isTemplate || definition.isBuiltIn) return []
+    const listening = definition.nodes.filter(
+      (node) =>
+        node.type === "trigger.integration.event" &&
+        !node.data.disabled &&
+        takesEventsOf(node.data.params as Record<string, unknown> | undefined, account)
+    )
+    if (!listening.length) return []
+    return [
+      {
+        kind: "workflow" as const,
+        id: workflowId,
+        name: definition.name,
+        repositories: repositories(
+          ...listening.map((node) => (node.data.params as Record<string, unknown>)?.resourceId)
+        ),
+      },
+    ]
+  })
 }
 
 /** An empty field on the trigger means "any", as it does when an event arrives. */
-function takesEventsOf(params: Record<string, unknown> = {}, account: AccountRef): boolean {
+function takesEventsOf(params: Record<string, unknown> = {}, account: UsedAccount): boolean {
   const accepts = (wanted: unknown, actual: string) => !wanted || wanted === actual
   return (
     accepts(params.pluginId, account.pluginId) &&
@@ -69,12 +120,15 @@ function takesEventsOf(params: Record<string, unknown> = {}, account: AccountRef
   )
 }
 
-async function countBots(account: AccountRef): Promise<number> {
-  let bots = 0
+async function bots(account: UsedAccount): Promise<IntegrationAccountUse[]> {
+  const uses: IntegrationAccountUse[] = []
   for (const installation of await listBotInstallations({ status: "enabled" })) {
     const resolved = await resolveInstalledBot(installation)
     // A Bot whose plugin is still loading cannot say what it listens to yet.
     if (!resolved || botNotRunnableReason(installation, resolved)) continue
+    const bound = Object.values(installation.credentialBindings).some(
+      (binding) => binding.integrationAccountId === account.id
+    )
     const listens = bindingsForInstalledBot(resolved).some(
       (binding) =>
         binding.trigger.kind === "event" &&
@@ -85,7 +139,46 @@ async function countBots(account: AccountRef): Promise<number> {
           integrationAccountId: account.id,
         })
     )
-    if (listens) bots += 1
+    if (!bound && !listens) continue
+    uses.push({
+      kind: "bot",
+      id: installation.id,
+      name: resolved.definition.name,
+      repositories: repositories(installation.config.repository),
+    })
   }
-  return bots
+  return uses
+}
+
+const isGithub = (account: UsedAccount) =>
+  account.providerId === "github-pat" || account.providerId === "github-app"
+
+/** Bound repositories whose issues are read with this account rather than another one. */
+async function issues(account: UsedAccount): Promise<IntegrationAccountUse[]> {
+  if (!isGithub(account)) return []
+  const bound = repositories(
+    ...(await listIssueProjects({})).flatMap(({ resources }) =>
+      resources.map((resource) => resource.kind === "github-repo" && resource.repoFullName)
+    )
+  )
+  const read: string[] = []
+  for (const repository of bound) {
+    const [reader] = await githubReadAccountsFor(repository, undefined, undefined, {
+      localAuthorization: LOCAL_PERSON_RUN,
+    })
+    if (reader?.id === account.id) read.push(repository)
+  }
+  return read.length ? [{ kind: "issues", id: "issues", repositories: read }] : []
+}
+
+async function backup(account: UsedAccount): Promise<IntegrationAccountUse[]> {
+  const { github } = await getBackupDestinationsSettings()
+  if (
+    !github?.enabled ||
+    github.credential?.kind !== "auth-session" ||
+    github.credential.providerId !== account.providerId ||
+    github.credential.sessionId !== account.authSessionId
+  )
+    return []
+  return [{ kind: "backup", id: "backup", repositories: repositories(github.repo) }]
 }

@@ -47,7 +47,7 @@ export class GithubPausedError extends Error {
 
 /** An account from an earlier version whose token GitHub has not confirmed yet. */
 export class GithubAccountUnverified extends Error {
-  constructor(readonly accountId: string) {
+  constructor(readonly integrationAccountId: string) {
     super("This GitHub account has not been checked yet; sign in to it again")
     this.name = "GithubAccountUnverified"
   }
@@ -200,6 +200,18 @@ export function githubRequestOwner(url: string, apiBaseUrl: string): string | un
   return new Set(owners).size === 1 ? owners[0] : undefined
 }
 
+/** A document that cannot be read may change something as well. */
+function mayMutate(body: unknown): boolean {
+  try {
+    const { query } = JSON.parse(String(body)) as { query?: unknown }
+    if (typeof query !== "string") return true
+    const text = /"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|#.*/g
+    return /\bmutation\b/.test(query.replace(text, ""))
+  } catch {
+    return true
+  }
+}
+
 export function githubRequestTarget(
   url: string,
   init: { method?: string; body?: unknown },
@@ -209,11 +221,9 @@ export function githubRequestTarget(
 ): GithubTarget {
   const method = (init.method ?? "GET").toUpperCase()
   // GraphQL reads are POST requests too.
-  const query =
-    method === "POST" && /\/graphql$/.test(new URL(url).pathname) && typeof init.body === "string"
-      ? init.body
-      : undefined
-  const reads = READS.has(method) || (query !== undefined && !/"\s*mutation\b/.test(query))
+  const reads =
+    READS.has(method) ||
+    (method === "POST" && /\/graphql$/.test(new URL(url).pathname) && !mayMutate(init.body))
   const named = githubRequestOwner(url, host.apiBaseUrl) ?? owner
   return { access: reads ? "read" : "write", ...(named ? { owner: named } : {}) }
 }
@@ -283,10 +293,7 @@ export function githubRefusalAnswer(error: unknown): GithubRefusalAnswer | undef
 export function createGithubOctokitFetch(
   ...[account, authority, options]: Parameters<typeof createGithubAccountFetch>
 ): typeof globalThis.fetch {
-  const send = createGithubAccountFetch(account, authority, {
-    ...options,
-    fetch: options.fetch ?? ((input, init) => globalThis.fetch(input, init)),
-  })
+  const send = createGithubAccountFetch(account, authority, options)
   return async (input, init) => {
     try {
       return await send(

@@ -8,8 +8,7 @@
   "duplicate": "Already on the list.",
   "empty": "No one is listed. A send with nobody watching asks first.",
   "integrationAccount": {
-    "description": "Any GitHub write through this account with nobody watching, from a workflow, a plugin or a scheduled run, may reach these repositories. A write to any other repository waits for a person to approve it.",
-    "title": "Repositories writable unattended"
+    "description": "Any GitHub write through this account with nobody watching, from a workflow, a plugin or a scheduled run, may reach these repositories. A write to any other repository waits for a person to approve it."
   },
   "invalid": {
     "conversation": "That is not a conversation key. It looks like platform:bot:chat.",

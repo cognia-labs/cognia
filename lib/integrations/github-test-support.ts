@@ -11,7 +11,10 @@ import {
   registerExternalServices,
   unregisterExternalServicesByPlugin,
 } from "@/lib/external-services/catalog"
+import type { AuthConnectionKey, AuthConnectionRow } from "@/lib/db/auth-connections"
+import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { setHostAuthBackend, type HostAuthBackend } from "@/lib/plugin/auth/connection-credentials"
+import { groupIntegrationAccounts, type IntegrationAccountGroup } from "./account-groups"
 import { registerGithubIntegrationAuthProviders } from "./github-auth"
 import { __resetIntegrationRegistryForTesting, registerIntegrationDefinitions } from "./registry"
 
@@ -68,8 +71,14 @@ export const classic = (name: string) => `ghp_${name.padEnd(24, "0")}`
 
 const noSetup = async () => {}
 
+/**
+ * One for the whole test file: the connection manager lives as long as the
+ * database and keeps the store it was made with.
+ */
+const stores = new Map<string, Map<string, string>>()
+
 export function installGithubHost() {
-  const stores = new Map<string, Map<string, string>>()
+  for (const secrets of stores.values()) secrets.clear()
   const secretsOf = (namespace: string) => {
     const known = stores.get(namespace) ?? new Map<string, string>()
     stores.set(namespace, known)
@@ -191,4 +200,66 @@ export function installGithubPlugin(options: GithubPluginOptions = {}): void {
 export function uninstallGithubPlugin(): void {
   __resetIntegrationRegistryForTesting()
   unregisterExternalServicesByPlugin("github-delivery")
+}
+
+/** A stored account as the pages read it, without a database. */
+export const accountRow = (
+  id: string,
+  patch: Partial<IntegrationAccountRow> = {}
+): IntegrationAccountRow =>
+  ({
+    id,
+    pluginId: "github-delivery",
+    integrationId: "github",
+    providerId: "github-pat",
+    authSessionId: id,
+    remoteAccountId: "1",
+    label: id,
+    enabled: true,
+    health: "healthy",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    ...patch,
+  }) as IntegrationAccountRow
+
+export const tokenRow = (
+  id: string,
+  reach: AuthConnectionKey["reach"],
+  patch: Partial<AuthConnectionKey> = {}
+): AuthConnectionKey => ({
+  id,
+  reach,
+  status: "valid",
+  revision: 1,
+  addedAt: 1,
+  checkedAt: 1,
+  ...patch,
+})
+
+export const connectionRow = (
+  id: string,
+  keys: AuthConnectionKey[] | undefined,
+  patch: Partial<AuthConnectionRow> = {}
+) =>
+  ({
+    id,
+    issuer: "https://github.com",
+    principalId: "42",
+    accountLabel: "octo",
+    keys,
+    ...patch,
+  }) as unknown as AuthConnectionRow
+
+/** One GitHub person with these tokens, the way the page groups the stored rows. */
+export function personWith(
+  keys: AuthConnectionKey[],
+  {
+    account,
+    connection,
+  }: { account?: Partial<IntegrationAccountRow>; connection?: Partial<AuthConnectionRow> } = {}
+): IntegrationAccountGroup {
+  return groupIntegrationAccounts(
+    [accountRow("a1", { label: "octo", connectionId: "c1", ...account })],
+    [connectionRow("c1", keys, connection)]
+  )[0]
 }

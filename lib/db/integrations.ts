@@ -120,9 +120,20 @@ async function projectIntegrationAccount(account: IntegrationAccount): Promise<v
   }
 }
 
+const reprojectionListeners = new Set<(pluginId: string) => Promise<void>>()
+
+/** Runs after a plugin's accounts were projected for the operations it has now. */
+export function onIntegrationAccountsReprojected(
+  listener: (pluginId: string) => Promise<void>
+): () => void {
+  reprojectionListeners.add(listener)
+  return () => void reprojectionListeners.delete(listener)
+}
+
 export async function reprojectIntegrationAccountsForPlugin(pluginId: string): Promise<number> {
   const accounts = await getDb().integrationAccounts.where("pluginId").equals(pluginId).toArray()
   await Promise.all(accounts.map(projectIntegrationAccount))
+  for (const listener of reprojectionListeners) await listener(pluginId)
   return accounts.length
 }
 
@@ -294,7 +305,12 @@ export async function bindIntegrationAccountConnection(
   moved: Partial<
     Pick<
       IntegrationAccountRow,
-      "authSessionId" | "remoteAccountId" | "label" | "connectionKeyId" | "accessWhenReady"
+      | "authSessionId"
+      | "providerOwnerPluginId"
+      | "remoteAccountId"
+      | "label"
+      | "connectionKeyId"
+      | "accessWhenReady"
     >
   > & { connectionRevision?: number } = {}
 ): Promise<IntegrationAccountRow> {
