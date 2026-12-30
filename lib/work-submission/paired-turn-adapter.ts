@@ -269,15 +269,10 @@ async function ownerSpendingLimitReason(
   // The conversation's pinned provider login (ADR-0028), not the local profile.
   const providerAccountId = session?.accountId
   const options = payload.options as SendOptions | undefined
-  const provider = options?.provider
-  const model = options?.model
   const gate = await import("@/lib/usage/cost-budget-gate")
-  const usesApiKeyAuth = gate.isApiKeyAuth(options)
   const scope = {
-    ...(provider ? { providerId: provider } : {}),
-    ...(model ? { modelId: model } : {}),
+    ...(options ? gate.budgetInputOf(options) : {}),
     ...(providerAccountId ? { providerAccountId } : {}),
-    ...(usesApiKeyAuth ? { usesApiKeyAuth: true } : {}),
     ...(projectId ? { projectId } : {}),
   }
   if (deps.isCostBudgetExhausted) {

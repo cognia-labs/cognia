@@ -8,10 +8,10 @@ import {
   prepareRouterFusionSend,
 } from "@/lib/router-fusion/gate/chat-send"
 import {
+  budgetInputOf,
   budgetRejectionCode,
   enforceCostBudget,
   enforceOfficialQuotaProtection,
-  isApiKeyAuth,
   isCostBudgetConfigured,
 } from "@/lib/usage/cost-budget-gate"
 import { useSettingsStore } from "@/stores/settings"
@@ -160,11 +160,8 @@ export function createStoredChatDispatch(
     // no run left once Router + Fusion is off or faulted, so the ceiling
     // applies to it too — the same late check the chat controller makes.
     if ((deps.isCostBudgetConfigured ?? isCostBudgetConfigured)()) {
-      const usesApiKeyAuth = isApiKeyAuth(sendOptions)
       const gateInput = {
-        ...(sendOptions.provider ? { providerId: sendOptions.provider } : {}),
-        ...(sendOptions.model ? { modelId: sendOptions.model } : {}),
-        ...(usesApiKeyAuth ? { usesApiKeyAuth: true } : {}),
+        ...budgetInputOf(sendOptions),
         ...(context.projectId ? { projectId: context.projectId } : {}),
         runId: row.runId,
         sessionId: row.sessionId,

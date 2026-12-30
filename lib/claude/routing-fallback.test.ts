@@ -5,6 +5,7 @@ import { attemptFailureOf, sessionEndError } from "@/lib/ai/routing/attempt-fail
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import { useInFlightStore } from "@/stores/settings/in-flight-store"
+import { __resetCostBudgetGateForTesting } from "@/lib/usage/cost-budget-gate"
 import { attemptRoutingFallback as attemptFallback } from "./routing-fallback"
 import type { SendOptions } from "@cognia/agent-config-types"
 
@@ -61,6 +62,28 @@ jest.mock("@/lib/router-fusion/gate/chat-send", () => ({
   rerouteRouterFusionSend: (...args: unknown[]) => rerouteRouterFusionSendMock(...args),
   abortRouterFusionSend: (...args: unknown[]) => abortRouterFusionSendMock(...args),
 }))
+
+// What was spent, and what a person answers when a limit is reached.
+const spendMock = jest.fn()
+const approveMock = jest.fn()
+jest.mock("@/lib/usage/cost-budget-runtime", () => ({
+  ...jest.requireActual("@/lib/usage/cost-budget-runtime"),
+  readCostBudgetSpend: (...args: unknown[]) => spendMock(...args),
+  notifyCostBudgetThreshold: async () => undefined,
+  requestCostBudgetOverride: (...args: unknown[]) => approveMock(...args),
+  requestUncheckedBudgetApproval: (...args: unknown[]) => approveMock(...args),
+}))
+jest.mock("@/lib/usage/cost-budget-gate", () => {
+  const actual = jest.requireActual("@/lib/usage/cost-budget-gate")
+  return {
+    ...actual,
+    enforceCostBudget: (input: object) =>
+      actual.enforceCostBudget({
+        ...input,
+        loadSettings: async () => useSettingsStore.getState().settings,
+      }),
+  }
+})
 
 type Pair = { providerId: string; modelId: string }
 
@@ -437,6 +460,113 @@ describe("attemptRoutingFallback", () => {
     expect(result).toBe(false)
     expect(useChatStore.getState().lastSendBySession.s1?.attemptIndex).toBe(1)
     expect(useInFlightStore.getState().bySession?.s1).toBeUndefined()
+  })
+})
+
+describe("attemptRoutingFallback — the next provider's own spending limit", () => {
+  const chain = [
+    { providerId: "openai", modelId: "gpt-4o-mini" },
+    { providerId: "anthropic", modelId: "claude-haiku-4-5" },
+    { providerId: "google", modelId: "gemini-flash" },
+  ]
+  const limit = (costBudget: Record<string, unknown>) => {
+    const { settings } = useSettingsStore.getState()
+    useSettingsStore.setState({ settings: { ...settings, costBudget } as never })
+  }
+  const sentTo = () => sendPromptMock.mock.calls.map((call) => (call[2] as SendOptions).provider)
+
+  beforeEach(() => {
+    __resetCostBudgetGateForTesting()
+    sendPromptMock.mockReset().mockResolvedValue(undefined)
+    dispatchDiagnosticMock.mockClear()
+    getSessionMock.mockReset().mockResolvedValue({ id: "s1", projectId: "p1" })
+    abortRouterFusionSendMock.mockClear()
+    approveMock.mockReset().mockResolvedValue({ approved: false, scopeKey: "" })
+    spendMock.mockReset().mockResolvedValue({
+      dayUsd: 10,
+      monthUsd: 10,
+      byProviderDayUsd: { anthropic: 10, google: 10 },
+    })
+    useChatStore.getState().clear()
+    setRoutingEnabled(true)
+    seedCache("s1", chain)
+  })
+
+  it("passes over a provider at its limit without asking, at the cost of no attempt", async () => {
+    limit({ perProviderDailyUsd: { anthropic: 10 } })
+    expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(true)
+    expect(sentTo()).toEqual(["google"])
+    expect(approveMock).not.toHaveBeenCalled()
+    expect(useChatStore.getState().lastSendBySession.s1?.attemptIndex).toBe(1)
+  })
+
+  it("sends nothing when everyone left is over and the person says no", async () => {
+    limit({ perProviderDailyUsd: { anthropic: 10, google: 10 } })
+    expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(false)
+    expect(sentTo()).toEqual([])
+    expect(approveMock).toHaveBeenCalledTimes(1)
+    // The failed turn still stands where it was.
+    expect(useChatStore.getState().lastSendBySession.s1?.options.provider).toBe("openai")
+  })
+
+  it("asks once, about the first of them, and goes there on a yes", async () => {
+    approveMock.mockResolvedValue({ approved: true, scopeKey: "" })
+    limit({ perProviderDailyUsd: { anthropic: 10, google: 10 } })
+    expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(true)
+    expect(approveMock).toHaveBeenCalledTimes(1)
+    expect(approveMock.mock.calls[0][0]).toMatchObject({ target: "anthropic" })
+    expect(sentTo()).toEqual(["anthropic"])
+    // The next failure goes on after the provider that was approved.
+    expect(useChatStore.getState().lastSendBySession.s1).toMatchObject({
+      attemptIndex: 1,
+      attemptCursor: { positions: { main: 1 } },
+    })
+  })
+
+  it("checks the limits of the turn's project", async () => {
+    limit({ perProjectDailyUsd: { p1: 5 } })
+    spendMock.mockResolvedValue({ dayUsd: 5, monthUsd: 5, byProjectDayUsd: { p1: 5 } })
+    expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(false)
+    expect(sentTo()).toEqual([])
+  })
+
+  it("asks once when the spend cannot be read", async () => {
+    limit({ dailyUsd: 100 })
+    spendMock.mockRejectedValue(new Error("no dexie"))
+    expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(false)
+    expect(approveMock).toHaveBeenCalledTimes(1)
+    expect(sentTo()).toEqual([])
+  })
+
+  it("does not send an approved fallback of a turn that ended meanwhile", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    limit({ perProviderDailyUsd: { anthropic: 10, google: 10 } })
+    approveMock.mockImplementation(async () => {
+      useChatStore.getState().clearLastSend("s1")
+      return { approved: true, scopeKey: "" }
+    })
+    expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(false)
+    expect(sentTo()).toEqual([])
+    warn.mockRestore()
+  })
+
+  it("leaves a ledgered fallback to the budget of its own run", async () => {
+    limit({ perProviderDailyUsd: { anthropic: 10 } })
+    seedCache("s1", chain)
+    const entry = useChatStore.getState().lastSendBySession.s1!
+    useChatStore.getState().setLastSend("s1", {
+      ...entry,
+      options: { ...entry.options, routerFusion: { runId: "rf-1" } } as unknown as SendOptions,
+    })
+    rerouteRouterFusionSendMock
+      .mockReset()
+      .mockImplementation(async (input: { options: SendOptions }) => ({
+        kind: "send",
+        options: { ...input.options, routerFusion: { runId: "rf-2" } },
+      }))
+    expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(true)
+    expect(sentTo()).toEqual(["anthropic"])
+    expect(spendMock).not.toHaveBeenCalled()
   })
 })
 

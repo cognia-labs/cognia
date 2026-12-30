@@ -14,12 +14,14 @@ import { createDiagnostic } from "@cognia/diagnostics"
 import {
   fallbackReasonOf,
   RoutingAttemptController,
+  type RoutingAttemptCursor,
 } from "@cognia/provider-routing/routing-attempt-controller"
 import type { RouteCandidate } from "@cognia/provider-types/auto-router"
 import type { ProviderErrorClass } from "@cognia/provider-types/error-class"
 
 import { closeSession, sendPrompt } from "@/lib/ai/agent/execution/sidecar-client"
 import { builtinEngineOf } from "@/lib/ai/agent/runtime-catalog/types"
+import { resolveAccountId } from "@/lib/ai/agent/execution/account-environment"
 import { attemptFailureOf } from "@/lib/ai/routing/attempt-failure"
 import { routingAttemptPolicy, staysOnBilling } from "@/lib/ai/routing/attempt-policy"
 import { prepareRoutedAttempt } from "@/lib/ai/routing/prepare-attempt"
@@ -37,6 +39,12 @@ import {
   rerouteRouterFusionSend,
 } from "@/lib/router-fusion/gate/chat-send"
 import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
+import {
+  budgetInputOf,
+  enforceCostBudget,
+  enforceOfficialQuotaProtection,
+  isCostBudgetConfigured,
+} from "@/lib/usage/cost-budget-gate"
 import { useChatStore, type LastSendCacheEntry } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import { useInFlightStore } from "@/stores/settings/in-flight-store"
@@ -73,32 +81,73 @@ export async function attemptRoutingFallback(
     committed: cached.routingCommitted,
   })
   const failed = controller.current()
+  const send = async (attempt: PlannedFallback, ask: boolean): Promise<boolean> => {
+    const options = await prepareFallback(sessionId, cached, attempt.candidate, turn, ask)
+    const next = { providerId: options.provider!, modelId: options.model! }
+    const leavesPlan = failed && policy.startsBilling?.(next, failed)
+    const entry: LastSendCacheEntry = {
+      startedAt: Date.now(),
+      content: cached.content,
+      options,
+      attemptIndex: attempt.fallbacksSent,
+      attemptCursor: attempt.cursor,
+      // An addressed turn stays addressed: the seal still names the route the
+      // user typed.
+      ...(cached.routeStamp ? { routeStamp: cached.routeStamp } : {}),
+      requestedProviderId: cached.requestedProviderId ?? cached.options.provider,
+      requestedModelId: cached.requestedModelId ?? cached.options.model,
+      fallbackReason: fallbackReasonOf(errorClass),
+    }
+    return sendFallback(sessionId, entry, leavesPlan ? failed.providerId : undefined)
+  }
+  let overLimit: PlannedFallback | undefined
   for (let candidate = controller.fail(errorClass); candidate; candidate = controller.skip()) {
+    const attempt: PlannedFallback = {
+      candidate,
+      fallbacksSent: controller.fallbacksSent,
+      cursor: controller.snapshot(),
+    }
     try {
-      const options = await prepareFallback(sessionId, cached, candidate, turn)
-      const next = { providerId: options.provider!, modelId: options.model! }
-      const leavesPlan = failed && policy.startsBilling?.(next, failed)
-      const entry: LastSendCacheEntry = {
-        startedAt: Date.now(),
-        content: cached.content,
-        options,
-        attemptIndex: controller.fallbacksSent,
-        attemptCursor: controller.snapshot(),
-        // An addressed turn stays addressed: the seal still names the route the
-        // user typed.
-        ...(cached.routeStamp ? { routeStamp: cached.routeStamp } : {}),
-        requestedProviderId: cached.requestedProviderId ?? cached.options.provider,
-        requestedModelId: cached.requestedModelId ?? cached.options.model,
-        fallbackReason: fallbackReasonOf(errorClass),
-      }
-      return await sendFallback(sessionId, entry, leavesPlan ? failed.providerId : undefined)
+      return await send(attempt, false)
     } catch (error) {
+      if (error instanceof OverLimitError) {
+        if (error.approvable) overLimit ??= attempt
+        continue
+      }
       console.warn("routing fallback could not be sent", error)
       if (attemptFailureOf(error).kind !== "unsent") return false
     }
   }
+  // Everyone left is over a spending limit. One question, about the first of them.
+  if (overLimit) {
+    try {
+      return await send(overLimit, true)
+    } catch (error) {
+      if (!(error instanceof OverLimitError)) {
+        console.warn("routing fallback could not be sent", error)
+      }
+      return false
+    }
+  }
   if (failed && policy.keptOnPlan?.()) announceKeptPlan(failed.providerId, sessionId)
   return false
+}
+
+/** A candidate and where the turn stands in its lists when it is that candidate's go. */
+interface PlannedFallback {
+  candidate: RouteCandidate
+  fallbacksSent: number
+  cursor: RoutingAttemptCursor
+}
+
+/** The candidate's own spending limit or plan quota does not let the turn go to it. */
+class OverLimitError extends Error {
+  override readonly name = "OverLimitError"
+
+  /** `approvable`: a person may let it through, which a plan's quota protection never asks. */
+  constructor(readonly approvable: boolean) {
+    super("The fallback is over its spending limit.")
+  }
 }
 
 /**
@@ -118,7 +167,9 @@ async function prepareFallback(
   sessionId: string,
   { options: previous }: LastSendCacheEntry,
   candidate: RouteCandidate,
-  turn: CredentialTurn
+  turn: CredentialTurn,
+  /** Whether a person is asked when the candidate is over a spending limit. */
+  ask: boolean
 ): Promise<SendOptions> {
   const settings = useSettingsStore.getState().settings!
   let options = await prepareRoutedAttempt({
@@ -146,6 +197,27 @@ async function prepareFallback(
       )
     }
     options = rerouted.options
+  }
+  // What the first attempt was allowed to spend says nothing about this one:
+  // another provider has its own limits, and an approval covers one request.
+  if (isCostBudgetConfigured()) {
+    const accountId = resolveAccountId(options.provider!, turn.session, turn.character, settings)
+    const input = {
+      ...budgetInputOf(options),
+      ...(accountId ? { providerAccountId: accountId } : {}),
+      ...(turn.session?.projectId ? { projectId: turn.session.projectId } : {}),
+      ...(options.turnId ? { runId: options.turnId } : {}),
+      sessionId,
+      ask,
+    }
+    // A ledgered run holds the budget itself (ADR-0188 D35).
+    const budget = options.routerFusion
+      ? await enforceOfficialQuotaProtection(input)
+      : await enforceCostBudget(input)
+    if (!budget.allowed) {
+      await abortRouterFusionSend(sessionId, options, "The fallback is over its limit.")
+      throw new OverLimitError(!budget.quotaProtection?.blocked)
+    }
   }
   // All of this took time and Router + Fusion may have picked another
   // provider: a plugin can be gone, and the user can have moved on.

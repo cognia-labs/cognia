@@ -283,11 +283,11 @@ import { isTauri } from "@/lib/tauri"
 import { isRemoteHostActive } from "@/lib/tauri/transport-routing"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import {
+  budgetInputOf,
   budgetRejectionCode,
   budgetRejectionMeta,
   enforceCostBudget,
   enforceOfficialQuotaProtection,
-  isApiKeyAuth,
   isCostBudgetConfigured,
 } from "@/lib/usage/cost-budget-gate"
 import {
@@ -3614,17 +3614,14 @@ async function sendChatTurn(
     routedExternalAgentId ??
     undefined
   const boundAccountId = captureConfig?.subscriptionAccountId ?? session?.accountId ?? undefined
-  const usesApiKeyAuth = isApiKeyAuth(sendOptions)
-  const budgetGateInput = {
-    ...(sendOptions.provider ? { providerId: sendOptions.provider } : {}),
+  const budgetScope = {
     ...(externalAgentPreset ? { externalAgentPreset } : {}),
-    ...(sendOptions.model ? { modelId: sendOptions.model } : {}),
     ...(boundAccountId ? { providerAccountId: boundAccountId } : {}),
-    ...(usesApiKeyAuth ? { usesApiKeyAuth: true } : {}),
     ...(session?.projectId ? { projectId: session.projectId } : {}),
     runId: executionRunId,
     sessionId,
   }
+  const budgetGateInput = { ...budgetInputOf(sendOptions), ...budgetScope }
   const budgetDecision = isCostBudgetConfigured()
     ? sendOptions.routerFusion
       ? await enforceOfficialQuotaProtection(budgetGateInput)
@@ -4783,16 +4780,9 @@ async function sendChatTurn(
       // The run faulted and the turn takes the original path — including
       // the cost ceiling it skipped above.
       if (wasBooked && !sendOptions.routerFusion && isCostBudgetConfigured()) {
-        const lateUsesApiKeyAuth = isApiKeyAuth(sendOptions)
         const lateBudget = await enforceCostBudget({
-          ...(sendOptions.provider ? { providerId: sendOptions.provider } : {}),
-          ...(externalAgentPreset ? { externalAgentPreset } : {}),
-          ...(sendOptions.model ? { modelId: sendOptions.model } : {}),
-          ...(boundAccountId ? { providerAccountId: boundAccountId } : {}),
-          ...(lateUsesApiKeyAuth ? { usesApiKeyAuth: true } : {}),
-          ...(session?.projectId ? { projectId: session.projectId } : {}),
-          runId: executionRunId,
-          sessionId,
+          ...budgetInputOf(sendOptions),
+          ...budgetScope,
         })
         if (!lateBudget.allowed) {
           const rejectionCode = budgetRejectionCode(lateBudget)
