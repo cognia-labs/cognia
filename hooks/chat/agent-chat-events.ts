@@ -184,7 +184,6 @@ import {
   goalJudgeClientWarned,
   renderGoalExitCard,
   renderLoopExitCard,
-  runMemoryTasks,
   runUtilityModelTasks,
   scheduleGoalContinuation,
   scheduleLoopContinuation,
@@ -228,6 +227,23 @@ async function settleChatTranscript(
   })
   if (!settled && messages) {
     await persistMessages(sessionId, messages, options)
+  }
+}
+
+/**
+ * End a turn's transcript, then its run: whatever a finished run sets off reads
+ * the transcript, and must find the whole reply there.
+ */
+async function endChatTurn(
+  sessionId: string,
+  terminalMessages: UIMessage[] | undefined,
+  end: { outcome: "completed" | "failed" | "cancelled"; errorCode?: string; detail?: string },
+  options?: MessagePersistOptions
+): Promise<void> {
+  try {
+    await settleChatTranscript(sessionId, terminalMessages, end.outcome, end.errorCode, options)
+  } finally {
+    await finishDirectChatExecutionRun(sessionId, end.outcome, Date.now(), end.detail)
   }
 }
 
@@ -705,12 +721,10 @@ export async function handleEvent(
           })
         }
         chat.clearLastSend(sid)
-        await finishDirectChatExecutionRun(sid, "failed", Date.now(), "Sidecar exited")
-        await settleChatTranscript(
+        await endChatTurn(
           sid,
           terminalMessages,
-          "failed",
-          "sidecar_exit",
+          { outcome: "failed", errorCode: "sidecar_exit", detail: "Sidecar exited" },
           terminalWriteOptions
         )
       }
@@ -925,12 +939,10 @@ export async function handleEvent(
               })
             }
             useChatStore.getState().clearLastSend(evt.sessionId)
-            await finishDirectChatExecutionRun(evt.sessionId, "failed", Date.now(), evt.error)
-            await settleChatTranscript(
+            await endChatTurn(
               evt.sessionId,
               terminalMessages,
-              "failed",
-              "turn_error",
+              { outcome: "failed", errorCode: "turn_error", detail: evt.error },
               writeOptions
             )
           }
@@ -974,17 +986,14 @@ export async function handleEvent(
           }
           finishBehaviorTurn(evt.sessionId)
           useChatStore.getState().clearLastSend(evt.sessionId)
-          await finishDirectChatExecutionRun(
-            evt.sessionId,
-            unfinished.outcome,
-            Date.now(),
-            unfinished.reason
-          )
-          await settleChatTranscript(
+          await endChatTurn(
             evt.sessionId,
             terminalMessages,
-            unfinished.outcome,
-            unfinished.reason,
+            {
+              outcome: unfinished.outcome,
+              errorCode: unfinished.reason,
+              detail: unfinished.reason,
+            },
             writeOptions
           )
         } else {
@@ -1004,14 +1013,7 @@ export async function handleEvent(
             })
           }
           useChatStore.getState().clearLastSend(evt.sessionId)
-          await finishDirectChatExecutionRun(evt.sessionId, "completed")
-          await settleChatTranscript(
-            evt.sessionId,
-            terminalMessages,
-            "completed",
-            undefined,
-            writeOptions
-          )
+          await endChatTurn(evt.sessionId, terminalMessages, { outcome: "completed" }, writeOptions)
           const settleKey = attachedSettleKey(evt.sessionId, evt.turnId)
           if (!settledAttachedByResult.delete(settleKey)) {
             const finalAssistant = terminalMessages?.findLast((m) => m.role === "assistant")
@@ -1059,12 +1061,10 @@ export async function handleEvent(
         messagesMirrorRef.current.delete(evt.sessionId)
         const outcome = evt.error ? "failed" : (unfinished?.outcome ?? "completed")
         const detail = evt.error ?? unfinished?.reason
-        await finishDirectChatExecutionRun(evt.sessionId, outcome, Date.now(), detail)
-        await settleChatTranscript(
+        await endChatTurn(
           evt.sessionId,
           terminalMessages,
-          outcome,
-          evt.error ? "turn_error" : unfinished?.reason,
+          { outcome, errorCode: evt.error ? "turn_error" : unfinished?.reason, detail },
           writeOptions
         )
         const settleKey = attachedSettleKey(evt.sessionId, evt.turnId)
@@ -2492,8 +2492,6 @@ export async function handleEvent(
         // timeline-minimap label. Fire-and-forget so it never blocks the
         // per-session event queue.
         runUtilityModelTasks(sessionId, nextMessages)
-        // Long-term memory: extract + consolidate durable facts from this turn.
-        runMemoryTasks(sessionId, nextMessages)
 
         // ── ADR-0019: drive the self-driving `/goal` loop forward ───────────
         // Runs once the turn truly sealed and no tool approval is pending.

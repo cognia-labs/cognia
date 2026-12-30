@@ -49,6 +49,7 @@ export default defineHostModule({
     "lib/memory/runtime/note-memories-used.ts",
     "lib/memory/write/remember-fact.ts",
   ],
+  tables: ["learningProgress"],
   prompts: () => import("./prompts"),
   // A paired client's encrypted memories mirror: the pull, and the host-side
   // reader that encrypts each row under the shared memory DEK.
@@ -56,6 +57,8 @@ export default defineHostModule({
   // Retiring a deleted twin's memories, for the twin module.
   provides: [
     { port: "memory-namespaces", load: () => import("./namespaces-port") },
+    // Told by the run kernel when a turn ends, so it can be learned from.
+    { port: "turn-memory", load: () => import("./turn-memory-port") },
     // Memory as a retrieval domain: a workflow step's search, ranked by memory
     // itself, and its vector collection rebuilt on a retrieval profile change.
     { port: "retrieval-domain", load: () => import("./retrieval-domain") },

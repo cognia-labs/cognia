@@ -979,22 +979,7 @@ export class RoomRunner {
       // Long-term memory write parity with direct chat. Only on clean completion.
       const finalMessages =
         sinks.messages.read(sessionId) ?? (await deps.db.listMessages(sessionId))
-      const lastAssistant = [...finalMessages].reverse().find((m) => m.role === "assistant")
-      if (roomSettings.memory) {
-        void deps.ai.runTurnMemory(sessionId, {
-          userText,
-          assistantText: lastAssistant ? textFromParts(lastAssistant.parts) : "",
-          assistantMessageId: lastAssistant?.id,
-          transcript: finalMessages.map((m) => ({
-            id: m.id,
-            role: m.role,
-            // The memory extractor must not credit the user with material the
-            // composer attached to their turn.
-            text: textFromParts(stripPromptPreambleFromParts(m.parts)),
-            parts: m.parts,
-          })),
-        })
-      }
+      void deps.ai.runTurnMemory(sessionId, { learn: roomSettings.memory })
 
       // Conversation-title upgrade, parity with direct chat.
       const settings = sinks.settings.read()

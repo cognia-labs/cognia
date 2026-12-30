@@ -1,22 +1,19 @@
 /**
- * Idle memory maintenance — episodic distillation + capacity eviction.
+ * Memory maintenance: episodic distillation, then capacity and idle eviction.
  *
- * There is no explicit "session ended" event, so maintenance is triggered on an
- * idle tick after a turn completes (a good proxy) and guarded to run at most
- * once per session per app run. The pure core (`runMemoryMaintenance`) is
- * dependency-injected; `scheduleMemoryMaintenance` wires the real backends and
- * schedules the work off the hot path.
+ * Runs once a conversation has been quiet for a while (`enqueueTurnMemory`
+ * queues it, `job-worker` runs it), because an episode is only complete when
+ * nobody is adding to it. Pure: every backend is injected.
  */
 
-import type { ChatSession, AppSettings } from "@cognia/agent-config-types"
 import type {
   MemoryConfig,
-  MemoryContaminationState,
   MemoryProvenance,
   MemoryScope,
 } from "@cognia/plugin-contract/types/memory/memory"
 import {
   runEpisodicDistill,
+  type DistillMessage,
   type RunEpisodicDistillDeps,
 } from "@/lib/memory/write/run-episodic-distill"
 import { evictOverflow, expireStale, type DecayDeps } from "@cognia/memory/lifecycle"
@@ -24,7 +21,8 @@ import type { ConsolidationOp } from "@cognia/memory/write"
 import { retentionParamsFor } from "@/lib/memory/lifecycle/lifecycle-sweep"
 
 export interface MemoryMaintenanceInput {
-  transcript: { role: string; text: string }[]
+  /** What was said since the last time. Empty when only decay is left to do. */
+  transcript: readonly DistillMessage[]
   scope: MemoryScope
   characterId?: string
   projectId?: string
@@ -32,7 +30,6 @@ export interface MemoryMaintenanceInput {
   branch?: string
   pathPattern?: string
   provenance: MemoryProvenance
-  contaminationState?: MemoryContaminationState
   source?: { sessionId?: string }
   config: MemoryConfig
   /** Clock injection for `expireStale` (tests); defaults to `Date.now()`. */
@@ -50,10 +47,12 @@ export interface MemoryDecayRecord {
 export interface MemoryMaintenanceDeps {
   distillDeps: RunEpisodicDistillDeps
   decayDeps: DecayDeps
-  recordDistillation?: (
-    input: MemoryMaintenanceInput,
-    operations: ConsolidationOp[]
-  ) => Promise<void>
+  recordDistillation?: (operations: ConsolidationOp[]) => Promise<void>
+  /**
+   * The transcript is done with. Called before decay, so a decay that fails and
+   * is retried does not distill the same conversation again.
+   */
+  markDistilled?: () => Promise<void>
   /**
    * Audit what decay removed. Without this, eviction and idle-expiry are
    * invisible: `deps.invalidate` writes no audit event, so a user who set
@@ -62,11 +61,14 @@ export interface MemoryMaintenanceDeps {
   recordDecay?: (record: MemoryDecayRecord) => Promise<void>
 }
 
-/** Pure core: distill the session's episodes, then evict scope overflow. */
+/**
+ * Distill the conversation's episodes, then evict scope overflow. Returns what
+ * the episodes changed.
+ */
 export async function runMemoryMaintenance(
   input: MemoryMaintenanceInput,
   deps: MemoryMaintenanceDeps
-): Promise<void> {
+): Promise<ConsolidationOp[]> {
   const result = await runEpisodicDistill(
     {
       transcript: input.transcript,
@@ -82,7 +84,8 @@ export async function runMemoryMaintenance(
     },
     deps.distillDeps
   )
-  await deps.recordDistillation?.(input, result.applied)
+  await deps.recordDistillation?.(result.applied)
+  await deps.markDistilled?.()
   // Global-scope memories are persisted with `characterId: undefined` (see
   // `Memory.characterId` — "Set iff scope === character"). The decay queries
   // filter rows by characterId, so passing a session's characterId while the
@@ -133,145 +136,5 @@ export async function runMemoryMaintenance(
       sessionId: input.source?.sessionId,
     })
   }
-}
-
-function onIdle(fn: () => void): void {
-  const g = globalThis as { requestIdleCallback?: (cb: () => void) => void }
-  if (typeof g.requestIdleCallback === "function") g.requestIdleCallback(fn)
-  else setTimeout(fn, 0)
-}
-
-export interface ScheduleMemoryMaintenanceParams {
-  sessionId: string
-  session: ChatSession | null | undefined
-  appSettings: AppSettings | null | undefined
-  /**
-   * `id` pins the durable job checkpoint; see `./transcript-window`.
-   *
-   * `parts` is carried for the project-mining flush below: the salience gate
-   * reads it to tell a window where a local tool actually RAN from one that only
-   * talked about running it, and without it that structural signal never fires.
-   * (Timestamps are not needed here — this path only queues jobs; the worker
-   * reads real `createdAt`s from Dexie when it mines.)
-   */
-  transcript: { id?: string; role: string; text: string; parts?: readonly unknown[] }[]
-  provenance: MemoryProvenance
-  contaminationState?: MemoryContaminationState
-  config: MemoryConfig
-  /** Resolved agent namespace; Twin sessions use `twin:<twinId>`. */
-  agentId?: string
-  /** Min assistant turns before a session is worth distilling. Default 2. */
-  minAssistantTurns?: number
-}
-
-/**
- * Fire-and-forget: schedule one maintenance pass for a session on the next idle
- * tick. No-ops if memory is off, the session was already distilled this run, or
- * the conversation is too short. Never throws.
- */
-export function scheduleMemoryMaintenance(params: ScheduleMemoryMaintenanceParams): void {
-  const { config, sessionId } = params
-  // The cold-memory pass (compaction / dedup) acts on memories already stored,
-  // so it does not depend on whether this chat may learn — only on memory being
-  // on and one of its opt-in passes being enabled. The idle tick after a turn is
-  // just the clock that queues it (at most once a day).
-  if (
-    config.enabled &&
-    !config.temporary &&
-    (config.compactColdEpisodic || config.dedupColdClusters)
-  ) {
-    void import("./enqueue-reconcile")
-      .then(({ enqueueDailyLifecycleSweep }) => enqueueDailyLifecycleSweep())
-      .catch(() => undefined)
-  }
-  const canLearnFromSession =
-    params.session?.memoryLearn !== undefined ? params.session.memoryLearn : config.learnFromChats
-  if (!config.enabled || !canLearnFromSession || config.temporary) return
-  if (params.provenance === "inbound") return
-
-  const minTurns = params.minAssistantTurns ?? 2
-  const assistantTurns = params.transcript.filter((m) => m.role === "assistant").length
-  if (assistantTurns < minTurns) return
-
-  void (async () => {
-    // Piggyback the day-bucketed vector drift sweep on the same idle tick —
-    // the worker loop drains it; at most one sweep per day.
-    const { enqueueDailyVectorReconcile, enqueueDailyClaimRevalidation } =
-      await import("./enqueue-reconcile")
-    void enqueueDailyVectorReconcile()
-    // Backstop for the claim re-check. The targeted trigger fires on deletion;
-    // this catches whatever a crash lost between the two.
-    if (config.mineProjectContext) void enqueueDailyClaimRevalidation()
-
-    // The conversation has gone idle, so the trailing mining window is now
-    // closed — this is the one place it gets queued. The live turn path
-    // deliberately skips it (see `project-mining-enqueue`), so without this
-    // flush a short session would never be mined at all.
-    if (config.mineProjectContext && params.session?.projectId) {
-      const { enqueueProjectMiningJobs } = await import("@/lib/memory/write/project-mining-enqueue")
-      await enqueueProjectMiningJobs({
-        sessionId,
-        projectId: params.session.projectId,
-        transcript: params.transcript
-          .filter((entry): entry is (typeof params.transcript)[number] & { id: string } =>
-            Boolean(entry.id)
-          )
-          .map((entry) => ({
-            id: entry.id,
-            role: entry.role,
-            text: entry.text,
-            parts: entry.parts,
-          })),
-        transcriptRevision: params.session.transcriptRevision,
-        scope: "workspace",
-        characterId: params.session.characterId,
-        provenance: params.provenance,
-        includeTrailing: true,
-      }).catch(() => undefined)
-    }
-
-    // Advance any history backfill the user started for this workspace. The
-    // idle tick is the right driver for the same reason it flushes the trailing
-    // window: it is the moment the app has spare capacity, and the run's lease
-    // decides which open window actually does the step.
-    if (config.mineProjectContext && params.session?.projectId) {
-      const { tickWorkspaceBackfill } = await import("@/lib/memory/backfill/backfill-service")
-      void tickWorkspaceBackfill(params.session.projectId).catch(() => undefined)
-    }
-
-    const { enqueueMemoryJob } = await import("@/lib/db/memory-governance")
-    const { buildJobCheckpoint, transcriptJobIdentity } = await import("./transcript-window")
-    const checkpoint = buildJobCheckpoint(params.transcript, params.session?.transcriptRevision)
-    const identity = `${sessionId}:${transcriptJobIdentity(
-      checkpoint,
-      `${params.transcript.length}`
-    )}`
-    const job = await enqueueMemoryJob(
-      {
-        dedupeKey: `session-distill:${identity}`,
-        kind: "session-distill",
-        checkpoint,
-        sessionId,
-        projectId: params.session?.projectId,
-        characterId: params.session?.characterId,
-        agentId: config.scopeDefault === "agent" ? params.agentId : undefined,
-        scope: config.scopeDefault,
-        provenance: params.provenance,
-        evidenceIds: [],
-      },
-      { reuseCompleted: true }
-    )
-    // Enqueue only. This used to claim the job it had just queued and run the
-    // distillation inline, which meant the worker's own `session-distill`
-    // handler was dead code except after a crash, and the inline run held a
-    // lease it never renewed. The idle callback now just asks the shared drain
-    // to pick the job up early.
-    void job
-    onIdle(() => {
-      void (async () => {
-        const { drainMemoryJobsAfterTurn } = await import("./job-worker")
-        await drainMemoryJobsAfterTurn().catch(() => undefined)
-      })()
-    })
-  })().catch(() => undefined)
+  return result.applied
 }

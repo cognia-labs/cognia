@@ -399,7 +399,7 @@ describe("storeMemoryCore", () => {
       memoryId: "mem_known",
       sessionId: "s1",
       contaminationState: "clean",
-      evidence: { kind: "manual", sourceId: "msg1" },
+      evidence: [{ kind: "manual", sourceId: "msg1" }],
     })
     expect(mockUpdateMemory).not.toHaveBeenCalled()
     expect(mockAppendAudit).not.toHaveBeenCalled()
@@ -418,7 +418,7 @@ describe("storeMemoryCore", () => {
       memoryId: "mem_known",
       sessionId: undefined,
       contaminationState: "external-context",
-      evidence: { kind: "external", sourceId: "com.example.notes" },
+      evidence: [{ kind: "external", sourceId: "com.example.notes" }],
     })
   })
 
@@ -429,7 +429,7 @@ describe("storeMemoryCore", () => {
     await storeMemoryCore({ text: "already known", provenance: "system" })
     expect(mockRecordCorroboration).toHaveBeenCalledWith(
       expect.objectContaining({
-        evidence: { kind: "manual", sourceId: "manual:mem_known" },
+        evidence: [{ kind: "manual", sourceId: "manual:mem_known" }],
       })
     )
   })

@@ -569,15 +569,17 @@ async function applyStoreMemory(
             memoryId: id,
             sessionId: input.source?.sessionId,
             contaminationState: input.provenance === "external" ? "external-context" : "clean",
-            evidence: {
-              kind: input.provenance === "external" ? "external" : "manual",
-              sourceId:
-                input.source?.messageId ??
-                input.source?.sessionId ??
-                input.attribution?.pluginId ??
-                input.attribution?.channel ??
-                `manual:${id}`,
-            },
+            evidence: [
+              {
+                kind: input.provenance === "external" ? "external" : "manual",
+                sourceId:
+                  input.source?.messageId ??
+                  input.source?.sessionId ??
+                  input.attribution?.pluginId ??
+                  input.attribution?.channel ??
+                  `manual:${id}`,
+              },
+            ],
           })
         }
       })

@@ -351,11 +351,6 @@ jest.mock("@/lib/chat/sdk-message-adapter", () => ({
   mergeWebSearchSourcesIntoLastAssistant: jest.fn((msgs: unknown) => msgs),
 }))
 
-const runTurnMemoryMock = jest.fn().mockResolvedValue(undefined)
-jest.mock("@/lib/memory/run-turn-memory", () => ({
-  runTurnMemory: (...args: unknown[]) => runTurnMemoryMock(...args),
-}))
-
 const applySdkSubagentBridgeMock = jest.fn()
 jest.mock("@/lib/chat/sdk-subagent-bridge", () => ({
   applySdkSubagentBridge: (...args: unknown[]) => applySdkSubagentBridgeMock(...args),
@@ -1351,7 +1346,6 @@ beforeEach(async () => {
   runStandaloneTurnMock.mockReset().mockResolvedValue(undefined)
   runVscodeChatTurnMock.mockReset().mockResolvedValue(undefined)
   gateWorkbenchProviderPayloadMock.mockClear()
-  runTurnMemoryMock.mockReset().mockResolvedValue(undefined)
   releaseSkillLoadContextMock.mockClear()
   closeSessionIpcMock.mockReset().mockResolvedValue(undefined)
   approveToolMock.mockReset().mockResolvedValue(undefined)
@@ -9220,20 +9214,6 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
     expect(chatTurnPerformanceMock.endFinalPersistence).toHaveBeenCalledWith("sess-1")
     expect(chatTurnPerformanceMock.finish).toHaveBeenCalledWith("sess-1", "completed")
     expect(releaseSkillLoadContextMock).toHaveBeenCalledWith("sess-1")
-  })
-
-  it("passes the sealed assistant message id to long-term memory extraction", async () => {
-    const { result } = renderHook(() => useAgentChat())
-    await flush()
-    await act(async () => {
-      await result.current.send("remember this")
-    })
-    await driveTurnComplete()
-
-    expect(runTurnMemoryMock).toHaveBeenCalledWith(
-      "sess-1",
-      expect.objectContaining({ assistantMessageId: "a1" })
-    )
   })
 
   it("send pauses an active goal on a fresh user message", async () => {

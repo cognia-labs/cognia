@@ -237,19 +237,15 @@ describe("extractProjectClaims", () => {
     expect(out[0]?.supportRole).toBe("assistant")
   })
 
-  it.each([
-    null,
-    { claims: null },
-    { claims: {} },
-    {
-      claims: [
-        claim({ text: null }),
-        claim({ observedAtMessageId: null }),
-        claim({ evidence: null }),
-      ],
-    },
-  ])("rejects invalid claim envelopes without throwing: %j", async (payload) => {
-    expect(await extractProjectClaims({ messages: WINDOW }, clientReturning(payload))).toEqual([])
+  it("drops claims with a missing text, anchor or citation", async () => {
+    const claims = [
+      claim({ text: null }),
+      claim({ observedAtMessageId: null }),
+      claim({ evidence: null }),
+    ]
+    expect(await extractProjectClaims({ messages: WINDOW }, clientReturning({ claims }))).toEqual(
+      []
+    )
   })
 
   it("preserves supported user and tool roles", async () => {
@@ -260,7 +256,7 @@ describe("extractProjectClaims", () => {
     expect(out.map((item) => item.supportRole)).toEqual(["user", "tool"])
   })
 
-  it("lets background callers retry provider failures without retrying invalid JSON", async () => {
+  it("tells an unreachable model and an unreadable answer from a window with nothing in it", async () => {
     const failure = new Error("temporarily unavailable")
     await expect(
       extractProjectClaims(
@@ -269,16 +265,16 @@ describe("extractProjectClaims", () => {
           complete: jest.fn(async () => {
             throw failure
           }),
-        },
-        { propagateErrors: true }
+        }
       )
-    ).rejects.toBe(failure)
+    ).rejects.toMatchObject({ code: "extraction_provider_failed", cause: failure })
+    for (const answer of ["not json", "null", '{"claims":null}', '{"claims":{}}']) {
+      await expect(
+        extractProjectClaims({ messages: WINDOW }, { complete: jest.fn(async () => answer) })
+      ).rejects.toMatchObject({ code: "extraction_parse_failed" })
+    }
     await expect(
-      extractProjectClaims(
-        { messages: WINDOW },
-        { complete: jest.fn(async () => "not json") },
-        { propagateErrors: true }
-      )
+      extractProjectClaims({ messages: WINDOW }, clientReturning({ claims: [] }))
     ).resolves.toEqual([])
   })
 
@@ -318,26 +314,6 @@ describe("extractProjectClaims", () => {
       pathHint: "src-tauri",
       branchScoped: true,
     })
-  })
-
-  it("returns [] on an LLM failure rather than throwing", async () => {
-    const out = await extractProjectClaims(
-      { messages: WINDOW },
-      {
-        complete: jest.fn(async () => {
-          throw new Error("model down")
-        }),
-      }
-    )
-    expect(out).toEqual([])
-  })
-
-  it("returns [] on unparsable output", async () => {
-    const out = await extractProjectClaims(
-      { messages: WINDOW },
-      { complete: jest.fn(async () => "not json") }
-    )
-    expect(out).toEqual([])
   })
 
   it("does not call the model for an empty window", async () => {

@@ -6,6 +6,7 @@ import { markBootCapabilityReady } from "@/lib/boot/capabilities"
 import { ProjectKnowledgeWorkerInitializer } from "@/components/shell/project-kb-worker-initializer"
 import { TwinWorkerInitializer } from "@/components/twin/twin-worker-initializer"
 import { ExternalAgentInitializer } from "./external-agent-initializer"
+import { InboundMaterializationInitializer } from "./inbound-materialization-initializer"
 import { MemoryJobWorkerInitializer } from "./memory-job-worker-initializer"
 import { ModuleRuntimeHost } from "./module-runtime-host"
 import { CloudIdentityInitializer } from "./cloud-identity-initializer"
@@ -24,6 +25,7 @@ export function KnowledgeAgentBootInitializers() {
           install (`lib/ocr/module.ts`). */}
       <ModuleRuntimeHost boot="knowledge-agents" />
       <MemoryJobWorkerInitializer />
+      <InboundMaterializationInitializer />
       <TwinWorkerInitializer />
       <ProjectKnowledgeWorkerInitializer />
       <TemplatePlatformInitializer />

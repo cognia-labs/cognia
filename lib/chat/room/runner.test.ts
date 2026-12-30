@@ -1066,17 +1066,14 @@ describe("memory in a room", () => {
     const w = createWorld()
     await w.runner.send("remember this", { sessionId: ROOM })
     expect(w.tryBuildMemoryDeps).toHaveBeenCalled()
-    expect(w.runTurnMemory).toHaveBeenCalledWith(
-      ROOM,
-      expect.objectContaining({ userText: "remember this", assistantText: "Bee says hi" })
-    )
+    expect(w.runTurnMemory).toHaveBeenCalledWith(ROOM, { learn: true })
   })
 
   it("never builds the read deps nor distils when the room switched memory off", async () => {
     const w = createWorld({ session: { roomSettings: { memory: false } } })
     await w.runner.send("remember this", { sessionId: ROOM })
     expect(w.tryBuildMemoryDeps).not.toHaveBeenCalled()
-    expect(w.runTurnMemory).not.toHaveBeenCalled()
+    expect(w.runTurnMemory).toHaveBeenCalledWith(ROOM, { learn: false })
   })
 })
 

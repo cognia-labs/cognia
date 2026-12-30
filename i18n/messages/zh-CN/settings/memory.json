@@ -218,7 +218,7 @@
       "discard": "暂不",
       "estimate": "{sessions} 段对话，约 {calls} 次模型调用，输入约 {tokens, number} 个 token。",
       "estimateCaveat": "这是一个双向的估算：部分窗口在到达模型前就会被跳过，而工具输出较长的对话会高于平均值。",
-      "failedDescription": "上次历史回填未完整成功（已检查 {scanned, number} / {total, number} 段对话，学到 {claims} 条事实）。请检查模型配置后重试。",
+      "failedDescription": "上次历史回填未完整成功（已检查 {scanned, number} / {total, number} 段对话，学到 {claims} 条事实）。请检查模型配置，再补完剩余部分，已成功的不会重跑。",
       "retry": "重新估算",
       "noWorkspace": "打开一个工作区后才能回填其历史。",
       "pause": "暂停",
@@ -228,7 +228,19 @@
       "proposeFailed": "未能估算工作量",
       "resume": "继续",
       "resumeFailed": "未能继续回填",
-      "title": "回填本工作区的历史"
+      "title": "回填本工作区的历史",
+      "coverage": "{learnable, plural, =0 {这里的对话都不允许学习，没有可回填的内容。} other {{total, number} 段对话中有 {learnable, number} 段允许学习，其余按记忆设置跳过。}}",
+      "finishRest": "补完剩余部分",
+      "finishedDescription": "上次回填检查了 {scanned, number} 段对话，学到 {claims, number} 条事实。",
+      "outcome": {
+        "learned": "{count, number} 段学到或再次确认了内容",
+        "nothing": "{count, number} 段没有值得保留的内容",
+        "denied": "{count, number} 段不允许学习",
+        "outdated": "{count, number} 段在读取前已改动",
+        "failed": "{count, number} 段失败",
+        "excluded": "{count, number} 段对话按记忆设置跳过",
+        "unreadable": "{count, number} 段对话无法读取"
+      }
     },
     "budget": {
       "description": "只借用个人召回没有花掉的部分，因此单轮召回总量不会超过 {max} 个 token。",

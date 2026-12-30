@@ -1,4 +1,4 @@
-import { projectMiningRunIdOf } from "./job-worker"
+import { projectMiningRunIdOf } from "./process-project-mining"
 
 describe("recovering the backfill run from a mining job's dedupe key", () => {
   it("finds the run id a backfill stamped into the key", () => {

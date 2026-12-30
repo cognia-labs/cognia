@@ -1,11 +1,12 @@
 /**
- * Episodic distillation — runs once per session at an idle moment (NOT per
- * turn: a mid-conversation turn has no complete "episode"). Summarizes the
- * whole transcript into 0–3 episodic memories (notable decisions / outcomes)
- * and feeds them through the SAME consolidator as everything else.
+ * Episodic distillation — runs once a conversation has gone quiet (NOT per
+ * turn: a mid-conversation turn has no complete "episode"). Summarizes what
+ * was said since the last time into 0–3 episodic memories (notable decisions /
+ * outcomes) and feeds them through the SAME consolidator as everything else.
  *
- * Reuses the shared `LlmClient` + `extractJson`. Dependency-injected; the
- * orchestrator is fail-open. Connector-inbound sessions are excluded.
+ * An empty result means there was nothing notable. A model that could not be
+ * reached or answered in another format is an error the job retries: read as
+ * "nothing", it would lose the conversation for good.
  */
 
 import { extractJson, type LlmClient } from "@/lib/twin/distill/llm"
@@ -14,7 +15,12 @@ import type {
   MemoryProvenance,
   MemoryScope,
 } from "@cognia/plugin-contract/types/memory/memory"
-import type { ConsolidateInput, ConsolidationOp, MemoryCandidate } from "@cognia/memory/write"
+import {
+  MemoryExtractionError,
+  type ConsolidateInput,
+  type ConsolidationOp,
+  type MemoryCandidate,
+} from "@cognia/memory/write"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
@@ -31,13 +37,13 @@ export const EPISODIC_DISTILL_SYSTEM_PROMPT = definePrompt({
   operation: "replace-template",
   scopes: ["account"],
   activation: "next-operation",
-  // The reply is parsed as JSON; a reply that is not JSON yields no memories.
+  // The reply is parsed as JSON; a reply that is not JSON fails the attempt.
   risk: "protocol",
   hosts: ["app"],
   maxChars: 4_000,
   requiredFragments: ["JSON"],
   outputContract:
-    "Sent as the system prompt of the idle-time episodic distill; the reply is parsed as JSON and a parse failure distills nothing.",
+    "Sent as the system prompt of the idle-time episodic distill; the reply is parsed as JSON and a parse failure fails the attempt, which is retried.",
   consumers: ["lib/memory/write/run-episodic-distill.ts"],
   defaultBody:
     "You distill a finished conversation into a few EPISODIC memories — discrete " +
@@ -47,7 +53,8 @@ export const EPISODIC_DISTILL_SYSTEM_PROMPT = definePrompt({
 
 /**
  * The distill request around the transcript. `{{conversation}}` is the
- * already-redacted transcript, one `role: text` line per message.
+ * already-redacted transcript, one `[number] role: text` line per message.
+ * Messages an earlier distill covered come first, as `[earlier] role: text`.
  */
 export const EPISODIC_DISTILL_REQUEST_PROMPT = definePrompt({
   id: "knowledge.memory.episodic-distill.request",
@@ -63,7 +70,7 @@ export const EPISODIC_DISTILL_REQUEST_PROMPT = definePrompt({
   variables: [{ name: "conversation", required: true, maxChars: 1_000_000 }],
   requiredFragments: ['"episodes"', '"text"', '"importance"'],
   outputContract:
-    'One JSON object {"episodes": [{"text", "importance"}]}; empty texts are dropped, importance is rounded and clamped to 1–10 (default 5), and every text passes the PII gate before consolidation.',
+    'One JSON object {"episodes": [{"text", "importance", "from"}]}; empty texts are dropped, importance is rounded and clamped to 1–10 (default 5), "from" (optional) lists the numbers of the messages it is drawn from, and every text passes the PII gate before consolidation.',
   consumers: ["lib/memory/write/run-episodic-distill.ts"],
   defaultBody: [
     `Conversation:\n{{conversation}}`,
@@ -71,54 +78,88 @@ export const EPISODIC_DISTILL_REQUEST_PROMPT = definePrompt({
     `Distill 0–3 episodic memories. Skip anything trivial; return {"episodes":[]}`,
     `if nothing notable. Each: a single self-contained sentence in the user's`,
     `language, importance 1–10.`,
-    `Return JSON: {"episodes":[{"text","importance"}]}.`,
+    `Return JSON: {"episodes":[{"text","importance","from"}]}, where "from" lists`,
+    `the numbers of the messages it is drawn from. Lines marked [earlier] only`,
+    `explain the rest; distill nothing from them.`,
   ].join("\n"),
 })
 
 interface RawEpisodes {
-  episodes?: Array<{ text?: unknown; importance?: unknown }>
+  episodes?: Array<{ text?: unknown; importance?: unknown; from?: unknown } | null>
 }
 
-async function buildPrompt(transcript: { role: string; text: string }[]): Promise<string> {
-  const conversation = transcript.map((m) => `${m.role}: ${m.text}`).join("\n")
+/** One message of the stretch being distilled. `id` is what an episode cites. */
+export interface DistillMessage {
+  id: string
+  role: string
+  text: string
+  /** Covered by an earlier distill, and here only to explain what follows. */
+  earlier?: boolean
+}
+
+const toDistill = (transcript: readonly DistillMessage[]) =>
+  transcript.filter((message) => !message.earlier)
+
+async function buildPrompt(transcript: readonly DistillMessage[]): Promise<string> {
+  let number = 0
+  const conversation = transcript
+    .map(({ earlier, role, text }) => `[${earlier ? "earlier" : ++number}] ${role}: ${text}`)
+    .join("\n")
   return (await resolvePromptAsync(EPISODIC_DISTILL_REQUEST_PROMPT, { values: { conversation } }))
     .text
 }
 
-/** Pure LLM step: transcript → episodic candidates. Returns [] on failure. */
+/** The messages an episode says it comes from; all of them when it names none that exist. */
+function citedMessageIds(from: unknown, transcript: readonly DistillMessage[]): string[] {
+  const cited = (Array.isArray(from) ? from : []).flatMap((number) => {
+    const message = transcript[Number(number) - 1]
+    return message ? [message.id] : []
+  })
+  return cited.length > 0 ? [...new Set(cited)] : transcript.map((message) => message.id)
+}
+
+/** The model step: a stretch of conversation → episodic candidates. */
 export async function distillEpisodes(
-  transcript: { role: string; text: string }[],
+  transcript: readonly DistillMessage[],
   client: LlmClient
 ): Promise<MemoryCandidate[]> {
-  if (transcript.length === 0) return []
+  const cited = toDistill(transcript)
+  if (cited.length === 0) return []
+  const [prompt, system] = await Promise.all([
+    buildPrompt(transcript),
+    resolvePromptAsync(EPISODIC_DISTILL_SYSTEM_PROMPT),
+  ])
+  let raw: string
   try {
-    const prompt = await buildPrompt(transcript)
-    const system = (await resolvePromptAsync(EPISODIC_DISTILL_SYSTEM_PROMPT)).text
-    const raw = await client.complete(prompt, {
-      system,
-      temperature: 0,
-      maxTokens: 512,
-    })
+    raw = await client.complete(prompt, { system: system.text, temperature: 0, maxTokens: 512 })
+  } catch (error) {
+    throw new MemoryExtractionError("extraction_provider_failed", error)
+  }
+  let episodes: NonNullable<RawEpisodes["episodes"]>
+  try {
     const parsed = extractJson<RawEpisodes>(raw)
-    const out: MemoryCandidate[] = []
-    for (const e of parsed.episodes ?? []) {
-      const text = typeof e.text === "string" ? e.text.trim() : ""
-      if (!text) continue
-      const importanceRaw = typeof e.importance === "number" ? e.importance : 5
-      out.push({
+    if (!Array.isArray(parsed?.episodes)) throw new Error("invalid_episodes_array")
+    episodes = parsed.episodes
+  } catch (error) {
+    throw new MemoryExtractionError("extraction_parse_failed", error)
+  }
+  return episodes.flatMap((episode): MemoryCandidate[] => {
+    const text = typeof episode?.text === "string" ? episode.text.trim() : ""
+    if (!text) return []
+    const importance = typeof episode?.importance === "number" ? episode.importance : 5
+    return [
+      {
         type: "episodic",
         text,
-        importance: Math.min(10, Math.max(1, Math.round(importanceRaw))),
-      })
-    }
-    return out
-  } catch {
-    return []
-  }
+        importance: Math.min(10, Math.max(1, Math.round(importance))),
+        sourceMessageIds: citedMessageIds(episode?.from, cited),
+      },
+    ]
+  })
 }
 
 export interface RunEpisodicDistillInput {
-  transcript: { role: string; text: string }[]
+  transcript: readonly DistillMessage[]
   scope: MemoryScope
   characterId?: string
   projectId?: string
@@ -131,41 +172,38 @@ export interface RunEpisodicDistillInput {
 }
 
 export interface RunEpisodicDistillDeps {
-  /** Durable job workers must propagate write/cancellation fences instead of swallowing them. */
-  propagateErrors?: boolean
-  distill: (transcript: { role: string; text: string }[]) => Promise<MemoryCandidate[]>
+  distill: (transcript: readonly DistillMessage[]) => Promise<MemoryCandidate[]>
   consolidate: (input: ConsolidateInput) => Promise<{ applied: ConsolidationOp[] }>
   redact?: (text: string) => string
   isPiiSafe?: (text: string) => boolean
 }
 
+/** Throws when a stage fails: only a result that was really empty may read as one. */
 export async function runEpisodicDistill(
   input: RunEpisodicDistillInput,
   deps: RunEpisodicDistillDeps
 ): Promise<{ applied: ConsolidationOp[] }> {
   const empty = { applied: [] as ConsolidationOp[] }
+  const { config } = input
+  if (!config.enabled || !config.learnFromChats || config.temporary) return empty
+  if (input.provenance === "inbound") return empty
+
+  const redact = deps.redact ?? ((text: string) => redactText(text).redacted)
+  const isPiiSafe = deps.isPiiSafe ?? hasNoLeakingPii
+  // A message redaction cannot clean stays out, and the others still go.
+  const safeTranscript = input.transcript
+    .map((message) => ({ ...message, text: redact(message.text) }))
+    .filter((message) => isPiiSafe(message.text))
+  if (toDistill(safeTranscript).length === 0) return empty
+
+  const candidates = (await deps.distill(safeTranscript)).filter((candidate) =>
+    isPiiSafe(candidate.text)
+  )
+  if (candidates.length === 0) return empty
+
   try {
-    const { config } = input
-    if (!config.enabled || !config.learnFromChats || config.temporary) return empty
-    if (input.provenance === "inbound") return empty
-    if (input.transcript.length === 0) return empty
-
-    const redact = deps.redact ?? ((text: string) => redactText(text).redacted)
-    const isPiiSafe = deps.isPiiSafe ?? hasNoLeakingPii
-    const safeTranscript = input.transcript.map((message) => ({
-      ...message,
-      text: redact(message.text),
-    }))
-    if (safeTranscript.some((message) => !isPiiSafe(message.text))) return empty
-
-    const candidates = await deps.distill(safeTranscript)
-    if (candidates.length === 0) return empty
-
-    const safe = candidates.filter((c) => isPiiSafe(c.text))
-    if (safe.length === 0) return empty
-
     return await deps.consolidate({
-      candidates: safe,
+      candidates,
       scope: input.scope,
       characterId: input.characterId,
       projectId: input.projectId,
@@ -176,9 +214,6 @@ export async function runEpisodicDistill(
       source: input.source,
     })
   } catch (error) {
-    if (deps.propagateErrors || (error instanceof Error && error.name === "MemoryJobWriteError")) {
-      throw error
-    }
-    return empty
+    throw new MemoryExtractionError("extraction_consolidation_failed", error)
   }
 }

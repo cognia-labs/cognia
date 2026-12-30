@@ -26,6 +26,8 @@ const mockGetSession = jest.fn()
 const mockListMessages = jest.fn()
 const mockAppendAudit = jest.fn()
 const mockCreateEvidence = jest.fn()
+const mockAddWitnesses = jest.fn()
+const mockMoveProgress = jest.fn()
 const mockBindOutcome = jest.fn()
 const mockListMemories = jest.fn()
 const mockUpdateMemory = jest.fn()
@@ -57,7 +59,17 @@ jest.mock("@/lib/db/sessions", () => ({ getSession: () => mockGetSession() }))
 jest.mock("@/lib/db/characters", () => ({
   resolveCharacterById: jest.fn(async () => undefined),
 }))
-jest.mock("@/lib/db/messages", () => ({ listMessages: () => mockListMessages() }))
+jest.mock("@/lib/db/messages", () => ({
+  listMessages: () => mockListMessages(),
+  listRecentMessages: async (_sessionId: string, limit: number) =>
+    (await mockListMessages()).slice(-limit),
+}))
+jest.mock("@/lib/db/learning-progress", () => ({
+  getLearningProgress: async () => undefined,
+  moveLearningProgress: (...args: unknown[]) => mockMoveProgress(...args),
+  readLearningTail: () => mockListMessages(),
+}))
+jest.mock("@/lib/db/execution-runs", () => ({ listExecutionRuns: async () => [] }))
 jest.mock("@/lib/db/memory-governance", () => ({
   MemoryJobWriteError: jest.requireActual("@/lib/db/memory-governance").MemoryJobWriteError,
   isMemoryJobClaimActive: jest.fn(async () => true),
@@ -66,6 +78,7 @@ jest.mock("@/lib/db/memory-governance", () => ({
   claimNextMemoryJob: jest.fn(),
   finishMemoryJob: jest.fn(),
   createMemoryEvidence: (...args: unknown[]) => mockCreateEvidence(...args),
+  addMemoryWitnesses: (...args: unknown[]) => mockAddWitnesses(...args),
   bindMemoryGovernanceOutcome: (...args: unknown[]) => mockBindOutcome(...args),
   failMemoryJob: jest.fn(),
   listMemoryEvidence: (...args: unknown[]) => mockListEvidence(...args),
@@ -116,7 +129,17 @@ jest.mock("@/lib/memory/write/run-project-mining", () => ({
   runProjectMining: (...args: unknown[]) => mockRunMining(...args),
 }))
 jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ projects: { get: (...args: unknown[]) => mockGetProject(...args) } }),
+  getDb: () => ({
+    projects: { get: (...args: unknown[]) => mockGetProject(...args) },
+    messages: {
+      get: async (id: string) => {
+        const messages: { id: string; metadata?: { createdAt?: number } }[] =
+          await mockListMessages()
+        const message = messages.find((row) => row.id === id)
+        return message && { id, sessionId: "s1", createdAt: message.metadata?.createdAt }
+      },
+    },
+  }),
 }))
 
 import {
@@ -129,6 +152,7 @@ import {
   startMemoryJobWorker,
   type MemoryJobWorkerDeps,
 } from "./job-worker"
+import { MemoryJobPostponedError } from "./job-errors"
 import { memoryVectorDocId } from "@/lib/memory/runtime/vector-publication"
 
 function job(id: string): MemoryJob {
@@ -158,6 +182,22 @@ function deps(
     finish: jest.fn(async () => undefined),
     fail: jest.fn(async () => "queued"),
     process,
+  }
+}
+
+/** A stored message as `lib/db/messages` hands it out: its time is in the metadata. */
+function message(
+  id: string,
+  role: "user" | "assistant",
+  createdAt: number,
+  content: string | unknown[],
+  metadata: Record<string, unknown> = {}
+) {
+  return {
+    id,
+    role,
+    metadata: { createdAt, ...metadata },
+    parts: typeof content === "string" ? [{ type: "text", text: content }] : content,
   }
 }
 
@@ -397,8 +437,8 @@ describe("memory job worker", () => {
     mockBuildRevalidateDeps.mockResolvedValue({})
     mockRevalidateClaim.mockResolvedValue({ status: "revalidated" })
     mockListMessages.mockResolvedValue([
-      { role: "user", parts: [{ type: "text", text: "I always use pnpm" }] },
-      { role: "assistant", parts: [{ type: "text", text: "Noted." }] },
+      message("u1", "user", 1_000, "I always use pnpm"),
+      message("a1", "assistant", 2_000, "Noted."),
     ])
     mockBuildExtractionDeps.mockResolvedValue({ consolidate: jest.fn() })
     mockRunExtraction.mockResolvedValue({
@@ -411,7 +451,7 @@ describe("memory job worker", () => {
       ],
     })
     mockBuildMaintenanceDeps.mockResolvedValue({})
-    mockRunMaintenance.mockResolvedValue(undefined)
+    mockRunMaintenance.mockResolvedValue([])
     mockAppendAudit.mockResolvedValue({})
     mockCreateEvidence.mockResolvedValue({})
     mockBindOutcome.mockResolvedValue({})
@@ -462,55 +502,63 @@ describe("memory job worker", () => {
     jest.useRealTimers()
   })
 
-  it("reconstructs and processes turn-extraction work after a restart", async () => {
+  it("reads the last exchange of a conversation it has no position in", async () => {
     mockListMessages.mockResolvedValue([
-      { id: "u1", role: "user", parts: [{ type: "text", text: "I always use pnpm" }] },
-      { id: "a1", role: "assistant", parts: [{ type: "text", text: "Noted." }] },
-      { id: "u2", role: "user", parts: [{ type: "text", text: "My newer preference is npm" }] },
-      { id: "a2", role: "assistant", parts: [{ type: "text", text: "Updated." }] },
+      message("u1", "user", 1_000, "I always use pnpm"),
+      message("a1", "assistant", 2_000, "Noted."),
+      message("u2", "user", 3_000, "My newer preference is npm"),
+      message("a2", "assistant", 4_000, "Updated."),
     ])
     await processMemoryJob({ ...job("turn"), sessionId: "s1", projectId: "p1" })
+    expect(mockRunExtraction).toHaveBeenCalledTimes(1)
     expect(mockRunExtraction).toHaveBeenCalledWith(
       expect.objectContaining({
-        newPair: { userText: "I always use pnpm", assistantText: "Noted." },
+        newPair: { userText: "My newer preference is npm", assistantText: "Updated." },
         recentMessages: [
-          { id: "u1", role: "user", text: "I always use pnpm", parts: expect.any(Array) },
-          { id: "a1", role: "assistant", text: "Noted.", parts: expect.any(Array) },
+          { role: "user", text: "I always use pnpm" },
+          { role: "assistant", text: "Noted." },
         ],
         scope: "global",
-        // Recovery must re-stamp the assistant message id so chat chips still
-        // attribute recovered learnings to the originating reply.
-        source: { sessionId: "s1", messageId: "a1" },
+        // The reply's id, so its chat chip shows what was learned from it.
+        source: { sessionId: "s1", messageId: "a2" },
       }),
       expect.anything()
     )
-    // One transactional write, anchored to the TURN rather than to the job that
-    // happened to process it, so a memory's provenance timeline reads the same
-    // whether the drain ran it immediately or after a restart.
+    // One transactional write that names the message the person wrote.
     expect(mockBindOutcome).toHaveBeenCalledWith(
       expect.objectContaining({
         memoryId: "m1",
         patch: expect.objectContaining({ evidenceState: "supported" }),
-        evidence: expect.objectContaining({ kind: "message", sourceId: "s1:turn:2" }),
+        evidence: [expect.objectContaining({ kind: "message", sourceId: "u2", messageId: "u2" })],
         audit: expect.objectContaining({ reason: "automatic_learning" }),
       })
     )
     expect(mockUpdateMemory).not.toHaveBeenCalledWith("m1", expect.anything())
+    expect(mockMoveProgress).toHaveBeenLastCalledWith(
+      "s1",
+      "facts",
+      expect.objectContaining({ id: "a2", createdAt: 4_000 })
+    )
   })
 
-  it("never sends marked recovered history to extraction or vector indexing", async () => {
-    const metadata = {
+  it("never sends marked history to extraction or vector indexing, and moves past it", async () => {
+    const marked = {
       personalMarks: [{ person: { kind: "local-person" }, source: "test", markedAt: 1 }],
     }
     mockListMessages.mockResolvedValue([
-      { id: "u1", role: "user", metadata, parts: [{ type: "text", text: "private preference" }] },
-      { id: "a1", role: "assistant", metadata, parts: [{ type: "text", text: "private answer" }] },
+      message("u1", "user", 1_000, "private preference", marked),
+      message("a1", "assistant", 2_000, "private answer", marked),
     ])
     await expect(
       processMemoryJob({ ...job("private"), sessionId: "s1", projectId: "p1" })
-    ).rejects.toMatchObject({ message: "turn_pair_unavailable" })
+    ).resolves.toEqual({ status: "no_output", resultCode: "nothing_durable" })
     expect(mockRunExtraction).not.toHaveBeenCalled()
     expect(mockTryBuildVectorSink).not.toHaveBeenCalled()
+    expect(mockMoveProgress).toHaveBeenLastCalledWith(
+      "s1",
+      "facts",
+      expect.objectContaining({ id: "a1" })
+    )
   })
 
   it("learns only authored user prose when an opted-in turn contains attachments", async () => {
@@ -518,26 +566,20 @@ describe("memory job worker", () => {
       memory: { enabled: true, learnFromChats: true, disableLearningOnExternalContext: false },
     })
     mockListMessages.mockResolvedValue([
-      {
-        id: "u1",
-        role: "user",
-        parts: [
-          { type: "text", text: "I always use pnpm" },
-          { type: "image", alt: "I always use yarn" },
-          { type: "file", text: "I always use npm" },
-        ],
-      },
-      {
-        id: "a1",
-        role: "assistant",
-        parts: [{ type: "text", text: "The attachment says you use npm." }],
-      },
+      message("u0", "user", 100, "I write Rust"),
+      message("a0", "assistant", 200, "Good to know."),
+      message("u1", "user", 1_000, [
+        { type: "text", text: "I always use pnpm" },
+        { type: "image", alt: "I always use yarn" },
+        { type: "file", text: "I always use npm" },
+      ]),
+      message("a1", "assistant", 2_000, "The attachment says you use npm."),
     ])
     await processMemoryJob({ ...job("turn"), sessionId: "s1", projectId: "p1" })
     expect(mockRunExtraction).toHaveBeenCalledWith(
       expect.objectContaining({
         newPair: { userText: "I always use pnpm", assistantText: "" },
-        recentMessages: [expect.objectContaining({ role: "user", text: "I always use pnpm" })],
+        recentMessages: [{ role: "user", text: "I write Rust" }],
       }),
       expect.anything()
     )
@@ -546,16 +588,17 @@ describe("memory job worker", () => {
   it("reconstructs the user's side of a turn from the typed text, not the context envelope", async () => {
     // The extractor learns facts about the user from what they said. A snapshot
     // the composer attached ("SECRET SNAPSHOT: I always use yarn") is not a
-    // preference the user stated, and must not be mined as one on recovery.
-    // `parts` still carry the original text, since evidence ids index into them.
+    // preference the user stated, and must not be mined as one.
     const { text } = composeTurnText(
       "typed words",
       [{ kind: "references", text: "SECRET SNAPSHOT: I always use yarn" }],
       { nonce: "abcdef0123" }
     )
     mockListMessages.mockResolvedValue([
-      { id: "u1", role: "user", parts: [{ type: "text", text }] },
-      { id: "a1", role: "assistant", parts: [{ type: "text", text: "Noted." }] },
+      message("u1", "user", 1_000, text),
+      message("a1", "assistant", 2_000, "Noted."),
+      message("u2", "user", 3_000, text),
+      message("a2", "assistant", 4_000, "Noted again."),
     ])
     await processMemoryJob({ ...job("turn"), sessionId: "s1", projectId: "p1" })
 
@@ -563,32 +606,45 @@ describe("memory job worker", () => {
       { newPair: { userText: string }; recentMessages: Array<{ text: string }> },
     ]
     expect(input.newPair.userText).toBe("typed words")
-    for (const out of [input.newPair.userText, ...input.recentMessages.map((m) => m.text)]) {
-      expect(out).not.toContain("SECRET SNAPSHOT")
-      expect(out).not.toContain("cognia_context_")
-    }
+    expect(input.recentMessages.map(({ text }) => text)).toEqual(["typed words", "Noted."])
   })
 
-  it("processes session distillation and vector reconciliation jobs", async () => {
-    await processMemoryJob({
-      ...job("distill"),
-      dedupeKey: "session-distill:s1:2",
-      kind: "session-distill",
-      sessionId: "s1",
-      projectId: "p1",
-    })
+  it("distills what the conversation added, and moves on once that is saved", async () => {
+    mockRunMaintenance.mockImplementation(
+      async (_input: unknown, { markDistilled }: { markDistilled: () => Promise<void> }) => {
+        expect(mockMoveProgress).not.toHaveBeenCalled()
+        await markDistilled()
+        return [{ op: "ADD", memory: { id: "e1" } }]
+      }
+    )
+    await expect(
+      processMemoryJob({
+        ...job("distill"),
+        dedupeKey: "session-distill:s1:2",
+        kind: "session-distill",
+        sessionId: "s1",
+        projectId: "p1",
+      })
+    ).resolves.toEqual({ status: "succeeded", resultCode: "episodes_applied" })
     expect(mockRunMaintenance).toHaveBeenCalledWith(
       expect.objectContaining({
         source: { sessionId: "s1" },
         scope: "global",
         transcript: [
-          { role: "user", text: "I always use pnpm", parts: expect.any(Array) },
-          { role: "assistant", text: "Noted.", parts: expect.any(Array) },
+          { id: "u1", role: "user", text: "I always use pnpm" },
+          { id: "a1", role: "assistant", text: "Noted." },
         ],
       }),
-      {}
+      { markDistilled: expect.any(Function) }
     )
+    expect(mockMoveProgress).toHaveBeenCalledWith(
+      "s1",
+      "episodes",
+      expect.objectContaining({ id: "a1" })
+    )
+  })
 
+  it("embeds the active memories that have no vector yet", async () => {
     const upsert = jest.fn(async () => undefined)
     mockTryBuildVectorSink.mockResolvedValue({ upsert })
     mockListMemories.mockResolvedValue([
@@ -873,7 +929,7 @@ describe("memory job worker", () => {
           contaminationState: "external-context",
         })
       )
-      expect(mockCreateEvidence).toHaveBeenCalledWith(
+      expect(mockAddWitnesses).toHaveBeenCalledWith("mem1", [
         expect.objectContaining({
           kind: "file",
           sourceId,
@@ -881,8 +937,8 @@ describe("memory job worker", () => {
           sourceRole: undefined,
           excerptHash: hashContent("The repo uses pnpm."),
           validationStrategy: "attachment-content-hash",
-        })
-      )
+        }),
+      ])
       expect(mockAppendAudit).toHaveBeenCalledWith(
         expect.objectContaining({
           reason: "attachment_mining_partial",
@@ -964,41 +1020,43 @@ describe("memory job worker", () => {
       })
       await processMemoryJob(miningJob())
 
-      const kinds = mockCreateEvidence.mock.calls.map(([row]) => row.kind)
-      expect(kinds).toEqual(["message", "tool-result", "code-location"])
-
-      const [messageRow] = mockCreateEvidence.mock.calls[0]!
-      expect(messageRow).toMatchObject({
-        memoryId: "mem1",
+      expect(mockAddWitnesses).toHaveBeenCalledTimes(1)
+      const [memoryId, rows] = mockAddWitnesses.mock.calls[0]!
+      expect(memoryId).toBe("mem1")
+      expect(rows.map(({ kind }: { kind: string }) => kind)).toEqual([
+        "message",
+        "tool-result",
+        "code-location",
+      ])
+      expect(rows[0]).toMatchObject({
         // The messageId is what lets deleting a source message find and revoke
         // the claims that depended on it.
         messageId: "m2",
         sourceRole: "assistant",
         validationStrategy: "message-presence",
       })
-      expect(messageRow.excerptHash).toEqual(expect.any(String))
+      expect(rows[0].excerptHash).toEqual(expect.any(String))
 
       // A tool citation points at a part of a message, so the anchor is the
       // message id ahead of the colon.
-      expect(mockCreateEvidence.mock.calls[1]![0]).toMatchObject({
+      expect(rows[1]).toMatchObject({
         messageId: "m2",
         validationStrategy: "tool-result-hash",
       })
 
       // `code-location` is deliberately dormant: recorded, never validated,
       // contributing no support until a batched native stat exists.
-      expect(mockCreateEvidence.mock.calls[2]![0]).toMatchObject({
+      expect(rows[2]).toMatchObject({
         messageId: undefined,
         validationStrategy: "none",
       })
     })
 
     it("shows the miner what the tools actually returned, not just the prose", async () => {
-      // `loadJobContext` projects transcripts with the shared search helper,
-      // which drops tool parts. Mining on that can see the assistant CLAIM the
-      // suite passed but never the run that proves it, which makes the
-      // `outcome` claim kind — the one the prompt gates on tool evidence —
-      // impossible to produce.
+      // Without tool parts the miner can see the assistant CLAIM the suite
+      // passed but never the run that proves it, which makes the `outcome`
+      // claim kind — the one the prompt gates on tool evidence — impossible to
+      // produce.
       mockListMessages.mockResolvedValue([
         {
           id: "m1",
@@ -1058,13 +1116,12 @@ describe("memory job worker", () => {
           },
         })
       )
-      expect(mockCreateEvidence).toHaveBeenCalledTimes(2)
-      for (const [evidence] of mockCreateEvidence.mock.calls) {
-        expect(evidence).toMatchObject({
-          memoryId: "existing-claim",
-          messageId,
-          sourceRole: "assistant",
-        })
+      expect(mockAddWitnesses).toHaveBeenCalledTimes(1)
+      const [memoryId, rows] = mockAddWitnesses.mock.calls[0]!
+      expect(memoryId).toBe("existing-claim")
+      expect(rows).toHaveLength(2)
+      for (const evidence of rows) {
+        expect(evidence).toMatchObject({ messageId, sourceRole: "assistant" })
         expect(evidence.excerptHash).toEqual(expect.any(String))
       }
     })
@@ -1104,7 +1161,7 @@ describe("memory job worker", () => {
         expect.any(Function)
       )
       expect(mockUpdateMemory).not.toHaveBeenCalled()
-      expect(mockCreateEvidence).not.toHaveBeenCalled()
+      expect(mockAddWitnesses).not.toHaveBeenCalled()
       expect(mockAppendAudit).toHaveBeenCalledWith({
         action: "conflict",
         memoryId: "moved-claim",
@@ -1178,142 +1235,85 @@ describe("memory job worker", () => {
     })
   })
 
-  describe("transcript window recovery", () => {
+  describe("the window a mining job was cut with", () => {
     const windowed = [
-      { id: "m1", role: "user", parts: [{ type: "text", text: "I always use pnpm" }] },
-      { id: "m2", role: "assistant", parts: [{ type: "text", text: "Noted." }] },
-      { id: "m3", role: "user", parts: [{ type: "text", text: "and turbo" }] },
+      message("m1", "user", 1_000, "I always use pnpm"),
+      message("m2", "assistant", 2_000, "Noted."),
+      message("m3", "user", 3_000, "and turbo"),
     ]
+    const windowJob = (
+      id: string,
+      checkpoint: Partial<NonNullable<MemoryJob["checkpoint"]>> = {},
+      dedupeKey = "project-mining:s1:m1:m2:2"
+    ): MemoryJob => ({
+      ...job(id),
+      dedupeKey,
+      kind: "project-mining",
+      sessionId: "s1",
+      projectId: "p1",
+      scope: "workspace",
+      checkpoint: {
+        transcriptRevision: 4,
+        firstMessageId: "m1",
+        lastMessageId: "m2",
+        messageCount: 2,
+        ...checkpoint,
+      },
+    })
 
-    it("replays the checkpointed id window instead of a prefix of the live transcript", async () => {
+    beforeEach(() => {
       mockListMessages.mockResolvedValue(windowed)
       mockGetSession.mockResolvedValue({ id: "s1", projectId: "p1", transcriptRevision: 4 })
-      await processMemoryJob({
-        ...job("windowed"),
-        dedupeKey: "session-distill:s1:m2:2",
-        kind: "session-distill",
-        sessionId: "s1",
-        checkpoint: {
-          transcriptRevision: 4,
-          firstMessageId: "m1",
-          lastMessageId: "m2",
-          messageCount: 2,
-        },
-      })
-      expect(mockRunMaintenance).toHaveBeenCalledWith(
-        expect.objectContaining({
-          transcript: [
-            { id: "m1", role: "user", text: "I always use pnpm", parts: expect.any(Array) },
-            { id: "m2", role: "assistant", text: "Noted.", parts: expect.any(Array) },
-          ],
-        }),
-        {}
-      )
+    })
+
+    it("mines those messages, not all the conversation has by now", async () => {
+      await processMemoryJob(windowJob("windowed"))
+      const [input] = mockRunMining.mock.calls[0]! as [{ messages: { id: string }[] }]
+      expect(input.messages.map(({ id }) => id)).toEqual(["m1", "m2"])
     })
 
     it("flags a revision that advanced while the window verified intact", async () => {
-      mockListMessages.mockResolvedValue(windowed)
       mockGetSession.mockResolvedValue({ id: "s1", projectId: "p1", transcriptRevision: 9 })
-      const outcome = await processMemoryJob({
-        ...job("drifted"),
-        dedupeKey: "session-distill:s1:m2:2",
-        kind: "session-distill",
-        sessionId: "s1",
-        checkpoint: {
-          transcriptRevision: 4,
-          firstMessageId: "m1",
-          lastMessageId: "m2",
-          messageCount: 2,
-        },
-      })
-      expect(outcome).toEqual({
-        status: "succeeded",
-        resultCode: "maintenance_completed:revision_advanced_window_intact",
+      await expect(processMemoryJob(windowJob("drifted"))).resolves.toEqual({
+        status: "no_output",
+        resultCode: "nothing_durable:revision_advanced_window_intact",
       })
     })
 
-    it("skips — never retries — a job whose window messages were deleted", async () => {
-      // The messages are gone; replay can never succeed, so burning the retry
-      // budget on it is pure waste.
-      mockListMessages.mockResolvedValue(windowed)
-      const d = deps(
-        [
-          {
-            ...job("gone"),
-            dedupeKey: "session-distill:s1:mX:2",
-            kind: "session-distill",
-            sessionId: "s1",
-            checkpoint: {
-              transcriptRevision: 1,
-              firstMessageId: "mX",
-              lastMessageId: "mY",
-              messageCount: 2,
-            },
-          },
-        ],
-        processMemoryJob
-      )
+    // Its messages are gone or changed, so another attempt cannot succeed.
+    it.each([
+      ["was deleted", { firstMessageId: "mX", lastMessageId: "mY" }, "source_missing"],
+      ["has another number of messages", { lastMessageId: "m3" }, "snapshot_changed"],
+    ])("skips — never retries — a job whose window %s", async (_case, checkpoint, resultCode) => {
+      const d = deps([windowJob("gone", checkpoint)], processMemoryJob)
       await expect(drainMemoryJobs({}, d)).resolves.toBe(1)
       expect(d.finish).toHaveBeenCalledWith(
         "gone",
-        {
-          status: "skipped",
-          resultCode: "source_missing",
-        },
+        { status: "skipped", resultCode },
         "memory-job-worker",
         3
       )
       expect(d.fail).not.toHaveBeenCalled()
+      expect(mockRunMining).not.toHaveBeenCalled()
     })
 
-    it("skips a job whose window no longer spans the recorded message count", async () => {
-      mockListMessages.mockResolvedValue(windowed)
+    it("reads the window from the checkpoint when the key carries no count", async () => {
+      await processMemoryJob(windowJob("keyless", {}, "project-mining:s1:run-a"))
+      expect(mockRunMining).toHaveBeenCalledTimes(1)
+    })
+
+    it("backs off when neither names a window", async () => {
       const d = deps(
-        [
-          {
-            ...job("resized"),
-            dedupeKey: "session-distill:s1:m3:2",
-            kind: "session-distill",
-            sessionId: "s1",
-            checkpoint: {
-              transcriptRevision: 1,
-              firstMessageId: "m1",
-              lastMessageId: "m3",
-              messageCount: 2,
-            },
-          },
-        ],
+        [{ ...windowJob("missing", {}, "invalid"), checkpoint: undefined }],
         processMemoryJob
       )
-      await expect(drainMemoryJobs({}, d)).resolves.toBe(1)
-      expect(d.finish).toHaveBeenCalledWith(
-        "resized",
-        {
-          status: "skipped",
-          resultCode: "snapshot_changed",
-        },
+      await drainMemoryJobs({}, d)
+      expect(d.fail).toHaveBeenCalledWith(
+        "missing",
+        "transcript_checkpoint_unavailable",
         "memory-job-worker",
         3
       )
-      expect(d.fail).not.toHaveBeenCalled()
-    })
-
-    it("loads a checkpointed job whose dedupe key carries no trailing count", async () => {
-      // Job kinds added later need not encode a count in their key.
-      mockListMessages.mockResolvedValue(windowed)
-      const outcome = await processMemoryJob({
-        ...job("keyless"),
-        dedupeKey: "session-distill:s1:run-a",
-        kind: "session-distill",
-        sessionId: "s1",
-        checkpoint: {
-          transcriptRevision: 1,
-          firstMessageId: "m1",
-          lastMessageId: "m2",
-          messageCount: 2,
-        },
-      })
-      expect(outcome.status).toBe("succeeded")
     })
   })
 
@@ -1331,7 +1331,7 @@ describe("memory job worker", () => {
     expect(d.fail).not.toHaveBeenCalled()
   })
 
-  it("terminally denies recovery for a session whose policy forbids learning", async () => {
+  it("ends a job whose conversation may no longer be learned from, and passes over it", async () => {
     mockGetSettings.mockResolvedValue({ memory: { enabled: true, learnFromChats: false } })
     await expect(processMemoryJob({ ...job("turn"), sessionId: "s1" })).rejects.toMatchObject({
       message: expect.stringContaining("learning_denied"),
@@ -1339,13 +1339,14 @@ describe("memory job worker", () => {
     expect(mockAppendAudit).toHaveBeenCalledWith(
       expect.objectContaining({ action: "learn-denied", metadata: { recoveredJob: true } })
     )
+    expect(mockMoveProgress).toHaveBeenCalledWith(
+      "s1",
+      "facts",
+      expect.objectContaining({ id: "a1" })
+    )
   })
 
-  it("skips NOOP operations when recording recovered work", async () => {
-    mockListMessages.mockResolvedValue([
-      { id: "u1", role: "user", parts: [{ type: "text", text: "I always use pnpm" }] },
-      { id: "a1", role: "assistant", parts: [{ type: "text", text: "Noted." }] },
-    ])
+  it("records nothing for an operation that changed nothing", async () => {
     mockRunExtraction.mockResolvedValue({
       applied: [
         { op: "NOOP", candidate: { type: "semantic", text: "dupe", importance: 5 } },
@@ -1366,36 +1367,39 @@ describe("memory job worker", () => {
     )
   })
 
-  it("fails the turn job when the checkpoint window holds no completed pair", async () => {
-    // Assistant reply with no preceding user turn → lastCompletedPair bails.
-    mockListMessages.mockResolvedValue([
-      { id: "a1", role: "assistant", parts: [{ type: "text", text: "orphan reply" }] },
-      { id: "a2", role: "assistant", parts: [{ type: "text", text: "another" }] },
-    ])
-    await expect(processMemoryJob({ ...job("turn"), sessionId: "s1" })).rejects.toMatchObject({
-      message: expect.stringContaining("turn_pair_unavailable"),
+  it.each([
+    [
+      "a reply nobody asked for",
+      [
+        message("a1", "assistant", 1_000, "orphan reply"),
+        message("a2", "assistant", 2_000, "more"),
+      ],
+      "nothing_durable",
+    ],
+    [
+      "a question still without its reply",
+      [message("u1", "user", 1_000, "hello"), message("u2", "user", 2_000, "anyone?")],
+      "already_processed",
+    ],
+  ])("has nothing to learn from %s", async (_case, messages, resultCode) => {
+    mockListMessages.mockResolvedValue(messages)
+    await expect(processMemoryJob({ ...job("turn"), sessionId: "s1" })).resolves.toEqual({
+      status: "no_output",
+      resultCode,
     })
+    expect(mockRunExtraction).not.toHaveBeenCalled()
   })
 
-  it("fails the turn job when the window has no assistant text at all", async () => {
-    mockListMessages.mockResolvedValue([
-      { id: "u1", role: "user", parts: [{ type: "text", text: "hello" }] },
-      { id: "u2", role: "user", parts: [{ type: "text", text: "anyone?" }] },
-    ])
-    await expect(processMemoryJob({ ...job("turn"), sessionId: "s1" })).rejects.toMatchObject({
-      message: expect.stringContaining("turn_pair_unavailable"),
+  it("puts a postponed job back in the queue, without counting an attempt", async () => {
+    const requeue = jest.fn(async () => undefined)
+    const process = jest.fn(async () => {
+      throw new MemoryJobPostponedError(9_000)
     })
-  })
-
-  it("backs off when the durable transcript checkpoint is unavailable", async () => {
-    const d = deps([{ ...job("missing"), sessionId: "s1", dedupeKey: "invalid" }], processMemoryJob)
+    const d = { ...deps([job("later")], process as never), requeue }
     await drainMemoryJobs({}, d)
-    expect(d.fail).toHaveBeenCalledWith(
-      "missing",
-      "transcript_checkpoint_unavailable",
-      "memory-job-worker",
-      3
-    )
+    expect(requeue).toHaveBeenCalledWith("later", "memory-job-worker", 3, 9_000)
+    expect(d.finish).not.toHaveBeenCalled()
+    expect(d.fail).not.toHaveBeenCalled()
   })
 })
 
@@ -1658,47 +1662,27 @@ describe("memory-lifecycle-sweep job", () => {
     })
   })
 
-  it("runs session-distill and project-mining when session.memoryLearn=true despite global learnFromChats=false (N17)", async () => {
+  it("distills a conversation that was opted in while learning is off elsewhere (N17)", async () => {
     mockGetSettings.mockResolvedValue({
       memory: { enabled: true, learnFromChats: false, mineProjectContext: true },
     })
-    mockGetSession.mockResolvedValue({
-      id: "s-optin",
-      projectId: "p1",
-      memoryLearn: true,
-      transcriptRevision: 1,
-    })
+    mockGetSession.mockResolvedValue({ id: "s1", projectId: "p1", memoryLearn: true })
     mockListMessages.mockResolvedValue([
-      {
-        id: "m1",
-        role: "user",
-        parts: [{ type: "text", text: "we use pnpm" }],
-        metadata: { createdAt: 10 },
-      },
-      {
-        id: "m2",
-        role: "assistant",
-        parts: [{ type: "text", text: "noted" }],
-        metadata: { createdAt: 11 },
-      },
+      message("m1", "user", 10, "we use pnpm"),
+      message("m2", "assistant", 11, "noted"),
     ])
     mockBuildMaintenanceDeps.mockResolvedValue({ distillDeps: {}, decayDeps: {} })
-    mockRunMaintenance.mockResolvedValue(undefined)
+    mockRunMaintenance.mockResolvedValue([])
 
-    const distillOutcome = await processMemoryJob({
-      ...job("distill-optin"),
-      kind: "session-distill",
-      sessionId: "s-optin",
-      projectId: "p1",
-      scope: "workspace",
-      checkpoint: {
-        transcriptRevision: 1,
-        firstMessageId: "m1",
-        lastMessageId: "m2",
-        messageCount: 2,
-      },
-    })
-    expect(distillOutcome.status).toBe("succeeded")
+    await expect(
+      processMemoryJob({
+        ...job("distill-optin"),
+        kind: "session-distill",
+        sessionId: "s1",
+        projectId: "p1",
+        scope: "workspace",
+      })
+    ).resolves.toMatchObject({ status: "no_output" })
     expect(mockRunMaintenance).toHaveBeenCalledWith(
       expect.objectContaining({
         config: expect.objectContaining({ learnFromChats: true }),

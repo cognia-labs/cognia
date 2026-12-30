@@ -104,6 +104,58 @@ export async function createMemoryEvidence(draft: MemoryEvidenceDraft): Promise<
   return row
 }
 
+/**
+ * Add the drafts that witness something new for a memory, and count them. A
+ * message witnesses it once however often a job that read it runs; evidence
+ * with no message, a person's own capture or edit, counts each time.
+ *
+ * Call it in a transaction over `memories` and `memoryEvidence`, so the
+ * counters commit with the evidence that changed them.
+ */
+async function attachWitnesses(
+  memoryId: string,
+  drafts: readonly MemoryEvidenceDraft[],
+  now: number
+): Promise<MemoryEvidence[]> {
+  const db = getDb()
+  const existing = await db.memoryEvidence.where("memoryId").equals(memoryId).toArray()
+  const seen = new Set(
+    existing
+      .filter((row) => row.messageId && row.validationState !== "revoked")
+      .map((row) => `${row.kind}:${row.sourceId}`)
+  )
+  const evidence = drafts.flatMap((draft): MemoryEvidence[] => {
+    if (draft.messageId) {
+      const key = `${draft.kind}:${draft.sourceId}`
+      if (seen.has(key)) return []
+      seen.add(key)
+    }
+    return [{ ...draft, memoryId, id: draft.id ?? newId("mev"), createdAt: draft.createdAt ?? now }]
+  })
+  if (evidence.length > 0) {
+    await db.memoryEvidence.bulkAdd(evidence)
+    await db.memories.update(memoryId, {
+      beliefInputs: computeBeliefInputs([...existing, ...evidence]),
+    })
+  }
+  return evidence
+}
+
+/**
+ * Attach the evidence a memory does not have yet. Returns how much that was,
+ * none for a memory deleted meanwhile.
+ */
+export async function addMemoryWitnesses(
+  memoryId: string,
+  drafts: readonly Omit<MemoryEvidenceDraft, "memoryId">[]
+): Promise<number> {
+  const db = getDb()
+  return db.transaction("rw", db.memories, db.memoryEvidence, async () => {
+    if (!(await db.memories.get(memoryId))) return 0
+    return (await attachWitnesses(memoryId, drafts, Date.now())).length
+  })
+}
+
 export async function listMemoryEvidence(memoryId: string): Promise<MemoryEvidence[]> {
   return getDb().memoryEvidence.where("memoryId").equals(memoryId).sortBy("createdAt")
 }
@@ -214,9 +266,8 @@ export async function revokeMemoryEvidenceForMessages(
  * Mark every evidence row captured in one session as `revoked`.
  *
  * Used when a whole session goes: `sessionId` is indexed, and unlike a
- * message-id sweep this also catches rows that carry no `messageId` at all —
- * the turn-level citations `runTurnMemory` writes. Returns the affected memory
- * ids.
+ * message-id sweep this also catches rows that carry no `messageId` at all, as
+ * older automatic facts do. Returns the affected memory ids.
  */
 export async function revokeMemoryEvidenceForSession(
   sessionId: string,
@@ -309,16 +360,6 @@ export async function countPendingMemoryJobsForRun(runId: string): Promise<numbe
   ).length
 }
 
-/** Permanently failed mining jobs attributable to a backfill run. */
-export async function countFailedMemoryJobsForRun(runId: string): Promise<number> {
-  if (!runId) return 0
-  const rows = await getDb()
-    .memoryJobs.where("dedupeKey")
-    .startsWith(`project-mining:${runId}:`)
-    .toArray()
-  return rows.filter((job) => job.status === "failed").length
-}
-
 export async function deleteMemoryEvidence(memoryId: string): Promise<void> {
   await getDb().memoryEvidence.where("memoryId").equals(memoryId).delete()
 }
@@ -346,20 +387,15 @@ export async function bindMemoryGovernanceOutcome(input: {
       "evidenceState" | "reviewStatus" | "contaminationState" | "sensitivity" | "trustState"
     >
   >
-  evidence: MemoryEvidenceDraft
+  /** One per source. Those the memory already has are left as they are. */
+  evidence: MemoryEvidenceDraft[]
   audit: MemoryAuditEventDraft
   now?: number
-}): Promise<{ evidence: MemoryEvidence; audit: MemoryAuditEvent }> {
+}): Promise<{ evidence: MemoryEvidence[]; audit: MemoryAuditEvent }> {
   const db = getDb()
   const now = input.now ?? Date.now()
   return db.transaction("rw", [db.memories, db.memoryEvidence, db.memoryAuditEvents], async () => {
     if (!(await db.memories.get(input.memoryId))) throw new Error("Memory not found")
-    const evidence: MemoryEvidence = {
-      ...input.evidence,
-      memoryId: input.memoryId,
-      id: input.evidence.id ?? newId("mev"),
-      createdAt: input.evidence.createdAt ?? now,
-    }
     const audit: MemoryAuditEvent = {
       ...input.audit,
       memoryId: input.memoryId,
@@ -367,12 +403,8 @@ export async function bindMemoryGovernanceOutcome(input: {
       createdAt: input.audit.createdAt ?? now,
     }
     await db.memories.update(input.memoryId, { ...input.patch, updatedAt: now })
-    await db.memoryEvidence.add(evidence)
+    const evidence = await attachWitnesses(input.memoryId, input.evidence, now)
     await db.memoryAuditEvents.add(audit)
-    // Inside this transaction `memories` IS in scope, so the counters commit
-    // atomically with the evidence that changed them.
-    const allEvidence = await db.memoryEvidence.where("memoryId").equals(input.memoryId).toArray()
-    await db.memories.update(input.memoryId, { beliefInputs: computeBeliefInputs(allEvidence) })
     return { evidence, audit }
   })
 }
@@ -536,6 +568,7 @@ export async function withMemoryJobWrite<T>(
       db.memoryEvidence,
       db.memoryAuditEvents,
       db.projectMiningRuns,
+      db.learningProgress,
     ],
     async () => {
       const current = await db.memoryJobs.get(claimed.id)
@@ -741,12 +774,12 @@ export async function claimNextMemoryJob(
 export type MemoryJobCompletion = "finished" | "lost"
 
 /**
- * Put a running job back into `queued` without burning an attempt when its
- * parent backfill run was paused mid-flight.
+ * Put a running job back into `queued` without burning an attempt: its backfill
+ * run was paused mid-flight, or its conversation is busy until `nextAttemptAt`.
  */
-export async function requeuePausedMemoryJob(
+export async function requeueMemoryJob(
   id: string,
-  options: { workerId?: string; fencingEpoch?: number } = {}
+  options: { workerId?: string; fencingEpoch?: number; nextAttemptAt?: number } = {}
 ): Promise<MemoryJobCompletion> {
   const db = getDb()
   return db.transaction("rw", db.memoryJobs, async () => {
@@ -763,7 +796,7 @@ export async function requeuePausedMemoryJob(
       leaseOwner: undefined,
       leaseExpiresAt: undefined,
       heartbeatAt: undefined,
-      nextAttemptAt: undefined,
+      nextAttemptAt: options.nextAttemptAt,
       errorCode: undefined,
     })
     return "finished"
@@ -898,6 +931,7 @@ export async function retryMemoryJob(
     ...(source.agentId ? { agentId: source.agentId } : {}),
     ...(source.checkpoint ? { checkpoint: source.checkpoint } : {}),
     ...(source.memoryId ? { memoryId: source.memoryId } : {}),
+    ...(source.runId ? { runId: source.runId } : {}),
     ...(source.maxAttempts !== undefined ? { maxAttempts: source.maxAttempts } : {}),
   })
 

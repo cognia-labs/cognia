@@ -17,6 +17,7 @@ jest.mock("./schema", () => {
 import { computeBeliefInputs } from "@cognia/memory/lifecycle/belief"
 import { createDbTestFixture } from "./test-fixture"
 import {
+  addMemoryWitnesses,
   appendMemoryAuditEvent,
   bindMemoryGovernanceOutcome,
   claimMemoryJob,
@@ -161,13 +162,15 @@ describe("memory evidence and audit", () => {
     await bindMemoryGovernanceOutcome({
       memoryId: "m-atomic",
       patch: { evidenceState: "supported", contaminationState: "clean" },
-      evidence: {
-        id: "e-atomic",
-        kind: "message",
-        sourceId: "message-1",
-        contaminationState: "clean",
-        reviewed: false,
-      },
+      evidence: [
+        {
+          id: "e-atomic",
+          kind: "message",
+          sourceId: "message-1",
+          contaminationState: "clean",
+          reviewed: false,
+        },
+      ],
       audit: { id: "a-atomic", action: "created", reason: "automatic_learning" },
       now: 10,
     })
@@ -1033,15 +1036,17 @@ describe("belief counters", () => {
     await bindMemoryGovernanceOutcome({
       memoryId: "mb",
       patch: { evidenceState: "supported" },
-      evidence: {
-        id: "e-bound",
-        kind: "message",
-        sourceId: "msg-7",
-        sessionId: "s7",
-        contaminationState: "clean",
-        reviewed: false,
-        createdAt: 80,
-      },
+      evidence: [
+        {
+          id: "e-bound",
+          kind: "message",
+          sourceId: "msg-7",
+          sessionId: "s7",
+          contaminationState: "clean",
+          reviewed: false,
+          createdAt: 80,
+        },
+      ],
       audit: { id: "a-bound", action: "created", reason: "automatic_learning" },
       now: 90,
     })
@@ -1050,6 +1055,42 @@ describe("belief counters", () => {
       updatedAt: 90,
       beliefInputs: { evidenceCount: 2, distinctSessions: 2, newestEvidenceAt: 80 },
     })
+  })
+
+  it("counts a message once as a source, however often a job reads it", async () => {
+    await seedMemory()
+    const said = (messageId: string) => ({
+      kind: "message" as const,
+      sourceId: messageId,
+      messageId,
+      sessionId: "s1",
+      contaminationState: "clean" as const,
+      reviewed: false,
+    })
+    await expect(addMemoryWitnesses("mb", [said("m1"), said("m2")])).resolves.toBe(2)
+    await expect(addMemoryWitnesses("mb", [said("m2"), said("m3")])).resolves.toBe(1)
+    expect((await getMemory("mb"))?.beliefInputs).toMatchObject({ evidenceCount: 3 })
+
+    // Deleting one message takes away what it said and nothing else.
+    expect(await revokeMemoryEvidenceForMessages(["m1"], 2_000)).toEqual(["mb"])
+    expect((await getMemory("mb"))?.beliefInputs).toMatchObject({ evidenceCount: 2 })
+    // A revoked source is gone for good; saying it again is a new one.
+    await expect(addMemoryWitnesses("mb", [said("m1")])).resolves.toBe(1)
+  })
+
+  it("adds nothing for a memory deleted meanwhile", async () => {
+    await expect(
+      addMemoryWitnesses("gone", [
+        {
+          kind: "message",
+          sourceId: "m1",
+          messageId: "m1",
+          contaminationState: "clean",
+          reviewed: false,
+        },
+      ])
+    ).resolves.toBe(0)
+    expect(await listMemoryEvidence("gone")).toEqual([])
   })
 
   it("swallows a refresh failure and still refreshes the remaining memories", async () => {
@@ -1092,19 +1133,21 @@ describe("belief counters", () => {
 
 describe("paused backfill job preservation (A3)", () => {
   it("skips queued jobs belonging to a paused backfill run while claiming unrelated jobs", async () => {
-    const {
-      claimNextMemoryJob,
-      enqueueMemoryJob,
-      requeuePausedMemoryJob,
-      countFailedMemoryJobsForRun,
-    } = await import("./memory-governance")
+    const { claimNextMemoryJob, enqueueMemoryJob, requeueMemoryJob } =
+      await import("./memory-governance")
     const { createProjectMiningRun, transitionProjectMiningRun } =
       await import("./project-mining-runs")
 
     const run = await createProjectMiningRun({
       id: "pmr_paused_1",
       projectId: "p1",
-      estimate: { sessions: 1, messages: 2, windows: 1, estimatedInputTokens: 100 },
+      estimate: {
+        sessions: 1,
+        learnableSessions: 1,
+        messages: 2,
+        windows: 1,
+        estimatedInputTokens: 100,
+      },
     })
     await transitionProjectMiningRun(run.id, "queued")
     await transitionProjectMiningRun(run.id, "paused")
@@ -1139,7 +1182,7 @@ describe("paused backfill job preservation (A3)", () => {
     expect(claimedPaused?.attempt).toBe(1)
 
     await expect(
-      requeuePausedMemoryJob(pausedJob.id, {
+      requeueMemoryJob(pausedJob.id, {
         workerId: "worker-a",
         fencingEpoch: claimedPaused!.fencingEpoch,
       })
@@ -1147,8 +1190,5 @@ describe("paused backfill job preservation (A3)", () => {
     const restored = await getDb().memoryJobs.get(pausedJob.id)
     expect(restored?.status).toBe("queued")
     expect(restored?.attempt).toBe(0)
-
-    await getDb().memoryJobs.update(pausedJob.id, { status: "failed" })
-    expect(await countFailedMemoryJobsForRun(run.id)).toBe(1)
   })
 })

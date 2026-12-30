@@ -116,7 +116,7 @@ export function createProductionRoomDeps(opts: ProductionRoomDepsOptions = {}): 
         if (!retrieval) throw new Error("retrieval runtime unavailable")
         return retrieval.embedQuery(text, options)
       },
-      runTurnMemory: (sessionId, input) => runTurnMemory(sessionId, input as never),
+      runTurnMemory,
       buildUtilityLlmClient: (args) => buildUtilityLlmClient(args as never),
       runTitleTask: (args) => runTitleTask(args as never),
       prepareRoutedAttempt,

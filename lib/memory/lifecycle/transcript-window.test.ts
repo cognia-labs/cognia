@@ -1,10 +1,5 @@
 import type { MemoryJob } from "@cognia/memory/types"
-import {
-  buildJobCheckpoint,
-  legacyTranscriptCheckpoint,
-  resolveJobTranscriptWindow,
-  transcriptJobIdentity,
-} from "./transcript-window"
+import { legacyTranscriptCheckpoint, resolveJobTranscriptWindow } from "./transcript-window"
 
 type Entry = { id?: string; role: string; text: string }
 
@@ -13,43 +8,6 @@ const msg = (id: string, role = "user"): Entry => ({ id, role, text: `${id} body
 function jobWith(patch: Partial<Pick<MemoryJob, "dedupeKey" | "checkpoint">>) {
   return { dedupeKey: "turn-extraction:s1:turn:2", ...patch }
 }
-
-describe("buildJobCheckpoint", () => {
-  it("pins the window to the first and last message ids", () => {
-    expect(buildJobCheckpoint([msg("m1"), msg("m2"), msg("m3")], 7)).toEqual({
-      transcriptRevision: 7,
-      firstMessageId: "m1",
-      lastMessageId: "m3",
-      messageCount: 3,
-    })
-  })
-
-  it("defaults a missing revision to 0 rather than dropping the checkpoint", () => {
-    // A session row written before `transcriptRevision` existed still deserves
-    // id-pinned recovery; only the drift signal degrades.
-    expect(buildJobCheckpoint([msg("m1")], undefined)?.transcriptRevision).toBe(0)
-  })
-
-  it("returns undefined when an endpoint carries no id, never a fabricated one", () => {
-    expect(buildJobCheckpoint([], 1)).toBeUndefined()
-    expect(buildJobCheckpoint([{ role: "user", text: "no id" }], 1)).toBeUndefined()
-    expect(buildJobCheckpoint([msg("m1"), { role: "user", text: "no id" }], 1)).toBeUndefined()
-  })
-})
-
-describe("transcriptJobIdentity", () => {
-  it("derives the identity from the checkpoint and keeps the count as the tail", () => {
-    const checkpoint = buildJobCheckpoint([msg("m1"), msg("m2")], 3)
-    expect(transcriptJobIdentity(checkpoint, "turn:2")).toBe("m2:2")
-  })
-
-  it("preserves each caller's own legacy shape when there is no checkpoint", () => {
-    // The two shipped job kinds use different fallbacks. Collapsing them to one
-    // shape would orphan every in-flight job of the other kind.
-    expect(transcriptJobIdentity(undefined, "turn:4")).toBe("turn:4")
-    expect(transcriptJobIdentity(undefined, "4")).toBe("4")
-  })
-})
 
 describe("legacyTranscriptCheckpoint", () => {
   it.each([
@@ -82,17 +40,20 @@ describe("resolveJobTranscriptWindow", () => {
     expect(result).toEqual({ ok: true, transcript: [full[1], full[2]] })
   })
 
-  it("replays the ORIGINAL content after a same-length edit — the bug this fixes", () => {
-    // Legacy count slicing would hand back `edited` here, because the length is
-    // unchanged. The id window resolves to the messages that actually exist.
+  it("does not take a rewritten message for the one it was queued with", () => {
     const edited = [msg("m1"), { id: "m2b", role: "user", text: "rewritten" }, msg("m3"), msg("m4")]
-    const checkpoint = buildJobCheckpoint([msg("m1"), msg("m2")], 1)!
+    const checkpoint = {
+      transcriptRevision: 1,
+      firstMessageId: "m1",
+      lastMessageId: "m2",
+      messageCount: 2,
+    }
     expect(resolveJobTranscriptWindow(jobWith({ checkpoint }), edited, 2)).toEqual({
       ok: false,
       code: "source_missing",
       terminal: true,
     })
-    // …whereas the legacy path silently accepts the rewritten message.
+    // The count alone cannot tell the two apart.
     const legacy = resolveJobTranscriptWindow(
       jobWith({ dedupeKey: "turn-extraction:s1:turn:2" }),
       edited,

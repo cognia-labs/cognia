@@ -8,23 +8,24 @@
  */
 
 import type { ChatSession, AppSettings } from "@cognia/agent-config-types"
-import {
-  classifySensitiveMemoryTopic,
-  consolidationAuditAction,
-  consolidationCorroboratedId,
-  consolidationOpMemoryId,
-} from "@cognia/memory/write"
-import type { MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
+import { consolidationOpMemoryId, type ConsolidationOp } from "@cognia/memory/write"
+import type { MemoryJob } from "@cognia/memory/types"
+import type {
+  MemoryConfig,
+  MemoryContaminationState,
+} from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryMaintenanceDeps } from "./maintenance"
 
 export async function buildEpisodicMaintenanceDeps(
   params: {
+    job: Pick<MemoryJob, "id" | "sessionId">
     session: ChatSession | null | undefined
     appSettings: AppSettings | null | undefined
-    /** Durable workers fence each canonical mutation in a source/claim transaction. */
-    withCanonicalWrite?: <T>(write: () => Promise<T>) => Promise<T>
-    /** Contamination state for canonical evidence bound inside `withCanonicalWrite`. */
-    contaminationState?: import("@cognia/plugin-contract/types/memory/memory").MemoryContaminationState
+    /** Fences each canonical mutation in a source/claim transaction. */
+    withCanonicalWrite: <T>(write: () => Promise<T>) => Promise<T>
+    contaminationState: Extract<MemoryContaminationState, "clean" | "external-context">
+    /** The role of each message being distilled, by id. */
+    roleByMessageId: ReadonlyMap<string, string>
   },
   config: MemoryConfig
 ): Promise<MemoryMaintenanceDeps | null> {
@@ -40,8 +41,8 @@ export async function buildEpisodicMaintenanceDeps(
     { buildAutoExtractionDeps },
     { distillEpisodes },
     memDb,
-    { createMemoryEvidence, appendMemoryAuditEvent },
-    { recordMemoryCorroboration },
+    { appendMemoryAuditEvent },
+    { messageWitnesses, recordMemoryJobOutcome },
   ] = await Promise.all([
     import("@/lib/memory/write/run-memory-extraction"),
     import("@/lib/memory/write/run-episodic-distill"),
@@ -50,61 +51,34 @@ export async function buildEpisodicMaintenanceDeps(
     import("./record-memory-outcome"),
   ])
 
-  const write = params.withCanonicalWrite ?? (<T>(operation: () => Promise<T>) => operation())
+  const write = params.withCanonicalWrite
   const recordedMemoryIds = new Set<string>()
-  const sessionId = params.session?.id
-  const contamination = params.contaminationState ?? "clean"
-
-  const applyOperationGovernance = async (
-    operation: import("@cognia/memory/write").ConsolidationOp,
-    targetSessionId: string | undefined,
-    targetContamination: import("@cognia/plugin-contract/types/memory/memory").MemoryContaminationState
-  ) => {
-    const memoryId = consolidationOpMemoryId(operation)
-    const auditAction = consolidationAuditAction(operation)
-    if (!memoryId || !auditAction) return
-    const text =
-      operation.op === "ADD" || operation.op === "CONFLICT"
-        ? (operation.memory.text ?? operation.candidate?.text ?? "")
-        : ((await memDb.getMemory(memoryId).catch(() => undefined))?.text ?? "")
-    const topic = classifySensitiveMemoryTopic(text)
-    const quarantineSensitive = topic.sensitive && !config.allowSensitiveTopics
-    await memDb.updateMemory(memoryId, {
-      evidenceState: "supported",
-      reviewStatus: operation.op === "CONFLICT" ? "conflict" : "unreviewed",
-      contaminationState: targetContamination,
-      sensitivity: topic.sensitive ? "sensitive" : "normal",
-      ...(quarantineSensitive ? { trustState: "quarantined" } : {}),
+  const record = (operations: readonly ConsolidationOp[]) =>
+    recordMemoryJobOutcome({
+      job: params.job,
+      operations,
+      contaminationState: params.contaminationState,
+      allowSensitiveTopics: config.allowSensitiveTopics,
+      evidence: (operation) => {
+        const ids = "candidate" in operation ? operation.candidate?.sourceMessageIds : undefined
+        return messageWitnesses(
+          (ids ?? []).map((id) => ({ id, role: params.roleByMessageId.get(id) ?? "" }))
+        )
+      },
+      auditReason: "session_distillation",
+      propagateErrors: true,
     })
-    await createMemoryEvidence({
-      memoryId,
-      kind: "message",
-      sourceId: `session-distill:${targetSessionId ?? "unknown"}`,
-      sessionId: targetSessionId,
-      contaminationState: targetContamination,
-      reviewed: false,
-    })
-    await appendMemoryAuditEvent({
-      action: auditAction,
-      memoryId,
-      sessionId: targetSessionId,
-      reason: quarantineSensitive ? "sensitive_topic_quarantined" : "session_distillation",
-      ...(topic.sensitive ? { metadata: { sensitiveCategories: topic.categories.join(",") } } : {}),
-    })
-    recordedMemoryIds.add(memoryId)
-  }
 
   const auto = await buildAutoExtractionDeps(
     {
       session: params.session,
       appSettings: params.appSettings,
-      ...(params.withCanonicalWrite
-        ? {
-            withCanonicalWrite: params.withCanonicalWrite,
-            recordCanonicalOperation: (operation) =>
-              applyOperationGovernance(operation, sessionId, contamination),
-          }
-        : {}),
+      withCanonicalWrite: write,
+      recordCanonicalOperation: async (operation) => {
+        await record([operation])
+        const id = consolidationOpMemoryId(operation)
+        if (id) recordedMemoryIds.add(id)
+      },
     },
     config
   )
@@ -112,7 +86,6 @@ export async function buildEpisodicMaintenanceDeps(
 
   return {
     distillDeps: {
-      ...(params.withCanonicalWrite ? { propagateErrors: true } : {}),
       distill: (transcript) => distillEpisodes(transcript, client),
       consolidate: auto.consolidate,
     },
@@ -121,32 +94,13 @@ export async function buildEpisodicMaintenanceDeps(
         memDb.listMemories({ scope, status: "active", ...namespace, exactNamespace: true }),
       invalidate: (id) => write(() => memDb.invalidateMemory(id)),
     },
-    recordDistillation: async (input, operations) => {
-      const contaminationState = input.contaminationState ?? contamination
-      const pendingOps = operations.filter(
-        (op) => !recordedMemoryIds.has(consolidationOpMemoryId(op) ?? "")
+    // The writes above recorded themselves. What is left is an episode the
+    // judge found already remembered: a second witness for it, not an edit.
+    recordDistillation: async (operations) => {
+      const pending = operations.filter(
+        (operation) => !recordedMemoryIds.has(consolidationOpMemoryId(operation) ?? "")
       )
-      if (pendingOps.length === 0) return
-      await write(async () => {
-        for (const operation of pendingOps) {
-          // An episode the judge found already recorded is a second witness for
-          // it, not an edit: evidence only (see `recordMemoryCorroboration`).
-          const corroborated = consolidationCorroboratedId(operation)
-          if (corroborated) {
-            await recordMemoryCorroboration({
-              memoryId: corroborated,
-              sessionId: input.source?.sessionId,
-              contaminationState,
-              evidence: {
-                kind: "message",
-                sourceId: `session-distill:${input.source?.sessionId ?? "unknown"}`,
-              },
-            })
-            continue
-          }
-          await applyOperationGovernance(operation, input.source?.sessionId, contaminationState)
-        }
-      })
+      if (pending.length > 0) await write(() => record(pending))
     },
     recordDecay: async ({ reason, memoryIds, sessionId: decaySessionId }) => {
       await write(async () => {

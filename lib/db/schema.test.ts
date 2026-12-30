@@ -6917,3 +6917,32 @@ it("v306 adds the targets a published workflow version may act on", async () => 
     await Dexie.delete(name)
   }
 })
+
+it("v308 adds how far each learner has read a conversation, and keeps the jobs already queued", async () => {
+  const name = "learning-progress-v308"
+  const { learningProgress: _positions, ...before } = CURRENT_SCHEMA
+  const previous = new Dexie(name)
+  previous.version(306).stores(before)
+  await previous.open()
+  const queued = { id: "j1", sessionId: "s1", kind: "turn-extraction", status: "queued" }
+  await previous.table("memoryJobs").put(queued)
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(await current.memoryJobs.get("j1")).toEqual(queued)
+    const position = { sessionId: "s1", lastMessageId: "m1", lastMessageAt: 1, updatedAt: 1 }
+    await current.learningProgress.bulkPut([
+      { ...position, kind: "facts" },
+      { ...position, kind: "episodes" },
+      { ...position, kind: "facts", lastMessageId: "m2" },
+    ])
+    expect(await current.learningProgress.where("sessionId").equals("s1").count()).toBe(2)
+    expect(await current.learningProgress.get(["s1", "facts"])).toMatchObject({
+      lastMessageId: "m2",
+    })
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})

@@ -1,6 +1,6 @@
 {
-  "latestVersion": 306,
-  "staticTableCount": 406,
+  "latestVersion": 308,
+  "staticTableCount": 407,
   "companionSyncTableCount": 61,
   "companionSyncTables": [
     "adapterInstances",
@@ -258,6 +258,7 @@
     "larkEntryContexts": "id, accountId, adapterId, entryType, expiresAt, principalId",
     "larkMessageImports": "id, &sourceHash, [adapterId+chatId], createdAt, sessionId",
     "larkWebSessions": "id, adapterId, expiresAt, principalId",
+    "learningProgress": "[sessionId+kind], sessionId",
     "libraryCollections": "id, createdAt, updatedAt",
     "libraryFolders": "id, [parentFolderId+name], createdAt, name, parentFolderId, updatedAt",
     "libraryItems": "key, *tags, favoritedAt, folderId, hiddenAt, kind, lastOpenedAt, originSessionId, projectId, trashedAt",

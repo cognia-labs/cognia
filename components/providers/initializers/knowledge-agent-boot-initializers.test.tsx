@@ -20,6 +20,9 @@ jest.mock("@/components/shell/project-kb-worker-initializer", () => ({
 jest.mock("./memory-job-worker-initializer", () => ({
   MemoryJobWorkerInitializer: () => <span data-boot="memory" />,
 }))
+jest.mock("./inbound-materialization-initializer", () => ({
+  InboundMaterializationInitializer: () => <span data-boot="inbound-drafts" />,
+}))
 jest.mock("./template-platform-initializer", () => ({
   TemplatePlatformInitializer: () => <span data-boot="templates" />,
 }))
@@ -53,6 +56,7 @@ it("mounts knowledge and agent workers and reports readiness", () => {
     "external-agent",
     "modules:knowledge-agents",
     "memory",
+    "inbound-drafts",
     "twin",
     "project-kb",
     "templates",

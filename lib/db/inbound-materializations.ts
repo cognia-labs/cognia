@@ -103,18 +103,40 @@ export async function listFailedMaterializations(limit = 50): Promise<InboundMat
   return rows.sort((a, b) => b.queuedAt - a.queuedAt).slice(0, limit)
 }
 
-/** Claim a queued row for a worker. */
-export async function markMaterializationRunning(draftId: string, now = Date.now()): Promise<void> {
+/**
+ * Claim a row for a worker. False when another window already holds it or it is
+ * done: the read and the write share one transaction, so only one caller wins.
+ */
+export async function claimMaterialization(draftId: string, now = Date.now()): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.inboundMaterializations, async () => {
+  return db.transaction("rw", db.inboundMaterializations, async () => {
     const row = await db.inboundMaterializations.get(draftId)
-    if (!row) return
+    if (!row || (row.status !== "queued" && row.status !== "failed")) return false
     await db.inboundMaterializations.put({
       ...row,
       status: "running",
       startedAt: now,
       attempts: row.attempts + 1,
     })
+    return true
+  })
+}
+
+/** Longer than any single materialization takes: past it, its window is gone. */
+export const MATERIALIZATION_INTERRUPTED_AFTER_MS = 5 * 60_000
+
+/** Put back the rows a closed or crashed window left `running`. */
+export async function requeueInterruptedMaterializations(now = Date.now()): Promise<number> {
+  const db = getDb()
+  return db.transaction("rw", db.inboundMaterializations, async () => {
+    const running = await db.inboundMaterializations.where("status").equals("running").toArray()
+    const interrupted = running.filter(
+      (row) => (row.startedAt ?? 0) <= now - MATERIALIZATION_INTERRUPTED_AFTER_MS
+    )
+    await db.inboundMaterializations.bulkPut(
+      interrupted.map((row) => ({ ...row, status: "queued" as const }))
+    )
+    return interrupted.length
   })
 }
 

@@ -186,6 +186,7 @@
   "larkEntryContexts": "metadata-only",
   "larkMessageImports": "metadata-only",
   "larkWebSessions": "metadata-only",
+  "learningProgress": "metadata-only",
   "libraryCollections": "encrypted-content",
   "libraryFolders": "encrypted-content",
   "libraryItems": "encrypted-content",

@@ -79,7 +79,6 @@ jest.mock("@/lib/loop/runtime", () => ({
 }))
 jest.mock("@/hooks/chat/agent-chat-turn-tasks", () => ({
   ...jest.requireActual("@/hooks/chat/agent-chat-turn-tasks"),
-  runMemoryTasks: jest.fn(),
   runUtilityModelTasks: jest.fn(),
 }))
 jest.mock("@/lib/work-submission/chat-adapter", () => ({

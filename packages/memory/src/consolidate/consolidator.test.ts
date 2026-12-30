@@ -213,7 +213,7 @@ describe("consolidate", () => {
       },
     })
     const res = await consolidate({ ...baseInput, candidates: [cand("pnpm v9")] }, deps)
-    expect(res.applied).toEqual([{ op: "UPDATE", targetId: "t1" }])
+    expect(res.applied).toMatchObject([{ op: "UPDATE", targetId: "t1" }])
     expect(deps.updates).toEqual([{ id: "t1", text: "The user uses pnpm v9" }])
   })
 
@@ -225,12 +225,17 @@ describe("consolidate", () => {
       client: { complete: async () => JSON.stringify({ op: "UPDATE", targetId: "t1" }) },
     })
     const result = await consolidate({ ...baseInput, candidates: [cand("Uses pnpm v9")] }, deps)
-    expect(update).toHaveBeenCalledWith("t1", "Uses pnpm v9", {
-      expected: expect.objectContaining({ id: "t1", scope: "global" }),
-      judged: { version: 1, text: expect.any(String) },
-      permissions: undefined,
-    })
-    expect(result.applied).toEqual([{ op: "UPDATE", targetId: "t1" }])
+    expect(update).toHaveBeenCalledWith(
+      "t1",
+      "Uses pnpm v9",
+      {
+        expected: expect.objectContaining({ id: "t1", scope: "global" }),
+        judged: { version: 1, text: expect.any(String) },
+        permissions: undefined,
+      },
+      expect.not.objectContaining({ projectClaim: expect.anything() })
+    )
+    expect(result.applied).toMatchObject([{ op: "UPDATE", targetId: "t1" }])
   })
 
   it("DELETE soft-invalidates the contradicted memory and adds the new fact", async () => {
@@ -432,7 +437,7 @@ describe("consolidate", () => {
         { ...baseInput, candidates: [cand("Uses npm 11")] },
         deps
       )
-      expect(applied).toEqual([{ op: "NOOP", targetId: "t1" }])
+      expect(applied).toMatchObject([{ op: "NOOP", targetId: "t1" }])
       expect(update).not.toHaveBeenCalled()
       expect(complete.mock.calls[1][0]).toContain("Uses pnpm, never npm")
     })
@@ -453,7 +458,7 @@ describe("consolidate", () => {
         update,
       })
       const { applied } = await consolidate({ ...baseInput, candidates: [cand("fact")] }, deps)
-      expect(applied).toEqual([{ op: "UPDATE", targetId: "t1" }])
+      expect(applied).toMatchObject([{ op: "UPDATE", targetId: "t1" }])
       expect(update.mock.calls.map(([, , guard]) => guard.judged)).toEqual([
         { version: 1, text: "Uses npm" },
         { version: 2, text: "Uses pnpm, never npm" },
@@ -785,7 +790,10 @@ describe("NOOP corroboration", () => {
       client: { complete: jest.fn(async () => JSON.stringify({ op: "NOOP", targetId: "t1" })) },
     })
     const res = await consolidate({ ...baseInput, candidates: [cand("uses pnpm")] }, deps)
-    expect(res.applied).toEqual([{ op: "NOOP", targetId: "t1" }])
+    // The restated candidate comes along: its sources are the new evidence.
+    expect(res.applied).toMatchObject([
+      { op: "NOOP", targetId: "t1", candidate: { text: expect.any(String) } },
+    ])
     expect(deps.persisted).toHaveLength(0)
     expect(deps.updates).toHaveLength(0)
     expect(deps.invalidations).toHaveLength(0)
@@ -822,7 +830,7 @@ describe("NOOP corroboration", () => {
       client: { complete: jest.fn(async () => JSON.stringify({ targetId: "t1" })) },
     })
     const res = await consolidate({ ...baseInput, candidates: [cand("uses pnpm")] }, deps)
-    expect(res.applied).toEqual([{ op: "NOOP", targetId: "t1" }])
+    expect(res.applied).toMatchObject([{ op: "NOOP", targetId: "t1" }])
   })
 
   it("asks the judge for the capturing memory's id on NOOP", async () => {

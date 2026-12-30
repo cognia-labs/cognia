@@ -8,8 +8,8 @@
  * caller" is visible in one file.
  *
  * Two vector triggers:
- * - `enqueueDailyVectorReconcile` — day-bucketed dedupe key, called from the
- *   post-turn maintenance scheduler; at most one sweep per day.
+ * - `enqueueDailyVectorReconcile` — day-bucketed dedupe key, called after a
+ *   turn by `enqueueTurnMemory`; at most one sweep per day.
  * - `noteMemoryVectorFailure` — call from every best-effort vector catch; the
  *   third failure since the last sweep enqueues an immediate reconcile.
  *

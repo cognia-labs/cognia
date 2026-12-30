@@ -14,11 +14,7 @@ jest.mock("@/lib/memory/lifecycle/job-worker", () => ({
 
 import { runTurnMemory } from "./run-turn-memory"
 
-const INPUT = {
-  userText: "remember my timezone is UTC+8",
-  assistantText: "noted, UTC+8",
-  transcript: [{ role: "user", text: "remember my timezone is UTC+8" }],
-}
+const INPUT = { outcome: "completed" as const, endedAt: 1_000 }
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -31,7 +27,7 @@ describe("runTurnMemory", () => {
   it("hands the renderer's settings to the host-neutral enqueue", async () => {
     await runTurnMemory("s1", INPUT)
     expect(mockEnqueue).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: "s1", settings: { memory: {} } })
+      expect.objectContaining({ sessionId: "s1", settings: { memory: {} }, ...INPUT })
     )
   })
 

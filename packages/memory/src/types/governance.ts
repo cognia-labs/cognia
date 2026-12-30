@@ -255,10 +255,26 @@ export type ProjectMiningRunStatus =
   "preconsent" | "queued" | "running" | "paused" | "succeeded" | "failed" | "cancelled"
 
 export interface ProjectMiningRunEstimateRow {
+  /** Every conversation the sweep walks, including the ones it may not learn from. */
   sessions: number
+  /** Conversations learning is allowed for; `messages` and below count only these. */
+  learnableSessions: number
   messages: number
   windows: number
   estimatedInputTokens: number
+}
+
+/** How a run's mining jobs ended, one count per window. */
+export interface ProjectMiningRunOutcomes {
+  /** Produced or confirmed at least one fact. */
+  learned: number
+  /** Read in full and held nothing worth keeping. */
+  nothing: number
+  /** Withheld by a memory setting when the job ran. */
+  denied: number
+  /** Its messages changed or went away before the job ran. */
+  outdated: number
+  failed: number
 }
 
 export interface ProjectMiningRun {
@@ -281,8 +297,14 @@ export interface ProjectMiningRun {
   sessionsScanned: number
   jobsEnqueued: number
   claimsProduced: number
-  /** True once history paging reached the oldest session and only queued jobs remain. */
-  scanCompleted?: boolean
+  /** Walked past because learning is not allowed for them. */
+  sessionsExcluded?: number
+  /** Reached but not readable; retried once the walk is over, and by a resume. */
+  unfinishedSessionIds?: string[]
+  /** Retry passes over `unfinishedSessionIds` that recovered none of them. */
+  unfinishedAttempts?: number
+  /** Set when the run settles. */
+  outcomes?: ProjectMiningRunOutcomes
   /** Same protocol as `claimMemoryJob`: owner, expiry, heartbeat. */
   leaseOwner?: string
   leaseExpiresAt?: number

@@ -1,326 +1,289 @@
-import { enqueueTurnMemory } from "./enqueue-turn-memory"
+import type { MemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
+import { saveSettings } from "@/lib/db/settings"
+import { listLearningProgress } from "@/lib/db/learning-progress"
+import { claimMemoryJob, finishMemoryJob, listMemoryJobs } from "@/lib/db/memory-governance"
+import { enqueueTurnMemory, LEARNING_QUIET_MS } from "./enqueue-turn-memory"
 
-const mockEnqueueJob = jest.fn()
-const mockClaimJob = jest.fn()
-const mockResolveCharacter = jest.fn()
-const mockCreateEvidence = jest.fn()
+const fixture = createDbTestFixture()
+beforeAll(fixture.initialize)
+beforeEach(async () => {
+  await fixture.restore()
+  await configure({})
+  await session({})
+})
+afterAll(fixture.dispose)
 
-jest.mock("@/lib/db/sessions", () => ({ getSession: jest.fn() }))
-jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn() }))
-jest.mock("@/lib/db/characters", () => ({
-  resolveCharacterById: (...args: unknown[]) => mockResolveCharacter(...args),
-}))
-jest.mock("@/lib/db/project-scope", () => ({
-  resolveSessionProjectId: jest.fn(
-    async (_id: string, explicit?: string | null) => explicit ?? "proj-active"
-  ),
-  resolveScopeProjectId: jest.fn(async () => "proj-active"),
-}))
-jest.mock("@/lib/memory/write/run-memory-extraction", () => ({
-  sessionProvenance: jest.fn(() => "user"),
-}))
-jest.mock("@/lib/memory/lifecycle/maintenance", () => ({
-  scheduleMemoryMaintenance: jest.fn(),
-}))
-jest.mock("@/lib/db/memory-governance", () => ({
-  appendMemoryAuditEvent: jest.fn(async (event) => event),
-  enqueueMemoryJob: (...args: unknown[]) => mockEnqueueJob(...args),
-  claimMemoryJob: (...args: unknown[]) => mockClaimJob(...args),
-  createMemoryEvidence: (...args: unknown[]) => mockCreateEvidence(...args),
-}))
+const configure = (memory: Partial<MemoryConfig>) =>
+  saveSettings({ memory: { enabled: true, learnFromChats: true, ...memory } as MemoryConfig })
 
-import { getSession } from "@/lib/db/sessions"
-import { getSettings } from "@/lib/db/settings"
-import { scheduleMemoryMaintenance } from "@/lib/memory/lifecycle/maintenance"
-import { appendMemoryAuditEvent } from "@/lib/db/memory-governance"
+const session = (over: Record<string, unknown>) =>
+  getDb().sessions.put({ id: "s1", title: "", createdAt: 1, updatedAt: 1, ...over } as never)
 
-const mockGetSession = getSession as jest.Mock
-const mockGetSettings = getSettings as jest.Mock
-const mockSchedule = scheduleMemoryMaintenance as jest.Mock
-const mockAppendAudit = appendMemoryAuditEvent as jest.Mock
-
-const TRANSCRIPT = [
-  { role: "user", text: "remember my timezone is UTC+8" },
-  { role: "assistant", text: "noted, UTC+8" },
-]
-
-const INPUT = {
-  sessionId: "s1",
-  userText: "remember my timezone is UTC+8",
-  assistantText: "noted, UTC+8",
-  transcript: TRANSCRIPT,
-}
-
-function setMemory(partial?: Record<string, unknown>) {
-  mockGetSettings.mockResolvedValue({ memory: { learnFromChats: true, ...partial } })
-}
-
-/** Long enough to close a mining window, and salient enough to clear the gate. */
-const PROJECT_TRANSCRIPT = Array.from({ length: 26 }, (_, index) => ({
-  id: `m${index}`,
-  role: index % 2 === 0 ? "user" : "assistant",
-  text:
-    index % 2 === 0
-      ? "why does pnpm build fail in packages/memory/src/index.ts"
-      : "it must be in SERVER_ONLY_PACKAGES, because the static export breaks otherwise",
-}))
-
+let clock = 0
 beforeEach(() => {
-  jest.clearAllMocks()
-  mockEnqueueJob.mockResolvedValue({ id: "job-1", status: "queued" })
-  mockResolveCharacter.mockResolvedValue(undefined)
-  setMemory({})
-  mockGetSession.mockResolvedValue({ id: "s1", characterId: "c1" })
+  clock = 0
 })
 
-function turnDraft() {
-  return mockEnqueueJob.mock.calls
-    .map(([draft]) => draft)
-    .find((draft) => draft.kind === "turn-extraction")
+/** "u1 a1 u2" → stored messages one second apart. `x2` is an automation's prompt. */
+async function say(spec: string, text = "why does pnpm build fail in packages/a/index.ts") {
+  for (const id of spec.split(" ")) {
+    clock += 1_000
+    await getDb().messages.put({
+      id,
+      sessionId: "s1",
+      role: id.startsWith("a") ? "assistant" : "user",
+      createdAt: clock,
+      parts: [{ type: "text", text }],
+      ...(id.startsWith("x")
+        ? { metadata: { automatedTurn: { producer: "background-result" } } }
+        : {}),
+    } as never)
+  }
 }
+
+const END = 100_000
+const turnEnded = (over: Partial<Parameters<typeof enqueueTurnMemory>[0]> = {}) =>
+  enqueueTurnMemory({ sessionId: "s1", endedAt: END, ...over })
+
+const LEARNERS = ["turn-extraction", "session-distill", "project-mining"]
+/** Oldest first. Jobs of one turn can share a millisecond, so those go by learner. */
+const jobs = async () =>
+  (await listMemoryJobs())
+    .filter((job) => LEARNERS.includes(job.kind))
+    .sort((a, b) => a.queuedAt - b.queuedAt || LEARNERS.indexOf(a.kind) - LEARNERS.indexOf(b.kind))
+/** "turn-extraction u1-a1 @0": the kind, its window, and the wait after the turn's end. */
+const queued = async () =>
+  (await jobs()).map(
+    ({ kind, checkpoint, nextAttemptAt }) =>
+      `${kind} ${checkpoint?.firstMessageId}-${checkpoint?.lastMessageId} @${(nextAttemptAt ?? 0) - END}`
+  )
+const positions = async () => {
+  const rows = await listLearningProgress("s1")
+  return Object.fromEntries(Object.entries(rows).map(([kind, row]) => [kind, row.lastMessageId]))
+}
+const audits = async () =>
+  (await getDb().memoryAuditEvents.toArray()).map(({ action, reason }) => `${action}: ${reason}`)
 
 describe("enqueueTurnMemory", () => {
-  it("does not learn or enqueue work before the user opts in", async () => {
-    mockGetSettings.mockResolvedValue({})
-    await expect(enqueueTurnMemory(INPUT)).resolves.toMatchObject({
-      enqueued: false,
-      reason: "learn_denied",
+  it("queues facts at once, and an episode once the conversation has been quiet", async () => {
+    await say("u1 a1 u2 a2")
+    const result = await turnEnded()
+    expect(await queued()).toEqual([
+      "turn-extraction u2-a2 @0",
+      `session-distill u2-a2 @${LEARNING_QUIET_MS}`,
+    ])
+    expect(result).toEqual({ enqueued: true, jobIds: (await jobs()).map((job) => job.id) })
+    expect(await audits()).toEqual(["learn-allowed: allowed"])
+  })
+
+  it("starts a conversation it has never read with the turn that just ended", async () => {
+    await say("u1 a1 u2 a2 u3 a3")
+    await turnEnded()
+    expect(await positions()).toEqual({ facts: "a2", episodes: "a2" })
+  })
+
+  it("adds no job and repeats nothing over a burst of turns", async () => {
+    for (const turn of ["u1 a1", "u2 a2", "u3 a3", "u4 a4", "u5 a5"]) {
+      await say(turn)
+      await turnEnded()
+    }
+    // One job per learner, and its window runs from the first turn to the last.
+    expect(await queued()).toEqual([
+      "turn-extraction u1-a5 @0",
+      `session-distill u1-a5 @${LEARNING_QUIET_MS}`,
+    ])
+  })
+
+  it("leaves what a running job reads to it", async () => {
+    await say("u1 a1")
+    await turnEnded()
+    const [running] = await jobs()
+    await claimMemoryJob(running!.id, "w", END)
+    await say("u2 a2")
+    await turnEnded()
+    expect(await queued()).toContain("turn-extraction u1-a1 @-100000")
+    expect((await jobs()).filter((job) => job.kind === "turn-extraction")).toHaveLength(2)
+  })
+
+  it("waits for quiet after a turn that did not complete", async () => {
+    await say("u1 a1 u2 a2")
+    await turnEnded({ outcome: "failed" })
+    expect(await queued()).toEqual([
+      `turn-extraction u2-a2 @${LEARNING_QUIET_MS}`,
+      `session-distill u2-a2 @${LEARNING_QUIET_MS}`,
+    ])
+    await say("u3 a3")
+    await turnEnded({ outcome: "completed" })
+    expect((await queued())[0]).toBe("turn-extraction u2-a3 @0")
+  })
+
+  it("wants two answers before it calls a conversation an episode", async () => {
+    await say("u1 a1")
+    await turnEnded()
+    expect(await queued()).toEqual(["turn-extraction u1-a1 @0"])
+  })
+
+  it("takes nothing from a turn only automations wrote in", async () => {
+    await say("u1 a1")
+    await turnEnded()
+    const [facts] = await jobs()
+    await claimMemoryJob(facts!.id, "w", END)
+    await finishMemoryJob(facts!.id, "succeeded", "memories_applied")
+    await getDb().learningProgress.where("sessionId").equals("s1").modify({
+      lastMessageId: "a1",
+      lastMessageAt: 2_000,
     })
-    expect(mockEnqueueJob).not.toHaveBeenCalled()
-    expect(mockSchedule).not.toHaveBeenCalled()
+    await say("x2 a2")
+    await expect(turnEnded()).resolves.toEqual({ enqueued: false, reason: "nothing_new" })
   })
 
-  it("queues one turn-extraction job and schedules maintenance on a clean turn", async () => {
-    await expect(enqueueTurnMemory(INPUT)).resolves.toEqual({ enqueued: true, jobId: "job-1" })
-    expect(turnDraft()).toMatchObject({ kind: "turn-extraction", scope: "global" })
-    expect(mockSchedule).toHaveBeenCalledTimes(1)
-    expect(mockSchedule.mock.calls[0][0]).toMatchObject({ sessionId: "s1", provenance: "user" })
-  })
-
-  // The whole point of the split: the enqueue decides, the worker runs.
-  it("never claims or runs the job it queued", async () => {
-    await enqueueTurnMemory(INPUT)
-    expect(mockClaimJob).not.toHaveBeenCalled()
-  })
-
-  // These rows carried no memoryId, were stored as `job.evidenceIds` that the
-  // worker never read, and `deleteMemoryEvidence` keys on memoryId, so every
-  // turn leaked two permanently unreachable rows.
-  it("creates no evidence before the job exists", async () => {
-    await enqueueTurnMemory(INPUT)
-    expect(mockCreateEvidence).not.toHaveBeenCalled()
-    expect(turnDraft()).toMatchObject({ evidenceIds: [] })
-  })
-
-  it("reads settings from Dexie so it works off the renderer", async () => {
-    await enqueueTurnMemory(INPUT)
-    expect(mockGetSettings).toHaveBeenCalledTimes(1)
-  })
-
-  it("prefers settings the caller already has", async () => {
-    await enqueueTurnMemory({ ...INPUT, settings: { memory: { learnFromChats: true } } as never })
-    expect(mockGetSettings).not.toHaveBeenCalled()
-    expect(turnDraft()).toBeDefined()
-  })
-
-  it("pins the job to a message-id checkpoint keyed by the last id and count", async () => {
-    mockGetSession.mockResolvedValue({ id: "s1", characterId: "c1", transcriptRevision: 6 })
-    await enqueueTurnMemory({
-      ...INPUT,
-      transcript: [
-        { id: "m1", role: "user", text: "remember my timezone is UTC+8" },
-        { id: "m2", role: "assistant", text: "noted, UTC+8" },
-      ],
-    })
-    expect(turnDraft()).toMatchObject({
-      dedupeKey: "turn-extraction:s1:m2:2",
-      checkpoint: {
-        transcriptRevision: 6,
-        firstMessageId: "m1",
-        lastMessageId: "m2",
-        messageCount: 2,
-      },
-    })
-  })
-
-  it("keeps the legacy dedupe-key shape when the transcript carries no ids", async () => {
-    // Shipped databases hold queued jobs keyed `turn-extraction:<session>:turn:<n>`.
-    // Emitting a different shape would orphan them and re-enqueue the work.
-    await enqueueTurnMemory(INPUT)
-    expect(turnDraft()).toMatchObject({
-      dedupeKey: "turn-extraction:s1:turn:2",
-      checkpoint: undefined,
-    })
-  })
-
-  it("carries the workspace namespace onto the job", async () => {
-    setMemory({ scopeDefault: "workspace" })
-    mockGetSession.mockResolvedValue({ id: "s1", projectId: "project-a", characterId: "c1" })
-    await enqueueTurnMemory(INPUT)
-    expect(turnDraft()).toMatchObject({ scope: "workspace", projectId: "project-a" })
-  })
-
-  // The user's own setting IS the applicability rationale ADR-0115 asks for, so
-  // a configured narrow scope is honoured rather than silently widened.
-  it("honours a configured agent scope when the namespace exists", async () => {
-    setMemory({ scopeDefault: "agent" })
-    mockResolveCharacter.mockResolvedValue({ id: "c1", twinId: "alice" })
-    await enqueueTurnMemory(INPUT)
-    expect(turnDraft()).toMatchObject({ scope: "agent", agentId: "twin:alice" })
-  })
-
-  it("falls back rather than narrowing to a namespace that does not exist", async () => {
-    setMemory({ scopeDefault: "agent" })
-    mockGetSession.mockResolvedValue({ id: "s1" })
-    await enqueueTurnMemory(INPUT)
-    expect(turnDraft()).toMatchObject({ scope: "workspace", agentId: undefined })
-  })
-
-  it.each([
-    ["empty user text", { userText: "   " }, "empty"],
-    ["a missing session row", {}, "session_missing"],
-  ])("declines %s", async (_label, over, reason) => {
-    if (reason === "session_missing") mockGetSession.mockResolvedValue(undefined)
-    await expect(enqueueTurnMemory({ ...INPUT, ...over })).resolves.toMatchObject({
-      enqueued: false,
-      reason,
-    })
-    expect(mockEnqueueJob).not.toHaveBeenCalled()
-  })
-
-  it("declines before reading settings when the user text is empty", async () => {
-    await enqueueTurnMemory({ ...INPUT, userText: "   " })
-    expect(mockGetSettings).not.toHaveBeenCalled()
-    expect(mockGetSession).not.toHaveBeenCalled()
-  })
-
-  it("declines when there are no settings at all", async () => {
-    mockGetSettings.mockResolvedValue(undefined)
-    await expect(enqueueTurnMemory(INPUT)).resolves.toMatchObject({
-      enqueued: false,
-      reason: "settings_unavailable",
-    })
-  })
-
-  it.each([
-    ["memory is disabled", { enabled: false }],
-    ["the session is temporary", { temporary: true }],
-  ])("declines when %s", async (_label, memory) => {
-    setMemory(memory)
-    await expect(enqueueTurnMemory(INPUT)).resolves.toMatchObject({
-      enqueued: false,
-      reason: "disabled",
-    })
-    expect(mockGetSession).not.toHaveBeenCalled()
-    expect(mockSchedule).not.toHaveBeenCalled()
-  })
-
-  it("declines when autoExtract is off", async () => {
-    setMemory({ autoExtract: false })
-    await expect(enqueueTurnMemory(INPUT)).resolves.toMatchObject({ reason: "learn_denied" })
-  })
-
-  it("honours the per-chat learning override", async () => {
-    mockGetSession.mockResolvedValue({ id: "s1", characterId: "c1", memoryLearn: false })
-    await expect(enqueueTurnMemory(INPUT)).resolves.toMatchObject({ reason: "learn_denied" })
-    expect(mockSchedule).not.toHaveBeenCalled()
-    expect(mockAppendAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "learn-denied", reason: "disabled_for_chat" })
-    )
-  })
-
-  it("enforces the Agent automatic-learning policy", async () => {
-    mockResolveCharacter.mockResolvedValue({
-      id: "c1",
-      memoryPolicy: {
-        operations: { recall: true, create: true, update: true, forget: true },
-        readableScopes: ["global"],
-        writableScopes: ["global"],
-        autoLearn: false,
-      },
-    })
-    await expect(enqueueTurnMemory(INPUT)).resolves.toMatchObject({ reason: "learn_denied" })
-    expect(mockAppendAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "learn-denied", reason: "agent_policy" })
-    )
-  })
-
-  it("does not let an explicit chat opt in above the global learning ceiling", async () => {
-    setMemory({ learnFromChats: false, autoExtract: false })
-    mockGetSession.mockResolvedValue({ id: "s1", characterId: "c1", memoryLearn: true })
-    await expect(enqueueTurnMemory(INPUT)).resolves.toMatchObject({ reason: "learn_denied" })
-    expect(mockSchedule).not.toHaveBeenCalled()
-  })
-
-  it("blocks contaminated external context but permits local code tools", async () => {
-    await expect(
-      enqueueTurnMemory({ ...INPUT, externalContext: ["web-search"] })
-    ).resolves.toMatchObject({ reason: "learn_denied" })
-    expect(mockAppendAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "learn-denied", reason: "external_context" })
-    )
-
-    jest.clearAllMocks()
-    setMemory({})
-    mockEnqueueJob.mockResolvedValue({ id: "job-1" })
-    mockGetSession.mockResolvedValue({ id: "s1", characterId: "c1" })
-    await expect(
-      enqueueTurnMemory({ ...INPUT, externalContext: ["local-tool"] })
-    ).resolves.toMatchObject({ enqueued: true })
-  })
-
-  it("labels allowed external-context learning instead of treating it as clean", async () => {
-    setMemory({ disableLearningOnExternalContext: false })
-    await enqueueTurnMemory({ ...INPUT, externalContext: ["web-search"] })
-    expect(mockSchedule).toHaveBeenCalledWith(
-      expect.objectContaining({ contaminationState: "external-context" })
-    )
-  })
-})
-
-describe("enqueueTurnMemory project mining", () => {
-  function miningDrafts() {
-    return mockEnqueueJob.mock.calls
-      .map(([draft]) => draft)
-      .filter((draft) => draft.kind === "project-mining")
-  }
-
-  it("queues closed mining windows for a project-bound session", async () => {
-    mockGetSession.mockResolvedValue({ id: "s1", projectId: "p1", transcriptRevision: 3 })
-    await enqueueTurnMemory({ ...INPUT, transcript: PROJECT_TRANSCRIPT })
-
-    const drafts = miningDrafts()
-    expect(drafts.length).toBeGreaterThan(0)
-    expect(drafts[0]).toMatchObject({
-      kind: "project-mining",
+  it("writes where the settings and the conversation say", async () => {
+    await configure({ scopeDefault: "character" })
+    await session({ characterId: "c1", projectId: "p1" })
+    await say("u1 a1")
+    await turnEnded()
+    expect((await jobs())[0]).toMatchObject({
+      scope: "character",
+      characterId: "c1",
       projectId: "p1",
-      scope: "workspace",
-      checkpoint: expect.objectContaining({ firstMessageId: "m0", transcriptRevision: 3 }),
+      provenance: "user",
+      evidenceIds: [],
     })
-    // The still-growing tail is left for the idle flush, so a send does not
-    // re-mine overlapping text every turn.
-    expect(drafts.some((draft) => draft.checkpoint.lastMessageId === "m25")).toBe(false)
   })
 
-  it("queues nothing for a session with no workspace", async () => {
-    mockGetSession.mockResolvedValue({ id: "s1" })
-    await enqueueTurnMemory({ ...INPUT, transcript: PROJECT_TRANSCRIPT })
-    expect(miningDrafts()).toEqual([])
-  })
+  describe("when learning is not allowed", () => {
+    it.each([
+      ["memory is off", { enabled: false }, {}, {}, "disabled", []],
+      ["memory is temporary", { temporary: true }, {}, {}, "disabled", []],
+      [
+        "learning is off",
+        { learnFromChats: false },
+        {},
+        {},
+        "learn_denied",
+        ["learn-denied: disabled_for_chat"],
+      ],
+      [
+        "automatic learning is off",
+        { autoExtract: false },
+        {},
+        {},
+        "learn_denied",
+        ["learn-denied: disabled"],
+      ],
+      [
+        "it is off for this conversation",
+        {},
+        { memoryLearn: false },
+        {},
+        "learn_denied",
+        ["learn-denied: disabled_for_chat"],
+      ],
+      [
+        "the room keeps no memory",
+        {},
+        {},
+        { learn: false },
+        "learn_denied",
+        ["learn-denied: disabled_for_chat"],
+      ],
+    ])(
+      "skips this turn and never comes back to it: %s",
+      async (_name, memory, row, turn, reason, expectedAudits) => {
+        await say("u1 a1")
+        await turnEnded()
+        await getDb().memoryAuditEvents.clear()
+        await configure(memory)
+        await session(row)
+        await say("u2 a2")
+        await expect(turnEnded(turn)).resolves.toEqual({ enqueued: false, reason })
+        expect(await audits()).toEqual(expectedAudits)
+        expect(await positions()).toEqual({ facts: "a2", episodes: "a2" })
 
-  it("queues nothing when project mining is switched off", async () => {
-    setMemory({ mineProjectContext: false })
-    mockGetSession.mockResolvedValue({ id: "s1", projectId: "p1" })
-    await enqueueTurnMemory({ ...INPUT, transcript: PROJECT_TRANSCRIPT })
-    expect(miningDrafts()).toEqual([])
-  })
+        // Learning is on again: only what follows is read.
+        await configure({})
+        await session({})
+        await say("u3 a3")
+        await turnEnded()
+        expect(await queued()).toContain("turn-extraction u3-a3 @0")
+      }
+    )
 
-  it("queues nothing from small talk, however long the conversation", async () => {
-    mockGetSession.mockResolvedValue({ id: "s1", projectId: "p1" })
-    await enqueueTurnMemory({
-      ...INPUT,
-      transcript: PROJECT_TRANSCRIPT.map((entry) => ({ ...entry, text: "sounds good, thanks" })),
+    it("keeps no position for a conversation it was never allowed to read", async () => {
+      await configure({ learnFromChats: false })
+      await say("u1 a1")
+      await turnEnded()
+      expect(await positions()).toEqual({})
     })
-    expect(miningDrafts()).toEqual([])
+
+    it("leaves a connector's conversation alone", async () => {
+      await session({ platformBinding: { platform: "slack" } })
+      await say("u1 a1")
+      await expect(turnEnded()).resolves.toEqual({ enqueued: false, reason: "inbound" })
+      expect(await getDb().memoryAuditEvents.count()).toBe(0)
+    })
+
+    it("does nothing for a conversation that is gone", async () => {
+      await getDb().sessions.delete("s1")
+      await expect(turnEnded()).resolves.toEqual({ enqueued: false, reason: "session_missing" })
+    })
+  })
+
+  describe("project mining", () => {
+    beforeEach(() => session({ projectId: "p1" }))
+
+    it("waits for quiet while the window grows", async () => {
+      await say("u1 a1")
+      await turnEnded()
+      await say("u2 a2")
+      await turnEnded()
+      expect(await queued()).toContain(`project-mining u1-a2 @${LEARNING_QUIET_MS}`)
+      expect((await jobs()).filter((job) => job.kind === "project-mining")).toHaveLength(1)
+      expect((await jobs()).find((job) => job.kind === "project-mining")).toMatchObject({
+        scope: "workspace",
+        projectId: "p1",
+      })
+    })
+
+    it("does not mine without a workspace, or with mining off", async () => {
+      await session({})
+      await say("u1 a1")
+      await turnEnded()
+      await configure({ mineProjectContext: false })
+      await session({ projectId: "p1" })
+      await say("u2 a2")
+      await turnEnded()
+      expect((await jobs()).map((job) => job.kind)).not.toContain("project-mining")
+    })
+  })
+
+  describe("the daily upkeep", () => {
+    const upkeep = async () =>
+      (await listMemoryJobs())
+        .map((job) => job.kind)
+        .filter((kind) => !LEARNERS.includes(kind))
+        .sort()
+
+    it("is queued once a day, by whichever turn comes first", async () => {
+      await configure({ mineProjectContext: true, compactColdEpisodic: true })
+      await say("u1 a1")
+      await turnEnded()
+      await turnEnded()
+      expect(await upkeep()).toEqual([
+        "memory-lifecycle-sweep",
+        "project-claim-revalidate",
+        "vector-reconcile",
+      ])
+    })
+
+    it("sweeps cold memories even when this conversation may not teach anything", async () => {
+      await configure({ dedupColdClusters: true })
+      await session({ memoryLearn: false })
+      await say("u1 a1")
+      await turnEnded()
+      expect(await upkeep()).toEqual(["memory-lifecycle-sweep"])
+    })
   })
 })

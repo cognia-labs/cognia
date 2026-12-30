@@ -19,8 +19,10 @@ import {
   isTerminalProjectMiningRun,
 } from "@cognia/memory/lifecycle"
 import type {
+  MemoryJob,
   ProjectMiningRun,
   ProjectMiningRunEstimateRow,
+  ProjectMiningRunOutcomes,
   ProjectMiningRunStatus,
 } from "@cognia/memory/types"
 import { getDb } from "./schema"
@@ -139,7 +141,13 @@ export async function transitionProjectMiningRun(
   patch: Partial<
     Pick<
       ProjectMiningRun,
-      "errorCode" | "cursorCreatedAt" | "cursorSessionId" | "leaseOwner" | "leaseExpiresAt"
+      | "errorCode"
+      | "cursorCreatedAt"
+      | "cursorSessionId"
+      | "leaseOwner"
+      | "leaseExpiresAt"
+      | "outcomes"
+      | "unfinishedAttempts"
     >
   > = {},
   now: number = Date.now()
@@ -158,7 +166,7 @@ export async function transitionProjectMiningRun(
       status: next,
       updatedAt: now,
       ...(next === "running" && !row.startedAt ? { startedAt: now } : {}),
-      ...(isTerminalProjectMiningRun(next) ? { completedAt: now } : {}),
+      completedAt: isTerminalProjectMiningRun(next) ? now : undefined,
     }
     // A run that is no longer running must not keep a lease: another tab would
     // read "owned" and decline to pick it up on resume.
@@ -219,6 +227,10 @@ export async function advanceProjectMiningRun(
     sessionsScanned: number
     jobsEnqueued: number
     claimsProduced?: number
+    sessionsExcluded?: number
+    /** The whole remaining list, not an addition to it. */
+    unfinishedSessionIds?: string[]
+    unfinishedAttempts?: number
   },
   now: number = Date.now(),
   leaseTtlMs: number = PROJECT_MINING_RUN_LEASE_TTL_MS
@@ -234,6 +246,15 @@ export async function advanceProjectMiningRun(
       sessionsScanned: row.sessionsScanned + step.sessionsScanned,
       jobsEnqueued: row.jobsEnqueued + step.jobsEnqueued,
       claimsProduced: row.claimsProduced + (step.claimsProduced ?? 0),
+      ...(step.sessionsExcluded
+        ? { sessionsExcluded: (row.sessionsExcluded ?? 0) + step.sessionsExcluded }
+        : {}),
+      ...(step.unfinishedSessionIds !== undefined
+        ? { unfinishedSessionIds: step.unfinishedSessionIds }
+        : {}),
+      ...(step.unfinishedAttempts !== undefined
+        ? { unfinishedAttempts: step.unfinishedAttempts }
+        : {}),
       // Every step is also a heartbeat: a long batch must not let the lease
       // lapse under a worker that is plainly still working.
       heartbeatAt: now,
@@ -262,4 +283,37 @@ export async function recordProjectMiningRunClaims(
       updatedAt: now,
     })
   })
+}
+
+async function runJobs(runId: string): Promise<MemoryJob[]> {
+  return getDb().memoryJobs.where("dedupeKey").startsWith(`project-mining:${runId}:`).toArray()
+}
+
+/** Rows a later retry replaced say nothing about how their window ended. */
+function currentJobs(jobs: readonly MemoryJob[]): MemoryJob[] {
+  const replaced = new Set(jobs.map((job) => job.retryOfJobId))
+  return jobs.filter((job) => !replaced.has(job.id))
+}
+
+/** How the run's windows ended, one count per window that has settled. */
+export async function summarizeProjectMiningRunJobs(
+  runId: string
+): Promise<ProjectMiningRunOutcomes> {
+  const outcomes = { learned: 0, nothing: 0, denied: 0, outdated: 0, failed: 0 }
+  for (const job of currentJobs(await runJobs(runId))) {
+    if (job.status === "succeeded") outcomes.learned += 1
+    else if (job.status === "no_output") outcomes.nothing += 1
+    else if (job.status === "failed") outcomes.failed += 1
+    else if (job.status === "skipped") {
+      if (job.resultCode === "learning_denied" || job.resultCode === "external_context") {
+        outcomes.denied += 1
+      } else outcomes.outdated += 1
+    }
+  }
+  return outcomes
+}
+
+/** The run's permanently failed jobs that no retry has replaced. */
+export async function listFailedProjectMiningRunJobs(runId: string): Promise<MemoryJob[]> {
+  return currentJobs(await runJobs(runId)).filter((job) => job.status === "failed")
 }

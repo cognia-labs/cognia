@@ -14,6 +14,8 @@ import {
 } from "./materializer"
 import { acceptInboundDraft, addInboundDraft, type InboundDraftRow } from "@/lib/db/inbound-drafts"
 import {
+  MATERIALIZATION_INTERRUPTED_AFTER_MS,
+  claimMaterialization,
   enqueueInboundMaterialization,
   getInboundMaterialization,
 } from "@/lib/db/inbound-materializations"
@@ -194,6 +196,23 @@ describe("worker safety", () => {
 
     expect(results.map((r) => r.status).sort()).toEqual(["completed", "failed"])
     expect(await findKnowledgeNoteBySourceDraft("good")).toBeDefined()
+  })
+
+  it("finishes a draft whose window closed half way", async () => {
+    await seedAccepted(draft("d1", { kind: "note" }))
+    await claimMaterialization("d1", Date.now() - MATERIALIZATION_INTERRUPTED_AFTER_MS)
+
+    await runMaterializationPass()
+
+    expect(await getInboundMaterialization("d1")).toMatchObject({ status: "completed" })
+  })
+
+  it("leaves a draft another window is writing alone", async () => {
+    await seedAccepted(draft("d1", { kind: "note" }))
+    await claimMaterialization("d1")
+
+    await expect(retryMaterializationNow("d1")).resolves.toMatchObject({ status: "skipped" })
+    expect(await getDb().knowledgeNotes.count()).toBe(0)
   })
 
   it("honours the pass limit", async () => {

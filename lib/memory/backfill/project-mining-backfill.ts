@@ -7,11 +7,10 @@
  *
  * ## What this module is, and is not
  *
- * It is a cursor and a throttle. Every session it reaches is handed to
- * `enqueueProjectMiningJobs`, the same function the live turn path and the idle
- * flush call, so a backfilled claim has identical provenance, identical PII
- * gating, and identical consolidation to one mined live. There is no second
- * miner here and there must never be one.
+ * It is a cursor and a throttle. `enqueueProjectMiningJobs` queues the same
+ * windows under the same job kind as a live conversation, so a backfilled claim
+ * has identical provenance, identical PII gating, and identical consolidation
+ * to one mined live. There is no second miner here and there must never be one.
  *
  * ## Newest first
  *
@@ -28,10 +27,17 @@
  * sessions were in flight and would re-enqueue them after a crash. Waiting for
  * the previous batch to drain is kept, but purely as a throttle so a sweep
  * cannot flood a queue that drains twenty jobs per tick.
+ *
+ * ## A session that cannot be read is kept, not skipped
+ *
+ * The cursor passes it so the rest of the history is not held up, and its id
+ * stays on the run. Once the walk is over the run retries those alone, and a
+ * run that still cannot read them ends as failed, naming them unfinished. A
+ * resume then picks up those sessions and nothing that already succeeded.
  */
 
 import { PROJECT_MINING_RUN_LEASE_TTL_MS, estimateProjectMiningRun } from "@cognia/memory/lifecycle"
-import type { ProjectMiningRun } from "@cognia/memory/types"
+import type { ProjectMiningRun, ProjectMiningRunOutcomes } from "@cognia/memory/types"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 /** Sessions handed to the miner per step. */
@@ -46,6 +52,9 @@ export const BACKFILL_SESSION_BATCH = 5
  */
 export const BACKFILL_PENDING_JOB_CEILING = 40
 
+/** Passes over the unreadable sessions, none of them recovering any, before the run fails. */
+export const BACKFILL_UNFINISHED_ATTEMPTS = 3
+
 export type ProjectMiningStepOutcome =
   /** The run is not claimable right now (another window owns it, or it ended). */
   | { kind: "idle" }
@@ -54,10 +63,12 @@ export type ProjectMiningStepOutcome =
   /** Every historical session was scanned; waiting for queued mining jobs to finish. */
   | { kind: "draining"; pending: number }
   | { kind: "advanced"; sessionsScanned: number; jobsEnqueued: number }
-  /** No sessions left before the cursor and all mining jobs finished without permanent failures. */
-  | { kind: "finished" }
-  /** No sessions left and no jobs pending, but one or more mining jobs failed permanently. */
-  | { kind: "failed"; failed: number }
+  /** Nothing left to read, and every mining job ended without a permanent failure. */
+  | { kind: "finished"; outcomes: ProjectMiningRunOutcomes }
+  /** Nothing left to try, with jobs that failed for good or sessions that stayed unreadable. */
+  | { kind: "failed"; failed: number; unfinished: number }
+
+type BackfillTranscript = Array<{ id: string; role: string; text: string; parts?: unknown }>
 
 export interface ProjectMiningBackfillDeps {
   /** One page of sessions, newest first, strictly older than the cursor. */
@@ -67,18 +78,19 @@ export interface ProjectMiningBackfillDeps {
     beforeSessionId?: string
     limit: number
   }) => Promise<ChatSession[]>
-  loadTranscript: (
-    sessionId: string
-  ) => Promise<Array<{ id: string; role: string; text: string; parts?: unknown }>>
+  /** The unfinished sessions again. One that is gone, or moved away, is left out. */
+  loadSessions: (projectId: string, sessionIds: string[]) => Promise<ChatSession[]>
+  /** Null when learning is not allowed for this conversation. */
+  loadTranscript: (session: ChatSession) => Promise<BackfillTranscript | null>
   enqueueForSession: (input: {
     session: ChatSession
     runId: string
-    transcript: Array<{ id: string; role: string; text: string; parts?: unknown }>
+    transcript: BackfillTranscript
   }) => Promise<number>
   /** Non-terminal `project-mining` rows still attributable to this run. */
   countPendingJobs: (runId: string) => Promise<number>
-  /** Permanently failed `project-mining` rows attributable to this run. */
-  countFailedJobs?: (runId: string) => Promise<number>
+  /** How the run's settled `project-mining` rows ended. */
+  summarizeJobs: (runId: string) => Promise<ProjectMiningRunOutcomes>
   claimRun: (runId: string, workerId: string) => Promise<ProjectMiningRun | undefined>
   advanceRun: (
     runId: string,
@@ -87,115 +99,143 @@ export interface ProjectMiningBackfillDeps {
       cursorSessionId?: string
       sessionsScanned: number
       jobsEnqueued: number
+      sessionsExcluded?: number
+      unfinishedSessionIds?: string[]
+      unfinishedAttempts?: number
     }
   ) => Promise<ProjectMiningRun | undefined>
-  finishRun: (runId: string) => Promise<unknown>
-  failRun?: (runId: string, errorCode: string) => Promise<unknown>
+  finishRun: (runId: string, outcomes: ProjectMiningRunOutcomes) => Promise<unknown>
+  failRun: (
+    runId: string,
+    errorCode: string,
+    outcomes: ProjectMiningRunOutcomes
+  ) => Promise<unknown>
   workerId: string
+}
+
+interface SessionBatchResult {
+  scanned: number
+  excluded: number
+  jobsEnqueued: number
+  unreadable: string[]
+}
+
+async function mineSessions(
+  sessions: readonly ChatSession[],
+  runId: string,
+  deps: ProjectMiningBackfillDeps
+): Promise<SessionBatchResult> {
+  const result: SessionBatchResult = { scanned: 0, excluded: 0, jobsEnqueued: 0, unreadable: [] }
+  for (const session of sessions) {
+    try {
+      const transcript = await deps.loadTranscript(session)
+      if (transcript === null) result.excluded += 1
+      else if (transcript.length > 0) {
+        result.jobsEnqueued += await deps.enqueueForSession({ session, runId, transcript })
+      }
+      result.scanned += 1
+    } catch {
+      result.unreadable.push(session.id)
+    }
+  }
+  return result
 }
 
 /**
  * One step of a running backfill.
  *
- * Never throws: a sweep that dies on one unreadable session would strand the
- * lease until it expired, and the user would see a run that says "running" and
- * makes no progress. A failed session is skipped and its slot still counts as
- * scanned, for the same reason the watermark advances on "checked".
+ * Never throws: a step that dies would strand the lease until it expired, and
+ * the user would see a run that says "running" and makes no progress.
  */
 export async function stepProjectMiningBackfill(
   runId: string,
   deps: ProjectMiningBackfillDeps
 ): Promise<ProjectMiningStepOutcome> {
-  let run: ProjectMiningRun | undefined
   try {
-    run = await deps.claimRun(runId, deps.workerId)
+    return await stepClaimedRun(runId, deps)
   } catch {
     return { kind: "idle" }
   }
+}
+
+async function stepClaimedRun(
+  runId: string,
+  deps: ProjectMiningBackfillDeps
+): Promise<ProjectMiningStepOutcome> {
+  const run = await deps.claimRun(runId, deps.workerId)
   if (!run) return { kind: "idle" }
 
-  let pending: number
-  try {
-    pending = await deps.countPendingJobs(runId)
-  } catch {
-    return { kind: "idle" }
-  }
+  const pending = await deps.countPendingJobs(runId)
   if (pending >= BACKFILL_PENDING_JOB_CEILING) return { kind: "throttled", pending }
 
-  let page: ChatSession[]
-  try {
-    page = await deps.pageSessions({
-      projectId: run.projectId,
-      beforeCreatedAt: run.cursorCreatedAt,
-      beforeSessionId: run.cursorSessionId,
-      limit: BACKFILL_SESSION_BATCH,
-    })
-  } catch {
-    return { kind: "idle" }
-  }
-  if (page.length === 0) {
-    if (pending > 0) {
-      await deps
-        .advanceRun(runId, {
-          sessionsScanned: 0,
-          jobsEnqueued: 0,
-        })
-        .catch(() => undefined)
-      return { kind: "draining", pending }
-    }
-    let failed = 0
-    if (deps.countFailedJobs) {
-      try {
-        failed = await deps.countFailedJobs(runId)
-      } catch {
-        return { kind: "idle" }
-      }
-    }
-    if (failed > 0 && deps.failRun) {
-      try {
-        const transitioned = await deps.failRun(runId, "mining_jobs_failed")
-        if (transitioned === null) return { kind: "idle" }
-      } catch {
-        return { kind: "idle" }
-      }
-      return { kind: "failed", failed }
-    }
-    try {
-      const transitioned = await deps.finishRun(runId)
-      if (transitioned === null) return { kind: "idle" }
-    } catch {
-      return { kind: "idle" }
-    }
-    return { kind: "finished" }
-  }
-
-  let jobsEnqueued = 0
-  for (const session of page) {
-    try {
-      const transcript = await deps.loadTranscript(session.id)
-      if (transcript.length === 0) continue
-      jobsEnqueued += await deps.enqueueForSession({ session, runId, transcript })
-    } catch {
-      // Skipped, but still counted as scanned below: an unreadable session must
-      // not be revisited forever.
-    }
-  }
-
-  const last = page[page.length - 1]
-  await deps
-    .advanceRun(runId, {
+  const unfinished = run.unfinishedSessionIds ?? []
+  const page = await deps.pageSessions({
+    projectId: run.projectId,
+    beforeCreatedAt: run.cursorCreatedAt,
+    beforeSessionId: run.cursorSessionId,
+    limit: BACKFILL_SESSION_BATCH,
+  })
+  if (page.length > 0) {
+    const mined = await mineSessions(page, runId, deps)
+    const last = page[page.length - 1]
+    await deps.advanceRun(runId, {
       cursorCreatedAt: last.createdAt,
       cursorSessionId: last.id,
-      sessionsScanned: page.length,
-      jobsEnqueued,
+      sessionsScanned: mined.scanned,
+      jobsEnqueued: mined.jobsEnqueued,
+      ...(mined.excluded > 0 ? { sessionsExcluded: mined.excluded } : {}),
+      ...(mined.unreadable.length > 0
+        ? { unfinishedSessionIds: [...unfinished, ...mined.unreadable] }
+        : {}),
     })
-    .catch(() => undefined)
-  return { kind: "advanced", sessionsScanned: page.length, jobsEnqueued }
+    return {
+      kind: "advanced",
+      sessionsScanned: mined.scanned,
+      jobsEnqueued: mined.jobsEnqueued,
+    }
+  }
+
+  const attempts = run.unfinishedAttempts ?? 0
+  if (unfinished.length > 0 && attempts < BACKFILL_UNFINISHED_ATTEMPTS) {
+    const batch = unfinished.slice(0, BACKFILL_SESSION_BATCH)
+    const mined = await mineSessions(await deps.loadSessions(run.projectId, batch), runId, deps)
+    await deps.advanceRun(runId, {
+      sessionsScanned: batch.length - mined.unreadable.length,
+      jobsEnqueued: mined.jobsEnqueued,
+      ...(mined.excluded > 0 ? { sessionsExcluded: mined.excluded } : {}),
+      // Behind the rest, so one that never reads cannot hold up the others.
+      unfinishedSessionIds: [...unfinished.slice(batch.length), ...mined.unreadable],
+      unfinishedAttempts: mined.unreadable.length === batch.length ? attempts + 1 : 0,
+    })
+    return {
+      kind: "advanced",
+      sessionsScanned: batch.length - mined.unreadable.length,
+      jobsEnqueued: mined.jobsEnqueued,
+    }
+  }
+
+  if (pending > 0) {
+    await deps.advanceRun(runId, { sessionsScanned: 0, jobsEnqueued: 0 })
+    return { kind: "draining", pending }
+  }
+
+  const outcomes = await deps.summarizeJobs(runId)
+  if (outcomes.failed > 0 || unfinished.length > 0) {
+    await deps.failRun(
+      runId,
+      unfinished.length > 0 ? "sessions_unreadable" : "mining_jobs_failed",
+      outcomes
+    )
+    return { kind: "failed", failed: outcomes.failed, unfinished: unfinished.length }
+  }
+  await deps.finishRun(runId, outcomes)
+  return { kind: "finished", outcomes }
 }
 
 export interface ProjectMiningCountDeps {
-  countSessions: (projectId: string) => Promise<number>
-  countMessages: (projectId: string) => Promise<number>
+  countSessions: (projectId: string) => Promise<{ total: number; learnable: number }>
+  /** Messages in the conversations learning is allowed for. */
+  countLearnableMessages: (projectId: string) => Promise<number>
 }
 
 /**
@@ -215,9 +255,13 @@ export async function estimateProjectMiningBackfill(
 ) {
   const [sessions, messages] = await Promise.all([
     deps.countSessions(projectId),
-    deps.countMessages(projectId),
+    deps.countLearnableMessages(projectId),
   ])
-  return estimateProjectMiningRun({ sessions, messages })
+  return estimateProjectMiningRun({
+    sessions: sessions.total,
+    learnableSessions: sessions.learnable,
+    messages,
+  })
 }
 
 export { PROJECT_MINING_RUN_LEASE_TTL_MS }

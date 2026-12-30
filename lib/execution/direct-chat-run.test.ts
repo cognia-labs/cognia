@@ -49,6 +49,16 @@ jest.mock("@/lib/agent/plan/chat-handoff", () => ({
   settlePlanChatHandoffAfterTurn: (...args: unknown[]) => settlePlanChatHandoffAfterTurn(...args),
 }))
 
+/** Each turn handed to memory, with the status its run had at that moment. */
+const learned: { sessionId: string; turn: unknown; runStatus?: string }[] = []
+jest.mock("@/lib/memory/run-turn-memory", () => ({
+  runTurnMemory: async (sessionId: string, turn: unknown) => {
+    const [run] = await getDb().executionRuns.where("sessionId").equals(sessionId).toArray()
+    learned.push({ sessionId, turn, runStatus: run?.status })
+  },
+}))
+beforeEach(() => learned.splice(0))
+
 const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(restoreDb)
 
@@ -71,6 +81,24 @@ describe("direct chat execution run", () => {
       "stopped"
     )
   })
+
+  it.each(["completed", "failed", "cancelled"] as const)(
+    "hands a %s turn to memory once, after its run is sealed",
+    async (status) => {
+      const sessionId = `session-${status}`
+      await startDirectChatExecutionRun({
+        sessionId,
+        runId: `run:${sessionId}`,
+        startedAt: 5_000,
+      })
+      await finishDirectChatExecutionRun(sessionId, status, 6_000)
+      await finishDirectChatExecutionRun(sessionId, status, 6_000)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(learned).toEqual([
+        { sessionId, turn: { outcome: status, endedAt: 6_000 }, runStatus: status },
+      ])
+    }
+  )
 
   it("reports a turn as active only between start and finish", async () => {
     expect(hasActiveDirectChatExecutionRun("session-live")).toBe(false)

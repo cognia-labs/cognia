@@ -486,6 +486,20 @@ export async function finishDirectChatExecutionRun(
   // Sealed first and awaited: the flush is what makes the buffered tail
   // durable, and an early return below must not skip it.
   await closeChatCanonicalLog(sessionId, status === "cancelled" ? "interrupted" : "ended")
+  await sealExecutionRun(active, status, ts, summary)
+  // Every engine's turn ends here, with its conversation open or not. After the
+  // seal, because a conversation whose turn still runs is not read yet.
+  void loadPort("turn-memory")
+    .then((memory) => memory?.turnEnded(sessionId, { outcome: status, endedAt: ts }))
+    .catch((error: unknown) => console.warn("a finished turn was not handed to memory", error))
+}
+
+async function sealExecutionRun(
+  active: ActiveDirectChatRun,
+  status: "completed" | "failed" | "cancelled",
+  ts: number,
+  summary: string | undefined
+): Promise<void> {
   const run = await getExecutionRun(active.runId)
   if (!run || isTerminalRunStatus(run.status)) return
   await active.producer.finish(status, ts, summary)

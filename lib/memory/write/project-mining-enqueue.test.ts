@@ -1,5 +1,9 @@
 /** @jest-environment node */
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getLearningProgress, moveLearningProgress } from "@/lib/db/learning-progress"
+import { claimMemoryJob, finishMemoryJob, listMemoryJobs } from "@/lib/db/memory-governance"
 import {
+  enqueueConversationMining,
   projectMiningCheckpoint,
   projectMiningDedupeKey,
   selectProjectMiningWindows,
@@ -24,31 +28,15 @@ function transcript(count: number, salient = true): ProjectWindowMessage[] {
 }
 
 describe("selectProjectMiningWindows", () => {
-  it("holds back the trailing window on the live turn path", () => {
-    // 26 messages ≈ 3 windows at the 12-message default.
-    const all = selectProjectMiningWindows(transcript(26), { includeTrailing: true })
-    const closed = selectProjectMiningWindows(transcript(26), { includeTrailing: false })
-    expect(all.length).toBeGreaterThan(1)
-    expect(closed).toHaveLength(all.length - 1)
-    expect(closed.at(-1)?.lastMessageId).not.toBe(all.at(-1)?.lastMessageId)
-  })
-
-  it("selects nothing from a short conversation until it goes idle", () => {
-    // The single window is still open, so the live path must not queue it —
-    // this is what stops every turn from re-mining the same growing text.
-    expect(selectProjectMiningWindows(transcript(6), { includeTrailing: false })).toEqual([])
-    expect(selectProjectMiningWindows(transcript(6), { includeTrailing: true })).toHaveLength(1)
-  })
-
   it("drops windows that carry no project signal", () => {
-    expect(selectProjectMiningWindows(transcript(26, false), { includeTrailing: true })).toEqual([])
+    expect(selectProjectMiningWindows(transcript(26, false))).toEqual([])
   })
 
   it("keeps window identity stable when the tail grows", () => {
     // The first window's identity must not move when the conversation
     // continues; if it did, every later turn would re-mine the whole session.
-    const shorter = selectProjectMiningWindows(transcript(26), { includeTrailing: true })
-    const longer = selectProjectMiningWindows(transcript(30), { includeTrailing: true })
+    const shorter = selectProjectMiningWindows(transcript(26))
+    const longer = selectProjectMiningWindows(transcript(30))
     expect(longer[0]?.firstMessageId).toBe(shorter[0]?.firstMessageId)
     expect(longer[0]?.lastMessageId).toBe(shorter[0]?.lastMessageId)
   })
@@ -78,8 +66,8 @@ describe("selectProjectMiningWindows tool projection", () => {
           : {}),
       }))
 
-    const bare = selectProjectMiningWindows(build(false), { includeTrailing: true })
-    const withTools = selectProjectMiningWindows(build(true), { includeTrailing: true })
+    const bare = selectProjectMiningWindows(build(false))
+    const withTools = selectProjectMiningWindows(build(true))
 
     // Same messages, far more real content once the tool bodies are attached.
     expect(withTools[0]!.estimatedTokens).toBeGreaterThan(bare[0]!.estimatedTokens * 10)
@@ -103,7 +91,7 @@ describe("selectProjectMiningWindows tool projection", () => {
         },
       ],
     }))
-    expect(selectProjectMiningWindows(quiet, { includeTrailing: true }).length).toBeGreaterThan(0)
+    expect(selectProjectMiningWindows(quiet).length).toBeGreaterThan(0)
   })
 })
 
@@ -150,5 +138,104 @@ describe("projectMiningCheckpoint", () => {
         undefined
       ).transcriptRevision
     ).toBe(0)
+  })
+})
+
+describe("enqueueConversationMining", () => {
+  const fixture = createDbTestFixture()
+  beforeAll(fixture.initialize)
+  beforeEach(fixture.restore)
+  afterAll(fixture.dispose)
+
+  const conversation = (count: number, salient = true) =>
+    transcript(count, salient).map((message, index) => ({
+      ...message,
+      createdAt: (index + 1) * 1_000,
+      byPerson: message.role === "user",
+      metadata: undefined,
+    }))
+  const enqueue = async (messages: ReturnType<typeof conversation>) =>
+    enqueueConversationMining({
+      sessionId: "s1",
+      projectId: "p1",
+      transcript: messages,
+      position: await getLearningProgress("s1", "project"),
+      provenance: "user",
+      filledAt: 1_000,
+      quietAt: 9_000,
+    })
+  const start = () => moveLearningProgress("s1", "project", { id: "before", createdAt: 0 })
+  const windows = async () =>
+    (await listMemoryJobs())
+      .map(
+        ({ checkpoint, nextAttemptAt }) =>
+          `${checkpoint?.firstMessageId}-${checkpoint?.lastMessageId}@${nextAttemptAt}`
+      )
+      .sort()
+  const finish = async (id: string, messageId?: string) => {
+    await claimMemoryJob(id, "w", 10_000)
+    await finishMemoryJob(id, "succeeded", "claims_applied")
+    const message = conversation(40).find((entry) => entry.id === messageId)
+    if (message) await moveLearningProgress("s1", "project", message)
+  }
+
+  it("runs a full window at once and lets the growing one wait for quiet", async () => {
+    await start()
+    await enqueue(conversation(14))
+    expect(await windows()).toEqual(["m0-m11@1000", "m10-m13@9000"])
+  })
+
+  it("moves the growing window's one job along as the conversation goes on", async () => {
+    await start()
+    for (const count of [2, 4, 6, 8, 10]) await enqueue(conversation(count))
+    expect(await windows()).toEqual(["m0-m9@9000"])
+    await enqueue(conversation(14))
+    expect(await windows()).toEqual(["m0-m11@1000", "m10-m13@9000"])
+  })
+
+  it("continues from the position, a little before it", async () => {
+    await start()
+    const [job] = await enqueue(conversation(8))
+    await finish(job!.id, "m7")
+    await enqueue(conversation(10))
+    expect(await windows()).toEqual(["m0-m7@undefined", "m6-m9@9000"])
+  })
+
+  it("repeats less when the repeat alone would fill the window", async () => {
+    const messages = conversation(4)
+    const long = (index: number) => ({
+      ...messages[index]!,
+      text: `${messages[index]!.text} ${"build output line ".repeat(1_500)}`,
+    })
+    await moveLearningProgress("s1", "project", messages[1]!)
+    await enqueue([long(0), long(1), long(2), messages[3]!])
+    expect(await windows()).toEqual(["m2-m2@1000"])
+  })
+
+  it("passes over full windows of small talk without a job", async () => {
+    await start()
+    await enqueue(conversation(14, false))
+    expect(await windows()).toEqual([])
+    expect(await getLearningProgress("s1", "project")).toMatchObject({ lastMessageId: "m11" })
+  })
+
+  it("waits behind a window that has not been mined, then passes the ones that have", async () => {
+    await start()
+    const [first, second] = await enqueue(conversation(24))
+    await finish(second!.id)
+    await enqueue(conversation(24))
+    expect(await getLearningProgress("s1", "project")).toMatchObject({ lastMessageId: "before" })
+
+    await finish(first!.id, "m11")
+    await enqueue(conversation(24))
+    expect(await getLearningProgress("s1", "project")).toMatchObject({ lastMessageId: "m21" })
+  })
+
+  it("does not count a message with nothing to mine", async () => {
+    await start()
+    const messages = conversation(6)
+    messages[2] = { ...messages[2]!, text: "" }
+    const [job] = await enqueue(messages)
+    expect(job?.checkpoint).toMatchObject({ lastMessageId: "m5", messageCount: 5 })
   })
 })

@@ -136,8 +136,11 @@ export interface ConsolidateDeps {
    * wording the user has since changed is thrown away before anything is written.
    */
   readTarget?: (id: string) => Promise<Memory | undefined>
-  /** ADD — create + persist a new memory; returns the row. */
-  persist: (input: PersistMemoryInput) => Promise<Memory>
+  /**
+   * ADD — create + persist a new memory; returns the row. `candidate` is what
+   * it was made from, with the sources the row itself has no place for.
+   */
+  persist: (input: PersistMemoryInput, candidate: ConsolidationCandidate) => Promise<Memory>
   /** UPDATE — replace text + bump version; project claims also refresh provenance. */
   update: (
     id: string,
@@ -206,6 +209,8 @@ export type ConsolidationOp =
        * `consolidationCorroboratedId`) and its belief strength grows.
        */
       targetId?: string
+      /** What was restated, with the evidence it cites. Set with `targetId`. */
+      candidate?: ConsolidationCandidate
     }
 
 /** Why a candidate was quarantined rather than merged. */
@@ -398,7 +403,7 @@ async function persistCandidate(
   deps: ConsolidateDeps,
   governance: Pick<PersistMemoryInput, "reviewStatus" | "conflictWithIds" | "trustState"> = {}
 ): Promise<Memory> {
-  return deps.persist({
+  const row: PersistMemoryInput = {
     scope: input.scope,
     characterId: input.scope === "character" ? input.characterId : undefined,
     projectId: input.projectId,
@@ -416,7 +421,8 @@ async function persistCandidate(
     sourcePluginId: input.attribution?.pluginId,
     ...projectClaimFields(candidate),
     ...governance,
-  })
+  }
+  return deps.persist(row, candidate)
 }
 
 /**
@@ -554,7 +560,7 @@ async function consolidateCandidate(
         : undefined
     const targetId = target?.id
 
-    if (op === "NOOP") return [targetId ? { op: "NOOP", targetId } : { op: "NOOP" }]
+    if (op === "NOOP") return [targetId ? { op: "NOOP", targetId, candidate } : { op: "NOOP" }]
     if (op === "ADD") {
       return [{ op: "ADD", memory: await persistCandidate(candidate, input, deps), candidate }]
     }
@@ -593,12 +599,8 @@ async function consolidateCandidate(
             ? decision.mergedText.trim()
             : candidate.text
           : candidate.text
-      const result = candidate.projectClaim
-        ? await deps.update(targetId, mergedText, guard, candidate)
-        : await deps.update(targetId, mergedText, guard)
-      if (result.ok) {
-        return [{ op: "UPDATE", targetId, ...(candidate.projectClaim ? { candidate } : {}) }]
-      }
+      const result = await deps.update(targetId, mergedText, guard, candidate)
+      if (result.ok) return [{ op: "UPDATE", targetId, candidate }]
       if (result.reason === "target_changed" && mayJudgeAgain) continue
       return [await deferConsolidationForReview(candidate, input, deps, targetId, result.reason)]
     }

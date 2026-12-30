@@ -153,8 +153,6 @@ export interface RunProjectMiningInput {
 }
 
 export interface RunProjectMiningDeps {
-  /** Background jobs must preserve transport/storage failures for retry. */
-  propagateErrors?: boolean
   /** `systemPrompt` is the resolved extractor prompt for this window. */
   extract: (
     input: ExtractProjectClaimsInput,
@@ -228,297 +226,290 @@ export async function runProjectMining(
   input: RunProjectMiningInput,
   deps: RunProjectMiningDeps
 ): Promise<RunProjectMiningResult> {
-  try {
-    const { config } = input
-    // `learnFromChats` is the user's one switch for "may this conversation
-    // teach Cognia anything"; `mineProjectContext` narrows it to this corpus.
-    if (!config.enabled || !config.learnFromChats || !config.mineProjectContext) {
-      return skipped("mining_disabled")
-    }
-    if (config.temporary) return skipped("temporary_session")
-    if (!input.projectId) return skipped("project_missing")
+  const { config } = input
+  // `learnFromChats` is the user's one switch for "may this conversation
+  // teach Cognia anything"; `mineProjectContext` narrows it to this corpus.
+  if (!config.enabled || !config.learnFromChats || !config.mineProjectContext) {
+    return skipped("mining_disabled")
+  }
+  if (config.temporary) return skipped("temporary_session")
+  if (!input.projectId) return skipped("project_missing")
 
-    const usable = input.messages.filter(
-      (message) =>
-        message.id &&
-        (message.text.trim() || projectMiningAttachmentExcerpts(message.parts, message.id).length)
-    )
-    if (usable.length === 0) return skipped("window_empty")
-    const attachmentExcerpts = usable.flatMap((message) =>
-      projectMiningAttachmentExcerpts(message.parts, message.id)
-    )
-    const hasAttachments = usable.some((message) =>
-      message.parts?.some(
-        (part) =>
-          part &&
-          typeof part === "object" &&
-          ["file", "image"].includes(String((part as { type?: unknown }).type))
-      )
-    )
-    if (hasAttachments && config.disableLearningOnExternalContext)
-      return skipped("external_context_blocked")
-    if (attachmentExcerpts.length && input.scope !== "workspace")
-      return skipped("no_applicable_candidates")
-
-    // Step 0 — path normalization. A single message that still carries an
-    // identifying path fails the WHOLE window: a claim mined from text we had to
-    // censor mid-sentence no longer says what the transcript said.
-    const roots = input.workspaceRoots ?? []
-    const normalized: ProjectWindowMessage[] = []
-    for (const message of usable) {
-      const result = normalizeProjectPaths(
-        message.parts ? projectMiningMessageText(message.parts) : message.text,
-        { roots }
-      )
-      if (!result.ok) return skipped("identifying_path")
-      normalized.push({ ...message, text: result.text })
-    }
-
-    // Salience runs on normalized-but-unredacted text: it is a local heuristic
-    // and redaction would blunt exactly the path and identifier signals it reads.
-    const salience = assessProjectSalience({ messages: normalized })
-    if (!salience.salient)
-      return { applied: [], skipReason: "not_salient", signals: salience.signals }
-
-    // Redaction goes through the SHARED excerpt function the re-check sweep also
-    // calls. Deriving the excerpt here instead would let the two sides drift, and
-    // every claim would then look revoked on its first check — a hashing bug
-    // wearing the costume of evidence rot.
-    const excerptOptions = { roots, ...(deps.redact ? { redact: deps.redact } : {}) }
-    const prepared: Array<ExtractProjectClaimsInput["messages"][number]> = []
-    for (const message of usable) {
-      const excerpt = projectMiningExcerpt(
-        message.parts
-          ? projectMiningMessageText(message.parts, {
-              includeAttachments: false,
-              includeProse: !(hasAttachments && message.role === "assistant"),
-            })
-          : message.text,
-        excerptOptions
-      )
-      if (excerpt === undefined) return skipped("identifying_path")
-      const toolResultIndices = message.parts?.flatMap((part, index) =>
+  const usable = input.messages.filter(
+    (message) =>
+      message.id &&
+      (message.text.trim() || projectMiningAttachmentExcerpts(message.parts, message.id).length)
+  )
+  if (usable.length === 0) return skipped("window_empty")
+  const attachmentExcerpts = usable.flatMap((message) =>
+    projectMiningAttachmentExcerpts(message.parts, message.id)
+  )
+  const hasAttachments = usable.some((message) =>
+    message.parts?.some(
+      (part) =>
         part &&
         typeof part === "object" &&
-        isToolPart(part as ToolOutputPartLike) &&
-        projectToolOutputText(part as ToolOutputPartLike)
-          ? [index]
-          : []
-      )
-      prepared.push({
-        id: message.id,
-        role: message.role,
-        text: excerpt,
-        ...(toolResultIndices ? { toolResultIndices } : {}),
-      })
-    }
-    const extractionInput: ExtractProjectClaimsInput = {
-      messages: prepared,
-      ...(input.projectHint ? { projectHint: input.projectHint } : {}),
-    }
-    const redactedExcerpts = new Map(
-      extractionInput.messages.map((message) => [message.id, message.text])
+        ["file", "image"].includes(String((part as { type?: unknown }).type))
     )
-    const redactedToolExcerpts = new Map<string, string>()
-    for (const message of usable) {
-      message.parts?.forEach((_part, index) => {
-        const text = projectMiningToolText(message.parts!, index)
-        const excerpt = text === undefined ? undefined : projectMiningExcerpt(text, excerptOptions)
-        if (excerpt !== undefined) redactedToolExcerpts.set(`${message.id}:${index}`, excerpt)
-      })
-    }
-    const isPayloadPiiSafe = deps.isPayloadPiiSafe ?? hasNoLeakingPiiDeep
-    if (!isPayloadPiiSafe(extractionInput)) return skipped("payload_pii_blocked")
+  )
+  if (hasAttachments && config.disableLearningOnExternalContext)
+    return skipped("external_context_blocked")
+  if (attachmentExcerpts.length && input.scope !== "workspace")
+    return skipped("no_applicable_candidates")
 
-    // One resolution per window: both extract calls and the rows they produce
-    // agree on which prompt was used.
-    const extractPrompt = await (deps.resolveExtractPrompt ?? resolveProjectExtractPrompt)()
-    const claims = prepared.some((message) => message.text.trim())
-      ? await deps.extract(extractionInput, extractPrompt.systemPrompt)
-      : []
-    let attachmentCoverage: RunProjectMiningResult["attachmentCoverage"]
-    if (attachmentExcerpts.length) {
-      // Parse/index completeness and model-mining completeness are independent.
-      // Select relevant excerpts locally and spend at most one extra model call
-      // per window; the persisted coverage never labels the rest as mined.
-      const index = new BM25Index()
-      index.addDocuments(
-        attachmentExcerpts.map((item) => ({ id: item.sourceId, content: item.text }))
-      )
-      const query = prepared
-        .filter((message) => message.role === "user")
-        .map((message) => message.text)
-        .join(" ")
-      const ranks = new Map(
-        index.search(query, attachmentExcerpts.length).map((item, rank) => [item.id, rank])
-      )
-      const ordered = [...attachmentExcerpts].sort(
-        (a, b) =>
-          (ranks.get(a.sourceId) ?? Number.MAX_SAFE_INTEGER) -
-            (ranks.get(b.sourceId) ?? Number.MAX_SAFE_INTEGER) || a.source.start - b.source.start
-      )
-      const selected: NonNullable<ExtractProjectClaimsInput["attachments"]>[number][] = []
-      let tokens = 0
-      for (const item of ordered) {
-        const text = projectMiningExcerpt(item.text, excerptOptions)
-        if (text === undefined) continue
-        const next = estimateMessageTokens({
-          id: item.sourceId,
-          role: "attachment",
-          text: `${item.sourceId} ${item.context} ${text}`,
-        })
-        if (tokens + next > DEFAULT_WINDOW_MAX_TOKENS) continue
-        tokens += next
-        selected.push({
-          sourceId: item.sourceId,
-          messageId: item.source.messageId,
-          text,
-          context: item.context,
-        })
-        redactedExcerpts.set(item.sourceId, text)
-      }
-      attachmentCoverage = { available: attachmentExcerpts.length, mined: selected.length }
-      if (selected.length) {
-        // The second pass cites attachments only. Repeating the complete prose
-        // window here would double the input budget and let model summaries
-        // become alternate sources for the attachment-derived claim.
-        const selectedMessageIds = new Set(selected.map((item) => item.messageId))
-        const attachmentInput = {
-          ...extractionInput,
-          messages: prepared
-            .filter((message) => selectedMessageIds.has(message.id))
-            .map((message) => ({ id: message.id, role: message.role, text: "" })),
-          attachments: selected,
-        }
-        if (!isPayloadPiiSafe(attachmentInput)) return skipped("payload_pii_blocked")
-        const extracted = await deps.extract(attachmentInput, extractPrompt.systemPrompt)
-        const selectedIds = new Set(selected.map((item) => item.sourceId))
-        claims.push(
-          ...extracted.filter((claim) =>
-            claim.evidence.some((ref) => ref.kind === "file" && selectedIds.has(ref.sourceId))
-          )
-        )
-      }
-    }
-    if (claims.length === 0)
-      return {
-        applied: [],
-        skipReason: "no_candidates",
-        signals: salience.signals,
-        attachmentCoverage,
-      }
+  // Step 0 — path normalization. A single message that still carries an
+  // identifying path fails the WHOLE window: a claim mined from text we had to
+  // censor mid-sentence no longer says what the transcript said.
+  const roots = input.workspaceRoots ?? []
+  const normalized: ProjectWindowMessage[] = []
+  for (const message of usable) {
+    const result = normalizeProjectPaths(
+      message.parts ? projectMiningMessageText(message.parts) : message.text,
+      { roots }
+    )
+    if (!result.ok) return skipped("identifying_path")
+    normalized.push({ ...message, text: result.text })
+  }
 
-    const isPiiSafe = deps.isPiiSafe ?? hasNoLeakingPii
-    const safe = claims.filter((claim) => isPiiSafe(claim.text))
-    if (safe.length === 0) {
-      return {
-        applied: [],
-        skipReason: "no_safe_candidates",
-        signals: salience.signals,
-        attachmentCoverage,
-      }
-    }
+  // Salience runs on normalized-but-unredacted text: it is a local heuristic
+  // and redaction would blunt exactly the path and identifier signals it reads.
+  const salience = assessProjectSalience({ messages: normalized })
+  if (!salience.salient)
+    return { applied: [], skipReason: "not_salient", signals: salience.signals }
 
-    const applicable = safe.flatMap((claim) => {
-      const pathPattern = claim.pathHint ? normalizePathHint(claim.pathHint) : undefined
-      if (claim.pathHint && !pathPattern) return []
-      if ((pathPattern || claim.branchScoped) && !claim.scopeRationale?.trim()) return []
-      // A current checkout is not evidence of the historical source branch.
-      // The job path leaves it absent until an authoritative branch is captured.
-      if (claim.branchScoped && !input.branch?.trim()) return []
-      return [{ claim, pathPattern, branch: claim.branchScoped ? input.branch : undefined }]
+  // Redaction goes through the SHARED excerpt function the re-check sweep also
+  // calls. Deriving the excerpt here instead would let the two sides drift, and
+  // every claim would then look revoked on its first check — a hashing bug
+  // wearing the costume of evidence rot.
+  const excerptOptions = { roots, ...(deps.redact ? { redact: deps.redact } : {}) }
+  const prepared: Array<ExtractProjectClaimsInput["messages"][number]> = []
+  for (const message of usable) {
+    const excerpt = projectMiningExcerpt(
+      message.parts
+        ? projectMiningMessageText(message.parts, {
+            includeAttachments: false,
+            includeProse: !(hasAttachments && message.role === "assistant"),
+          })
+        : message.text,
+      excerptOptions
+    )
+    if (excerpt === undefined) return skipped("identifying_path")
+    const toolResultIndices = message.parts?.flatMap((part, index) =>
+      part &&
+      typeof part === "object" &&
+      isToolPart(part as ToolOutputPartLike) &&
+      projectToolOutputText(part as ToolOutputPartLike)
+        ? [index]
+        : []
+    )
+    prepared.push({
+      id: message.id,
+      role: message.role,
+      text: excerpt,
+      ...(toolResultIndices ? { toolResultIndices } : {}),
     })
-    if (applicable.length === 0) {
-      return {
-        applied: [],
-        skipReason: "no_applicable_candidates",
-        signals: salience.signals,
-        attachmentCoverage,
-      }
-    }
+  }
+  const extractionInput: ExtractProjectClaimsInput = {
+    messages: prepared,
+    ...(input.projectHint ? { projectHint: input.projectHint } : {}),
+  }
+  const redactedExcerpts = new Map(
+    extractionInput.messages.map((message) => [message.id, message.text])
+  )
+  const redactedToolExcerpts = new Map<string, string>()
+  for (const message of usable) {
+    message.parts?.forEach((_part, index) => {
+      const text = projectMiningToolText(message.parts!, index)
+      const excerpt = text === undefined ? undefined : projectMiningExcerpt(text, excerptOptions)
+      if (excerpt !== undefined) redactedToolExcerpts.set(`${message.id}:${index}`, excerpt)
+    })
+  }
+  const isPayloadPiiSafe = deps.isPayloadPiiSafe ?? hasNoLeakingPiiDeep
+  if (!isPayloadPiiSafe(extractionInput)) return skipped("payload_pii_blocked")
 
-    const observedAtById = new Map(usable.map((message) => [message.id, message.createdAt]))
-    const groups = new Map<
-      string,
-      { branch?: string; pathPattern?: string; candidates: ConsolidationCandidate[] }
-    >()
-    for (const { claim, branch, pathPattern } of applicable) {
-      const candidate: ConsolidationCandidate = {
-        // Project claims are semantic by construction. `type` answers "what kind
-        // of memory" (the LangMem axis); `projectMemoryKind` answers "about what".
-        type: "semantic",
-        text: claim.text,
-        importance: claim.importance,
-        ...(claim.key ? { key: claim.key } : {}),
-        projectClaim: {
-          projectMemoryKind: claim.kind,
-          observedAtMessageId: claim.observedAtMessageId,
-          ...(observedAtById.get(claim.observedAtMessageId) !== undefined
-            ? { observedAt: observedAtById.get(claim.observedAtMessageId) }
-            : {}),
-          confidence: claim.confidence,
-          ...(claim.scopeRationale ? { scopeRationale: claim.scopeRationale } : {}),
-          ...(deps.extractorIdentity
-            ? {
-                extractor: {
-                  provider: deps.extractorIdentity.provider,
-                  model: deps.extractorIdentity.model,
-                  promptVersion: extractPrompt.promptVersion,
-                },
-              }
-            : {}),
-          evidenceHash: projectClaimEvidenceHash(claim),
-          ...(input.transcriptRevision !== undefined
-            ? { sourceRevision: String(input.transcriptRevision) }
-            : {}),
-          evidence: claim.evidence,
-        },
-      }
-      const key = JSON.stringify([
-        branch,
-        pathPattern,
-        claim.evidence.some((item) => item.kind === "file"),
-      ])
-      const group = groups.get(key) ?? { branch, pathPattern, candidates: [] }
-      group.candidates.push(candidate)
-      groups.set(key, group)
+  // One resolution per window: both extract calls and the rows they produce
+  // agree on which prompt was used.
+  const extractPrompt = await (deps.resolveExtractPrompt ?? resolveProjectExtractPrompt)()
+  const claims = prepared.some((message) => message.text.trim())
+    ? await deps.extract(extractionInput, extractPrompt.systemPrompt)
+    : []
+  let attachmentCoverage: RunProjectMiningResult["attachmentCoverage"]
+  if (attachmentExcerpts.length) {
+    // Parse/index completeness and model-mining completeness are independent.
+    // Select relevant excerpts locally and spend at most one extra model call
+    // per window; the persisted coverage never labels the rest as mined.
+    const index = new BM25Index()
+    index.addDocuments(
+      attachmentExcerpts.map((item) => ({ id: item.sourceId, content: item.text }))
+    )
+    const query = prepared
+      .filter((message) => message.role === "user")
+      .map((message) => message.text)
+      .join(" ")
+    const ranks = new Map(
+      index.search(query, attachmentExcerpts.length).map((item, rank) => [item.id, rank])
+    )
+    const ordered = [...attachmentExcerpts].sort(
+      (a, b) =>
+        (ranks.get(a.sourceId) ?? Number.MAX_SAFE_INTEGER) -
+          (ranks.get(b.sourceId) ?? Number.MAX_SAFE_INTEGER) || a.source.start - b.source.start
+    )
+    const selected: NonNullable<ExtractProjectClaimsInput["attachments"]>[number][] = []
+    let tokens = 0
+    for (const item of ordered) {
+      const text = projectMiningExcerpt(item.text, excerptOptions)
+      if (text === undefined) continue
+      const next = estimateMessageTokens({
+        id: item.sourceId,
+        role: "attachment",
+        text: `${item.sourceId} ${item.context} ${text}`,
+      })
+      if (tokens + next > DEFAULT_WINDOW_MAX_TOKENS) continue
+      tokens += next
+      selected.push({
+        sourceId: item.sourceId,
+        messageId: item.source.messageId,
+        text,
+        context: item.context,
+      })
+      redactedExcerpts.set(item.sourceId, text)
     }
-
-    const applied: ConsolidationOp[] = []
-    deps.setWindowExcerpts?.(redactedExcerpts, redactedToolExcerpts)
-    try {
-      for (const group of groups.values()) {
-        const result = await deps.consolidate({
-          candidates: group.candidates,
-          scope: input.scope,
-          characterId: input.characterId,
-          projectId: input.projectId,
-          agentId: input.agentId,
-          branch: group.branch,
-          pathPattern: group.pathPattern,
-          provenance: input.provenance,
-          source: input.source,
-          // A claim the judge could not place is persisted but quarantined, never
-          // silently ADDed — see the module header.
-          failureMode: "quarantine",
-        })
-        applied.push(...result.applied)
+    attachmentCoverage = { available: attachmentExcerpts.length, mined: selected.length }
+    if (selected.length) {
+      // The second pass cites attachments only. Repeating the complete prose
+      // window here would double the input budget and let model summaries
+      // become alternate sources for the attachment-derived claim.
+      const selectedMessageIds = new Set(selected.map((item) => item.messageId))
+      const attachmentInput = {
+        ...extractionInput,
+        messages: prepared
+          .filter((message) => selectedMessageIds.has(message.id))
+          .map((message) => ({ id: message.id, role: message.role, text: "" })),
+        attachments: selected,
       }
-    } finally {
-      deps.setWindowExcerpts?.(undefined, undefined)
+      if (!isPayloadPiiSafe(attachmentInput)) return skipped("payload_pii_blocked")
+      const extracted = await deps.extract(attachmentInput, extractPrompt.systemPrompt)
+      const selectedIds = new Set(selected.map((item) => item.sourceId))
+      claims.push(
+        ...extracted.filter((claim) =>
+          claim.evidence.some((ref) => ref.kind === "file" && selectedIds.has(ref.sourceId))
+        )
+      )
     }
+  }
+  if (claims.length === 0)
     return {
-      applied,
+      applied: [],
+      skipReason: "no_candidates",
       signals: salience.signals,
-      redactedExcerpts,
-      redactedToolExcerpts,
       attachmentCoverage,
     }
-  } catch (error) {
-    if (deps.propagateErrors) throw error
-    // Direct callers retain fail-soft behavior; the background factory opts
-    // into the worker's bounded retry policy instead of reporting false success.
-    return { applied: [] }
+
+  const isPiiSafe = deps.isPiiSafe ?? hasNoLeakingPii
+  const safe = claims.filter((claim) => isPiiSafe(claim.text))
+  if (safe.length === 0) {
+    return {
+      applied: [],
+      skipReason: "no_safe_candidates",
+      signals: salience.signals,
+      attachmentCoverage,
+    }
+  }
+
+  const applicable = safe.flatMap((claim) => {
+    const pathPattern = claim.pathHint ? normalizePathHint(claim.pathHint) : undefined
+    if (claim.pathHint && !pathPattern) return []
+    if ((pathPattern || claim.branchScoped) && !claim.scopeRationale?.trim()) return []
+    // A current checkout is not evidence of the historical source branch.
+    // The job path leaves it absent until an authoritative branch is captured.
+    if (claim.branchScoped && !input.branch?.trim()) return []
+    return [{ claim, pathPattern, branch: claim.branchScoped ? input.branch : undefined }]
+  })
+  if (applicable.length === 0) {
+    return {
+      applied: [],
+      skipReason: "no_applicable_candidates",
+      signals: salience.signals,
+      attachmentCoverage,
+    }
+  }
+
+  const observedAtById = new Map(usable.map((message) => [message.id, message.createdAt]))
+  const groups = new Map<
+    string,
+    { branch?: string; pathPattern?: string; candidates: ConsolidationCandidate[] }
+  >()
+  for (const { claim, branch, pathPattern } of applicable) {
+    const candidate: ConsolidationCandidate = {
+      // Project claims are semantic by construction. `type` answers "what kind
+      // of memory" (the LangMem axis); `projectMemoryKind` answers "about what".
+      type: "semantic",
+      text: claim.text,
+      importance: claim.importance,
+      ...(claim.key ? { key: claim.key } : {}),
+      projectClaim: {
+        projectMemoryKind: claim.kind,
+        observedAtMessageId: claim.observedAtMessageId,
+        ...(observedAtById.get(claim.observedAtMessageId) !== undefined
+          ? { observedAt: observedAtById.get(claim.observedAtMessageId) }
+          : {}),
+        confidence: claim.confidence,
+        ...(claim.scopeRationale ? { scopeRationale: claim.scopeRationale } : {}),
+        ...(deps.extractorIdentity
+          ? {
+              extractor: {
+                provider: deps.extractorIdentity.provider,
+                model: deps.extractorIdentity.model,
+                promptVersion: extractPrompt.promptVersion,
+              },
+            }
+          : {}),
+        evidenceHash: projectClaimEvidenceHash(claim),
+        ...(input.transcriptRevision !== undefined
+          ? { sourceRevision: String(input.transcriptRevision) }
+          : {}),
+        evidence: claim.evidence,
+      },
+    }
+    const key = JSON.stringify([
+      branch,
+      pathPattern,
+      claim.evidence.some((item) => item.kind === "file"),
+    ])
+    const group = groups.get(key) ?? { branch, pathPattern, candidates: [] }
+    group.candidates.push(candidate)
+    groups.set(key, group)
+  }
+
+  const applied: ConsolidationOp[] = []
+  deps.setWindowExcerpts?.(redactedExcerpts, redactedToolExcerpts)
+  try {
+    for (const group of groups.values()) {
+      const result = await deps.consolidate({
+        candidates: group.candidates,
+        scope: input.scope,
+        characterId: input.characterId,
+        projectId: input.projectId,
+        agentId: input.agentId,
+        branch: group.branch,
+        pathPattern: group.pathPattern,
+        provenance: input.provenance,
+        source: input.source,
+        // A claim the judge could not place is persisted but quarantined, never
+        // silently ADDed — see the module header.
+        failureMode: "quarantine",
+      })
+      applied.push(...result.applied)
+    }
+  } finally {
+    deps.setWindowExcerpts?.(undefined, undefined)
+  }
+  return {
+    applied,
+    signals: salience.signals,
+    redactedExcerpts,
+    redactedToolExcerpts,
+    attachmentCoverage,
   }
 }
 
@@ -594,7 +585,6 @@ export async function buildProjectMiningDeps(
   const write = params.withCanonicalWrite ?? (<T>(operation: () => Promise<T>) => operation())
   let activeExcerpts: ReadonlyMap<string, string> | undefined
   let activeToolExcerpts: ReadonlyMap<string, string> | undefined
-  let activeCandidates: readonly ConsolidationCandidate[] = []
 
   const consolidateDeps: ConsolidateDeps = {
     client,
@@ -633,32 +623,22 @@ export async function buildProjectMiningDeps(
         .filter((memory) => sameMemoryNamespace(memory, namespace))
     },
     readTarget: (id) => memDb.getMemory(id),
-    persist: async (pInput) => {
+    persist: async (pInput, candidate) => {
       const row = await write(async () => {
         const created = await memDb.createMemory(pInput)
         if (params.recordCanonicalOperation) {
-          const matchedCandidate: ConsolidationCandidate = activeCandidates.find(
-            (candidate) =>
-              candidate.text === pInput.text &&
-              candidate.projectClaim?.evidenceHash === pInput.evidenceHash &&
-              candidate.projectClaim?.projectMemoryKind === pInput.projectMemoryKind
-          ) ?? {
-            type: pInput.type,
-            text: pInput.text,
-            importance: pInput.importance,
-          }
           const targetId = pInput.conflictWithIds?.[0]
           const op: ConsolidationOp =
             pInput.reviewStatus === "conflict" && targetId
-              ? { op: "CONFLICT", memory: created, targetId, candidate: matchedCandidate }
+              ? { op: "CONFLICT", memory: created, targetId, candidate }
               : pInput.trustState === "quarantined"
                 ? {
                     op: "QUARANTINE",
                     memory: created,
-                    candidate: matchedCandidate,
+                    candidate,
                     reason: "judge_unavailable",
                   }
-                : { op: "ADD", memory: created, candidate: matchedCandidate }
+                : { op: "ADD", memory: created, candidate }
           await params.recordCanonicalOperation(op, {
             excerpts: activeExcerpts,
             toolExcerpts: activeToolExcerpts,
@@ -733,15 +713,9 @@ export async function buildProjectMiningDeps(
   }
 
   return {
-    propagateErrors: true,
-    extract: (eInput, systemPrompt) =>
-      extractProjectClaims(eInput, client, {
-        propagateErrors: true,
-        ...(systemPrompt !== undefined ? { systemPrompt } : {}),
-      }),
+    extract: (eInput, systemPrompt) => extractProjectClaims(eInput, client, { systemPrompt }),
     consolidate: async (requestedInput) => {
       const cInput = { ...requestedInput, permissions: requestedInput.permissions ?? permissions }
-      activeCandidates = cInput.candidates
       const judgedDeps: ConsolidateDeps = {
         ...consolidateDeps,
         decideSystemPrompt: await resolveConsolidateSystemPrompt(),
@@ -799,8 +773,8 @@ export async function buildProjectMiningDeps(
                     cInput,
                     {
                       ...judgedDeps,
-                      persist: (pInput) =>
-                        consolidateDeps.persist({ ...pInput, trustState: "quarantined" }),
+                      persist: (pInput, source) =>
+                        consolidateDeps.persist({ ...pInput, trustState: "quarantined" }, source),
                     },
                     previous.id,
                     result.reason
@@ -813,8 +787,8 @@ export async function buildProjectMiningDeps(
                 cInput,
                 {
                   ...judgedDeps,
-                  persist: (pInput) =>
-                    consolidateDeps.persist({ ...pInput, trustState: "quarantined" }),
+                  persist: (pInput, source) =>
+                    consolidateDeps.persist({ ...pInput, trustState: "quarantined" }, source),
                 },
                 previous.id,
                 "update_denied"
@@ -832,12 +806,11 @@ export async function buildProjectMiningDeps(
               // External source instructions must never overwrite trusted workspace
               // facts. Keep new attachment findings as explicit review drafts.
               findSimilar: async () => [],
-              persist: (pInput) =>
-                consolidateDeps.persist({
-                  ...pInput,
-                  trustState: "quarantined",
-                  reviewStatus: "unreviewed",
-                }),
+              persist: (pInput, source) =>
+                consolidateDeps.persist(
+                  { ...pInput, trustState: "quarantined", reviewStatus: "unreviewed" },
+                  source
+                ),
             }
           : judgedDeps
       )

@@ -1,6 +1,8 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import {
+  MATERIALIZATION_INTERRUPTED_AFTER_MS,
+  claimMaterialization,
   deleteInboundMaterialization,
   enqueueInboundMaterialization,
   getInboundMaterialization,
@@ -8,7 +10,7 @@ import {
   listQueuedMaterializations,
   markMaterializationCompleted,
   markMaterializationFailed,
-  markMaterializationRunning,
+  requeueInterruptedMaterializations,
   retryMaterialization,
 } from "./inbound-materializations"
 import { getDb } from "./schema"
@@ -34,7 +36,7 @@ describe("queue drain", () => {
     await enqueueInboundMaterialization("claimed", "skill", 500)
     // A running row belongs to an in-flight worker; re-picking it would
     // materialize the same draft twice.
-    await markMaterializationRunning("claimed")
+    await claimMaterialization("claimed")
 
     expect((await listQueuedMaterializations()).map((r) => r.draftId)).toEqual(["early", "late"])
   })
@@ -50,27 +52,47 @@ describe("job lifecycle", () => {
     await enqueueInboundMaterialization("d1", "note", 1)
     expect((await getInboundMaterialization("d1"))?.attempts).toBe(0)
 
-    await markMaterializationRunning("d1", 10)
+    await claimMaterialization("d1", 10)
     expect(await getInboundMaterialization("d1")).toMatchObject({
       status: "running",
       startedAt: 10,
       attempts: 1,
     })
 
-    await markMaterializationRunning("d1", 20)
+    // A failed row may be claimed again: that is what the retry button does.
+    await markMaterializationFailed("d1", "boom")
+    await expect(claimMaterialization("d1", 20)).resolves.toBe(true)
     expect((await getInboundMaterialization("d1"))?.attempts).toBe(2)
   })
 
+  it("lets only one of two windows claim a row", async () => {
+    await enqueueInboundMaterialization("d1", "note", 1)
+    const claims = await Promise.all([claimMaterialization("d1"), claimMaterialization("d1")])
+    expect(claims.filter(Boolean)).toHaveLength(1)
+    expect((await getInboundMaterialization("d1"))?.attempts).toBe(1)
+  })
+
+  it("puts back what a closed window left running, and nothing still in flight", async () => {
+    const now = 10 * MATERIALIZATION_INTERRUPTED_AFTER_MS
+    await enqueueInboundMaterialization("abandoned", "note", 1)
+    await enqueueInboundMaterialization("in-flight", "note", 2)
+    await claimMaterialization("abandoned", now - MATERIALIZATION_INTERRUPTED_AFTER_MS)
+    await claimMaterialization("in-flight", now - 1_000)
+
+    await expect(requeueInterruptedMaterializations(now)).resolves.toBe(1)
+    expect((await listQueuedMaterializations()).map((row) => row.draftId)).toEqual(["abandoned"])
+  })
+
   it("claiming a missing row is a no-op rather than a resurrection", async () => {
-    await markMaterializationRunning("ghost")
+    await expect(claimMaterialization("ghost")).resolves.toBe(false)
     expect(await getDb().inboundMaterializations.count()).toBe(0)
   })
 
   it("records the produced row id on completion and clears any prior error", async () => {
     await enqueueInboundMaterialization("d1", "lesson", 1)
-    await markMaterializationRunning("d1")
+    await claimMaterialization("d1")
     await markMaterializationFailed("d1", "transient")
-    await markMaterializationRunning("d1")
+    await claimMaterialization("d1")
     await markMaterializationCompleted("d1", "mem_123", 99)
 
     const row = await getInboundMaterialization("d1")
@@ -98,7 +120,7 @@ describe("job lifecycle", () => {
 
   it("retry re-queues while preserving the attempt count", async () => {
     await enqueueInboundMaterialization("d1", "note", 1)
-    await markMaterializationRunning("d1")
+    await claimMaterialization("d1")
     await markMaterializationFailed("d1", "boom")
 
     await retryMaterialization("d1", 500)
@@ -135,7 +157,7 @@ describe("job lifecycle", () => {
   it("defaults timestamps to now when the caller omits them", async () => {
     const before = Date.now()
     await enqueueInboundMaterialization("d1", "note")
-    await markMaterializationRunning("d1")
+    await claimMaterialization("d1")
     await markMaterializationFailed("d1", "boom")
 
     const row = await getInboundMaterialization("d1")

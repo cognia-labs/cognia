@@ -65,7 +65,7 @@ import {
   type InboundDraftStatus,
 } from "@/lib/db/inbound-drafts"
 import { getDb } from "@/lib/db/schema"
-import { retryMaterializationNow } from "@/lib/inbound/materializer"
+import { retryMaterializationNow, runMaterializationPass } from "@/lib/inbound/materializer"
 import { stripUntrustedEnvelope } from "@/lib/inbound/canonical-hash"
 import type { InboundMaterializationRow } from "@/lib/db/inbound-materializations"
 
@@ -129,6 +129,8 @@ export function BridgeInboundPanel() {
         ...(trimmed && trimmed !== original ? { editedBody: wrapEdited(trimmed) } : {}),
       })
       toast.success(t("inbound.toastAccepted"))
+      // The row shows how it went, and boot picks up whatever this pass misses.
+      void runMaterializationPass().catch(() => undefined)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {

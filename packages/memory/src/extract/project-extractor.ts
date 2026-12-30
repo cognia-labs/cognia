@@ -8,14 +8,13 @@
  * every future tweak to either would risk the other. They share the mechanism
  * (`LlmClient`, `extractJson`) and nothing else.
  *
- * Returns `[]` on parse failure. Background callers may propagate transport
- * failures to the durable job retry policy instead of losing the window. That is
- * NOT the same as fail-open consolidation — a candidate that does reach the
- * consolidator under `failureMode: "quarantine"` is still excluded from prompts
- * until reviewed. Here, producing nothing is simply producing nothing.
+ * `[]` means the window held nothing. A model that could not be reached or
+ * answered in another format throws `MemoryExtractionError`: read as "nothing",
+ * it would lose the window for good.
  */
 
 import { extractJson } from "@cognia/primitives/extract-json"
+import { MemoryExtractionError } from "./extractor"
 import type { LlmClient } from "../types/llm"
 import { isProjectMemoryKind, PROJECT_MEMORY_KINDS, type ProjectMemoryKind } from "../types/memory"
 
@@ -198,7 +197,6 @@ export async function extractProjectClaims(
   input: ExtractProjectClaimsInput,
   client: LlmClient,
   options: {
-    propagateErrors?: boolean
     /**
      * The system prompt to send; defaults to
      * {@link PROJECT_CLAIM_EXTRACT_SYSTEM_PROMPT}. A host that lets the user
@@ -235,12 +233,11 @@ export async function extractProjectClaims(
       maxTokens: 1_024,
     })
   } catch (error) {
-    if (options.propagateErrors) throw error
-    return []
+    throw new MemoryExtractionError("extraction_provider_failed", error)
   }
   try {
     const parsed = extractJson<RawProjectExtraction>(raw)
-    if (!Array.isArray(parsed?.claims)) return []
+    if (!Array.isArray(parsed?.claims)) throw new Error("invalid_claims_array")
     const out: ProjectClaimCandidate[] = []
 
     for (const rawClaim of parsed.claims) {
@@ -307,7 +304,7 @@ export async function extractProjectClaims(
       })
     }
     return out
-  } catch {
-    return []
+  } catch (error) {
+    throw new MemoryExtractionError("extraction_parse_failed", error)
   }
 }

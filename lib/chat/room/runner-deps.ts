@@ -29,6 +29,7 @@ import type { SteerEntry, ChatStatus } from "@/stores/chat"
 import type { SteerDrainReferences } from "@/lib/execution/steer-queue"
 import type { MemberStatus } from "@/stores/ui"
 import type { ApplyMemoryContextDeps } from "@cognia/memory/retrieve"
+import type { runTurnMemory } from "@/lib/memory/run-turn-memory"
 import type { TwinRuntimeDepsForBuild as TwinDepsForBuild } from "@/types/modules/ports/retrieval-runtime"
 import type { BuildOptionsContext } from "@/lib/claude/build-options"
 import type { ApproveToolAttribution } from "@/lib/ai/agent/execution/sidecar-client"
@@ -140,15 +141,7 @@ export interface RoomRunnerAi {
       vectorBackend: NonNullable<TwinDepsForBuild["vectorBackend"]>
     }
   ) => Promise<{ embedding: number[] }>
-  runTurnMemory: (
-    sessionId: string,
-    input: {
-      userText: string
-      assistantText: string
-      assistantMessageId?: string
-      transcript: { id: string; role: string; text: string; parts: UIMessage["parts"] }[]
-    }
-  ) => Promise<unknown>
+  runTurnMemory: typeof runTurnMemory
   buildUtilityLlmClient: (args: {
     session: ChatSession
     appSettings: AppSettings | undefined

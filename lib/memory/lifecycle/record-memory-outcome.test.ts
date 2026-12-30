@@ -1,18 +1,22 @@
 const mockBind = jest.fn()
 const mockAudit = jest.fn()
-const mockCreateEvidence = jest.fn()
+const mockAddWitnesses = jest.fn()
 
 jest.mock("@/lib/db/memory-governance", () => ({
   bindMemoryGovernanceOutcome: (...a: unknown[]) => mockBind(...a),
   appendMemoryAuditEvent: (...a: unknown[]) => mockAudit(...a),
-  createMemoryEvidence: (...a: unknown[]) => mockCreateEvidence(...a),
+  addMemoryWitnesses: (...a: unknown[]) => mockAddWitnesses(...a),
 }))
 
-import { recordMemoryCorroboration, recordMemoryJobOutcome } from "./record-memory-outcome"
+import {
+  messageWitnesses,
+  recordMemoryCorroboration,
+  recordMemoryJobOutcome,
+} from "./record-memory-outcome"
 import type { ConsolidationOp } from "@cognia/memory/write"
 
 const JOB = { id: "job-1", sessionId: "s1" }
-const EVIDENCE = { kind: "message" as const, sourceId: "s1:m2:2", sourceRole: "user" as const }
+const EVIDENCE = messageWitnesses([{ id: "m2", role: "user" }])
 
 function add(id: string, type = "semantic"): ConsolidationOp {
   return {
@@ -36,7 +40,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockBind.mockResolvedValue({})
   mockAudit.mockResolvedValue({})
-  mockCreateEvidence.mockResolvedValue({})
+  mockAddWitnesses.mockResolvedValue(1)
 })
 
 describe("recordMemoryJobOutcome", () => {
@@ -65,14 +69,17 @@ describe("recordMemoryJobOutcome", () => {
         contaminationState: "clean",
         sensitivity: "normal",
       },
-      evidence: {
-        kind: "message",
-        sourceId: "s1:m2:2",
-        sessionId: "s1",
-        contaminationState: "clean",
-        reviewed: false,
-        sourceRole: "user",
-      },
+      evidence: [
+        {
+          kind: "message",
+          sourceId: "m2",
+          messageId: "m2",
+          sessionId: "s1",
+          contaminationState: "clean",
+          reviewed: false,
+          sourceRole: "user",
+        },
+      ],
       audit: { action: "created", sessionId: "s1", reason: "automatic_learning" },
     })
   })
@@ -98,6 +105,28 @@ describe("recordMemoryJobOutcome", () => {
     )
   })
 
+  it("lets each operation name the messages it came from", async () => {
+    await recordMemoryJobOutcome({
+      job: JOB,
+      operations: [add("m1"), add("m2")],
+      contaminationState: "clean",
+      evidence: (operation) =>
+        messageWitnesses(
+          "memory" in operation && operation.memory.id === "m1"
+            ? [{ id: "u1", role: "user" }]
+            : [
+                { id: "u1", role: "user" },
+                { id: "a1", role: "assistant" },
+              ]
+        ),
+      auditReason: "session_distillation",
+    })
+    const sources = mockBind.mock.calls.map(([call]) =>
+      call.evidence.map((row: { messageId: string }) => row.messageId)
+    )
+    expect(sources).toEqual([["u1"], ["u1", "a1"]])
+  })
+
   it("skips operations that touched no row", async () => {
     const noop = { op: "NOOP", candidate: { type: "semantic", text: "x", importance: 5 } }
     await record([noop as unknown as ConsolidationOp, add("m1")])
@@ -116,7 +145,7 @@ describe("recordMemoryJobOutcome", () => {
     expect(mockBind).toHaveBeenCalledWith(
       expect.objectContaining({
         patch: expect.objectContaining({ contaminationState: "external-context" }),
-        evidence: expect.objectContaining({ contaminationState: "external-context" }),
+        evidence: [expect.objectContaining({ contaminationState: "external-context" })],
       })
     )
   })
@@ -148,11 +177,13 @@ describe("recordMemoryJobOutcome", () => {
       job: { id: "job-2" },
       operations: [add("m1")],
       contaminationState: "clean",
-      evidence: { kind: "checkpoint", sourceId: "x" },
+      evidence: [{ kind: "checkpoint", sourceId: "x" }],
       auditReason: "automatic_learning",
     })
-    const [call] = mockBind.mock.calls[0] as [Record<string, Record<string, unknown>>]
-    expect(call.evidence).not.toHaveProperty("sessionId")
+    const [call] = mockBind.mock.calls[0] as [
+      { evidence: Record<string, unknown>[]; audit: Record<string, unknown> },
+    ]
+    expect(call.evidence[0]).not.toHaveProperty("sessionId")
     expect(call.audit).not.toHaveProperty("sessionId")
   })
 
@@ -223,21 +254,27 @@ describe("corroboration (NOOP with targetId)", () => {
     await record([corroborate("m7")])
     expect(mockBind).not.toHaveBeenCalled()
     expect(mockAudit).not.toHaveBeenCalled()
-    expect(mockCreateEvidence).toHaveBeenCalledTimes(1)
-    expect(mockCreateEvidence).toHaveBeenCalledWith({
-      memoryId: "m7",
-      kind: "message",
-      sourceId: "s1:m2:2",
-      sessionId: "s1",
-      contaminationState: "clean",
-      reviewed: false,
-      sourceRole: "user",
-    })
+    expect(mockAddWitnesses.mock.calls).toEqual([
+      [
+        "m7",
+        [
+          {
+            kind: "message",
+            sourceId: "m2",
+            messageId: "m2",
+            sessionId: "s1",
+            contaminationState: "clean",
+            reviewed: false,
+            sourceRole: "user",
+          },
+        ],
+      ],
+    ])
   })
 
   it("still binds the other operations of the same job", async () => {
     await record([corroborate("m7"), add("m1")])
-    expect(mockCreateEvidence).toHaveBeenCalledWith(expect.objectContaining({ memoryId: "m7" }))
+    expect(mockAddWitnesses).toHaveBeenCalledWith("m7", expect.anything())
     expect(mockBind).toHaveBeenCalledTimes(1)
     expect(mockBind).toHaveBeenCalledWith(expect.objectContaining({ memoryId: "m1" }))
   })
@@ -250,13 +287,13 @@ describe("corroboration (NOOP with targetId)", () => {
       evidence: EVIDENCE,
       auditReason: "automatic_learning",
     })
-    expect(mockCreateEvidence).toHaveBeenCalledWith(
-      expect.objectContaining({ contaminationState: "external-context" })
-    )
+    expect(mockAddWitnesses).toHaveBeenCalledWith("m7", [
+      expect.objectContaining({ contaminationState: "external-context" }),
+    ])
   })
 
   it("swallows an evidence write failure and keeps processing the job", async () => {
-    mockCreateEvidence.mockRejectedValueOnce(new Error("db down"))
+    mockAddWitnesses.mockRejectedValueOnce(new Error("db down"))
     await expect(record([corroborate("m7"), add("m1")])).resolves.toBeUndefined()
     expect(mockBind).toHaveBeenCalledWith(expect.objectContaining({ memoryId: "m1" }))
     expect(mockAudit).not.toHaveBeenCalled()
@@ -266,16 +303,15 @@ describe("corroboration (NOOP with targetId)", () => {
     await recordMemoryCorroboration({
       memoryId: "m7",
       contaminationState: "clean",
-      evidence: { kind: "checkpoint", sourceId: "x" },
+      evidence: [{ kind: "checkpoint", sourceId: "x" }],
     })
-    const [call] = mockCreateEvidence.mock.calls[0] as [Record<string, unknown>]
-    expect(call).not.toHaveProperty("sessionId")
-    expect(call).not.toHaveProperty("sourceRole")
-    expect(call).toMatchObject({ memoryId: "m7", kind: "checkpoint", sourceId: "x" })
+    expect(mockAddWitnesses).toHaveBeenCalledWith("m7", [
+      { kind: "checkpoint", sourceId: "x", contaminationState: "clean", reviewed: false },
+    ])
   })
 
   it("recordMemoryCorroboration never rejects", async () => {
-    mockCreateEvidence.mockRejectedValue(new Error("db down"))
+    mockAddWitnesses.mockRejectedValue(new Error("db down"))
     await expect(
       recordMemoryCorroboration({
         memoryId: "m7",

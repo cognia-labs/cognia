@@ -18,7 +18,6 @@ import {
   sessionTitleStillAuto,
   writeAutoSessionTitle,
 } from "@/lib/chat/session-title-writes"
-import { runTurnMemory } from "@/lib/memory/run-turn-memory"
 import type { MessageReplyTo, SendContent, SendOptions } from "@cognia/agent-config-types"
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
@@ -202,33 +201,6 @@ export function runUtilityModelTasks(sessionId: string, messages: UIMessage[]): 
       chatLog.warn("utility-model tasks failed", { error: err })
     }
   })()
-}
-
-/**
- * Background long-term-memory extraction for the just-finished turn. Fire-and-
- * forget — mirrors `runUtilityModelTasks`; never blocks the event queue and
- * swallows every failure. Gated by `memory.enabled && autoExtract && !temporary`
- * and provenance (connector-inbound sessions are excluded inside
- * `runMemoryExtraction`). `messages` is the just-sealed turn snapshot.
- */
-export function runMemoryTasks(sessionId: string, messages: UIMessage[]): void {
-  // Direct-chat extraction keeps its own text nuance (assistant reply via
-  // `extractAssistantText`, rolling transcript via `extractPlainText`); the gate,
-  // dep wiring, and maintenance scheduling live in the shared `runTurnMemory` so
-  // the team hook drives the exact same write path. Fire-and-forget (never throws).
-  const lastUser = [...messages].reverse().find((m) => m.role === "user")
-  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")
-  void runTurnMemory(sessionId, {
-    userText: extractPlainText(lastUser),
-    assistantText: extractAssistantText(lastAssistant),
-    assistantMessageId: lastAssistant?.id,
-    transcript: messages.map((m) => ({
-      id: m.id,
-      role: m.role,
-      text: extractPlainText(m),
-      parts: m.parts,
-    })),
-  })
 }
 
 /** Signature of the hook's `send`, threaded into `handleEvent` via a ref. */

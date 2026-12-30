@@ -218,7 +218,7 @@
       "discard": "Not now",
       "estimate": "{sessions, plural, one {# conversation} other {# conversations}}, about {calls, plural, one {# model call} other {# model calls}} over roughly {tokens, number} input tokens.",
       "estimateCaveat": "An estimate in both directions: some windows are skipped before they reach a model, and conversations with long tool output cost more than the average.",
-      "failedDescription": "The last sweep did not finish cleanly ({scanned, number} of {total, number} conversations checked, {claims, plural, one {# fact learned} other {# facts learned}}). Check your model settings and try again.",
+      "failedDescription": "The last sweep did not finish cleanly ({scanned, number} of {total, number} conversations checked, {claims, plural, one {# fact learned} other {# facts learned}}). Check your model settings, then finish the rest: only what is missing runs again.",
       "retry": "Estimate again",
       "noWorkspace": "Open a workspace to sweep its history.",
       "pause": "Pause",
@@ -228,7 +228,19 @@
       "proposeFailed": "Couldn't estimate the sweep",
       "resume": "Resume",
       "resumeFailed": "Couldn't resume the sweep",
-      "title": "Backfill this workspace's history"
+      "title": "Backfill this workspace's history",
+      "coverage": "{learnable, plural, =0 {Learning is off for every conversation here, so there is nothing to sweep.} other {{learnable, number} of {total, number} conversations may be learned from. The memory settings leave out the rest.}}",
+      "finishRest": "Finish the rest",
+      "finishedDescription": "The last sweep checked {scanned, plural, =1 {# conversation} other {# conversations}} and learned {claims, plural, =1 {# fact} other {# facts}}.",
+      "outcome": {
+        "learned": "{count, plural, =1 {# stretch taught or confirmed something} other {# stretches taught or confirmed something}}",
+        "nothing": "{count, plural, =1 {# stretch had nothing worth keeping} other {# stretches had nothing worth keeping}}",
+        "denied": "{count, plural, =1 {# stretch was not allowed} other {# stretches were not allowed}}",
+        "outdated": "{count, plural, =1 {# stretch changed before it was read} other {# stretches changed before they were read}}",
+        "failed": "{count, plural, =1 {# stretch failed} other {# stretches failed}}",
+        "excluded": "{count, plural, =1 {# conversation left out by its memory settings} other {# conversations left out by their memory settings}}",
+        "unreadable": "{count, plural, =1 {# conversation could not be read} other {# conversations could not be read}}"
+      }
     },
     "budget": {
       "description": "Borrowed from whatever personal recall did not spend, so a turn's recall never exceeds {max} tokens in total.",

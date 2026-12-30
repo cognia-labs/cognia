@@ -1934,10 +1934,7 @@ describe("useTeamChat — event handler coverage", () => {
     )
     // …and persisted the merged list.
     expect(persistMessagesMock).toHaveBeenCalled()
-    expect(runTurnMemoryMock).toHaveBeenCalledWith(
-      "team-1",
-      expect.objectContaining({ assistantMessageId: "a-alice" })
-    )
+    expect(runTurnMemoryMock).toHaveBeenCalledWith("team-1", { learn: true })
     chatState.replaceMessages.mockReset()
   })
 

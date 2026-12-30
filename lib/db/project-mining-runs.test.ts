@@ -1,5 +1,7 @@
 /** @jest-environment jsdom */
 import { createDbTestFixture } from "./test-fixture"
+import { getDb } from "./schema"
+import type { MemoryJob } from "@cognia/memory/types"
 import {
   ProjectMiningRunTransitionError,
   advanceProjectMiningRun,
@@ -8,12 +10,20 @@ import {
   createProjectMiningRun,
   getActiveProjectMiningRun,
   getProjectMiningRun,
+  listFailedProjectMiningRunJobs,
   listProjectMiningRuns,
   recordProjectMiningRunClaims,
+  summarizeProjectMiningRunJobs,
   transitionProjectMiningRun,
 } from "./project-mining-runs"
 
-const ESTIMATE = { sessions: 10, messages: 120, windows: 10, estimatedInputTokens: 26_400 }
+const ESTIMATE = {
+  sessions: 10,
+  learnableSessions: 10,
+  messages: 120,
+  windows: 10,
+  estimatedInputTokens: 26_400,
+}
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
@@ -190,4 +200,60 @@ describe("the active run", () => {
     await newRun("r1", "p1")
     expect(await getActiveProjectMiningRun("p2")).toBeUndefined()
   })
+})
+
+describe("how a run's windows ended", () => {
+  const job = (id: string, over: Partial<MemoryJob>): MemoryJob => ({
+    id,
+    dedupeKey: `project-mining:r1:s1:${id}:${id}:1`,
+    kind: "project-mining",
+    status: "queued",
+    scope: "workspace",
+    provenance: "system",
+    evidenceIds: [],
+    queuedAt: 1,
+    retryCount: 0,
+    ...over,
+  })
+
+  it("tells a refusal, a changed source, an empty window and a failure apart (M26)", async () => {
+    await getDb().memoryJobs.bulkPut([
+      job("a", { status: "succeeded", resultCode: "claims_applied" }),
+      job("b", { status: "no_output", resultCode: "nothing_durable" }),
+      job("c", { status: "skipped", resultCode: "learning_denied" }),
+      job("d", { status: "skipped", resultCode: "source_missing" }),
+      job("e", { status: "failed" }),
+      job("f", { status: "running" }),
+      { ...job("other", { status: "failed" }), dedupeKey: "project-mining:r2:s1:x:x:1" },
+    ])
+    await expect(summarizeProjectMiningRunJobs("r1")).resolves.toEqual({
+      learned: 1,
+      nothing: 1,
+      denied: 1,
+      outdated: 1,
+      failed: 1,
+    })
+  })
+
+  it("counts a retried window once, by its latest row", async () => {
+    await getDb().memoryJobs.bulkPut([
+      job("e", { status: "failed" }),
+      job("e2", { status: "succeeded", retryOfJobId: "e" }),
+    ])
+    await expect(summarizeProjectMiningRunJobs("r1")).resolves.toMatchObject({
+      learned: 1,
+      failed: 0,
+    })
+    await expect(listFailedProjectMiningRunJobs("r1")).resolves.toEqual([])
+  })
+})
+
+it("starts a failed run again without its old end time", async () => {
+  await newRun()
+  await transitionProjectMiningRun("r1", "queued")
+  await claimProjectMiningRun("r1", "w1", 1_000)
+  await transitionProjectMiningRun("r1", "failed", { errorCode: "sessions_unreadable" }, 2_000)
+  await transitionProjectMiningRun("r1", "queued", { unfinishedAttempts: 0 }, 3_000)
+  expect(await getProjectMiningRun("r1")).toMatchObject({ status: "queued", unfinishedAttempts: 0 })
+  expect((await getProjectMiningRun("r1"))?.completedAt).toBeUndefined()
 })

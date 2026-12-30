@@ -231,10 +231,6 @@ describe("buildProjectMiningDeps", () => {
     const failure = new Error("provider unavailable")
     mockExtractProjectClaims.mockRejectedValueOnce(failure)
     await expect(deps!.extract({ messages: [] })).rejects.toBe(failure)
-    expect(deps!.propagateErrors).toBe(true)
-    expect(mockExtractProjectClaims).toHaveBeenCalledWith({ messages: [] }, expect.anything(), {
-      propagateErrors: true,
-    })
   })
 
   it("asks for the configured Agent's utility model, not a bare renderer client", async () => {
@@ -445,7 +441,6 @@ describe("buildProjectMiningDeps — Prompt Center system prompts", () => {
     const deps = await buildProjectMiningDeps(params, cfg())
     await deps!.extract({ messages: [] }, "Mine facts. Return STRICT JSON only.")
     expect(mockExtractProjectClaims.mock.calls[0][2]).toEqual({
-      propagateErrors: true,
       systemPrompt: "Mine facts. Return STRICT JSON only.",
     })
   })

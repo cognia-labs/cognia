@@ -270,6 +270,7 @@ export const CORE_TABLE_NAMES = [
   "larkEntryContexts",
   "larkMessageImports",
   "larkWebSessions",
+  "learningProgress",
   "libraryCollections",
   "libraryFolders",
   "libraryItems",
@@ -1242,6 +1243,9 @@ QUEUE_TABLES.add("workSubmissions")
 // under the same protocol `claimMemoryJob` uses. The claims it produces are
 // ordinary portable memories, so the run row itself is recoverable work state.
 QUEUE_TABLES.add("projectMiningRuns")
+// How far each learner has read a conversation: a cursor over this device's
+// jobs. Without it a conversation is learned from its next message on.
+QUEUE_TABLES.add("learningProgress")
 // Notification V2 (ADR-0190): the durable work behind an external delivery.
 // An intent is the retry unit (claimed, backed off, reconciled from its job's
 // evidence); projection work is the journal's leased dirty-marker; timers are
@@ -1877,6 +1881,12 @@ const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> =
   // that failed or was quarantined, 180 for content-free audit. The catalog
   // records the OUTER bound of each table, because a policy that understates
   // what the code keeps is a policy that lies.
+  learningProgress: {
+    mode: "permanent",
+    enforcement: "explicit-delete",
+    reason:
+      "Two ids and a time per learner, kept as long as the conversation: dropping one would have it learned from again. `pruneLearningProgress` removes the rows of conversations that are gone.",
+  },
   memoryJobs: {
     mode: "ttl",
     days: 90,

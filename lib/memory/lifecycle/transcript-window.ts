@@ -1,79 +1,25 @@
 /**
- * Durable transcript-window identity for learning jobs.
+ * Which messages a queued mining job covers.
  *
- * Learning jobs persist only source identities, never transcript content, so a
- * worker recovering a queued job has to re-derive the conversation slice that
- * existed when the job was enqueued. That used to be encoded as a message COUNT
- * parsed back out of the dedupe key (`…:<n>` → `transcript.slice(0, n)`), which
- * replays the WRONG content whenever an edit leaves the length unchanged —
- * edit-and-resend, a regenerate, or a same-length message rewrite all produce a
- * different conversation at the same length.
+ * A job stores where its window starts and ends, never what the messages say,
+ * so the worker finds them again when it runs. They are found by id: a count
+ * alone would read the wrong messages once an edit or a regenerated reply
+ * leaves the conversation at the same length.
  *
- * A `MemoryJobCheckpoint` pins the window to real message ids instead. The
- * legacy count is still appended to every dedupe key so rows written before this
- * module existed — and rows whose checkpoint is lost in a backup round-trip —
- * keep resolving exactly as they do today.
+ * The count at the end of the dedupe key is used only for a job without a
+ * checkpoint, which a backup can leave behind.
  *
  * Pure: no Dexie, no I/O. The worker maps the returned failure codes onto its
  * own terminal/retryable error classes.
  */
 
-import type { MemoryJob, MemoryJobCheckpoint } from "@cognia/memory/types"
+import type { MemoryJob } from "@cognia/memory/types"
 
 /** Minimum shape this module needs from a transcript entry. */
 export interface TranscriptWindowEntry {
   id?: string
   role: string
   text: string
-}
-
-/**
- * Build the checkpoint for a window spanning the whole of `transcript`.
- *
- * Returns `undefined` when the endpoints carry no ids — the caller then emits a
- * legacy-shaped dedupe key and the resolver falls back to count slicing. Never
- * fabricate ids here: a wrong id resolves to a wrong window, which is the exact
- * failure this module exists to remove.
- */
-export function buildJobCheckpoint(
-  transcript: readonly TranscriptWindowEntry[],
-  transcriptRevision: number | undefined
-): MemoryJobCheckpoint | undefined {
-  const first = transcript[0]
-  const last = transcript[transcript.length - 1]
-  if (!first?.id || !last?.id) return undefined
-  return {
-    transcriptRevision: transcriptRevision ?? 0,
-    firstMessageId: first.id,
-    lastMessageId: last.id,
-    messageCount: transcript.length,
-  }
-}
-
-/**
- * Stable identity for a transcript-window job, used as both the dedupe-key tail
- * and (for turn extraction) the evidence `sourceId` prefix.
- *
- * Always ends in `:<messageCount>` so `resolveJobTranscriptWindow`'s legacy
- * branch still recovers a CORRECT prefix length if the checkpoint is ever
- * missing. Deliberately excludes `transcriptRevision`: `updateMessageMetadata`
- * bumps the revision without changing any text (the timeline-label model calls
- * it fire-and-forget), and including it would re-mine every turn on every label
- * write, defeating `enqueueMemoryJob({ reuseCompleted: true })`.
- *
- * `legacyIdentity` is supplied BY THE CALLER rather than derived here, because
- * the two existing job kinds ship different fallback shapes — turn extraction
- * uses `<session>:turn:<n>` and session distillation uses `<session>:<n>`.
- * Emitting one shape for both would orphan every in-flight job of the other kind
- * in already-shipped databases: the dedupe lookup would miss, and the work would
- * be enqueued a second time.
- */
-export function transcriptJobIdentity(
-  checkpoint: MemoryJobCheckpoint | undefined,
-  legacyIdentity: string
-): string {
-  if (!checkpoint) return legacyIdentity
-  return `${checkpoint.lastMessageId}:${checkpoint.messageCount}`
 }
 
 export type TranscriptWindowFailureCode =

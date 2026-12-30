@@ -28,11 +28,13 @@ describe("the run state machine", () => {
     }
   })
 
-  it("makes the three end states final", () => {
-    for (const status of ["succeeded", "failed", "cancelled"] as const) {
+  it("ends a run for good, unless it failed and someone resumes it", () => {
+    for (const status of ["succeeded", "cancelled"] as const) {
       expect(isTerminalProjectMiningRun(status)).toBe(true)
       expect(PROJECT_MINING_RUN_TRANSITIONS[status]).toEqual([])
     }
+    expect(isTerminalProjectMiningRun("failed")).toBe(true)
+    expect(PROJECT_MINING_RUN_TRANSITIONS.failed).toEqual(["queued"])
   })
 
   it("covers every status in the transition table", () => {
@@ -75,6 +77,7 @@ describe("the preconsent estimate", () => {
   it("counts one model call per window", () => {
     const estimate = estimateProjectMiningRun({
       sessions: 1,
+      learnableSessions: 1,
       messages: ESTIMATED_MESSAGES_PER_WINDOW * 4,
     })
     expect(estimate.windows).toBe(4)
@@ -83,12 +86,20 @@ describe("the preconsent estimate", () => {
   it("never rounds a short conversation down to zero calls", () => {
     // Two messages is still one model call. Dividing by the average alone would
     // quote a sweep of fifty short sessions at zero.
-    expect(estimateProjectMiningRun({ sessions: 50, messages: 100 }).windows).toBe(50)
+    expect(
+      estimateProjectMiningRun({ sessions: 50, learnableSessions: 50, messages: 100 }).windows
+    ).toBe(50)
+  })
+
+  it("prices only the conversations learning is allowed for", () => {
+    const estimate = estimateProjectMiningRun({ sessions: 50, learnableSessions: 2, messages: 6 })
+    expect(estimate).toMatchObject({ sessions: 50, learnableSessions: 2, windows: 2 })
   })
 
   it("quotes nothing for an empty workspace", () => {
-    expect(estimateProjectMiningRun({ sessions: 0, messages: 0 })).toEqual({
+    expect(estimateProjectMiningRun({ sessions: 0, learnableSessions: 0, messages: 0 })).toEqual({
       sessions: 0,
+      learnableSessions: 0,
       messages: 0,
       windows: 0,
       estimatedInputTokens: 0,
@@ -96,7 +107,9 @@ describe("the preconsent estimate", () => {
   })
 
   it("clamps nonsense counts rather than quoting a negative sweep", () => {
-    expect(estimateProjectMiningRun({ sessions: -3, messages: -9 }).windows).toBe(0)
+    expect(
+      estimateProjectMiningRun({ sessions: -3, learnableSessions: 4, messages: -9 })
+    ).toMatchObject({ sessions: 0, learnableSessions: 0, windows: 0 })
   })
 })
 
@@ -105,7 +118,13 @@ describe("progress", () => {
     expect(
       projectMiningRunProgress({
         sessionsScanned: 0,
-        estimate: { sessions: 0, messages: 0, windows: 0, estimatedInputTokens: 0 },
+        estimate: {
+          sessions: 0,
+          learnableSessions: 0,
+          messages: 0,
+          windows: 0,
+          estimatedInputTokens: 0,
+        },
       })
     ).toBeNull()
   })
@@ -115,7 +134,13 @@ describe("progress", () => {
     expect(
       projectMiningRunProgress({
         sessionsScanned: 13,
-        estimate: { sessions: 10, messages: 0, windows: 0, estimatedInputTokens: 0 },
+        estimate: {
+          sessions: 10,
+          learnableSessions: 10,
+          messages: 0,
+          windows: 0,
+          estimatedInputTokens: 0,
+        },
       })
     ).toBe(1)
   })

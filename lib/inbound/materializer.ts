@@ -34,11 +34,12 @@
 
 import { getInboundDraft, materializableBody, type InboundDraftRow } from "@/lib/db/inbound-drafts"
 import {
+  claimMaterialization,
   getInboundMaterialization,
   listQueuedMaterializations,
   markMaterializationCompleted,
   markMaterializationFailed,
-  markMaterializationRunning,
+  requeueInterruptedMaterializations,
   type InboundMaterializationRow,
 } from "@/lib/db/inbound-materializations"
 import { addKnowledgeNote, findKnowledgeNoteBySourceDraft } from "@/lib/db/knowledge-notes"
@@ -52,12 +53,15 @@ export interface MaterializeResult {
 }
 
 /**
- * Drain up to `limit` queued jobs.
+ * Drain up to `limit` queued jobs, after putting back the ones a closed window
+ * left unfinished. The review panel runs a pass when a draft is accepted, and
+ * `InboundMaterializationInitializer` runs one at boot and on an interval.
  *
- * Never throws: a job that fails is recorded as `failed` on its own row and the
- * drain continues. One poisonous draft must not stall the queue behind it.
+ * A job that fails is recorded as `failed` on its own row and the drain
+ * continues. One poisonous draft must not stall the queue behind it.
  */
 export async function runMaterializationPass(limit = 20): Promise<MaterializeResult[]> {
+  await requeueInterruptedMaterializations()
   const jobs = await listQueuedMaterializations(limit)
   const results: MaterializeResult[] = []
   for (const job of jobs) {
@@ -82,7 +86,9 @@ async function materializeOne(job: InboundMaterializationRow): Promise<Materiali
     return { draftId: job.draftId, status: "failed", error: `draft is ${draft.status}` }
   }
 
-  await markMaterializationRunning(job.draftId)
+  if (!(await claimMaterialization(job.draftId))) {
+    return { draftId: job.draftId, status: "skipped", error: "already being materialized" }
+  }
   try {
     const producedId = await materializeDraft(draft)
     await markMaterializationCompleted(job.draftId, producedId)

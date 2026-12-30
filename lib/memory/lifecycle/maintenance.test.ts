@@ -4,30 +4,7 @@ import {
 } from "@cognia/plugin-contract/types/memory/memory"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 
-const mockBuildDeps = jest.fn()
-const mockEnqueueJob = jest.fn()
-const mockClaimJob = jest.fn()
-const mockCompleteJob = jest.fn()
-const mockFailJob = jest.fn()
-const mockDrainAfterTurn = jest.fn()
-jest.mock("./job-worker", () => ({
-  drainMemoryJobsAfterTurn: (...a: unknown[]) => mockDrainAfterTurn(...a),
-}))
-jest.mock("./build-maintenance-deps", () => ({
-  buildEpisodicMaintenanceDeps: (...a: unknown[]) => mockBuildDeps(...a),
-}))
-jest.mock("@/lib/db/memory-governance", () => ({
-  enqueueMemoryJob: (...a: unknown[]) => mockEnqueueJob(...a),
-  claimMemoryJob: (...a: unknown[]) => mockClaimJob(...a),
-  finishMemoryJob: (...a: unknown[]) => mockCompleteJob(...a),
-  failMemoryJob: (...a: unknown[]) => mockFailJob(...a),
-}))
-
-import {
-  runMemoryMaintenance,
-  scheduleMemoryMaintenance,
-  type MemoryMaintenanceDeps,
-} from "./maintenance"
+import { runMemoryMaintenance, type MemoryMaintenanceDeps } from "./maintenance"
 
 function cfg(over: Partial<MemoryConfig> = {}): MemoryConfig {
   return { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true, ...over }
@@ -55,10 +32,10 @@ function mem(over: Partial<Memory> = {}): Memory {
 }
 
 const transcript = [
-  { role: "user", text: "u1" },
-  { role: "assistant", text: "a1" },
-  { role: "user", text: "u2" },
-  { role: "assistant", text: "a2" },
+  { id: "u1", role: "user", text: "u1" },
+  { id: "a1", role: "assistant", text: "a1" },
+  { id: "u2", role: "user", text: "u2" },
+  { id: "a2", role: "assistant", text: "a2" },
 ]
 
 describe("runMemoryMaintenance", () => {
@@ -89,6 +66,36 @@ describe("runMemoryMaintenance", () => {
     )
     expect(consolidated).toHaveLength(1)
     expect(invalidated).toEqual(["a"]) // lowest-scored evicted to reach cap 1
+  })
+
+  it("is done with the conversation before it touches older memories", async () => {
+    const steps: string[] = []
+    const operation = { op: "ADD" as const, memory: mem(), candidate: { text: "Decided X" } }
+    const deps: MemoryMaintenanceDeps = {
+      distillDeps: {
+        distill: async () => [{ type: "episodic", text: "Decided X", importance: 7 }],
+        consolidate: async () => ({ applied: [operation as never] }),
+      },
+      decayDeps: {
+        listActive: async () => {
+          steps.push("decay")
+          throw new Error("storage busy")
+        },
+        invalidate: async () => {},
+      },
+      recordDistillation: async (operations) => {
+        expect(operations).toEqual([operation])
+        steps.push("recorded")
+      },
+      markDistilled: async () => {
+        steps.push("done reading")
+      },
+    }
+    // The retry after this failure must find nothing left to distill.
+    await expect(
+      runMemoryMaintenance({ transcript, scope: "global", provenance: "user", config: cfg() }, deps)
+    ).rejects.toThrow("storage busy")
+    expect(steps).toEqual(["recorded", "done reading", "decay"])
   })
 
   it("audits what decay removed, split by capacity vs idle", async () => {
@@ -384,302 +391,5 @@ describe("runMemoryMaintenance retention wiring", () => {
     await expect(
       evictOne(cfg({ maxActivePerScope: 1, accessReinforcementWeight: -1 }))
     ).resolves.toEqual(["recalled"])
-  })
-})
-
-describe("scheduleMemoryMaintenance", () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-    mockEnqueueJob.mockReset()
-    mockClaimJob.mockReset()
-    mockCompleteJob.mockReset()
-    mockFailJob.mockReset()
-    mockDrainAfterTurn.mockReset()
-    mockDrainAfterTurn.mockResolvedValue(1)
-    jest.useFakeTimers()
-    mockBuildDeps.mockResolvedValue({
-      distillDeps: { distill: async () => [], consolidate: async () => ({ applied: [] }) },
-      decayDeps: { listActive: async () => [], invalidate: async () => {} },
-    })
-    mockEnqueueJob.mockResolvedValue({ id: "job-1" })
-    mockClaimJob.mockResolvedValueOnce({ id: "job-1" })
-    mockCompleteJob.mockResolvedValue(undefined)
-    mockFailJob.mockResolvedValue("queued")
-  })
-  afterEach(() => {
-    jest.useRealTimers()
-  })
-
-  const base = {
-    sessionId: "s1",
-    session: { id: "s1" } as never,
-    appSettings: null,
-    transcript,
-    provenance: "user" as const,
-  }
-
-  it("no-ops when memory disabled / temporary / inbound", () => {
-    scheduleMemoryMaintenance({ ...base, config: cfg({ enabled: false }) })
-    scheduleMemoryMaintenance({ ...base, config: cfg({ learnFromChats: false }) })
-    scheduleMemoryMaintenance({ ...base, config: cfg({ temporary: true }) })
-    scheduleMemoryMaintenance({ ...base, provenance: "inbound", config: cfg() })
-    jest.runAllTimers()
-    expect(mockBuildDeps).not.toHaveBeenCalled()
-  })
-
-  it("no-ops for a too-short conversation", () => {
-    scheduleMemoryMaintenance({
-      ...base,
-      transcript: [{ role: "assistant", text: "a1" }], // 1 < min 2
-      config: cfg(),
-    })
-    jest.runAllTimers()
-    expect(mockBuildDeps).not.toHaveBeenCalled()
-  })
-
-  it("queues a maintenance pass and asks the drain to pick it up on idle", async () => {
-    scheduleMemoryMaintenance({ ...base, config: cfg() })
-    await jest.runAllTimersAsync()
-    expect(mockEnqueueJob).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "session-distill" }),
-      { reuseCompleted: true }
-    )
-    expect(mockDrainAfterTurn).toHaveBeenCalledTimes(1)
-  })
-
-  it("dedupes a repeated schedule onto one durable job", async () => {
-    // The guard is the durable dedupe key, not process-local state, so a second
-    // schedule for the same transcript resolves to the same queued row.
-    scheduleMemoryMaintenance({ ...base, config: cfg() })
-    scheduleMemoryMaintenance({ ...base, config: cfg() })
-    await jest.runAllTimersAsync()
-    const distillKeys = mockEnqueueJob.mock.calls
-      .map(([draft]) => draft as { kind: string; dedupeKey: string })
-      .filter((draft) => draft.kind === "session-distill")
-      .map((draft) => draft.dedupeKey)
-    expect(distillKeys).toHaveLength(2)
-    expect(new Set(distillKeys).size).toBe(1)
-  })
-
-  // Distillation itself is the worker's job now, so the scheduler no longer
-  // builds deps, claims the row it just queued, or reports its outcome.
-  it("never claims the job it queued", async () => {
-    scheduleMemoryMaintenance({ ...base, config: cfg() })
-    await jest.runAllTimersAsync()
-    expect(mockClaimJob).not.toHaveBeenCalled()
-    expect(mockCompleteJob).not.toHaveBeenCalled()
-    expect(mockFailJob).not.toHaveBeenCalled()
-  })
-
-  it("arms the claim re-check backstop only when mining is on", async () => {
-    scheduleMemoryMaintenance({ ...base, config: cfg() })
-    await jest.runAllTimersAsync()
-    expect(
-      mockEnqueueJob.mock.calls.filter(([draft]) => draft.kind === "project-claim-revalidate")
-    ).toHaveLength(1)
-
-    jest.clearAllMocks()
-    mockEnqueueJob.mockResolvedValue({ id: "job-1" })
-    mockClaimJob.mockResolvedValueOnce({ id: "job-1" })
-    scheduleMemoryMaintenance({
-      ...base,
-      sessionId: "s2",
-      config: cfg({ mineProjectContext: false }),
-    })
-    await jest.runAllTimersAsync()
-    expect(
-      mockEnqueueJob.mock.calls.filter(([draft]) => draft.kind === "project-claim-revalidate")
-    ).toEqual([])
-  })
-
-  it("honors session.memoryLearn opt-in even when global learnFromChats is off (N17)", async () => {
-    const projectTranscript = Array.from({ length: 26 }, (_, index) => ({
-      id: `m${index}`,
-      role: index % 2 === 0 ? "user" : "assistant",
-      text:
-        index % 2 === 0
-          ? "why does pnpm build fail in packages/memory/src/index.ts"
-          : "it must be in SERVER_ONLY_PACKAGES, because the static export breaks otherwise",
-    }))
-    scheduleMemoryMaintenance({
-      ...base,
-      session: { id: "s1", projectId: "p1", memoryLearn: true, transcriptRevision: 2 } as never,
-      transcript: projectTranscript,
-      config: cfg({ learnFromChats: false, mineProjectContext: true }),
-    })
-    await jest.runAllTimersAsync()
-    expect(mockEnqueueJob).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "session-distill" }),
-      { reuseCompleted: true }
-    )
-    expect(mockEnqueueJob).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "project-mining" }),
-      { reuseCompleted: true }
-    )
-  })
-
-  it("flushes the trailing mining window that the live turn path held back", async () => {
-    // 26 salient messages: the live path queues the closed windows, this queues
-    // the last one — without it a session that simply stops is never mined.
-    const projectTranscript = Array.from({ length: 26 }, (_, index) => ({
-      id: `m${index}`,
-      role: index % 2 === 0 ? "user" : "assistant",
-      text:
-        index % 2 === 0
-          ? "why does pnpm build fail in packages/memory/src/index.ts"
-          : "it must be in SERVER_ONLY_PACKAGES, because the static export breaks otherwise",
-    }))
-    scheduleMemoryMaintenance({
-      ...base,
-      session: { id: "s1", projectId: "p1", transcriptRevision: 5 } as never,
-      transcript: projectTranscript,
-      config: cfg(),
-    })
-    await jest.runAllTimersAsync()
-
-    const mining = mockEnqueueJob.mock.calls
-      .map(([draft]) => draft)
-      .filter((draft) => draft.kind === "project-mining")
-    expect(mining.length).toBeGreaterThan(0)
-    expect(mining.some((draft) => draft.checkpoint.lastMessageId === "m25")).toBe(true)
-  })
-
-  it("does not queue mining for a session with no workspace", async () => {
-    scheduleMemoryMaintenance({ ...base, config: cfg() })
-    await jest.runAllTimersAsync()
-    expect(mockEnqueueJob.mock.calls.filter(([draft]) => draft.kind === "project-mining")).toEqual(
-      []
-    )
-  })
-
-  it("pins the distill job to a message-id checkpoint when the transcript carries ids", async () => {
-    const withIds = transcript.map((entry, index) => ({ ...entry, id: `m${index + 1}` }))
-    scheduleMemoryMaintenance({
-      ...base,
-      session: { id: "s1", transcriptRevision: 3 } as never,
-      transcript: withIds,
-      config: cfg(),
-    })
-    await jest.runAllTimersAsync()
-    expect(mockEnqueueJob).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "session-distill",
-        dedupeKey: `session-distill:s1:m${withIds.length}:${withIds.length}`,
-        checkpoint: {
-          transcriptRevision: 3,
-          firstMessageId: "m1",
-          lastMessageId: `m${withIds.length}`,
-          messageCount: withIds.length,
-        },
-      }),
-      { reuseCompleted: true }
-    )
-  })
-
-  it("keeps the legacy `session-distill:<session>:<count>` key without ids", async () => {
-    // Distillation ships a different fallback shape than turn extraction. A
-    // shared shape would orphan every in-flight job of one of the two kinds.
-    scheduleMemoryMaintenance({ ...base, config: cfg() })
-    await jest.runAllTimersAsync()
-    expect(mockEnqueueJob).toHaveBeenCalledWith(
-      expect.objectContaining({
-        dedupeKey: `session-distill:s1:${transcript.length}`,
-        checkpoint: undefined,
-      }),
-      { reuseCompleted: true }
-    )
-  })
-
-  it("enqueues the durable session-distill job with a checkpointed identity", async () => {
-    scheduleMemoryMaintenance({ ...base, config: cfg() })
-    await jest.runAllTimersAsync()
-    expect(mockEnqueueJob).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "session-distill",
-        dedupeKey: expect.stringMatching(/^session-distill:s1:\d+$/),
-      }),
-      { reuseCompleted: true }
-    )
-  })
-
-  it("piggybacks a day-bucketed vector-reconcile enqueue on the maintenance tick", async () => {
-    scheduleMemoryMaintenance({ ...base, config: cfg() })
-    await jest.runAllTimersAsync()
-    expect(mockEnqueueJob).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "vector-reconcile",
-        dedupeKey: expect.stringMatching(/^vector-reconcile:\d{4}-\d{2}-\d{2}$/),
-      }),
-      { reuseCompleted: true }
-    )
-  })
-
-  const lifecycleSweeps = () =>
-    mockEnqueueJob.mock.calls
-      .map(([draft]) => draft as { kind: string; dedupeKey: string })
-      .filter((draft) => draft.kind === "memory-lifecycle-sweep")
-
-  it("does not queue a lifecycle sweep when both cold passes are off", async () => {
-    scheduleMemoryMaintenance({
-      ...base,
-      config: cfg({ compactColdEpisodic: false, dedupColdClusters: false }),
-    })
-    await jest.runAllTimersAsync()
-    expect(lifecycleSweeps()).toEqual([])
-    // The other daily sweeps are unaffected.
-    expect(mockEnqueueJob).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "vector-reconcile" }),
-      { reuseCompleted: true }
-    )
-  })
-
-  it.each([
-    ["compaction", { compactColdEpisodic: true, dedupColdClusters: false }],
-    ["dedup", { compactColdEpisodic: false, dedupColdClusters: true }],
-    ["both", { compactColdEpisodic: true, dedupColdClusters: true }],
-  ])("queues one day-bucketed lifecycle sweep when %s is on", async (_label, passes) => {
-    scheduleMemoryMaintenance({ ...base, config: cfg(passes) })
-    await jest.runAllTimersAsync()
-    const sweeps = lifecycleSweeps()
-    expect(sweeps).toHaveLength(1)
-    expect(sweeps[0]!.dedupeKey).toMatch(/^memory-lifecycle-sweep:\d{4}-\d{2}-\d{2}$/)
-    expect(mockEnqueueJob).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "memory-lifecycle-sweep", scope: "global" }),
-      { reuseCompleted: true }
-    )
-  })
-
-  it("queues the lifecycle sweep even when this chat may not learn", async () => {
-    // The sweep acts on memories already stored; learning being off (or the
-    // conversation being too short to distill) is no reason to skip it.
-    scheduleMemoryMaintenance({
-      ...base,
-      transcript: [],
-      config: cfg({ learnFromChats: false, compactColdEpisodic: true }),
-    })
-    await jest.runAllTimersAsync()
-    expect(lifecycleSweeps()).toHaveLength(1)
-    expect(mockEnqueueJob).not.toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "session-distill" }),
-      expect.anything()
-    )
-  })
-
-  it("queues no lifecycle sweep in temporary mode", async () => {
-    scheduleMemoryMaintenance({
-      ...base,
-      config: cfg({ temporary: true, compactColdEpisodic: true, dedupColdClusters: true }),
-    })
-    await jest.runAllTimersAsync()
-    expect(lifecycleSweeps()).toEqual([])
-  })
-
-  it("queues no lifecycle sweep when memory maintenance itself is gated off", async () => {
-    scheduleMemoryMaintenance({
-      ...base,
-      config: cfg({ enabled: false, compactColdEpisodic: true, dedupColdClusters: true }),
-    })
-    await jest.runAllTimersAsync()
-    expect(lifecycleSweeps()).toEqual([])
   })
 })

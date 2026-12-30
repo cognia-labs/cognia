@@ -42,10 +42,8 @@ jest.mock("@/lib/db/settings", () => ({
   getSettings: () => mockGetSettings(),
 }))
 jest.mock("@/lib/db/sessions", () => ({
+  ...jest.requireActual("@/lib/db/sessions"),
   getSession: (id: string) => getDb().sessions.get(id),
-}))
-jest.mock("@/lib/db/messages", () => ({
-  listMessages: (id: string) => getDb().messages.where("sessionId").equals(id).sortBy("createdAt"),
 }))
 jest.mock("@/lib/db/characters", () => ({
   ...jest.requireActual("@/lib/db/characters"),
@@ -170,8 +168,8 @@ describe("durable turn-extraction persistence", () => {
         Array.from({ length: 12 }, (_, index) => ({
           id: `older-${index}`,
           sessionId: "source",
-          role: "user",
-          createdAt: index - 12,
+          role: index % 2 === 0 ? "user" : "assistant",
+          createdAt: index / 100,
           parts: [{ type: "text", text: `earlier context ${index}` }],
         })) as never
       )
@@ -201,7 +199,8 @@ describe("durable turn-extraction persistence", () => {
           throw new Error("Extractor was not called")
         }),
       ])
-      await getDb().messages.delete(position === "outside" ? "older-0" : "older-11")
+      // The turn is read with the two messages before it.
+      await getDb().messages.delete(position === "outside" ? "older-9" : "older-10")
       release(reply)
       await running
       expect(await getMemoryJob(job.id)).toMatchObject(
@@ -961,7 +960,7 @@ describe("project-mining governance fence", () => {
     mockRunProjectMining.mockImplementation((...args: unknown[]) =>
       (actualMining.runProjectMining as (...a: unknown[]) => unknown)(...args)
     )
-    const { claimNextMemoryJob, failMemoryJob, finishMemoryJob, requeuePausedMemoryJob } =
+    const { claimNextMemoryJob, failMemoryJob, finishMemoryJob, requeueMemoryJob } =
       await import("@/lib/db/memory-governance")
     const { createProjectMiningRun, transitionProjectMiningRun } =
       await import("@/lib/db/project-mining-runs")
@@ -1006,7 +1005,13 @@ describe("project-mining governance fence", () => {
     const run = await createProjectMiningRun({
       id: "pmr_midpause",
       projectId: "p-midpause",
-      estimate: { sessions: 1, messages: 2, windows: 1, estimatedInputTokens: 100 },
+      estimate: {
+        sessions: 1,
+        learnableSessions: 1,
+        messages: 2,
+        windows: 1,
+        estimatedInputTokens: 100,
+      },
     })
     await transitionProjectMiningRun(run.id, "queued")
     await transitionProjectMiningRun(run.id, "running")
@@ -1060,7 +1065,7 @@ describe("project-mining governance fence", () => {
           }),
         fail: (id, code, w, epoch) =>
           failMemoryJob(id, code, Date.now(), { workerId: w, fencingEpoch: epoch }),
-        requeue: (id, w, epoch) => requeuePausedMemoryJob(id, { workerId: w, fencingEpoch: epoch }),
+        requeue: (id, w, epoch) => requeueMemoryJob(id, { workerId: w, fencingEpoch: epoch }),
         process: processMemoryJob,
       }
     )
@@ -1102,7 +1107,7 @@ describe("project-mining governance fence", () => {
           }),
         fail: (id, code, w, epoch) =>
           failMemoryJob(id, code, Date.now(), { workerId: w, fencingEpoch: epoch }),
-        requeue: (id, w, epoch) => requeuePausedMemoryJob(id, { workerId: w, fencingEpoch: epoch }),
+        requeue: (id, w, epoch) => requeueMemoryJob(id, { workerId: w, fencingEpoch: epoch }),
         process: processMemoryJob,
       }
     )
@@ -1111,7 +1116,7 @@ describe("project-mining governance fence", () => {
   })
 
   it("requeues before calling the LLM when processProjectMining sees an already-paused run (A3)", async () => {
-    const { failMemoryJob, finishMemoryJob, requeuePausedMemoryJob } =
+    const { failMemoryJob, finishMemoryJob, requeueMemoryJob } =
       await import("@/lib/db/memory-governance")
     const { createProjectMiningRun, transitionProjectMiningRun } =
       await import("@/lib/db/project-mining-runs")
@@ -1151,7 +1156,13 @@ describe("project-mining governance fence", () => {
     const run = await createProjectMiningRun({
       id: "pmr_prepause",
       projectId: "p-prepause",
-      estimate: { sessions: 1, messages: 2, windows: 1, estimatedInputTokens: 100 },
+      estimate: {
+        sessions: 1,
+        learnableSessions: 1,
+        messages: 2,
+        windows: 1,
+        estimatedInputTokens: 100,
+      },
     })
     await transitionProjectMiningRun(run.id, "queued")
     await transitionProjectMiningRun(run.id, "running")
@@ -1189,7 +1200,7 @@ describe("project-mining governance fence", () => {
           }),
         fail: (id, code, w, epoch) =>
           failMemoryJob(id, code, Date.now(), { workerId: w, fencingEpoch: epoch }),
-        requeue: (id, w, epoch) => requeuePausedMemoryJob(id, { workerId: w, fencingEpoch: epoch }),
+        requeue: (id, w, epoch) => requeueMemoryJob(id, { workerId: w, fencingEpoch: epoch }),
         process: processMemoryJob,
       }
     )

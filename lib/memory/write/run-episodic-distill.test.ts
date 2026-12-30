@@ -23,8 +23,8 @@ function client(reply: string | (() => Promise<string>)): LlmClient {
 }
 
 const transcript = [
-  { role: "user", text: "Should we use Postgres or Mongo?" },
-  { role: "assistant", text: "Postgres fits better." },
+  { id: "m1", role: "user", text: "Should we use Postgres or Mongo?" },
+  { id: "m2", role: "assistant", text: "Postgres fits better." },
 ]
 
 describe("distillEpisodes", () => {
@@ -33,7 +33,25 @@ describe("distillEpisodes", () => {
       episodes: [{ text: "Decided to use Postgres", importance: 7 }],
     })
     const out = await distillEpisodes(transcript, client(reply))
-    expect(out).toEqual([{ type: "episodic", text: "Decided to use Postgres", importance: 7 }])
+    expect(out).toEqual([
+      {
+        type: "episodic",
+        text: "Decided to use Postgres",
+        importance: 7,
+        sourceMessageIds: ["m1", "m2"],
+      },
+    ])
+  })
+
+  it("keeps the messages an episode says it comes from, and only ones that exist (M31)", async () => {
+    const reply = JSON.stringify({
+      episodes: [
+        { text: "a", from: [1, 1, 9] },
+        { text: "b", from: "nonsense" },
+      ],
+    })
+    const out = await distillEpisodes(transcript, client(reply))
+    expect(out.map((episode) => episode.sourceMessageIds)).toEqual([["m1"], ["m1", "m2"]])
   })
 
   it("clamps importance and defaults it", async () => {
@@ -49,9 +67,28 @@ describe("distillEpisodes", () => {
     expect(await distillEpisodes(transcript, client(reply))).toEqual([])
   })
 
-  it("returns [] for empty transcript or bad JSON", async () => {
-    expect(await distillEpisodes([], client("{}"))).toEqual([])
-    expect(await distillEpisodes(transcript, client("nope"))).toEqual([])
+  it("asks nothing about an empty stretch", async () => {
+    const c = client("{}")
+    expect(await distillEpisodes([], c)).toEqual([])
+    expect(c.complete).not.toHaveBeenCalled()
+  })
+
+  it("tells nothing notable, a failed call and a bad answer apart (M30)", async () => {
+    await expect(distillEpisodes(transcript, client('{"episodes":[]}'))).resolves.toEqual([])
+    await expect(distillEpisodes(transcript, client("nope"))).rejects.toMatchObject({
+      code: "extraction_parse_failed",
+    })
+    await expect(distillEpisodes(transcript, client('{"memories":[]}'))).rejects.toMatchObject({
+      code: "extraction_parse_failed",
+    })
+    await expect(
+      distillEpisodes(
+        transcript,
+        client(async () => {
+          throw new Error("401")
+        })
+      )
+    ).rejects.toMatchObject({ code: "extraction_provider_failed" })
   })
 
   it("sends the shipped system prompt and request around the transcript", async () => {
@@ -61,14 +98,29 @@ describe("distillEpisodes", () => {
     expect(options.system).toBe(EPISODIC_DISTILL_SYSTEM_PROMPT.defaultBody)
     expect(prompt).toBe(
       [
-        "Conversation:\nuser: Should we use Postgres or Mongo?\nassistant: Postgres fits better.",
+        "Conversation:\n[1] user: Should we use Postgres or Mongo?\n[2] assistant: Postgres fits better.",
         "",
         'Distill 0–3 episodic memories. Skip anything trivial; return {"episodes":[]}',
         "if nothing notable. Each: a single self-contained sentence in the user's",
         "language, importance 1–10.",
-        'Return JSON: {"episodes":[{"text","importance"}]}.',
+        'Return JSON: {"episodes":[{"text","importance","from"}]}, where "from" lists',
+        "the numbers of the messages it is drawn from. Lines marked [earlier] only",
+        "explain the rest; distill nothing from them.",
       ].join("\n")
     )
+  })
+
+  it("shows what an earlier distill covered, but never cites it", async () => {
+    const c = client(JSON.stringify({ episodes: [{ text: "Chose Postgres", from: [1] }] }))
+    const earlier = { id: "u0", role: "user", text: "We need a database", earlier: true }
+    const [episode] = await distillEpisodes([earlier, ...transcript], c)
+    expect((c.complete as jest.Mock).mock.calls[0][0]).toContain(
+      "[earlier] user: We need a database\n[1] user: Should we use Postgres or Mongo?"
+    )
+    expect(episode?.sourceMessageIds).toEqual([transcript[0]!.id])
+
+    await expect(distillEpisodes([earlier], c)).resolves.toEqual([])
+    expect(c.complete).toHaveBeenCalledTimes(1)
   })
 
   describe("Prompt Center overrides", () => {
@@ -105,9 +157,9 @@ describe("distillEpisodes", () => {
       const [prompt, options] = (c.complete as jest.Mock).mock.calls[0]
       expect(options.system).toBe("Distill episodes as JSON.")
       expect(prompt).toBe(
-        'Transcript:\nuser: Should we use Postgres or Mongo?\nassistant: Postgres fits better.\nReply {"episodes":[{"text","importance"}]}'
+        'Transcript:\n[1] user: Should we use Postgres or Mongo?\n[2] assistant: Postgres fits better.\nReply {"episodes":[{"text","importance"}]}'
       )
-      expect(out).toEqual([{ type: "episodic", text: "Chose Postgres", importance: 6 }])
+      expect(out).toMatchObject([{ type: "episodic", text: "Chose Postgres", importance: 6 }])
     })
   })
 })
@@ -149,11 +201,20 @@ describe("runEpisodicDistill", () => {
     })
 
     await runEpisodicDistill(
-      input({ transcript: [{ role: "user", text: "token sk-ant-secret" }] }),
+      input({ transcript: [{ id: "m1", role: "user", text: "token sk-ant-secret" }] }),
       d
     )
 
-    expect(distill).toHaveBeenCalledWith([{ role: "user", text: "token [REDACTED]" }])
+    expect(distill).toHaveBeenCalledWith([{ id: "m1", role: "user", text: "token [REDACTED]" }])
+  })
+
+  it("leaves out a message redaction cannot clean, not the whole conversation", async () => {
+    const distill = jest.fn(async (): Promise<MemoryCandidate[]> => [])
+    await runEpisodicDistill(
+      input(),
+      deps({ distill, isPiiSafe: (text) => !text.includes("Mongo") })
+    )
+    expect(distill).toHaveBeenCalledWith([transcript[1]])
   })
 
   it("skips when disabled / learning off / temporary", async () => {
@@ -194,12 +255,27 @@ describe("runEpisodicDistill", () => {
     expect(res.applied).toEqual([])
   })
 
-  it("swallows errors", async () => {
-    const d = deps({
-      distill: jest.fn(async () => {
-        throw new Error("boom")
-      }),
-    })
-    expect((await runEpisodicDistill(input(), d)).applied).toEqual([])
+  it("passes a failed stage on, so the job can retry it (M30)", async () => {
+    await expect(
+      runEpisodicDistill(
+        input(),
+        deps({
+          distill: jest.fn(async () => {
+            throw new Error("boom")
+          }),
+        })
+      )
+    ).rejects.toThrow("boom")
+    const cause = new Error("claim lost")
+    await expect(
+      runEpisodicDistill(
+        input(),
+        deps({
+          consolidate: jest.fn(async () => {
+            throw cause
+          }),
+        })
+      )
+    ).rejects.toMatchObject({ code: "extraction_consolidation_failed", cause })
   })
 })

@@ -49,8 +49,10 @@ jest.mock("@/lib/db/schema", () => ({
 }))
 
 const mockRetry = jest.fn()
+const mockPass = jest.fn(async () => [])
 jest.mock("@/lib/inbound/materializer", () => ({
   retryMaterializationNow: (...args: unknown[]) => mockRetry(...args),
+  runMaterializationPass: () => mockPass(),
 }))
 
 // Created inside the factory, then retrieved: `jest.mock` is hoisted above the
@@ -191,6 +193,8 @@ describe("review actions", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "inbound.accept" }))
     await waitFor(() => expect(mockAccept).toHaveBeenCalledWith("p", {}))
+    // Accepting is what applies it: nobody should have to find the retry button.
+    await waitFor(() => expect(mockPass).toHaveBeenCalledTimes(1))
   })
 
   it("requires confirmation before rejecting", async () => {

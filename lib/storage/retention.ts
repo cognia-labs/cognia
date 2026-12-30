@@ -30,6 +30,7 @@ import { getSettings, DEFAULTS } from "@/lib/db/settings"
 import { centralRetentionExecutorIds, policyForTable } from "@/lib/data-governance/table-catalog"
 import { pruneWorkflowRunHistoryTiered } from "@/lib/workflow/runs/run-retention"
 import { pruneOnlineEvalData } from "@/lib/db/eval-online"
+import { pruneLearningProgress } from "@/lib/db/learning-progress"
 import { pruneMemoryGovernanceData } from "@/lib/db/memory-governance"
 import { pruneIntegrationEvents } from "@/lib/db/integrations"
 import { pruneRetrievalControlData } from "@/lib/db/retrieval-control"
@@ -195,7 +196,8 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
     policy: "row-expiry",
     prune: async () => {
       const report = await pruneMemoryGovernanceData(Date.now())
-      return report.jobsDeleted + report.auditsDeleted + report.orphanEvidenceDeleted
+      const positions = await pruneLearningProgress()
+      return report.jobsDeleted + report.auditsDeleted + report.orphanEvidenceDeleted + positions
     },
   },
   // ADR-0205: failed / cancelled / timed-out video jobs, 30 days after they

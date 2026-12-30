@@ -321,13 +321,12 @@ export async function buildAutoExtractionDeps(
       dbScope.assertActive()
       return memDb.getMemory(id)
     },
-    persist: async (pInput) => {
+    persist: async (pInput, candidate) => {
       const row = await write(async () => {
         const memory = await memDb.createMemory({
           ...pInput,
           ...(params.writeOrigin ? { writeOrigin: params.writeOrigin } : {}),
         })
-        const candidate = { type: pInput.type, text: pInput.text, importance: pInput.importance }
         const targetId = pInput.conflictWithIds?.[0]
         await params.recordCanonicalOperation?.(
           pInput.reviewStatus === "conflict" && targetId
@@ -339,7 +338,7 @@ export async function buildAutoExtractionDeps(
       await syncMemoryVector({ memory: row, sink: vectorSink, write, isActive: dbScope.isActive })
       return row
     },
-    update: async (id, text, guard) => {
+    update: async (id, text, guard, candidate) => {
       if (!hasNoLeakingPii(text)) return { ok: false, reason: "update_denied" }
       const result = await write(() =>
         withConsolidationTarget(
@@ -352,7 +351,7 @@ export async function buildAutoExtractionDeps(
               bumpVersion: true,
               revisionReason: "consolidation",
             })
-            await params.recordCanonicalOperation?.({ op: "UPDATE", targetId: id })
+            await params.recordCanonicalOperation?.({ op: "UPDATE", targetId: id, candidate })
           },
           dbScope
         )

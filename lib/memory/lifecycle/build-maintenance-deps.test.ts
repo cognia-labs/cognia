@@ -8,8 +8,8 @@ const mockBuildAutoDeps = jest.fn()
 const mockDistillEpisodes = jest.fn()
 const mockListMemories = jest.fn()
 const mockInvalidate = jest.fn()
-const mockUpdateMemory = jest.fn()
-const mockCreateEvidence = jest.fn()
+const mockBind = jest.fn()
+const mockAddWitnesses = jest.fn()
 const mockAppendAudit = jest.fn()
 
 jest.mock("@/lib/ai/generation/utility-client", () => ({
@@ -24,10 +24,11 @@ jest.mock("@/lib/memory/write/run-episodic-distill", () => ({
 jest.mock("@/lib/db/memories", () => ({
   listMemories: (...a: unknown[]) => mockListMemories(...a),
   invalidateMemory: (...a: unknown[]) => mockInvalidate(...a),
-  updateMemory: (...a: unknown[]) => mockUpdateMemory(...a),
+  getMemory: async () => undefined,
 }))
 jest.mock("@/lib/db/memory-governance", () => ({
-  createMemoryEvidence: (...a: unknown[]) => mockCreateEvidence(...a),
+  bindMemoryGovernanceOutcome: (...a: unknown[]) => mockBind(...a),
+  addMemoryWitnesses: (...a: unknown[]) => mockAddWitnesses(...a),
   appendMemoryAuditEvent: (...a: unknown[]) => mockAppendAudit(...a),
 }))
 
@@ -36,7 +37,21 @@ import { buildEpisodicMaintenanceDeps } from "./build-maintenance-deps"
 function cfg(over: Partial<MemoryConfig> = {}): MemoryConfig {
   return { ...DEFAULT_MEMORY_CONFIG, ...over }
 }
-const params = { session: null, appSettings: null }
+const mockWrite = jest.fn()
+const params = {
+  job: { id: "job-1", sessionId: "session_1" },
+  session: null,
+  appSettings: null,
+  withCanonicalWrite: <T>(write: () => Promise<T>) => {
+    mockWrite()
+    return write()
+  },
+  contaminationState: "clean" as const,
+  roleByMessageId: new Map([
+    ["u1", "user"],
+    ["a1", "assistant"],
+  ]),
+}
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -65,7 +80,7 @@ describe("buildEpisodicMaintenanceDeps", () => {
     expect(deps).toBeDefined()
     expect(deps!.distillDeps.consolidate).toBe(consolidate)
 
-    await deps!.distillDeps.distill([{ role: "user", text: "hi" }])
+    await deps!.distillDeps.distill([{ id: "u1", role: "user", text: "hi" }])
     expect(mockDistillEpisodes).toHaveBeenCalled()
 
     const active = await deps!.decayDeps.listActive("workspace", {
@@ -83,32 +98,6 @@ describe("buildEpisodicMaintenanceDeps", () => {
 
     await deps!.decayDeps.invalidate("m1")
     expect(mockInvalidate).toHaveBeenCalledWith("m1")
-
-    await deps!.recordDistillation?.(
-      {
-        transcript: [],
-        scope: "workspace",
-        projectId: "project_1",
-        provenance: "user",
-        contaminationState: "external-context",
-        source: { sessionId: "session_1" },
-        config: cfg(),
-      },
-      [{ op: "ADD", memory: { id: "mem_1" } } as never]
-    )
-    expect(mockUpdateMemory).toHaveBeenCalledWith(
-      "mem_1",
-      expect.objectContaining({
-        evidenceState: "supported",
-        contaminationState: "external-context",
-      })
-    )
-    expect(mockCreateEvidence).toHaveBeenCalledWith(
-      expect.objectContaining({ memoryId: "mem_1", sourceId: "session-distill:session_1" })
-    )
-    expect(mockAppendAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ memoryId: "mem_1", reason: "session_distillation" })
-    )
   })
 
   it("wires recordDecay to one audit event per invalidated id", async () => {
@@ -139,68 +128,76 @@ describe("buildEpisodicMaintenanceDeps", () => {
     )
   })
 
-  it("records a corroborating NOOP as evidence only in recordDistillation", async () => {
-    const deps = await buildEpisodicMaintenanceDeps(params, cfg())
-    await deps!.recordDistillation?.(
-      {
-        transcript: [],
-        scope: "workspace",
-        provenance: "user",
-        contaminationState: "external-context",
-        source: { sessionId: "session_1" },
-        config: cfg(),
+  const episode = (op: Record<string, unknown>, from: string[]) =>
+    ({
+      ...op,
+      candidate: {
+        type: "episodic",
+        text: "Chose Postgres",
+        importance: 6,
+        sourceMessageIds: from,
       },
-      [
-        { op: "NOOP", targetId: "mem_old", candidate: { type: "episodic" } } as never,
-        { op: "NOOP", candidate: { type: "episodic" } } as never,
-      ]
+    }) as never
+  const said = (messageId: string, sourceRole: string) => ({
+    kind: "message",
+    sourceId: messageId,
+    messageId,
+    sourceRole,
+    sessionId: "session_1",
+    contaminationState: "clean",
+    reviewed: false,
+  })
+
+  it("rests an episode on the messages it cites, in the write that stores it", async () => {
+    await buildEpisodicMaintenanceDeps(params, cfg())
+    const [{ withCanonicalWrite, recordCanonicalOperation }] = mockBuildAutoDeps.mock.calls[0]
+    expect(withCanonicalWrite).toBe(params.withCanonicalWrite)
+    await recordCanonicalOperation(
+      episode({ op: "ADD", memory: { id: "mem_1", type: "episodic", text: "Chose Postgres" } }, [
+        "u1",
+        "a1",
+      ])
     )
-    expect(mockCreateEvidence).toHaveBeenCalledTimes(1)
-    expect(mockCreateEvidence).toHaveBeenCalledWith({
-      memoryId: "mem_old",
-      kind: "message",
-      sourceId: "session-distill:session_1",
-      sessionId: "session_1",
-      contaminationState: "external-context",
-      reviewed: false,
-    })
-    expect(mockUpdateMemory).not.toHaveBeenCalled()
+    expect(mockBind).toHaveBeenCalledWith(
+      expect.objectContaining({
+        memoryId: "mem_1",
+        evidence: [said("u1", "user"), said("a1", "assistant")],
+        audit: expect.objectContaining({ reason: "session_distillation" }),
+      })
+    )
+  })
+
+  it("records what was stored only once, and a restated episode as evidence only", async () => {
+    const deps = await buildEpisodicMaintenanceDeps(params, cfg())
+    const [{ recordCanonicalOperation }] = mockBuildAutoDeps.mock.calls[0]
+    const added = episode({ op: "ADD", memory: { id: "mem_1", type: "episodic", text: "x" } }, [
+      "u1",
+    ])
+    await recordCanonicalOperation(added)
+    await deps!.recordDistillation?.([
+      added,
+      episode({ op: "NOOP", targetId: "mem_old" }, ["a1"]),
+      { op: "NOOP" },
+    ])
+    expect(mockBind).toHaveBeenCalledTimes(1)
+    expect(mockAddWitnesses.mock.calls).toEqual([["mem_old", [said("a1", "assistant")]]])
     expect(mockAppendAudit).not.toHaveBeenCalled()
   })
 
-  it("corroborates with a clean default and an unknown source when none is given", async () => {
+  it("opens no write when there is nothing to record", async () => {
     const deps = await buildEpisodicMaintenanceDeps(params, cfg())
-    await deps!.recordDistillation?.(
-      { transcript: [], scope: "global", provenance: "user", config: cfg() } as never,
-      [{ op: "NOOP", targetId: "mem_old", candidate: { type: "episodic" } } as never]
-    )
-    const [call] = mockCreateEvidence.mock.calls[0] as [Record<string, unknown>]
-    expect(call).toMatchObject({
-      memoryId: "mem_old",
-      sourceId: "session-distill:unknown",
-      contaminationState: "clean",
-    })
-    expect(call).not.toHaveProperty("sessionId")
+    await deps!.recordDistillation?.([])
+    expect(mockWrite).not.toHaveBeenCalled()
   })
 
-  it("does not fail the distillation when the corroboration write fails", async () => {
-    mockCreateEvidence.mockRejectedValueOnce(new Error("db down"))
-    const deps = await buildEpisodicMaintenanceDeps(params, cfg())
+  it("fails the pass when an episode's evidence cannot be stored", async () => {
+    mockBind.mockRejectedValueOnce(new Error("db down"))
+    await buildEpisodicMaintenanceDeps(params, cfg())
+    const [{ recordCanonicalOperation }] = mockBuildAutoDeps.mock.calls[0]
     await expect(
-      deps!.recordDistillation?.(
-        {
-          transcript: [],
-          scope: "workspace",
-          provenance: "user",
-          source: { sessionId: "s" },
-          config: cfg(),
-        } as never,
-        [
-          { op: "NOOP", targetId: "mem_old", candidate: { type: "episodic" } } as never,
-          { op: "ADD", memory: { id: "mem_new" } } as never,
-        ]
+      recordCanonicalOperation(
+        episode({ op: "ADD", memory: { id: "mem_1", type: "episodic", text: "x" } }, ["u1"])
       )
-    ).resolves.toBeUndefined()
-    expect(mockUpdateMemory).toHaveBeenCalledWith("mem_new", expect.anything())
+    ).rejects.toThrow("db down")
   })
 })

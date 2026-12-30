@@ -15,7 +15,13 @@ function run(over: Partial<ProjectMiningRun> = {}): ProjectMiningRun {
     id: "r1",
     projectId: "p1",
     status: "preconsent",
-    estimate: { sessions: 12, messages: 240, windows: 20, estimatedInputTokens: 52_800 },
+    estimate: {
+      sessions: 12,
+      learnableSessions: 12,
+      messages: 240,
+      windows: 20,
+      estimatedInputTokens: 52_800,
+    },
     createdAt: 1,
     updatedAt: 1,
     sessionsScanned: 0,
@@ -165,4 +171,57 @@ it("surfaces failed runs with a retry action instead of silently disappearing (A
   expect(screen.getByTestId("memory-backfill-failed").textContent).toMatch(/did not finish cleanly/)
   await user.click(screen.getByTestId("memory-backfill-retry"))
   expect(propose).toHaveBeenCalledWith("p1")
+})
+
+it("offers to finish what a failed sweep left, and says what that is", async () => {
+  const user = userEvent.setup()
+  const resume = jest.fn(async () => undefined)
+  setup({
+    service: service({
+      load: async () =>
+        run({
+          status: "failed",
+          outcomes: { learned: 4, nothing: 0, denied: 2, outdated: 0, failed: 1 },
+          unfinishedSessionIds: ["s1"],
+          sessionsExcluded: 3,
+        }),
+      resume,
+    }),
+  })
+  const outcomes = await screen.findByTestId("memory-backfill-outcomes")
+  expect(outcomes.textContent).toBe(
+    "4 stretches taught or confirmed something · 2 stretches were not allowed · 1 stretch failed · " +
+      "3 conversations left out by their memory settings · 1 conversation could not be read"
+  )
+  await user.click(screen.getByTestId("memory-backfill-finish-rest"))
+  expect(resume).toHaveBeenCalledWith("r1")
+})
+
+it("keeps the result of a finished sweep readable, so refused is not taken for learned", async () => {
+  setup({
+    service: service({
+      load: async () =>
+        run({
+          status: "succeeded",
+          sessionsScanned: 12,
+          outcomes: { learned: 0, nothing: 0, denied: 9, outdated: 0, failed: 0 },
+        }),
+    }),
+  })
+  expect((await screen.findByTestId("memory-backfill-outcomes")).textContent).toBe(
+    "9 stretches were not allowed"
+  )
+  expect(screen.getByTestId("memory-backfill-propose")).toBeTruthy()
+})
+
+it("shows how much may be learned from, and starts nothing when that is none", async () => {
+  setup({
+    service: service({
+      load: async () => run({ estimate: { ...run().estimate, learnableSessions: 0 } }),
+    }),
+  })
+  expect((await screen.findByTestId("memory-backfill-coverage")).textContent).toMatch(
+    /Learning is off for every conversation here/
+  )
+  expect(screen.getByTestId("memory-backfill-confirm")).toHaveProperty("disabled", true)
 })

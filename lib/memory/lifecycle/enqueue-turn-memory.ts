@@ -1,222 +1,259 @@
 /**
- * Queue the post-turn long-term-memory work for a completed turn.
+ * Queue what a finished turn leaves to be learned.
  *
- * This is the host-neutral half of what `runTurnMemory` used to do inline. Two
- * things made the old shape wrong. It read the renderer's Zustand settings
- * store and returned early without it, so it was inert on the brain and in the
- * CLI even though both run the worker. And it enqueued a job and then
- * immediately claimed and ran it, which meant `processTurnExtraction` was dead
- * code except after a crash, and the two paths had drifted into writing
- * different governance rows for the same outcome.
- *
- * Everything here is decision and enqueue. The work itself belongs to
- * `processMemoryJob`, which is now the only thing that runs it.
+ * Runs on every host and for every engine: it reads the conversation, the
+ * settings and each learner's position from Dexie, so no caller has to know
+ * what a turn looked like. Nothing is learned here. `processMemoryJob` does
+ * that, from the same position, whenever the job comes due.
  */
 
-import type { AppSettings } from "@cognia/agent-config-types"
+import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import { getSettings } from "@/lib/db/settings"
 import { getSession } from "@/lib/db/sessions"
 import { resolveCharacterById } from "@/lib/db/characters"
+import { listRecentMessages } from "@/lib/db/messages"
+import { getDb } from "@/lib/db/schema"
+import {
+  enqueueLearningJob,
+  listLearningProgress,
+  moveLearningProgress,
+  readLearningTail,
+  startLearningProgress,
+  type LearningKind,
+  type LearningProgressRow,
+} from "@/lib/db/learning-progress"
+import { appendMemoryAuditEvent, type MemoryJobDraft } from "@/lib/db/memory-governance"
 import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
-import { appendMemoryAuditEvent, enqueueMemoryJob } from "@/lib/db/memory-governance"
-import { hasUntrustedMemoryContext, type MemoryExternalContextSource } from "@cognia/memory"
-import { detectMemoryExternalContext } from "@cognia/memory/write"
 import { readProjectMemoryPolicy, resolveAgentMemoryPolicy } from "@/lib/memory/agent-policy"
 import {
   auditMemoryScopeRefusal,
   resolveMemoryWriteTarget,
 } from "@/lib/memory/scope/resolve-write-target"
 import { resolveMemoryAgentNamespace } from "@/lib/memory/twin-namespace"
-import { buildJobCheckpoint, transcriptJobIdentity } from "@/lib/memory/lifecycle/transcript-window"
+import {
+  enqueueDailyClaimRevalidation,
+  enqueueDailyLifecycleSweep,
+  enqueueDailyVectorReconcile,
+} from "@/lib/memory/lifecycle/enqueue-reconcile"
+import {
+  firstUnread,
+  learningTranscript,
+  positionBefore,
+  type LearningTranscriptMessage,
+} from "@/lib/memory/lifecycle/learning-window"
 
-export interface TurnTranscriptEntry {
-  /**
-   * Source message id. Optional only for legacy callers: without it the job
-   * falls back to count-based checkpointing, which replays the wrong content
-   * after a same-length edit. Every in-tree caller supplies it.
-   */
-  id?: string
-  role: string
-  text: string
-  parts?: readonly unknown[]
-}
+/** How long a conversation has to stay quiet before it is read as a whole. */
+export const LEARNING_QUIET_MS = 10 * 60_000
 
-export interface TurnMemoryInput {
-  /** The just-finished turn's user prompt (already extracted to plain text). */
-  userText: string
-  /** The turn's assistant reply (for a team turn: the final member/supervisor reply). */
-  assistantText: string
-  /** Rolling `{ role, text }` view of the conversation for recent-context + distillation. */
-  transcript: TurnTranscriptEntry[]
-  /** Id of the turn's assistant message, stamped onto learned memories so chat chips can liveQuery them. */
-  assistantMessageId?: string
-  /** Context sources used by this turn; external sources contaminate automatic learning. */
-  externalContext?: MemoryExternalContextSource[]
-}
+/** One question and one answer hold nothing yet that is worth an episode. */
+const MIN_REPLIES_FOR_EPISODES = 2
 
-export interface EnqueueTurnMemoryInput extends TurnMemoryInput {
+export interface EnqueueTurnMemoryInput {
   sessionId: string
-  /**
-   * Settings the caller already has. Omitted, they are read from Dexie, which
-   * is what lets this run on every host rather than only in the renderer.
-   */
+  /** How the turn ended. One that did not complete is learned from once the conversation is quiet. */
+  outcome?: "completed" | "failed" | "cancelled"
+  endedAt?: number
+  /** Settings the caller already has. Omitted, they are read from Dexie. */
   settings?: AppSettings
+  /** False when the conversation has a memory switch of its own, as rooms do, and it is off. */
+  learn?: boolean
 }
 
-export type EnqueueTurnMemoryReason =
-  | "empty"
-  | "disabled"
-  | "settings_unavailable"
-  | "session_missing"
-  | "learn_denied"
-  | "scope_denied"
+export type EnqueueTurnMemoryResult =
+  | { enqueued: true; jobIds: string[] }
+  | {
+      enqueued: false
+      reason:
+        | "settings_unavailable"
+        | "disabled"
+        | "session_missing"
+        | "inbound"
+        | "learn_denied"
+        | "scope_denied"
+        | "nothing_new"
+    }
 
-export interface EnqueueTurnMemoryResult {
-  enqueued: boolean
-  jobId?: string
-  reason?: EnqueueTurnMemoryReason
+/** What was said while learning was off is not learned once it is on again. */
+async function passOver(sessionId: string, rows: readonly LearningProgressRow[]): Promise<void> {
+  if (rows.length === 0) return
+  const [last] = learningTranscript(await listRecentMessages(sessionId, 1))
+  if (!last) return
+  for (const row of rows) await moveLearningProgress(sessionId, row.kind, last)
 }
 
 export async function enqueueTurnMemory(
   input: EnqueueTurnMemoryInput
 ): Promise<EnqueueTurnMemoryResult> {
   const { sessionId } = input
-  if (!input.userText.trim()) return { enqueued: false, reason: "empty" }
-
   const settings = input.settings ?? (await getSettings().catch(() => undefined))
   if (!settings) return { enqueued: false, reason: "settings_unavailable" }
-  const config = resolveMemoryConfig(settings.memory)
-  if (!config.enabled || config.temporary) return { enqueued: false, reason: "disabled" }
+  const session = await getSession(sessionId)
+  if (!session) return { enqueued: false, reason: "session_missing" }
+  // A connector conversation is other people's words.
+  const { sessionProvenance } = await import("@/lib/memory/write/run-memory-extraction")
+  const provenance = sessionProvenance(session)
+  if (provenance === "inbound") return { enqueued: false, reason: "inbound" }
 
-  const sessionRow = await getSession(sessionId).catch(() => undefined)
-  if (!sessionRow) return { enqueued: false, reason: "session_missing" }
+  const progress = await listLearningProgress(sessionId)
+  const rows = Object.values(progress)
+  const config = resolveMemoryConfig(settings.memory)
+  if (!config.enabled || config.temporary) {
+    await passOver(sessionId, rows)
+    return { enqueued: false, reason: "disabled" }
+  }
+  // The upkeep of stored memory only uses the turn as its clock. Whether this
+  // conversation may be learned from makes no difference to it.
+  if (config.compactColdEpisodic || config.dedupColdClusters) await enqueueDailyLifecycleSweep()
 
   const [character, project] = await Promise.all([
-    sessionRow.characterId
-      ? resolveCharacterById(sessionRow.characterId).catch(() => undefined)
-      : Promise.resolve(undefined),
-    sessionRow.projectId
-      ? import("@/lib/db/schema")
-          .then(({ getDb }) => getDb().projects.get(sessionRow.projectId!))
+    session.characterId
+      ? resolveCharacterById(session.characterId).catch(() => undefined)
+      : undefined,
+    session.projectId
+      ? getDb()
+          .projects.get(session.projectId)
           .catch(() => undefined)
-      : Promise.resolve(undefined),
+      : undefined,
   ])
-  const memoryAgentId = resolveMemoryAgentNamespace({
-    twinId: character?.twinId,
-    characterId: sessionRow.characterId,
-  })
-  const externalContext = input.externalContext ?? detectMemoryExternalContext(input.transcript)
-  const contaminationState = hasUntrustedMemoryContext(externalContext)
-    ? "external-context"
-    : "clean"
+  // Whether a stretch quotes outside material is judged when it is read.
   const policy = resolveAgentMemoryPolicy({
     config,
-    session: sessionRow,
+    session,
     agentPolicy: character?.memoryPolicy,
     projectPolicy: readProjectMemoryPolicy(project),
-    externalContext,
   })
-  if (!policy.canAutoLearn) {
-    await appendMemoryAuditEvent({
-      action: "learn-denied",
-      sessionId,
-      reason: policy.learnReason,
-      metadata: { externalContextCount: externalContext.length },
-    }).catch(() => undefined)
+  const allowed = policy.canAutoLearn && input.learn !== false
+  await appendMemoryAuditEvent({
+    action: allowed ? "learn-allowed" : "learn-denied",
+    sessionId,
+    reason: policy.canAutoLearn && !allowed ? "disabled_for_chat" : policy.learnReason,
+  }).catch(() => undefined)
+  if (!allowed) {
+    await passOver(sessionId, rows)
     return { enqueued: false, reason: "learn_denied" }
   }
 
+  const agentId = resolveMemoryAgentNamespace({
+    twinId: character?.twinId,
+    characterId: session.characterId,
+  })
   const target = await resolveMemoryWriteTarget({
     configured: config.scopeDefault,
     policy,
-    session: sessionRow,
-    agentId: memoryAgentId,
+    session,
+    agentId,
   })
   if (!target.ok) {
     await auditMemoryScopeRefusal({ sessionId, attempted: target.attempted, surface: "turn" })
+    await passOver(sessionId, rows)
     return { enqueued: false, reason: "scope_denied" }
   }
 
-  const { sessionProvenance } = await import("@/lib/memory/write/run-memory-extraction")
-  const provenance = sessionProvenance(sessionRow)
-  // Pin the job to real message ids. The identity still ends in the message
-  // count, so a row whose checkpoint is ever lost still resolves through the
-  // legacy trailing-`:<n>` path in `resolveJobTranscriptWindow`.
-  const checkpoint = buildJobCheckpoint(input.transcript, sessionRow.transcriptRevision)
-  const turnIdentity = `${sessionId}:${transcriptJobIdentity(
-    checkpoint,
-    `turn:${input.transcript.length}`
-  )}`
+  await enqueueDailyVectorReconcile()
+  if (config.mineProjectContext) await enqueueDailyClaimRevalidation()
 
-  // No evidence is created here. It used to be written BEFORE the job existed,
-  // with no `memoryId`, and stored as `job.evidenceIds` that the worker never
-  // read. `deleteMemoryEvidence` keys on `memoryId`, so every turn leaked two
-  // permanently unreachable rows. The worker now writes evidence in the same
-  // transaction as the memory it supports.
-  const job = await enqueueMemoryJob(
-    {
-      dedupeKey: `turn-extraction:${turnIdentity}`,
-      kind: "turn-extraction",
-      checkpoint,
-      sessionId,
-      projectId: sessionRow.projectId,
-      characterId: sessionRow.characterId,
-      agentId: target.scope === "agent" ? memoryAgentId : undefined,
-      scope: target.scope,
-      provenance,
-      evidenceIds: [],
-    },
-    { reuseCompleted: true }
+  const minesProject = Boolean(
+    config.mineProjectContext && session.projectId && policy.writableScopes.includes("workspace")
   )
+  if (!minesProject && progress.project) await passOver(sessionId, [progress.project])
 
-  await appendMemoryAuditEvent({
-    action: "learn-allowed",
+  const oldest = rows.sort((left, right) => left.lastMessageAt - right.lastMessageAt)[0]
+  const transcript = learningTranscript(await readLearningTail(sessionId, oldest))
+  const start = transcript[firstUnread(transcript, undefined)]
+  if (!start) return { enqueued: false, reason: "nothing_new" }
+
+  // A learner new to this conversation starts with the turn that just ended.
+  // Reading what came before it is the history backfill's to offer.
+  const kinds: LearningKind[] = ["facts", "episodes", ...(minesProject ? ["project" as const] : [])]
+  const newcomers = kinds.filter((kind) => !progress[kind])
+  for (const kind of newcomers) {
+    await startLearningProgress(sessionId, kind, positionBefore(transcript, start))
+  }
+  const positions = newcomers.length > 0 ? await listLearningProgress(sessionId) : progress
+
+  const endedAt = input.endedAt ?? Date.now()
+  const quietAt = endedAt + LEARNING_QUIET_MS
+  const settledAt = (input.outcome ?? "completed") === "completed" ? endedAt : quietAt
+  const jobIds: string[] = []
+  const personal = {
     sessionId,
-    reason: policy.learnReason,
-    metadata: { externalContextCount: externalContext.length },
-  }).catch(() => undefined)
-
-  // Project-context mining. Only CLOSED windows are queued from the live turn
-  // path: the trailing window is still growing, so its identity changes every
-  // turn and mining it here would re-mine overlapping text on every send. The
-  // idle maintenance tick flushes it once the conversation stops.
-  if (
-    config.mineProjectContext &&
-    sessionRow.projectId &&
-    policy.writableScopes.includes("workspace")
-  ) {
-    const { enqueueProjectMiningJobs } = await import("@/lib/memory/write/project-mining-enqueue")
-    await enqueueProjectMiningJobs({
-      sessionId,
-      projectId: sessionRow.projectId,
-      transcript: input.transcript
-        .filter((entry): entry is TurnTranscriptEntry & { id: string } => Boolean(entry.id))
-        .map((entry) => ({
-          id: entry.id,
-          role: entry.role,
-          text: entry.text,
-          parts: entry.parts,
-        })),
-      transcriptRevision: sessionRow.transcriptRevision,
-      scope: "workspace",
-      characterId: sessionRow.characterId,
-      provenance,
-      includeTrailing: false,
-    }).catch(() => undefined)
+    projectId: session.projectId,
+    characterId: session.characterId,
+    agentId: target.scope === "agent" ? agentId : undefined,
+    scope: target.scope,
+    provenance,
+    evidenceIds: [],
   }
 
-  // Schedule idle episodic distillation + capacity/access-time eviction.
-  const { scheduleMemoryMaintenance } = await import("@/lib/memory/lifecycle/maintenance")
-  scheduleMemoryMaintenance({
-    sessionId,
-    session: sessionRow,
-    appSettings: settings,
-    transcript: input.transcript,
-    provenance,
-    contaminationState,
-    config: { ...config, learnFromChats: policy.canLearnSession, scopeDefault: target.scope },
-    agentId: memoryAgentId,
-  })
+  const factsUnread = unreadStretch(transcript, positions.facts, session)
+  if (factsUnread) {
+    const job = await enqueueLearningJob(
+      learningDraft("turn-extraction", personal, factsUnread),
+      settledAt
+    )
+    jobIds.push(job.id)
+  }
 
-  return { enqueued: true, jobId: job.id }
+  const episodesUnread = unreadStretch(transcript, positions.episodes, session)
+  const replies = transcript.filter((message) => message.role === "assistant").length
+  if (episodesUnread && replies >= MIN_REPLIES_FOR_EPISODES) {
+    const job = await enqueueLearningJob(
+      learningDraft("session-distill", personal, episodesUnread),
+      quietAt
+    )
+    jobIds.push(job.id)
+  }
+
+  if (minesProject) {
+    const { enqueueConversationMining } = await import("@/lib/memory/write/project-mining-enqueue")
+    const jobs = await enqueueConversationMining({
+      sessionId,
+      projectId: session.projectId!,
+      characterId: session.characterId,
+      transcript,
+      transcriptRevision: session.transcriptRevision,
+      position: positions.project,
+      provenance,
+      filledAt: settledAt,
+      quietAt,
+    })
+    jobIds.push(...jobs.map((job) => job.id))
+  }
+
+  return jobIds.length > 0 ? { enqueued: true, jobIds } : { enqueued: false, reason: "nothing_new" }
+}
+
+type LearningCheckpoint = NonNullable<MemoryJobDraft["checkpoint"]>
+
+/**
+ * The messages after a position, when a person wrote any of them: an
+ * automation's prompt and the reply to it say nothing about anyone.
+ */
+function unreadStretch(
+  transcript: readonly LearningTranscriptMessage[],
+  position: LearningProgressRow | undefined,
+  session: Pick<ChatSession, "transcriptRevision">
+): LearningCheckpoint | undefined {
+  const unread = transcript.slice(firstUnread(transcript, position))
+  if (!unread.some((message) => message.byPerson && message.text.trim())) return undefined
+  return {
+    transcriptRevision: session.transcriptRevision ?? 0,
+    firstMessageId: unread[0]!.id,
+    lastMessageId: unread.at(-1)!.id,
+    messageCount: unread.length,
+  }
+}
+
+function learningDraft(
+  kind: "turn-extraction" | "session-distill",
+  owner: Omit<MemoryJobDraft, "dedupeKey" | "kind" | "checkpoint"> & { sessionId: string },
+  checkpoint: LearningCheckpoint
+): MemoryJobDraft & { sessionId: string } {
+  const { firstMessageId, lastMessageId, messageCount } = checkpoint
+  return {
+    ...owner,
+    kind,
+    checkpoint,
+    dedupeKey: `${kind}:${owner.sessionId}:${firstMessageId}:${lastMessageId}:${messageCount}`,
+  }
 }

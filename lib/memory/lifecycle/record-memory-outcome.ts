@@ -1,23 +1,18 @@
 /**
- * Persist the governance rows a completed memory job produced.
+ * Persist the governance rows a completed memory job produced: the row's
+ * state, one piece of evidence per message it rests on, and the audit event,
+ * in one transaction.
  *
- * There used to be two implementations. The renderer ran extraction inline and
- * wrote through the transactional `bindMemoryGovernanceOutcome` with
- * `kind: "message"` evidence anchored to the turn. The worker, which only ran
- * after a crash, wrote three separate awaits with `kind: "checkpoint"` evidence
- * anchored to `recovered-job:<id>` and an audit reason of `recovered_job`.
- *
- * Now that the job is the only path, "recovered" would be a lie on every turn,
- * and the provenance timeline the inspector renders would change shape for
- * every memory the product learns. So the worker adopts the inline shape, and
- * gains the atomicity it never had.
+ * Evidence names messages and not turns or jobs, because a person deletes
+ * messages. What rested on the deleted one alone then loses its support, and
+ * what others also said keeps theirs.
  */
 
 import { getMemory } from "@/lib/db/memories"
 import {
+  addMemoryWitnesses,
   appendMemoryAuditEvent,
   bindMemoryGovernanceOutcome,
-  createMemoryEvidence,
 } from "@/lib/db/memory-governance"
 import {
   classifySensitiveMemoryTopic,
@@ -28,17 +23,29 @@ import {
 } from "@cognia/memory/write"
 import type { MemoryEvidence, MemoryJob } from "@cognia/memory/types"
 
+/** One source a memory rests on. With a `messageId` it goes when that message does. */
+export type MemoryWitness = Pick<MemoryEvidence, "kind" | "sourceId" | "messageId" | "sourceRole">
+
+/** The messages a memory was drawn from, each a source of its own. */
+export function messageWitnesses(
+  messages: readonly { id: string; role: string }[]
+): MemoryWitness[] {
+  return messages.map(({ id, role }) => ({
+    kind: "message",
+    sourceId: id,
+    messageId: id,
+    ...(role === "user" || role === "assistant" ? { sourceRole: role } : {}),
+  }))
+}
+
 export interface RecordMemoryJobOutcomeInput {
   job: Pick<MemoryJob, "id" | "sessionId">
   operations: readonly ConsolidationOp[]
   contaminationState: "clean" | "external-context"
   /** When false (default), sensitive-topic candidates are quarantined until reviewed. */
   allowSensitiveTopics?: boolean
-  evidence: {
-    kind: MemoryEvidence["kind"]
-    sourceId: string
-    sourceRole?: MemoryEvidence["sourceRole"]
-  }
+  /** What an operation rests on: the same messages for all of them, or each its own. */
+  evidence: readonly MemoryWitness[] | ((operation: ConsolidationOp) => readonly MemoryWitness[])
   /** Audit reason for every row this outcome touches. */
   auditReason: string
   /** Canonical writers require the evidence to commit with the mutation. */
@@ -46,7 +53,7 @@ export interface RecordMemoryJobOutcomeInput {
 }
 
 /**
- * Attach this turn's evidence to a memory the judge said already captures the
+ * Attach new evidence to a memory the judge said already captures the
  * candidate. Evidence only — no governance patch, no audit event: a
  * restatement is a new witness for the memory (its belief strength grows),
  * not an edit, and must not reset a verified memory to unreviewed.
@@ -55,33 +62,42 @@ export async function recordMemoryCorroboration(input: {
   memoryId: string
   sessionId?: string
   contaminationState: MemoryEvidence["contaminationState"]
-  evidence: RecordMemoryJobOutcomeInput["evidence"]
+  evidence: readonly MemoryWitness[]
 }): Promise<void> {
   try {
-    await createMemoryEvidence({
-      memoryId: input.memoryId,
-      kind: input.evidence.kind,
-      sourceId: input.evidence.sourceId,
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      contaminationState: input.contaminationState,
-      reviewed: false,
-      ...(input.evidence.sourceRole ? { sourceRole: input.evidence.sourceRole } : {}),
-    })
+    await addMemoryWitnesses(
+      input.memoryId,
+      input.evidence.map((witness) => evidenceDraft(witness, input))
+    )
   } catch {
     // Corroboration is a ranking signal; losing one witness is not worth
     // failing the job that learned nothing new anyway.
   }
 }
 
+function evidenceDraft(
+  witness: MemoryWitness,
+  source: { sessionId?: string; contaminationState: MemoryEvidence["contaminationState"] }
+) {
+  return {
+    ...witness,
+    ...(source.sessionId ? { sessionId: source.sessionId } : {}),
+    contaminationState: source.contaminationState,
+    reviewed: false,
+  }
+}
+
 export async function recordMemoryJobOutcome(input: RecordMemoryJobOutcomeInput): Promise<void> {
   for (const operation of input.operations) {
+    const witnesses =
+      typeof input.evidence === "function" ? input.evidence(operation) : input.evidence
     const corroborated = consolidationCorroboratedId(operation)
     if (corroborated) {
       await recordMemoryCorroboration({
         memoryId: corroborated,
         sessionId: input.job.sessionId,
         contaminationState: input.contaminationState,
-        evidence: input.evidence,
+        evidence: witnesses,
       })
       continue
     }
@@ -111,14 +127,12 @@ export async function recordMemoryJobOutcome(input: RecordMemoryJobOutcomeInput)
           sensitivity: topic.sensitive ? "sensitive" : "normal",
           ...(quarantineSensitive ? { trustState: "quarantined" } : {}),
         },
-        evidence: {
-          kind: input.evidence.kind,
-          sourceId: input.evidence.sourceId,
-          ...(input.job.sessionId ? { sessionId: input.job.sessionId } : {}),
-          contaminationState: input.contaminationState,
-          reviewed: false,
-          ...(input.evidence.sourceRole ? { sourceRole: input.evidence.sourceRole } : {}),
-        },
+        evidence: witnesses.map((witness) =>
+          evidenceDraft(witness, {
+            sessionId: input.job.sessionId,
+            contaminationState: input.contaminationState,
+          })
+        ),
         audit: {
           action: auditAction,
           ...(input.job.sessionId ? { sessionId: input.job.sessionId } : {}),

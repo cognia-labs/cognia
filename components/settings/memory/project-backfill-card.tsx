@@ -49,7 +49,7 @@ function defaultService(): ProjectBackfillService {
     const active = await getActiveProjectMiningRun(projectId)
     if (active) return active
     const latest = (await listProjectMiningRuns(projectId))[0]
-    return latest?.status === "failed" ? latest : undefined
+    return latest?.status === "failed" || latest?.status === "succeeded" ? latest : undefined
   }
   return {
     load,
@@ -74,6 +74,26 @@ function defaultService(): ProjectBackfillService {
       return cancelWorkspaceBackfill(runId)
     },
   }
+}
+
+/** How the last sweep ended, naming only the kinds of outcome it had. */
+function BackfillOutcomes({ run }: { run: ProjectMiningRun }) {
+  const t = useTranslations("settings.memory.projectContext.backfill.outcome")
+  const parts = (["learned", "nothing", "denied", "outdated", "failed"] as const)
+    .filter((kind) => (run.outcomes?.[kind] ?? 0) > 0)
+    .map((kind) => t(kind, { count: run.outcomes![kind] }))
+  if (run.sessionsExcluded) parts.push(t("excluded", { count: run.sessionsExcluded }))
+  if (run.unfinishedSessionIds?.length)
+    parts.push(t("unreadable", { count: run.unfinishedSessionIds.length }))
+  if (parts.length === 0) return null
+  return (
+    <p
+      className="mt-1 text-[11px] leading-relaxed text-muted-foreground"
+      data-testid="memory-backfill-outcomes"
+    >
+      {parts.join(" · ")}
+    </p>
+  )
 }
 
 export function ProjectBackfillCard({
@@ -149,8 +169,14 @@ export function ProjectBackfillCard({
         status !== "failed") ? (
         <>
           <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-            {t("description")}
+            {run && status === "succeeded"
+              ? t("finishedDescription", {
+                  scanned: run.sessionsScanned,
+                  claims: run.claimsProduced,
+                })
+              : t("description")}
           </p>
+          {run && status === "succeeded" ? <BackfillOutcomes run={run} /> : null}
           <Button
             size="sm"
             variant="outline"
@@ -176,16 +202,29 @@ export function ProjectBackfillCard({
               claims: run.claimsProduced,
             })}
           </p>
-          <Button
-            size="sm"
-            variant="outline"
-            className="mt-2 h-7 px-2 text-xs"
-            disabled={busy}
-            data-testid="memory-backfill-retry"
-            onClick={() => void act(() => api.propose(projectId), "proposeFailed")}
-          >
-            {t("retry")}
-          </Button>
+          <BackfillOutcomes run={run} />
+          <div className="mt-2 flex gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-xs"
+              disabled={busy}
+              data-testid="memory-backfill-finish-rest"
+              onClick={() => void act(() => api.resume(run.id), "resumeFailed")}
+            >
+              {t("finishRest")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              disabled={busy}
+              data-testid="memory-backfill-retry"
+              onClick={() => void act(() => api.propose(projectId), "proposeFailed")}
+            >
+              {t("retry")}
+            </Button>
+          </div>
         </>
       ) : null}
 
@@ -198,6 +237,17 @@ export function ProjectBackfillCard({
               tokens: run.estimate.estimatedInputTokens,
             })}
           </p>
+          {run.estimate.learnableSessions < run.estimate.sessions ? (
+            <p
+              className="mt-1 text-[11px] leading-relaxed text-muted-foreground"
+              data-testid="memory-backfill-coverage"
+            >
+              {t("coverage", {
+                learnable: run.estimate.learnableSessions,
+                total: run.estimate.sessions,
+              })}
+            </p>
+          ) : null}
           {/*
             The estimate is honest in both directions and says so. Salience
             rejects some windows before they reach a model, and a conversation
@@ -210,7 +260,7 @@ export function ProjectBackfillCard({
             <Button
               size="sm"
               className="h-7 px-2 text-xs"
-              disabled={busy}
+              disabled={busy || run.estimate.learnableSessions === 0}
               data-testid="memory-backfill-confirm"
               onClick={() => void act(() => api.confirm(run.id), "confirmFailed")}
             >

@@ -373,19 +373,9 @@ describe("runProjectMining consolidation", () => {
     )
   })
 
-  it("never throws when a dependency does", async () => {
-    const d = deps({
-      extract: jest.fn(async () => {
-        throw new Error("provider exploded")
-      }),
-    })
-    await expect(runProjectMining(input(), d)).resolves.toEqual({ applied: [] })
-  })
-
-  it("propagates background extraction failures into the worker retry policy", async () => {
+  it("never reports a failed extraction as a window with nothing in it", async () => {
     const failure = new Error("provider unavailable")
     const d = deps({
-      propagateErrors: true,
       extract: jest.fn(async () => {
         throw failure
       }),

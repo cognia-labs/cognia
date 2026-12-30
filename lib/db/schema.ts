@@ -451,7 +451,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 306
+export const CURRENT_SCHEMA_VERSION = 308
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1340,6 +1340,9 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // and phase it was for. Explains the run's spend and is never added to
   // `sessionUsage`, which stays the money. See `lib/db/run-model-calls.ts`.
   runModelCalls: "&id, runId, at",
+  // v308 (ADR-0283): how far each learner has read a conversation. See
+  // `lib/db/learning-progress.ts`.
+  learningProgress: "&[sessionId+kind], sessionId",
   // v291: work still owed is read by its state, in the order it was accepted,
   // instead of filtering the whole history. One delivery may carry several
   // events, so the delivery id is no longer unique among them.
@@ -2061,6 +2064,11 @@ export class CogniaDB extends Dexie {
 
   // v212 — user-started history backfill runs (project-context mining).
   projectMiningRuns!: Table<import("@cognia/memory/types/governance").ProjectMiningRun, string>
+  // v308 — see `lib/db/learning-progress.ts`.
+  learningProgress!: Table<
+    import("./learning-progress").LearningProgressRow,
+    [string, import("./learning-progress").LearningKind]
+  >
 
   // v219 — the scheduler's two stores, folded in from the standalone
   // `CogniaSchedulerDB`. Reached through `lib/scheduler/scheduler-db.ts`'s

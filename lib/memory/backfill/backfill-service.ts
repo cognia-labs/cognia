@@ -9,17 +9,18 @@
 
 import Dexie from "dexie"
 import { isTerminalProjectMiningRun, projectMiningRunProgress } from "@cognia/memory/lifecycle"
-import type { ChatSession } from "@cognia/agent-config-types"
+import type { AgentMemoryPolicy, ChatSession } from "@cognia/agent-config-types"
 import type { ProjectMiningRun } from "@cognia/memory/types"
 import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
-import { listMessages } from "@/lib/db/messages"
+import { resolveCharacterById } from "@/lib/db/characters"
+import { countMessages, listMessages } from "@/lib/db/messages"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import {
   cancelMemoryJobsForRun,
-  countFailedMemoryJobsForRun,
   countPendingMemoryJobsForRun,
+  retryMemoryJob,
 } from "@/lib/db/memory-governance"
 import {
   advanceProjectMiningRun,
@@ -27,8 +28,11 @@ import {
   createOrGetActiveProjectMiningRun,
   getActiveProjectMiningRun,
   getProjectMiningRun,
+  listFailedProjectMiningRunJobs,
+  summarizeProjectMiningRunJobs,
   transitionProjectMiningRun,
 } from "@/lib/db/project-mining-runs"
+import { readProjectMemoryPolicy, resolveAgentMemoryPolicy } from "@/lib/memory/agent-policy"
 import { nudgeMemoryJobWorker } from "@/lib/memory/lifecycle/job-worker"
 import { enqueueProjectMiningJobs } from "@/lib/memory/write/project-mining-enqueue"
 import { memoryTranscriptProse } from "@/lib/memory/write/project-transcript-text"
@@ -82,13 +86,56 @@ async function pageSessions({
   return rows.filter((row) => row.projectId === projectId)
 }
 
+/**
+ * Whether learning is allowed for a conversation of this workspace, by the same
+ * policy the mining job checks when it runs. Settings, workspace and agent
+ * policies are read once per gate, so one call covers a whole walk.
+ */
+async function openLearningGate(
+  projectId: string
+): Promise<(session: ChatSession) => Promise<boolean>> {
+  const [settings, project] = await Promise.all([getSettings(), getDb().projects.get(projectId)])
+  const config = resolveMemoryConfig(settings?.memory)
+  const projectPolicy = readProjectMemoryPolicy(project)
+  const agentPolicies = new Map<string, Promise<AgentMemoryPolicy | undefined>>()
+  const agentPolicyOf = (characterId: string) => {
+    let policy = agentPolicies.get(characterId)
+    if (!policy) {
+      policy = resolveCharacterById(characterId).then((character) => character?.memoryPolicy)
+      agentPolicies.set(characterId, policy)
+    }
+    return policy
+  }
+  return async (session) => {
+    const policy = resolveAgentMemoryPolicy({
+      config,
+      session,
+      agentPolicy: session.characterId ? await agentPolicyOf(session.characterId) : undefined,
+      projectPolicy,
+    })
+    return policy.canLearnSession && policy.writableScopes.includes("workspace")
+  }
+}
+
 function backfillDeps(): ProjectMiningBackfillDeps {
   const owner = thisWorker()
+  const gates = new Map<string, ReturnType<typeof openLearningGate>>()
+  const mayLearn = async (session: ChatSession) => {
+    const projectId = session.projectId!
+    let gate = gates.get(projectId)
+    if (!gate) gates.set(projectId, (gate = openLearningGate(projectId)))
+    return (await gate)(session)
+  }
   return {
     pageSessions,
-    loadTranscript: async (sessionId) => {
+    loadSessions: async (projectId, sessionIds) =>
+      (await getDb().sessions.bulkGet(sessionIds)).filter(
+        (session): session is ChatSession => session?.projectId === projectId
+      ),
+    loadTranscript: async ({ id: sessionId }) => {
       const session = await getDb().sessions.get(sessionId)
-      if (!session || session.memoryLearn === false) return []
+      if (!session?.projectId) return []
+      if (!(await mayLearn(session))) return null
       const history = await preparePersonalHistory(
         undefined,
         (await listMessages(sessionId)).map((message) => ({ ...message, sessionId }))
@@ -140,18 +187,18 @@ function backfillDeps(): ProjectMiningBackfillDeps {
           provenance: "system",
           // The conversation is over, so every window is closed, including the
           // last one the live path deliberately holds back.
-          includeTrailing: true,
           runId,
         })
         return jobs.length
       })
     },
     countPendingJobs: countPendingMemoryJobsForRun,
-    countFailedJobs: countFailedMemoryJobsForRun,
+    summarizeJobs: summarizeProjectMiningRunJobs,
     claimRun: (runId, worker) => claimProjectMiningRun(runId, worker),
     advanceRun: advanceProjectMiningRun,
-    finishRun: (runId) => transitionProjectMiningRun(runId, "succeeded"),
-    failRun: (runId, errorCode) => transitionProjectMiningRun(runId, "failed", { errorCode }),
+    finishRun: (runId, outcomes) => transitionProjectMiningRun(runId, "succeeded", { outcomes }),
+    failRun: (runId, errorCode, outcomes) =>
+      transitionProjectMiningRun(runId, "failed", { errorCode, outcomes }),
     workerId: owner,
   }
 }
@@ -159,13 +206,27 @@ function backfillDeps(): ProjectMiningBackfillDeps {
 /**
  * Count what a sweep would cost, without reading a single message body.
  *
- * `count()` on an index walk is index-only in Dexie, so neither call
- * materialises a row.
+ * Messages are counted on an index walk, which materialises no row. The
+ * conversations are read, because which of them may be learned from is on them.
  */
 export async function estimateWorkspaceBackfill(projectId: string) {
+  const [sessions, mayLearn] = await Promise.all([
+    getDb().sessions.where("projectId").equals(projectId).toArray() as Promise<ChatSession[]>,
+    openLearningGate(projectId),
+  ])
+  const excluded: ChatSession[] = []
+  for (const session of sessions) if (!(await mayLearn(session))) excluded.push(session)
   return estimateProjectMiningBackfill(projectId, {
-    countSessions: (id) => getDb().sessions.where("projectId").equals(id).count(),
-    countMessages: (id) => getDb().messages.where("projectId").equals(id).count(),
+    countSessions: async () => ({
+      total: sessions.length,
+      learnable: sessions.length - excluded.length,
+    }),
+    countLearnableMessages: async (id) => {
+      if (excluded.length === sessions.length) return 0
+      const total = await getDb().messages.where("projectId").equals(id).count()
+      const left = await Promise.all(excluded.map((session) => countMessages(session.id)))
+      return Math.max(0, total - left.reduce((sum, count) => sum + count, 0))
+    },
   })
 }
 
@@ -197,10 +258,27 @@ export async function pauseWorkspaceBackfill(runId: string): Promise<ProjectMini
   return transitionProjectMiningRun(runId, "paused")
 }
 
+/**
+ * Go on with a paused run, or with what a failed one left unfinished: its
+ * unreadable conversations and its failed windows, and nothing that succeeded.
+ */
 export async function resumeWorkspaceBackfill(
   runId: string
 ): Promise<ProjectMiningRun | undefined> {
-  const updated = await transitionProjectMiningRun(runId, "queued")
+  const db = getDb()
+  // Together: a retried job claimed while its run still says failed is dropped,
+  // and a run that restarts before its jobs are back fails over them again.
+  const updated = await db.transaction(
+    "rw",
+    [db.projectMiningRuns, db.memoryJobs, db.memoryAuditEvents],
+    async () => {
+      const run = await getProjectMiningRun(runId)
+      if (run?.status === "failed") {
+        for (const job of await listFailedProjectMiningRunJobs(runId)) await retryMemoryJob(job.id)
+      }
+      return transitionProjectMiningRun(runId, "queued", { unfinishedAttempts: 0 })
+    }
+  )
   if (updated) nudgeMemoryJobWorker()
   return updated
 }

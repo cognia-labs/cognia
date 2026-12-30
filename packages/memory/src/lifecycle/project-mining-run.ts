@@ -18,6 +18,9 @@
  * A batch of sessions that yields no claims still moves the cursor. Advancing
  * only on success would make an unproductive stretch of history an infinite
  * loop, and the whole point of the watermark is that the run can be resumed.
+ *
+ * A session that could not be READ is a different thing: the cursor passes it,
+ * and its id stays on the run until it is read or the run fails over it.
  */
 
 import type {
@@ -41,7 +44,8 @@ export const PROJECT_MINING_RUN_TRANSITIONS: Readonly<
   running: ["paused", "succeeded", "failed", "cancelled"],
   paused: ["queued", "cancelled"],
   succeeded: [],
-  failed: [],
+  // A person resumes it, and only what it left unfinished runs again.
+  failed: ["queued"],
   cancelled: [],
 }
 
@@ -102,16 +106,21 @@ export const ESTIMATED_MESSAGES_PER_WINDOW = 12
  */
 export function estimateProjectMiningRun(counts: {
   sessions: number
+  learnableSessions: number
   messages: number
 }): ProjectMiningRunEstimateRow {
   const sessions = Math.max(0, Math.floor(counts.sessions))
+  const learnableSessions = Math.min(sessions, Math.max(0, Math.floor(counts.learnableSessions)))
   const messages = Math.max(0, Math.floor(counts.messages))
   // At least one window per non-empty session: a two-message conversation is
   // still one model call, and dividing by the average would round it to zero.
   const windows =
-    messages === 0 ? 0 : Math.max(sessions, Math.ceil(messages / ESTIMATED_MESSAGES_PER_WINDOW))
+    messages === 0
+      ? 0
+      : Math.max(learnableSessions, Math.ceil(messages / ESTIMATED_MESSAGES_PER_WINDOW))
   return {
     sessions,
+    learnableSessions,
     messages,
     windows,
     estimatedInputTokens: messages * ESTIMATED_TOKENS_PER_MESSAGE,

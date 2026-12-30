@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
+import { saveSettings } from "@/lib/db/settings"
 import { getProjectMiningRun, listProjectMiningRuns } from "@/lib/db/project-mining-runs"
 import {
   cancelWorkspaceBackfill,
@@ -39,7 +40,11 @@ jest.mock("@/lib/execution/personal-visibility", () => {
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
-beforeEach(dbFixture.restore)
+beforeEach(async () => {
+  await dbFixture.restore()
+  // A sweep only reaches conversations learning is allowed for.
+  await saveSettings({ memory: { enabled: true, learnFromChats: true, mineProjectContext: true } })
+})
 afterAll(dbFixture.dispose)
 
 async function seedSession(id: string, projectId: string, createdAt: number) {
@@ -74,6 +79,32 @@ describe("the preconsent estimate", () => {
     const estimate = await estimateWorkspaceBackfill("p1")
     expect(estimate.sessions).toBe(2)
     expect(estimate.messages).toBe(2)
+  })
+
+  it("says how much of the history may be learned from, and prices only that (M26)", async () => {
+    await seedSession("on", "p1", 100)
+    await seedSession("off", "p1", 200)
+    await getDb().sessions.update("off", { memoryLearn: false })
+    await seedMessage("m1", "on", "p1", 100)
+    await seedMessage("m2", "off", "p1", 200)
+    await seedMessage("m3", "off", "p1", 201)
+    expect(await estimateWorkspaceBackfill("p1")).toMatchObject({
+      sessions: 2,
+      learnableSessions: 1,
+      messages: 1,
+    })
+  })
+
+  it("prices nothing while learning is off, and does not turn it on", async () => {
+    await saveSettings({ memory: { enabled: true, learnFromChats: false } })
+    await seedSession("s1", "p1", 100)
+    await seedMessage("m1", "s1", "p1", 100)
+    expect(await estimateWorkspaceBackfill("p1")).toMatchObject({
+      sessions: 1,
+      learnableSessions: 0,
+      messages: 0,
+      windows: 0,
+    })
   })
 })
 
@@ -186,7 +217,7 @@ describe("the background tick", () => {
     const run = await proposeWorkspaceBackfill("p1")
     await confirmWorkspaceBackfill(run.id)
     await tickWorkspaceBackfill("p1")
-    expect(await tickWorkspaceBackfill("p1")).toEqual({ kind: "finished" })
+    expect(await tickWorkspaceBackfill("p1")).toMatchObject({ kind: "finished" })
     expect((await getProjectMiningRun(run.id))?.status).toBe("succeeded")
   })
 
@@ -351,7 +382,7 @@ describe("prefix isolation, draining, and autonomous idle execution (N8, N15, N1
     await finishMemoryJob(job!.id, "succeeded", "claims_applied")
 
     const third = await tickWorkspaceBackfill("p1")
-    expect(third).toEqual({ kind: "finished" })
+    expect(third).toMatchObject({ kind: "finished" })
     expect((await getProjectMiningRun(run.id))?.status).toBe("succeeded")
   })
 
@@ -474,10 +505,18 @@ describe("prefix isolation, draining, and autonomous idle execution (N8, N15, N1
     await db.memoryJobs.update(claimed!.id, { status: "failed", errorCode: "provider_error" })
 
     const settled = await tickWorkspaceBackfill("p-pause")
-    expect(settled).toEqual({ kind: "failed", failed: 1 })
+    expect(settled).toEqual({ kind: "failed", failed: 1, unfinished: 0 })
     expect(await getProjectMiningRun(run.id)).toMatchObject({
       status: "failed",
       errorCode: "mining_jobs_failed",
+      outcomes: { failed: 1 },
     })
+
+    // Resuming a failed run runs its failed window again and nothing else.
+    await resumeWorkspaceBackfill(run.id)
+    const retried = await claimNextMemoryJob("worker-pause")
+    expect(retried).toMatchObject({ retryOfJobId: claimed!.id, runId: run.id })
+    await finishMemoryJob(retried!.id, "no_output", "nothing_durable")
+    await expect(tickWorkspaceBackfill("p-pause")).resolves.toMatchObject({ kind: "finished" })
   })
 })

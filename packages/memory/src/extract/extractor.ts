@@ -35,6 +35,8 @@ export interface MemoryCandidate {
   importance: number
   /** Optional stable key (procedural dedupe / "always X"). */
   key?: string
+  /** The messages it was drawn from, when the learner knows which. */
+  sourceMessageIds?: string[]
 }
 
 export interface ExtractMemoriesInput {

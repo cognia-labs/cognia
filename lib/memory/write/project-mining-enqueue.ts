@@ -6,37 +6,44 @@
  * jobs per 30s tick. Windows are ~12 messages wide, so a live session produces a
  * job roughly every ten turns instead of every turn.
  *
- * WHY THE TRAILING WINDOW IS HELD BACK. The last window keeps growing while the
- * conversation continues, so its `lastMessageId` — and therefore its dedupe key —
- * changes on every turn. Mining it live would re-mine the same overlapping text
- * repeatedly, which is both the cost and the duplicate-claim problem. It is
- * instead flushed once from the idle maintenance tick, where "the conversation
- * stopped" is a good proxy for "this window is closed".
+ * WHY THE LAST WINDOW WAITS. It keeps growing while the conversation goes on.
+ * Its job is queued for when the conversation has been quiet for a while, and
+ * each turn moves the end of that one job instead of adding another.
  *
- * Consequence, stated rather than hidden: a session that ends before its first
- * window closes is mined by the idle flush, and if the app never reaches an idle
- * tick (a hard quit), by the explicit history backfill. It is never mined twice —
- * window identity is message-id based, and `reuseCompleted` makes re-enqueuing a
- * finished window a no-op.
+ * A live conversation is cut from the project learner's position, a backfill
+ * from the start of the transcript. Window identity is message-id based, so
+ * queuing a finished window again reuses its row.
  */
 
 import {
   buildProjectMiningWindows,
+  DEFAULT_WINDOW_OVERLAP,
   type ProjectMiningWindow,
   type ProjectWindowMessage,
   assessProjectSalience,
 } from "@cognia/memory/write"
 import { enqueueMemoryJob, type MemoryPersistenceScope } from "@/lib/db/memory-governance"
+import {
+  enqueueLearningJob,
+  moveLearningProgress,
+  type LearningPosition,
+} from "@/lib/db/learning-progress"
+import { firstUnread, type LearningTranscriptMessage } from "@/lib/memory/lifecycle/learning-window"
 import { projectMiningMessageText } from "@/lib/memory/write/project-transcript-text"
 import type { MemoryProvenance, MemoryScope } from "@cognia/plugin-contract/types/memory/memory"
 import type { MemoryJob, MemoryJobCheckpoint } from "@cognia/memory/types"
 
-export interface SelectProjectMiningWindowsOptions {
-  /**
-   * Include the last (still-growing) window. False on the live turn path, true
-   * on the idle path where the conversation has stopped.
-   */
-  includeTrailing: boolean
+/**
+ * The messages that say anything, with the text the miner reads: tool output
+ * included. Cutting windows on the shorter search projection would let one
+ * budgeted at ~6000 tokens arrive at the model several times that size.
+ */
+export function minableMessages<T extends ProjectWindowMessage>(transcript: readonly T[]): T[] {
+  return transcript
+    .map((message) =>
+      message.parts ? { ...message, text: projectMiningMessageText(message.parts) } : message
+    )
+    .filter((message) => message.text.trim())
 }
 
 /**
@@ -46,24 +53,12 @@ export interface SelectProjectMiningWindowsOptions {
  * never produce anything never becomes a queue row at all — the queue is the
  * scarce resource, not the salience check.
  */
-/** Re-project each message the way the mining worker does. */
-function withMiningText(transcript: readonly ProjectWindowMessage[]): ProjectWindowMessage[] {
-  return transcript.map((message) =>
-    message.parts ? { ...message, text: projectMiningMessageText(message.parts) } : message
-  )
-}
-
 export function selectProjectMiningWindows(
-  transcript: readonly ProjectWindowMessage[],
-  options: SelectProjectMiningWindowsOptions
+  transcript: readonly ProjectWindowMessage[]
 ): ProjectMiningWindow[] {
-  // Size and identify windows on the text the WORKER will actually mine, tool
-  // output included. Chunking on the shorter search projection would let a
-  // window budgeted at ~6000 tokens arrive at the model several times that
-  // size once the tool bodies are re-attached.
-  const windows = buildProjectMiningWindows(withMiningText(transcript))
-  const closed = options.includeTrailing ? windows : windows.slice(0, -1)
-  return closed.filter((window) => assessProjectSalience({ messages: window.messages }).salient)
+  return buildProjectMiningWindows(minableMessages(transcript)).filter(
+    (window) => assessProjectSalience({ messages: window.messages }).salient
+  )
 }
 
 /** The checkpoint that pins a mining job to its window. */
@@ -82,9 +77,8 @@ export function projectMiningCheckpoint(
 /**
  * Dedupe key for one window.
  *
- * Ends in `:<count>` for the same reason every other memory job does: a row
- * whose `checkpoint` is ever lost still resolves through the legacy trailing-
- * count path in `resolveJobTranscriptWindow`.
+ * Ends in `:<count>` so a row that lost its `checkpoint` still resolves in
+ * `resolveJobTranscriptWindow`.
  *
  * `runId` is reserved for history backfill, which stamps its own prefix so a
  * cancelled run can withdraw its still-queued jobs with one prefix scan of the
@@ -108,7 +102,6 @@ export interface EnqueueProjectMiningJobsParams {
   characterId?: string
   agentId?: string
   provenance: MemoryProvenance
-  includeTrailing: boolean
   /** Set by history backfill so its jobs can be withdrawn as a group. */
   runId?: string
   /** Optional transaction scope when enqueuing inside a multi-table guard. */
@@ -117,18 +110,21 @@ export interface EnqueueProjectMiningJobsParams {
 
 /**
  * Queue a mining job for every salient window. Returns the queued (or reused)
- * rows. Never throws — a mining failure must not break the turn that triggered it.
+ * rows.
+ *
+ * Every window is tried, and then the first failure is thrown: the caller has
+ * to know that part of the conversation is not queued, or it records the whole
+ * of it as handled. Queuing again reuses the rows that did get in.
  */
 export async function enqueueProjectMiningJobs(
   params: EnqueueProjectMiningJobsParams
 ): Promise<MemoryJob[]> {
   if (!params.projectId || !params.sessionId) return []
-  const windows = selectProjectMiningWindows(params.transcript, {
-    includeTrailing: params.includeTrailing,
-  })
+  const windows = selectProjectMiningWindows(params.transcript)
   if (windows.length === 0) return []
 
   const queued: MemoryJob[] = []
+  const failures: unknown[] = []
   for (const window of windows) {
     try {
       const job = await enqueueMemoryJob(
@@ -157,9 +153,88 @@ export async function enqueueProjectMiningJobs(
         }
       )
       queued.push(job)
-    } catch {
-      // One unqueueable window must not stop the others.
+    } catch (error) {
+      failures.push(error)
     }
   }
+  if (failures.length > 0) throw failures[0]
   return queued
+}
+
+export interface EnqueueConversationMiningParams {
+  sessionId: string
+  projectId: string
+  characterId?: string
+  /** The end of the conversation, reaching back a little before `position`. */
+  transcript: readonly LearningTranscriptMessage[]
+  transcriptRevision?: number
+  position: LearningPosition | undefined
+  provenance: MemoryProvenance
+  /** When a window that is full may run. */
+  filledAt: number
+  /** When the last one, still growing, may run. */
+  quietAt: number
+}
+
+/**
+ * The windows after `unread`, each starting a little before what it adds. The
+ * first repeats less when it would otherwise be full before the first unread
+ * message.
+ */
+function unreadWindows(
+  messages: readonly LearningTranscriptMessage[],
+  unread: number
+): ProjectMiningWindow[] {
+  const next = messages[unread]
+  if (!next) return []
+  for (let repeated = Math.min(DEFAULT_WINDOW_OVERLAP, unread); repeated > 0; repeated -= 1) {
+    const windows = buildProjectMiningWindows(messages.slice(unread - repeated))
+    if (windows[0]?.messages.some((message) => message.id === next.id)) return windows
+  }
+  return buildProjectMiningWindows(messages.slice(unread))
+}
+
+/**
+ * Queue a live conversation's windows from the project learner's position, and
+ * move that position past the ones that need no job: full of small talk, or
+ * mined while an earlier one was still failing.
+ */
+export async function enqueueConversationMining(
+  params: EnqueueConversationMiningParams
+): Promise<MemoryJob[]> {
+  const messages = minableMessages(params.transcript)
+  const windows = unreadWindows(messages, firstUnread(messages, params.position))
+  const jobs: MemoryJob[] = []
+  let handled: string | undefined
+  let contiguous = true
+  for (const [index, window] of windows.entries()) {
+    const filled = index < windows.length - 1
+    if (!assessProjectSalience({ messages: window.messages }).salient) {
+      if (filled && contiguous) handled = window.lastMessageId
+      continue
+    }
+    const job = await enqueueLearningJob(
+      {
+        dedupeKey: projectMiningDedupeKey({ sessionId: params.sessionId, window }),
+        kind: "project-mining",
+        checkpoint: projectMiningCheckpoint(window, params.transcriptRevision),
+        sessionId: params.sessionId,
+        projectId: params.projectId,
+        characterId: params.characterId,
+        scope: "workspace",
+        provenance: params.provenance,
+        evidenceIds: [],
+      },
+      filled ? params.filledAt : params.quietAt
+    )
+    if (job.status === "succeeded" || job.status === "no_output") {
+      if (contiguous) handled = window.lastMessageId
+    } else {
+      contiguous = false
+      jobs.push(job)
+    }
+  }
+  const last = messages.find((message) => message.id === handled)
+  if (last) await moveLearningProgress(params.sessionId, "project", last)
+  return jobs
 }
