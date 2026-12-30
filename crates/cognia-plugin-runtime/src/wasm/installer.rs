@@ -10,11 +10,11 @@
 // and helpers only they use; the feature build still lints all of them.
 #![cfg_attr(not(feature = "tauri-host"), allow(dead_code, unused_imports))]
 
+use cognia_core::process_probe::background_command;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
-use cognia_core::process_probe::background_command;
 use ed25519_dalek::{Signature, VerifyingKey, SIGNATURE_LENGTH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -766,10 +766,15 @@ pub(crate) fn atomically_install_tree(
         std::fs::remove_file(marker).map_err(|error| error.to_string())?;
     }
     crate::contract::validate_existing_manifest_paths(&prepared, manifest)?;
+    let plugin_id = plugin_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "invalid plugin installation directory".to_string())?;
+    crate::plugin_tree::record_installation_source(&prepared, plugin_id, None)
+        .map_err(|error| error.to_string())?;
 
-    let _guard = crate::marketplace::INSTALL_COMMIT_LOCK
-        .lock()
-        .map_err(|_| "install commit lock poisoned".to_string())?;
+    let gate = crate::plugin_db::package_gate(plugin_dir);
+    let _commit = gate.maintenance.lock();
     crate::marketplace::ensure_install_not_pending(plugin_dir)
         .map_err(|error| error.to_string())?;
     let transaction_path = transaction.path().to_path_buf();
@@ -1910,6 +1915,30 @@ mod tests {
             std::fs::read_to_string(destination.join("styles/theme.css")).unwrap(),
             "body{}"
         );
+    }
+
+    #[test]
+    fn independent_tree_does_not_inherit_the_previous_bundle_owner() {
+        let source = tempfile::tempdir().unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let destination = parent.path().join("cognia-office");
+        let manifest = serde_json::json!({
+            "id": "cognia-office", "version": "1.0.0", "type": "frontend", "main": "index.js"
+        });
+        std::fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        std::fs::write(source.path().join("index.js"), b"export default {}").unwrap();
+        std::fs::write(
+            source.path().join(".cognia-bundled-seed"),
+            b"previous installation receipt",
+        )
+        .unwrap();
+        atomically_install_tree(source.path(), &destination, &manifest).unwrap();
+        assert!(!crate::plugin_tree::bundled_installation_matches(
+            &destination,
+            "cognia-office",
+            None
+        )
+        .unwrap());
     }
 
     #[test]

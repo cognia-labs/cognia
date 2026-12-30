@@ -73,7 +73,9 @@ pub type AppHandle = tauri::AppHandle;
 pub enum AppHandle {}
 
 use super::{NetworkAccessRule, PluginError, PluginRuntimeState, Result};
+#[cfg(test)]
 use crate::plugin_db::handle_db;
+use crate::plugin_db::StorageCall;
 
 const RUNTIME_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -261,7 +263,10 @@ pub(crate) fn resolve_scoped(
     plugin_id: &str,
     raw: &str,
 ) -> std::result::Result<PathBuf, PluginApiError> {
-    let base = plugin_files_dir(state, plugin_id)?;
+    resolve_under(plugin_files_dir(state, plugin_id)?, raw)
+}
+
+fn resolve_under(base: PathBuf, raw: &str) -> std::result::Result<PathBuf, PluginApiError> {
     let candidate = crate::contained_path::validate_plugin_relative_path(raw).map_err(|error| {
         PluginApiError::permission_denied(format!("fs path is not contained: {raw}: {error}"))
     })?;
@@ -1141,68 +1146,49 @@ fn managed_ide_key(payload: &Value) -> std::result::Result<String, PluginApiErro
     })
 }
 
-fn ensure_managed_ide_account_unlocked(
-    state: &PluginRuntimeState,
-) -> std::result::Result<(), PluginApiError> {
-    if state.active_account.read().is_none() {
-        return Err(PluginApiError::permission_denied(
-            "plugin account is locked or unbound",
-        ));
-    }
-    Ok(())
-}
-
 fn managed_ide_state_connection(
-    state: &PluginRuntimeState,
-    plugin_id: &str,
+    call: &StorageCall<'_>,
 ) -> std::result::Result<Arc<Mutex<Connection>>, PluginApiError> {
-    // Keep revocation ordered before cache clearing, including cold opens.
-    ensure_managed_ide_account_unlocked(state)?;
-    if let Some(connection) = state.managed_ide_connections.read().get(plugin_id).cloned() {
-        return Ok(connection);
-    }
-    let mut connections = state.managed_ide_connections.write();
-    if let Some(connection) = connections.get(plugin_id).cloned() {
-        return Ok(connection);
-    }
-    let data_dir = state.plugin_host_state_dir(plugin_id);
-    std::fs::create_dir_all(&data_dir)
-        .map_err(|error| PluginApiError::internal(format!("managed IDE state mkdir: {error}")))?;
-    let connection = cognia_core::sqlite::open_configured(
-        data_dir.join(crate::plugin_data::MANAGED_IDE_DB),
-        cognia_core::sqlite::SqliteOpenProfile::DurableFull,
-    )
-    .map_err(|error| PluginApiError::internal(format!("managed IDE state open: {error}")))?;
-    connection
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS managed_ide_state (
-               partition TEXT NOT NULL,
-               key TEXT NOT NULL,
-               value_json TEXT NOT NULL,
-               updated_at INTEGER NOT NULL,
-               PRIMARY KEY (partition, key)
-             );
-             CREATE TABLE IF NOT EXISTS managed_ide_secret_keys (
-               partition TEXT NOT NULL,
-               key TEXT NOT NULL,
-               PRIMARY KEY (partition, key)
-             );",
+    call.cached_connection(&call.state.managed_ide_connections, || {
+        let data_dir = call.state.plugin_host_state_dir(call.plugin_id);
+        std::fs::create_dir_all(&data_dir).map_err(|error| {
+            PluginApiError::internal(format!("managed IDE state mkdir: {error}"))
+        })?;
+        let connection = cognia_core::sqlite::open_configured(
+            data_dir.join(crate::plugin_data::MANAGED_IDE_DB),
+            cognia_core::sqlite::SqliteOpenProfile::DurableFull,
         )
-        .map_err(|error| PluginApiError::internal(format!("managed IDE state schema: {error}")))?;
-    let connection = Arc::new(Mutex::new(connection));
-    connections.insert(plugin_id.to_string(), Arc::clone(&connection));
-    Ok(connection)
+        .map_err(|error| PluginApiError::internal(format!("managed IDE state open: {error}")))?;
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS managed_ide_state (
+                   partition TEXT NOT NULL,
+                   key TEXT NOT NULL,
+                   value_json TEXT NOT NULL,
+                   updated_at INTEGER NOT NULL,
+                   PRIMARY KEY (partition, key)
+                 );
+                 CREATE TABLE IF NOT EXISTS managed_ide_secret_keys (
+                   partition TEXT NOT NULL,
+                   key TEXT NOT NULL,
+                   PRIMARY KEY (partition, key)
+                 );",
+            )
+            .map_err(|error| {
+                PluginApiError::internal(format!("managed IDE state schema: {error}"))
+            })?;
+        Ok(connection)
+    })
 }
 
 fn handle_managed_ide_state(
-    state: &PluginRuntimeState,
-    plugin_id: &str,
+    call: &StorageCall<'_>,
     op: &str,
     payload: &Value,
 ) -> std::result::Result<Value, PluginApiError> {
     let partition = managed_ide_partition(payload)?;
-    let connection = managed_ide_state_connection(state, plugin_id)?;
-    let mut connection = connection.lock();
+    let connection = managed_ide_state_connection(call)?;
+    let mut connection = call.lock(&connection)?;
     match op {
         "get" => {
             let key = managed_ide_key(payload)?;
@@ -1326,19 +1312,19 @@ fn handle_managed_ide_state(
 }
 
 fn handle_managed_ide_secrets(
-    state: &PluginRuntimeState,
-    plugin_id: &str,
+    call: &StorageCall<'_>,
     op: &str,
     payload: &Value,
 ) -> std::result::Result<Value, PluginApiError> {
     let partition = managed_ide_partition(payload)?;
-    let namespace = managed_ide_secret_namespace(plugin_id, &partition);
+    let namespace = managed_ide_secret_namespace(call.plugin_id, &partition);
     // Enforce the account-lock gate before touching either keyring or SQLite,
     // and NEVER hold a SQLite connection mutex across OS keyring I/O.
-    ensure_managed_ide_account_unlocked(state)?;
+    call.check()?;
     match op {
         "get" => {
             let key = managed_ide_key(payload)?;
+            let _operation = call.lock_storage()?;
             cognia_secrets::keyring_secrets::get(&namespace, &key)
                 .map(|value| value.map_or(Value::Null, Value::String))
                 .map_err(|error| {
@@ -1348,34 +1334,28 @@ fn handle_managed_ide_secrets(
         "set" => {
             let key = managed_ide_key(payload)?;
             let value = payload_str(payload, "value")?;
+            let connection = managed_ide_state_connection(call)?;
+            let _operation = call.lock_storage()?;
+            call.lock(&connection)?.execute(
+                "INSERT OR IGNORE INTO managed_ide_secret_keys (partition, key) VALUES (?1, ?2)",
+                (&partition, &key),
+            ).map_err(|error| PluginApiError::internal(format!("managed IDE secret index set: {error}")))?;
+            // An incomplete reservation is pruned by keys(). Never clear a
+            // previous value to compensate for a failed replacement.
+            call.check()?;
             cognia_secrets::keyring_secrets::set(&namespace, &key, &value).map_err(|error| {
                 PluginApiError::from_secret_store("managed IDE secrets set", error)
             })?;
-            let index_result = managed_ide_state_connection(state, plugin_id).and_then(|conn| {
-                conn.lock()
-                    .execute(
-                        "INSERT OR IGNORE INTO managed_ide_secret_keys (partition, key) VALUES (?1, ?2)",
-                        (&partition, &key),
-                    )
-                    .map(|_| ())
-                    .map_err(|error| {
-                        PluginApiError::internal(format!("managed IDE secret index set: {error}"))
-                    })
-            });
-            if let Err(error) = index_result {
-                let _ = cognia_secrets::keyring_secrets::clear(&namespace, &key);
-                return Err(error);
-            }
             Ok(Value::Null)
         }
         "delete" => {
             let key = managed_ide_key(payload)?;
+            let connection = managed_ide_state_connection(call)?;
+            let _operation = call.lock_storage()?;
             cognia_secrets::keyring_secrets::clear(&namespace, &key).map_err(|error| {
                 PluginApiError::from_secret_store("managed IDE secrets delete", error)
             })?;
-            let connection = managed_ide_state_connection(state, plugin_id)?;
-            connection
-                .lock()
+            call.lock(&connection)?
                 .execute(
                     "DELETE FROM managed_ide_secret_keys WHERE partition = ?1 AND key = ?2",
                     (&partition, &key),
@@ -1386,9 +1366,10 @@ fn handle_managed_ide_secrets(
             Ok(Value::Null)
         }
         "keys" => {
-            let connection = managed_ide_state_connection(state, plugin_id)?;
+            let connection = managed_ide_state_connection(call)?;
+            let _operation = call.lock_storage()?;
             let keys = {
-                let guard = connection.lock();
+                let guard = call.lock(&connection)?;
                 let mut statement = guard
                     .prepare(
                         "SELECT key FROM managed_ide_secret_keys WHERE partition = ?1 ORDER BY key ASC",
@@ -1410,6 +1391,7 @@ fn handle_managed_ide_secrets(
             let mut live_keys = Vec::with_capacity(keys.len());
             let mut stale_keys = Vec::new();
             for key in keys {
+                call.check()?;
                 match cognia_secrets::keyring_secrets::get(&namespace, &key) {
                     Ok(Some(_)) => live_keys.push(key),
                     Ok(None) => stale_keys.push(key),
@@ -1422,7 +1404,7 @@ fn handle_managed_ide_secrets(
                 }
             }
             if !stale_keys.is_empty() {
-                let mut guard = connection.lock();
+                let mut guard = call.lock(&connection)?;
                 let tx = guard.transaction().map_err(|error| {
                     PluginApiError::internal(format!(
                         "managed IDE secret index reconcile tx: {error}"
@@ -1795,6 +1777,7 @@ async fn handle_network(
     plugin_id: &str,
     op: &str,
     payload: &Value,
+    binding: Option<&StorageBinding>,
 ) -> std::result::Result<Value, PluginApiError> {
     use cognia_net::http_client::HttpRequest as TauriHttpRequest;
     match op {
@@ -1900,52 +1883,103 @@ async fn handle_network(
                 "data": data,
             }))
         }
-        // Collect a bounded download before writing to the plugin sandbox. The
-        // destination is `resolve_scoped`, so a plugin can never write the
-        // download outside `<install_dir>/<id>/data`.
+        "cancelDownload" => {
+            crate::endpoints::stop_call(
+                state,
+                plugin_id,
+                "download",
+                &payload_str(payload, "callId")?,
+            );
+            Ok(Value::Null)
+        }
         "download" => {
             let url = payload_str(payload, "url")?;
             let dest_rel = payload_str(payload, "destPath")?;
             guard_network_request(state, plugin_id, &url, "GET")?;
-            resolve_scoped(state, plugin_id, &dest_rel)?;
-
-            let client = network_http_client(&url)?;
-            let mut req = client.get(&url);
-            for (k, v) in payload_headers(payload) {
-                req = req.header(k, v);
-            }
-            let request = req
-                .build()
-                .map_err(|e| PluginApiError::internal(format!("network:download: {e}")))?;
-            let guard = RedirectGuard::new(state, plugin_id);
-            let resp = send_plugin_request(&guard, "network:download", request).await?;
-            if !resp.status().is_success() {
-                return Err(PluginApiError::internal(format!(
-                    "network:download: HTTP {}",
-                    resp.status().as_u16()
-                )));
-            }
-            let content_type = resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string);
-            let bytes = cognia_net::http_download::read_bounded_response(
-                resp,
-                cognia_net::guarded_http::MAX_DOWNLOAD_BYTES,
-            )
+            let cancelled = || PluginApiError::new("CANCELLED", "Download cancelled");
+            let storage = storage_owner(state, plugin_id, binding)?;
+            let permission = binding.and_then(|_| required_permission("network", op));
+            let (mut stopped, _call) = {
+                let _live = crate::plugin_db::current_opener(state, plugin_id, &storage)?;
+                crate::endpoints::register_call(state, plugin_id, "download", payload)
+                    .ok_or_else(cancelled)?
+            };
+            let transfer = async {
+                let owner = state.clone();
+                let plugin = plugin_id.to_owned();
+                let relative = dest_rel.clone();
+                tokio::task::spawn_blocking(move || {
+                    let root =
+                        crate::plugin_data::inspect_data_dir(&owner, &plugin).map_err(|error| {
+                            PluginApiError::internal(format!("plugin data folder: {error}"))
+                        })?;
+                    resolve_under(root, &relative)
+                })
+                .await
+                .map_err(|e| PluginApiError::internal(format!("network:download path: {e}")))??;
+                let client = network_http_client(&url)?;
+                let mut req = client.get(&url);
+                for (k, v) in payload_headers(payload) {
+                    req = req.header(k, v);
+                }
+                let request = req
+                    .build()
+                    .map_err(|e| PluginApiError::internal(format!("network:download: {e}")))?;
+                let guard = RedirectGuard::new(state, plugin_id);
+                let resp = send_plugin_request(&guard, "network:download", request).await?;
+                if !resp.status().is_success() {
+                    return Err(PluginApiError::internal(format!(
+                        "network:download: HTTP {}",
+                        resp.status().as_u16()
+                    )));
+                }
+                let content_type = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let bytes = cognia_net::http_download::read_bounded_response(
+                    resp,
+                    cognia_net::guarded_http::MAX_DOWNLOAD_BYTES,
+                )
+                .await
+                .map_err(|e| PluginApiError::internal(format!("network:download body: {e}")))?;
+                Ok::<_, PluginApiError>((bytes, content_type))
+            };
+            let (bytes, content_type) = tokio::select! {
+                biased;
+                _ = &mut stopped => return Err(cancelled()),
+                result = transfer => result?,
+            };
+            let size = bytes.len();
+            let owner = state.clone();
+            let plugin = plugin_id.to_owned();
+            let saved = tokio::task::spawn_blocking(move || {
+                let call = StorageCall {
+                    state: &owner,
+                    plugin_id: &plugin,
+                    owner: &storage,
+                    permission,
+                };
+                let mut check = || match stopped.try_recv() {
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => Ok(()),
+                    _ => Err(cancelled()),
+                };
+                check()?;
+                let _saving = call.lock_storage()?;
+                check()?;
+                let root = plugin_files_dir(&owner, &plugin)?;
+                resolve_under(root.clone(), &dest_rel)?;
+                check()?;
+                crate::contained_path::create_download_file(&root, &dest_rel, &bytes)
+                    .map_err(|e| PluginApiError::internal(format!("network:download write: {e}")))
+            })
             .await
-            .map_err(|e| PluginApiError::internal(format!("network:download body: {e}")))?;
-            resolve_scoped(state, plugin_id, &dest_rel)?;
-            crate::contained_path::write_plugin_file(
-                &plugin_files_dir(state, plugin_id)?,
-                &dest_rel,
-                &bytes,
-            )
-            .map_err(|e| PluginApiError::internal(format!("network:download write: {e}")))?;
+            .map_err(|e| PluginApiError::internal(format!("network:download worker: {e}")))??;
             Ok(json!({
-                "path": dest_rel,
-                "size": bytes.len(),
+                "path": saved,
+                "confirmation": "written",
+                "size": size,
                 "contentType": content_type,
             }))
         }
@@ -1981,15 +2015,36 @@ async fn handle_network(
                     "network:upload requires dataClassification when fileContentPolicy=allow",
                 ));
             }
-            let src = resolve_scoped(state, plugin_id, &file_rel)?;
-            let bytes = crate::contained_path::read_existing_plugin_file_bounded(
-                &plugin_files_dir(state, plugin_id)?,
-                &file_rel,
-                MAX_PLUGIN_FS_READ_BYTES,
-            )
-            .map_err(|e| {
-                PluginApiError::internal(format!("network:upload read {file_rel}: {e}"))
-            })?;
+            let storage = storage_owner(state, plugin_id, binding)?;
+            let permission = binding.and_then(|_| required_permission("network", op));
+            let worker = state.clone();
+            let plugin = plugin_id.to_owned();
+            let source = Arc::clone(&storage);
+            let (src, bytes) = tokio::task::spawn_blocking(move || {
+                let call = StorageCall {
+                    state: &worker,
+                    plugin_id: &plugin,
+                    owner: &source,
+                    permission,
+                };
+                let _reading = call.lock_storage()?;
+                let root = plugin_files_dir(&worker, &plugin)?;
+                let src = resolve_under(root.clone(), &file_rel)?;
+                let bytes = crate::contained_path::read_existing_plugin_file_bounded(
+                    &root,
+                    &file_rel,
+                    MAX_PLUGIN_FS_READ_BYTES,
+                )
+                .map_err(|e| {
+                    PluginApiError::internal(format!("network:upload read {file_rel}: {e}"))
+                })?;
+                Ok::<_, PluginApiError>((src, bytes))
+            })
+            .await
+            .map_err(|e| PluginApiError::internal(format!("network:upload worker: {e}")))??;
+            drop(crate::plugin_db::current_opener(
+                state, plugin_id, &storage,
+            )?);
 
             let client = network_http_client(&url)?;
             let mut req = client.request(method, &url);
@@ -2507,22 +2562,13 @@ fn required_permission(domain: &str, op: &str) -> Option<&'static str> {
     }
 }
 
-/// Route one `domain:operation` api string to its handler.
-async fn dispatch(
-    app: Option<&AppHandle>,
+fn should_dispatch(
     state: &PluginRuntimeState,
     plugin_id: &str,
-    api: &str,
+    domain: &str,
+    op: &str,
     payload: &Value,
-) -> std::result::Result<Value, PluginApiError> {
-    let (domain, op) = api
-        .split_once(':')
-        .ok_or_else(|| PluginApiError::invalid(format!("malformed api string: {api}")))?;
-    // Headless hosts cannot service desktop-UI-only backends; report
-    // NOT_SUPPORTED directly to stay aligned with `plugin_get_capabilities`.
-    if app.is_none() && is_desktop_ui_only_op(domain, op) {
-        return Err(PluginApiError::not_supported(api));
-    }
+) -> std::result::Result<bool, PluginApiError> {
     if domain == "db" {
         crate::plugin_db::end_stale_transactions(state, plugin_id);
     }
@@ -2533,34 +2579,134 @@ async fn dispatch(
             // Revocation removes owned children and expiry stops them at their
             // deadline. A late release can acknowledge cleanup without looking
             // up a handle or acting on any live process.
-            if api == "shell:release" {
+            if domain == "shell" && op == "release" {
                 payload_str(payload, "id")?;
-                return Ok(Value::Null);
+                return Ok(false);
             }
             // The transaction was rolled back above, so its rollback has
             // nothing left to do; its commit is refused.
-            if api == "db:rollback" {
+            if domain == "db" && op == "rollback" {
                 payload_str(payload, "txId")?;
-                return Ok(Value::Null);
+                return Ok(false);
             }
             return Err(PluginApiError::permission_denied(format!(
-                "{api} requires permission {perm}"
+                "{domain}:{op} requires permission {perm}"
             )));
         }
+    }
+    Ok(true)
+}
+
+type StorageHandler =
+    fn(&StorageCall<'_>, &str, &Value) -> std::result::Result<Value, PluginApiError>;
+
+fn storage_handler(domain: &str) -> Option<StorageHandler> {
+    match domain {
+        "fs" => Some(|call, op, payload| {
+            let _active = call.lock_storage()?;
+            handle_fs(call.state, call.plugin_id, op, payload)
+        }),
+        "db" => Some(crate::plugin_db::execute_db),
+        "managedIdeState" => Some(handle_managed_ide_state),
+        "managedIdeSecrets" => Some(handle_managed_ide_secrets),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+async fn dispatch(
+    app: Option<&AppHandle>,
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    api: &str,
+    payload: &Value,
+) -> std::result::Result<Value, PluginApiError> {
+    dispatch_with_storage(app, state, plugin_id, api, payload, None).await
+}
+
+type StorageBinding = std::result::Result<Arc<crate::plugin_db::StorageOwner>, PluginApiError>;
+
+fn storage_owner(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    binding: Option<&StorageBinding>,
+) -> StorageBinding {
+    match binding {
+        Some(owner) => owner.clone(),
+        None => crate::plugin_db::bind_worker(state, plugin_id),
+    }
+}
+
+fn prepare_dispatch<'a>(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    mut apis: impl Iterator<Item = &'a str>,
+) -> (bool, Option<StorageBinding>) {
+    let needs_storage = apis.any(|api| {
+        matches!(api, "network:download" | "network:upload")
+            || api
+                .split_once(':')
+                .is_some_and(|(domain, _)| storage_handler(domain).is_some())
+    });
+    let plugins = state.plugins.read();
+    let loaded = plugins.contains_key(plugin_id);
+    let binding =
+        (loaded && needs_storage).then(|| crate::plugin_db::bind_worker(state, plugin_id));
+    (loaded, binding)
+}
+
+/// Route one `domain:operation` api string to its handler.
+async fn dispatch_with_storage(
+    app: Option<&AppHandle>,
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    api: &str,
+    payload: &Value,
+    batch: Option<&StorageBinding>,
+) -> std::result::Result<Value, PluginApiError> {
+    let (domain, op) = api
+        .split_once(':')
+        .ok_or_else(|| PluginApiError::invalid(format!("malformed api string: {api}")))?;
+    // Headless hosts cannot service desktop-UI-only backends; report
+    // NOT_SUPPORTED directly to stay aligned with `plugin_get_capabilities`.
+    if app.is_none() && is_desktop_ui_only_op(domain, op) {
+        return Err(PluginApiError::not_supported(api));
+    }
+    if let Some(handler) = storage_handler(domain) {
+        let owner = storage_owner(state, plugin_id, batch)?;
+        let state = state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let domain = domain.to_owned();
+        let op = op.to_owned();
+        let payload = payload.clone();
+        return tokio::task::spawn_blocking(move || {
+            drop(crate::plugin_db::current_opener(
+                &state, &plugin_id, &owner,
+            )?);
+            if !should_dispatch(&state, &plugin_id, &domain, &op, &payload)? {
+                return Ok(Value::Null);
+            }
+            drop(crate::plugin_db::current_opener(
+                &state, &plugin_id, &owner,
+            )?);
+            let call = StorageCall {
+                state: &state,
+                plugin_id: &plugin_id,
+                owner: &owner,
+                permission: required_permission(&domain, &op),
+            };
+            handler(&call, &op, &payload)
+        })
+        .await
+        .map_err(|error| PluginApiError::internal(format!("{api} worker panicked: {error}")))?;
+    }
+    if !should_dispatch(state, plugin_id, domain, op, payload)? {
+        return Ok(Value::Null);
     }
     match domain {
         "nodeRuntime" => crate::node_runtime::handle(state, plugin_id, op, payload)
             .await
             .map_err(|error| PluginApiError::new(&error.code, error.message)),
-        "fs" => {
-            let state = state.clone();
-            let plugin_id = plugin_id.to_owned();
-            let op = op.to_owned();
-            let payload = payload.clone();
-            tokio::task::spawn_blocking(move || handle_fs(&state, &plugin_id, &op, &payload))
-                .await
-                .map_err(|error| PluginApiError::internal(format!("fs worker panicked: {error}")))?
-        }
         "secrets" => {
             let plugin_id = plugin_id.to_owned();
             let op = op.to_owned();
@@ -2572,32 +2718,6 @@ async fn dispatch(
                 })?
         }
         "auth" => handle_auth(state, plugin_id, op, payload).await,
-        "managedIdeState" => {
-            let state = state.clone();
-            let plugin_id = plugin_id.to_owned();
-            let op = op.to_owned();
-            let payload = payload.clone();
-            tokio::task::spawn_blocking(move || {
-                handle_managed_ide_state(&state, &plugin_id, &op, &payload)
-            })
-            .await
-            .map_err(|error| {
-                PluginApiError::internal(format!("managedIdeState worker panicked: {error}"))
-            })?
-        }
-        "managedIdeSecrets" => {
-            let state = state.clone();
-            let plugin_id = plugin_id.to_owned();
-            let op = op.to_owned();
-            let payload = payload.clone();
-            tokio::task::spawn_blocking(move || {
-                handle_managed_ide_secrets(&state, &plugin_id, &op, &payload)
-            })
-            .await
-            .map_err(|error| {
-                PluginApiError::internal(format!("managedIdeSecrets worker panicked: {error}"))
-            })?
-        }
         "clipboard" => match app {
             #[cfg(feature = "tauri-host")]
             Some(app) => handle_clipboard(app, op, payload).await,
@@ -2612,16 +2732,7 @@ async fn dispatch(
             Some(app) => match *app {},
             None => Err(PluginApiError::not_supported(api)),
         },
-        "network" => handle_network(state, plugin_id, op, payload).await,
-        "db" => {
-            let state = state.clone();
-            let plugin_id = plugin_id.to_owned();
-            let op = op.to_owned();
-            let payload = payload.clone();
-            tokio::task::spawn_blocking(move || handle_db(&state, &plugin_id, &op, &payload))
-                .await
-                .map_err(|error| PluginApiError::internal(format!("db worker panicked: {error}")))?
-        }
+        "network" => handle_network(state, plugin_id, op, payload, batch).await,
         "ui" => handle_ui(app, state, plugin_id, op, payload).await,
         "shell" => handle_shell(app, state, plugin_id, op, payload).await,
         "endpoint" => crate::endpoints::handle(state, plugin_id, op, payload).await,
@@ -2654,7 +2765,8 @@ async fn plugin_api_invoke_for_host(
         ));
     }
 
-    if !state.plugins.read().contains_key(&plugin_id) {
+    let (loaded, storage) = prepare_dispatch(state, &plugin_id, std::iter::once(api.as_str()));
+    if !loaded {
         return Ok(err_response(
             &request_id,
             &sdk_version,
@@ -2663,7 +2775,8 @@ async fn plugin_api_invoke_for_host(
     }
 
     Ok(
-        match dispatch(app, state, &plugin_id, &api, &payload).await {
+        match dispatch_with_storage(app, state, &plugin_id, &api, &payload, storage.as_ref()).await
+        {
             Ok(data) => ok_response(&request_id, &sdk_version, data),
             Err(error) => err_response(&request_id, &sdk_version, error),
         },
@@ -2749,7 +2862,11 @@ async fn plugin_api_batch_invoke_for_host(
     }
 
     let abort_on_error = strategy.as_deref() == Some("abortOnError");
-    let loaded = state.plugins.read().contains_key(&plugin_id);
+    let (loaded, storage) = prepare_dispatch(
+        state,
+        &plugin_id,
+        requests.iter().map(|item| item.api.as_str()),
+    );
 
     let mut results: Vec<PluginApiInvokeResponse> = Vec::with_capacity(requests.len());
     let mut all_ok = true;
@@ -2761,7 +2878,16 @@ async fn plugin_api_batch_invoke_for_host(
                 PluginApiError::new("NOT_FOUND", format!("plugin not loaded: {plugin_id}")),
             )
         } else {
-            match dispatch(app, state, &plugin_id, &item.api, &item.payload).await {
+            match dispatch_with_storage(
+                app,
+                state,
+                &plugin_id,
+                &item.api,
+                &item.payload,
+                storage.as_ref(),
+            )
+            .await
+            {
                 Ok(data) => ok_response(&item.request_id, &sdk_version, data),
                 Err(error) => err_response(&item.request_id, &sdk_version, error),
             }
@@ -3014,6 +3140,7 @@ fn capability_table() -> Vec<PluginApiCapability> {
         cap("window:setAlwaysOnTop", true, false, &["extension:ui"]),
         cap("network:fetch", true, false, &["network:fetch"]),
         cap("network:download", true, false, &["network:fetch"]),
+        cap("network:cancelDownload", true, false, &[]),
         cap("network:upload", true, true, &["network:upload"]),
         cap("db:query", true, false, &["database:read"]),
         cap("db:tableExists", true, false, &["database:read"]),
@@ -3100,6 +3227,66 @@ pub(crate) mod tests {
     use crate::plugin_db::plugin_db_connection;
     use crate::{PermissionGrant, PluginRecord, PluginRuntimeSnapshot, PluginRuntimeState};
     use tempfile::TempDir;
+
+    fn managed_ide_state_connection(
+        state: &PluginRuntimeState,
+        plugin_id: &str,
+    ) -> std::result::Result<Arc<Mutex<Connection>>, PluginApiError> {
+        let owner = crate::plugin_db::bind_worker(state, plugin_id)?;
+        super::managed_ide_state_connection(&StorageCall {
+            state,
+            plugin_id,
+            owner: &owner,
+            permission: None,
+        })
+    }
+
+    fn handle_managed_ide_state(
+        state: &PluginRuntimeState,
+        plugin_id: &str,
+        op: &str,
+        payload: &Value,
+    ) -> std::result::Result<Value, PluginApiError> {
+        let owner = crate::plugin_db::bind_worker(state, plugin_id)?;
+        super::handle_managed_ide_state(
+            &StorageCall {
+                state,
+                plugin_id,
+                owner: &owner,
+                permission: None,
+            },
+            op,
+            payload,
+        )
+    }
+
+    fn handle_managed_ide_secrets(
+        state: &PluginRuntimeState,
+        plugin_id: &str,
+        op: &str,
+        payload: &Value,
+    ) -> std::result::Result<Value, PluginApiError> {
+        let owner = crate::plugin_db::bind_worker(state, plugin_id)?;
+        super::handle_managed_ide_secrets(
+            &StorageCall {
+                state,
+                plugin_id,
+                owner: &owner,
+                permission: None,
+            },
+            op,
+            payload,
+        )
+    }
+
+    async fn handle_network(
+        state: &PluginRuntimeState,
+        plugin_id: &str,
+        op: &str,
+        payload: &Value,
+    ) -> std::result::Result<Value, PluginApiError> {
+        super::handle_network(state, plugin_id, op, payload, None).await
+    }
 
     fn seeded_state(tmp: &TempDir) -> PluginRuntimeState {
         let state = PluginRuntimeState::new(PathBuf::from(tmp.path()));
@@ -4007,6 +4194,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn managed_calls_keep_the_original_owner_until_the_database_is_used() {
+        for (domain, area, op) in [
+            ("managedIdeState", "workspace", "set"),
+            ("managedIdeSecrets", "secrets", "keys"),
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let state = seeded_state(&tmp);
+            let scope = ide_scope("acct_test", "local", "/workspace/a", area);
+            let payload =
+                json!({"scope": scope["scope"], "key": "selection", "value": {"line": 3}});
+            let owner = crate::plugin_db::bind_worker(&state, "demo").unwrap();
+            let call = StorageCall {
+                state: &state,
+                plugin_id: "demo",
+                owner: &owner,
+                permission: None,
+            };
+            let handler = storage_handler(domain).unwrap();
+            state.clear_account();
+            state.activate_account("acct_test").unwrap();
+            let result = handler(&call, op, &payload);
+            assert_eq!(result.unwrap_err().code, "PERMISSION_DENIED", "{domain}");
+            assert!(state.managed_ide_connections.read().is_empty());
+            assert_eq!(
+                handle_managed_ide_state(&state, "demo", "get", &payload).unwrap(),
+                Value::Null
+            );
+        }
+    }
+
+    #[test]
+    fn queued_managed_ide_writes_stop_at_database_close() {
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        let scope = ide_scope("acct_test", "local", "/workspace/a", "workspace");
+        let payload = json!({"scope": scope["scope"], "key": "selection", "value": {"line": 3}});
+        let connection = managed_ide_state_connection(&state, "demo").unwrap();
+        let result = std::thread::scope(|threads| {
+            let locked = connection.lock();
+            let write = threads.spawn(|| handle_managed_ide_state(&state, "demo", "set", &payload));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while Arc::strong_count(&connection) <= 2 {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            state.close_databases("demo");
+            drop(locked);
+            write.join().unwrap()
+        });
+        assert_eq!(
+            handle_managed_ide_state(&state, "demo", "get", &payload).unwrap(),
+            Value::Null
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn managed_ide_state_open_failure_retries_and_reopened_state_keeps_data() {
         let tmp = TempDir::new().unwrap();
         let state = seeded_state(&tmp);
@@ -4043,6 +4287,9 @@ pub(crate) mod tests {
         let plugin_a = plugin_db_connection(&state, "demo").unwrap();
         let ide_a = managed_ide_state_connection(&state, "demo").unwrap();
         state.clear_account();
+        assert!(state.db_connections.read().is_empty());
+        assert!(state.managed_ide_connections.read().is_empty());
+        assert!(state.db_openers.lock().is_empty());
         assert!(plugin_db_connection(&state, "demo").is_err());
         assert!(managed_ide_state_connection(&state, "demo").is_err());
         state.activate_account("acct_b").unwrap();
@@ -4117,6 +4364,77 @@ pub(crate) mod tests {
             "value": "x".repeat(MAX_MANAGED_IDE_STATE_BYTES + 1)
         });
         assert!(handle_managed_ide_state(&state, "demo", "set", &oversized).is_err());
+    }
+
+    #[test]
+    fn secret_enumeration_cannot_prune_a_pending_first_write() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        let plugin = "ide-index-race";
+        crate::permissions::grant_permission_for_state(
+            &state,
+            plugin.into(),
+            "secrets:write".into(),
+            "test".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        let scope = ide_scope("acct_test", "local", "workspace", "secrets");
+        let key = uuid::Uuid::new_v4().to_string();
+        let entry = json!({ "scope": scope["scope"], "key": key, "value": "fixture" });
+        let owner = crate::plugin_db::bind_worker(&state, plugin).unwrap();
+        let connection = managed_ide_state_connection(&state, plugin).unwrap();
+        let (inserted, wait_insert) = channel();
+        let (resume, wait_resume) = channel();
+        connection
+            .lock()
+            .update_hook(Some(move |op, _: &str, table: &str, _: i64| {
+                if op == rusqlite::hooks::Action::SQLITE_INSERT
+                    && table == "managed_ide_secret_keys"
+                {
+                    inserted.send(()).unwrap();
+                    wait_resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                }
+            }))
+            .unwrap();
+        let write = StorageCall {
+            state: &state,
+            plugin_id: plugin,
+            owner: &owner,
+            permission: Some("secrets:write"),
+        };
+        let read = StorageCall {
+            permission: None,
+            ..write
+        };
+        let (done, wait_done) = channel();
+        std::thread::scope(|threads| {
+            let setter = threads.spawn(|| super::handle_managed_ide_secrets(&write, "set", &entry));
+            wait_insert.recv_timeout(Duration::from_secs(5)).unwrap();
+            let account = state.active_account.write();
+            resume.send(()).unwrap();
+            let list = threads.spawn(|| {
+                let result = super::handle_managed_ide_secrets(&read, "keys", &scope);
+                done.send(()).unwrap();
+                result
+            });
+            let _ = wait_done.recv_timeout(Duration::from_millis(250));
+            drop(account);
+            setter.join().unwrap().unwrap();
+            list.join().unwrap().unwrap();
+        });
+        assert_eq!(
+            handle_managed_ide_secrets(&state, plugin, "keys", &scope).unwrap(),
+            json!([key])
+        );
+        clear_managed_ide_secrets(&state, plugin).unwrap();
+        assert_eq!(
+            handle_managed_ide_secrets(&state, plugin, "get", &entry).unwrap(),
+            Value::Null
+        );
     }
 
     #[test]
@@ -4456,6 +4774,11 @@ pub(crate) mod tests {
         let caps = capability_table();
         let dl = caps.iter().find(|c| c.api == "network:download").unwrap();
         assert!(dl.supported);
+        let cancel = caps
+            .iter()
+            .find(|c| c.api == "network:cancelDownload")
+            .unwrap();
+        assert!(cancel.supported && cancel.required_permissions.is_empty());
         assert!(dl
             .required_permissions
             .contains(&"network:fetch".to_string()));
@@ -4775,6 +5098,272 @@ pub(crate) mod tests {
         .unwrap_err();
         assert_eq!(error.code, "PERMISSION_DENIED");
         assert!(second_seen.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn download_cancelled_while_receiving_never_opens_the_destination() {
+        interrupted_download(DownloadStop::Caller).await;
+    }
+
+    #[tokio::test]
+    async fn download_in_progress_is_cancelled_by_the_renderer_disable_command() {
+        interrupted_download(DownloadStop::Disable).await;
+    }
+
+    #[tokio::test]
+    async fn download_in_progress_is_cancelled_on_network_revocation() {
+        interrupted_download(DownloadStop::Revoke).await;
+    }
+
+    enum DownloadStop {
+        Caller,
+        Disable,
+        Revoke,
+    }
+
+    async fn interrupted_download(reason: DownloadStop) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        init_proxy();
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        state.set_network_allowlist("demo", vec!["127.0.0.1".into()]);
+        let root = plugin_files_dir(&state, "demo").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let payload = json!({"url":url, "destPath":"cancelled.txt","callId":"during-body"});
+        crate::permissions::grant_permission_for_state(
+            &state,
+            "demo".into(),
+            "network:fetch".into(),
+            "user".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        let receive = dispatch(None, &state, "demo", "network:download", &payload);
+        let cancel = async {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            assert!(conn.read(&mut request).await.unwrap() > 0);
+            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na")
+                .await
+                .unwrap();
+            match reason {
+                DownloadStop::Caller => {
+                    dispatch(
+                        None,
+                        &state,
+                        "demo",
+                        "network:cancelDownload",
+                        &json!({"callId":"during-body"}),
+                    )
+                    .await
+                    .unwrap();
+                }
+                DownloadStop::Disable => crate::lifecycle::plugin_set_status_for_state(
+                    &state,
+                    "demo".into(),
+                    "disabled".into(),
+                )
+                .unwrap(),
+                DownloadStop::Revoke => crate::permissions::revoke_permission_for_state(
+                    &state,
+                    "demo".into(),
+                    "network:fetch".into(),
+                    None,
+                )
+                .unwrap(),
+            }
+            let _ = conn.write_all(b"bc").await;
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(receive, cancel)
+        })
+        .await
+        .expect("a cancelled transfer releases both sides");
+        assert!(!root.join("cancelled.txt").exists());
+        assert_eq!(result.unwrap_err().code, "CANCELLED");
+        assert!(state.cancellable_calls.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn deferred_batch_storage_cannot_outlive_uninstall_or_rebind() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        init_proxy();
+        for uninstall in [true, false] {
+            let tmp = TempDir::new().unwrap();
+            let state = seeded_state(&tmp);
+            state.set_network_allowlist("demo", vec!["127.0.0.1".into()]);
+            for permission in ["network:fetch", "filesystem:write"] {
+                crate::permissions::grant_permission_for_state(
+                    &state,
+                    "demo".into(),
+                    permission.into(),
+                    "user".into(),
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+            let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (next, observed) = loopback_server(ok_text("late")).await;
+            let batch = BatchInvokeRequest {
+                sdk_version: "2.0.0".into(),
+                plugin_id: "demo".into(),
+                strategy: None,
+                requests: [
+                    (
+                        "network:fetch",
+                        json!({"url": format!("http://{}/start", first.local_addr().unwrap())}),
+                    ),
+                    ("fs:writeText", json!({"path":"late.txt","content":"late"})),
+                    (
+                        "network:download",
+                        json!({"url": format!("http://{next}/late"),"destPath":"late.bin"}),
+                    ),
+                ]
+                .into_iter()
+                .map(|(api, payload)| BatchRequestItem {
+                    request_id: api.into(),
+                    api: api.into(),
+                    payload,
+                })
+                .collect(),
+            };
+            let replace = async {
+                let (mut socket, _) = first.accept().await.unwrap();
+                let mut request = [0; 2048];
+                assert!(socket.read(&mut request).await.unwrap() > 0);
+                if uninstall {
+                    crate::lifecycle::plugin_uninstall_for_state(&state, "demo".into(), true)
+                        .await
+                        .unwrap();
+                } else {
+                    state.clear_account();
+                    state.activate_account("acct_test").unwrap();
+                }
+                socket.write_all(ok_text("first").as_bytes()).await.unwrap();
+            };
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+                tokio::join!(plugin_api_batch_invoke_for_state(&state, batch), replace)
+            })
+            .await
+            .unwrap();
+            let items = result.unwrap().results;
+            assert_eq!(items.len(), 3);
+            assert!(items[0].success, "{items:?}");
+            assert!(
+                observed.lock().is_empty(),
+                "late request after uninstall={uninstall}: {items:?}"
+            );
+            assert!(!state.plugin_host_state_dir("demo").join("data").exists());
+            for item in &items[1..] {
+                assert_eq!(item.error.as_ref().unwrap().code, "PERMISSION_DENIED");
+            }
+        }
+    }
+
+    #[test]
+    fn cancelled_download_in_the_blocking_queue_leaves_no_data_folder() {
+        init_proxy();
+        let tmp = TempDir::new().unwrap();
+        let state = PluginRuntimeState::new(tmp.path().join("plugins"));
+        state.activate_account("acct_test").unwrap();
+        state.set_network_allowlist("demo", vec!["127.0.0.1".into()]);
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let payload = json!({
+                    "url": format!("http://{}/file", listener.local_addr().unwrap()),
+                    "destPath": "queued.txt",
+                    "callId": "queued"
+                });
+                let (release, blocked) = std::sync::mpsc::channel();
+                let blocker = tokio::task::spawn_blocking(move || {
+                    blocked
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                });
+                let download = handle_network(&state, "demo", "download", &payload);
+                tokio::pin!(download);
+                tokio::select! {
+                    biased;
+                    out = &mut download => panic!("download bypassed the queue: {out:?}"),
+                    _ = std::future::ready(()) => {}
+                }
+                state.cleanup_plugin_resources("demo");
+                let error = tokio::time::timeout(std::time::Duration::from_secs(2), download)
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+                assert_eq!(error.code, "CANCELLED");
+                release.send(()).unwrap();
+                blocker.await.unwrap();
+                tokio::task::spawn_blocking(|| {}).await.unwrap();
+                assert!(!state.plugin_host_state_dir("demo").exists());
+            });
+    }
+
+    #[tokio::test]
+    async fn download_cancellation_before_ipc_delivery_skips_the_request() {
+        init_proxy();
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        state.set_network_allowlist("demo", vec!["127.0.0.1".into()]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let payload = json!({"url":format!("http://{}/file", listener.local_addr().unwrap()),"destPath":"early.txt","callId":"early"});
+        handle_network(&state, "demo", "cancelDownload", &json!({"callId":"early"}))
+            .await
+            .unwrap();
+        tokio::select! {
+            outcome = handle_network(&state, "demo", "download", &payload) => {
+                assert_eq!(outcome.unwrap_err().code, "CANCELLED");
+            },
+            _ = listener.accept() => panic!("an already cancelled call started a transfer"),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => panic!("cancellation stalled"),
+        }
+    }
+
+    #[tokio::test]
+    async fn download_preserves_the_previous_file_and_returns_the_new_name() {
+        init_proxy();
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        state.set_network_allowlist("demo", vec!["127.0.0.1".into()]);
+        let root = plugin_files_dir(&state, "demo").unwrap();
+        std::fs::create_dir_all(root.join("reports")).unwrap();
+        let old = root.join("reports/report.csv");
+        std::fs::write(&old, b"original").unwrap();
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = listener.local_addr().unwrap();
+        let payload =
+            json!({"url":format!("http://{server}/file"), "destPath":"reports/report.csv"});
+        let download = handle_network(&state, "demo", "download", &payload);
+        let serve = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket.write_all(ok_text("new").as_bytes()).await.unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(download, serve)
+        })
+        .await
+        .unwrap();
+        let result = result.unwrap();
+        assert!(state.cancellable_calls.lock().is_empty());
+        assert_eq!(std::fs::read(old).unwrap(), b"original");
+        assert_eq!(result["confirmation"], "written");
+        assert_eq!(result["path"], "reports/report (1).csv");
+        assert_eq!(
+            std::fs::read(root.join(result["path"].as_str().unwrap())).unwrap(),
+            b"new"
+        );
     }
 
     #[tokio::test]

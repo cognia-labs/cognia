@@ -75,6 +75,7 @@ pub struct DirectoryExpectation<'a> {
     pub plugin_id: Option<&'a str>,
     pub manifest: Option<&'a serde_json::Value>,
     pub files: Option<&'a [crate::plugin_tree::ExpectedPluginFile]>,
+    pub installed_version: Option<&'a str>,
 }
 
 /// JSON equality that ignores how a number is spelled: a manifest that went
@@ -193,7 +194,7 @@ pub fn install_bundle_blocking(
     let (manifest, plugin_id) = read_manifest_from_zip(&bytes)?;
     validate_expected_plugin_id(expected_plugin_id, &plugin_id)?;
     let target_dir = plugin_state.plugin_dir(&plugin_id);
-    let staged = prepare_local_package(plugin_state, &manifest, stage_only, |staging| {
+    let staged = prepare_local_package(plugin_state, &manifest, stage_only, None, |staging| {
         extract_zip_into(&bytes, staging)?;
         // A bundle cannot vouch for itself.
         crate::marketplace::discard_supplied_receipt(staging)?;
@@ -349,7 +350,11 @@ pub fn install_from_directory_blocking(
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let staged = prepare_local_package(plugin_state, &manifest, stage_only, |staging| {
+    let seed = expected.files.map(|files| crate::plugin_tree::BundleSeed {
+        files,
+        previous_version: expected.installed_version,
+    });
+    let staged = prepare_local_package(plugin_state, &manifest, stage_only, seed, |staging| {
         copy_dir_recursive(scratch.path(), staging)?;
         receipt_for_directory_install(DevModeState::global(), staging, &source, &version)?;
         Ok(())
@@ -387,6 +392,7 @@ fn prepare_local_package(
     state: &PluginRuntimeState,
     manifest: &serde_json::Value,
     stage_only: bool,
+    seed: Option<crate::plugin_tree::BundleSeed<'_>>,
     populate: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<Option<StagedDownloadPayload>> {
     let parent = &state.plugin_install_dir;
@@ -402,7 +408,7 @@ fn prepare_local_package(
             manifest,
         )?));
     }
-    crate::marketplace::install_local_tree_for_state(state, staging.path(), manifest)?;
+    crate::marketplace::install_local_tree(state, staging.path(), manifest, seed)?;
     Ok(None)
 }
 
@@ -626,7 +632,7 @@ mod tests {
         std::fs::write(target.join("old.txt"), "old").unwrap();
 
         let state = PluginRuntimeState::new(tmp.path().to_path_buf());
-        let result = prepare_local_package(&state, &json!({"id":"demo"}), false, |staging| {
+        let result = prepare_local_package(&state, &json!({"id":"demo"}), false, None, |staging| {
             std::fs::write(staging.join("partial.txt"), "partial")?;
             Err(PackageError::Invalid("rejected archive".into()))
         });
@@ -848,6 +854,7 @@ mod tests {
             plugin_id: Some("demo.plugin"),
             manifest: Some(&manifest),
             files: None,
+            installed_version: None,
         };
         std::fs::write(source.join("plugin.json"), manifest.to_string()).unwrap();
         std::fs::write(source.join("index.js"), b"old").unwrap();

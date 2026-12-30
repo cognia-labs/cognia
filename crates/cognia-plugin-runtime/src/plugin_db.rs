@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -93,11 +93,6 @@ fn authorize(context: AuthContext<'_>) -> Authorization {
 
 /// Every connection that runs plugin SQL comes from here.
 fn open_connection(state: &PluginRuntimeState, plugin_id: &str) -> DbResult<Connection> {
-    if state.active_account.read().is_none() {
-        return Err(PluginApiError::permission_denied(
-            "plugin account is locked or unbound",
-        ));
-    }
     let directory = crate::plugin_data::data_dir(state, plugin_id)
         .map_err(|error| PluginApiError::internal(format!("db: open data folder: {error}")))?;
     cognia_core::sqlite::open_configured(
@@ -111,32 +106,221 @@ fn open_connection(state: &PluginRuntimeState, plugin_id: &str) -> DbResult<Conn
     .map_err(|e| PluginApiError::internal(format!("db: open: {e}")))
 }
 
-/// Get-or-open the plugin's cached non-transactional connection.
+#[derive(Default)]
+pub(crate) struct StorageGate {
+    pub maintenance: Mutex<()>,
+    pub operations: Mutex<()>,
+}
+
+pub(crate) struct StorageOwner {
+    storage: Arc<StorageGate>,
+}
+
+pub(crate) type Openers = HashMap<String, Arc<StorageOwner>>;
+
+// Closing an owner invalidates queued calls immediately. The filesystem lock
+// survives that owner until the last open or uninstall worker has returned.
+pub(crate) fn storage_gate(state: &PluginRuntimeState, plugin_id: &str) -> Arc<StorageGate> {
+    package_gate(&state.plugin_dir(plugin_id))
+}
+
+pub(crate) fn package_gate(path: &std::path::Path) -> Arc<StorageGate> {
+    type Gates = HashMap<std::path::PathBuf, Weak<StorageGate>>;
+    static GATES: LazyLock<Mutex<Gates>> = LazyLock::new(Mutex::default);
+    let mut gates = GATES.lock();
+    if let Some(gate) = gates.get(path).and_then(Weak::upgrade) {
+        return gate;
+    }
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    let gate = Arc::new(StorageGate::default());
+    gates.insert(path.to_owned(), Arc::downgrade(&gate));
+    gate
+}
+pub(crate) type ConnectionCache = parking_lot::RwLock<HashMap<String, Arc<Mutex<Connection>>>>;
+
+pub(crate) struct StorageCall<'a> {
+    pub state: &'a PluginRuntimeState,
+    pub plugin_id: &'a str,
+    pub owner: &'a Arc<StorageOwner>,
+    pub permission: Option<&'static str>,
+}
+
+impl StorageCall<'_> {
+    pub(crate) fn check(&self) -> DbResult<()> {
+        if let Some(permission) = self.permission {
+            if !self.state.has_permission(self.plugin_id, permission) {
+                return Err(PluginApiError::permission_denied(format!(
+                    "operation requires permission {permission}"
+                )));
+            }
+        }
+        drop(current_opener(self.state, self.plugin_id, self.owner)?);
+        Ok(())
+    }
+
+    fn check_transaction(&self, key: &(String, String), slot: &Arc<Transaction>) -> DbResult<()> {
+        let lost_write = self.permission.is_some()
+            && !self.state.has_permission(self.plugin_id, "database:write");
+        let lost_read = self.permission == Some("database:read")
+            && !self.state.has_permission(self.plugin_id, "database:read");
+        let _owner = current_opener(self.state, self.plugin_id, self.owner)?;
+        if lost_write {
+            let mut transactions = self.state.db_transactions.write();
+            if transactions
+                .get(key)
+                .is_some_and(|live| Arc::ptr_eq(live, slot))
+            {
+                transactions.remove(key);
+            }
+            return Err(PluginApiError::permission_denied(
+                "transaction requires permission database:write",
+            ));
+        }
+        if lost_read {
+            return Err(PluginApiError::permission_denied(
+                "transaction query requires permission database:read",
+            ));
+        }
+        Ok(())
+    }
+
+    fn connection(&self) -> DbResult<Arc<Mutex<Connection>>> {
+        self.cached_connection(&self.state.db_connections, || {
+            open_connection(self.state, self.plugin_id)
+        })
+    }
+
+    pub(crate) fn lock_storage(&self) -> DbResult<parking_lot::MutexGuard<'_, ()>> {
+        let guard = self.owner.storage.operations.lock();
+        self.check()?;
+        Ok(guard)
+    }
+
+    pub(crate) fn cached_connection(
+        &self,
+        cache: &ConnectionCache,
+        open: impl FnOnce() -> DbResult<Connection>,
+    ) -> DbResult<Arc<Mutex<Connection>>> {
+        let cached = || -> DbResult<_> {
+            let _owner = current_opener(self.state, self.plugin_id, self.owner)?;
+            Ok(cache.read().get(self.plugin_id).cloned())
+        };
+        if let Some(connection) = cached()? {
+            return Ok(connection);
+        }
+        let _opening = self.owner.storage.operations.lock();
+        if let Some(connection) = cached()? {
+            return Ok(connection);
+        }
+        let connection = Arc::new(Mutex::new(open()?));
+        let _owner = current_opener(self.state, self.plugin_id, self.owner)?;
+        cache
+            .write()
+            .insert(self.plugin_id.to_owned(), Arc::clone(&connection));
+        Ok(connection)
+    }
+
+    pub(crate) fn lock<'a>(
+        &self,
+        handle: &'a Arc<Mutex<Connection>>,
+    ) -> DbResult<parking_lot::MutexGuard<'a, Connection>> {
+        let connection = handle.lock();
+        self.check()?;
+        self.guard_commit(&connection)?;
+        Ok(connection)
+    }
+
+    // SQLite may wait for another writer after the Rust connection lock is held.
+    // Its commit hook may only consult in-memory state, never the connection.
+    fn guard_commit(&self, connection: &Connection) -> DbResult<()> {
+        let openers = Arc::clone(&self.state.db_openers);
+        let permissions = Arc::clone(&self.state.permissions);
+        let owner = Arc::clone(self.owner);
+        let plugin = self.plugin_id.to_owned();
+        let permission = self.permission;
+        connection
+            .commit_hook(Some(move || {
+                if let Some(required) = permission {
+                    let all = permissions.read();
+                    let Some(grants) = all.get(&plugin) else {
+                        return true;
+                    };
+                    if !crate::has_live_grant(grants, required)
+                        || (required == "database:read"
+                            && !crate::has_live_grant(grants, "database:write"))
+                    {
+                        return true;
+                    }
+                }
+                !openers
+                    .lock()
+                    .get(&plugin)
+                    .is_some_and(|live| Arc::ptr_eq(live, &owner))
+            }))
+            .map_err(|e| sql_error("register commit hook", &e))
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn plugin_db_connection(
     state: &PluginRuntimeState,
     plugin_id: &str,
 ) -> DbResult<Arc<Mutex<Connection>>> {
-    // Keep revocation ordered before cache clearing, including cold opens.
+    let owner = bind_worker(state, plugin_id)?;
+    StorageCall {
+        state,
+        plugin_id,
+        owner: &owner,
+        permission: None,
+    }
+    .connection()
+}
+
+fn database_account(
+    state: &PluginRuntimeState,
+) -> DbResult<parking_lot::RwLockReadGuard<'_, Option<String>>> {
     let account = state.active_account.read();
     if account.is_none() {
         return Err(PluginApiError::permission_denied(
             "plugin account is locked or unbound",
         ));
     }
-    if let Some(conn) = state.db_connections.read().get(plugin_id).cloned() {
-        return Ok(conn);
+    Ok(account)
+}
+
+pub(crate) fn bind_worker(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+) -> DbResult<Arc<StorageOwner>> {
+    let _account = database_account(state)?;
+    let mut owners = state.db_openers.lock();
+    if let Some(owner) = owners.get(plugin_id) {
+        return Ok(Arc::clone(owner));
     }
-    drop(account);
-    // Open the database file outside the global `db_connections` write lock so
-    // slow disk I/O / WAL recovery for one plugin never stalls other plugins.
-    let conn = open_connection(state, plugin_id)?;
-    let candidate = Arc::new(Mutex::new(conn));
-    let mut connections = state.db_connections.write();
-    if let Some(existing) = connections.get(plugin_id).cloned() {
-        return Ok(existing);
+    let storage = storage_gate(state, plugin_id);
+    if storage.maintenance.is_locked() {
+        return Err(PluginApiError::permission_denied("plugin database closed"));
     }
-    connections.insert(plugin_id.to_string(), candidate.clone());
-    Ok(candidate)
+    let owner = Arc::new(StorageOwner { storage });
+    owners.insert(plugin_id.to_owned(), Arc::clone(&owner));
+    Ok(owner)
+}
+
+// The identity is retired on close, including a rebind to the same account.
+// Keep it current through publication, never across SQLite I/O.
+pub(crate) fn current_opener<'a>(
+    state: &'a PluginRuntimeState,
+    plugin_id: &str,
+    opener: &Arc<StorageOwner>,
+) -> DbResult<parking_lot::MutexGuard<'a, Openers>> {
+    let openers = state.db_openers.lock();
+    if !openers
+        .get(plugin_id)
+        .is_some_and(|current| Arc::ptr_eq(current, opener))
+    {
+        return Err(PluginApiError::permission_denied("plugin database closed"));
+    }
+    Ok(openers)
 }
 
 /// `{ "$blob": "<base64>" }` binds as a BLOB. Any other object or array is
@@ -275,6 +459,10 @@ fn within_statement_time<T>(conn: &Connection, limit: Duration, work: impl FnOnc
 }
 
 fn sql_error(op: &str, error: &rusqlite::Error) -> PluginApiError {
+    if matches!(error, rusqlite::Error::SqliteFailure(inner, _) if inner.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_COMMITHOOK)
+    {
+        return PluginApiError::permission_denied("database access ended before commit");
+    }
     if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
         return PluginApiError::invalid(format!(
             "db:{op} was stopped after {} seconds; narrow it or split it into batches",
@@ -571,10 +759,14 @@ fn unknown_transaction(op: &str, tx_id: &str) -> PluginApiError {
 
 /// Reserve the slot, then open the connection. Checking and reserving under
 /// one lock is what makes the limit hold for transactions begun together.
-fn begin_transaction(state: &PluginRuntimeState, plugin_id: &str, tx_id: String) -> DbResult<()> {
+fn begin_transaction(call: &StorageCall<'_>, tx_id: String) -> DbResult<()> {
+    let state = call.state;
+    let plugin_id = call.plugin_id;
     let key = (plugin_id.to_string(), tx_id);
     let slot = Arc::new(Transaction::reserved());
+    let opener = call.owner;
     {
+        let _owner = current_opener(state, plugin_id, opener)?;
         let mut transactions = state.db_transactions.write();
         if transactions.contains_key(&key) {
             return Err(PluginApiError::invalid(format!(
@@ -594,11 +786,18 @@ fn begin_transaction(state: &PluginRuntimeState, plugin_id: &str, tx_id: String)
         }
         transactions.insert(key.clone(), Arc::clone(&slot));
     }
-    let opened = open_connection(state, plugin_id).and_then(|conn| {
-        conn.execute_batch("BEGIN")
-            .map_err(|e| sql_error("beginTransaction", &e))?;
-        Ok(conn)
-    });
+    let _opening = opener.storage.operations.lock();
+    let opened = call
+        .check()
+        .and_then(|()| open_connection(state, plugin_id))
+        .and_then(|conn| {
+            call.check()?;
+            call.guard_commit(&conn)?;
+            conn.execute_batch("BEGIN")
+                .map_err(|e| sql_error("beginTransaction", &e))?;
+            Ok(conn)
+        });
+    let mut connection = slot.connection.lock();
     let mut transactions = state.db_transactions.write();
     // The slot is gone when the grant, the plugin or the account ended while
     // the database was opening.
@@ -607,7 +806,7 @@ fn begin_transaction(state: &PluginRuntimeState, plugin_id: &str, tx_id: String)
         .is_some_and(|held| Arc::ptr_eq(held, &slot));
     match opened {
         Ok(conn) if reserved => {
-            *slot.connection.lock() = Some(conn);
+            *connection = Some(conn);
             Ok(())
         }
         Ok(_) => Err(unknown_transaction("beginTransaction", &key.1)),
@@ -624,8 +823,7 @@ fn begin_transaction(state: &PluginRuntimeState, plugin_id: &str, tx_id: String)
 /// the handle ends with it: SQLite is back in autocommit then, and a later
 /// statement on that connection would be saved on its own.
 fn run_in_transaction(
-    state: &PluginRuntimeState,
-    plugin_id: &str,
+    call: &StorageCall<'_>,
     op: &str,
     tx_id: String,
     sql: &str,
@@ -637,7 +835,8 @@ fn run_in_transaction(
              it rejects; a statement cannot end the transaction"
         )));
     }
-    let key = (plugin_id.to_string(), tx_id);
+    let state = call.state;
+    let key = (call.plugin_id.to_string(), tx_id);
     let slot = state
         .db_transactions
         .read()
@@ -645,6 +844,15 @@ fn run_in_transaction(
         .cloned()
         .ok_or_else(|| unknown_transaction(op, &key.1))?;
     let mut held = slot.connection.lock();
+    call.check_transaction(&key, &slot)?;
+    if !state
+        .db_transactions
+        .read()
+        .get(&key)
+        .is_some_and(|live| Arc::ptr_eq(live, &slot))
+    {
+        return Err(unknown_transaction(op, &key.1));
+    }
     let conn = held
         .as_ref()
         .ok_or_else(|| unknown_transaction(op, &key.1))?;
@@ -691,12 +899,26 @@ pub(crate) fn end_stale_transactions(state: &PluginRuntimeState, plugin_id: &str
     }
 }
 
+#[cfg(test)]
 pub(crate) fn handle_db(
     state: &PluginRuntimeState,
     plugin_id: &str,
     op: &str,
     payload: &Value,
 ) -> DbResult<Value> {
+    let owner = bind_worker(state, plugin_id)?;
+    let call = StorageCall {
+        state,
+        plugin_id,
+        owner: &owner,
+        permission: None,
+    };
+    execute_db(&call, op, payload)
+}
+
+pub(crate) fn execute_db(call: &StorageCall<'_>, op: &str, payload: &Value) -> DbResult<Value> {
+    let state = call.state;
+    let plugin_id = call.plugin_id;
     let may_write = || state.has_permission(plugin_id, "database:write");
     match op {
         "beginTransaction" => {
@@ -706,13 +928,13 @@ pub(crate) fn handle_db(
                     "db:beginTransaction requires non-empty txId",
                 ));
             }
-            begin_transaction(state, plugin_id, tx_id).map(|()| Value::Null)
+            begin_transaction(call, tx_id).map(|()| Value::Null)
         }
         "txQuery" | "txExecute" => {
             let tx_id = payload_str(payload, "txId")?;
             let sql = payload_str(payload, "sql")?;
             let params = db_params(payload)?;
-            run_in_transaction(state, plugin_id, op, tx_id, &sql, |conn| {
+            run_in_transaction(call, op, tx_id, &sql, |conn| {
                 if op == "txQuery" {
                     run_query(conn, &sql, &params, MAX_DB_RESULT_BYTES, may_write)
                 } else {
@@ -722,16 +944,25 @@ pub(crate) fn handle_db(
         }
         "commit" => {
             let tx_id = payload_str(payload, "txId")?;
+            let key = (plugin_id.to_string(), tx_id);
             let slot = state
                 .db_transactions
-                .write()
-                .remove(&(plugin_id.to_string(), tx_id.clone()))
-                .ok_or_else(|| unknown_transaction(op, &tx_id))?;
-            let conn = slot
-                .connection
-                .lock()
-                .take()
-                .ok_or_else(|| unknown_transaction(op, &tx_id))?;
+                .read()
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| unknown_transaction(op, &key.1))?;
+            let mut held = slot.connection.lock();
+            call.check_transaction(&key, &slot)?;
+            let mut transactions = state.db_transactions.write();
+            if !transactions
+                .get(&key)
+                .is_some_and(|live| Arc::ptr_eq(live, &slot))
+            {
+                return Err(unknown_transaction(op, &key.1));
+            }
+            let conn = held.take().ok_or_else(|| unknown_transaction(op, &key.1))?;
+            transactions.remove(&key);
+            drop(transactions);
             // On failure the connection closes here, which rolls back.
             conn.execute_batch("COMMIT")
                 .map_err(|e| sql_error("commit", &e))?;
@@ -741,10 +972,13 @@ pub(crate) fn handle_db(
         // nothing it wrote is kept.
         "rollback" => {
             let tx_id = payload_str(payload, "txId")?;
-            let slot = state
-                .db_transactions
-                .write()
-                .remove(&(plugin_id.to_string(), tx_id));
+            let slot = {
+                let _owner = current_opener(state, plugin_id, call.owner)?;
+                state
+                    .db_transactions
+                    .write()
+                    .remove(&(plugin_id.to_string(), tx_id))
+            };
             if let Some(slot) = slot {
                 // Waits for a statement still running on it.
                 drop(slot.connection.lock().take());
@@ -754,8 +988,8 @@ pub(crate) fn handle_db(
         "query" | "execute" => {
             let sql = payload_str(payload, "sql")?;
             let params = db_params(payload)?;
-            let conn_handle = plugin_db_connection(state, plugin_id)?;
-            let conn = conn_handle.lock();
+            let conn_handle = call.connection()?;
+            let conn = call.lock(&conn_handle)?;
             let result = within_statement_time(&conn, MAX_DB_STATEMENT_TIME, || {
                 if op == "query" {
                     run_query(&conn, &sql, &params, MAX_DB_RESULT_BYTES, may_write)
@@ -777,14 +1011,15 @@ pub(crate) fn handle_db(
         "createTable" => {
             let name = payload_str(payload, "name")?;
             let schema = payload.get("schema").cloned().unwrap_or(Value::Null);
-            let conn_handle = plugin_db_connection(state, plugin_id)?;
-            create_table(&mut conn_handle.lock(), &name, &schema)?;
+            let conn_handle = call.connection()?;
+            let mut conn = call.lock(&conn_handle)?;
+            create_table(&mut conn, &name, &schema)?;
             Ok(Value::Null)
         }
         "dropTable" => {
             let name = payload_str(payload, "name")?;
-            plugin_db_connection(state, plugin_id)?
-                .lock()
+            let conn_handle = call.connection()?;
+            call.lock(&conn_handle)?
                 .execute_batch(&format!("DROP TABLE IF EXISTS {}", quote_ident(&name)?))
                 .map_err(|e| sql_error(op, &e))?;
             Ok(Value::Null)
@@ -792,8 +1027,8 @@ pub(crate) fn handle_db(
         "tableExists" => {
             let name = payload_str(payload, "name")?;
             // SQLite resolves names without regard to ASCII case.
-            let exists = plugin_db_connection(state, plugin_id)?
-                .lock()
+            let conn_handle = call.connection()?;
+            let exists = call.lock(&conn_handle)?
                 .query_row(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1 COLLATE NOCASE LIMIT 1",
                     [&name],
@@ -858,6 +1093,179 @@ mod tests {
         state
     }
 
+    #[test]
+    fn one_cold_open_per_plugin_without_serializing_unrelated_databases() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Barrier;
+        use std::thread;
+
+        let tmp = TempDir::new().unwrap();
+        let state = PluginRuntimeState::new(tmp.path().join("plugins"));
+        state.activate_account("acct_a").unwrap();
+        let opens = AtomicUsize::new(0);
+        let barrier = Barrier::new(16);
+        let (started, wait_started) = channel();
+        let (release, wait_release) = channel();
+        let wait_release = Mutex::new(wait_release);
+        thread::scope(|scope| {
+            let workers: Vec<_> = (0..16)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        StorageCall {
+                            state: &state,
+                            plugin_id: "demo",
+                            owner: &bind_worker(&state, "demo").unwrap(),
+                            permission: None,
+                        }
+                        .cached_connection(&state.db_connections, || {
+                            if opens.fetch_add(1, Ordering::SeqCst) == 0 {
+                                started.send(()).unwrap();
+                                wait_release
+                                    .lock()
+                                    .recv_timeout(Duration::from_secs(5))
+                                    .unwrap();
+                            }
+                            open_connection(&state, "demo")
+                        })
+                    })
+                })
+                .collect();
+            wait_started.recv_timeout(Duration::from_secs(5)).unwrap();
+            plugin_db_connection(&state, "other").unwrap();
+            release.send(()).unwrap();
+            for worker in workers {
+                worker.join().unwrap().unwrap();
+            }
+        });
+        assert_eq!(opens.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn uninstall_drains_a_cold_open_before_removing_data() {
+        replace_during_first_open(false).await;
+    }
+
+    #[tokio::test]
+    async fn restore_drains_a_cold_open_before_swapping_data() {
+        replace_during_first_open(true).await;
+    }
+
+    async fn replace_during_first_open(restore: bool) {
+        let tmp = TempDir::new().unwrap();
+        let state = PluginRuntimeState::new(tmp.path().join("cognia/plugins"));
+        state.activate_account("acct_a").unwrap();
+        let plugin = "cold-open";
+        std::fs::create_dir_all(state.plugin_dir(plugin)).unwrap();
+        std::fs::write(
+            state.plugin_dir(plugin).join("manifest.json"),
+            r#"{"id":"cold-open","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        let backup = if restore {
+            Some(
+                crate::backup::plugin_backup_create_for_state(&state, plugin.into(), None)
+                    .await
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let (release, resume) = channel();
+        let worker = state.clone();
+        let opening = tokio::task::spawn_blocking(move || {
+            StorageCall {
+                state: &worker,
+                plugin_id: plugin,
+                owner: &bind_worker(&worker, plugin).unwrap(),
+                permission: None,
+            }
+            .cached_connection(&worker.db_connections, || {
+                started.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                open_connection(&worker, plugin)
+            })
+        });
+        waiting.await.unwrap();
+        let worker = state.clone();
+        let replace = tokio::spawn(async move {
+            if let Some(backup) = backup {
+                crate::backup::plugin_backup_restore_for_state(
+                    &worker,
+                    plugin.into(),
+                    backup.backup_id,
+                )
+                .await
+            } else {
+                crate::lifecycle::plugin_uninstall_for_state(&worker, plugin.into(), true).await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state.db_openers.lock().contains_key(plugin) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let rebound = bind_worker(&state, plugin).is_ok();
+        plugin_db_connection(&state, "other").unwrap();
+        release.send(()).unwrap();
+        assert!(opening.await.unwrap().is_err());
+        replace.await.unwrap().unwrap();
+        assert!(!state
+            .plugin_host_state_dir(plugin)
+            .join("data/plugin.db")
+            .exists());
+        assert!(
+            !rebound,
+            "a fresh worker joined the database during removal"
+        );
+    }
+
+    #[test]
+    fn signed_out_transactions_leave_no_reservations() {
+        let tmp = TempDir::new().unwrap();
+        let state = PluginRuntimeState::new(tmp.path().join("plugins"));
+        assert!(handle_db(&state, "demo", "beginTransaction", &json!({"txId": "tx"})).is_err());
+        assert!(state.db_openers.lock().is_empty());
+        assert!(state.db_transactions.read().is_empty());
+    }
+
+    #[test]
+    fn closing_or_rebinding_during_an_open_discards_the_old_connection() {
+        for action in ["close", "rebind", "sign_out"] {
+            let tmp = TempDir::new().unwrap();
+            let state = PluginRuntimeState::new(tmp.path().join("plugins"));
+            state.activate_account("acct_a").unwrap();
+            let result = StorageCall {
+                state: &state,
+                plugin_id: "demo",
+                owner: &bind_worker(&state, "demo").unwrap(),
+                permission: None,
+            }
+            .cached_connection(&state.db_connections, || {
+                let connection = open_connection(&state, "demo")?;
+                match action {
+                    "close" => state.close_databases("demo"),
+                    "rebind" => {
+                        state.activate_account("acct_b").unwrap();
+                        state.activate_account("acct_a").unwrap();
+                    }
+                    _ => state.clear_account(),
+                }
+                Ok(connection)
+            });
+            assert!(
+                result.is_err(),
+                "the {action} boundary lost its invalidation"
+            );
+            assert!(state.db_connections.read().is_empty());
+            state.activate_account("acct_a").unwrap();
+            plugin_db_connection(&state, "demo").unwrap();
+        }
+    }
+
     fn execute(state: &PluginRuntimeState, sql: &str) -> DbResult<Value> {
         handle_db(state, "demo", "execute", &json!({ "sql": sql }))
     }
@@ -898,6 +1306,425 @@ mod tests {
         match response.error {
             Some(error) => Err(error.code),
             None => Ok(response.data.unwrap_or(Value::Null)),
+        }
+    }
+
+    fn wait_for_connection_waiter(ready: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(Instant::now() < deadline, "no connection waiter");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn queued_database_writes_do_not_outlive_close_or_account_rebind() {
+        for rebind in [false, true] {
+            let tmp = TempDir::new().unwrap();
+            let state = state_with_items(&tmp);
+            let connection = plugin_db_connection(&state, "demo").unwrap();
+            let result = std::thread::scope(|scope| {
+                let locked = connection.lock();
+                let write = scope.spawn(|| execute(&state, "INSERT INTO items VALUES (1, 'old')"));
+                wait_for_connection_waiter(|| Arc::strong_count(&connection) > 2);
+                if rebind {
+                    state.clear_account();
+                    state.activate_account("acct_test").unwrap();
+                } else {
+                    state.close_databases("demo");
+                }
+                plugin_db_connection(&state, "demo").unwrap();
+                drop(locked);
+                write.join().unwrap()
+            });
+            assert_eq!(saved_ids(&state), Vec::<i64>::new());
+            assert!(result.is_err());
+            execute(&state, "INSERT INTO items VALUES (2, 'new')").unwrap();
+            assert_eq!(saved_ids(&state), vec![2]);
+        }
+    }
+
+    #[test]
+    fn queued_statements_use_the_grant_still_valid_at_the_connection() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for (permission, api, sql) in [
+            (
+                "database:write",
+                "db:execute",
+                "INSERT INTO items VALUES (1, 'old')",
+            ),
+            ("database:read", "db:query", "SELECT * FROM items"),
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let state = state_with_items(&tmp);
+            let connection = plugin_db_connection(&state, "demo").unwrap();
+            let result = std::thread::scope(|scope| {
+                let locked = connection.lock();
+                let job =
+                    scope.spawn(|| runtime.block_on(invoke(&state, api, json!({ "sql": sql }))));
+                wait_for_connection_waiter(|| Arc::strong_count(&connection) > 2);
+                crate::permissions::revoke_permission_for_state(
+                    &state,
+                    "demo".into(),
+                    permission.into(),
+                    None,
+                )
+                .unwrap();
+                drop(locked);
+                job.join().unwrap()
+            });
+            assert_eq!(result, Err("PERMISSION_DENIED".to_owned()), "{api}");
+            assert!(saved_ids(&state).is_empty());
+            let next = if permission == "database:write" {
+                "db:query"
+            } else {
+                "db:execute"
+            };
+            let sql = if next == "db:query" {
+                "SELECT id FROM items"
+            } else {
+                "INSERT INTO items VALUES (2, 'new')"
+            };
+            runtime
+                .block_on(invoke(&state, next, json!({ "sql": sql })))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_write_waiting_inside_sqlite_does_not_commit_after_its_owner_stops() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static BLOCKED: AtomicBool = AtomicBool::new(false);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for event in ["revoke", "close", "rebind"] {
+            let tmp = TempDir::new().unwrap();
+            let state = state_with_items(&tmp);
+            let writer = plugin_db_connection(&state, "demo").unwrap();
+            BLOCKED.store(false, Ordering::SeqCst);
+            writer
+                .lock()
+                .busy_handler(Some(|attempt| {
+                    BLOCKED.store(true, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(1));
+                    attempt < 5000
+                }))
+                .unwrap();
+            let blocker = open_connection(&state, "demo").unwrap();
+            blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let result = std::thread::scope(|scope| {
+                let pending = scope.spawn(|| {
+                    runtime.block_on(invoke(
+                        &state,
+                        "db:execute",
+                        json!({"sql": "INSERT INTO items VALUES (1, 'old')"}),
+                    ))
+                });
+                wait_for_connection_waiter(|| BLOCKED.load(Ordering::SeqCst));
+                match event {
+                    "revoke" => crate::permissions::revoke_permission_for_state(
+                        &state,
+                        "demo".into(),
+                        "database:write".into(),
+                        None,
+                    )
+                    .unwrap(),
+                    "close" => state.close_databases("demo"),
+                    _ => {
+                        state.clear_account();
+                        state.activate_account("acct_test").unwrap();
+                        grant(&state, &["database:read", "database:write"], None);
+                    }
+                }
+                blocker.execute_batch("ROLLBACK").unwrap();
+                pending.join().unwrap()
+            });
+            assert!(saved_ids(&state).is_empty(), "{event}");
+            assert_eq!(result, Err("PERMISSION_DENIED".to_owned()));
+            grant(&state, &["database:read", "database:write"], None);
+            runtime
+                .block_on(invoke(
+                    &state,
+                    "db:execute",
+                    json!({"sql": "INSERT INTO items VALUES (2, 'new')"}),
+                ))
+                .unwrap();
+            assert_eq!(saved_ids(&state), vec![2]);
+        }
+    }
+
+    #[test]
+    fn a_batch_cannot_continue_on_a_replacement_plugin_or_database() {
+        use crate::api_bridge::{
+            plugin_api_batch_invoke_for_state, BatchInvokeRequest, BatchRequestItem,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for strategy in [None, Some("abortOnError")] {
+            for rebind in [false, true] {
+                let tmp = TempDir::new().unwrap();
+                let state = state_with_items(&tmp);
+                let connection = plugin_db_connection(&state, "demo").unwrap();
+                let batch = BatchInvokeRequest {
+                    sdk_version: "2.0.0".into(),
+                    plugin_id: "demo".into(),
+                    strategy: strategy.map(str::to_owned),
+                    requests: [
+                        ("db:query", "SELECT * FROM items"),
+                        ("db:execute", "INSERT INTO items VALUES (1, 'old')"),
+                    ]
+                    .into_iter()
+                    .map(|(api, sql)| BatchRequestItem {
+                        request_id: api.into(),
+                        api: api.into(),
+                        payload: json!({"sql": sql}),
+                    })
+                    .collect(),
+                };
+                let result = std::thread::scope(|scope| {
+                    let lock = connection.lock();
+                    let pending = scope.spawn(|| {
+                        runtime.block_on(plugin_api_batch_invoke_for_state(&state, batch))
+                    });
+                    wait_for_connection_waiter(|| Arc::strong_count(&connection) > 2);
+                    if rebind {
+                        state.clear_account();
+                        state.activate_account("acct_test").unwrap();
+                        grant(&state, &["database:read", "database:write"], None);
+                    } else {
+                        state.close_databases("demo");
+                    }
+                    drop(lock);
+                    pending.join().unwrap().unwrap()
+                });
+                assert!(saved_ids(&state).is_empty());
+                assert!(!result.success);
+                assert_eq!(result.results.len(), if strategy.is_some() { 1 } else { 2 });
+                for item in result.results {
+                    assert_eq!(item.error.unwrap().code, "PERMISSION_DENIED");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uninstall_retires_the_plugin_before_releasing_its_storage() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let tmp = TempDir::new().unwrap();
+        let state = state_with_items(&tmp);
+        runtime.block_on(async {
+            let (release, blocked) = channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            });
+            let removal = crate::lifecycle::plugin_uninstall_for_state(&state, "demo".into(), true);
+            tokio::pin!(removal);
+            tokio::select! {
+                biased;
+                out = &mut removal => panic!("uninstall bypassed the queue: {out:?}"),
+                _ = std::future::ready(()) => {}
+            }
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+            assert!(!state.plugin_host_state_dir("demo").exists());
+            let read = invoke(
+                &state,
+                "managedIdeState:get",
+                json!({"scope":{"userId":"u","hostId":"h","workspaceRoot":"w","area":"a"},"key":"key"}),
+            )
+            .await;
+            removal.await.unwrap();
+            assert_eq!(read.unwrap_err(), "NOT_FOUND");
+            assert!(!state.db_openers.lock().contains_key("demo"));
+            assert!(!state.plugin_host_state_dir("demo").exists());
+        });
+    }
+
+    #[test]
+    fn blocking_pool_backlog_cannot_retarget_a_database_call() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        for boundary in ["account", "close", "permission"] {
+            let tmp = TempDir::new().unwrap();
+            let state = state_with_items(&tmp);
+            runtime.block_on(async {
+                let (started, ready) = tokio::sync::oneshot::channel();
+                let (release, blocked) = channel();
+                let blocker = tokio::task::spawn_blocking(move || {
+                    started.send(()).unwrap();
+                    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                });
+                ready.await.unwrap();
+                let write = invoke(
+                    &state,
+                    "db:execute",
+                    json!({"sql":"INSERT INTO items VALUES (1, 'old')"}),
+                );
+                tokio::pin!(write);
+                tokio::select! {
+                    biased;
+                    out = &mut write => panic!("database work bypassed the queue: {out:?}"),
+                    _ = std::future::ready(()) => {}
+                }
+                match boundary {
+                    "account" => {
+                        state.clear_account();
+                        state.activate_account("acct_test").unwrap();
+                        grant(&state, &["database:read", "database:write"], None);
+                    }
+                    "close" => state.close_databases("demo"),
+                    _ => grant(&state, &["database:read"], None),
+                }
+                release.send(()).unwrap();
+                blocker.await.unwrap();
+                let result = write.await;
+                assert!(saved_ids(&state).is_empty(), "old write crossed {boundary}");
+                assert_eq!(result, Err("PERMISSION_DENIED".to_owned()));
+            });
+        }
+    }
+
+    #[test]
+    fn a_grant_expiring_while_waiting_ends_the_transaction_before_renewal() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for api in ["db:commit", "db:txExecute", "db:txQuery"] {
+            let tmp = TempDir::new().unwrap();
+            let state = state_with_items(&tmp);
+            let id = json!({ "txId": "tx" });
+            let insert = json!({ "txId": "tx", "sql": "INSERT INTO items VALUES (1, 'old')" });
+            runtime
+                .block_on(invoke(&state, "db:beginTransaction", id.clone()))
+                .unwrap();
+            runtime
+                .block_on(invoke(&state, "db:txExecute", insert))
+                .unwrap();
+            let key = ("demo".to_string(), "tx".to_string());
+            let slot = Arc::clone(&state.db_transactions.read()[&key]);
+            let sql = if api == "db:txQuery" {
+                "SELECT * FROM items"
+            } else {
+                "INSERT INTO items VALUES (2, 'late')"
+            };
+            let result = std::thread::scope(|scope| {
+                let locked = slot.connection.lock();
+                let job = scope.spawn(|| {
+                    runtime.block_on(invoke(&state, api, json!({ "txId": "tx", "sql": sql })))
+                });
+                wait_for_connection_waiter(|| Arc::strong_count(&slot) > 2);
+                let mut permissions = state.permissions.write();
+                let write = permissions
+                    .get_mut("demo")
+                    .unwrap()
+                    .iter_mut()
+                    .find(|grant| grant.permission == "database:write")
+                    .unwrap();
+                write.expires_at = Some("2000-01-01T00:00:00Z".into());
+                drop(permissions);
+                assert!(state.has_permission("demo", "database:read"));
+                drop(locked);
+                job.join().unwrap()
+            });
+            drop(slot);
+            assert_eq!(result, Err("PERMISSION_DENIED".to_owned()), "{api}");
+            assert!(state.db_transactions.read().is_empty(), "{api}");
+            grant(&state, &["database:read", "database:write"], None);
+            assert!(runtime
+                .block_on(invoke(&state, "db:commit", id.clone()))
+                .is_err());
+            assert!(saved_ids(&state).is_empty());
+            runtime
+                .block_on(invoke(&state, "db:beginTransaction", id.clone()))
+                .unwrap();
+            runtime.block_on(invoke(&state, "db:rollback", id)).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_old_worker_cannot_acquire_a_reopened_transaction_with_the_same_id() {
+        for op in ["txExecute", "txQuery", "commit", "rollback"] {
+            let tmp = TempDir::new().unwrap();
+            let state = state_with_items(&tmp);
+            let owner = bind_worker(&state, "demo").unwrap();
+            let permission = if op == "txQuery" {
+                "database:read"
+            } else {
+                "database:write"
+            };
+            let old = StorageCall {
+                state: &state,
+                plugin_id: "demo",
+                owner: &owner,
+                permission: Some(permission),
+            };
+            state.close_databases("demo");
+            tx(&state, "beginTransaction", "").unwrap();
+            tx(&state, "txExecute", "INSERT INTO items VALUES (1, 'new')").unwrap();
+            let sql = if op == "txQuery" {
+                "SELECT * FROM items"
+            } else {
+                "INSERT INTO items VALUES (2, 'old')"
+            };
+            let result = execute_db(&old, op, &json!({"txId": "tx", "sql": sql}));
+            assert_eq!(result.unwrap_err().code, "PERMISSION_DENIED", "{op}");
+            tx(&state, "commit", "").unwrap();
+            assert_eq!(saved_ids(&state), vec![1]);
+        }
+    }
+
+    #[test]
+    fn queued_transaction_calls_cannot_use_or_end_a_replacement_slot() {
+        for op in ["commit", "txExecute", "txQuery"] {
+            let tmp = TempDir::new().unwrap();
+            let state = state_with_items(&tmp);
+            tx(&state, "beginTransaction", "").unwrap();
+            tx(&state, "txExecute", "INSERT INTO items VALUES (1, 'old')").unwrap();
+            let key = ("demo".to_string(), "tx".to_string());
+            let slot = Arc::clone(&state.db_transactions.read()[&key]);
+            let result = std::thread::scope(|scope| {
+                let locked = slot.connection.lock();
+                let worker = scope.spawn(|| {
+                    let sql = if op == "txQuery" {
+                        "SELECT * FROM items"
+                    } else {
+                        "INSERT INTO items VALUES (2, 'late')"
+                    };
+                    tx(&state, op, sql)
+                });
+                wait_for_connection_waiter(|| {
+                    Arc::strong_count(&slot) > 2 || !state.db_transactions.read().contains_key(&key)
+                });
+                state.end_db_transactions("demo");
+                tx(&state, "beginTransaction", "").unwrap();
+                drop(locked);
+                worker.join().unwrap()
+            });
+            drop(slot);
+            assert!(
+                saved_ids(&state).is_empty(),
+                "{op} committed the old transaction"
+            );
+            assert!(result.is_err(), "{op} used a retired connection");
+            tx(&state, "txExecute", "INSERT INTO items VALUES (3, 'new')").unwrap();
+            tx(&state, "commit", "").unwrap();
+            assert_eq!(saved_ids(&state), vec![3]);
         }
     }
 

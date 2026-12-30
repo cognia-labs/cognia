@@ -408,7 +408,10 @@ fn build_host_command(
             for a in &prefix[1..] {
                 cmd.arg(a);
             }
-            cmd.arg(program).args(args).arg("-u").arg(host_script);
+            cmd.arg(program)
+                .args(args)
+                .args(["-B", "-u"])
+                .arg(host_script);
             return Ok(cmd);
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -424,7 +427,7 @@ fn build_host_command(
     }
     let _ = (plugin_path, allow_network);
     let mut cmd = Command::new(program);
-    cmd.args(args).arg("-u").arg(host_script);
+    cmd.args(args).args(["-B", "-u"]).arg(host_script);
     Ok(cmd)
 }
 
@@ -1335,6 +1338,13 @@ mod tests {
             classify_frame(json!({"type": "host_request", "id": 9})),
             Frame::Malformed(_)
         ));
+    }
+
+    #[test]
+    fn python_imports_leave_installed_files_unchanged() {
+        let command =
+            build_host_command(false, "python3", &[], Path::new("/tmp/h.py"), None, false).unwrap();
+        assert!(command.as_std().get_args().any(|arg| arg == "-B"));
     }
 
     #[test]

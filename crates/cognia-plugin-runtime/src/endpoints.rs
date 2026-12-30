@@ -666,6 +666,15 @@ pub(crate) fn forget_permission(
     permission: &str,
 ) -> Result<()> {
     let kind = match permission {
+        "network:fetch" | "cli:execute" => {
+            let kind = if permission == "network:fetch" {
+                "download"
+            } else {
+                "cli"
+            };
+            stop_plugin_calls(state, plugin_id, Some(kind));
+            return Ok(());
+        }
         PROGRAM_PERMISSION => "program",
         HTTP_PERMISSION => "http",
         MCP_PERMISSION => "mcp",
@@ -720,31 +729,47 @@ pub(crate) fn forget_plugin(state: &PluginRuntimeState, plugin_id: &str) -> Resu
 /// The plugin was disabled or unloaded: its calls end, its endpoints stay.
 pub(crate) fn release_plugin(state: &PluginRuntimeState, plugin_id: &str) {
     state.endpoint_declarations.write().remove(plugin_id);
+    release_plugin_actions(state, plugin_id);
+}
+
+pub(crate) fn release_plugin_actions(state: &PluginRuntimeState, plugin_id: &str) {
     state
         .endpoint_actions
         .lock()
         .retain(|_, action| action.plugin_id != plugin_id);
-    let prefix = call_key(plugin_id, "");
-    state.endpoint_calls.lock().retain(|key, slot| {
-        if !key.starts_with(&prefix) {
-            return true;
-        }
-        if let CallSlot::Running(stop) = std::mem::replace(slot, CallSlot::Stopped(Instant::now()))
-        {
-            let _ = stop.send(());
-        }
-        false
+    stop_plugin_calls(state, plugin_id, None);
+}
+
+fn stop_plugin_calls(state: &PluginRuntimeState, plugin_id: &str, kind: Option<&str>) {
+    stop_matching_calls(state, |owner, operation| {
+        owner == plugin_id && kind.is_none_or(|wanted| operation == wanted)
     });
+}
+
+fn stop_matching_calls(state: &PluginRuntimeState, matches: impl Fn(&str, &str) -> bool) {
+    state
+        .cancellable_calls
+        .lock()
+        .retain(|(owner, operation, _), slot| {
+            if let CallSlot::Stopped(at) = slot {
+                return at.elapsed() < EARLY_CANCEL_TTL;
+            }
+            if !matches(owner, operation) {
+                return true;
+            }
+            if let CallSlot::Running(_, stop) =
+                std::mem::replace(slot, CallSlot::Stopped(Instant::now()))
+            {
+                let _ = stop.send(());
+            }
+            false
+        });
 }
 
 /// The account was locked or changed: nothing that it confirmed goes on.
 pub(crate) fn release_actions(state: &PluginRuntimeState) {
     state.endpoint_actions.lock().clear();
-    for (_, slot) in state.endpoint_calls.lock().drain() {
-        if let CallSlot::Running(stop) = slot {
-            let _ = stop.send(());
-        }
-    }
+    stop_matching_calls(state, |_, _| true);
 }
 
 pub(crate) fn release_all(state: &PluginRuntimeState) {
@@ -1083,30 +1108,35 @@ fn allowed_risk(
 
 /// A running call that can be stopped, or a stop that came first.
 pub enum CallSlot {
-    Running(oneshot::Sender<()>),
+    Running(Arc<()>, oneshot::Sender<()>),
     Stopped(Instant),
 }
 
-/// Registers a call for its duration.
-struct RunningCall {
-    calls: Arc<Mutex<HashMap<String, CallSlot>>>,
-    key: String,
+type CallKey = (String, &'static str, String);
+pub(crate) type Calls = Arc<Mutex<HashMap<CallKey, CallSlot>>>;
+
+pub(crate) struct RunningCall {
+    calls: Calls,
+    key: CallKey,
+    registration: Arc<()>,
 }
 
 impl Drop for RunningCall {
     fn drop(&mut self) {
-        self.calls.lock().remove(&self.key);
+        let mut calls = self.calls.lock();
+        if matches!(
+            calls.get(&self.key),
+            Some(CallSlot::Running(registration, _)) if Arc::ptr_eq(registration, &self.registration)
+        ) {
+            calls.remove(&self.key);
+        }
     }
 }
 
-fn call_key(plugin_id: &str, call_id: &str) -> String {
-    format!("{plugin_id}\n{call_id}")
-}
-
-/// `None` when the call was stopped before it began.
-fn register_call(
+pub(crate) fn register_call(
     state: &PluginRuntimeState,
     plugin_id: &str,
+    kind: &'static str,
     payload: &Value,
 ) -> Option<(oneshot::Receiver<()>, RunningCall)> {
     let call_id = payload
@@ -1114,36 +1144,45 @@ fn register_call(
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let key = call_key(plugin_id, &call_id);
+    let key = (plugin_id.to_owned(), kind, call_id);
     let (stop, stopped) = oneshot::channel();
-    let mut calls = state.endpoint_calls.lock();
-    if matches!(calls.get(&key), Some(CallSlot::Stopped(_))) {
-        calls.remove(&key);
-        return None;
+    let mut calls = state.cancellable_calls.lock();
+    match calls.get(&key) {
+        Some(CallSlot::Running(..)) => return None,
+        Some(CallSlot::Stopped(at)) if at.elapsed() < EARLY_CANCEL_TTL => {
+            calls.remove(&key);
+            return None;
+        }
+        _ => {}
     }
-    calls.insert(key.clone(), CallSlot::Running(stop));
-    drop(calls);
+    let registration = Arc::new(());
+    calls.insert(key.clone(), CallSlot::Running(registration.clone(), stop));
     Some((
         stopped,
         RunningCall {
-            calls: state.endpoint_calls.clone(),
+            calls: state.cancellable_calls.clone(),
             key,
+            registration,
         },
     ))
 }
 
-fn stop_call(state: &PluginRuntimeState, plugin_id: &str, call_id: &str) {
-    let mut calls = state.endpoint_calls.lock();
+pub(crate) fn stop_call(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    kind: &'static str,
+    call_id: &str,
+) {
+    let mut calls = state.cancellable_calls.lock();
     calls.retain(|_, slot| match slot {
-        CallSlot::Running(_) => true,
+        CallSlot::Running(..) => true,
         CallSlot::Stopped(at) => at.elapsed() < EARLY_CANCEL_TTL,
     });
-    let slot = calls.insert(
-        call_key(plugin_id, call_id),
-        CallSlot::Stopped(Instant::now()),
-    );
-    if let Some(CallSlot::Running(stop)) = slot {
+    let key = (plugin_id.to_owned(), kind, call_id.to_owned());
+    if let Some(CallSlot::Running(_, stop)) = calls.remove(&key) {
         let _ = stop.send(());
+    } else {
+        calls.insert(key, CallSlot::Stopped(Instant::now()));
     }
 }
 
@@ -1232,7 +1271,12 @@ pub(crate) async fn handle(
             Ok(json!(endpoints))
         }
         "cancel" => {
-            stop_call(state, plugin_id, &payload_str(payload, "callId")?);
+            stop_call(
+                state,
+                plugin_id,
+                "endpoint",
+                &payload_str(payload, "callId")?,
+            );
             Ok(Value::Null)
         }
         "run" => run(state, plugin_id, payload).await,
@@ -1272,7 +1316,7 @@ async fn run(
     let Target::Program { entry_path } = grant.target else {
         return Err(wrong_kind("program"));
     };
-    let Some((stopped, _call)) = register_call(state, plugin_id, payload) else {
+    let Some((stopped, _call)) = register_call(state, plugin_id, "endpoint", payload) else {
         return Err(cancelled());
     };
     let (network_env, _proxy) = cognia_net::proxy_config::application::child_network_env_for(
@@ -1374,7 +1418,7 @@ async fn fetch(
             format!("{method} {} is not declared for this", url.path()),
         ));
     }
-    let Some((stopped, _call)) = register_call(state, plugin_id, payload) else {
+    let Some((stopped, _call)) = register_call(state, plugin_id, "endpoint", payload) else {
         return Err(cancelled());
     };
     let limit = timeout_of(payload);
@@ -1843,6 +1887,142 @@ mod tests {
         );
     }
 
+    #[test]
+    fn call_cancellation_is_scoped_to_plugin_and_operation() {
+        let tmp = TempDir::new().unwrap();
+        let state = state_with(&tmp, &[]);
+        let args = json!({ "callId": "shared" });
+        let (mut download, _download) = register_call(&state, PLUGIN, "download", &args).unwrap();
+        let (mut endpoint, _endpoint) = register_call(&state, PLUGIN, "endpoint", &args).unwrap();
+        let (mut other, _other) = register_call(&state, "other", "download", &args).unwrap();
+        stop_call(&state, PLUGIN, "download", "shared");
+        assert_eq!(download.try_recv(), Ok(()));
+        assert_eq!(
+            endpoint.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        release_plugin(&state, PLUGIN);
+        assert_eq!(endpoint.try_recv(), Ok(()));
+        assert_eq!(other.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        release_actions(&state);
+        assert_eq!(other.try_recv(), Ok(()));
+        assert!(state.cancellable_calls.lock().is_empty());
+    }
+
+    #[test]
+    fn status_updates_retire_only_the_previous_plugins_actions_and_calls() {
+        let tmp = TempDir::new().unwrap();
+        let state = state_with(&tmp, &[PROGRAM_PERMISSION]);
+        declare_one(&state, program_declaration());
+        let args = json!({ "callId": "shared" });
+        let (mut other, _other) = register_call(&state, "other", "cli", &args).unwrap();
+        for status in ["installed", "disabled", "error", "uninstalled"] {
+            let (mut cli, _cli) = register_call(&state, PLUGIN, "cli", &args).unwrap();
+            let (mut endpoint, _endpoint) =
+                register_call(&state, PLUGIN, "endpoint", &args).unwrap();
+            for live in ["loaded", "enabled"] {
+                crate::lifecycle::plugin_set_status_for_state(&state, PLUGIN.into(), live.into())
+                    .unwrap();
+                assert_eq!(cli.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+                assert_eq!(
+                    endpoint.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                );
+            }
+            crate::lifecycle::plugin_set_status_for_state(&state, PLUGIN.into(), status.into())
+                .unwrap();
+            assert_eq!(cli.try_recv(), Ok(()), "{status}");
+            assert_eq!(endpoint.try_recv(), Ok(()), "{status}");
+            assert_eq!(other.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+            assert!(state.endpoint_declarations.read().contains_key(PLUGIN));
+        }
+    }
+
+    #[test]
+    fn permission_revocation_stops_only_the_matching_calls() {
+        let tmp = TempDir::new().unwrap();
+        let state = state_with(&tmp, &["cli:execute", "network:fetch"]);
+        let args = json!({ "callId": "shared" });
+        let (mut cli, _cli) = register_call(&state, PLUGIN, "cli", &args).unwrap();
+        let (mut download, _download) = register_call(&state, PLUGIN, "download", &args).unwrap();
+        let (mut other, _other) = register_call(&state, "other", "cli", &args).unwrap();
+        crate::permissions::revoke_permission_for_state(
+            &state,
+            PLUGIN.into(),
+            "cli:execute".into(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(cli.try_recv(), Ok(()));
+        assert_eq!(
+            download.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        assert_eq!(other.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        crate::permissions::revoke_permission_for_state(
+            &state,
+            PLUGIN.into(),
+            "network:fetch".into(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(download.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn earlier_cancellations_survive_plugin_and_account_transitions() {
+        for boundary in ["disabled", "permission", "account"] {
+            let tmp = TempDir::new().unwrap();
+            let state = state_with(&tmp, &["cli:execute", "network:fetch"]);
+            let args = json!({ "callId": "in-transit" });
+            for kind in ["cli", "download", "endpoint"] {
+                stop_call(&state, PLUGIN, kind, "in-transit");
+            }
+            match boundary {
+                "disabled" => release_plugin_actions(&state, PLUGIN),
+                "permission" => {
+                    for permission in ["cli:execute", "network:fetch"] {
+                        crate::permissions::revoke_permission_for_state(
+                            &state,
+                            PLUGIN.into(),
+                            permission.into(),
+                            None,
+                        )
+                        .unwrap();
+                    }
+                }
+                _ => release_actions(&state),
+            }
+            for kind in ["cli", "download", "endpoint"] {
+                assert!(
+                    register_call(&state, PLUGIN, kind, &args).is_none(),
+                    "{boundary}: {kind}"
+                );
+                assert!(register_call(&state, "other", kind, &args).is_some());
+                assert!(register_call(&state, PLUGIN, kind, &json!({ "callId": "new" })).is_some());
+            }
+            assert!(state.cancellable_calls.lock().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_old_call_finishing_after_reload_cannot_discard_the_replacement() {
+        let tmp = TempDir::new().unwrap();
+        let state = state_with(&tmp, &[]);
+        let args = json!({ "callId": "reused" });
+        let (mut old, finishing) = register_call(&state, PLUGIN, "download", &args).unwrap();
+        release_plugin(&state, PLUGIN);
+        assert_eq!(old.try_recv(), Ok(()));
+        let (mut current, active) = register_call(&state, PLUGIN, "download", &args).unwrap();
+        drop(finishing);
+        assert_eq!(current.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        assert!(register_call(&state, PLUGIN, "download", &args).is_none());
+        stop_call(&state, PLUGIN, "download", "reused");
+        assert_eq!(current.try_recv(), Ok(()));
+        drop(active);
+        assert!(state.cancellable_calls.lock().is_empty());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_running_program_can_be_stopped_also_before_it_began() {
@@ -1858,7 +2038,7 @@ mod tests {
             let payload = json!({ "endpointId": added.id, "callId": "c1" });
             tokio::spawn(async move { call(&state, "run", payload).await })
         };
-        while state.endpoint_calls.lock().is_empty() {
+        while state.cancellable_calls.lock().is_empty() {
             assert!(!running.is_finished(), "the call did not run");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

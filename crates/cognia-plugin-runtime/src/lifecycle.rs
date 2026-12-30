@@ -1262,10 +1262,7 @@ pub async fn plugin_launch_js_for_state(
     on_frame_factory: Option<NodeFrameNotifierFactory>,
 ) -> Result<NodeLaunchResult> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
-    let grants = match state.permissions.read().get(&plugin_id).cloned() {
-        Some(grants) => grants,
-        None => crate::permissions::read_ledger(state, &plugin_id)?,
-    };
+    let grants = state.with_permission_grants(&plugin_id, <[PermissionGrant]>::to_vec)?;
     let generation = uuid::Uuid::new_v4();
     {
         let mut processes = state.node_plugin_processes.lock();
@@ -1792,34 +1789,43 @@ pub async fn plugin_install_for_state(
     // Gate: validate the manifest BEFORE touching disk so a rejected install
     // leaves no partial plugin directory behind.
     let version = validate_install_manifest(&plugin_id, &payload)?;
-    let install_path = state.plugin_dir(&plugin_id);
-    fs::create_dir_all(&install_path)?;
-    if let Some(manifest_json) = payload.manifest_json.as_ref() {
-        let manifest_path = install_path.join("manifest.json");
-        fs::write(&manifest_path, manifest_json.as_bytes())?;
-    }
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        let install_path = state.plugin_dir(&plugin_id);
+        let gate = crate::plugin_db::package_gate(&install_path);
+        let _commit = gate.maintenance.lock();
+        crate::marketplace::ensure_install_not_pending(&install_path)?;
+        fs::create_dir_all(&install_path)?;
+        if let Some(manifest_json) = payload.manifest_json.as_ref() {
+            let manifest_path = install_path.join("manifest.json");
+            fs::write(&manifest_path, manifest_json.as_bytes())?;
+        }
 
-    let snapshot = PluginRuntimeSnapshot {
-        plugin_id: plugin_id.clone(),
-        version,
-        status: "installed".into(),
-        last_error: None,
-        loaded_at: Some(Utc::now().to_rfc3339()),
-        install_path: install_path.to_string_lossy().into_owned(),
-    };
-    state.plugins.write().insert(
-        plugin_id,
-        PluginRecord {
-            snapshot: snapshot.clone(),
-            runtime_state: serde_json::Value::Null,
-        },
-    );
-    log::info!(
-        "plugin_install: id={} source={}",
-        snapshot.plugin_id,
-        source
-    );
-    Ok(snapshot)
+        crate::plugin_tree::record_installation_source(&install_path, &plugin_id, None)?;
+        let snapshot = PluginRuntimeSnapshot {
+            plugin_id: plugin_id.clone(),
+            version,
+            status: "installed".into(),
+            last_error: None,
+            loaded_at: Some(Utc::now().to_rfc3339()),
+            install_path: install_path.to_string_lossy().into_owned(),
+        };
+        state.plugins.write().insert(
+            plugin_id,
+            PluginRecord {
+                snapshot: snapshot.clone(),
+                runtime_state: serde_json::Value::Null,
+            },
+        );
+        log::info!(
+            "plugin_install: id={} source={}",
+            snapshot.plugin_id,
+            source
+        );
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|error| PluginError::Internal(format!("plugin install task failed: {error}")))?
 }
 
 #[cfg(feature = "tauri-host")]
@@ -1843,12 +1849,16 @@ pub async fn plugin_uninstall_for_state(
 ) -> Result<()> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
     stop_node_plugin_process(state, &plugin_id, None).await?;
-    state.cleanup_plugin_resources(&plugin_id);
     let install_path = state.plugin_dir(&plugin_id);
     let host_state_path = state.plugin_host_state_dir(&plugin_id);
-    let owner = plugin_id.clone();
+    let owner = plugin_id;
     let worker = state.clone();
     tokio::task::spawn_blocking(move || {
+        let gate = crate::plugin_db::package_gate(&install_path);
+        let _removal = gate.maintenance.lock();
+        crate::marketplace::ensure_install_not_pending(&install_path)?;
+        worker.cleanup_plugin_resources(&owner);
+        let _drained = gate.operations.lock();
         crate::api_bridge::clear_client_secrets(&owner)
             .and_then(|()| crate::api_bridge::clear_managed_ide_secrets(&worker, &owner))
             .map_err(|_| PluginError::Internal("plugin client secret cleanup failed".into()))?;
@@ -1875,14 +1885,13 @@ pub async fn plugin_uninstall_for_state(
             }
         }
         crate::endpoints::forget_plugin(&worker, &owner)?;
-        Result::<()>::Ok(())
+        worker.plugins.write().remove(&owner);
+        worker.permissions.write().remove(&owner);
+        worker.installed_manifest_cache.write().remove(&owner);
+        Ok(())
     })
     .await
-    .map_err(|error| PluginError::Internal(format!("plugin uninstall task failed: {error}")))??;
-    state.plugins.write().remove(&plugin_id);
-    state.permissions.write().remove(&plugin_id);
-    state.installed_manifest_cache.write().remove(&plugin_id);
-    Ok(())
+    .map_err(|error| PluginError::Internal(format!("plugin uninstall task failed: {error}")))?
 }
 
 #[cfg(feature = "tauri-host")]
@@ -1994,7 +2003,10 @@ pub fn plugin_set_status_with_schemes_for_state(
     match status.as_str() {
         "enabled" => {}
         "loaded" => state.end_db_transactions(&plugin_id),
-        _ => state.close_databases(&plugin_id),
+        _ => {
+            crate::endpoints::release_plugin_actions(state, &plugin_id);
+            state.close_databases(&plugin_id);
+        }
     }
     upsert_status(state, &plugin_id, &status)
 }
@@ -3306,7 +3318,7 @@ mod tests {
     async fn install_writes_manifest_and_uninstall_removes_dir() {
         let tmp = TempDir::new().unwrap();
         let state = make_state(&tmp);
-        let snap = plugin_install_inner(
+        let snap = plugin_install_for_state(
             &state,
             "demo".into(),
             "local".into(),
@@ -3334,12 +3346,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manifest_install_respects_pending_activation_and_replaces_seed_ownership() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        let id = "cognia-laya-guard";
+        let root = state.plugin_dir(id);
+        fs::create_dir_all(&root).unwrap();
+        let marker = root.join(crate::marketplace::INSTALL_TRANSACTION_FILE);
+        fs::write(&marker, b"pending").unwrap();
+        let manifest =
+            r#"{"id":"cognia-laya-guard","version":"2.0.0","type":"frontend","main":"index.js"}"#;
+        let install = || {
+            plugin_install_for_state(
+                &state,
+                id.into(),
+                "local".into(),
+                InstallPayload {
+                    manifest_json: Some(manifest.into()),
+                },
+            )
+        };
+        assert!(install()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("awaiting activation"));
+        assert!(!root.join("manifest.json").exists());
+        fs::remove_file(marker).unwrap();
+        install().await.unwrap();
+        assert_eq!(
+            fs::read(root.join(".cognia-bundled-seed")).unwrap(),
+            b"independent"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("manifest.json")).unwrap(),
+            manifest
+        );
+    }
+
+    #[tokio::test]
     async fn install_without_manifest_rejected() {
         let tmp = TempDir::new().unwrap();
         let state = make_state(&tmp);
         // A manifest-less install would create a phantom plugin dir; reject it
         // and leave no directory behind.
-        let err = plugin_install_inner(
+        let err = plugin_install_for_state(
             &state,
             "demo".into(),
             "local".into(),
@@ -3358,7 +3409,7 @@ mod tests {
     async fn install_manifest_id_mismatch_rejected() {
         let tmp = TempDir::new().unwrap();
         let state = make_state(&tmp);
-        let err = plugin_install_inner(
+        let err = plugin_install_for_state(
             &state,
             "expected".into(),
             "local".into(),
@@ -3379,7 +3430,7 @@ mod tests {
     async fn install_malformed_manifest_rejected() {
         let tmp = TempDir::new().unwrap();
         let state = make_state(&tmp);
-        let err = plugin_install_inner(
+        let err = plugin_install_for_state(
             &state,
             "demo".into(),
             "local".into(),
@@ -3396,7 +3447,7 @@ mod tests {
     async fn install_empty_version_rejected() {
         let tmp = TempDir::new().unwrap();
         let state = make_state(&tmp);
-        let err = plugin_install_inner(
+        let err = plugin_install_for_state(
             &state,
             "demo".into(),
             "local".into(),
@@ -3479,39 +3530,6 @@ mod tests {
     async fn plugin_unload_inner(state: &PluginRuntimeState, plugin_id: String) -> Result<()> {
         state.plugins.write().remove(&plugin_id);
         Ok(())
-    }
-    async fn plugin_install_inner(
-        state: &PluginRuntimeState,
-        plugin_id: String,
-        _source: String,
-        payload: InstallPayload,
-    ) -> Result<PluginRuntimeSnapshot> {
-        if plugin_id.trim().is_empty() {
-            return Err(PluginError::InvalidArgument("plugin_id is empty".into()));
-        }
-        // Mirror production: validate the manifest before any disk write.
-        let version = validate_install_manifest(&plugin_id, &payload)?;
-        let install_path = state.plugin_dir(&plugin_id);
-        fs::create_dir_all(&install_path)?;
-        if let Some(manifest_json) = payload.manifest_json.as_ref() {
-            fs::write(install_path.join("manifest.json"), manifest_json.as_bytes())?;
-        }
-        let snapshot = PluginRuntimeSnapshot {
-            plugin_id: plugin_id.clone(),
-            version,
-            status: "installed".into(),
-            last_error: None,
-            loaded_at: Some(Utc::now().to_rfc3339()),
-            install_path: install_path.to_string_lossy().into_owned(),
-        };
-        state.plugins.write().insert(
-            plugin_id,
-            PluginRecord {
-                snapshot: snapshot.clone(),
-                runtime_state: serde_json::Value::Null,
-            },
-        );
-        Ok(snapshot)
     }
     async fn plugin_set_state_inner(
         state: &PluginRuntimeState,

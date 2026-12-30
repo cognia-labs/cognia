@@ -40,6 +40,16 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(100);
 /// and against the package being replaced underneath it.
 static ADOPTION_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
+/// Check the destination without creating the folder or adopting package data.
+pub(crate) fn inspect_data_dir(state: &PluginRuntimeState, plugin_id: &str) -> Result<PathBuf> {
+    let owner = state.plugin_host_state_dir(plugin_id);
+    let target = owner.join(DATA_DIR);
+    if is_real_dir(&state.plugin_state_dir)? && is_real_dir(&owner)? {
+        is_real_dir(&target)?;
+    }
+    Ok(target)
+}
+
 /// The data folder of `ctx.fs` and `ctx.db`, created on first use.
 pub(crate) fn data_dir(state: &PluginRuntimeState, plugin_id: &str) -> Result<PathBuf> {
     ensure_dir(state, plugin_id, DATA_DIR)
@@ -359,6 +369,21 @@ mod tests {
         fs::write(package.join("plugin.json"), manifest).unwrap();
         fs::write(package.join("data/notes/today.txt"), b"mine").unwrap();
         package
+    }
+
+    #[test]
+    fn inspecting_a_destination_does_not_adopt_legacy_data() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        seed_package(&state, r#"{"type":"frontend"}"#);
+        let destination = inspect_data_dir(&state, "demo").unwrap();
+        assert!(!destination.exists());
+        assert_eq!(destination, data_dir(&state, "demo").unwrap());
+        assert_eq!(
+            fs::read(destination.join("notes/today.txt")).unwrap(),
+            b"mine"
+        );
+        assert_eq!(destination, inspect_data_dir(&state, "demo").unwrap());
     }
 
     /// Rows are only in the WAL: the connection is still open.

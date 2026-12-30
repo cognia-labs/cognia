@@ -64,7 +64,13 @@ pub struct ExportedPluginTree {
     pub total_bytes: u64,
 }
 
-fn collect(dir: &Path, limits: TreeLimits, out: &mut Vec<PathBuf>, total: &mut u64) -> Result<()> {
+fn collect(
+    dir: &Path,
+    installed_root: bool,
+    limits: TreeLimits,
+    out: &mut Vec<PathBuf>,
+    total: &mut u64,
+) -> Result<()> {
     let mut entries = std::fs::read_dir(dir)?
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(PluginError::from)?;
@@ -82,8 +88,11 @@ fn collect(dir: &Path, limits: TreeLimits, out: &mut Vec<PathBuf>, total: &mut u
             {
                 continue;
             }
-            collect(&path, limits, out, total)?;
+            collect(&path, false, limits, out, total)?;
         } else if file_type.is_file() {
+            if installed_root && entry.file_name() == std::ffi::OsStr::new(SEED_RECEIPT) {
+                continue;
+            }
             *total += entry.metadata()?.len();
             out.push(path);
             if out.len() > limits.files {
@@ -127,7 +136,7 @@ fn read_plugin_tree_within(
     let root = plugin_dir.canonicalize()?;
     let mut paths = Vec::new();
     let mut total = 0u64;
-    collect(&root, limits, &mut paths, &mut total)?;
+    collect(&root, true, limits, &mut paths, &mut total)?;
     if !paths.iter().any(|path| path == &root.join("plugin.json")) {
         return Err(PluginError::Internal(format!(
             "plugin {plugin_id} has no plugin.json at its root"
@@ -406,10 +415,35 @@ pub struct ExpectedPluginFile {
 /// resized or altered regular file. Symbolic links and `.git` are outside the
 /// installable tree here as they are for export.
 pub fn verify_plugin_tree_inventory(dir: &Path, expected: &[ExpectedPluginFile]) -> Result<()> {
+    tree_inventory(dir, Some(expected), false).map(drop)
+}
+
+const SEED_RECEIPT: &str = ".cognia-bundled-seed";
+
+// Frozen migration data from bundled-plugins.generated.json through 12e5833fe8.
+// Each inventory maps to the source revision for its exact paths and file hashes.
+static LEGACY_SEEDS: std::sync::LazyLock<
+    std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("legacy-seed-inventories.json"))
+        .expect("invalid legacy bundled inventory")
+});
+
+#[derive(Clone, Copy)]
+pub(crate) struct BundleSeed<'a> {
+    pub files: &'a [ExpectedPluginFile],
+    pub previous_version: Option<&'a str>,
+}
+
+fn tree_inventory(
+    dir: &Path,
+    expected: Option<&[ExpectedPluginFile]>,
+    installed: bool,
+) -> Result<String> {
     use sha2::{Digest, Sha256};
 
     let mut wanted = std::collections::BTreeMap::new();
-    for file in expected {
+    for file in expected.unwrap_or_default() {
         if wanted.insert(file.path.replace('\\', "/"), file).is_some() {
             return Err(PluginError::Internal(format!(
                 "the expected plugin inventory lists {:?} twice",
@@ -420,7 +454,15 @@ pub fn verify_plugin_tree_inventory(dir: &Path, expected: &[ExpectedPluginFile])
     let root = dir.canonicalize()?;
     let mut paths = Vec::new();
     let mut total = 0u64;
-    collect(&root, COGPACK_TREE_LIMITS, &mut paths, &mut total)?;
+    collect(
+        &root,
+        installed,
+        COGPACK_TREE_LIMITS,
+        &mut paths,
+        &mut total,
+    )?;
+    let mut files = std::collections::BTreeMap::new();
+    let mut remaining = COGPACK_TREE_LIMITS.bytes;
     for path in paths {
         let relative = path
             .strip_prefix(&root)
@@ -429,26 +471,106 @@ pub fn verify_plugin_tree_inventory(dir: &Path, expected: &[ExpectedPluginFile])
             .map(|component| component.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/");
-        let Some(entry) = wanted.remove(&relative) else {
-            return Err(PluginError::Internal(format!(
-                "plugin tree carries {relative}, which its inventory does not list"
-            )));
-        };
-        let bytes = std::fs::read(&path)?;
-        if bytes.len() as u64 != entry.bytes
-            || !hex::encode(Sha256::digest(&bytes)).eq_ignore_ascii_case(&entry.sha256)
-        {
-            return Err(PluginError::Internal(format!(
-                "{relative} does not match the size and sha256 its inventory records"
-            )));
+        let bytes = read_regular_file(&path, remaining)?;
+        remaining -= bytes.len() as u64;
+        let sha256 = hex::encode(Sha256::digest(&bytes));
+        if expected.is_some() {
+            let Some(entry) = wanted.remove(&relative) else {
+                return Err(PluginError::Internal(format!(
+                    "plugin tree carries {relative}, which its inventory does not list"
+                )));
+            };
+            if bytes.len() as u64 != entry.bytes || !sha256.eq_ignore_ascii_case(&entry.sha256) {
+                return Err(PluginError::Internal(format!(
+                    "{relative} does not match the size and sha256 its inventory records"
+                )));
+            }
         }
+        files.insert(relative, sha256);
     }
     if let Some(missing) = wanted.keys().next() {
         return Err(PluginError::Internal(format!(
             "plugin tree is missing {missing}, which its inventory lists"
         )));
     }
+    let mut fingerprint = Sha256::new();
+    for (path, hash) in files {
+        fingerprint.update(path);
+        fingerprint.update([0]);
+        fingerprint.update(hash);
+        fingerprint.update(b"\n");
+    }
+    Ok(hex::encode(fingerprint.finalize()))
+}
+
+pub(crate) fn bundled_installation_matches(
+    dir: &Path,
+    plugin_id: &str,
+    expected: Option<&[ExpectedPluginFile]>,
+) -> Result<bool> {
+    let marker = dir.join(SEED_RECEIPT);
+    if marker.try_exists()? {
+        let receipt = read_regular_file(&marker, 64)?;
+        if receipt == b"independent" {
+            return Ok(false);
+        }
+        let inventory = tree_inventory(dir, expected, true)?;
+        if receipt != inventory.as_bytes() {
+            return Err(PluginError::InvalidArgument(format!(
+                "installed {plugin_id} changed since its bundled installation"
+            )));
+        }
+        return Ok(true);
+    }
+    let Some(legacy) = LEGACY_SEEDS.get(plugin_id) else {
+        return Ok(false);
+    };
+    Ok(legacy.contains_key(&tree_inventory(dir, expected, true)?))
+}
+
+// This marker travels with the promoted directory and with its rollback.
+// A same-byte "Load unpacked" must not be reclaimed as a legacy bundled copy.
+pub(crate) fn record_installation_source(
+    staged: &Path,
+    plugin_id: &str,
+    seed: Option<BundleSeed<'_>>,
+) -> Result<()> {
+    let marker = staged.join(SEED_RECEIPT);
+    match std::fs::remove_file(&marker) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        result => result?,
+    }
+    if let Some(seed) = seed {
+        let fingerprint = tree_inventory(staged, Some(seed.files), false)?;
+        std::fs::write(marker, fingerprint)?;
+    } else if LEGACY_SEEDS.contains_key(plugin_id) {
+        std::fs::write(marker, b"independent")?;
+    }
     Ok(())
+}
+
+pub async fn verify_installed_inventory(
+    state: &PluginRuntimeState,
+    plugin_id: String,
+    expected_files: Option<Vec<ExpectedPluginFile>>,
+) -> Result<bool> {
+    crate::validate_plugin_id_path_component(&plugin_id)?;
+    let plugin_dir = state.plugin_dir(&plugin_id);
+    tokio::task::spawn_blocking(move || {
+        bundled_installation_matches(&plugin_dir, &plugin_id, expected_files.as_deref())
+    })
+    .await
+    .map_err(|error| PluginError::Internal(format!("inventory check failed: {error}")))?
+}
+
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
+pub async fn plugin_verify_installed_inventory(
+    state: State<'_, PluginRuntimeState>,
+    plugin_id: String,
+    expected_files: Option<Vec<ExpectedPluginFile>>,
+) -> Result<bool> {
+    verify_installed_inventory(state.inner(), plugin_id, expected_files).await
 }
 
 /// Host-neutral entry point: the plugin id names the directory, never a path.
@@ -524,6 +646,119 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn bundled_upgrades_only_replace_the_unmodified_seeded_tree() {
+        use crate::local_package::{install_from_directory_blocking, DirectoryExpectation};
+
+        for replacement in [
+            "none",
+            "edited",
+            "unpacked",
+            "same-bytes",
+            "appeared",
+            "removed",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let state = PluginRuntimeState::new(root.path().join("installed"));
+            let source = root.path().join("source");
+            std::fs::create_dir(&source).unwrap();
+            let install = |version: &str, content: &str, bundled: bool| {
+                let manifest = serde_json::json!({
+                    "id": "sample", "version": version, "type": "frontend", "main": "index.js",
+                });
+                std::fs::write(source.join("plugin.json"), manifest.to_string()).unwrap();
+                std::fs::write(source.join("index.js"), content).unwrap();
+                let files = inventory_of(&source);
+                install_from_directory_blocking(
+                    &state,
+                    source.to_str().unwrap(),
+                    DirectoryExpectation {
+                        plugin_id: Some("sample"),
+                        manifest: None,
+                        files: bundled.then_some(files.as_slice()),
+                        installed_version: (bundled && version == "2.0.0").then_some("1.0.0"),
+                    },
+                    &Default::default(),
+                    false,
+                )
+            };
+            install("1.0.0", "old", true).unwrap();
+            let live = state.plugin_dir("sample").join("index.js");
+            match replacement {
+                "appeared" => {
+                    assert!(install("1.0.0", "unexpected", true).is_err());
+                    assert_eq!(std::fs::read_to_string(live).unwrap(), "old");
+                    continue;
+                }
+                "removed" => {
+                    std::fs::remove_dir_all(state.plugin_dir("sample")).unwrap();
+                    assert!(install("2.0.0", "updated", true).is_err());
+                    assert!(!live.exists());
+                    continue;
+                }
+                "edited" => std::fs::write(&live, "edited").unwrap(),
+                "unpacked" => {
+                    install("1.0.0", "independent", false).unwrap();
+                }
+                "same-bytes" => {
+                    install("1.0.0", "old", false).unwrap();
+                }
+                _ => {}
+            }
+            let before = std::fs::read_to_string(&live).unwrap();
+            let upgrade = install("2.0.0", "updated", true);
+            if replacement == "none" {
+                upgrade.unwrap();
+                assert_eq!(std::fs::read_to_string(live).unwrap(), "updated");
+            } else {
+                assert!(upgrade.is_err(), "{replacement} was overwritten");
+                assert_eq!(std::fs::read_to_string(live).unwrap(), before);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rechecks_the_installed_package_against_the_shipped_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = PluginRuntimeState::new(temp.path().to_owned());
+        let installed = state.plugin_dir("sample");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::write(installed.join("plugin.json"), br#"{"id":"sample"}"#).unwrap();
+        std::fs::write(installed.join("main.py"), b"pass").unwrap();
+        let expected = inventory_of(&installed);
+        record_installation_source(
+            &installed,
+            "sample",
+            Some(BundleSeed {
+                files: &expected,
+                previous_version: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(inventory_of(&installed), expected);
+        assert!(
+            verify_installed_inventory(&state, "sample".into(), Some(expected.clone()))
+                .await
+                .unwrap()
+        );
+        std::fs::write(installed.join("main.py"), b"edit").unwrap();
+        assert!(
+            verify_installed_inventory(&state, "sample".into(), Some(expected))
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn legacy_seed_fingerprints_use_sorted_portable_paths_and_file_hashes() {
+        let dir = tree();
+        assert_eq!(
+            tree_inventory(dir.path(), None, true).unwrap(),
+            "8a303f6a2ff8b4e84e9361d78bca9f268b75a4454b1addf0721d5db001474678"
+        );
+        assert!(!bundled_installation_matches(dir.path(), "cognia-office", None).unwrap());
     }
 
     #[test]
@@ -662,6 +897,39 @@ mod tests {
         files: 3,
         bytes: 16,
     };
+
+    #[test]
+    fn installed_receipt_is_excluded_before_accounting_at_the_tree_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("plugin.json"), b"{}").unwrap();
+        std::fs::write(root.join("index.js"), b"hello").unwrap();
+        std::fs::create_dir(root.join("dist")).unwrap();
+        let nested = root.join("dist").join(SEED_RECEIPT);
+        std::fs::write(&nested, b"123456789").unwrap();
+        let expected = inventory_of(root);
+        let export = read_plugin_tree_within("x", root, SMALL).unwrap();
+        assert_eq!(export.files.len(), SMALL.files);
+        assert_eq!(export.total_bytes, SMALL.bytes);
+        record_installation_source(
+            root,
+            "x",
+            Some(BundleSeed {
+                files: &expected,
+                previous_version: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(read_plugin_tree_within("x", root, SMALL).unwrap(), export);
+        assert!(bundled_installation_matches(root, "x", Some(&expected)).unwrap());
+        assert!(verify_plugin_tree_inventory(root, &expected).is_err());
+
+        std::fs::write(&nested, b"1234567890").unwrap();
+        assert!(read_plugin_tree_within("x", root, SMALL).is_err());
+        std::fs::write(&nested, b"").unwrap();
+        std::fs::write(root.join("extra"), b"").unwrap();
+        assert!(read_plugin_tree_within("x", root, SMALL).is_err());
+    }
 
     #[test]
     fn enforces_the_file_count_and_size_limits_both_ways() {

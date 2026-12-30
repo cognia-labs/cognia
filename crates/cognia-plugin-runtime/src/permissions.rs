@@ -165,6 +165,7 @@ fn write_ledger(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn read_ledger(
     state: &PluginRuntimeState,
     plugin_id: &str,
@@ -172,7 +173,7 @@ pub(crate) fn read_ledger(
     read_ledger_for_account(state, plugin_id, &state.active_account_id()?)
 }
 
-fn read_ledger_for_account(
+pub(crate) fn read_ledger_for_account(
     state: &PluginRuntimeState,
     plugin_id: &str,
     local_account_id: &str,
@@ -339,18 +340,7 @@ pub fn list_permissions_for_state(
     plugin_id: String,
 ) -> Result<Vec<PermissionGrant>> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
-    if let Some(grants) = state.permissions.read().get(&plugin_id) {
-        return Ok(grants.clone());
-    }
-    // Fall back to disk on cold-start.
-    let from_disk = read_ledger(state, &plugin_id)?;
-    if !from_disk.is_empty() {
-        state
-            .permissions
-            .write()
-            .insert(plugin_id, from_disk.clone());
-    }
-    Ok(from_disk)
+    state.with_permission_grants(&plugin_id, <[PermissionGrant]>::to_vec)
 }
 
 #[cfg(feature = "tauri-host")]

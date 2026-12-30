@@ -1,12 +1,7 @@
 //! Plugin marketplace Tauri commands.
 //!
-//! Phase-1 implementations are intentionally network-light: `plugin_get_directory`
-//! returns the install root; `plugin_invalidate_cache` clears the
-//! marketplace cache directory; `plugin_marketplace_versions` and
-//! `plugin_download_version` accept a `cache_only: Option<bool>` flag and
-//! return a stub reply when network access is unavailable. Real registry
-//! integration lands in a follow-up — the contract here is "command
-//! exists so TS no longer silent-fails on desktop."
+//! Verified archives are unpacked into the install transaction. Explicit cache
+//! invalidation still removes archives left by earlier releases.
 
 // Without `tauri-host` the commands compile out (ADR-0196), leaving imports
 // and helpers only they use; the feature build still lints all of them.
@@ -111,9 +106,6 @@ pub fn discard_supplied_receipt(plugin_root: &Path) -> std::io::Result<()> {
     }
 }
 
-// Serializes the short canonical-directory swap and its ownership bookkeeping.
-// Extraction and staging run outside this lock.
-pub(crate) static INSTALL_COMMIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(crate) const INSTALL_TRANSACTION_FILE: &str = ".cognia-install-transaction";
 
 pub(crate) fn ensure_install_not_pending(plugin_dir: &Path) -> Result<()> {
@@ -200,10 +192,19 @@ pub fn install_local_tree_for_state(
     source: &Path,
     manifest: &serde_json::Value,
 ) -> Result<DownloadPayload> {
+    install_local_tree(state, source, manifest, None)
+}
+
+pub(crate) fn install_local_tree(
+    state: &PluginRuntimeState,
+    source: &Path,
+    manifest: &serde_json::Value,
+    seed: Option<crate::plugin_tree::BundleSeed<'_>>,
+) -> Result<DownloadPayload> {
     let transaction_id = stage_local_tree_for_state(state, source, manifest)?.transaction_id;
     let plugin_id = manifest["id"].as_str().unwrap(); // validated by stage_tree_install
     let result = (|| {
-        let installed = commit_staged_update_for_state(state, plugin_id, &transaction_id)?;
+        let installed = commit_staged_update(state, plugin_id, &transaction_id, seed)?;
         finalize_staged_update_for_state(state, plugin_id, &transaction_id)?;
         Ok(installed)
     })();
@@ -486,13 +487,12 @@ fn parse_marketplace_versions(value: &serde_json::Value) -> Vec<MarketplaceVersi
 pub async fn plugin_marketplace_versions(
     plugin_id: String,
     registry_url: Option<String>,
-    #[allow(unused_variables)] cache_only: Option<bool>,
+    cache_only: Option<bool>,
 ) -> Result<Vec<MarketplaceVersion>> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
     let base = registry_url.unwrap_or_default();
     let base = base.trim().trim_end_matches('/');
-    // No registry configured → empty list (the TS UI shows "No versions").
-    if base.is_empty() {
+    if cache_only == Some(true) || base.is_empty() {
         return Ok(Vec::new());
     }
     let url = format!("{base}/plugins/{plugin_id}/versions");
@@ -762,10 +762,10 @@ pub(crate) fn install_archive_into_plugin_dir(
     let (plugin_id, _) =
         prepare_archive_package(expected_plugin_id, version, bytes, integrity, &prepared)?;
 
+    crate::plugin_tree::record_installation_source(&prepared, &plugin_id, None)?;
     let plugin_dir = state.plugin_dir(&plugin_id);
-    let _guard = INSTALL_COMMIT_LOCK
-        .lock()
-        .map_err(|_| PluginError::Internal("install commit lock poisoned".into()))?;
+    let gate = crate::plugin_db::package_gate(&plugin_dir);
+    let _commit = gate.maintenance.lock();
     ensure_install_not_pending(&plugin_dir)?;
     let previous = transaction.path().join("previous");
     crate::plugin_data::preserve_package_data(&state.plugin_state_dir, &plugin_dir)?;
@@ -918,9 +918,17 @@ pub fn commit_staged_update_for_state(
     plugin_id: &str,
     transaction_id: &str,
 ) -> Result<DownloadPayload> {
-    let _guard = INSTALL_COMMIT_LOCK
-        .lock()
-        .map_err(|_| PluginError::Internal("install commit lock poisoned".into()))?;
+    commit_staged_update(state, plugin_id, transaction_id, None)
+}
+
+fn commit_staged_update(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    transaction_id: &str,
+    seed: Option<crate::plugin_tree::BundleSeed<'_>>,
+) -> Result<DownloadPayload> {
+    let gate = crate::plugin_db::storage_gate(state, plugin_id);
+    let _commit = gate.maintenance.lock();
     let transaction_dir = update_transaction_dir(state, plugin_id, transaction_id)?;
     let metadata: StagedUpdateMetadata =
         serde_json::from_slice(&fs::read(transaction_dir.join("transaction.json"))?)?;
@@ -940,6 +948,25 @@ pub fn commit_staged_update_for_state(
             "update transaction was already committed".into(),
         ));
     }
+    if let Some(seed) = seed {
+        let owned = match seed.previous_version {
+            Some(version) => {
+                installed_package_matches(&plugin_dir, plugin_id, version)?
+                    && crate::plugin_tree::bundled_installation_matches(
+                        &plugin_dir,
+                        plugin_id,
+                        None,
+                    )?
+            }
+            None => !plugin_dir.try_exists()?,
+        };
+        if !owned {
+            return Err(PluginError::InvalidArgument(format!(
+                "bundled installation target changed for {plugin_id}"
+            )));
+        }
+    }
+    crate::plugin_tree::record_installation_source(&staged_path, plugin_id, seed)?;
     crate::plugin_data::preserve_package_data(&state.plugin_state_dir, &plugin_dir)?;
     fs::write(staged_path.join(INSTALL_TRANSACTION_FILE), transaction_id)?;
     fs::write(transaction_dir.join("ownership-required"), b"1")?;
@@ -992,9 +1019,8 @@ pub fn discard_staged_update_for_state(
     plugin_id: &str,
     transaction_id: &str,
 ) -> Result<()> {
-    let _guard = INSTALL_COMMIT_LOCK
-        .lock()
-        .map_err(|_| PluginError::Internal("install commit lock poisoned".into()))?;
+    let gate = crate::plugin_db::storage_gate(state, plugin_id);
+    let _commit = gate.maintenance.lock();
     let transaction_dir = update_transaction_dir(state, plugin_id, transaction_id)?;
     if transaction_dir.exists() {
         recover_update_transaction(state, plugin_id, transaction_id)?;
@@ -1007,9 +1033,8 @@ pub fn finalize_staged_update_for_state(
     plugin_id: &str,
     transaction_id: &str,
 ) -> Result<()> {
-    let _guard = INSTALL_COMMIT_LOCK
-        .lock()
-        .map_err(|_| PluginError::Internal("install commit lock poisoned".into()))?;
+    let gate = crate::plugin_db::storage_gate(state, plugin_id);
+    let _commit = gate.maintenance.lock();
     let transaction_dir = update_transaction_dir(state, plugin_id, transaction_id)?;
     if !transaction_dir.join("committed").exists() {
         return Err(PluginError::InvalidArgument(
@@ -1050,9 +1075,8 @@ pub async fn plugin_download_version(
     public_key_hex: Option<String>,
     require_signature: Option<bool>,
 ) -> Result<DownloadPayload> {
-    let (bytes, integrity) = download_verified_archive(
+    let (bytes, integrity) = download_archive(
         &plugin_id,
-        &version,
         &download_url,
         checksum,
         signature_hex,
@@ -1060,15 +1084,14 @@ pub async fn plugin_download_version(
         require_signature,
     )
     .await?;
-    let cache = cache_dir(&state);
-    let _ = fs::create_dir_all(&cache);
-    let _ = fs::write(cache.join(format!("{plugin_id}-{version}.tar.gz")), &bytes);
-    install_archive_into_plugin_dir(state.inner(), &plugin_id, &version, &bytes, &integrity)
+    package_io(state.inner(), move |runtime| {
+        install_archive_into_plugin_dir(runtime, &plugin_id, &version, &bytes, &integrity)
+    })
+    .await
 }
 
-async fn download_verified_archive(
+async fn download_archive(
     plugin_id: &str,
-    version: &str,
     download_url: &str,
     checksum: Option<String>,
     signature_hex: Option<String>,
@@ -1102,9 +1125,6 @@ async fn download_verified_archive(
         public_key_hex: public_key_hex.filter(|s| !s.trim().is_empty()),
         require_signature: require_signature.unwrap_or(false),
     };
-    // Validate the raw bytes BEFORE caching or unpacking — a tampered archive
-    // must not be written anywhere on disk.
-    verify_download_integrity(plugin_id, version, &bytes, &integrity)?;
     Ok((bytes, integrity))
 }
 
@@ -1145,9 +1165,8 @@ pub async fn plugin_stage_version_for_state(
     public_key_hex: Option<String>,
     require_signature: Option<bool>,
 ) -> Result<StagedDownloadPayload> {
-    let (bytes, integrity) = download_verified_archive(
+    let (bytes, integrity) = download_archive(
         &plugin_id,
-        &version,
         &download_url,
         checksum,
         signature_hex,
@@ -1155,10 +1174,37 @@ pub async fn plugin_stage_version_for_state(
         require_signature,
     )
     .await?;
-    let cache = cache_dir(state);
-    let _ = fs::create_dir_all(&cache);
-    let _ = fs::write(cache.join(format!("{plugin_id}-{version}.tar.gz")), &bytes);
-    stage_archive_update_for_state(state, &plugin_id, &version, &bytes, &integrity)
+    package_io(state, move |runtime| {
+        stage_archive_update_for_state(runtime, &plugin_id, &version, &bytes, &integrity)
+    })
+    .await
+}
+
+async fn package_io<T: Send + 'static>(
+    state: &PluginRuntimeState,
+    action: impl FnOnce(&PluginRuntimeState) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || action(&state))
+        .await
+        .map_err(|error| PluginError::Internal(format!("plugin package worker failed: {error}")))?
+}
+
+pub async fn plugin_commit_staged_update_for_state(
+    state: &PluginRuntimeState,
+    plugin_id: String,
+    transaction_id: String,
+    expected_version: String,
+) -> Result<DownloadPayload> {
+    package_io(state, move |runtime| {
+        commit_reviewed_staged_update_for_state(
+            runtime,
+            &plugin_id,
+            &transaction_id,
+            &expected_version,
+        )
+    })
+    .await
 }
 
 #[cfg(feature = "tauri-host")]
@@ -1169,12 +1215,24 @@ pub async fn plugin_commit_staged_update(
     transaction_id: String,
     expected_version: String,
 ) -> Result<DownloadPayload> {
-    commit_reviewed_staged_update_for_state(
+    plugin_commit_staged_update_for_state(
         state.inner(),
-        &plugin_id,
-        &transaction_id,
-        &expected_version,
+        plugin_id,
+        transaction_id,
+        expected_version,
     )
+    .await
+}
+
+pub async fn plugin_discard_staged_update_for_state(
+    state: &PluginRuntimeState,
+    plugin_id: String,
+    transaction_id: String,
+) -> Result<()> {
+    package_io(state, move |runtime| {
+        discard_staged_update_for_state(runtime, &plugin_id, &transaction_id)
+    })
+    .await
 }
 
 #[cfg(feature = "tauri-host")]
@@ -1184,7 +1242,18 @@ pub async fn plugin_discard_staged_update(
     plugin_id: String,
     transaction_id: String,
 ) -> Result<()> {
-    discard_staged_update_for_state(state.inner(), &plugin_id, &transaction_id)
+    plugin_discard_staged_update_for_state(state.inner(), plugin_id, transaction_id).await
+}
+
+pub async fn plugin_finalize_staged_update_for_state(
+    state: &PluginRuntimeState,
+    plugin_id: String,
+    transaction_id: String,
+) -> Result<()> {
+    package_io(state, move |runtime| {
+        finalize_staged_update_for_state(runtime, &plugin_id, &transaction_id)
+    })
+    .await
 }
 
 #[cfg(feature = "tauri-host")]
@@ -1194,7 +1263,7 @@ pub async fn plugin_finalize_staged_update(
     plugin_id: String,
     transaction_id: String,
 ) -> Result<()> {
-    finalize_staged_update_for_state(state.inner(), &plugin_id, &transaction_id)
+    plugin_finalize_staged_update_for_state(state.inner(), plugin_id, transaction_id).await
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1210,15 +1279,23 @@ pub async fn plugin_invalidate_cache(
     state: State<'_, PluginRuntimeState>,
     args: Option<InvalidateCacheArgs>,
 ) -> Result<()> {
-    let cache = cache_dir(&state);
-    if cache.exists() {
-        fs::remove_dir_all(&cache)?;
-    }
+    invalidate_marketplace_cache(state.inner()).await?;
     log::debug!(
         "plugin_invalidate_cache: scope={:?}",
         args.and_then(|a| a.scope)
     );
     Ok(())
+}
+
+async fn invalidate_marketplace_cache(state: &PluginRuntimeState) -> Result<()> {
+    package_io(state, |runtime| {
+        match fs::remove_dir_all(cache_dir(runtime)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -1559,6 +1636,48 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_pending_commit_yields_to_other_plugin_commands() {
+        let root = TempDir::new().unwrap();
+        let state = make_state(&root);
+        let id = "demo.market";
+        let new = stage_test_tree(&state, b"new");
+        let gate = crate::plugin_db::storage_gate(&state, id);
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let busy = tokio::task::spawn_blocking(move || {
+            let _held = gate.maintenance.lock();
+            started.send(()).unwrap();
+            resume.recv_timeout(std::time::Duration::from_secs(3))
+        });
+        ready.await.unwrap();
+        let commit =
+            plugin_commit_staged_update_for_state(&state, id.into(), new.clone(), "1.0.0".into());
+        tokio::pin!(commit);
+        tokio::select! {
+            biased;
+            result = &mut commit => panic!("commit blocked the executor: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(!crate::plugin_db::storage_gate(&state, "other")
+            .maintenance
+            .is_locked());
+        release.send(()).unwrap();
+        busy.await.unwrap().unwrap();
+        assert_eq!(commit.await.unwrap().version, "1.0.0");
+        plugin_finalize_staged_update_for_state(&state, id.into(), new)
+            .await
+            .unwrap();
+        let discarded = stage_test_tree(&state, b"discarded");
+        plugin_discard_staged_update_for_state(&state, id.into(), discarded)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(state.plugin_dir(id).join("index.js")).unwrap(),
+            b"new"
+        );
+    }
+
     #[test]
     fn a_reviewed_commit_refuses_a_transaction_staged_at_another_version() {
         let root = TempDir::new().unwrap();
@@ -1632,6 +1751,30 @@ mod tests {
         assert!(!state.plugin_dir("demo.market").exists());
     }
 
+    #[tokio::test]
+    async fn uninstall_waits_for_the_active_install_decision() {
+        let root = TempDir::new().unwrap();
+        let state = make_state(&root);
+        let id = "demo.market";
+        let staged = stage_test_tree(&state, b"current");
+        commit_staged_update_for_state(&state, id, &staged).unwrap();
+        let host = state.plugin_host_state_dir(id);
+        fs::create_dir_all(&host).unwrap();
+        fs::write(host.join("settings"), b"keep").unwrap();
+        let removal = crate::lifecycle::plugin_uninstall_for_state(&state, id.into(), true).await;
+        assert!(removal
+            .unwrap_err()
+            .to_string()
+            .contains("awaiting activation"));
+        assert_eq!(fs::read(host.join("settings")).unwrap(), b"keep");
+        finalize_staged_update_for_state(&state, id, &staged).unwrap();
+        crate::lifecycle::plugin_uninstall_for_state(&state, id.into(), true)
+            .await
+            .unwrap();
+        assert!(!state.plugin_dir(id).exists());
+        assert!(!host.exists());
+    }
+
     #[test]
     fn pending_activation_blocks_another_commit_and_stale_same_version_rollback() {
         let root = TempDir::new().unwrap();
@@ -1687,17 +1830,20 @@ mod tests {
         assert!(!transaction_dir.exists());
     }
 
-    #[test]
-    fn invalidate_cache_removes_dir_when_present() {
+    #[tokio::test]
+    async fn invalidate_cache_removes_dir_when_present() {
         let tmp = TempDir::new().unwrap();
         let state = make_state(&tmp);
         let cache = cache_dir(&state);
         fs::create_dir_all(&cache).unwrap();
         fs::write(cache.join("x"), b"y").unwrap();
         assert!(cache.exists());
-        // Inline invalidate logic.
-        fs::remove_dir_all(&cache).unwrap();
+        let installed = state.plugin_dir("demo.market");
+        fs::create_dir_all(&installed).unwrap();
+        invalidate_marketplace_cache(&state).await.unwrap();
         assert!(!cache.exists());
+        invalidate_marketplace_cache(&state).await.unwrap();
+        assert!(installed.is_dir());
     }
 
     fn make_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
@@ -1720,6 +1866,107 @@ mod tests {
         let mut gz = GzEncoder::new(Vec::new(), Compression::default());
         gz.write_all(&tar_bytes).unwrap();
         gz.finish().unwrap()
+    }
+
+    #[tokio::test]
+    async fn marketplace_cache_only_does_not_contact_the_registry() {
+        crate::api_bridge::tests::init_proxy();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let registry = format!("http://{}", listener.local_addr().unwrap());
+        let query = plugin_marketplace_versions("demo.market".into(), Some(registry), Some(true));
+        tokio::select! {
+            versions = query => assert!(versions.unwrap().is_empty()),
+            _ = listener.accept() => panic!("cache-only lookup opened a registry connection"),
+        }
+    }
+
+    #[tokio::test]
+    async fn marketplace_stages_only_the_verified_match_without_retaining_archives() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::api_bridge::tests::init_proxy();
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        let manifest = br#"{"id":"demo.market","name":"Demo","version":"1.0.0","type":"frontend","main":"index.js"}"#;
+        let archive = make_tar_gz(&[
+            ("demo.market/plugin.json", manifest),
+            ("demo.market/index.js", b"export default {}"),
+        ]);
+        for (version, valid, accepted) in [
+            ("1.0.0", false, false),
+            ("2.0.0", true, false),
+            ("1.0.0", true, true),
+        ] {
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/package", server.local_addr().unwrap());
+            let serve = async {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let mut buffer = [0; 4096];
+                assert!(stream.read(&mut buffer).await.unwrap() > 0);
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    archive.len()
+                );
+                stream.write_all(headers.as_bytes()).await.unwrap();
+                stream.write_all(&archive).await.unwrap();
+            };
+            let digest = if valid {
+                sha256_hex(&archive)
+            } else {
+                sha256_hex(b"other")
+            };
+            let request = plugin_stage_version_for_state(
+                &state,
+                "demo.market".into(),
+                version.into(),
+                url,
+                Some(digest),
+                None,
+                None,
+                None,
+            );
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+                tokio::join!(request, serve)
+            })
+            .await
+            .unwrap();
+            let path = cache_dir(&state).join(format!("demo.market-{version}.tar.gz"));
+            if accepted {
+                let staged = result.unwrap();
+                let root = Path::new(&staged.staged_path);
+                assert_eq!(fs::read(root.join("plugin.json")).unwrap(), manifest);
+                assert_eq!(
+                    fs::read(root.join("index.js")).unwrap(),
+                    b"export default {}"
+                );
+                assert!(
+                    !path.exists(),
+                    "the staged update kept a duplicate download"
+                );
+                plugin_discard_staged_update_for_state(
+                    &state,
+                    staged.plugin_id,
+                    staged.transaction_id,
+                )
+                .await
+                .unwrap();
+                assert!(!root.exists());
+                assert!(!cache_dir(&state).exists());
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains(if valid {
+                        "archive plugin version"
+                    } else {
+                        "checksum mismatch"
+                    }),
+                    "{error}"
+                );
+                assert!(
+                    !path.exists(),
+                    "a rejected {version} was published to the cache"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2302,6 +2549,32 @@ mod tests {
             .verified_via(),
             Some("signature")
         );
+    }
+
+    #[test]
+    fn independent_archive_records_the_new_owner_even_for_a_legacy_builtin_id() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        let manifest = br#"{"id":"cognia-office","name":"Office","version":"1.0.0","type":"frontend","main":"index.js"}"#;
+        let archive = make_tar_gz(&[
+            ("plugin.json", manifest),
+            ("index.js", b"export default {}"),
+            (".cognia-bundled-seed", b"previous installation receipt"),
+        ]);
+        install_archive_into_plugin_dir(
+            &state,
+            "cognia-office",
+            "1.0.0",
+            &archive,
+            &DownloadIntegrity::none(),
+        )
+        .unwrap();
+        assert!(!crate::plugin_tree::bundled_installation_matches(
+            &state.plugin_dir("cognia-office"),
+            "cognia-office",
+            None
+        )
+        .unwrap());
     }
 
     #[test]

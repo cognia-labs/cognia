@@ -361,6 +361,49 @@ fn write_plugin_file_with_mode(
         .map_err(|error| format!("write plugin file {file_name:?}: {error}"))
 }
 
+pub(crate) fn create_download_file(
+    root: &Path,
+    value: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let relative = validate_plugin_relative_path(value)?;
+    let (dir, mut name) = open_parent_dir(root, &relative, true)?;
+    let stem = relative
+        .file_stem()
+        .ok_or("missing download name")?
+        .to_string_lossy();
+    let extension = relative
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    let mut options = OpenOptions::new();
+    options
+        .write(true)
+        .create_new(true)
+        .follow(FollowSymlinks::No);
+    let mut number = 0u64;
+    loop {
+        match dir.open_with(&name, &options) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes) {
+                    drop(file);
+                    let _ = dir.remove_file(&name);
+                    return Err(format!("write download {name:?}: {error}"));
+                }
+                return Ok(relative
+                    .with_file_name(name)
+                    .to_string_lossy()
+                    .replace('\\', "/"));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                number += 1;
+                name = OsString::from(format!("{stem} ({number}){extension}"));
+            }
+            Err(error) => return Err(format!("create download {name:?}: {error}")),
+        }
+    }
+}
+
 /// Write a plugin-owned file through a no-follow final handle. Callers must
 /// validate parent segments immediately before invoking this operation.
 pub(crate) fn write_plugin_file(root: &Path, value: &str, bytes: &[u8]) -> Result<(), String> {
@@ -467,6 +510,28 @@ mod tests {
         assert!(error.starts_with(PLUGIN_FILE_TOO_LARGE));
         assert!(error.contains("exceeds maximum allowed size of 15 bytes"));
         assert!(read_existing_plugin_file_bounded(root.path(), "assets/icon.png", 0).is_err());
+    }
+
+    #[test]
+    fn concurrent_downloads_keep_distinct_files_in_the_requested_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let destinations = std::thread::scope(|scope| {
+            let tasks: Vec<_> = (0..4u8)
+                .map(|i| {
+                    let dir = root.path();
+                    scope.spawn(move || create_download_file(dir, "out/report.csv", &[i]).unwrap())
+                })
+                .collect();
+            tasks
+                .into_iter()
+                .map(|task| task.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for (i, name) in destinations.iter().enumerate() {
+            assert!(name.starts_with("out/report"));
+            assert!(name.ends_with(".csv"));
+            assert_eq!(std::fs::read(root.path().join(name)).unwrap(), [i as u8]);
+        }
     }
 
     #[test]

@@ -247,9 +247,6 @@ fn plugin_backup_restore_blocking(
     expected_version: Option<&str>,
     limits: ArchiveLimits,
 ) -> Result<()> {
-    let _guard = crate::marketplace::INSTALL_COMMIT_LOCK
-        .lock()
-        .map_err(|_| PluginError::Internal("install commit lock poisoned".into()))?;
     let expected_prefix = format!("{plugin_id}-");
     if !backup_id.starts_with(&expected_prefix)
         || backup_id
@@ -350,6 +347,13 @@ fn plugin_backup_restore_blocking(
             trees.vscode_state,
         ),
     ];
+    // An open connection would follow the files out of the way and keep
+    // writing to them, unseen by the restored plugin.
+    let gate = crate::plugin_db::storage_gate(state, &plugin_id);
+    let _replacement = gate.maintenance.lock();
+    crate::marketplace::ensure_install_not_pending(&state.plugin_dir(&plugin_id))?;
+    state.close_databases(&plugin_id);
+    let _drained = gate.operations.lock();
     let journal = RestoreJournal {
         plugin_id: plugin_id.clone(),
         originals: pairs.iter().map(|(_, target)| target.exists()).collect(),
@@ -371,9 +375,6 @@ fn plugin_backup_restore_blocking(
     // Windows does not rename a folder that holds an open file, and the cleanup
     // below starts by renaming this one.
     drop(descriptor);
-    // An open connection would follow the files out of the way and keep
-    // writing to them, unseen by the restored plugin.
-    state.close_databases(&plugin_id);
     // Keep the journal through both error unwinding and hard process death.
     let scratch = transaction.keep();
     let promote = (|| -> Result<()> {
@@ -678,6 +679,23 @@ mod tests {
         let root = PathBuf::from(root);
         let state = PluginRuntimeState::new(root.join("cognia/plugins"));
         let backup_id = fs::read_to_string(root.join("backup-id")).unwrap();
+        if root.join("first-open").exists() {
+            let gate = crate::plugin_db::storage_gate(&state, "demo");
+            let host = state.plugin_host_state_dir("demo");
+            let (started, ready) = tokio::sync::oneshot::channel();
+            tokio::task::spawn_blocking(move || {
+                let _opening = gate.operations.lock();
+                started.send(()).unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !gate.maintenance.is_locked() {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                fs::create_dir_all(&host).unwrap();
+                fs::write(host.join("settings"), b"first-write").unwrap();
+            });
+            ready.await.unwrap();
+        }
         plugin_backup_restore_for_state(&state, "demo".into(), backup_id)
             .await
             .unwrap();
@@ -706,6 +724,34 @@ mod tests {
         let _ = child.kill();
         child.wait().unwrap();
         assert!(reached, "child did not reach {phase}");
+    }
+
+    #[tokio::test]
+    async fn restore_journals_a_first_open_completed_during_the_drain() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        seed_plugin_dir(&state, "demo", "package-a");
+        let backup = plugin_backup_create_for_state(&state, "demo".into(), None)
+            .await
+            .unwrap();
+        seed_plugin_dir(&state, "demo", "package-b");
+        fs::write(tmp.path().join("backup-id"), backup.backup_id).unwrap();
+        fs::write(tmp.path().join("first-open"), b"yes").unwrap();
+        assert!(!state.plugin_host_state_dir("demo").exists());
+        terminate_restore_at(tmp.path(), "moved-out-0");
+        let restarted = make_state(&tmp);
+        let host = restarted.plugin_host_state_dir("demo");
+        assert_eq!(fs::read(host.join("settings")).unwrap(), b"first-write");
+        assert_eq!(
+            fs::read(restarted.plugin_dir("demo").join("manifest.json")).unwrap(),
+            b"package-b"
+        );
+        assert_eq!(
+            fs::read_dir(restore_transactions_dir(&restarted))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 
     #[tokio::test]

@@ -209,8 +209,7 @@ pub struct PluginRuntimeState {
     pub(crate) endpoint_writes: Arc<Mutex<()>>,
     /// Actions that the user confirmed and that still run, by run id.
     pub(crate) endpoint_actions: Arc<Mutex<HashMap<String, endpoints::ConfirmedAction>>>,
-    /// Endpoint calls that can be stopped.
-    pub(crate) endpoint_calls: Arc<Mutex<HashMap<String, endpoints::CallSlot>>>,
+    pub(crate) cancellable_calls: endpoints::Calls,
     pub plugin_install_dir: PathBuf,
     /// Host-owned metadata stored outside every individual plugin directory.
     /// Plugin filesystem grants are never allowed to overlap this tree.
@@ -236,15 +235,15 @@ pub struct PluginRuntimeState {
     /// Lazily-opened per-plugin SQLite connections for non-transactional
     /// `ctx.db.*` operations, keyed by plugin id. The inner `Mutex` serialises
     /// access so the connection (which is `!Sync`) can live in shared state.
-    pub db_connections: Arc<RwLock<HashMap<String, Arc<Mutex<rusqlite::Connection>>>>>,
+    pub db_connections: Arc<plugin_db::ConnectionCache>,
+    db_openers: Arc<Mutex<plugin_db::Openers>>,
     /// Open `ctx.db.transaction()` sessions, each on its own connection so
     /// that transactions and ordinary queries never collide. Dropping an entry
     /// rolls the transaction back.
     pub(crate) db_transactions: Arc<RwLock<plugin_db::Transactions>>,
     /// Host-owned managed IDE state uses a separate cache and database from
     /// arbitrary plugin SQL, keyed by plugin id and cleared at account teardown.
-    pub(crate) managed_ide_connections:
-        Arc<RwLock<HashMap<String, Arc<Mutex<rusqlite::Connection>>>>>,
+    pub(crate) managed_ide_connections: Arc<plugin_db::ConnectionCache>,
     /// Per-plugin allowlist of shell commands (program names) the plugin
     /// declared in its manifest `shellCommands`. DENY-by-default: a plugin with
     /// no entry — or an empty list — may execute NO command. This is the
@@ -308,7 +307,7 @@ impl PluginRuntimeState {
             endpoint_declarations: Arc::new(RwLock::new(HashMap::new())),
             endpoint_writes: Arc::new(Mutex::new(())),
             endpoint_actions: Arc::new(Mutex::new(HashMap::new())),
-            endpoint_calls: Arc::new(Mutex::new(HashMap::new())),
+            cancellable_calls: Arc::new(Mutex::new(HashMap::new())),
             plugin_install_dir: install_dir,
             plugin_state_dir,
             fs_watchers: Arc::new(RwLock::new(HashMap::new())),
@@ -318,9 +317,10 @@ impl PluginRuntimeState {
             shell_processes: Arc::new(RwLock::new(HashMap::new())),
             processes: Arc::new(RwLock::new(HashMap::new())),
             node_plugin_processes: Arc::new(Mutex::new(HashMap::new())),
-            db_connections: Arc::new(RwLock::new(HashMap::new())),
+            db_connections: Arc::default(),
+            db_openers: Arc::default(),
             db_transactions: Arc::new(RwLock::new(HashMap::new())),
-            managed_ide_connections: Arc::new(RwLock::new(HashMap::new())),
+            managed_ide_connections: Arc::default(),
             shell_allowlist: Arc::new(RwLock::new(HashMap::new())),
             external_url_schemes: Arc::new(RwLock::new(HashMap::new())),
             command_hooks_cache: Arc::new(RwLock::new(None)),
@@ -349,9 +349,7 @@ impl PluginRuntimeState {
         if active.as_deref() != Some(local_account_id.as_str()) {
             self.permissions.write().clear();
             self.shell_processes.write().clear();
-            self.db_connections.write().clear();
-            self.db_transactions.write().clear();
-            self.managed_ide_connections.write().clear();
+            self.clear_databases();
             endpoints::release_actions(self);
             *active = Some(local_account_id);
         }
@@ -362,7 +360,7 @@ impl PluginRuntimeState {
         let mut active = self.active_account.write();
         self.permissions.write().clear();
         self.shell_processes.write().clear();
-        self.db_transactions.write().clear();
+        self.clear_databases();
         endpoints::release_actions(self);
         *active = None;
     }
@@ -519,10 +517,19 @@ impl PluginRuntimeState {
         endpoints::release_plugin(self, plugin_id);
     }
 
+    fn clear_databases(&self) {
+        self.db_openers.lock().clear();
+        self.db_connections.write().clear();
+        self.db_transactions.write().clear();
+        self.managed_ide_connections.write().clear();
+    }
+
     /// Close every host connection to `plugin_id`'s databases. Whoever replaces
     /// or deletes the files calls this first: a connection left open would keep
     /// writing to files that are no longer the plugin's.
     pub(crate) fn close_databases(&self, plugin_id: &str) {
+        let mut openers = self.db_openers.lock();
+        openers.remove(plugin_id);
         self.db_connections.write().remove(plugin_id);
         self.end_db_transactions(plugin_id);
         self.managed_ide_connections.write().remove(plugin_id);
@@ -552,25 +559,29 @@ impl PluginRuntimeState {
     /// mirroring `plugin_permission_list`. Used as the defense-in-depth
     /// gate by the `plugin_python_*` execution commands.
     pub fn has_permission(&self, plugin_id: &str, permission: &str) -> bool {
-        if self.active_account.read().is_none() {
-            return false;
+        self.with_permission_grants(plugin_id, |grants| has_live_grant(grants, permission))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn with_permission_grants<T>(
+        &self,
+        plugin_id: &str,
+        read: impl FnOnce(&[PermissionGrant]) -> T,
+    ) -> Result<T> {
+        let account = self.active_account.read();
+        let account_id = account
+            .as_deref()
+            .ok_or_else(|| PluginError::Internal("plugin account is locked or unbound".into()))?;
+        if let Some(grants) = self.permissions.read().get(plugin_id) {
+            return Ok(read(grants));
         }
-        let cached = self.permissions.read().get(plugin_id).cloned();
-        let grants = match cached {
-            Some(grants) => grants,
-            None => {
-                let from_disk = permissions::read_ledger(self, plugin_id).unwrap_or_default();
-                if !from_disk.is_empty() {
-                    self.permissions
-                        .write()
-                        .insert(plugin_id.to_string(), from_disk.clone());
-                }
-                from_disk
-            }
-        };
-        grants
-            .iter()
-            .any(|g| g.permission == permission && !grant_expired(g))
+        let loaded = permissions::read_ledger_for_account(self, plugin_id, account_id)?;
+        // A grant or revocation committed while the ledger was being read wins.
+        let mut cache = self.permissions.write();
+        if loaded.is_empty() {
+            return Ok(read(cache.get(plugin_id).map_or(&[], Vec::as_slice)));
+        }
+        Ok(read(cache.entry(plugin_id.to_owned()).or_insert(loaded)))
     }
 
     /// Replace a plugin's declared network egress allowlist (from its manifest
@@ -730,9 +741,6 @@ pub async fn teardown_account_runtimes(
     plugins.shortcuts.write().clear();
     plugins.context_menus.write().clear();
     plugins.tray_items.write().clear();
-    plugins.db_connections.write().clear();
-    plugins.db_transactions.write().clear();
-    plugins.managed_ide_connections.write().clear();
     plugins.network_allowlist.write().clear();
     plugins.network_rules.write().clear();
     plugins.shell_allowlist.write().clear();
@@ -790,6 +798,12 @@ fn grant_expired(grant: &PermissionGrant) -> bool {
             .map(|expiry| expiry < chrono::Utc::now())
             .unwrap_or(true),
     }
+}
+
+fn has_live_grant(grants: &[PermissionGrant], permission: &str) -> bool {
+    grants
+        .iter()
+        .any(|g| g.permission == permission && !grant_expired(g))
 }
 
 /// Allow only `[A-Za-z0-9._-]` in path components. Defense-in-depth against
@@ -1299,6 +1313,54 @@ mod tests {
         assert!(state.has_permission("demo", "python:execute"));
         // Disk read is cached into the in-memory ledger.
         assert!(state.permissions.read().contains_key("demo"));
+    }
+
+    #[test]
+    fn a_cold_permission_read_publishes_only_to_its_own_account() {
+        check_cold_read(|state| state.has_permission("demo", "database:read"));
+    }
+
+    #[test]
+    fn a_cold_permission_list_publishes_only_to_its_own_account() {
+        check_cold_read(|state| {
+            let grants = permissions::list_permissions_for_state(state, "demo".into()).unwrap();
+            grants.len() == 1 && grants[0].permission == "database:read"
+        });
+    }
+
+    fn check_cold_read(read: fn(&PluginRuntimeState) -> bool) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let state = PluginRuntimeState::new(tmp.path().to_path_buf());
+        state.activate_account("acct_test").unwrap();
+        permissions::grant_permission_for_state(
+            &state,
+            "demo".into(),
+            "database:read".into(),
+            "test".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        state.permissions.write().clear();
+        let (pinned, result) = std::thread::scope(|scope| {
+            let held = state.permissions.read();
+            let load = scope.spawn(|| read(&state));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while state.permissions.try_read().is_some() {
+                if std::time::Instant::now() >= deadline {
+                    drop(held);
+                    panic!("cold permission read did not reach cache publication");
+                }
+                std::thread::yield_now();
+            }
+            let pinned = state.active_account.try_write().is_none();
+            drop(held);
+            (pinned, load.join().unwrap())
+        });
+        assert!(pinned);
+        assert!(result);
+        state.activate_account("acct_new").unwrap();
+        assert!(!state.has_permission("demo", "database:read"));
     }
 
     #[test]
