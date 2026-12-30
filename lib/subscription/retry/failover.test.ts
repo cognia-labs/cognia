@@ -149,6 +149,38 @@ describe("handleSubscriptionFailure", () => {
     expect(outcome).toMatchObject({ kind: "no-candidate", reason: "no-siblings" })
   })
 
+  it.each([
+    ["an API key", "chatgpt", { authMode: "api_key" }],
+    ["a Console sign-in", "subscription", { authMode: "console" }],
+  ])("never moves a plan onto %s", async (_name, planMode, metered) => {
+    const h = harness([account("a", { authMode: planMode }), account("b", metered)])
+    const outcome = await handleSubscriptionFailure({
+      provider: "anthropic",
+      providerAccountId: "a",
+      failure: quota,
+      failoverEnabled: true,
+      deps: h.deps,
+    })
+    expect(outcome).toMatchObject({ kind: "no-candidate", reason: "no-siblings" })
+    expect(h.switched).toEqual([])
+  })
+
+  it("passes over a metered account for a plan of the same kind", async () => {
+    const h = harness([
+      account("a"),
+      account("key", { authMode: "console", lastUsedAtMs: 1 }),
+      account("plan", { lastUsedAtMs: 2 }),
+    ])
+    await handleSubscriptionFailure({
+      provider: "anthropic",
+      providerAccountId: "a",
+      failure: quota,
+      failoverEnabled: true,
+      deps: h.deps,
+    })
+    expect(h.activated).toEqual([["anthropic", "plan"]])
+  })
+
   it("reports no-candidate when every sibling is already blocked", async () => {
     const h = harness([account("a"), account("b")])
     h.breaker.recordFailure(

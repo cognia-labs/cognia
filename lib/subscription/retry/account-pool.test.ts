@@ -1,4 +1,9 @@
-import { createRotationState, orderCandidates, selectNextAccount } from "./account-pool"
+import {
+  createRotationState,
+  orderCandidates,
+  samePayerAccounts,
+  selectNextAccount,
+} from "./account-pool"
 import {
   BREAKER_SCOPES,
   MAX_ATTEMPTS_PER_OPERATION,
@@ -53,6 +58,27 @@ describe("orderCandidates", () => {
     const input = [account("b"), account("a")]
     orderCandidates(input)
     expect(input.map((a) => a.id)).toEqual(["b", "a"])
+  })
+})
+
+describe("samePayerAccounts", () => {
+  const ids = (accounts: AccountSummary[], spent: AccountSummary) =>
+    samePayerAccounts([spent, ...accounts], spent).map((a) => a.id)
+
+  it("keeps the same kind of plan sign-in only", () => {
+    const others = [
+      account("plan"),
+      account("console", { authMode: "console" }),
+      account("key", { authMode: "api_key", variant: "api-key" }),
+    ]
+    expect(ids(others, account("spent"))).toEqual(["spent", "plan"])
+  })
+
+  it("moves an account charged per request nowhere", () => {
+    const spent = account("spent", { authMode: "api_key", variant: "codex" })
+    expect(ids([account("other", { authMode: "api_key", variant: "codex" })], spent)).toEqual([
+      "spent",
+    ])
   })
 })
 

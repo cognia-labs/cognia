@@ -23,6 +23,7 @@ import {
 } from "./breaker"
 import {
   createRotationState,
+  samePayerAccounts,
   selectNextAccount,
   type AccountRotationState,
   type NoSelectionReason,
@@ -109,7 +110,9 @@ export async function handleSubscriptionFailure(
   const activeId = await deps.getActiveAccountId(provider)
   if (activeId !== providerAccountId) return { kind: "not-active", blockedUntil }
 
-  const candidates = await deps.listAccounts(provider)
+  const accounts = await deps.listAccounts(provider)
+  const spent = accounts.find((account) => account.id === providerAccountId)
+  const candidates = spent ? samePayerAccounts(accounts, spent) : []
   const state = input.rotationState ?? createRotationState(providerAccountId)
   // A caller-supplied state may not have seen this account yet, and selecting
   // the account that just failed would be an immediate loop.

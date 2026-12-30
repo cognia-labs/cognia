@@ -27,6 +27,28 @@ const UNUSABLE_HEALTH: ReadonlySet<AccountSummary["health"]> = new Set([
   "source_unavailable",
 ])
 
+/** Sign-ins a plan pays for. Every other account is charged for each request. */
+const PLAN_AUTH_MODES: ReadonlySet<string> = new Set(["subscription", "chatgpt"])
+
+/**
+ * The accounts that may stand in for `spent` without changing who pays: the
+ * same kind of plan sign-in. An account charged per request has no window that
+ * runs out and nobody agreed to pay for this with it, so it neither gives way
+ * nor takes over.
+ */
+export function samePayerAccounts(
+  accounts: readonly AccountSummary[],
+  spent: AccountSummary
+): AccountSummary[] {
+  return accounts.filter(
+    (account) =>
+      account.id === spent.id ||
+      (PLAN_AUTH_MODES.has(spent.authMode) &&
+        account.authMode === spent.authMode &&
+        account.variant === spent.variant)
+  )
+}
+
 /**
  * Which accounts this logical operation has already burned, and how many
  * attempts it has spent. Mirrors `AuthRetryKeyState` in `oh-my-pi`.
@@ -45,7 +67,7 @@ export function createRotationState(initialAccountId?: string): AccountRotationS
 
 export interface SelectAccountInput {
   provider: string
-  /** Every account the vault holds for this provider. */
+  /** The accounts that may take over, the spent one included. */
   candidates: readonly AccountSummary[]
   state: AccountRotationState
   breaker: SubscriptionBreaker
@@ -65,7 +87,7 @@ export interface AccountSelection {
  * exhausted pool is worth telling the user about, an attempt cap is not.
  */
 export type NoSelectionReason =
-  /** The provider has no other account configured. */
+  /** No other account may take over: there is none, or someone else would pay. */
   | "no-siblings"
   /** Every sibling is itself blocked, unhealthy, or already tried. */
   | "all-blocked"
