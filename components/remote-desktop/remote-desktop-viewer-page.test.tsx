@@ -1,6 +1,20 @@
 import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
+const mockBootProviders = jest.fn(async (_key: string) => {})
+const mockActivateProviders = jest.fn(async (_event: string) => {})
+const mockReleaseView = jest.fn()
+const mockRetainViews = jest.fn(() => mockReleaseView)
+jest.mock("@/lib/boot/capabilities", () => ({
+  ensureBootCapability: (key: string) => mockBootProviders(key),
+}))
+jest.mock("@/lib/plugin/core/manager", () => ({
+  getPluginManager: () => ({
+    handleActivationEvent: mockActivateProviders,
+    retainActivationViews: mockRetainViews,
+  }),
+}))
+
 let search = new URLSearchParams("target=t1&binding=b1&mode=control")
 const push = jest.fn()
 jest.mock("next/navigation", () => ({ useSearchParams: () => search, useRouter: () => ({ push }) }))
@@ -213,7 +227,25 @@ describe("RemoteDesktopViewerPage", () => {
     )
     expect(viewerProps()?.connection).toBe(channel)
     expect(screen.getByText("Through Studio Mac")).toBeInTheDocument()
-    useRemoteHostStore.setState({ hosts: [] })
+    act(() => useRemoteHostStore.setState({ hosts: [] }))
+  })
+
+  it("shows progress instead of claiming a missing provider before activation settles", async () => {
+    __resetRemoteDesktopProvidersForTests()
+    const gate = Promise.withResolvers<void>()
+    mockActivateProviders.mockClear().mockReturnValueOnce(gate.promise)
+    const { unmount } = render(<RemoteDesktopViewerPage targetsDeps={{ list }} />)
+    await waitFor(() => expect(mockActivateProviders).toHaveBeenCalledWith("onView:remote-desktop"))
+    expect(mockRetainViews).toHaveBeenCalledWith("onView:remote-desktop")
+    expect(screen.getByText("Opening session…")).toBeInTheDocument()
+    await act(async () => gate.resolve())
+    expect(
+      await screen.findByText("The provider for this remote desktop is not installed or enabled.")
+    ).toBeInTheDocument()
+    expect(mockRetainViews).toHaveBeenCalledTimes(1)
+    expect(mockReleaseView).not.toHaveBeenCalled()
+    unmount()
+    expect(mockReleaseView).toHaveBeenCalledTimes(1)
   })
 
   it("explains each reason it cannot open", async () => {
@@ -324,7 +356,27 @@ describe("RemoteDesktopViewerPage", () => {
         sessionDeps={{ open, renew: jest.fn(), close: jest.fn() }}
       />
     )
-    expect(await screen.findByRole("button", { name: "Open in RustDesk" })).toBeEnabled()
+    const launch = await screen.findByRole("button", { name: "Open in RustDesk" })
+    expect(launch).toBeEnabled()
+    let finish!: () => void
+    localCall.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              kind: "external-app",
+              launcher: "rustdesk",
+              uri: "rustdesk://connection/new/123456789",
+            })
+        })
+    )
+    await userEvent.click(launch)
+    expect(launch).toBeDisabled()
+    finish()
+    await waitFor(() => expect(launch).toBeEnabled())
+    expect(localCall).toHaveBeenCalledWith("remote_desktop_open_app", {
+      uri: "rustdesk://connection/new/123456789",
+    })
     expect(screen.getByText(/Cognia passes the ID and never the password/)).toBeInTheDocument()
     expect(open).not.toHaveBeenCalled()
   })

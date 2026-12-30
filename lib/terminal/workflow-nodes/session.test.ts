@@ -24,7 +24,7 @@ jest.mock("@tauri-apps/api/core", () => ({
       : mockInvoke(...args),
 }))
 
-jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
+jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => true) }))
 
 jest.mock("@/stores/settings", () => {
   const state = { allowUnattendedExecution: true }
@@ -163,7 +163,9 @@ describe("action.terminal.session.open", () => {
   it("dock mode spawns via the dock handler and registers the session", async () => {
     mockDock.mockResolvedValue({ ok: true, sessionId: "tab-1" })
     const reg = getExecutor("action.terminal.session.open", 1)!
-    const result = await reg.execute(makeCtx({ cwd: "/repo" }))
+    const ctx = makeCtx({ cwd: "/repo" })
+    const result = await reg.execute(ctx)
+    expect(mockDock.mock.calls[0][0].signal).toBe(ctx.signal)
     expect(mockDock).toHaveBeenCalledWith(
       expect.objectContaining({
         chatSessionId: "run-1",
@@ -173,6 +175,22 @@ describe("action.terminal.session.open", () => {
     )
     expect(result.output).toMatchObject({ sessionId: "tab-1", mode: "dock" })
     expect(listRunSessions("run-1")).toEqual([{ sessionId: "tab-1", mode: "dock" }])
+  })
+
+  it("skips session spawn when cancelled during backend selection", async () => {
+    const { isTauri } = await import("@/lib/tauri")
+    const controller = new AbortController()
+    mockInvoke.mockResolvedValueOnce({ sessionId: "unwanted", shell: "bash" })
+    jest.mocked(isTauri).mockImplementationOnce(() => {
+      controller.abort()
+      return true
+    })
+    const reg = getExecutor("action.terminal.session.open", 1)!
+    await expect(
+      reg.execute(makeCtx({ unattended: true }, "run-select", controller.signal))
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(mockInvoke).not.toHaveBeenCalled()
+    expect(listRunSessions("run-select")).toEqual([])
   })
 
   it("unattended mode spawns the headless backend and registers it", async () => {
@@ -227,9 +245,9 @@ describe("action.terminal.session.run", () => {
       verdict: "allow",
     })
     const reg = getExecutor("action.terminal.session.run", 1)!
-    const result = await reg.execute(
-      makeCtx({ sessionId: "hl-1", command: "git", args: ["status"], timeoutSec: 30 })
-    )
+    const ctx = makeCtx({ sessionId: "hl-1", command: "git", args: ["status"], timeoutSec: 30 })
+    const result = await reg.execute(ctx)
+    expect(mockHeadless.mock.calls[0][0].signal).toBe(ctx.signal)
     expect(mockHeadless).toHaveBeenCalledWith(
       expect.objectContaining({
         command: "git status",
@@ -245,15 +263,24 @@ describe("action.terminal.session.run", () => {
 
   it("dock sessions route through the dock write action", async () => {
     registerRunSession("run-1", "tab-1", "dock")
-    mockDock.mockResolvedValue({ ok: true, sessionId: "tab-1", exitCode: 0, output: "ok" })
+    mockDock.mockResolvedValue({
+      ok: true,
+      sessionId: "tab-1",
+      exitCode: 0,
+      output: "ok",
+      outputTruncated: true,
+    })
     const reg = getExecutor("action.terminal.session.run", 1)!
-    const result = await reg.execute(makeCtx({ sessionId: "tab-1", command: "ls" }))
+    const ctx = makeCtx({ sessionId: "tab-1", command: "ls" })
+    const result = await reg.execute(ctx)
+    expect(mockDock.mock.calls[0][0].signal).toBe(ctx.signal)
     expect(mockDock).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "write",
         args: expect.objectContaining({ tabId: "tab-1", command: "ls" }),
       })
     )
+    expect(result.output).toMatchObject({ outputTruncated: true })
     expect(result.decision).toBe("success")
   })
 

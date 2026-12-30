@@ -184,22 +184,23 @@ describe("action.system.terminal executor", () => {
         ok: true,
         exitCode: 0,
         output: "done",
+        outputTruncated: true,
         durationMs: 30,
         timedOut: false,
         verdict: "allow",
       })
       const reg = getExecutor("action.system.terminal", 1)!
-      const result = await reg.execute(
-        makeCtx({
-          params: {
-            command: "pnpm test",
-            unattended: true,
-            onAskVerdict: "run",
-            timeoutSec: 30,
-            cwd: "/repo",
-          },
-        })
-      )
+      const ctx = makeCtx({
+        params: {
+          command: "pnpm test",
+          unattended: true,
+          onAskVerdict: "run",
+          timeoutSec: 30,
+          cwd: "/repo",
+        },
+      })
+      const result = await reg.execute(ctx)
+      expect(mockHeadless.mock.calls[0][0].signal).toBe(ctx.signal)
       expect(mockRun).not.toHaveBeenCalled()
       expect(mockHeadless).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -212,7 +213,7 @@ describe("action.system.terminal executor", () => {
         })
       )
       expect(result.decision).toBe("success")
-      expect(result.output).toMatchObject({ exitCode: 0, output: "done" })
+      expect(result.output).toMatchObject({ exitCode: 0, output: "done", outputTruncated: true })
     })
 
     it("surfaces policy blocks as workflow failures", async () => {
@@ -293,11 +294,14 @@ describe("action.terminal.waitForExit executor", () => {
       sessionId: "tab-1",
       exitCode: 0,
       output: "built in 3s",
+      outputTruncated: true,
       command: "pnpm build",
     })
     const reg = getExecutor("action.terminal.waitForExit", 1)!
-    const result = await reg.execute(makeCtx({ params: { tabId: "tab-1", timeoutSec: 120 } }))
+    const ctx = makeCtx({ params: { tabId: "tab-1", timeoutSec: 120 } })
+    const result = await reg.execute(ctx)
     const arg = mockRun.mock.calls[0][0]
+    expect(arg.signal).toBe(ctx.signal)
     expect(arg.action).toBe("wait_for_exit")
     expect(arg.args).toEqual({ tabId: "tab-1", timeoutSec: 120 })
     expect(result.decision).toBe("success")
@@ -307,6 +311,7 @@ describe("action.terminal.waitForExit executor", () => {
       sessionId: "tab-1",
       command: "pnpm build",
       output: "built in 3s",
+      outputTruncated: true,
     })
   })
 
@@ -355,3 +360,21 @@ describe("trigger.terminal.command pass-through executor", () => {
     expect(result.output).toEqual({ firedAt: 42, payload })
   })
 })
+
+it.each([true, false])(
+  "reports outputTruncated=%s independently of a successful terminal exit",
+  async (outputTruncated) => {
+    mockRun.mockResolvedValue({
+      ok: true,
+      sessionId: "capture-tab",
+      exitCode: 0,
+      output: "patch",
+      outputTruncated,
+    })
+    const reg = getExecutor("action.system.terminal", 1)!
+    const result = await reg.execute(makeCtx({ params: { command: "git diff" } }))
+    expect(result.decision).toBe("success")
+    expect(result.output).toMatchObject({ exitCode: 0, output: "patch", outputTruncated })
+    expect(mockRun).toHaveBeenCalledTimes(1)
+  }
+)

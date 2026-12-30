@@ -38,9 +38,12 @@ jest.mock("./host-capabilities", () => ({
   ensureHostCapabilities: () => mockEnsureHostCapabilities(),
 }))
 
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
   getPluginConsentBroker,
+  PLUGIN_CONSENT_REQUEST_EVENT,
   resetPluginConsentBroker,
+  type PluginConsentRequestEvent,
 } from "@/lib/plugin/security/consent-broker"
 import { ExecutionRouteChangedError } from "@/lib/ai/agent/execution/execution-route"
 import { runInDockTab, runInTerminalDock } from "./run-in-dock"
@@ -71,6 +74,7 @@ async function grantTrust(chatId: string, tabId: string) {
 
 function makeFakeSession(sid: string) {
   const integrationListeners: Array<(event: unknown) => void> = []
+  const exitListeners = new Set<() => void>()
   const taps: Array<(bytes: Uint8Array) => void> = []
   const infoListeners: Array<(info: SessionInfo) => void> = []
   return {
@@ -100,7 +104,19 @@ function makeFakeSession(sid: string) {
         if (idx >= 0) integrationListeners.splice(idx, 1)
       }
     }),
-    onExit: jest.fn(() => () => undefined),
+    onExit: jest.fn((cb: () => void) => {
+      exitListeners.add(cb)
+      return () => exitListeners.delete(cb)
+    }),
+    _exit() {
+      this.isExited = true
+      for (const cb of [...exitListeners]) cb()
+    },
+    _observers: () => ({
+      taps: taps.length,
+      integrations: integrationListeners.length,
+      exits: exitListeners.size,
+    }),
     onInfo: jest.fn((cb: (info: SessionInfo) => void) => {
       infoListeners.push(cb)
       return () => {
@@ -367,6 +383,63 @@ describe("runInDockTab", () => {
     expect(useTerminalStore.getState().sessions["spawned-1"]?.agentTrusted).toBe(true)
   })
 
+  it.each(["spawn", "write"])(
+    "cancels workflow %s while terminal consent is pending and ignores a late approval",
+    async (action) => {
+      const { useSettingsStore } = await import("@/stores/settings")
+      const { __clearTerminalPersonalEgressForTesting } = await import("./personal-egress")
+      const { getExecutor } = await import("@/lib/workflow/nodes/registry")
+      await import("./workflow-nodes/dock")
+      const executor = getExecutor("action.system.terminal", 1)!
+      const fake = makeFakeSession("workflow-tab")
+      fake.write.mockRejectedValue(new Error("unexpected dispatch"))
+      registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
+      useTerminalStore.getState().registerSession(fake.info)
+      if (action === "spawn") {
+        jest.mocked(spawnFromDock).mockResolvedValueOnce({
+          kind: "spawned",
+          sessionId: fake.id,
+          shell: fake.info.shell,
+        })
+      }
+      const controller = new AbortController()
+      let accepted: boolean | undefined
+      const lateApproval = (event: Event) => {
+        const { requestId } = (event as CustomEvent<PluginConsentRequestEvent>).detail
+        controller.abort()
+        accepted = broker().respond(requestId, { allow: true, persist: true })
+      }
+      const prev = useSettingsStore.getState().settings
+      useSettingsStore.setState({
+        settings: { ...prev, terminal: { exposeDockToAgents: true } } as typeof prev,
+      })
+      window.addEventListener(PLUGIN_CONSENT_REQUEST_EVENT, lateApproval, { once: true })
+      try {
+        const pending = executor.execute({
+          runId: "workflow-run",
+          workflowId: "workflow",
+          stepId: "commit",
+          params: { command: "echo fixture", tabId: action === "write" ? fake.id : undefined },
+          trigger: { workflowId: "workflow", kind: "trigger.manual", payload: null, originAt: 0 },
+          upstream: {},
+          signal: controller.signal,
+          log: jest.fn(),
+          resolveSecret: jest.fn(),
+        })
+        await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+        expect(accepted).toBe(false)
+        expect(fake.write).not.toHaveBeenCalled()
+        expect(
+          broker().hasSessionGrant(agentTrustPluginId("workflow-run", fake.id), "terminal:write")
+        ).toBe(false)
+      } finally {
+        window.removeEventListener(PLUGIN_CONSENT_REQUEST_EVENT, lateApproval)
+        __clearTerminalPersonalEgressForTesting()
+        useSettingsStore.setState({ settings: prev })
+      }
+    }
+  )
+
   it("prevents a cancelled queued write", async () => {
     const fake = makeFakeSession("s-1")
     registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
@@ -558,7 +631,6 @@ describe("runInTerminalDock", () => {
 })
 
 it("F5 runInDock binds the live session before command timeout and retains it until Host exit", async () => {
-  const { createDbTestFixture } = await import("@/lib/db/test-fixture")
   const fixture = createDbTestFixture()
   await fixture.initialize()
   const { startToolExecutionRun, LOCAL_PERSON_RUN } =
@@ -676,13 +748,15 @@ describe("A10 + C02 regressions in runInDockTab", () => {
     useTerminalStore.getState().registerSession(fake.info)
     await grantTrust("a10-chat-2", fake.id)
 
+    const signal = new AbortController().signal
     const outcome = await runInDockTab({
       chatSessionId: "a10-chat-2",
+      signal,
       tabId: fake.id,
       command: "dir",
       requireCommandEnd: false,
     })
-    expect(fake.writeConfirmed).toHaveBeenCalledWith("dir\r")
+    expect(fake.writeConfirmed).toHaveBeenCalledWith("dir\r", signal)
     expect(outcome).toEqual({ kind: "error", message: "host rejected stdin" })
   })
 
@@ -724,6 +798,182 @@ describe("A10 + C02 regressions in runInDockTab", () => {
     }
   })
 })
+
+it("keeps a cancelled submission's output separate until its command ends", async () => {
+  const fake = makeFakeSession("late-start")
+  registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
+  useTerminalStore.getState().registerSession(fake.info)
+  await grantTrust("c", fake.id)
+  const controller = new AbortController()
+  const input = { chatSessionId: "c", tabId: fake.id, timeoutMs: 500 }
+  const first = runInDockTab({ ...input, command: "first", signal: controller.signal })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(fake.write).toHaveBeenCalledWith("first\r")
+  controller.abort()
+  await expect(first).rejects.toMatchObject({ name: "AbortError" })
+  const second = runInDockTab({ ...input, command: "second" })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const writesBeforeEnd = fake.write.mock.calls.length
+  const complete = (text: string) => {
+    fake._fireIntegration({ kind: "command_start" })
+    fake._emit("\x1b]633;C;n\x07" + text + "\x1b]633;D;n;0\x07")
+    fake._fireIntegration({ kind: "command_end", exit_code: 0 })
+  }
+  complete("first output")
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(fake.write).toHaveBeenLastCalledWith("second\r")
+  complete("second output")
+  await expect(second).resolves.toMatchObject({ kind: "ok", output: "second output" })
+  expect(writesBeforeEnd).toBe(1)
+})
+
+it.each(["pty", "events-first", "missing-start"])(
+  "withdraws queued commands when a cancelled owner times out and releases the queue (%s)",
+  async (order) => {
+    const fake = makeFakeSession("timed-out-owner")
+    registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
+    useTerminalStore.getState().registerSession(fake.info)
+    await grantTrust("c", fake.id)
+    const controller = new AbortController()
+    const input = { chatSessionId: "c", tabId: fake.id, timeoutMs: 25 }
+    const first = runInDockTab({ ...input, command: "first", signal: controller.signal })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    controller.abort()
+    await expect(first).rejects.toMatchObject({ name: "AbortError" })
+    const queued = ["second", "third"].map((command) => runInDockTab({ ...input, command }))
+    for (const result of await Promise.all(queued)) {
+      expect(result).toMatchObject({ kind: "error", message: expect.stringMatching(/not sent/i) })
+    }
+    expect(fake.write).toHaveBeenCalledTimes(1)
+    const premature = runInDockTab({ ...input, command: "early", timeoutMs: 500 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const start = "\x1b]633;C;n\x07"
+    const stale = "stale output\x1b]633;D;n;7\x07"
+    if (order === "pty") fake._emit(start)
+    fake._fireIntegration({ kind: "command_start" })
+    if (order === "pty") fake._emit(stale)
+    if (order === "missing-start") fake._emit(start + stale)
+    fake._fireIntegration({ kind: "command_end", exit_code: 7 })
+    await expect(premature).resolves.toMatchObject({
+      kind: "error",
+      message: expect.stringMatching(/not sent.*may still be running/i),
+    })
+    expect(fake.write).toHaveBeenCalledTimes(1)
+    const retry = runInDockTab({ ...input, command: "after", timeoutMs: 500 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fake.write).toHaveBeenLastCalledWith("after\r")
+    if (order === "events-first") fake._emit(start + stale)
+    if (order === "pty") fake._emit(start)
+    if (order !== "missing-start") fake._fireIntegration({ kind: "command_start" })
+    const fresh = "new output\x1b]633;D;n;0\x07"
+    fake._emit(order === "pty" ? fresh : start + fresh)
+    fake._fireIntegration({ kind: "command_end", exit_code: 0 })
+    await expect(retry).resolves.toMatchObject({
+      kind: "ok",
+      exitCode: 0,
+      output: "new output",
+      outputTruncated: false,
+    })
+  }
+)
+
+it.each(["exit", "replacement", "reconnect"])(
+  "releases only the timed-out session's observers on %s",
+  async (change) => {
+    const fake = makeFakeSession("busy-timeout")
+    registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
+    useTerminalStore.getState().registerSession(fake.info)
+    useTerminalStore.getState().setSessionStatus(fake.id, "running")
+    await grantTrust("c", fake.id)
+    const input = { chatSessionId: "c", tabId: fake.id, timeoutMs: 20 }
+    await expect(runInDockTab({ ...input, command: "owner" })).resolves.toMatchObject({
+      kind: "timeout",
+    })
+    fake.info.shellGeneration = 1
+    fake._fireInfo(fake.info)
+    fake._fireIntegration({ kind: "command_end", exit_code: 99 })
+    await expect(runInDockTab({ ...input, command: "early" })).resolves.toMatchObject({
+      kind: "error",
+      message: expect.stringMatching(/not sent.*may still be running/i),
+    })
+    expect(fake.write).toHaveBeenCalledTimes(1)
+    expect(fake._observers()).toEqual({ taps: 0, integrations: 1, exits: 1 })
+    if (change === "exit") fake._exit()
+    const next = change === "replacement" ? makeFakeSession(fake.id) : fake
+    if (change === "replacement") {
+      registerLiveSession(next as unknown as Parameters<typeof registerLiveSession>[0])
+    } else if (change === "reconnect") {
+      fake.info.shellGeneration = 2
+      fake._fireInfo(fake.info)
+    }
+    expect(fake._observers()).toEqual({ taps: 0, integrations: 0, exits: 0 })
+    const retry = runInDockTab({ ...input, command: "after", timeoutMs: 500 })
+    if (change === "exit") {
+      await expect(retry).resolves.toMatchObject({ kind: "error" })
+      expect(fake.write).toHaveBeenCalledTimes(1)
+      return
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(next.write).toHaveBeenLastCalledWith("after\r")
+    next._fireIntegration({ kind: "command_start" })
+    next._emit("\x1b]633;C;n\x07new output\x1b]633;D;n;0\x07")
+    next._fireIntegration({ kind: "command_end", exit_code: 0 })
+    await expect(retry).resolves.toMatchObject({ kind: "ok", output: "new output" })
+  }
+)
+
+it.each(["cancel", "timeout"])(
+  "withdraws a confirmed write still waiting for earlier input on %s",
+  async (mode) => {
+    let release!: () => void
+    const ready = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const dispatched = jest.fn()
+    const fake = {
+      ...makeFakeSession("blocked-input"),
+      writeConfirmed: jest.fn(async (data: string, signal?: AbortSignal) => {
+        await ready
+        signal?.throwIfAborted()
+        dispatched(data)
+      }),
+    }
+    registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
+    useTerminalStore.getState().registerSession(fake.info)
+    await grantTrust("c", fake.id)
+    const controller = new AbortController()
+    const pending = runInDockTab({
+      chatSessionId: "c",
+      tabId: fake.id,
+      command: "delayed",
+      timeoutMs: mode === "cancel" ? 500 : 20,
+      signal: controller.signal,
+    })
+    if (mode === "cancel") {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      controller.abort()
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    } else {
+      await expect(pending).resolves.toMatchObject({ kind: "timeout" })
+    }
+    expect(fake.writeConfirmed).toHaveBeenCalledTimes(1)
+    release()
+    await Promise.resolve()
+    expect(dispatched).not.toHaveBeenCalled()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const retry = runInDockTab({
+      chatSessionId: "c",
+      tabId: fake.id,
+      command: "next",
+      timeoutMs: 500,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(dispatched).toHaveBeenCalledWith("next\r")
+    fake._emit("\x1b]633;C;n\x07new output\x1b]633;D;n;0\x07")
+    fake._fireIntegration({ kind: "command_end", exit_code: 0 })
+    await expect(retry).resolves.toMatchObject({ kind: "ok", output: "new output" })
+  }
+)
 
 it("cancels a queued command without waiting for the tab lock or releasing its predecessor", async () => {
   const fake = makeFakeSession("queued")

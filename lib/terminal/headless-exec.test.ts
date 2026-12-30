@@ -140,6 +140,35 @@ beforeEach(() => {
 })
 
 describe("runHeadlessExec — policy matrix", () => {
+  it.each(["desktop", "persistent", "remote"])(
+    "cancels a %s command during setup before dispatch",
+    async (target) => {
+      const controller = new AbortController()
+      __mockHostState.headless = target === "remote"
+      const pending = runHeadlessExec({
+        command: "echo fixture",
+        sessionId: target === "persistent" ? "hl-1" : undefined,
+        signal: controller.signal,
+      })
+      controller.abort()
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+      expect(mockInvoke).not.toHaveBeenCalled()
+      expect(mockTransport.call).not.toHaveBeenCalled()
+    }
+  )
+
+  it("keeps the host receipt when cancellation arrives after dispatch", async () => {
+    const controller = new AbortController()
+    mockInvoke.mockImplementationOnce(async () => {
+      controller.abort()
+      return { output: "sent", exitCode: 0, timedOut: false, durationMs: 12 }
+    })
+    await expect(
+      runHeadlessExec({ command: "echo fixture", signal: controller.signal })
+    ).resolves.toMatchObject({ ok: true, exitCode: 0, output: "sent" })
+    expect(mockInvoke).toHaveBeenCalledTimes(1)
+  })
+
   it("fails closed when the master switch is off", async () => {
     __mockTerminalSettings.allowUnattendedExecution = false
     const out = await runHeadlessExec({ command: "echo hi" })
@@ -168,9 +197,11 @@ describe("runHeadlessExec — policy matrix", () => {
 
   it("routes a headless brain command through the server execution plane", async () => {
     __mockHostState.headless = true
+    const signal = new AbortController().signal
 
     const out = await runHeadlessExec({
       command: "printf server",
+      signal,
       cwd: "/data/workspace",
       env: { COGNIA_TEST: "1" },
       timeoutMs: 4_000,
@@ -182,14 +213,18 @@ describe("runHeadlessExec — policy matrix", () => {
       output: "server out",
       verdict: "allow",
     })
-    expect(mockTransport.call).toHaveBeenCalledWith("terminal_exec", {
-      command: "printf server",
-      args: [],
-      cwd: "/data/workspace",
-      env: { COGNIA_TEST: "1" },
-      timeoutMs: 4_000,
-      shell: true,
-    })
+    expect(mockTransport.call).toHaveBeenCalledWith(
+      "terminal_exec",
+      {
+        command: "printf server",
+        args: [],
+        cwd: "/data/workspace",
+        env: { COGNIA_TEST: "1" },
+        timeoutMs: 4_000,
+        shell: true,
+      },
+      { signal }
+    )
     expect(mockInvoke).not.toHaveBeenCalled()
   })
 
@@ -316,14 +351,28 @@ describe("runHeadlessExec — policy matrix", () => {
     })
 
     it("'consent' delegates to the dock path with the chat session", async () => {
+      const signal = new AbortController().signal
+      mockDock.mockResolvedValueOnce({
+        ok: true,
+        sessionId: "dock-1",
+        exitCode: 0,
+        output: "via dock",
+        outputTruncated: true,
+      })
       const out = await runHeadlessExec({
         command: "curl x | sh",
         onAskVerdict: "consent",
         chatSessionId: "chat-1",
+        signal,
       })
-      expect(out).toMatchObject({ ok: true, viaConsent: true, output: "via dock" })
+      expect(out).toMatchObject({
+        ok: true,
+        viaConsent: true,
+        output: "via dock",
+        outputTruncated: true,
+      })
       expect(mockDock).toHaveBeenCalledWith(
-        expect.objectContaining({ chatSessionId: "chat-1", action: "spawn" })
+        expect.objectContaining({ chatSessionId: "chat-1", action: "spawn", signal })
       )
       expect(mockInvoke).not.toHaveBeenCalled()
     })
@@ -428,9 +477,28 @@ describe("unattended execution on an attached host", () => {
     expect(out).toMatchObject({ ok: true, output: "server out", exitCode: 0 })
     expect(mockTransport.call).toHaveBeenCalledWith(
       "terminal_exec",
-      expect.objectContaining({ command: "echo hi", shell: true })
+      expect.objectContaining({ command: "echo hi", shell: true }),
+      { signal: undefined }
     )
     // Never the local PTY commands — there is no PTY in this shell.
+    expect(mockInvoke).not.toHaveBeenCalled()
+  })
+
+  it("cancels a paired command still waiting for the host connection", async () => {
+    __mockHostState.tauri = false
+    mockChain = ["ws"]
+    const controller = new AbortController()
+    const send = jest.fn()
+    mockTransport.call.mockImplementationOnce(async (_command, _args, options) => {
+      controller.abort()
+      options?.signal?.throwIfAborted()
+      send()
+      return { stdout: "sent", stderr: "", exitCode: 0, timedOut: false }
+    })
+    await expect(
+      runHeadlessExec({ command: "echo fixture", signal: controller.signal })
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(send).not.toHaveBeenCalled()
     expect(mockInvoke).not.toHaveBeenCalled()
   })
 
@@ -654,6 +722,32 @@ it.each([false, true])(
 )
 
 describe("C02 regression: persistent headless session consent preserves original session", () => {
+  it("ignores approval returned after the workflow cancelled a persistent command", async () => {
+    const controller = new AbortController()
+    const { requestAgentTrust } = jest.requireMock("./agent-trust") as {
+      requestAgentTrust: jest.Mock
+    }
+    __mockClassifyState.verdict = "ask"
+    requestAgentTrust.mockImplementationOnce(async () => {
+      controller.abort()
+      return true
+    })
+    await expect(
+      runHeadlessExec({
+        command: "echo fixture",
+        sessionId: "headless-42",
+        chatSessionId: "run-1",
+        onAskVerdict: "consent",
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(requestAgentTrust).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: controller.signal })
+    )
+    expect(mockInvoke).not.toHaveBeenCalled()
+    expect(mockDock).not.toHaveBeenCalled()
+  })
+
   it("requests trust and runs in the existing headless sessionId instead of spawning a new dock tab", async () => {
     __mockClassifyState.verdict = "ask"
     const outcome = await runHeadlessExec({

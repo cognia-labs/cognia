@@ -99,12 +99,14 @@ registerNodeExecutor({
 
     let exitCode: number | null
     let output: string
+    let outputTruncated: boolean | undefined
     let durationMs: number | undefined
     let timedOut = false
 
     if (params.unattended === true) {
       const { runHeadlessExec } = await import("@/lib/terminal/headless-exec")
       const result = await runHeadlessExec({
+        signal: ctx.signal,
         command: composed,
         cwd: params.cwd,
         timeoutMs: timeoutSec ? timeoutSec * 1000 : undefined,
@@ -119,11 +121,13 @@ registerNodeExecutor({
       }
       exitCode = result.exitCode
       output = result.output
+      outputTruncated = result.outputTruncated
       durationMs = result.durationMs
       timedOut = result.timedOut
     } else {
       const { runTerminalDockAction } = await import("@/lib/terminal/dock-tool-handler")
       const result = await runTerminalDockAction({
+        signal: ctx.signal,
         chatSessionId: ctx.runId,
         credentialContext: { executionRunId: `execution:workflow:${ctx.runId}` },
         action: "spawn",
@@ -142,6 +146,7 @@ registerNodeExecutor({
       }
       exitCode = result.exitCode ?? null
       output = result.output ?? ""
+      outputTruncated = result.outputTruncated
     }
 
     const success = !timedOut && exitCode === 0
@@ -154,7 +159,15 @@ registerNodeExecutor({
       )
     }
     return {
-      output: { exitCode, output, command: composed, scriptPath, durationMs, timedOut },
+      output: {
+        exitCode,
+        output,
+        outputTruncated,
+        command: composed,
+        scriptPath,
+        durationMs,
+        timedOut,
+      },
       decision,
       logs: [
         {

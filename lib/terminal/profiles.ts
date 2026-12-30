@@ -39,24 +39,10 @@ export function profileToSpawnFields(
   }
 }
 
-/**
- * Parse the settings-UI "one argument per line" textarea into a profile
- * `args` array. Blank lines are dropped; interior whitespace is preserved
- * verbatim (an argv entry may legitimately contain spaces). Returns
- * `undefined` for an all-blank input so the profile stores no empty array.
- */
-export function parseProfileArgs(text: string): string[] | undefined {
-  const args = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-  return args.length > 0 ? args : undefined
-}
-
-/** Inverse of {@link parseProfileArgs} — args back to textarea text. */
-export function formatProfileArgs(args: readonly string[] | undefined): string {
-  return args?.join("\n") ?? ""
-}
+export {
+  parseArgumentLines as parseProfileArgs,
+  formatArgumentLines as formatProfileArgs,
+} from "@/lib/utils/command-arguments"
 
 /**
  * Parse the settings-UI "KEY=VALUE per line" textarea into a profile `env`

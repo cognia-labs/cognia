@@ -1476,6 +1476,7 @@ describe("A09 / C01 / C07 regressions", () => {
           rejectConfirmed = reject
         })
     )
+    const confirmed = fake.writeConfirmed
     await spawnFromDock({
       req: baseReq,
       store,
@@ -1493,9 +1494,11 @@ describe("A09 / C01 / C07 regressions", () => {
     expect(store.commands.at(-1)?.cmd).toBe("early-osc")
 
     // Rejected writeConfirmed must roll back tentative capture.
-    const rejectedPromise = live.writeConfirmed("bad-cmd\r")
+    const signal = new AbortController().signal
+    const rejectedPromise = live.writeConfirmed("bad-cmd\r", signal)
     rejectConfirmed(new Error("not controller"))
     await expect(rejectedPromise).rejects.toThrow("not controller")
+    expect(confirmed).toHaveBeenCalledWith("bad-cmd\r", signal)
     for (const cb of fake.onIntegrationListeners) cb({ kind: "command_start" })
     for (const cb of fake.onIntegrationListeners) cb({ kind: "command_end", exit_code: 0 })
     expect(store.commands.at(-1)?.cmd).toBe("")

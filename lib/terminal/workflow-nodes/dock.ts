@@ -18,7 +18,7 @@
  *   onFailure:    "throw"|"branch"  — when exitCode != 0, throw (default) or route to "failure" port
  *
  * Output:
- *   { exitCode, output, sessionId, durationMs }
+ *   { exitCode, output, outputTruncated, sessionId, durationMs }
  *
  * Decision routing:
  *   * exitCode === 0  → emits decision "success"
@@ -75,6 +75,7 @@ registerNodeExecutor({
     if (params.unattended === true) {
       const { runHeadlessExec } = await import("@/lib/terminal/headless-exec")
       const result = await runHeadlessExec({
+        signal: ctx.signal,
         command: composed,
         cwd: params.cwd,
         shell: params.shell,
@@ -101,6 +102,7 @@ registerNodeExecutor({
         output: {
           exitCode: result.exitCode,
           output: result.output,
+          outputTruncated: result.outputTruncated,
           command: composed,
           durationMs: result.durationMs,
           timedOut: result.timedOut,
@@ -129,6 +131,7 @@ registerNodeExecutor({
       // agent-trust grant to that so each run gets its own consent
       // prompt (or reuses an existing session grant for the tab).
       chatSessionId: ctx.runId,
+      signal: ctx.signal,
       credentialContext: { executionRunId: `execution:workflow:${ctx.runId}` },
       action: params.tabId ? "write" : "spawn",
       args: {
@@ -167,6 +170,7 @@ registerNodeExecutor({
       output: {
         exitCode,
         output: result.output ?? "",
+        outputTruncated: result.outputTruncated,
         sessionId: result.sessionId,
         command: composed,
       },
@@ -242,6 +246,7 @@ registerNodeExecutor({
       chatSessionId: ctx.runId,
       credentialContext: { executionRunId: `execution:workflow:${ctx.runId}` },
       action: "wait_for_exit",
+      signal: ctx.signal,
       args: { tabId, timeoutSec: clampTimeout(params.timeoutSec) },
     })
     if (!result.ok) {
@@ -265,6 +270,7 @@ registerNodeExecutor({
         command: result.command ?? "",
         // Printed from the moment the wait began; the stream is not readable backwards.
         output: result.output ?? "",
+        outputTruncated: result.outputTruncated,
       },
       decision,
       logs: [

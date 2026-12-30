@@ -79,6 +79,19 @@ function makeSession(): TestableTerminalSession {
   return new TestableTerminalSession(info)
 }
 
+it("checks cancellation before a confirmed local write reaches the transport", async () => {
+  const session = makeSession()
+  const write = jest.spyOn(session, "write")
+  const controller = new AbortController()
+  controller.abort()
+  await expect(session.writeConfirmed("skipped\r", controller.signal)).rejects.toMatchObject({
+    name: "AbortError",
+  })
+  expect(write).not.toHaveBeenCalled()
+  await session.writeConfirmed("sent\r")
+  expect(write).toHaveBeenCalledWith("sent\r")
+})
+
 describe("BaseTerminalSession.onData", () => {
   it("retains decoded output even before subscribers attach", () => {
     const session = makeSession()

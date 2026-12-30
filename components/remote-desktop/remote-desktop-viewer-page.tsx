@@ -95,7 +95,7 @@ function LaunchNotice({
   binding: RemoteDesktopBinding
 }) {
   const t = useTranslations("remoteDesktop")
-  const { open, pending } = useRemoteDesktopLaunch(host)
+  const { open, isPending } = useRemoteDesktopLaunch(host)
   const [message, setMessage] = useState<string | null>(null)
   const app = binding.access === "external-app"
   const launch = async () => {
@@ -118,7 +118,7 @@ function LaunchNotice({
       </p>
       <Button
         size="sm"
-        disabled={!canLaunch(binding) || !binding.enabled || pending !== null}
+        disabled={!canLaunch(binding) || !binding.enabled || isPending(target, binding)}
         onClick={() => void launch()}
       >
         {app ? t("console.openApp") : t("console.openConsole")}
@@ -167,7 +167,11 @@ function ViewerSession({
         )?.label
       : undefined
   )
-  const providers = useRemoteDesktopProviders()
+  const {
+    providers,
+    loading: providersLoading,
+    failed: providersFailed,
+  } = useRemoteDesktopProviders(reachable)
   const {
     host: listedOn,
     targets,
@@ -249,6 +253,8 @@ function ViewerSession({
   if (loadError) return <Notice message={errorText(loadError)} />
   if (loading && !target) return <Notice message={t("viewer.opening")} />
   if (!target || !binding) return <Notice message={t("viewer.notFound")} />
+  if (!provider && providersLoading) return <Notice message={t("viewer.opening")} />
+  if (!provider && providersFailed) return <Notice message={t("section.providersFailed")} />
   if (!provider) return <Notice message={t("viewer.providerMissing")} />
   const owner = listedOn ?? params.host
   if (access === "web-console" && isTauri()) {

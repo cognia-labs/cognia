@@ -34,6 +34,7 @@ export type UnattendedAskPolicy = "fail" | "consent" | "run"
 
 export interface HeadlessExecInput {
   credentialContext?: PersonalCredentialContext
+  signal?: AbortSignal
   command: string
   cwd?: string
   shell?: string
@@ -55,6 +56,7 @@ export type HeadlessExecOutcome =
       ok: true
       exitCode: number | null
       output: string
+      outputTruncated?: boolean
       durationMs: number
       timedOut: boolean
       /** The classifier verdict the command ran under. */
@@ -103,6 +105,7 @@ function audit(row: {
 
 /** Run one command line under the unattended-execution policy. */
 export async function runHeadlessExec(input: HeadlessExecInput): Promise<HeadlessExecOutcome> {
+  input.signal?.throwIfAborted()
   const command = input.command?.trim()
   if (!command) {
     return { ok: false, reason: "command is required" }
@@ -197,11 +200,13 @@ async function runViaDockConsent(
   if (input.sessionId) {
     const { requestAgentTrust } = await import("./agent-trust")
     const approved = await requestAgentTrust({
+      signal: input.signal,
       chatSessionId: input.chatSessionId,
       tabId: input.sessionId,
       tabTitle: `headless:${input.sessionId}`,
       commandPreview: command,
     })
+    input.signal?.throwIfAborted()
     if (!approved) {
       audit({
         command,
@@ -222,6 +227,7 @@ async function runViaDockConsent(
   }
   const { runTerminalDockAction } = await import("./dock-tool-handler")
   const result = await runTerminalDockAction({
+    signal: input.signal,
     chatSessionId: input.chatSessionId,
     credentialContext: input.credentialContext,
     action: "spawn",
@@ -265,6 +271,7 @@ async function runViaDockConsent(
     ok: true,
     exitCode: result.exitCode ?? null,
     output: result.output ?? "",
+    outputTruncated: result.outputTruncated,
     durationMs: 0,
     timedOut: false,
     verdict: "ask",
@@ -294,11 +301,14 @@ async function execHeadless(
     // Web standalone: no host of any kind. There is nothing to run on.
     return { ok: false, reason: "headless terminal execution requires a connected host" }
   }
-  const { invoke } = await import("@tauri-apps/api/core")
+  const [{ invoke }, { retainHeadlessPersonalEgress }] = await Promise.all([
+    import("@tauri-apps/api/core"),
+    import("./personal-egress"),
+  ])
+  input.signal?.throwIfAborted()
   let result: RustHeadlessResult
   try {
     if (input.sessionId) {
-      const { retainHeadlessPersonalEgress } = await import("./personal-egress")
       retainHeadlessPersonalEgress(input.credentialContext ?? {}, input.sessionId)
       result = await invoke<RustHeadlessResult>("terminal_headless_run", {
         sessionId: input.sessionId,
@@ -321,7 +331,6 @@ async function execHeadless(
   }
 
   if (result.pendingSessionId) {
-    const { retainHeadlessPersonalEgress } = await import("./personal-egress")
     retainHeadlessPersonalEgress(input.credentialContext ?? {}, result.pendingSessionId)
   }
   if (result.error) return { ok: false, reason: result.error, verdict }
@@ -399,18 +408,24 @@ async function execOnRemoteHost(
   }
 
   const { transport } = await import("@/lib/tauri")
+  input.signal?.throwIfAborted()
   const startedAt = Date.now()
   let result: ServerExecResult
   try {
-    result = await transport.call<ServerExecResult>("terminal_exec", {
-      command,
-      args: [],
-      cwd: input.cwd,
-      env: input.env,
-      timeoutMs: input.timeoutMs,
-      shell: true,
-    })
+    result = await transport.call<ServerExecResult>(
+      "terminal_exec",
+      {
+        command,
+        args: [],
+        cwd: input.cwd,
+        env: input.env,
+        timeoutMs: input.timeoutMs,
+        shell: true,
+      },
+      { signal: input.signal }
+    )
   } catch (err) {
+    if (input.signal?.aborted && err === input.signal.reason) throw err
     const message = err instanceof Error ? err.message : String(err)
     return { ok: false, reason: message, verdict }
   }

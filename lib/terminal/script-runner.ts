@@ -13,6 +13,7 @@
  * interpreter binary exists at spawn time.
  */
 
+import { scriptInterpreterForPlatform } from "@/lib/platform/os"
 import { detectPlatform, type ShellPlatform } from "./shell-detect"
 import type { SpawnRequest } from "./types"
 import type { ScriptType } from "@cognia/plugin-contract/lib/terminal/script-runner"
@@ -116,7 +117,7 @@ export function detectScriptType(
     case "pyw":
       return {
         kind: "python",
-        interpreter: platform === "windows" ? "python" : "python3",
+        interpreter: scriptInterpreterForPlatform("python", platform),
         interpreterArgs: [],
       }
     case "js":

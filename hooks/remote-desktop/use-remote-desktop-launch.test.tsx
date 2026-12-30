@@ -91,7 +91,7 @@ describe("useRemoteDesktopLaunch", () => {
     act(() => {
       outcome = result.current.open(target, appBinding)
     })
-    expect(result.current.pending).toBe("b")
+    expect(result.current.isPending(target, appBinding)).toBe(true)
     await act(async () => {
       resolve({
         kind: "external-app",
@@ -101,8 +101,114 @@ describe("useRemoteDesktopLaunch", () => {
       await outcome
     })
     await expect(outcome).resolves.toBe("app")
-    expect(result.current.pending).toBeNull()
+    expect(result.current.isPending(target, appBinding)).toBe(false)
+    expect(navigate).toHaveBeenCalledWith("rustdesk://connection/new/123456789")
     expect(launch).toHaveBeenCalledWith({ kind: "local" }, { targetId: "t", bindingId: "b" })
+  })
+
+  it.each(["web-console", "external-app"])(
+    "tracks overlapping %s launches independently on a phone",
+    async (access) => {
+      const a = access === "web-console" ? consoleBinding : appBinding
+      const b = { ...a, id: "b2" }
+      const sent =
+        access === "web-console"
+          ? { kind: access, url: "https://gw.lan/", profile: "guacamole" }
+          : { kind: access, launcher: "rustdesk", uri: "rustdesk://connection/new/123456789" }
+      const finishes: (() => void)[] = []
+      const launch = jest.fn(() => new Promise((resolve) => finishes.push(() => resolve(sent))))
+      const handoff = jest.fn(async () => true)
+      const { result } = renderHook(() =>
+        useRemoteDesktopLaunch(
+          { kind: "local" },
+          {
+            kind: "phone",
+            launch: launch as never,
+            handoffAvailable: async () => true,
+            handoff,
+            openInAppBrowser: handoff,
+          }
+        )
+      )
+      let first!: Promise<string>
+      let duplicate!: Promise<string>
+      let second!: Promise<string>
+      act(() => {
+        first = result.current.open(target, a)
+        duplicate = result.current.open(target, a)
+        second = result.current.open(target, b)
+      })
+      expect(launch).toHaveBeenCalledTimes(2)
+      expect(result.current.isPending(target, a)).toBe(true)
+      expect(result.current.isPending(target, b)).toBe(true)
+      await act(async () => {
+        finishes[0]!()
+        await Promise.all([first, duplicate])
+      })
+      expect(result.current.isPending(target, a)).toBe(false)
+      expect(result.current.isPending(target, b)).toBe(true)
+      expect(handoff).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        finishes[1]!()
+        await second
+      })
+      expect(result.current.isPending(target, b)).toBe(false)
+      expect(handoff).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it("keeps the same binding id on different hosts and targets independent", async () => {
+    const launch = jest.fn()
+    let refuse!: (error: Error) => void
+    launch.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = reject
+        })
+    )
+    let release!: () => void
+    launch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              kind: "web-console",
+              url: "https://gw.lan/",
+              profile: "guacamole",
+            })
+        })
+    )
+    const { result, rerender } = renderHook(
+      (hostRef: string) =>
+        useRemoteDesktopLaunch(
+          { kind: "remote", hostRef },
+          { kind: "phone", launch, openInAppBrowser: async () => true }
+        ),
+      { initialProps: "host:a" }
+    )
+    let one!: Promise<string>
+    let two!: Promise<string>
+    const second = { ...target, id: "other" }
+    act(() => {
+      one = result.current.open(target, consoleBinding)
+      two = result.current.open(second, consoleBinding)
+    })
+    expect(result.current.isPending(target, consoleBinding)).toBe(true)
+    expect(result.current.isPending(second, consoleBinding)).toBe(true)
+    rerender("host:b")
+    expect(result.current.isPending(target, consoleBinding)).toBe(false)
+    rerender("host:a")
+    await act(async () => {
+      refuse(new Error("cancelled"))
+      await expect(one).rejects.toThrow("cancelled")
+    })
+    expect(result.current.isPending(target, consoleBinding)).toBe(false)
+    expect(result.current.isPending(second, consoleBinding)).toBe(true)
+    await act(async () => {
+      release()
+      await two
+    })
+    expect(result.current.isPending(second, consoleBinding)).toBe(false)
   })
 
   it("passes a Host refusal to the caller", async () => {
@@ -115,6 +221,6 @@ describe("useRemoteDesktopLaunch", () => {
         "remote_desktop_forbidden"
       )
     })
-    expect(result.current.pending).toBeNull()
+    expect(result.current.isPending(target, consoleBinding)).toBe(false)
   })
 })

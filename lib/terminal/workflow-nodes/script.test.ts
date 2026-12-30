@@ -93,13 +93,24 @@ describe("action.terminal.script executor", () => {
   })
 
   it("dock mode: spawns a tab with the composed command line", async () => {
-    mockRun.mockResolvedValue({ ok: true, sessionId: "tab-1", exitCode: 0, output: "ok" })
+    mockRun.mockResolvedValue({
+      ok: true,
+      sessionId: "tab-1",
+      exitCode: 0,
+      output: "ok",
+      outputTruncated: false,
+    })
     const reg = getExecutor("action.terminal.script", 1)!
-    const result = await reg.execute(
-      makeCtx({ scriptPath: "scripts/build.sh", cwd: "/repo", projectId: "p1", timeoutSec: 90 })
-    )
+    const ctx = makeCtx({
+      scriptPath: "scripts/build.sh",
+      cwd: "/repo",
+      projectId: "p1",
+      timeoutSec: 90,
+    })
+    const result = await reg.execute(ctx)
     expect(mockHeadless).not.toHaveBeenCalled()
     const arg = mockRun.mock.calls[0][0]
+    expect(arg.signal).toBe(ctx.signal)
     expect(arg.action).toBe("spawn")
     expect(arg.chatSessionId).toBe("run-1")
     expect(arg.args.command).toBe("bash scripts/build.sh")
@@ -110,6 +121,7 @@ describe("action.terminal.script executor", () => {
     expect(result.output).toMatchObject({
       exitCode: 0,
       command: "bash scripts/build.sh",
+      outputTruncated: false,
       scriptPath: "scripts/build.sh",
     })
   })
@@ -124,9 +136,14 @@ describe("action.terminal.script executor", () => {
       verdict: "allow",
     })
     const reg = getExecutor("action.terminal.script", 1)!
-    const result = await reg.execute(
-      makeCtx({ scriptPath: "run.py", unattended: true, onAskVerdict: "run", timeoutSec: 30 })
-    )
+    const ctx = makeCtx({
+      scriptPath: "run.py",
+      unattended: true,
+      onAskVerdict: "run",
+      timeoutSec: 30,
+    })
+    const result = await reg.execute(ctx)
+    expect(mockHeadless.mock.calls[0][0].signal).toBe(ctx.signal)
     expect(mockRun).not.toHaveBeenCalled()
     expect(mockHeadless).toHaveBeenCalledWith(
       expect.objectContaining({

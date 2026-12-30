@@ -152,7 +152,8 @@ function endOfOsc(text: string, at: number): number {
  * `raw` is decoded terminal text captured from (at least) the moment the
  * command was written. The window is the bytes after the last `C` that precedes
  * the first `D`, up to that `D` — so the echoed command line and the prompt that
- * follows are both outside it. Trailing newlines are trimmed.
+ * follows are both outside it. Trailing newlines are trimmed. Repeated start
+ * markers preserve the latest window and signal a partial capture.
  *
  * Degraded streams fall back the way the Rust runner does:
  *  - no `C` (a shell without the pre-exec hook, or a capture whose head was
@@ -165,7 +166,7 @@ function endOfOsc(text: string, at: number): number {
  * never attribute another command's output to this one: the exit code still
  * comes from the nonce-validated integration event.
  */
-export function extractMarkedCommandOutput(raw: string): string {
+export function extractMarkedCommandOutput(raw: string): { output: string; truncated: boolean } {
   const end = raw.indexOf(OSC_633_COMMAND_END)
   const searchLimit = end === -1 ? raw.length : end
   const startMarker = raw.lastIndexOf(OSC_633_COMMAND_START, searchLimit)
@@ -173,9 +174,21 @@ export function extractMarkedCommandOutput(raw: string): string {
   if (end === -1) {
     const text = stripTerminalEscapes(raw.slice(start))
     const lastNewline = text.lastIndexOf("\n")
-    return lastNewline === -1 ? "" : text.slice(0, lastNewline).replace(/\n+$/, "")
+    return {
+      output: lastNewline === -1 ? "" : text.slice(0, lastNewline).replace(/\n+$/, ""),
+      truncated: true,
+    }
   }
-  return stripTerminalEscapes(raw.slice(start, end)).replace(/\n+$/, "")
+  return {
+    output: stripTerminalEscapes(raw.slice(start, end)).replace(/\n+$/, ""),
+    truncated:
+      startMarker === -1 || start > end || raw.indexOf(OSC_633_COMMAND_START) !== startMarker,
+  }
+}
+
+export function trailingCommandStart(raw: string): string {
+  const start = raw.lastIndexOf(OSC_633_COMMAND_START)
+  return start !== -1 && endOfOsc(raw, start) === raw.length ? raw.slice(start) : ""
 }
 
 /** True once `raw` holds a command-finished sequence to slice on. */

@@ -1243,8 +1243,13 @@ describe("learning what the host is", () => {
       expect(firstStdinPaused).toBe(true)
 
       // Call writeConfirmed while flushPendingWrites is paused mid-flight!
+      const controller = new AbortController()
+      const cancelled = session
+        .writeConfirmed("cancelled", controller.signal)
+        .catch((error) => error)
       const confirmedPromise = session.writeConfirmed("confirmed-second")
       await flush()
+      controller.abort()
       // Must NOT have leapfrogged ahead of queued-first!
       expect(sentPayloads).toEqual([])
 
@@ -1256,6 +1261,7 @@ describe("learning what the host is", () => {
       sock2.fireFrame(TerminalFrameKind.Ack, {}, lastFrame.sequence)
       await confirmedPromise
       expect(sentPayloads).toEqual(["queued-first", "confirmed-second"])
+      await expect(cancelled).resolves.toMatchObject({ name: "AbortError" })
     } finally {
       jest.useRealTimers()
     }

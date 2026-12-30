@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process"
+import { existsSync } from "node:fs"
+import path from "node:path"
 import {
   extractMarkedCommandOutput,
   hasCommandEndMarker,
@@ -5,6 +8,7 @@ import {
   outputEndLine,
   readBufferRange,
   stripTerminalEscapes,
+  trailingCommandStart,
 } from "./command-output"
 import type { BufferLineReader } from "./command-output"
 
@@ -89,29 +93,98 @@ describe("stripTerminalEscapes", () => {
 describe("extractMarkedCommandOutput", () => {
   it("returns only what the command printed between its C and D markers", () => {
     const raw = `$ ls\r\n${C()}a.txt\r\nb.txt\r\n${D()}$ `
-    expect(extractMarkedCommandOutput(raw)).toBe("a.txt\nb.txt")
+    expect(extractMarkedCommandOutput(raw)).toEqual({ output: "a.txt\nb.txt", truncated: false })
   })
 
   it("keeps output that has no trailing newline", () => {
-    expect(extractMarkedCommandOutput(`${C()}no-newline${D()}$ `)).toBe("no-newline")
+    expect(extractMarkedCommandOutput(`${C()}no-newline${D()}$ `)).toEqual({
+      output: "no-newline",
+      truncated: false,
+    })
   })
 
   it("reports an empty string for a command that printed nothing", () => {
-    expect(extractMarkedCommandOutput(`${C()}${D(1)}$ `)).toBe("")
+    expect(extractMarkedCommandOutput(`${C()}${D(1)}$ `)).toEqual({ output: "", truncated: false })
   })
 
-  it("uses the first command that finished, from its own pre-exec marker", () => {
+  it("keeps the latest pre-exec window but marks a second start before the first end", () => {
     const raw = `${C()}stale\r\n${C()}fresh\r\n${D()}$ ${C()}next\r\n${D()}`
-    expect(extractMarkedCommandOutput(raw)).toBe("fresh")
+    expect(extractMarkedCommandOutput(raw)).toEqual({ output: "fresh", truncated: true })
+  })
+
+  it("ignores the next command when the first command closed cleanly", () => {
+    const raw = `${C()}first\r\n${D()}$ ${C()}second\r\n${D()}`
+    expect(extractMarkedCommandOutput(raw)).toEqual({ output: "first", truncated: false })
   })
 
   it("starts at the beginning when the shell sent no pre-exec marker", () => {
-    expect(extractMarkedCommandOutput(`out\r\n${D()}PS> `)).toBe("out")
+    expect(extractMarkedCommandOutput(`out\r\n${D()}PS> `)).toEqual({
+      output: "out",
+      truncated: true,
+    })
   })
 
   it("drops the trailing prompt line when no end marker arrived", () => {
-    expect(extractMarkedCommandOutput(`${C()}hello\r\nworld\r\nPS D:\\repo>`)).toBe("hello\nworld")
-    expect(extractMarkedCommandOutput(`${C()}prompt-only>`)).toBe("")
+    expect(extractMarkedCommandOutput(`${C()}hello\r\nworld\r\nPS D:\\repo>`)).toEqual({
+      output: "hello\nworld",
+      truncated: true,
+    })
+    expect(extractMarkedCommandOutput(`${C()}prompt-only>`)).toEqual({
+      output: "",
+      truncated: true,
+    })
+  })
+})
+
+describe("Bash integration", () => {
+  const withBash = existsSync("/bin/bash") ? it : it.skip
+  function runLines(headless: boolean) {
+    const rc = path.resolve("src-tauri/resources/terminal/shell-integration.bash")
+    return execFileSync("/bin/bash", ["--noprofile", "--rcfile", rc, "-i"], {
+      env: {
+        NODE_ENV: "test",
+        HOME: "/dev/null",
+        HISTFILE: "/dev/null",
+        PATH: "/usr/bin:/bin",
+        TERM: "dumb",
+        COGNIA_TERM_NONCE: "n",
+        PROMPT_COMMAND: "printf prompt-tag; :",
+        ...(headless ? { COGNIA_TERM_HEADLESS: "1" } : {}),
+      },
+      input: "sh -ec 'printf preview'\nprintf first && printf second\n\nfalse\nprintf last\n",
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: 5000,
+    })
+  }
+
+  withBash("marks one complete window per interactive line across prompt hooks", () => {
+    const raw = runLines(false)
+    expect(raw.split(C())).toHaveLength(5)
+    expect(raw.split(D())).toHaveLength(4)
+    expect(raw).toContain(`${C()}preview${D()}`)
+    expect(raw).toContain(`${C()}firstsecond${D()}`)
+    expect(raw).toContain(`${C()}${D(1)}`)
+    expect(raw).toContain(`${C()}last${D()}`)
+    expect(raw).toContain("prompt-tag")
+    expect(extractMarkedCommandOutput(raw)).toEqual({ output: "preview", truncated: false })
+  })
+
+  withBash("keeps headless end markers independent of the interactive DEBUG trap", () => {
+    const raw = runLines(true)
+    expect(raw).not.toContain(C())
+    expect(raw).toContain(`preview${D()}`)
+    expect(raw).toContain(`firstsecond${D()}`)
+    expect(raw).toContain(D(1))
+  })
+})
+
+describe("trailingCommandStart", () => {
+  it("retains only the pre-exec marker immediately preceding the start event", () => {
+    expect(trailingCommandStart(C() + "old" + D(7) + "$ " + C("next"))).toBe(C("next"))
+    expect(trailingCommandStart(C() + "old" + D(7))).toBe("")
+    expect(trailingCommandStart(C() + "old")).toBe("")
+    expect(trailingCommandStart("$ command")).toBe("")
   })
 })
 

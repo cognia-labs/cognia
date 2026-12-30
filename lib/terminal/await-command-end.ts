@@ -20,16 +20,21 @@
 
 import type { BaseTerminalSession } from "./base-session"
 import type { SessionInfo } from "./types"
-import { extractMarkedCommandOutput, hasCommandEndMarker } from "./command-output"
+import {
+  extractMarkedCommandOutput,
+  hasCommandEndMarker,
+  trailingCommandStart,
+} from "./command-output"
 
 /** How much decoded text a single wait keeps; the newest text wins. */
 export const MAX_CAPTURED_CHARS = 512 * 1024
+// osc633.rs accepts a 4096-byte body between the OSC 633 prefix and BEL or ST.
+const MAX_OSC_633_BYTES = 6 + 4096 + 2
 
 /**
  * How long to wait for the chunk carrying the `D` sequence after the
- * integration event. The PTY reader emits a chunk's integration events before
- * the chunk itself (`session.rs:pty_reader_loop`), so the final bytes normally
- * follow at once; this bounds a transport that dropped or reordered them.
+ * integration event. The current PTY sends marker bytes first. Older streams
+ * can deliver integration events before their data.
  */
 export const END_CHUNK_GRACE_MS = 150
 
@@ -38,10 +43,10 @@ export type CommandEndOutcome =
       kind: "ended"
       exitCode: number | null
       output: string
-      /** The head of the output was dropped to stay within {@link MAX_CAPTURED_CHARS}. */
+      /** The capture exceeded {@link MAX_CAPTURED_CHARS} or lacks a command boundary. */
       truncated: boolean
     }
-  | { kind: "timeout" }
+  | { kind: "timeout"; awaitingCommandStart?: true }
   | { kind: "exited" }
   | { kind: "write_failed"; message: string }
   | { kind: "unsupported"; reason: string | null; started: boolean }
@@ -114,15 +119,20 @@ export function awaitCommandEnd(
     const finishEnded = () => {
       if (!ended) return
       raw += decoder.decode()
+      const capture = extractMarkedCommandOutput(raw)
       finish({
         kind: "ended",
         exitCode: ended.exitCode,
-        output: extractMarkedCommandOutput(raw),
-        truncated,
+        output: capture.output,
+        truncated: truncated || capture.truncated,
       })
     }
 
-    const timeoutTimer = setTimeout(() => finish({ kind: "timeout" }), options.timeoutMs)
+    const timeoutTimer = setTimeout(() => {
+      if (ended) finishEnded()
+      else if (awaitingCommandStart) finish({ kind: "timeout", awaitingCommandStart: true })
+      else finish({ kind: "timeout" })
+    }, options.timeoutMs)
 
     cleanups.push(
       session.onInfo((info) => {
@@ -143,7 +153,11 @@ export function awaitCommandEnd(
     )
     cleanups.push(
       session.tapData((bytes) => {
-        if (awaitingCommandStart) return
+        if (awaitingCommandStart) {
+          const tail = decoder.decode(bytes.subarray(-MAX_OSC_633_BYTES), { stream: true })
+          raw = (raw + tail).slice(-MAX_OSC_633_BYTES)
+          return
+        }
         raw += decoder.decode(bytes, { stream: true })
         if (raw.length > MAX_CAPTURED_CHARS) {
           raw = raw.slice(raw.length - MAX_CAPTURED_CHARS)
@@ -154,9 +168,10 @@ export function awaitCommandEnd(
     )
     cleanups.push(
       session.onIntegration((event) => {
-        if (event.kind === "command_start" && awaitingCommandStart) {
+        if (event.kind === "command_start" && !ended) {
+          if (!awaitingCommandStart && !hasCommandEndMarker(raw)) return
+          raw = trailingCommandStart(raw + decoder.decode())
           awaitingCommandStart = false
-          raw = ""
           truncated = false
           return
         }

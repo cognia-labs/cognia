@@ -287,7 +287,8 @@ export abstract class BaseTerminalSession {
    * explicit ACKs (B04 / A10). Local IPC already awaits the host; remote
    * transports override this to wait for per-chunk Host Ack/Error frames.
    */
-  writeConfirmed(data: Uint8Array | string): Promise<void> {
+  async writeConfirmed(data: Uint8Array | string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
     return this.write(data)
   }
   abstract resize(rows: number, cols: number): Promise<void>

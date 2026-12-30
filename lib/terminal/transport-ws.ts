@@ -3,6 +3,7 @@
 /** LAN terminal session adapter backed by the durable terminal host. */
 
 import { BaseTerminalSession, TerminalSessionError } from "./base-session"
+import { unlessAborted } from "@/lib/utils/abort"
 import {
   LanTerminalHostConnection,
   WanTerminalHostConnection,
@@ -619,7 +620,8 @@ export class RemoteTerminalSession extends BaseTerminalSession {
    * B04 / A10: await Host Ack for every chunk so programmatic callers detect
    * rejected or partial writes instead of assuming delivery.
    */
-  override async writeConfirmed(data: Uint8Array | string): Promise<void> {
+  override async writeConfirmed(data: Uint8Array | string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
     const bytes = typeof data === "string" ? encoder.encode(data) : data
     if (this.isExited) {
       throw new TerminalSessionError("session_not_found", "terminal session has exited")
@@ -633,7 +635,8 @@ export class RemoteTerminalSession extends BaseTerminalSession {
       throw new TerminalSessionError("host_offline", "terminal connection is not open")
     }
     if (this.flushingPending || this.pendingWrites.length > 0) {
-      await this.flushPendingWrites()
+      await unlessAborted(this.flushPendingWrites(), signal)
+      signal?.throwIfAborted()
       if (this.pendingWrites.length > 0) {
         throw new TerminalSessionError("host_offline", "pending terminal writes failed to flush")
       }

@@ -1019,11 +1019,11 @@ function installCommandCapture(session: BaseTerminalSession): {
   // roll back if the write rejects. Guard re-entrancy so `writeConfirmed`
   // delegating synchronously to `write` never double-captures.
   const wrapWriteMethod = (
-    original: (data: Uint8Array | string) => Promise<void>
-  ): ((data: Uint8Array | string) => Promise<void>) => {
-    return async (data) => {
+    original: BaseTerminalSession["writeConfirmed"]
+  ): BaseTerminalSession["writeConfirmed"] => {
+    return async (data, ...options) => {
       if (reentrant) {
-        return original(data)
+        return original(data, ...options)
       }
       const token = ++nextWriteToken
       const prevPendingLine = pendingLine
@@ -1031,7 +1031,7 @@ function installCommandCapture(session: BaseTerminalSession): {
       reentrant = true
       let pendingPromise: Promise<void>
       try {
-        pendingPromise = original(data)
+        pendingPromise = original(data, ...options)
       } catch (error) {
         reentrant = false
         rollbackCapture(token, prevPendingLine, touchedPending)

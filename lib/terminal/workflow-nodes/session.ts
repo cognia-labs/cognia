@@ -96,6 +96,7 @@ registerNodeExecutor({
         // ADR-0028 — honor the global sandbox toggle so an
         // unattended workflow shell is confined just like the dock terminal.
         const sandboxed = useSettingsStore.getState().settings?.terminal?.sandboxed ?? false
+        throwIfAborted(ctx.signal)
         const spawned = (await invoke("terminal_headless_spawn", {
           cwd: params.cwd,
           shell: params.shell,
@@ -110,6 +111,7 @@ registerNodeExecutor({
 
       const { runTerminalDockAction } = await import("@/lib/terminal/dock-tool-handler")
       const result = await runTerminalDockAction({
+        signal: ctx.signal,
         chatSessionId: ctx.runId,
         credentialContext: { executionRunId: `execution:workflow:${ctx.runId}` },
         action: "spawn",
@@ -167,12 +169,14 @@ registerNodeExecutor({
 
     let exitCode: number | null
     let output: string
+    let outputTruncated: boolean | undefined
     let durationMs = 0
     let timedOut = false
 
     if (entry.mode === "headless") {
       const { runHeadlessExec } = await import("@/lib/terminal/headless-exec")
       const result = await runHeadlessExec({
+        signal: ctx.signal,
         command: composed,
         sessionId,
         timeoutMs: timeoutSec ? timeoutSec * 1000 : undefined,
@@ -187,11 +191,13 @@ registerNodeExecutor({
       }
       exitCode = result.exitCode
       output = result.output
+      outputTruncated = result.outputTruncated
       durationMs = result.durationMs
       timedOut = result.timedOut
     } else {
       const { runTerminalDockAction } = await import("@/lib/terminal/dock-tool-handler")
       const result = await runTerminalDockAction({
+        signal: ctx.signal,
         chatSessionId: ctx.runId,
         credentialContext: { executionRunId: `execution:workflow:${ctx.runId}` },
         action: "write",
@@ -205,6 +211,7 @@ registerNodeExecutor({
       }
       exitCode = result.exitCode ?? null
       output = result.output ?? ""
+      outputTruncated = result.outputTruncated
     }
 
     const success = !timedOut && exitCode === 0
@@ -217,7 +224,15 @@ registerNodeExecutor({
       )
     }
     return {
-      output: { exitCode, output, sessionId, command: composed, durationMs, timedOut },
+      output: {
+        exitCode,
+        output,
+        outputTruncated,
+        sessionId,
+        command: composed,
+        durationMs,
+        timedOut,
+      },
       decision,
       logs: [
         {

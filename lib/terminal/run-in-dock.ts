@@ -28,9 +28,11 @@
 import { ExecutionRouteChangedError } from "@/lib/ai/agent/execution/execution-route"
 import { requestAgentTrust } from "./agent-trust"
 import { unlessAborted } from "@/lib/utils/abort"
+import { combineAbortSignals } from "@/lib/connectivity/capacitor-http"
 import { awaitCommandEnd, unsupportedOutcome } from "./await-command-end"
 import { currentTerminalHostKey, ensureHostCapabilities } from "./host-capabilities"
-import { getLiveSession } from "./session-registry"
+import { getLiveSession, subscribeLiveSessions } from "./session-registry"
+import type { BaseTerminalSession } from "./base-session"
 import { resolveDefaultShell } from "./shell-detect"
 import { spawnFromDock } from "./spawn-orchestrator"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -67,7 +69,7 @@ export type RunInDockOutcome =
       exitCode: number | null
       /** What the command printed (control sequences stripped), not its command line. */
       output: string
-      /** The head of a very long output was dropped; the tail is kept. */
+      /** Output was capped or a command boundary was missing from the capture. */
       outputTruncated: boolean
     }
   | { kind: "denied" }
@@ -104,11 +106,12 @@ function resolveTimeoutMs(perCallMs: number | undefined): number {
 
 /** Type `command` and submit it. Resolves once the Host took it, where the transport can tell. */
 function submitLine(
-  session: NonNullable<ReturnType<typeof getLiveSession>>,
-  command: string
+  session: BaseTerminalSession,
+  command: string,
+  signal?: AbortSignal
 ): Promise<void> {
   return typeof session.writeConfirmed === "function"
-    ? session.writeConfirmed(command + "\r")
+    ? session.writeConfirmed(command + "\r", signal)
     : session.write(command + "\r")
 }
 
@@ -181,10 +184,9 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
   if (input.requireCommandEnd === false) {
     const unsupported = unsupportedOutcome(session.info)
     if (unsupported) {
-      return withSessionRunLock(sessionId, input.signal, async () => {
-        input.signal?.throwIfAborted()
+      return withSessionRunLock(session, input.signal, async () => {
         try {
-          await submitLine(session, input.command)
+          await submitLine(session, input.command, input.signal)
         } catch (error) {
           return { kind: "error", message: error instanceof Error ? error.message : String(error) }
         }
@@ -195,20 +197,33 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
 
   // Serialize programmatic command runs per session so two concurrent
   // callers never interleave writes or claim the same `command_end`.
-  return withSessionRunLock(sessionId, input.signal, async () => {
+  return withSessionRunLock(session, input.signal, async () => {
     const liveRow = useTerminalStore.getState().sessions[sessionId]
+    const submission = new AbortController()
+    const signal = input.signal
+      ? combineAbortSignals(input.signal, submission.signal)
+      : submission.signal
+    let write: Promise<void> | undefined
     const ended = await awaitCommandEnd(session, {
       timeoutMs: resolveTimeoutMs(input.timeoutMs),
-      signal: input.signal,
       // When another command is already running in this tab, wait for a
       // fresh `command_start` before accepting `command_end`.
       requireCommandStart: liveRow?.status === "running",
       // 4. Trailing CR triggers shell submit (and OSC 633 C, then D).
       // A10 + B04: await confirmed write so host rejection / disconnect aborts
       // immediately instead of misreporting a stale result.
-      start: () => submitLine(session, input.command),
-    })
-    if (ended.kind === "timeout") return { kind: "timeout", sessionId }
+      start: () => {
+        write = submitLine(session, input.command, signal)
+        return write
+      },
+    }).finally(() => submission.abort())
+    if (ended.kind === "timeout") {
+      const release = retainTimedOutCommand(session, ended.awaitingCommandStart === true)
+      void write?.catch((error) => {
+        if (error === signal.reason) release()
+      })
+      return { kind: "timeout", sessionId }
+    }
     if (ended.kind === "write_failed") return { kind: "error", message: ended.message }
     if (ended.kind === "unsupported") {
       return { kind: ended.started ? "sent" : "unsupported", sessionId, reason: ended.reason }
@@ -226,32 +241,69 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
   })
 }
 
-const sessionRunChains = new Map<string, Promise<unknown>>()
+const sessionRunChains = new WeakMap<BaseTerminalSession, Promise<boolean>>()
+const timedOutCommands = new WeakMap<BaseTerminalSession, () => void>()
 
-async function withSessionRunLock<T>(
-  sessionId: string,
-  signal: AbortSignal | undefined,
-  task: () => Promise<T>
-): Promise<T> {
-  const previous = sessionRunChains.get(sessionId) ?? Promise.resolve()
-  let release!: () => void
-  const gate = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const tail = previous.then(() => gate)
-  sessionRunChains.set(sessionId, tail)
-  // A cancelled waiter can leave immediately, but the next caller must
-  // still wait for the command that currently owns the tab.
-  void tail.then(() => {
-    if (sessionRunChains.get(sessionId) === tail) sessionRunChains.delete(sessionId)
-  })
-  try {
-    await unlessAborted(previous, signal)
-    signal?.throwIfAborted()
-    return await task()
-  } finally {
-    release()
+function retainTimedOutCommand(session: BaseTerminalSession, awaitingStart: boolean) {
+  let generation = session.info.shellGeneration
+  const release = () => {
+    if (timedOutCommands.get(session) !== release) return
+    timedOutCommands.delete(session)
+    offIntegration()
+    offExit()
+    offRegistry()
   }
+  const offIntegration = session.onIntegration((event) => {
+    if (event.kind === "command_start") awaitingStart = false
+    if (event.kind === "command_end" && !awaitingStart) release()
+  })
+  const offExit = session.onExit(release)
+  const checkSession = () => {
+    const current = session.info.shellGeneration
+    generation ??= current
+    if (
+      getLiveSession(session.id) !== session ||
+      (current !== undefined && current !== generation)
+    ) {
+      release()
+    }
+  }
+  const offRegistry = subscribeLiveSessions(checkSession)
+  timedOutCommands.set(session, release)
+  checkSession()
+  return release
+}
+
+async function withSessionRunLock(
+  session: BaseTerminalSession,
+  signal: AbortSignal | undefined,
+  task: () => Promise<RunInDockOutcome>
+): Promise<RunInDockOutcome> {
+  const previous = sessionRunChains.get(session) ?? Promise.resolve(true)
+  const run = previous.then((canSubmit) => {
+    if (!canSubmit || timedOutCommands.has(session)) return
+    signal?.throwIfAborted()
+    if (session.isExited || getLiveSession(session.id) !== session) {
+      return { kind: "error" as const, message: "Command not sent. The session is no longer live." }
+    }
+    return task()
+  })
+  const tail = run.then(
+    (result) => result !== undefined && result.kind !== "timeout",
+    () => true
+  )
+  sessionRunChains.set(session, tail)
+  void tail.then(() => {
+    if (sessionRunChains.get(session) === tail) sessionRunChains.delete(session)
+  })
+  const result = await unlessAborted(run, signal)
+  return (
+    result ?? {
+      kind: "error",
+      message:
+        "Command not sent. A previous command in this tab timed out and may still be running.",
+    }
+  )
 }
 
 /**

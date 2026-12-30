@@ -51,7 +51,7 @@ export type DockActionResult =
       exitCode?: number | null
       /** What the command printed, control sequences stripped. */
       output?: string
-      /** The head of a very long output was dropped; the tail is kept. */
+      /** Output was capped or a command boundary was missing from the capture. */
       outputTruncated?: boolean
       /** `wait_for_exit` only: the finished command line, from the tab's command ring. */
       command?: string

@@ -2,6 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from "react"
 
+import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { codeSandboxStatus } from "@/lib/ai/code-mode/sandbox-status"
 import {
   getSandboxRuntimeAvailability,
@@ -15,7 +16,9 @@ export function useSandboxRuntimeAvailability() {
     getSandboxRuntimeAvailability
   )
   useEffect(() => {
-    void codeSandboxStatus()
+    const check = () => void codeSandboxStatus()
+    check()
+    return subscribeActiveRemoteTransport(check)
   }, [])
   return availability
 }

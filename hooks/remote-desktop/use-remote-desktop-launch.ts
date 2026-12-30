@@ -1,7 +1,7 @@
 "use client"
 
 import { useRouter } from "next/navigation"
-import { useState } from "react"
+import { useRef, useState } from "react"
 
 import { launchRemoteDesktopBinding } from "@/lib/remote-desktop/host-client"
 import {
@@ -52,7 +52,12 @@ export function useRemoteDesktopLaunch(
   deps: RemoteDesktopLaunchDeps = {}
 ) {
   const router = useRouter()
-  const [pending, setPending] = useState<string | null>(null)
+  const requests = useRef(new Map<string, Promise<RemoteDesktopLaunchOutcome>>())
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
+  const bindingKey = (target: RemoteDesktopTarget, binding: RemoteDesktopBinding) =>
+    JSON.stringify([host.kind === "remote" ? host.hostRef : null, target.id, binding.id])
+  const isPending = (target: RemoteDesktopTarget, binding: RemoteDesktopBinding) =>
+    pending.has(bindingKey(target, binding))
   const { launch = launchRemoteDesktopBinding, navigate, ...openDeps } = deps
 
   const open = async (
@@ -70,15 +75,25 @@ export function useRemoteDesktopLaunch(
       ;(navigate ?? router.push)(href)
       return "viewer"
     }
-    setPending(binding.id)
+    const key = bindingKey(target, binding)
+    const inflight = requests.current
+    const existing = inflight.get(key)
+    if (existing) return existing
+    const request = launch(host, { targetId: target.id, bindingId: binding.id }).then(
+      async (launched): Promise<RemoteDesktopLaunchOutcome> => {
+        await openLaunched(launched, { ...openDeps, kind, navigate })
+        return launched.kind === "external-app" ? "app" : "console"
+      }
+    )
+    inflight.set(key, request)
+    setPending(new Set(inflight.keys()))
     try {
-      const launched = await launch(host, { targetId: target.id, bindingId: binding.id })
-      await openLaunched(launched, { ...openDeps, kind })
-      return launched.kind === "external-app" ? "app" : "console"
+      return await request
     } finally {
-      setPending(null)
+      inflight.delete(key)
+      setPending(new Set(inflight.keys()))
     }
   }
 
-  return { open, pending }
+  return { open, isPending }
 }

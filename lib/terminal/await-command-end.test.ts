@@ -45,6 +45,9 @@ function fakeSession() {
     emitBytes(bytes: Uint8Array) {
       for (const cb of [...taps]) cb(bytes)
     },
+    start() {
+      for (const cb of [...integrations]) cb({ kind: "command_start" })
+    },
     end(code: number | null) {
       for (const cb of [...integrations]) cb({ kind: "command_end", exit_code: code })
     },
@@ -169,6 +172,18 @@ describe("awaitCommandEnd", () => {
     expect(session.listenerCount()).toBe(0)
   })
 
+  it("keeps a known exit code if the capture deadline falls inside the end chunk grace", async () => {
+    jest.useFakeTimers()
+    const session = fakeSession()
+    const pending = awaitCommandEnd(session, { timeoutMs: 20 })
+    session.emit(C + "partial")
+    session.end(4)
+    jest.advanceTimersByTime(20)
+    await expect(pending).resolves.toMatchObject({ kind: "ended", exitCode: 4, truncated: true })
+    expect(session.listenerCount()).toBe(0)
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
   it("waits for the chunk carrying the end marker after the integration event", async () => {
     const session = fakeSession()
     const pending = awaitCommandEnd(session, { timeoutMs: 1000 })
@@ -180,6 +195,41 @@ describe("awaitCommandEnd", () => {
       kind: "ended",
       exitCode: 2,
       output: "line one\nline two",
+      truncated: false,
+    })
+  })
+
+  it.each([false, true])(
+    "keeps the PTY start marker after a previous raw end (waiting for start=%s)",
+    async (requireCommandStart) => {
+      const session = fakeSession()
+      const pending = awaitCommandEnd(session, { timeoutMs: 1000, requireCommandStart })
+      session.emit(C + "older" + D(7) + "$ " + C.slice(0, 3))
+      session.emit(C.slice(3))
+      session.start()
+      session.emit("current" + D(0))
+      session.end(0)
+      await expect(pending).resolves.toEqual({
+        kind: "ended",
+        exitCode: 0,
+        output: "current",
+        truncated: false,
+      })
+    }
+  )
+
+  it("keeps the first command when the next start is batched ahead of the prior raw end", async () => {
+    const session = fakeSession()
+    const pending = awaitCommandEnd(session, { timeoutMs: 1000 })
+    session.emit(C + "current")
+    session.end(2)
+    session.start()
+    session.emit(D(2) + C + "later" + D(0))
+    await expect(pending).resolves.toEqual({
+      kind: "ended",
+      exitCode: 2,
+      output: "current",
+      truncated: false,
     })
   })
 
@@ -198,7 +248,25 @@ describe("awaitCommandEnd", () => {
     session.emit(`${C}partial\r\n$ `)
     session.end(0)
     jest.advanceTimersByTime(END_CHUNK_GRACE_MS)
-    await expect(pending).resolves.toMatchObject({ kind: "ended", output: "partial" })
+    await expect(pending).resolves.toEqual({
+      kind: "ended",
+      exitCode: 0,
+      output: "partial",
+      truncated: true,
+    })
+  })
+
+  it("keeps the captured tail and marks a missing pre-exec chunk", async () => {
+    const session = fakeSession()
+    const pending = awaitCommandEnd(session, { timeoutMs: 1000 })
+    session.emit(`tail\r\n${D(0)}`)
+    session.end(0)
+    await expect(pending).resolves.toEqual({
+      kind: "ended",
+      exitCode: 0,
+      output: "tail",
+      truncated: true,
+    })
   })
 
   it("decodes multi-byte characters split across chunks", async () => {
