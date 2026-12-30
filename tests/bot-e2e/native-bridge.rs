@@ -141,35 +141,36 @@ async fn dispatch(
                 return Err("fixture refuses external local files".into());
             }
             owned_url(&req.upload_url, allowed)?;
-            owned_url(
-                req.source_url.as_deref().ok_or("missing media source")?,
-                allowed,
-            )?;
+            let source = req.source_url.as_deref().ok_or("missing media source")?;
+            if !source.starts_with("data:application/octet-stream;base64,") {
+                owned_url(source, allowed)?;
+            }
             serde_json::to_value(commands::connectors_matrix_encrypted_media_upload(req).await?)
                 .map_err(|e| e.to_string())
         }
         "connectors_matrix_encrypted_media_fetch" => {
-            private_cache(profile)?;
+            let cache = private_cache(profile, args)?;
             let req: cognia_connectors::types::MatrixEncryptedMediaFetchRequest = arg(args, "req")?;
             owned_url(&req.source_url, allowed)?;
-            serde_json::to_value(commands::connectors_matrix_encrypted_media_fetch(req).await?)
+            serde_json::to_value(cache.fetch_matrix_encrypted_attachment(req).await?)
                 .map_err(|e| e.to_string())
         }
         "connectors_attachment_read" => {
-            private_cache(profile)?;
+            let cache = private_cache(profile, args)?;
             serde_json::to_value(
-                commands::connectors_attachment_read(
-                    arg(args, "adapterId")?,
-                    arg(args, "remoteRef")?,
-                    arg(args, "maxBytes")?,
-                )
-                .await?,
+                cache
+                    .read_attachment_base64(
+                        arg(args, "adapterId")?,
+                        arg(args, "remoteRef")?,
+                        arg(args, "maxBytes")?,
+                    )
+                    .await?,
             )
             .map_err(|e| e.to_string())
         }
         "fixture_cache_probe" => {
             use base64::Engine;
-            let cache = private_cache(profile)?;
+            let cache = private_data_dir(profile)?.join("connectors").join("cache");
             let needle = base64::engine::general_purpose::STANDARD
                 .decode(arg::<String>(args, "plaintextBase64")?)
                 .map_err(|_| "invalid test bytes")?;
@@ -179,10 +180,20 @@ async fn dispatch(
             let mut files = 0;
             let mut contains_plaintext = false;
             let mut unexpected_files = 0;
+            let mut pending = Vec::new();
             if cache.exists() {
-                for entry in std::fs::read_dir(cache).map_err(|e| e.to_string())? {
-                    let path = entry.map_err(|e| e.to_string())?.path();
-                    if !path.is_file() {
+                pending.push(cache);
+            }
+            while let Some(dir) = pending.pop() {
+                for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+                    let entry = entry.map_err(|e| e.to_string())?;
+                    let path = entry.path();
+                    let kind = entry.file_type().map_err(|e| e.to_string())?;
+                    if kind.is_dir() {
+                        pending.push(path);
+                        continue;
+                    }
+                    if !kind.is_file() {
                         unexpected_files += 1;
                         continue;
                     }
@@ -287,12 +298,21 @@ async fn dispatch(
         _ => Err("unknown native fixture command".into()),
     }
 }
-fn private_cache(profile: &std::path::Path) -> Result<std::path::PathBuf, String> {
+fn private_cache(
+    profile: &std::path::Path,
+    args: &Value,
+) -> Result<cognia_connectors::attachments::AttachmentCache, String> {
+    cognia_connectors::attachments::AttachmentCache::new(
+        &private_data_dir(profile)?,
+        arg(args, "cacheScope")?,
+    )
+}
+fn private_data_dir(profile: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let base = dirs::data_dir().ok_or("missing private data directory")?;
     if !base.starts_with(profile) {
         return Err("fixture media directory is not private".into());
     }
-    Ok(base.join("cognia").join("connectors").join("cache"))
+    Ok(base.join("cognia"))
 }
 fn req_url(req: &cognia_connectors::types::TauriHttpRequest) -> String {
     req.url.clone()

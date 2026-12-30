@@ -58,7 +58,7 @@ async function bootBotConsole(page: Page, supportsAutomation = true) {
         kind: "interaction",
         label: "Incoming messages",
         armed: true,
-        acceptsAccount: true,
+        inputSlots: SLOTS.map(({ id }) => id),
         inputCredentialSlot: "slot-a",
       },
     ],

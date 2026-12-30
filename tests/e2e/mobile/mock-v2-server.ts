@@ -47,6 +47,7 @@ const ALLOWED_HEADERS = new Set([
   "content-type",
   "dpop",
   "idempotency-key",
+  "traceparent",
 ])
 
 export interface RpcCapture {
@@ -148,10 +149,7 @@ export function createMockCompanionServer(): MockCompanionServer {
         return
       }
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-      res.setHeader(
-        "Access-Control-Allow-Headers",
-        "authorization, dpop, content-type, accept, idempotency-key"
-      )
+      res.setHeader("Access-Control-Allow-Headers", [...ALLOWED_HEADERS].join(", "))
       res.status(204).end()
       return
     }
@@ -330,6 +328,7 @@ export function createMockCompanionServer(): MockCompanionServer {
     })
     res.json({
       accessToken: token,
+      allowedRequestHeaders: [...ALLOWED_HEADERS],
       tokenType: "DPoP",
       expiresIn: ACCESS_TOKEN_TTL_SECONDS,
       // The device handshake (ADR-0175): the mock serves the contract the app

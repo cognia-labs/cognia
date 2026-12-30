@@ -40,13 +40,16 @@ const PROJECT_KEY = "MERC"
 const FIRST_IDENTIFIER = `${PROJECT_KEY}-1`
 
 /** Provision the account and open the board with the fake run engine in place. */
-async function bootBoard(page: Page, route = "/issues"): Promise<void> {
+async function bootBoard(page: Page, route = "/issues", canCancel = true): Promise<void> {
   await page.goto("/")
   await resetCogniaDb(page)
   await page.goto("about:blank")
   await page.goto(route, { waitUntil: "domcontentloaded" })
   await waitForTestGlobals(page)
-  await page.evaluate(() => window.__cogniaE2EIssues!.installFakeRunEngine())
+  await page.evaluate(
+    (enabled) => window.__cogniaE2EIssues!.installFakeRunEngine({ canCancel: enabled }),
+    canCancel
+  )
   await expect(page.getByTestId("issue-board")).toBeVisible()
 }
 
@@ -75,6 +78,14 @@ async function createFirstIssue(page: Page, title: string): Promise<Locator> {
   return card
 }
 
+async function pickUpCard(page: Page, card: Locator) {
+  await card.focus()
+  await page.keyboard.press("Space")
+  await expect(page.getByTestId("issue-drag-overlay")).toBeVisible()
+  // dnd-kit installs the keyboard listener in the next timer task after pickup.
+  await page.evaluate(() => new Promise<void>((ready) => window.setTimeout(ready, 0)))
+}
+
 /** Open the card's detail panel and start a run on the (fake) agent-task engine. */
 async function startRun(page: Page, card: Locator): Promise<Locator> {
   await card.click()
@@ -100,9 +111,7 @@ test.describe("issues — state flow", () => {
       await expect(column(page, "backlog").locator(card)).toBeVisible()
 
       // Keyboard drag: Space picks up, the arrow crosses one column, Space drops.
-      await card.focus()
-      await page.keyboard.press("Space")
-      await expect(page.getByTestId("issue-drag-overlay")).toBeVisible()
+      await pickUpCard(page, card)
       await page.keyboard.press("ArrowRight")
       await page.keyboard.press("Space")
       await expect(page.getByTestId("issue-drag-overlay")).toBeHidden()
@@ -132,9 +141,7 @@ test.describe("issues — state flow", () => {
       await expect(page.locator('[data-testid^="issue-card-running-local:"]')).toBeVisible()
 
       // A drag greys every other column out and the drop is refused.
-      await card.focus()
-      await page.keyboard.press("Space")
-      await expect(page.getByTestId("issue-drag-overlay")).toBeVisible()
+      await pickUpCard(page, card)
       await expect(column(page, "todo")).toHaveAttribute("data-dimmed", "true")
       await expect(column(page, "in_review")).toHaveAttribute("data-dimmed", "true")
       await expect(column(page, "in_progress")).not.toHaveAttribute("data-dimmed", "true")
@@ -176,6 +183,36 @@ test.describe("issues — state flow", () => {
       await expect(detail.getByTestId("issue-run-trigger")).toBeEnabled()
     }
   )
+
+  test("holds a run without engine cancellation until a person records a takeover", async ({
+    page,
+  }) => {
+    await bootBoard(page, "/issues", false)
+    const card = await createFirstIssue(page, "Verify a stopped worker")
+    const detail = await startRun(page, card)
+    await detail.getByRole("button", { name: "Cancel run" }).click()
+    const panel = detail.getByTestId("issue-run-stop-unconfirmed")
+    await expect(panel).toContainText("Stop not yet confirmed")
+    await expect(column(page, "in_progress").locator(card)).toBeVisible()
+    await expect(detail.getByTestId("issue-run-trigger")).toHaveCount(0)
+    const reason = panel.getByRole("textbox", { name: "Takeover reason" })
+    const release = panel.getByRole("button", { name: "Force release" })
+    await reason.fill("    ")
+    await expect(release).toBeDisabled()
+    const note = "Verified that the test worker stopped"
+    await reason.fill(note)
+    await release.click()
+    await expect(panel).toBeHidden()
+    await expect(detail.getByTestId("issue-run-cancelled")).toBeVisible()
+    await expect(column(page, "backlog").locator(card)).toBeVisible()
+    await expect(detail.locator('[data-testid^="activity-takeover-"]')).toContainText(note)
+    await expect(detail.getByTestId("issue-run-trigger")).toBeEnabled()
+    await page.reload({ waitUntil: "domcontentloaded" })
+    await expect(column(page, "backlog").locator(card)).toBeVisible()
+    await card.click()
+    await expect(detail.locator('[data-testid^="activity-takeover-"]')).toContainText(note)
+    await expect(detail.getByTestId("issue-run-trigger")).toBeEnabled()
+  })
 
   test("a federated agent task follows its engine live", async ({ page }) => {
     await bootBoard(page)

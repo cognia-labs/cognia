@@ -43,8 +43,9 @@ interface StoredPluginRow {
   enabled: boolean
 }
 
-async function installPluginDesktop(page: Page): Promise<{ calls: CapturedRpc[] }> {
+async function installPluginDesktop(page: Page) {
   const calls: CapturedRpc[] = []
+  let readyStreams = 0
   const baseUrl = server.baseUrl
   const now = Date.now()
   const plugin = {
@@ -111,32 +112,43 @@ async function installPluginDesktop(page: Page): Promise<{ calls: CapturedRpc[] 
 
   await page.routeWebSocket(/\/ws\/events(?:\?|$)/, async (socket) => {
     const ticket = new URL(socket.url()).searchParams.get("ticket")
-    const redeemed = await page.request.post(`${baseUrl}/__control/redeem-ticket`, {
-      data: { ticket, path: "/ws/events", audience: "events" },
-    })
-    expect(redeemed.ok()).toBe(true)
-    socket.onMessage((raw) => {
+    const redemption = page.request
+      .post(`${baseUrl}/__control/redeem-ticket`, {
+        data: { ticket, path: "/ws/events", audience: "events" },
+      })
+      .then((response) => {
+        expect(response.ok()).toBe(true)
+        socket.send(JSON.stringify({ type: "stream_ready", cursor: 0 }))
+        readyStreams++
+      })
+    socket.onMessage(async (raw) => {
       const frame = JSON.parse(String(raw)) as { type?: string; channels?: string[] }
       if (frame.type === "subscribe") {
+        await redemption
         socket.send(JSON.stringify({ type: "subscribed", channels: frame.channels ?? [] }))
-        socket.send(JSON.stringify({ type: "stream_ready", cursor: 0 }))
       }
     })
+    await redemption
   })
-  return { calls }
+  return { calls, readyStreams: () => readyStreams }
 }
 
 test.describe("mobile — plugin toggle lifecycle", () => {
   test("@critical syncs and dispatches a plugin toggle through the durable queue", async ({
     page,
+    browserName,
   }) => {
+    const platform = browserName === "webkit" ? "ios" : "android"
+    const pageErrors: string[] = []
+    page.on("pageerror", (error) => pageErrors.push(error.name))
     const desktop = await installPluginDesktop(page)
+    await page.goto("/")
     await injectCapacitor(page, {
-      platform: "android",
+      platform,
+      pushToken: null,
       persistSecureStorage: true,
       network: { connected: true, connectionType: "wifi" },
     })
-    await page.goto("/onboarding")
     await bootstrapCogniaMobile(page, "paired", {
       onboardingProgress: {
         version: 2,
@@ -155,6 +167,11 @@ test.describe("mobile — plugin toggle lifecycle", () => {
     await page.getByTestId("pair-payload").fill(createOwnerPairPayload(server.baseUrl))
     await page.getByTestId("pair-submit").click()
     await expect(page.getByTestId("pair-onboarding")).toHaveAttribute("data-step", "paired")
+    expect(desktop.calls.some(({ command }) => command === "host_feature_manifest")).toBe(true)
+    expect(
+      desktop.calls.some(({ command, body }) => command === "sync_pull" && body.table === "plugins")
+    ).toBe(true)
+    expect(pageErrors).toEqual([])
     await setCogniaSettings(page, {
       mobileRuntimeMode: "paired",
       onboardingProgress: {
@@ -163,7 +180,9 @@ test.describe("mobile — plugin toggle lifecycle", () => {
         completedAt: "2026-01-01T00:00:00.000Z",
       },
     })
+    // Leave as soon as pairing succeeds, even when plugin startup is still in flight.
     await page.goto("/me/plugins", { waitUntil: "domcontentloaded" })
+    await waitForTestGlobals(page, 30_000, true)
     await expect(page.getByTestId("mobile-plugins-page")).toBeVisible()
     const pluginRow = page.getByTestId(`plugin-library-row-${PLUGIN_ID}`)
     await expect(pluginRow).toHaveText("Release Tools")
@@ -219,8 +238,30 @@ test.describe("mobile — plugin toggle lifecycle", () => {
         body: { id: PLUGIN_ID, enabled: false },
       })
 
+    await expect.poll(desktop.readyStreams).toBeGreaterThan(0)
+    const beforeReload = desktop.readyStreams()
     await page.reload({ waitUntil: "domcontentloaded" })
+    await waitForTestGlobals(page, 30_000, true)
+    await expect.poll(desktop.readyStreams).toBeGreaterThan(beforeReload)
+    const restoredPlatform = await page.evaluate(() =>
+      (window as typeof window & { Capacitor: { getPlatform(): string } }).Capacitor.getPlatform()
+    )
+    expect(restoredPlatform).toBe(platform)
+    await expect(page.getByTestId("mobile-shell-wrapper")).toHaveAttribute(
+      "data-platform",
+      "mobile"
+    )
     await pluginRow.click()
     await expect(pluginSwitch).toHaveAttribute("data-state", "unchecked")
+    expect(desktop.calls.filter((call) => call.command === "plugin_set_enabled")).toHaveLength(1)
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const { pending } = await navigator.locks.query()
+          return pending?.filter((lock) => lock.name?.startsWith("plugin-schedules:")) ?? []
+        })
+      )
+      .toHaveLength(0)
+    expect(pageErrors).toEqual([])
   })
 })

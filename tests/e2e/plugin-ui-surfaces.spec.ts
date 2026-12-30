@@ -280,12 +280,25 @@ test.describe("plugin UI surfaces", () => {
   }) => {
     const harness = await gotoHarness(page, "?pluginSurfaceLocale=zh-CN")
 
-    const labels = harness.locator("[data-reference-label]")
-    await expect(labels).toHaveCount(12)
-    await expect(harness.locator('[data-reference-label="composer-action"]')).toHaveText("输入操作")
-    await expect(harness.locator('[data-reference-label="message-renderer"]')).toHaveText(
-      "消息渲染器"
+    const expected = {
+      "composer-action": "输入操作",
+      "composer-menu": "输入菜单",
+      "context-panel": "上下文面板",
+      "context-webview": "上下文网页视图",
+      modal: "模态框",
+      "view-container": "参考界面",
+      "message-renderer": "消息渲染器",
+      "link-matcher-finalized": "链接匹配器",
+      "link-matcher-streaming": "链接匹配器",
+      "tool-renderer": "工具渲染器",
+      "quick-action": "快捷操作",
+      config: "配置",
+    }
+    await expect(harness.locator("[data-reference-label]")).toHaveCount(
+      Object.keys(expected).length
     )
-    await expect(harness.locator('[data-reference-label="config"]')).toHaveText("配置")
+    for (const [surface, label] of Object.entries(expected)) {
+      await expect(harness.locator(`[data-reference-label="${surface}"]`)).toHaveText(label)
+    }
   })
 })

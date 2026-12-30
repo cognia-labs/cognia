@@ -262,24 +262,29 @@ test("a fixture cannot navigate away while the vault acknowledgement is still pe
   )
 })
 
-test("standalone fixtures open a browser registry before the first Capacitor document", async () => {
-  const { page, goto, continueRecovery } = createPage()
-  const install = jest.fn()
-  const waitForFunction = jest.fn(async () => ({ jsonValue: async () => "ready" }))
-  Object.assign(page, { addInitScript: install, waitForFunction })
-  await bootstrapStandaloneMobile(page)
-  expect(goto.mock.calls[0]).toEqual(["/"])
-  expect(install.mock.calls[0][1]).toMatchObject({
-    platform: "android",
-    persistSecureStorage: true,
-  })
-  expect(goto.mock.invocationCallOrder[0]).toBeLessThan(install.mock.invocationCallOrder[0])
-  expect(install.mock.invocationCallOrder[0]).toBeLessThan(goto.mock.invocationCallOrder[1])
-  expect(waitForFunction).toHaveBeenLastCalledWith(expect.any(Function), true, { timeout: 30_000 })
-  expect(continueRecovery.mock.invocationCallOrder[0]).toBeLessThan(
-    waitForFunction.mock.invocationCallOrder.at(-1)!
-  )
-})
+test.each(["android", "ios"] as const)(
+  "standalone fixtures open a browser registry before the first %s Capacitor document",
+  async (platform) => {
+    const { page, goto, continueRecovery } = createPage()
+    const install = jest.fn()
+    const waitForFunction = jest.fn(async () => ({ jsonValue: async () => "ready" }))
+    Object.assign(page, { addInitScript: install, waitForFunction })
+    await bootstrapStandaloneMobile(page, platform)
+    expect(goto.mock.calls[0]).toEqual(["/"])
+    expect(install.mock.calls[0][1]).toMatchObject({
+      platform,
+      persistSecureStorage: true,
+    })
+    expect(goto.mock.invocationCallOrder[0]).toBeLessThan(install.mock.invocationCallOrder[0])
+    expect(install.mock.invocationCallOrder[0]).toBeLessThan(goto.mock.invocationCallOrder[1])
+    expect(waitForFunction).toHaveBeenLastCalledWith(expect.any(Function), true, {
+      timeout: 30_000,
+    })
+    expect(continueRecovery.mock.invocationCallOrder[0]).toBeLessThan(
+      waitForFunction.mock.invocationCallOrder.at(-1)!
+    )
+  }
+)
 
 test.each(["standalone", "paired"] as const)(
   "%s mobile bootstrap acknowledges the disposable vault on the final app document",
@@ -302,6 +307,27 @@ test.each(["standalone", "paired"] as const)(
   }
 )
 
+test.each([
+  ["opaque interstitial", "null", false],
+  ["unrelated site", "http://localhost:3001", false],
+  ["embedded app", "http://localhost:3000", true],
+] as const)("mobile fixture ignores the %s document", async (_, origin, embedded) => {
+  const { page } = createPage()
+  const install = jest.fn()
+  Object.assign(page, { addInitScript: install, waitForFunction: jest.fn(async () => {}) })
+  await bootstrapCogniaMobile(page, "paired")
+  const [initialize, argument] = install.mock.calls[0]
+  const getItem = jest.fn(() => JSON.stringify(argument.bootstrapSettings))
+  Object.assign(window, {
+    location: { origin },
+    top: embedded ? {} : window,
+    sessionStorage: { getItem },
+  })
+  initialize(argument)
+  expect(getItem).not.toHaveBeenCalled()
+  expect(window).not.toHaveProperty("__cogniaMobileBootstrapReady")
+})
+
 test("mobile bootstrap seeds its prepared account without modifying an earlier legacy database", async () => {
   const { page } = createPage()
   const install = jest.fn()
@@ -320,6 +346,8 @@ test("mobile bootstrap seeds its prepared account without modifying an earlier l
   const account = await open("cognia-account-acct_e2e_seed_account-encrypted-v1")
   const sessionValues = new Map<string, string>()
   Object.assign(window, {
+    location: { origin: "http://localhost:3000" },
+    top: window,
     sessionStorage: {
       getItem: (key: string) => sessionValues.get(key) ?? null,
       setItem: (key: string, value: string) => sessionValues.set(key, value),

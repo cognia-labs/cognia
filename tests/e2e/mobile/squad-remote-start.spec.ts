@@ -417,7 +417,7 @@ test.describe("mobile — remote Squad start", () => {
     await expect(steerInput).toHaveValue("Focus on regression coverage")
     await expect(dialog.getByRole("status").first()).toContainText("could not apply this action")
 
-    // Retry reuses the exact same steerSequence/idempotencyKey and renders queued status!
+    // Retry reuses the exact same idempotencyKey and renders queued status!
     host.setScenario("success")
     await dialog.getByRole("button", { name: "Steer", exact: true }).click()
     await expect(steerInput).toHaveValue("")

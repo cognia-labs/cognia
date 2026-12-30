@@ -11,6 +11,9 @@ import { expect, test } from "@/tests/e2e/fixtures/test"
 import { resetCogniaDb } from "../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
 import {
+  addNodeFromSidebar,
+  expectInspectorFieldValue,
+  fillInspectorField,
   openNodeInspector,
   reopenAndAssertNode,
   saveWorkflow,
@@ -25,23 +28,15 @@ test.describe("workflow editor — trigger.cron config", () => {
   test("adding trigger.cron + saving persists its expression in the draft", async ({ page }) => {
     const id = await seedAndOpenWorkflow(page, "manual-ai")
 
-    // Drop a trigger.cron node onto the canvas via the sidebar click affordance.
-    await page.getByTestId("wf-sidebar-trigger.cron").first().click()
-    await expect(page.getByTestId("wf-node-trigger.cron").first()).toBeVisible()
-
-    // Open the inspector for the new node + configure the cron expression.
-    await page.getByTestId("wf-node-trigger.cron").first().click()
-    await expect(page.getByTestId("workflow-inspector")).toBeVisible()
-    const cronInput = page.locator("#cron-expr")
-    await expect(cronInput).toBeVisible()
-    await cronInput.fill("*/5 * * * *")
-
-    // Save and wait for the dirty flag to clear.
+    await addNodeFromSidebar(page, "trigger.cron")
+    await openNodeInspector(page, "trigger.cron")
+    await fillInspectorField(page, "cron", "*/5 * * * *")
     await saveWorkflow(page)
+    await expect(page.getByTestId("workflow-save")).toBeDisabled({ timeout: 10_000 })
 
     await reopenAndAssertNode(page, id, { kind: "trigger.cron" })
     await expect(page.getByTestId("wf-node-trigger.cron")).toHaveCount(1)
     await openNodeInspector(page, "trigger.cron")
-    await expect(cronInput).toHaveValue("*/5 * * * *")
+    await expectInspectorFieldValue(page, "cron", "*/5 * * * *")
   })
 })

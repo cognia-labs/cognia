@@ -18,7 +18,7 @@
  */
 
 import { expect, type Page } from "@playwright/test"
-import { injectCapacitor } from "./inject-capacitor"
+import { injectCapacitor, type CapacitorPlatform } from "./inject-capacitor"
 
 const E2E_ACCOUNT_ID = "acct_e2e_seed_account"
 const ACCOUNT_REGISTRY_DB_NAME = "cognia-account-registry"
@@ -227,80 +227,76 @@ async function installMobileBootstrapMode(
   settingsPatch: Record<string, unknown> = {}
 ): Promise<void> {
   await page.addInitScript(
-    ({ bootstrapSettings, accountId }) => {
+    ({ bootstrapSettings, accountId, appOrigin }) => {
+      if (window.top !== window || window.location.origin !== appOrigin) return
       const bootstrapKey = "cognia-e2e-mobile-bootstrap-mode"
       const bootstrapSignature = JSON.stringify(bootstrapSettings)
-      try {
-        if (window.sessionStorage.getItem(bootstrapKey) === bootstrapSignature) {
-          ;(
-            window as unknown as { __cogniaMobileBootstrapReady?: boolean }
-          ).__cogniaMobileBootstrapReady = true
-          return
-        }
-      } catch {
-        // about:blank has an opaque origin; continue on the next app document.
+      if (window.sessionStorage.getItem(bootstrapKey) === bootstrapSignature) {
+        ;(
+          window as unknown as { __cogniaMobileBootstrapReady?: boolean }
+        ).__cogniaMobileBootstrapReady = true
+        return
       }
       void (async () => {
         for (let attempt = 0; attempt < 200; attempt += 1) {
-          try {
-            const databases = await indexedDB.databases()
-            const candidateNames = databases
-              .map((info) => info.name)
-              .filter((name): name is string =>
-                Boolean(name?.startsWith(`cognia-account-${accountId}-`))
-              )
-            for (const candidateName of candidateNames) {
-              const seeded = await new Promise<boolean>((resolve) => {
-                const req = indexedDB.open(candidateName)
-                req.onerror = () => resolve(false)
-                req.onsuccess = () => {
-                  const db = req.result
-                  if (!db.objectStoreNames.contains("settings")) {
-                    db.close()
-                    resolve(false)
-                    return
-                  }
-                  const tx = db.transaction("settings", "readwrite")
-                  const store = tx.objectStore("settings")
-                  const get = store.get("singleton")
-                  get.onerror = () => {
-                    db.close()
-                    resolve(false)
-                  }
-                  get.onsuccess = () => {
-                    store.put({
-                      ...(get.result ?? {}),
-                      id: "singleton",
-                      ...bootstrapSettings,
-                    })
-                  }
-                  tx.oncomplete = () => {
-                    db.close()
-                    resolve(true)
-                  }
-                  tx.onerror = () => {
-                    db.close()
-                    resolve(false)
-                  }
+          const databases = await indexedDB.databases()
+          const candidateNames = databases
+            .map((info) => info.name)
+            .filter((name): name is string =>
+              Boolean(name?.startsWith(`cognia-account-${accountId}-`))
+            )
+          for (const candidateName of candidateNames) {
+            const seeded = await new Promise<boolean>((resolve) => {
+              const req = indexedDB.open(candidateName)
+              req.onerror = () => resolve(false)
+              req.onsuccess = () => {
+                const db = req.result
+                if (!db.objectStoreNames.contains("settings")) {
+                  db.close()
+                  resolve(false)
+                  return
                 }
-              })
-              if (seeded) {
-                window.sessionStorage.setItem(bootstrapKey, bootstrapSignature)
-                ;(
-                  window as unknown as { __cogniaMobileBootstrapReady?: boolean }
-                ).__cogniaMobileBootstrapReady = true
-                return
+                const tx = db.transaction("settings", "readwrite")
+                const store = tx.objectStore("settings")
+                const get = store.get("singleton")
+                get.onerror = () => {
+                  db.close()
+                  resolve(false)
+                }
+                get.onsuccess = () => {
+                  store.put({
+                    ...(get.result ?? {}),
+                    id: "singleton",
+                    ...bootstrapSettings,
+                  })
+                }
+                tx.oncomplete = () => {
+                  db.close()
+                  resolve(true)
+                }
+                tx.onerror = () => {
+                  db.close()
+                  resolve(false)
+                }
               }
+            })
+            if (seeded) {
+              window.sessionStorage.setItem(bootstrapKey, bootstrapSignature)
+              ;(
+                window as unknown as { __cogniaMobileBootstrapReady?: boolean }
+              ).__cogniaMobileBootstrapReady = true
+              return
             }
-          } catch {
-            // about:blank has an opaque origin; the script runs again on the
-            // next real app document where IndexedDB is available.
           }
           await new Promise((resolve) => setTimeout(resolve, 50))
         }
       })()
     },
-    { bootstrapSettings: { ...settingsPatch, mobileRuntimeMode: mode }, accountId: E2E_ACCOUNT_ID }
+    {
+      appOrigin: new URL(page.url()).origin,
+      bootstrapSettings: { ...settingsPatch, mobileRuntimeMode: mode },
+      accountId: E2E_ACCOUNT_ID,
+    }
   )
 }
 
@@ -361,11 +357,14 @@ export async function bootstrapCogniaMobile(
 }
 
 /** Start a standalone feature test in a fresh context with onboarding complete. */
-export async function bootstrapStandaloneMobile(page: Page): Promise<void> {
+export async function bootstrapStandaloneMobile(
+  page: Page,
+  platform: CapacitorPlatform = "android"
+): Promise<void> {
   // A native first load races the fixture by provisioning a device account
   // in the empty registry. Start Capacitor on the next document instead.
   await page.goto("/")
-  await injectCapacitor(page, { platform: "android", persistSecureStorage: true })
+  await injectCapacitor(page, { platform, persistSecureStorage: true })
   await bootstrapCogniaMobile(page, "standalone", completedOnboarding)
   await waitForTestGlobals(page, 30_000, true)
 }
