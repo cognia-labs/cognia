@@ -2997,9 +2997,9 @@ describe("executeExternalAgentTask", () => {
       toolCalls: [],
       ...extra,
     })
-    const run = () =>
+    const run = (task: Partial<ScheduledTask> = {}) =>
       executeExternalAgentTask(
-        makeTask({ payload: { prompt: "hi", agentId: "a", cwd: "/tmp" } }),
+        makeTask({ payload: { prompt: "hi", agentId: "a", cwd: "/tmp" }, ...task }),
         makeExecution(),
         makeSignal()
       )
@@ -3012,10 +3012,12 @@ describe("executeExternalAgentTask", () => {
       ])
     }
 
+    const retriesOnce = { config: { ...makeTask().config, maxRetries: 1, retryDelay: 1 } }
+
     it("captures the finished work again instead of sending the prompt again", async () => {
       executeOnExternalAgentMock.mockResolvedValueOnce(answered())
       settleTaskWorkspaceMock.mockRejectedValueOnce(new Error("disk full"))
-      await expect(run()).resolves.toMatchObject({ success: true })
+      await expect(run(retriesOnce)).resolves.toMatchObject({ success: true })
       expect(settleTaskWorkspaceMock).toHaveBeenCalledTimes(2)
       expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
     })
@@ -3025,7 +3027,7 @@ describe("executeExternalAgentTask", () => {
       settleTaskWorkspaceMock
         .mockRejectedValueOnce(new Error("disk full"))
         .mockRejectedValueOnce(new Error("disk full"))
-      await expect(run()).resolves.toMatchObject({
+      await expect(run(retriesOnce)).resolves.toMatchObject({
         success: false,
         retryable: false,
         error: expect.stringContaining("disk full"),

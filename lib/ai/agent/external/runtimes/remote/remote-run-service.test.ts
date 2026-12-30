@@ -2922,7 +2922,7 @@ describe("execution placement, handoff cwd, and paired desktop environment (F2, 
             agentNeedsRespawn: agentNeedsRespawnMock as never,
           }
         )
-      ).rejects.toThrow(/Container driver offline|environment_unavailable/)
+      ).rejects.toMatchObject({ code: "environment_unavailable" })
       expect(placeAgentRunMock).toHaveBeenCalledWith(
         expect.objectContaining({
           agentId: "eac_1",
