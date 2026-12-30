@@ -19,6 +19,7 @@ import {
 } from "./sandbox-launcher"
 import { engineLaunchProfileEnv } from "@cognia/agent-contracts/engine-launch-profile"
 
+import { resolvePiExtensionScript } from "../../agent/tool-host/pi-extension"
 import { toolHostRuntimeDir } from "../../agent/tool-host/protocol"
 import { checkPrivateLaunch } from "./launch-descriptor"
 import type { StateIsolationPlan } from "./state-isolation"
@@ -785,6 +786,33 @@ describe("external-agent sandbox launcher", () => {
       )
     ).toThrow("needs its own private state root")
   })
+  it("lets an isolated Pi read the folder of Cognia's own extension, and no other", () => {
+    const script = resolvePiExtensionScript({ env: { NODE_ENV: "production" } })!
+    const folder = path.dirname(script)
+    const readRoots = (args: string[]) =>
+      buildSandboxLauncherArgs(
+        { id: "bot", command: "pi", args, cwd: "/work/repo", env: ISOLATED },
+        "/home/user",
+        privateState("/work/state")
+      ).filter((_, index, all) => all[index - 1] === "--readable")
+    expect(readRoots(["-e", script, "--mode", "rpc"])).toContain(folder)
+    expect(readRoots(["-e", path.join(folder, "cognia-pi-shell-guard.ts")])).toContain(folder)
+    // Not loaded by this launch, or not Cognia's.
+    expect(readRoots(["--mode", "rpc"])).not.toContain(folder)
+    const foreign = readRoots(["-e", "/home/user/private/cognia-pi-extension.ts"])
+    expect(foreign).not.toContain(folder)
+    expect(foreign).not.toContain("/home/user/private")
+
+    const override = process.env.COGNIA_PI_EXTENSION_PATH
+    process.env.COGNIA_PI_EXTENSION_PATH = "/home/user/extension.ts"
+    try {
+      expect(readRoots(["-e", "/home/user/extension.ts"])).not.toContain("/home/user")
+    } finally {
+      if (override === undefined) delete process.env.COGNIA_PI_EXTENSION_PATH
+      else process.env.COGNIA_PI_EXTENSION_PATH = override
+    }
+  })
+
   it("lets a personal gateway task reach only its gateway port and write only its own roots", () => {
     const taskHome = "/home/user/.local/share/cognia-agent-tasks/task-1"
     const env = {

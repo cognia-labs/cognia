@@ -34,6 +34,7 @@ import {
   hermesProbeOwnedStateRoot,
   registeredHermesProbeStateRoot,
 } from "./native-bridges"
+import { resolvePiExtensionScript } from "../../agent/tool-host/pi-extension"
 import { toolHostRuntimeDir } from "../../agent/tool-host/protocol"
 import { SANDBOX_SUPPORTED_PLATFORMS } from "@/lib/ai/agent/external/policy/security-policy"
 import {
@@ -393,6 +394,7 @@ export function buildSandboxLauncherArgs(
               "Library/pnpm",
             ].map((relative) => path.join(homedir, relative)),
             ...programRoots(config.command, config.args ?? [], homedir),
+            ...piExtensionRoots(config.args ?? []),
           ].flatMap((root) => ["--readable", root]),
         ]
       : []),
@@ -437,6 +439,23 @@ export function buildSandboxLauncherArgs(
     config.command,
     ...(config.args ?? []),
   ]
+}
+
+/**
+ * The folder of Cognia's own Pi extension, when this launch loads it. Without
+ * it an isolated Pi exits at once wherever Cognia is installed under the home
+ * it may not read. The path is the Host's own: a developer's
+ * `COGNIA_PI_EXTENSION_PATH` names any folder, so it is never opened here.
+ * A source checkout's unbundled extension also imports from the checkout,
+ * which stays hidden.
+ */
+function piExtensionRoots(args: readonly string[]): string[] {
+  const script = resolvePiExtensionScript({ env: { NODE_ENV: "production" } })
+  if (!script) return []
+  const root = path.dirname(script)
+  return args.some((arg, index) => args[index - 1] === "-e" && path.dirname(arg) === root)
+    ? [root]
+    : []
 }
 
 /** Match the native wrapper: exact install prefixes, never the whole home. */

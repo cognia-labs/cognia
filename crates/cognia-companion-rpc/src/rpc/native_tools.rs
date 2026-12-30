@@ -93,9 +93,13 @@ pub(super) async fn dispatch(
         // verdict stayed undefined, and every Pi session on a companion was
         // refused with "has not been verified on this host" while the Host that
         // would run it held a perfectly good extension.
-        "resolve_pi_extension" => to_json(cognia_sidecar::pi_extension::verify_for_host(
-            host.pi_sidecar_dir(),
-        )),
+        "resolve_pi_extension" => {
+            let verdict = cognia_sidecar::pi_extension::verify_for_host(host.pi_sidecar_dir());
+            if let cognia_sidecar::pi_extension::PiExtensionVerdict::Ok { path, .. } = &verdict {
+                cognia_external_agent::sandbox::record_verified_pi_extension(path.as_ref());
+            }
+            to_json(verdict)
+        }
 
         "list_pi_sessions" => {
             list_pi_sessions_authorized(&args, host, device_id, tenant_id, scope, None)

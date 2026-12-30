@@ -12,7 +12,11 @@ use tauri::AppHandle;
 #[tauri::command]
 pub fn resolve_pi_extension(app: AppHandle) -> Result<PiExtensionVerdict, String> {
     let dir: PathBuf = crate::claude::sidecar::sidecar_dir(&app)?;
-    Ok(verify_in_sidecar_dir(&dir))
+    let verdict = verify_in_sidecar_dir(&dir);
+    if let PiExtensionVerdict::Ok { path, .. } = &verdict {
+        cognia_external_agent::sandbox::record_verified_pi_extension(path.as_ref());
+    }
+    Ok(verdict)
 }
 
 #[cfg(test)]

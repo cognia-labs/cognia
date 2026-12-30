@@ -503,6 +503,28 @@ pub fn pi_package_readable_roots(
     roots
 }
 
+static VERIFIED_PI_EXTENSION: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Record the extension file this host has just verified against its pinned
+/// digest, so an isolated Pi may read its folder. Only a host's own verdict
+/// calls this: a spawn request names a path, never which one to trust.
+pub fn record_verified_pi_extension(extension: &Path) {
+    if let Some(folder) = extension.parent() {
+        let _ = VERIFIED_PI_EXTENSION.set(folder.to_path_buf());
+    }
+}
+
+/// The verified extension folder, when this launch loads a file from it.
+/// Without it an isolated Pi exits at once wherever Cognia is installed under
+/// the home it may not read. A source checkout's unbundled extension also
+/// imports from the checkout, which stays hidden.
+fn pi_extension_readable_root(args: &[String], verified: Option<PathBuf>) -> Option<PathBuf> {
+    verified.filter(|folder| {
+        args.windows(2)
+            .any(|pair| pair[0] == "-e" && Path::new(&pair[1]).parent() == Some(folder.as_path()))
+    })
+}
+
 /// Host facts the wrapper needs. A trait so tests can drive every branch
 /// (unsupported platform, missing launcher, file-vs-dir state roots) without
 /// touching the real filesystem or the developer's home directory.
@@ -519,6 +541,11 @@ pub trait SandboxHost {
     /// [`desktop_plugin_install_root`]); `None` when unknown, which disables
     /// plugin Pi package mounts entirely.
     fn plugin_install_root(&self) -> Option<PathBuf> {
+        None
+    }
+    /// The folder of the Pi extension this host verified (see
+    /// [`record_verified_pi_extension`]); `None` before it has.
+    fn pi_extension_dir(&self) -> Option<PathBuf> {
         None
     }
     /// The per-user data directory configuration state roots live under
@@ -581,6 +608,10 @@ impl SandboxHost for DesktopSandboxHost {
             env_path("XDG_DATA_HOME").as_deref(),
             env_path("APPDATA").as_deref(),
         )
+    }
+
+    fn pi_extension_dir(&self) -> Option<PathBuf> {
+        VERIFIED_PI_EXTENSION.get().cloned()
     }
 
     fn plugin_install_root(&self) -> Option<PathBuf> {
@@ -906,7 +937,8 @@ pub fn wrap_with_sandbox(
         ]
         .map(|relative| host_home.join(relative));
         let programs = crate::launch_descriptor::program_roots(&config.command, &config.args, &host_home);
-        for root in toolchains.into_iter().chain(programs) {
+        let pi_extension = pi_extension_readable_root(&config.args, host.pi_extension_dir());
+        for root in toolchains.into_iter().chain(programs).chain(pi_extension) {
             args.splice(0..0, ["--readable".to_string(), root.to_string_lossy().into_owned()]);
         }
     }
@@ -1515,6 +1547,7 @@ mod tests {
         files: RefCell<Vec<PathBuf>>,
         plugin_root: Option<PathBuf>,
         state_data_dir: Option<PathBuf>,
+        pi_extension: Option<PathBuf>,
         temp: Option<PathBuf>,
         upstream: Option<Result<Option<String>, String>>,
     }
@@ -1564,6 +1597,9 @@ mod tests {
         }
         fn agent_state_data_dir(&self) -> Option<PathBuf> {
             self.state_data_dir.clone()
+        }
+        fn pi_extension_dir(&self) -> Option<PathBuf> {
+            self.pi_extension.clone()
         }
     }
 
@@ -2601,6 +2637,39 @@ mod tests {
         original.env.remove(crate::gateway_task::PAYLOAD_ENV);
         let refused = wrap_with_sandbox(original, &host).unwrap_err().to_string();
         assert!(refused.contains("engine_personal_unsupported"), "{refused}");
+    }
+
+    #[test]
+    fn an_isolated_pi_reads_the_folder_of_the_verified_extension_and_no_other() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = "/home/dev/.local/share/cognia-server/sidecar/pi-extension";
+        let extension = format!("{folder}/cognia-pi-extension.ts");
+        let reads = |verified: Option<&str>, args: &[&str]| {
+            let mut host = isolated_host(data.path());
+            host.pi_extension = verified.map(PathBuf::from);
+            let mut original = config("pi", args, Some("/work/project"));
+            isolate(&mut original);
+            let wrapped = wrap_with_sandbox(original, &host).unwrap();
+            pairs(&wrapped.args, "--readable")
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert!(reads(Some(folder), &["-e", &extension, "--mode", "rpc"]).contains(&folder.to_string()));
+        // Not verified by this host, not loaded by this launch, or not Cognia's.
+        assert!(!reads(None, &["-e", &extension]).contains(&folder.to_string()));
+        assert!(!reads(Some(folder), &["--mode", "rpc"]).contains(&folder.to_string()));
+        let foreign = reads(Some(folder), &["-e", "/home/dev/private/x.ts"]);
+        assert!(!foreign.iter().any(|root| root == folder || root == "/home/dev/private"));
+    }
+
+    #[test]
+    fn a_verified_extension_records_its_folder() {
+        record_verified_pi_extension(Path::new("/opt/cognia/pi-extension/cognia-pi-extension.ts"));
+        assert_eq!(
+            DesktopSandboxHost.pi_extension_dir(),
+            Some(PathBuf::from("/opt/cognia/pi-extension"))
+        );
     }
 
     #[test]
