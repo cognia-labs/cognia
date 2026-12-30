@@ -5,8 +5,10 @@ import {
   ensureOutboundApproval,
   interactiveOutboundCommands,
   noteOutboundApprovalRefused,
+  OutboundApprovalRefusedError,
   outboundConsentCode,
   PENDING_NO_CODE,
+  sendWithOutboundApproval,
   clearOutboundApproval,
   subscribeOutboundApproval,
   withOutboundApproval,
@@ -467,5 +469,47 @@ describe("noteOutboundApprovalRefused", () => {
       noteOutboundApprovalRefused(new Error("device exceeded the remote execution quota"))
     ).toBe(false)
     expect(withOutboundApproval("host_state_submit", {}, d)).toEqual({ adminLease: "lease-1" })
+  })
+})
+
+describe("sendWithOutboundApproval", () => {
+  // As the transport hands it on: the Host's verdict is about the request it saw.
+  const refusal = Object.assign(new Error("a current device-bound approval lease is required"), {
+    code: "interactive_approval_required",
+    retryable: false,
+  })
+  const refuse = async () => {
+    throw refusal
+  }
+
+  it("sends the payload with the lease the pre-flight took", async () => {
+    const d = deps()
+    await ensureOutboundApproval("host_state_submit", d)
+    const send = jest.fn(async () => "answer")
+    await expect(sendWithOutboundApproval("host_state_submit", { a: 1 }, send, d)).resolves.toBe(
+      "answer"
+    )
+    expect(send).toHaveBeenCalledWith({ a: 1, adminLease: "lease-1" })
+  })
+
+  it("calls a refused lease worth another attempt, since the next pre-flight replaces it", async () => {
+    const d = deps()
+    await ensureOutboundApproval("host_state_submit", d)
+    const failure = await sendWithOutboundApproval("host_state_submit", {}, refuse, d).catch(
+      (error: unknown) => error
+    )
+    expect(failure).toBeInstanceOf(OutboundApprovalRefusedError)
+    expect(failure).toMatchObject({ retryable: true, message: refusal.message, cause: refusal })
+  })
+
+  it("lets the refusal stand for a command no pre-flight takes a lease for", async () => {
+    await expect(sendWithOutboundApproval("message_send", {}, refuse, deps())).rejects.toBe(refusal)
+  })
+
+  it("passes every other failure on as it is", async () => {
+    const other = new Error("device exceeded the remote execution quota")
+    await expect(
+      sendWithOutboundApproval("host_state_submit", {}, () => Promise.reject(other), deps())
+    ).rejects.toBe(other)
   })
 })

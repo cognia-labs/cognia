@@ -63,7 +63,13 @@ jest.mock("sonner", () => ({
 
 let mockApprovalState: "not-required" | "held" | "blocked" = "not-required"
 const mockClearApproval = jest.fn()
-const mockNoteRefused = jest.fn()
+const mockSendApproved = jest.fn(
+  async (
+    _command: string,
+    payload: Record<string, unknown> | undefined,
+    send: (payload: Record<string, unknown> | undefined) => Promise<unknown>
+  ) => send(payload)
+)
 let mockConsentCode: string | null = null
 let mockHasReporter = false
 const approvalListeners = new Set<() => void>()
@@ -71,8 +77,8 @@ jest.mock("@/lib/queue/outbound-approval", () => ({
   PENDING_NO_CODE: "pending",
   ensureOutboundApproval: async () => mockApprovalState,
   clearOutboundApproval: () => mockClearApproval(),
-  noteOutboundApprovalRefused: (error: unknown) => mockNoteRefused(error),
-  withOutboundApproval: (_command: string, payload: unknown) => payload,
+  sendWithOutboundApproval: (...args: Parameters<typeof mockSendApproved>) =>
+    mockSendApproved(...args),
   outboundConsentCode: () => mockConsentCode,
   hasOutboundApprovalReporter: () => mockHasReporter,
   subscribeOutboundApproval: (listener: () => void) => {
@@ -737,7 +743,7 @@ describe("reporting a Host that is waiting on a human", () => {
   })
 })
 
-it("hands a refused dispatch to the approval gate so the retry re-mints its lease", async () => {
+it("sends a row through the approval gate and hands the gate's verdict to the queue", async () => {
   render(
     <CompanionOutboundRunnerProvider
       platformOverride="web"
@@ -748,13 +754,19 @@ it("hands a refused dispatch to the approval gate so the retry re-mints its leas
   const options = createRunner.mock.calls.at(-1)?.[0] as {
     dispatcher: { call: (command: string, payload: unknown) => Promise<unknown> }
   }
-  const refusal = Object.assign(new Error("a current device-bound approval lease is required"), {
-    code: "interactive_approval_required",
+  const verdict = new Error("take a new lease and send it again")
+  mockSendApproved.mockImplementationOnce(async (_command, payload, send) => {
+    await send({ ...payload, adminLease: "lease-1" })
+    throw verdict
   })
-  transportCall.mockRejectedValueOnce(refusal)
+  transportCall.mockResolvedValueOnce(null)
 
-  await expect(options.dispatcher.call("host_state_submit", { actions: [] })).rejects.toBe(refusal)
-  expect(mockNoteRefused).toHaveBeenCalledWith(refusal)
+  await expect(options.dispatcher.call("host_state_submit", { actions: [] })).rejects.toBe(verdict)
+  expect(transportCall).toHaveBeenLastCalledWith(
+    "host_state_submit",
+    { actions: [], adminLease: "lease-1" },
+    undefined
+  )
 })
 
 it("reads a plugin toggle's rows back once the Host answered it, applied or refused", async () => {

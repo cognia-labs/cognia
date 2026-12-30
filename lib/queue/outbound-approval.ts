@@ -214,12 +214,10 @@ export function clearOutboundApproval(): void {
  *
  * The cache trusts its own expiry, but the host can void a lease sooner: it
  * keeps leases in memory, so a restart drops every one, and a device loses its
- * leases when its last event stream closes. A row sent with a dead lease was
- * retried with that same dead lease until its budget ran out, and deadlettered:
- * a paired browser's new conversation then never reached the host. Dropping the
- * cache sends the retry back through {@link ensureOutboundApproval}, which takes
- * a fresh one. The retry is still an ordinary attempt, so a host that refuses
- * every new lease too ends deadlettered rather than looping.
+ * leases when its last event stream closes. Dropping the cache sends the next
+ * row through {@link ensureOutboundApproval} again, which takes a fresh one.
+ * {@link sendWithOutboundApproval} is what makes the refused row itself be sent
+ * again.
  *
  * Returns whether `error` was such a refusal.
  */
@@ -384,6 +382,53 @@ export function withOutboundApproval(
   // this is checked here and not only in {@link ensureOutboundApproval}.
   if (!token || scopeKeyOf(deps) !== scopeKey) return payload
   return { ...(payload ?? {}), adminLease: token }
+}
+
+/**
+ * The host refused a dispatch for want of a live lease, and the next pre-flight
+ * takes a new one.
+ *
+ * The host answers such a send with `retryable: false`, which is right about the
+ * request it saw: the same bytes would be refused again. The queue never sends
+ * the same bytes, since the lease is attached per dispatch, so for the row the
+ * verdict is the opposite. The host checks the lease before it reads its
+ * idempotency ledger, so nothing of the refused send was recorded or applied.
+ */
+export class OutboundApprovalRefusedError extends Error {
+  readonly code = "interactive_approval_required"
+  readonly retryable = true
+
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = "OutboundApprovalRefusedError"
+  }
+}
+
+/**
+ * Send one queued row with the lease its pre-flight took.
+ *
+ * A refused lease is dropped and rethrown as {@link OutboundApprovalRefusedError}.
+ * That retry is an ordinary attempt, so a host that refuses every new lease too
+ * ends deadlettered rather than looping. For a command no pre-flight takes a
+ * lease for, a retry would carry nothing new, so the refusal stands.
+ */
+export async function sendWithOutboundApproval<T>(
+  command: string,
+  payload: Record<string, unknown> | undefined,
+  send: (payload: Record<string, unknown> | undefined) => Promise<T>,
+  overrides: OutboundApprovalDeps = {}
+): Promise<T> {
+  try {
+    return await send(withOutboundApproval(command, payload, overrides))
+  } catch (error) {
+    if (
+      noteOutboundApprovalRefused(error) &&
+      requiresApproval(command, { ...defaults, ...overrides })
+    ) {
+      throw new OutboundApprovalRefusedError(error)
+    }
+    throw error
+  }
 }
 
 /** Test seam: reset module state without asserting on the transport. */

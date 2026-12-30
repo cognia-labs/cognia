@@ -23,6 +23,7 @@
  */
 
 import { mintW3cTraceparent } from "@/lib/tauri/transport-types"
+import { OutboundApprovalRefusedError } from "./outbound-approval"
 import {
   CLAIM_RENEW_INTERVAL_MS,
   claimNext,
@@ -513,6 +514,10 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
         error: err,
         nowMs: now(),
         random,
+        // A Host that restarted dropped its leases and moved its generation at
+        // once, and it checks the lease before the ledger. Nothing recorded
+        // this send, so the next one may take the generation the Host is on.
+        forgetOffer: firstHostStateOffer && err instanceof OutboundApprovalRefusedError,
       })
     }
   }

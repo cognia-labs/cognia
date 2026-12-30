@@ -21,6 +21,11 @@ import {
   inFlight,
 } from "./outbound-queue"
 import {
+  __resetOutboundApprovalForTests,
+  ensureOutboundApproval,
+  sendWithOutboundApproval,
+} from "./outbound-approval"
+import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
@@ -408,6 +413,159 @@ describe("createOutboundRunner", () => {
       expect(resent.actions[0]!.hostGeneration).toBe(4)
       expect(await listByStatus("sent")).toEqual([
         expect.objectContaining({ actionId: "raced-the-resync" }),
+      ])
+      await runner.stop()
+    })
+  })
+
+  /**
+   * The Host drops a device's leases when its last connection closes and when
+   * it restarts, while this device still holds a token it believes valid. The
+   * refusal says `retryable: false`, about the request as it was, and that
+   * verdict deadlettered the row at once: the first new conversation after a
+   * short loss was refused, and sending it again worked.
+   */
+  describe("a lease the Host dropped before it ran out", () => {
+    const channel = "cognia://target/desktop-studio/sessions/s1"
+    const abort = (actionId: string, createdAt: number) => ({
+      channel,
+      accountId: scope.accountId,
+      runtimeTargetId: scope.targetId,
+      hostId: scope.targetId,
+      hostGeneration: 3,
+      sessionId: "s1",
+      clientId: "client-a",
+      clientSeq: 1,
+      actionId,
+      createdAt,
+      action: { kind: "turn.abort" as const },
+    })
+
+    /** A Host that serves only the leases in `live`, and a runner that sends through the approval gate. */
+    function rig() {
+      let clock = Date.now()
+      let issued = 0
+      const live = new Set<string>()
+      const host = {
+        generation: 3,
+        acceptsNewLeases: true,
+        seen: [] as Array<{ lease: unknown; generation: number }>,
+      }
+      const gate = {
+        getRuntimeSnapshot: (() => ({ target: { kind: "companion" } })) as never,
+        now: () => clock,
+        issueAdminLease: (async (operations: string[]) => {
+          const token = `lease-${++issued}`
+          if (host.acceptsNewLeases) live.add(token)
+          return { token, operations, expiresAt: clock + 600_000 }
+        }) as never,
+      }
+      const receive = async (payload: Record<string, unknown> | undefined) => {
+        const [action] = payload!.actions as Array<{ actionId: string; hostGeneration: number }>
+        host.seen.push({ lease: payload!.adminLease, generation: action!.hostGeneration })
+        if (!live.has(String(payload!.adminLease)))
+          throw Object.assign(new Error("a current device-bound approval lease is required"), {
+            code: "interactive_approval_required",
+            retryable: false,
+          })
+        if (action!.hostGeneration !== host.generation) throw new Error("stale_host_generation")
+        return {
+          results: [
+            {
+              actionId: action!.actionId,
+              outcome: "applied",
+              hostGeneration: host.generation,
+              hostSeq: 1,
+            },
+          ],
+        }
+      }
+      const runner = createOutboundRunner({
+        dispatcher: {
+          call: (command, payload) => sendWithOutboundApproval(command, payload, receive, gate),
+        },
+        canDispatch: async (row) => (await ensureOutboundApproval(row.command, gate)) !== "blocked",
+        enforceMobile: false,
+        scope,
+        now: () => clock,
+        random: () => 0,
+      })
+      return {
+        host,
+        runner,
+        dropLeases: () => live.clear(),
+        later: (ms: number) => (clock += ms),
+        send: (actionId: string) => enqueueHostStateAction(abort(actionId, clock)),
+      }
+    }
+
+    beforeEach(async () => {
+      __resetOutboundApprovalForTests()
+      await getDb().hostStateChannels.clear()
+    })
+
+    it("sends the row again under a new lease", async () => {
+      const { host, runner, dropLeases, later, send } = rig()
+      await send("before")
+      await runner.kick()
+      dropLeases()
+      await send("after")
+      await runner.kick()
+      expect(await listByStatus("deadlettered")).toHaveLength(0)
+      // Within the five seconds a new conversation waits for its Host.
+      later(1_000)
+      await runner.kick()
+
+      expect(host.seen.map(({ lease }) => lease)).toEqual(["lease-1", "lease-1", "lease-2"])
+      expect((await listByStatus("sent")).map((row) => row.actionId).sort()).toEqual([
+        "after",
+        "before",
+      ])
+      await runner.stop()
+    })
+
+    it("sends it under the generation of a Host that restarted", async () => {
+      const { host, runner, dropLeases, later, send } = rig()
+      await send("before")
+      await runner.kick()
+      dropLeases()
+      host.generation = 4
+      await send("after")
+      await runner.kick()
+      await getDb().hostStateChannels.put({
+        channel,
+        hostId: scope.targetId,
+        hostGeneration: 4,
+        hostSeq: 0,
+        revision: 0,
+        digest: "hs-test",
+        state: {} as never,
+        updatedAt: Date.now(),
+      })
+      later(1_000)
+      await runner.kick()
+
+      expect(host.seen.map(({ generation }) => generation)).toEqual([3, 3, 4])
+      expect(await listByStatus("rejected")).toHaveLength(0)
+      expect(await listByStatus("sent")).toHaveLength(2)
+      await runner.stop()
+    })
+
+    it("gives up, visibly, on a Host that refuses every new lease", async () => {
+      const { host, runner, later, send } = rig()
+      host.acceptsNewLeases = false
+      await send("never")
+      for (let i = 0; i < 8; i++) {
+        await runner.kick()
+        later(60_000)
+      }
+
+      expect(host.seen).toHaveLength(5)
+      expect(await listByStatus("deadlettered")).toEqual([
+        expect.objectContaining({
+          actionId: "never",
+          lastError: "a current device-bound approval lease is required",
+        }),
       ])
       await runner.stop()
     })

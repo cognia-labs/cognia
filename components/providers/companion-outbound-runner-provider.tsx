@@ -15,12 +15,11 @@ import { createOutboundRunner, type OutboundDispatcher } from "@/lib/queue/outbo
 import {
   clearOutboundApproval,
   ensureOutboundApproval,
-  noteOutboundApprovalRefused,
   hasOutboundApprovalReporter,
   outboundConsentCode,
   PENDING_NO_CODE,
+  sendWithOutboundApproval,
   subscribeOutboundApproval,
-  withOutboundApproval,
 } from "@/lib/queue/outbound-approval"
 import { subscribeToHostConsent } from "@/lib/host-consent/client"
 import { runSyncDown } from "@/lib/sync/companion-sync"
@@ -66,15 +65,14 @@ const liveDispatcher: OutboundDispatcher = {
     // a host-admin request behind every background drain, and turned a host
     // waiting on a human into an ordinary delivery failure that retried the
     // row into the deadletter lane. All this does is attach what the gate
-    // already holds.
-    const approved = withOutboundApproval(command, payload)
+    // already holds, and have the row sent again when the host voided that
+    // lease early (restart, last stream closed).
     let result: unknown
     try {
-      result = await transport.call(command, approved, options)
+      result = await sendWithOutboundApproval(command, payload, (approved) =>
+        transport.call(command, approved, options)
+      )
     } catch (error) {
-      // A lease the host voided early (restart, last stream closed) must not
-      // ride along on every retry of this row; the next pre-flight re-mints.
-      noteOutboundApprovalRefused(error)
       // A toggle the Host refused: show its state, not the optimistic one.
       if (command === "plugin_set_enabled") void settleMirroredPluginToggle({ ok: false, error })
       throw error
