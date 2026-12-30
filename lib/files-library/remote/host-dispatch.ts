@@ -55,7 +55,7 @@ import {
 } from "@/lib/db/session-attachment-uploads"
 import { REMOTE_UPLOAD_CHUNK_BYTES } from "@/lib/chat/attachments/prepare"
 import { createSession, getSession } from "@/lib/db/sessions"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { sha256Hex } from "@/lib/share/hash"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { resolveFilesEntryAccess, type FilesEntryAccess } from "../access"
@@ -107,6 +107,7 @@ import {
   parseRenameRequest,
   parseSearchRequest,
   parseTagsSetRequest,
+  parseTrashRequest,
   parseUploadChunkRequest,
   parseUploadCommitRequest,
   parseUploadId,
@@ -222,6 +223,7 @@ export function __resetFilesHostLedgerForTesting(): void {
 }
 
 interface Resolved {
+  scope: DatabaseScopeSnapshot
   loadLibrary: (imageLimit: number) => Promise<FilesHostLibrary>
   ledger: FilesIdempotencyLedger
   readDocumentText: (entry: FilesEntry) => string | null
@@ -440,14 +442,40 @@ async function accessGet(
   }
 }
 
+type SelectionWriteResult = FilesRemoteResult<{ count: number } & Partial<FilesRemotePurge>>
+
+async function writeSelection<T extends object>(
+  d: Resolved,
+  payload: Record<string, unknown>,
+  keys: string[],
+  apply: (entries: FilesEntry[]) => Promise<FilesRemoteResult<T>>
+): Promise<FilesRemoteResult<T>> {
+  const selected = await resolveEntries(d, payload, keys)
+  d.scope.assertActive()
+  return apply(selected)
+}
+
+function writeEntry<T extends object>(
+  d: Resolved,
+  payload: Record<string, unknown>,
+  key: string,
+  apply: (entry: FilesEntry) => Promise<FilesRemoteResult<T>>
+): Promise<FilesRemoteResult<T>> {
+  return writeSelection<T>(d, payload, [key], async ([entry]) =>
+    entry ? apply(entry) : refused("files_remote_not_found")
+  )
+}
+
 async function favorite(
   d: Resolved,
   payload: Record<string, unknown>
 ): Promise<FilesRemoteResult<{ count: number }>> {
   const request = parseFavoriteRequest(payload)
-  const entries = await resolveEntries(d, payload, request.keys)
-  if (entries.length > 0) await setLibraryItemsFavorite(entries.map(entrySource), request.favorite)
-  return { ok: true, count: entries.length }
+  return writeSelection(d, payload, request.keys, async (entries) => {
+    if (entries.length > 0)
+      await setLibraryItemsFavorite(entries.map(entrySource), request.favorite)
+    return { ok: true, count: entries.length }
+  })
 }
 
 async function tagsSet(
@@ -455,9 +483,10 @@ async function tagsSet(
   payload: Record<string, unknown>
 ): Promise<FilesRemoteResult<{ count: number }>> {
   const request = parseTagsSetRequest(payload)
-  const entries = await resolveEntries(d, payload, request.keys)
-  if (entries.length > 0) await setLibraryItemsTags(entries.map(entrySource), request.tags)
-  return { ok: true, count: entries.length }
+  return writeSelection(d, payload, request.keys, async (entries) => {
+    if (entries.length > 0) await setLibraryItemsTags(entries.map(entrySource), request.tags)
+    return { ok: true, count: entries.length }
+  })
 }
 
 async function move(
@@ -465,66 +494,55 @@ async function move(
   payload: Record<string, unknown>
 ): Promise<FilesRemoteResult<{ count: number }>> {
   const request = parseMoveRequest(payload)
-  const entries = await resolveEntries(d, payload, request.keys)
-  if (entries.length > 0) await setLibraryItemsFolder(entries.map(entrySource), request.folderId)
-  return { ok: true, count: entries.length }
+  return writeSelection(d, payload, request.keys, async (entries) => {
+    if (entries.length > 0) await setLibraryItemsFolder(entries.map(entrySource), request.folderId)
+    return { ok: true, count: entries.length }
+  })
 }
 
 async function trash(
   d: Resolved,
   payload: Record<string, unknown>
 ): Promise<FilesRemoteResult<{ count: number }>> {
-  const entries = (await resolveEntries(d, payload, parseKeys(payload))).filter(
-    (entry) => entry.trashedAt === undefined
-  )
-  if (entries.length > 0) await trashLibraryItems(entries.map(entrySource))
-  return { ok: true, count: entries.length }
+  return writeSelection(d, payload, parseKeys(payload), async (selected) => {
+    const entries = selected.filter((entry) => entry.trashedAt === undefined)
+    if (entries.length > 0) await trashLibraryItems(entries.map(entrySource))
+    return { ok: true, count: entries.length }
+  })
 }
 
-async function restore(
+async function applyTrashSelection(
   d: Resolved,
-  payload: Record<string, unknown>
-): Promise<FilesRemoteResult<{ count: number }>> {
-  const entries = (await resolveEntries(d, payload, parseKeys(payload))).filter(
-    (entry) => entry.trashedAt !== undefined
-  )
-  if (entries.length > 0) {
-    await restoreLibraryItems(
-      entries.map((entry) => ({ ...entrySource(entry), originAlive: entry.originAlive }))
-    )
-  }
-  return { ok: true, count: entries.length }
-}
-
-async function purge(
-  d: Resolved,
-  payload: Record<string, unknown>
-): Promise<FilesRemoteResult<FilesRemotePurge & { count: number }>> {
-  // Only what is in the Trash ends for good, whatever the device asked for.
-  const entries = (await resolveEntries(d, payload, parseKeys(payload))).filter(
-    (entry) => entry.trashedAt !== undefined
-  )
-  if (entries.length === 0) return { ok: true, retired: 0, count: 0 }
-  const outcome = await purgeTrashedItems(
-    entries.map((entry) => ({
-      key: entry.key,
-      kind: entry.kind,
-      sourceId: entry.sourceId,
-      ownedByFiles: entry.ownedByFiles,
-      originAlive: entry.originAlive,
-    }))
-  )
-  return { ok: true, retired: outcome.retired, count: entries.length }
+  payload: Record<string, unknown>,
+  action: "restore" | "purge"
+): Promise<SelectionWriteResult> {
+  const { keys, trashedAtByKey } = parseTrashRequest(payload)
+  return writeSelection(d, payload, keys, async (selected) => {
+    if (selected.length !== keys.length) return refused("files_remote_not_found")
+    if (trashedAtByKey && selected.some((entry) => entry.trashedAt !== trashedAtByKey[entry.key])) {
+      return refused("library_item_trash_changed")
+    }
+    // Only what is in the Trash ends for good, whatever the device asked for.
+    const entries = selected.filter((entry) => entry.trashedAt !== undefined)
+    if (action === "restore") {
+      if (!entries.length) return refused("library_item_trash_changed")
+      const restored = await restoreLibraryItems(entries)
+      return { ok: true, count: restored.length }
+    }
+    if (entries.length === 0) return { ok: true, retired: 0, count: 0 }
+    const outcome = await purgeTrashedItems(entries)
+    return { ok: true, retired: outcome.retired, count: outcome.retired + outcome.deleted }
+  })
 }
 
 async function touch(
   d: Resolved,
   payload: Record<string, unknown>
 ): Promise<FilesRemoteResult<object>> {
-  const entry = await resolveEntry(d, payload)
-  if (!entry) return refused("files_remote_not_found")
-  await touchLibraryItemOpened(entrySource(entry))
-  return { ok: true }
+  return writeEntry<object>(d, payload, parseKey(payload), async (entry) => {
+    await touchLibraryItemOpened(entrySource(entry))
+    return { ok: true }
+  })
 }
 
 async function rename(
@@ -532,10 +550,10 @@ async function rename(
   payload: Record<string, unknown>
 ): Promise<FilesRemoteResult<{ name: string }>> {
   const request = parseRenameRequest(payload)
-  const entry = await resolveEntry(d, payload)
-  if (!entry) return refused("files_remote_not_found")
-  await renameFilesEntry(entry, request.name)
-  return { ok: true, name: request.name.trim() }
+  return writeEntry<{ name: string }>(d, payload, request.key, async (entry) => {
+    await renameFilesEntry(entry, request.name)
+    return { ok: true, name: request.name.trim() }
+  })
 }
 
 async function duplicate(
@@ -543,16 +561,16 @@ async function duplicate(
   payload: Record<string, unknown>
 ): Promise<FilesRemoteResult<FilesRemoteDuplicate>> {
   const request = parseDuplicateRequest(payload)
-  const entry = await resolveEntry(d, payload)
-  if (!entry) return refused("files_remote_not_found")
-  const result = await duplicateFilesEntry(entry, {
-    suffix: request.suffix,
-    fallbackName: request.fallbackName,
-    ...(request.projectId ? { projectId: request.projectId } : {}),
+  return writeEntry<FilesRemoteDuplicate>(d, payload, request.key, async (entry) => {
+    const result = await duplicateFilesEntry(entry, {
+      suffix: request.suffix,
+      fallbackName: request.fallbackName,
+      ...(request.projectId ? { projectId: request.projectId } : {}),
+    })
+    return result.kind === "canvas"
+      ? { ok: true, kind: "canvas", key: libraryItemKey("canvas", result.id) }
+      : { ok: true, kind: "upload", key: result.key }
   })
-  return result.kind === "canvas"
-    ? { ok: true, kind: "canvas", key: libraryItemKey("canvas", result.id) }
-    : { ok: true, kind: "upload", key: result.key }
 }
 
 /**
@@ -568,31 +586,34 @@ async function attach(
   payload: Record<string, unknown>
 ): Promise<FilesRemoteResult<FilesRemoteAttach>> {
   const request = parseAttachRequest(payload)
-  const entry = await resolveEntry(d, payload)
-  if (!entry) return refused("files_remote_not_found")
-  let sessionId: string | undefined
-  let created = false
-  if (request.sessionId) {
-    const session = await getSession(request.sessionId)
-    if (session && isSessionExposed(session, "external-connector")) {
-      try {
-        assertSessionWritable(session, "send-message")
-        sessionId = session.id
-      } catch {
-        return refused("files_remote_session_unwritable")
+  return writeEntry<FilesRemoteAttach>(d, payload, request.key, async (entry) => {
+    let sessionId: string | undefined
+    let created = false
+    if (request.sessionId) {
+      const session = await getSession(request.sessionId)
+      d.scope.assertActive()
+      if (session && isSessionExposed(session, "external-connector")) {
+        try {
+          assertSessionWritable(session, "send-message")
+          sessionId = session.id
+        } catch {
+          return refused("files_remote_session_unwritable")
+        }
       }
     }
-  }
-  if (!sessionId) {
-    sessionId = (await createSession({ title: request.title, programmaticCreator: "remote-files" }))
-      .id
-    created = true
-  }
-  if (entry.kind === "artifact" || entry.kind === "canvas") {
-    return { ok: true, sessionId, created, how: "referenced" }
-  }
-  await bindEntryToSession(entry, sessionId)
-  return { ok: true, sessionId, created, how: "bound" }
+    if (!sessionId) {
+      sessionId = (
+        await createSession({ title: request.title, programmaticCreator: "remote-files" })
+      ).id
+      d.scope.assertActive()
+      created = true
+    }
+    if (entry.kind === "artifact" || entry.kind === "canvas") {
+      return { ok: true, sessionId, created, how: "referenced" }
+    }
+    await bindEntryToSession(entry, sessionId)
+    return { ok: true, sessionId, created, how: "bound" }
+  })
 }
 
 async function folderList(
@@ -804,6 +825,7 @@ export async function dispatchFilesHostCommand(
   if (!isFilesRemoteCommand(command)) throw new Error(`unsupported files command: ${command}`)
   if ((deps.platform ?? detectPlatform()) !== "tauri") return refused("headless_host")
   const d: Resolved = {
+    scope: captureDatabaseScope(),
     loadLibrary: deps.loadLibrary ?? loadHostLibrary,
     ledger: deps.ledger ?? hostLedger(),
     readDocumentText: deps.readDocumentText ?? readHostDocumentText,
@@ -850,9 +872,9 @@ export async function dispatchFilesHostCommand(
       case FILES_REMOTE_COMMANDS.trash:
         return await trash(d, payload)
       case FILES_REMOTE_COMMANDS.restore:
-        return await restore(d, payload)
+        return await applyTrashSelection(d, payload, "restore")
       case FILES_REMOTE_COMMANDS.purge:
-        return await purge(d, payload)
+        return await applyTrashSelection(d, payload, "purge")
       case FILES_REMOTE_COMMANDS.touch:
         return await touch(d, payload)
       case FILES_REMOTE_COMMANDS.rename:

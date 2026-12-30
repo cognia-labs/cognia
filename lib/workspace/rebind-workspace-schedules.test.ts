@@ -87,6 +87,24 @@ describe("planWorkspaceScheduleRebind", () => {
 })
 
 describe("applyWorkspaceScheduleRebind", () => {
+  it("does not write the schedule after its removal scope changes", async () => {
+    const d = deps([task({ id: "moving", projectId: "p_gone" })])
+    let active = true
+    d.getTask.mockImplementationOnce(async (id) => {
+      active = false
+      return d.rows.get(id)
+    })
+    const scope = {
+      assertActive() {
+        if (!active) throw new Error("removal target changed")
+      },
+    }
+    await expect(
+      applyWorkspaceScheduleRebind([step("moving", "move")], "p_gone", "project-default", d, scope)
+    ).rejects.toThrow("removal target changed")
+    expect(d.updateTask).not.toHaveBeenCalled()
+  })
+
   const step = (taskId: string, action: ScheduleRebindStep["action"]): ScheduleRebindStep => ({
     taskId,
     name: taskId,

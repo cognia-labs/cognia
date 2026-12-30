@@ -8,7 +8,7 @@ jest.mock("@cognia/vector/dimension-guard", () => ({
 }))
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import type { KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
 import { countProjectChunksByFile, listProjectChunksByFile } from "@/lib/db/project-chunks"
 import {
@@ -332,6 +332,22 @@ describe("persistProjectChunks", () => {
 })
 
 describe("dropProjectVectorCollection", () => {
+  it("does not drop a collection when resolving the store crosses accounts", async () => {
+    const deleteCollection = jest.fn()
+    mockBuildIngestDeps.mockImplementationOnce(async () => {
+      activateAccountDatabase("changed-vector-account")
+      return { vectorBackend: "qdrant", cleanupStore: { deleteCollection } }
+    })
+    try {
+      await expect(dropProjectVectorCollection("p1")).rejects.toMatchObject({
+        code: "database_scope_changed",
+      })
+      expect(deleteCollection).not.toHaveBeenCalled()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
+
   it("drops the workspace collection from the configured store", async () => {
     const deleteCollection = jest.fn(async () => undefined)
     mockBuildIngestDeps.mockResolvedValueOnce({

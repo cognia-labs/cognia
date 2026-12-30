@@ -26,6 +26,7 @@ import {
   parseReadChunkRequest,
   parseRenameRequest,
   parseSearchRequest,
+  parseTrashRequest,
   parseUploadChunkRequest,
   parseUploadCommitRequest,
   parseUploadInitRequest,
@@ -154,6 +155,25 @@ describe("request parsing", () => {
       parseKeys({ keys: Array.from({ length: FILES_REMOTE_KEYS_MAX + 1 }, (_, i) => `k${i}`) })
     )
     invalid(() => parseKeys({ keys: "a" }))
+  })
+
+  it("T004 binds each Trash timestamp to exactly one selected key", () => {
+    const keys = ["canvas:a", "artifact:b"]
+    const trashedAtByKey = { "artifact:b": 7, "canvas:a": 6 }
+    expect(parseTrashRequest({ keys })).toEqual({ keys })
+    expect(parseTrashRequest({ keys, trashedAtByKey })).toEqual({ keys, trashedAtByKey })
+    for (const invalidSelection of [
+      [],
+      null,
+      {},
+      { "artifact:b": 7, "canvas:x": 6 },
+      { ...trashedAtByKey, "canvas:a": -1 },
+      { ...trashedAtByKey, "canvas:a": 1.5 },
+      { ...trashedAtByKey, "canvas:a": "6" },
+      { ...trashedAtByKey, "canvas:x": 6 },
+    ]) {
+      invalid(() => parseTrashRequest({ keys, trashedAtByKey: invalidSelection }))
+    }
   })
 
   it("pages with tokens it issued itself", () => {

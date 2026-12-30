@@ -224,11 +224,13 @@ export async function applyWorkspaceScheduleRebind(
   steps: readonly ScheduleRebindStep[],
   fromProjectId: string,
   toProjectId: string | null,
-  deps?: RebindWorkspaceSchedulesDeps
+  deps?: RebindWorkspaceSchedulesDeps,
+  scope?: { assertActive(): void }
 ): Promise<ScheduleRebindResult[]> {
   const { getTask, updateTask, sessionExists } = deps ?? (await defaultDeps())
   const results: ScheduleRebindResult[] = []
   for (const step of steps) {
+    scope?.assertActive()
     const task = await getTask(step.taskId)
     if (!task) {
       results.push({ ...step, outcome: "missing" })
@@ -243,6 +245,7 @@ export async function applyWorkspaceScheduleRebind(
     const target = [step, task, fromProjectId, toProjectId, conversationGone] as const
     const input = updateFor(...target)
     if (Object.keys(input).length > 0) {
+      scope?.assertActive()
       const updated = await updateTask(step.taskId, input)
       if (!updated) {
         // `updateTask` answers null for a task that is gone, and for one whose

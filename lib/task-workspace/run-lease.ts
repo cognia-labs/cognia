@@ -1,3 +1,4 @@
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { abortBundleTurnIfUndriven, releaseOpenBundleTurn } from "./abandoned-turns"
 import {
   abortWorkspaceBundleTurn,
@@ -68,7 +69,12 @@ export async function openWorkspaceBundleTurnLease(
   // all. One standing approval covers the turn and is dropped the moment it
   // settles: this is the seam every caller already funnels through, so the
   // lifetime of the approval is exactly the lifetime of the working copy.
+  const scope = captureDatabaseScope()
   const approval = await openWorkspaceApprovalScope(undefined, origin)
+  if (!scope.isActive()) {
+    approval?.close()
+    return null
+  }
   const { executorStopRequired, ...runInput } = input
   let lease: Awaited<ReturnType<typeof beginWorkspaceBundleTurn>>
   try {

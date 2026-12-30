@@ -10,6 +10,7 @@ import type { Artifact, CanvasDocument } from "@cognia/plugin-contract/types/art
 import type { MediaGenerationJobRow } from "@/lib/ai/media/video-jobs/types"
 import { generatedVideoRecord, listVideoJobsByStatus } from "@/lib/db/media-generation-jobs"
 import { getDb } from "@/lib/db/schema"
+import { DOCUMENT_SOURCE_BATCH_SIZE, installedArtifactSources } from "@/lib/db/document-sources"
 import { getSessionsByIds } from "@/lib/db/sessions"
 import { listLibraryItems } from "@/lib/db/files-library-items"
 import { isLibraryItemKept, libraryItemKey } from "@/lib/db/files-library-types"
@@ -320,9 +321,10 @@ export async function loadFilesSources(options: {
   const artifacts = rawArtifacts(options.artifacts)
   const canvases = rawCanvases(options.canvasDocuments)
   const sessionIds = new Set<string>()
-  for (const artifact of artifacts) sessionIds.add(artifact.sessionId)
-  for (const canvas of canvases) {
-    if (canvas.sessionId !== STANDALONE_CANVAS_SESSION_ID) sessionIds.add(canvas.sessionId)
+  for (const documents of [artifacts, canvases]) {
+    for (const { sessionId } of documents) {
+      if (sessionId && sessionId !== STANDALONE_CANVAS_SESSION_ID) sessionIds.add(sessionId)
+    }
   }
   for (const image of images) for (const id of image.sessionIds) sessionIds.add(id)
   for (const asset of sessionAssets) sessionIds.add(asset.sessionId)
@@ -342,6 +344,18 @@ export async function loadFilesSources(options: {
       },
     ])
   )
+  const detached = artifacts.filter(
+    ({ sessionId }) => sessionId !== STANDALONE_CANVAS_SESSION_ID && !sessions.has(sessionId)
+  )
+  const db = getDb()
+  for (let start = 0; start < detached.length; start += DOCUMENT_SOURCE_BATCH_SIZE) {
+    const batch = detached.slice(start, start + DOCUMENT_SOURCE_BATCH_SIZE)
+    const installed = await installedArtifactSources(
+      db,
+      batch.map(({ id }) => id)
+    )
+    for (const artifact of batch) if (installed.has(artifact.id)) artifact.installed = true
+  }
   const keptUploadKeys = items
     .filter((item) => item.kind === "session-upload" && isLibraryItemKept(item))
     .map((item) => originalMediaKey(item.sourceId))

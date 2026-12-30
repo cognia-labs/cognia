@@ -29,9 +29,12 @@
  *     whose conversation is a collaboration session someone else shared.
  */
 
+import { documentOrigin } from "@/lib/db/document-sources"
 import {
   isLibraryItemKept,
   libraryItemKey,
+  originalMediaKey,
+  STANDALONE_CANVAS_SESSION_ID,
   type LibraryItemKind,
   type LibraryItemRow,
 } from "@/lib/db/files-library-types"
@@ -42,10 +45,11 @@ import { workspaceFileName, workspaceFileSourceId, type RawWorkspaceFile } from 
 export const FILES_BODY_EXCERPT_CHARS = 20_000
 
 /** Sentinel session of canvas documents created outside any conversation. */
-export const STANDALONE_CANVAS_SESSION_ID = "standalone"
+export { STANDALONE_CANVAS_SESSION_ID }
 
 export interface RawArtifact {
   id: string
+  installed?: boolean
   sessionId: string
   projectId?: string
   type: string
@@ -131,9 +135,7 @@ export interface FilesSessionInfo {
   sharedWithMe?: boolean
 }
 
-export function originalMediaKey(contentHash: string): string {
-  return `original:${contentHash}`
-}
+export { originalMediaKey }
 
 export function isImageMediaType(mediaType: string | undefined): boolean {
   return typeof mediaType === "string" && mediaType.toLowerCase().startsWith("image/")
@@ -201,7 +203,10 @@ function withItem(
   { sessions, liveShareCodes }: Pick<FilesAggregateInput, "sessions" | "liveShareCodes">
 ): FilesEntry {
   const projectIds = unique([...base.projectIds, item?.projectId])
-  const originSessionId = base.originSessionId ?? item?.originSessionId
+  const originSessionId =
+    base.kind === "artifact" || base.kind === "canvas"
+      ? base.originSessionId
+      : (base.originSessionId ?? item?.originSessionId)
   const originSession = originSessionId ? sessions.get(originSessionId) : undefined
   const displayName = item?.displayName?.trim()
   const tags = item?.tags?.length ? item.tags : undefined
@@ -273,7 +278,6 @@ export function aggregateFilesEntries(input: FilesAggregateInput): FilesEntry[] 
   const entries: FilesEntry[] = []
 
   for (const artifact of input.artifacts) {
-    const alive = input.sessions.has(artifact.sessionId)
     entries.push(
       withItem(
         {
@@ -285,9 +289,7 @@ export function aggregateFilesEntries(input: FilesAggregateInput): FilesEntry[] 
           ...(artifact.language ? { language: artifact.language } : {}),
           byteSize: new TextEncoder().encode(artifact.content).byteLength,
           projectIds: unique([artifact.projectId, projectOf(artifact.sessionId)]),
-          sessionIds: alive ? [artifact.sessionId] : [],
-          originSessionId: artifact.sessionId,
-          originAlive: alive,
+          ...documentOrigin("artifact", artifact.sessionId, input.sessions, artifact.installed),
           createdAt: artifact.createdAt,
           updatedAt: artifact.updatedAt,
           ...(artifact.lastAccessedAt !== undefined
@@ -303,8 +305,6 @@ export function aggregateFilesEntries(input: FilesAggregateInput): FilesEntry[] 
   }
 
   for (const canvas of input.canvases) {
-    const standalone = canvas.sessionId === STANDALONE_CANVAS_SESSION_ID
-    const alive = standalone || input.sessions.has(canvas.sessionId)
     entries.push(
       withItem(
         {
@@ -315,13 +315,8 @@ export function aggregateFilesEntries(input: FilesAggregateInput): FilesEntry[] 
           subtype: canvas.type,
           ...(canvas.language ? { language: canvas.language } : {}),
           byteSize: new TextEncoder().encode(canvas.content).byteLength,
-          projectIds: unique([
-            canvas.projectId,
-            standalone ? undefined : projectOf(canvas.sessionId),
-          ]),
-          sessionIds: !standalone && alive ? [canvas.sessionId] : [],
-          ...(standalone ? {} : { originSessionId: canvas.sessionId }),
-          originAlive: alive,
+          projectIds: unique([canvas.projectId, projectOf(canvas.sessionId)]),
+          ...documentOrigin("canvas", canvas.sessionId, input.sessions),
           createdAt: canvas.createdAt,
           updatedAt: canvas.updatedAt,
           creator: canvas.creator,

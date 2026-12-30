@@ -95,7 +95,7 @@ export interface ProjectEnvironmentExecutionResult {
 }
 
 /** The Host's answer about one run (`EnvironmentRun` in `project_environment.rs`). */
-interface NativeEnvironmentResult {
+export interface NativeEnvironmentResult {
   stdout: string
   stderr: string
   exit_code: number | null
@@ -510,7 +510,7 @@ function hostRunner(route: Pick<EnvironmentHostRoute, "remote" | "transport">): 
  * request limit can end it. A Host that lost the run says so and starts none.
  */
 async function awaitHostRun(
-  route: EnvironmentHostRoute,
+  route: Pick<EnvironmentHostRoute, "assertCurrent" | "transport">,
   runner: HostRunner,
   payload: Record<string, unknown>,
   operationId: string
@@ -530,46 +530,69 @@ async function awaitHostRun(
   return run
 }
 
-async function invokeHostExecute(
-  route: EnvironmentHostRoute,
+export async function invokeHostExecute(
+  route: Pick<EnvironmentHostRoute, "assertCurrent" | "transport">,
   payload: Record<string, unknown>,
   signal: AbortSignal | undefined,
-  onStopUnconfirmed: (() => void) | undefined,
-  runner: HostRunner
+  onStopUnconfirmed?: () => void,
+  surface: ExecuteProjectEnvironmentInput["surface"] = "interactive",
+  runner: HostRunner = hostRunner({ transport: route.transport, remote: false })
 ): Promise<NativeEnvironmentResult> {
   if (signal?.aborted) return CANCELLED_RUN
   route.assertCurrent()
   const operationId = createUniqueId()
   let ended = false
   let stopConfirmed = false
+  let stopTimer: ReturnType<typeof setTimeout> | undefined
+  let finishOnStop: (() => void) | undefined
+  const confirmedStop =
+    signal && surface === "scheduled"
+      ? new Promise<NativeEnvironmentResult>((resolve) => {
+          finishOnStop = () => resolve(CANCELLED_RUN)
+        })
+      : undefined
   // Asked again until the Host confirms or the run ends: one lost request must
   // not leave a script running that the person stopped.
   const requestStop = async () => {
     while (!ended) {
-      stopConfirmed = await route.transport
-        .call<{ terminated: boolean }>("project_environment_cancel", { operationId })
-        .then(
-          (outcome) => outcome.terminated,
-          () => false
+      try {
+        const outcome = await route.transport.call<{ terminated: boolean }>(
+          "project_environment_cancel",
+          { operationId }
         )
-      if (stopConfirmed || ended) return
+        stopConfirmed = outcome.terminated === true
+      } catch {
+        stopConfirmed = false
+      }
+      if (ended) return
+      if (stopConfirmed) {
+        // Allow a late execute reply to supply its exit status and captured output.
+        if (signal?.aborted && finishOnStop) stopTimer = setTimeout(finishOnStop, STOP_RETRY_MS)
+        return
+      }
       onStopUnconfirmed?.()
-      await new Promise((resolve) => setTimeout(resolve, STOP_RETRY_MS))
+      await new Promise<void>((resolve) => {
+        stopTimer = setTimeout(resolve, STOP_RETRY_MS)
+      })
     }
   }
-  const onAbort = () => void requestStop()
-  signal?.addEventListener("abort", onAbort, { once: true })
+  let stopping: Promise<void> | undefined
+  const ensureStopped = () => (stopping ??= requestStop())
+  signal?.addEventListener("abort", ensureStopped, { once: true })
   try {
     // The Host's answer stands: a script that failed or timed out before the
     // stop reached it failed or timed out.
-    return await awaitHostRun(route, runner, payload, operationId)
+    const execution = awaitHostRun(route, runner, payload, operationId)
+    return await (confirmedStop ? Promise.race([execution, confirmedStop]) : execution)
   } catch (cause) {
+    if (confirmedStop) await ensureStopped()
     if (!signal?.aborted) throw cause
     if (stopConfirmed) return CANCELLED_RUN
     throw new StopUnconfirmedError(cause)
   } finally {
     ended = true
-    signal?.removeEventListener("abort", onAbort)
+    if (stopTimer !== undefined) clearTimeout(stopTimer)
+    signal?.removeEventListener("abort", ensureStopped)
   }
 }
 
@@ -656,6 +679,7 @@ async function runScript(
             },
             input.signal,
             input.onStopUnconfirmed,
+            input.surface,
             runner
           ),
         true

@@ -101,18 +101,18 @@ export async function ensureExecutionPortLease(
 export async function releaseProjectPortLeases(
   projectId: string,
   namespace?: string,
-  project?: ExecutionPortLeaseInput["project"]
+  project?: ExecutionPortLeaseInput["project"],
+  scope?: { assertActive(): void }
 ): Promise<void> {
   if (!isTauri()) return
   // Only the project's explicit roots may release host-derived subjects.
   // A discovered ancestor checkout can also serve unrelated subdirectory projects.
   const roots = new Set(project ? allRootPaths(project) : [])
-  for (const root of roots) {
-    await runWorkspaceUserAction("task_workspace_port_lease_subject_release", () =>
-      releaseSubjectPortLeases({ kind: "project-root", key: `root:${root}`, namespace })
-    )
-  }
-  await runWorkspaceUserAction("task_workspace_port_lease_subject_release", () =>
-    releaseSubjectPortLeases({ kind: "project-root", key: projectId, namespace })
-  )
+  const release = (key: string) =>
+    runWorkspaceUserAction("task_workspace_port_lease_subject_release", () => {
+      scope?.assertActive()
+      return releaseSubjectPortLeases({ kind: "project-root", key, namespace })
+    })
+  for (const root of roots) await release(`root:${root}`)
+  await release(projectId)
 }

@@ -415,7 +415,8 @@ export async function pickStreamFiles(opts: PickFilesOptions = {}): Promise<Pick
 export async function writeBackupStreamFile(
   path: string,
   source: AsyncIterable<Uint8Array>,
-  assertActive: () => void = () => undefined
+  assertActive: () => void = () => undefined,
+  beforePublish?: () => Promise<void>
 ): Promise<number> {
   const { normalizedBackupPath, withBackupLock } = await import("@/lib/data/backup-write-lock")
   return withBackupLock(`sink:${normalizedBackupPath(path)}`, async () => {
@@ -439,6 +440,7 @@ export async function writeBackupStreamFile(
       }
       await handle.close()
       closed = true
+      await beforePublish?.()
       assertActive()
       await fs.rename(temporaryPath, path)
       return total

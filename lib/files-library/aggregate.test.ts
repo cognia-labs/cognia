@@ -96,6 +96,31 @@ describe("aggregateFilesEntries", () => {
     expect(entry!.searchText).toContain("export const x")
   })
 
+  it("T004 keeps independent documents alive without listing a missing conversation", () => {
+    const base = {
+      title: "Title",
+      content: "",
+      type: "text",
+      createdAt: 1,
+      updatedAt: 1,
+      creator: "user" as const,
+    }
+    const entries = aggregateFilesEntries(
+      input({
+        artifacts: [
+          { ...base, id: "manual", sessionId: "standalone" },
+          { ...base, id: "app", sessionId: "gone", installed: true },
+        ],
+        canvases: [{ ...base, id: "editor", sessionId: "" }],
+      })
+    )
+    expect(entries).toHaveLength(3)
+    for (const entry of entries) {
+      expect(entry).toMatchObject({ originAlive: true, sessionIds: [], projectIds: [] })
+    }
+    expect(entries[2]?.originSessionId).toBeUndefined()
+  })
+
   it("treats standalone canvas documents as alive without a conversation", () => {
     const [standalone, live] = aggregateFilesEntries(
       input({
@@ -201,6 +226,7 @@ describe("aggregateFilesEntries", () => {
       mediaHash: originalMediaKey("c1"),
       excerpt: "Design Body",
     })
+    expect(entries[0]!.mediaHash).toBe("original:c1")
     expect(entries[0]!.searchText).toContain("design body")
   })
 

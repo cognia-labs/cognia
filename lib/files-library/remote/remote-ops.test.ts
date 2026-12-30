@@ -119,6 +119,16 @@ describe("who can see an item (F01)", () => {
 })
 
 describe("remote ops", () => {
+  it("T004 preserves Trash timestamps through both paired operations", async () => {
+    const c = client()
+    const ops = createRemoteFilesOps({ client: c, imageLimit: () => 60, onChanged: jest.fn() })
+    const batch = [entry({ trashedAt: 7 })]
+    await ops.restore(batch)
+    expect(c.restore).toHaveBeenLastCalledWith(batch, 60)
+    await ops.purge(batch)
+    expect(c.purge).toHaveBeenLastCalledWith(batch, 60)
+  })
+
   it("send each change with the device's image window, then re-read the host", async () => {
     const c = client()
     const onChanged = jest.fn()

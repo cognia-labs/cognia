@@ -105,9 +105,14 @@ describe("local Files ops", () => {
     expect((restoreLibraryItems as jest.Mock).mock.calls[0][0][0]).toMatchObject({
       originAlive: false,
     })
-    expect(await ops.purge([entry({ ownedByFiles: true })])).toEqual({ retired: 2 })
+    await ops.restore([entry({ trashedAt: 14 })])
+    expect(restoreLibraryItems).toHaveBeenLastCalledWith([
+      expect.objectContaining({ kind: "artifact", sourceId: "a", trashedAt: 14 }),
+    ])
+    expect(await ops.purge([entry({ ownedByFiles: true, trashedAt: 14 })])).toEqual({ retired: 2 })
     expect((purgeTrashedItems as jest.Mock).mock.calls[0][0][0]).toMatchObject({
       ownedByFiles: true,
+      trashedAt: 14,
     })
     expect(await ops.createFolder("New", "root")).toBe("lbf_new")
     expect(createLibraryFolder).toHaveBeenCalledWith({ name: "New", parentFolderId: "root" })

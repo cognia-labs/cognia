@@ -187,7 +187,7 @@ export async function deleteLibraryFolder(
         await db.libraryFolders.delete(id)
         return []
       }
-      const subtree = await getLibraryFolderDescendantIds(id)
+      const subtree = await getLibraryFolderDescendantIds(id, db)
       subtree.add(id)
       const ids = [...subtree]
       const items = await db.libraryItems.where("folderId").anyOf(ids).toArray()
@@ -212,7 +212,7 @@ export async function deleteLibraryFolder(
       return dropped
     }
   )
-  if (released.length > 0) await collectUnreferencedMessageMedia(released)
+  if (released.length > 0) await collectUnreferencedMessageMedia(released, { db })
 }
 
 /** Folders from the topmost ancestor down to `id`; `[]` for root or a missing folder. */
@@ -233,8 +233,10 @@ export async function getLibraryFolderPath(id: string): Promise<LibraryFolder[]>
 }
 
 /** All folder ids strictly below `id`. */
-export async function getLibraryFolderDescendantIds(id: string): Promise<Set<string>> {
-  const db = getDb()
+export async function getLibraryFolderDescendantIds(
+  id: string,
+  db = getDb()
+): Promise<Set<string>> {
   const out = new Set<string>()
   let frontier = [id]
   let depth = 0

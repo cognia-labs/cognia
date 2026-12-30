@@ -65,6 +65,7 @@ jest.mock("./project-secrets", () => ({
 
 import {
   executeProjectEnvironment,
+  invokeHostExecute,
   resolveEnvironmentScript,
   SCRIPT_TIMEOUT_SECS,
 } from "./executor"
@@ -91,6 +92,21 @@ import {
 } from "@/lib/runtime/runtime-target-context"
 import type { Transport } from "@/lib/tauri/transport-types"
 import requestSchemas from "@/protocol/companion-request-schemas.json"
+
+it("shares a pinned host invocation with callers that supply only the transport and scope check", async () => {
+  const call = jest
+    .fn()
+    .mockResolvedValue({ exit_code: 0, timed_out: false, stdout: "", stderr: "" })
+  const assertCurrent = jest.fn()
+  const payload = { script: { default: "fixture" }, variables: { MODE: "test" } }
+  const result = await invokeHostExecute({ transport: { call }, assertCurrent }, payload, undefined)
+  expect(result.exit_code).toBe(0)
+  expect(assertCurrent).toHaveBeenCalledTimes(1)
+  expect(call).toHaveBeenCalledWith("project_environment_execute", {
+    ...payload,
+    operationId: expect.any(String),
+  })
+})
 
 describe("waiting for a run", () => {
   const done = { exit_code: 0, timed_out: false, stdout: "done", stderr: "" }
@@ -1026,6 +1042,56 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
   }
 
   const requests = () => callMock.mock.calls.map(([, args]) => args as Record<string, unknown>)
+
+  it.each(["setup", "mise"])(
+    "keeps a cancelled scheduled %s in flight until a lost reply is reconciled",
+    async (step) => {
+      if (step === "mise") {
+        workspaceFiles = { "mise.toml": MISE_TOML }
+        await accept(workspaceFiles)
+      }
+      jest.useFakeTimers()
+      try {
+        const controller = new AbortController()
+        const onStopUnconfirmed = jest.fn()
+        let fail!: (error: Error) => void
+        callMock
+          .mockImplementationOnce(
+            () =>
+              new Promise((_resolve, reject) => {
+                fail = reject
+              })
+          )
+          .mockResolvedValueOnce({ terminated: false })
+          .mockResolvedValueOnce({ terminated: true })
+        let settled = false
+        const run = executeProjectEnvironment({
+          ...input,
+          signal: controller.signal,
+          onStopUnconfirmed,
+        }).finally(() => {
+          settled = true
+        })
+        await jest.advanceTimersByTimeAsync(0)
+        const { mise, operationId } = callMock.mock.calls[0][1]
+        expect(Boolean(mise)).toBe(step === "mise")
+        controller.abort()
+        fail(new Error("execute reply lost"))
+        await jest.advanceTimersByTimeAsync(1_999)
+        expect(settled).toBe(false)
+        expect(onStopUnconfirmed).toHaveBeenCalledTimes(1)
+        await jest.advanceTimersByTimeAsync(1)
+        await expect(run).resolves.toMatchObject({ success: false, cancelled: true })
+        expect(callMock.mock.calls.slice(1)).toEqual([
+          ["project_environment_cancel", { operationId }],
+          ["project_environment_cancel", { operationId }],
+        ])
+        expect(jest.getTimerCount()).toBe(0)
+      } finally {
+        jest.useRealTimers()
+      }
+    }
+  )
 
   it("never runs before the user accepted these exact files, and says so", async () => {
     workspaceFiles = { "mise.toml": MISE_TOML }

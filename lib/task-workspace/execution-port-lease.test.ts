@@ -304,6 +304,22 @@ it("releases all project-root subjects and propagates refusals", async () => {
   await expect(releaseProjectPortLeases(project.id)).rejects.toBe(error)
 })
 
+it("stops releasing project roots when the original removal scope expires", async () => {
+  let active = true
+  const scope = {
+    assertActive() {
+      if (!active) throw new Error("removal target changed")
+    },
+  }
+  jest.mocked(releaseSubjectPortLeases).mockImplementationOnce(async () => {
+    active = false
+  })
+  await expect(releaseProjectPortLeases(project.id, undefined, project, scope)).rejects.toThrow(
+    "removal target changed"
+  )
+  expect(releaseSubjectPortLeases).toHaveBeenCalledTimes(1)
+})
+
 it("releases only snapshot roots instead of unrelated recorded canonical roots", async () => {
   jest
     .mocked(getSubjectPortLeases)

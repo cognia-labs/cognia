@@ -337,6 +337,30 @@ export function parseKeys(payload: Record<string, unknown>): string[] {
   return [...new Set(keys)]
 }
 
+export function parseTrashRequest(payload: Record<string, unknown>): {
+  keys: string[]
+  trashedAtByKey?: Record<string, number>
+} {
+  const keys = parseKeys(payload)
+  const selected = payload.trashedAtByKey
+  if (selected === undefined) return { keys }
+  if (
+    selected === null ||
+    typeof selected !== "object" ||
+    Array.isArray(selected) ||
+    Object.keys(selected).length !== keys.length
+  ) {
+    throw new FilesRemoteRequestError("trashedAtByKey must match the selected keys")
+  }
+  const trashedAtByKey = Object.fromEntries(
+    keys.map((key) => [
+      key,
+      requiredInteger(selected as Record<string, unknown>, key, 0, Number.MAX_SAFE_INTEGER),
+    ])
+  )
+  return { keys, trashedAtByKey }
+}
+
 /** The images the device has loaded, so the host resolves the same entries. */
 export function parseImageLimit(payload: Record<string, unknown>, fallback: number): number {
   return boundedInteger(payload, "imageLimit", 1, FILES_REMOTE_IMAGE_LIMIT_MAX, fallback)

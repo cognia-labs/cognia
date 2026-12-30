@@ -7,6 +7,7 @@ import {
   LIBRARY_ITEM_KINDS,
 } from "@/lib/db/files-library-types"
 import { MOBILE_OUTBOUND_COMMANDS } from "@/lib/db/mobile-outbound-types"
+import { FILES_REMOTE_KEYS_MAX, FILES_REMOTE_KEY_MAX } from "./types"
 import {
   FILES_REMOTE_COMMAND_NAMES,
   FILES_REMOTE_KEYED_COMMANDS,
@@ -117,6 +118,24 @@ describe("files remote commands", () => {
     expect(responses.FilesRemoteEntry!.properties!.kind!.enum).toEqual([...LIBRARY_ITEM_KINDS])
     expect(responses.FilesRemoteFolder!.properties!.color!.enum).toEqual([...LIBRARY_FOLDER_COLORS])
   })
+
+  it.each(["files_library_restore", "files_library_purge"])(
+    "T004 publishes optional selected Trash times for %s while retaining key-only clients",
+    (name) => {
+      const { commands } = readProtocol<{ commands: Record<string, Schema> }>(
+        "companion-request-schemas.json"
+      )
+      const command = commands[name]!
+      expect(command.required).toEqual(["keys"])
+      expect(command.properties?.trashedAtByKey).toMatchObject({
+        type: "object",
+        minProperties: 1,
+        maxProperties: FILES_REMOTE_KEYS_MAX,
+        propertyNames: { minLength: 1, maxLength: FILES_REMOTE_KEY_MAX },
+        additionalProperties: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      })
+    }
+  )
 
   it("never queues a Files command for offline replay", () => {
     const queued = new Set<string>(MOBILE_OUTBOUND_COMMANDS)

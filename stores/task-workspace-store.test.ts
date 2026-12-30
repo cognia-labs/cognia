@@ -28,6 +28,45 @@ describe("task workspace store", () => {
     expect(useTaskWorkspaceStore.getState().ownedRunBySession["session-1"]).toBe("run-1")
   })
 
+  it("T005 ignores a late activation from a prior account", () => {
+    useTaskWorkspaceStore.getState().activate({
+      taskId: "task",
+      runId: "old",
+      sessionId: "session",
+      workspaceRoot: "/repo",
+      executionRoot: "/isolated",
+      state: "running",
+      databaseScope: {
+        databaseName: "other",
+        databaseEpoch: 1,
+        isActive: () => false,
+        assertActive: jest.fn(),
+      },
+    })
+    expect(useTaskWorkspaceStore.getState().activeBySession).toEqual({})
+    expect(useTaskWorkspaceStore.getState().activeByRun).toEqual({})
+  })
+
+  it("T108 binds a late journal to its own run without replacing the newer turn in the session", () => {
+    const store = useTaskWorkspaceStore.getState()
+    for (const runId of ["first", "second"]) {
+      store.activate({
+        runId,
+        taskId: "same",
+        sessionId: "session",
+        workspaceRoot: "/repo",
+        executionRoot: "/isolated",
+        state: "running",
+      })
+    }
+    store.bindExecutionRun("first", "host-first")
+    store.bindExecutionRun("second", "host-second")
+    const { activeByRun, activeBySession } = useTaskWorkspaceStore.getState()
+    expect(activeByRun.first.executionRunId).toBe("host-first")
+    expect(activeByRun.second.executionRunId).toBe("host-second")
+    expect(activeBySession.session).toEqual(activeByRun.second)
+  })
+
   it("ignores stale watcher revisions", () => {
     const state = useTaskWorkspaceStore.getState()
     state.ingestEvent({

@@ -1,6 +1,7 @@
 "use client"
 
 import { create } from "zustand"
+import type { DatabaseScopeSnapshot } from "@/lib/db/schema"
 import type {
   ResourceChange,
   TaskRun,
@@ -15,6 +16,7 @@ export interface ActiveTaskRun {
   workspaceRoot: string
   executionRoot: string
   state: TaskRun["state"]
+  databaseScope?: DatabaseScopeSnapshot
   executionRunId?: string
   traceId?: string
   traceSpanId?: string
@@ -46,6 +48,7 @@ interface TaskWorkspaceStore {
   unownedEventVersion: number
   activate: (run: ActiveTaskRun) => void
   bindTrace: (sessionId: string, traceId: string, traceSpanId: string) => void
+  bindExecutionRun: (runId: string, executionRunId: string) => void
   reconcile: (sessionId: string, resources: ResourceChange[]) => void
   reconcileRun: (runId: string, resources: ResourceChange[]) => void
   completeRun: (runId: string, finalState: TaskRun["state"], resources: ResourceChange[]) => void
@@ -78,6 +81,16 @@ function pruneCompletedRuns(
     }
   }
   return next
+}
+
+function updateRunBinding(state: TaskWorkspaceStore, updated: ActiveTaskRun) {
+  const { sessionId, runId } = updated
+  return {
+    ...(state.activeBySession[sessionId]?.runId === runId && {
+      activeBySession: { ...state.activeBySession, [sessionId]: updated },
+    }),
+    activeByRun: { ...state.activeByRun, [runId]: updated },
+  }
 }
 
 function applyReconcileForRun(
@@ -113,6 +126,7 @@ export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
   unownedEventVersion: 0,
   activate: (run) =>
     set((state) => {
+      if (run.databaseScope?.isActive() === false) return state
       const isLive = run.state === "running" || run.state === "settling"
       let ownedRunBySession = state.ownedRunBySession
       if (isLive) {
@@ -140,11 +154,14 @@ export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
       if (!active || (active.traceId === traceId && active.traceSpanId === traceSpanId)) {
         return state
       }
-      const updated: ActiveTaskRun = { ...active, traceId, traceSpanId }
-      return {
-        activeBySession: { ...state.activeBySession, [sessionId]: updated },
-        activeByRun: { ...state.activeByRun, [active.runId]: updated },
-      }
+      return updateRunBinding(state, { ...active, traceId, traceSpanId })
+    }),
+  bindExecutionRun: (runId, executionRunId) =>
+    set((state) => {
+      const active = state.activeByRun[runId]
+      if (!active || active.executionRunId || active.databaseScope?.isActive() === false)
+        return state
+      return updateRunBinding(state, { ...active, executionRunId })
     }),
   reconcile: (sessionId, resources) =>
     set((state) => {
@@ -194,7 +211,7 @@ export const useTaskWorkspaceStore = create<TaskWorkspaceStore>((set) => ({
         ...(isActiveInSession ? { activeBySession } : {}),
         activeByRun,
         ...(shouldDropOwner ? { ownedRunBySession } : {}),
-        ...(newerTaskRun
+        ...(newerTaskRun || active.databaseScope?.isActive() === false
           ? {}
           : { resourcesByTask: { ...state.resourcesByTask, [active.taskId]: resources } }),
         ...(hadProvisional ? { provisionalByRun } : {}),

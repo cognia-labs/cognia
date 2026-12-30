@@ -7,7 +7,7 @@ jest.mock("@/lib/db/files-library-items", () => {
   const actual = jest.requireActual("@/lib/db/files-library-items")
   return {
     ...actual,
-    restoreLibraryItems: jest.fn(async () => undefined),
+    restoreLibraryItems: jest.fn(async (entries: unknown[]) => entries),
     setLibraryItemsFavorite: jest.fn(async () => undefined),
     setLibraryItemsFolder: jest.fn(async () => undefined),
     setLibraryItemsTags: jest.fn(async () => undefined),
@@ -15,7 +15,9 @@ jest.mock("@/lib/db/files-library-items", () => {
     trashLibraryItems: jest.fn(async () => undefined),
   }
 })
-jest.mock("../trash", () => ({ purgeTrashedItems: jest.fn(async () => ({ retired: 1 })) }))
+jest.mock("../trash", () => ({
+  purgeTrashedItems: jest.fn(async () => ({ retired: 1, deleted: 0 })),
+}))
 jest.mock("../rename", () => ({ renameFilesEntry: jest.fn(async () => undefined) }))
 jest.mock("../duplicate", () => ({
   duplicateFilesEntry: jest.fn(async () => ({ kind: "upload", key: "upload:copy" })),
@@ -36,11 +38,17 @@ import {
   setLibraryItemsFavorite,
   setLibraryItemsFolder,
   setLibraryItemsTags,
+  touchLibraryItemOpened,
   trashLibraryItems,
 } from "@/lib/db/files-library-items"
 import { listLibraryFolders } from "@/lib/db/files-library-folders"
 import { LIBRARY_REF_SESSION_ID } from "@/lib/db/message-media-refs"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import {
+  __resetDbForTesting,
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "@/lib/db/schema"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
 import { createSession, getSession } from "@/lib/db/sessions"
 import { sha256Bytes } from "@/lib/utils/hash"
@@ -400,8 +408,82 @@ describe("writes act on the host's own entries", () => {
     })
     expect((restoreLibraryItems as jest.Mock).mock.calls[0][0][0]).toMatchObject({
       originAlive: false,
+      trashedAt: 3,
     })
   })
+
+  it("T004 refuses a restore when the host purged a selected key", async () => {
+    library = [entry("upload:u1", { trashedAt: 3 })]
+    for (const keys of [["artifact:gone"], ["upload:u1", "artifact:gone"]]) {
+      expect(await call("files_library_restore", { keys })).toEqual({
+        ok: false,
+        code: "files_remote_not_found",
+      })
+    }
+    expect(restoreLibraryItems).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["files_library_restore", { keys: ["upload:u1"] }],
+    ["files_library_purge", { keys: ["upload:u1"] }],
+    ["files_library_trash", { keys: ["upload:u1"] }],
+    ["files_library_favorite", { keys: ["upload:u1"], favorite: true }],
+    ["files_library_tags_set", { keys: ["upload:u1"], tags: ["current"] }],
+    ["files_library_move", { keys: ["upload:u1"], folderId: null }],
+    ["files_library_touch", { key: "upload:u1" }],
+    ["files_library_rename", { key: "upload:u1", name: "updated" }],
+    [
+      "files_library_duplicate",
+      { key: "upload:u1", suffix: " (copy)", fallbackName: "file", idempotencyKey: "copy" },
+    ],
+    ["files_library_attach", { key: "upload:u1", title: "file", idempotencyKey: "attach" }],
+  ] as const)(
+    "T004 T005 aborts %s after switching accounts while loading the selection",
+    async (command, request) => {
+      const d = deps({
+        loadLibrary: async () => {
+          activateAccountDatabase("selection-switched")
+          const trashedAt = command === "files_library_trash" ? undefined : 4
+          return { entries: [entry("upload:u1", { trashedAt })], imagesTruncated: false }
+        },
+      })
+      try {
+        expect(await call(command, request, d)).toEqual({
+          ok: false,
+          code: "database_scope_changed",
+        })
+        expect(restoreLibraryItems).not.toHaveBeenCalled()
+        expect(purgeTrashedItems).not.toHaveBeenCalled()
+        expect(trashLibraryItems).not.toHaveBeenCalled()
+        expect(setLibraryItemsFavorite).not.toHaveBeenCalled()
+        expect(setLibraryItemsTags).not.toHaveBeenCalled()
+        expect(setLibraryItemsFolder).not.toHaveBeenCalled()
+        expect(touchLibraryItemOpened).not.toHaveBeenCalled()
+        expect(renameFilesEntry).not.toHaveBeenCalled()
+        expect(duplicateFilesEntry).not.toHaveBeenCalled()
+        expect(createSession).not.toHaveBeenCalled()
+        expect(bindEntryToSession).not.toHaveBeenCalled()
+      } finally {
+        clearAccountDatabaseSelection()
+      }
+    }
+  )
+
+  it.each(["files_library_restore", "files_library_purge"])(
+    "T004 refuses a stale %s even when the key is back in the Trash",
+    async (command) => {
+      const keys = ["upload:u1", "upload:u2"]
+      library = [entry("upload:u1", { trashedAt: 4 }), entry("upload:u2", { trashedAt: 6 })]
+      expect(
+        await call(command, { keys, trashedAtByKey: { "upload:u2": 2, "upload:u1": 4 } })
+      ).toEqual({ ok: false, code: "library_item_trash_changed" })
+      expect(restoreLibraryItems).not.toHaveBeenCalled()
+      expect(purgeTrashedItems).not.toHaveBeenCalled()
+      expect(
+        await call(command, { keys, trashedAtByKey: { "upload:u2": 6, "upload:u1": 4 } })
+      ).toMatchObject({ ok: true })
+    }
+  )
 
   it("ends for good only trashed items, by the host's own ownership facts", async () => {
     library = [
@@ -411,7 +493,7 @@ describe("writes act on the host's own entries", () => {
     const answer = await call("files_library_purge", { keys: ["upload:u1", "upload:u2"] })
     expect(answer).toEqual({ ok: true, retired: 1, count: 1 })
     expect((purgeTrashedItems as jest.Mock).mock.calls[0][0]).toEqual([
-      expect.objectContaining({ key: "upload:u1", ownedByFiles: true }),
+      expect.objectContaining({ key: "upload:u1", ownedByFiles: true, trashedAt: 3 }),
     ])
     // Nothing trashed among the keys: nothing ends.
     ;(purgeTrashedItems as jest.Mock).mockClear()
@@ -461,6 +543,25 @@ describe("use in chat", () => {
       idempotencyKey: crypto.randomUUID(),
       ...payload,
     })
+
+  it.each(["lookup", "creation"])(
+    "T005 leaves the file unbound when the account changes during session %s",
+    async (stage) => {
+      const action = stage === "lookup" ? getSession : createSession
+      ;(action as jest.Mock).mockImplementationOnce(async () => {
+        activateAccountDatabase("attachment-switched")
+        return stage === "lookup" ? undefined : { id: "s-new" }
+      })
+      try {
+        const payload = { key: "upload:u1", ...(stage === "lookup" ? { sessionId: "s1" } : {}) }
+        expect(await ask(payload)).toEqual({ ok: false, code: "database_scope_changed" })
+        expect(bindEntryToSession).not.toHaveBeenCalled()
+        if (stage === "lookup") expect(createSession).not.toHaveBeenCalled()
+      } finally {
+        clearAccountDatabaseSelection()
+      }
+    }
+  )
 
   it("binds a file to the device's conversation without copying bytes", async () => {
     ;(getSession as jest.Mock).mockResolvedValueOnce({ id: "s1" })

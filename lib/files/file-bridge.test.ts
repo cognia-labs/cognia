@@ -746,6 +746,25 @@ describe("saveFilesToDir", () => {
 })
 
 describe("streaming backup file transport", () => {
+  it("rechecks the target after closing the native stream and before publish", async () => {
+    const close = jest.fn(async () => undefined)
+    mockFsOpen.mockResolvedValue({ write: jest.fn(async () => 1), close })
+    await expect(
+      writeBackupStreamFile(
+        "/backup.cbk",
+        (async function* () {
+          yield new Uint8Array([1])
+        })(),
+        undefined,
+        async () => {
+          expect(close).toHaveBeenCalled()
+          throw new Error("destination changed")
+        }
+      )
+    ).rejects.toThrow("destination changed")
+    expect(mockRename).not.toHaveBeenCalled()
+    expect(mockRemove).toHaveBeenCalledWith(expect.stringMatching(/partial-/))
+  })
   it("cancels after the last native close without replacing the previous file", async () => {
     const controller = new AbortController()
     mockFsOpen.mockResolvedValue({

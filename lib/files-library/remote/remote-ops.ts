@@ -102,8 +102,8 @@ export function createRemoteFilesOps({
     moveToFolder: (entries, folderId) =>
       changed(client.move(keysOf(entries), folderId, imageLimit())),
     trash: (entries) => changed(client.trash(keysOf(entries), imageLimit())),
-    restore: (entries) => changed(client.restore(keysOf(entries), imageLimit())),
-    purge: (entries) => changed(client.purge(keysOf(entries), imageLimit())),
+    restore: (entries) => changed(client.restore(entries, imageLimit())),
+    purge: (entries) => changed(client.purge(entries, imageLimit())),
     touch: (entry) => client.touch(entry.key, imageLimit()),
     rename: (entry, name) => changed(client.rename(entry.key, name, imageLimit())),
     duplicate: (entry, options) =>

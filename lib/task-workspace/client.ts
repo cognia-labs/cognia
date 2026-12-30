@@ -4,6 +4,7 @@
  * Routes all reads and writes through the approval-aware transport in
  * `./user-action.ts` so write operations cannot bypass workspace approval scopes.
  */
+import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { collectPages, type Page, type PageRequest } from "@/lib/tauri/companion-paging"
 import { onTauriEvent } from "@/lib/tauri"
 import {
@@ -25,7 +26,7 @@ import {
   isCodeAdoptionDatabaseScopeCurrent,
   type CodeAdoptionDatabaseScope,
 } from "@/lib/code-adoption/persist"
-import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
+import { useTaskWorkspaceStore, type ActiveTaskRun } from "@/stores/task-workspace-store"
 import { projectTaskWorkspaceRun } from "./projection"
 import { captureTaskWorkspaceOrigin, callTaskWorkspaceOrigin } from "./origin"
 import type {
@@ -170,6 +171,7 @@ export async function beginTaskWorkspaceTurn(
   origin: TaskWorkspaceOrigin = captureTaskWorkspaceOrigin(),
   options: WorkspaceAcquisitionCallOptions = {}
 ): Promise<TaskRun | null> {
+  const databaseScope = captureDatabaseScope()
   options.signal?.throwIfAborted()
   // Listening starts before the approval wait: an abort that lands while the
   // scope opens must still reach a begin the host may already be running
@@ -187,10 +189,12 @@ export async function beginTaskWorkspaceTurn(
     throw error
   }
   try {
+    databaseScope.assertActive()
     options.signal?.throwIfAborted()
     const run = await transport.call<TaskRun>("task_workspace_begin", { input }, origin)
     bindApprovalScopeToTurn(run.runId, approval)
     useTaskWorkspaceStore.getState().activate({
+      databaseScope,
       taskId: run.taskId,
       origin,
       runId: run.runId,
@@ -240,6 +244,7 @@ export async function beginTaskWorkspaceBundleTurn(
   input: BeginTaskWorkspaceTurn,
   origin: TaskWorkspaceOrigin = captureTaskWorkspaceOrigin()
 ): Promise<TaskRun | null> {
+  const databaseScope = captureDatabaseScope()
   const approval = hasWorkspaceApprovalScope("task_workspace_bundle_begin", origin)
     ? null
     : await openWorkspaceApprovalScope(
@@ -247,6 +252,7 @@ export async function beginTaskWorkspaceBundleTurn(
         origin
       )
   try {
+    databaseScope.assertActive()
     const run = await transport.call<TaskRun>(
       "task_workspace_bundle_begin",
       {
@@ -258,6 +264,7 @@ export async function beginTaskWorkspaceBundleTurn(
     )
     bindApprovalScopeToTurn(run.runId, approval)
     useTaskWorkspaceStore.getState().activate({
+      databaseScope,
       taskId: run.taskId,
       origin,
       runId: run.runId,
@@ -324,13 +331,21 @@ export async function beginWorkspaceBundleTurn(
   origin: TaskWorkspaceOrigin = captureTaskWorkspaceOrigin(),
   executorStopRequired?: boolean
 ): Promise<WorkspaceBundleTurnLease | null> {
+  const databaseScope = captureDatabaseScope()
   try {
-    return await beginWorkspaceBundleTurnOnce(bundleId, request, origin, executorStopRequired)
+    return await beginWorkspaceBundleTurnOnce(
+      bundleId,
+      request,
+      origin,
+      databaseScope,
+      executorStopRequired
+    )
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     const hostDeferred = /remote.control|not authorized|unknown.command|forbidden/i.test(message)
     if (hostDeferred) return null
     if (!WORKSPACE_ALREADY_ACTIVE.test(message)) throw error
+    databaseScope.assertActive()
     // A turn is holding this conversation's working copy. It is either a live
     // one somewhere (another tab, another device), in which case refusing is
     // right, or one this browser abandoned by reloading mid-turn, which nothing
@@ -339,7 +354,14 @@ export async function beginWorkspaceBundleTurn(
       () => []
     )
     if (released.length === 0) throw error
-    return await beginWorkspaceBundleTurnOnce(bundleId, request, origin, executorStopRequired)
+    databaseScope.assertActive()
+    return await beginWorkspaceBundleTurnOnce(
+      bundleId,
+      request,
+      origin,
+      databaseScope,
+      executorStopRequired
+    )
   }
 }
 
@@ -347,6 +369,7 @@ async function beginWorkspaceBundleTurnOnce(
   bundleId: string,
   request: BeginWorkspaceBundleTurn,
   origin: TaskWorkspaceOrigin,
+  databaseScope: DatabaseScopeSnapshot,
   executorStopRequired?: boolean
 ): Promise<WorkspaceBundleTurnLease> {
   {
@@ -376,6 +399,7 @@ async function beginWorkspaceBundleTurnOnce(
     for (const lease of ordered) {
       const run = lease.run
       useTaskWorkspaceStore.getState().activate({
+        databaseScope,
         taskId: run.taskId,
         origin,
         runId: run.runId,
@@ -394,6 +418,31 @@ async function beginWorkspaceBundleTurnOnce(
   }
 }
 
+async function projectWorkspaceResources(
+  active: ActiveTaskRun | undefined,
+  resources: ResourceChange[]
+): Promise<void> {
+  if (!active?.executionRunId && !active?.traceSpanId) return
+  const { executionRunId, runId, traceSpanId, traceId, sessionId, surface, databaseScope } = active
+  if (databaseScope?.isActive() === false) return
+  await transport
+    .call<TaskResourceSummary>("task_workspace_get_resource_summary", { runId }, active.origin)
+    .then((summary) => {
+      if (databaseScope?.isActive() === false) return
+      return projectTaskWorkspaceRun({
+        executionRunId,
+        taskWorkspaceRunId: runId,
+        traceSpanId,
+        traceId,
+        sessionId,
+        surface,
+        resources,
+        summary,
+      })
+    })
+    .catch(() => undefined)
+}
+
 async function reconcileWorkspaceBundleTurnOutcome(
   outcome: WorkspaceBundleTurnOutcome
 ): Promise<WorkspaceBundleTurnOutcome> {
@@ -407,27 +456,7 @@ async function reconcileWorkspaceBundleTurnOutcome(
     useTaskWorkspaceStore.getState().completeRun(settled.runId, settled.state, settled.resources)
   }
   for (const { settled, active } of runs) {
-    if (active?.executionRunId || active?.traceSpanId) {
-      await transport
-        .call<TaskResourceSummary>(
-          "task_workspace_get_resource_summary",
-          { runId: settled.runId },
-          active.origin
-        )
-        .then((summary) =>
-          projectTaskWorkspaceRun({
-            ...(active.executionRunId ? { executionRunId: active.executionRunId } : {}),
-            taskWorkspaceRunId: settled.runId,
-            ...(active.traceSpanId ? { traceSpanId: active.traceSpanId } : {}),
-            ...(active.traceId ? { traceId: active.traceId } : {}),
-            sessionId: active.sessionId,
-            ...(active.surface ? { surface: active.surface } : {}),
-            resources: settled.resources,
-            summary,
-          })
-        )
-        .catch(() => undefined)
-    }
+    await projectWorkspaceResources(active, settled.resources)
   }
   return outcome
 }
@@ -635,27 +664,7 @@ export async function settleTaskWorkspaceTurn(
       )
     )
     useTaskWorkspaceStore.getState().completeRun(active.runId, finalState, resources)
-    if (active.executionRunId || active.traceSpanId) {
-      await transport
-        .call<TaskResourceSummary>(
-          "task_workspace_get_resource_summary",
-          { runId: active.runId },
-          active.origin
-        )
-        .then((summary) =>
-          projectTaskWorkspaceRun({
-            ...(active.executionRunId ? { executionRunId: active.executionRunId } : {}),
-            taskWorkspaceRunId: active.runId,
-            ...(active.traceSpanId ? { traceSpanId: active.traceSpanId } : {}),
-            ...(active.traceId ? { traceId: active.traceId } : {}),
-            sessionId: active.sessionId,
-            ...(active.surface ? { surface: active.surface } : {}),
-            resources,
-            summary,
-          })
-        )
-        .catch(() => undefined)
-    }
+    await projectWorkspaceResources(active, resources)
     return resources
   } catch (error) {
     // No bundle turn id, so there is no reclaim path to hand this to: an
@@ -702,23 +711,7 @@ export async function settleTaskWorkspaceRunWithProjection(
 ): Promise<ResourceChange[]> {
   const active = useTaskWorkspaceStore.getState().activeByRun[runId]
   const resources = await settleTaskWorkspaceRun(runId, finalState)
-  if (active?.executionRunId || active?.traceSpanId) {
-    await transport
-      .call<TaskResourceSummary>("task_workspace_get_resource_summary", { runId }, active.origin)
-      .then((summary) =>
-        projectTaskWorkspaceRun({
-          ...(active.executionRunId ? { executionRunId: active.executionRunId } : {}),
-          taskWorkspaceRunId: runId,
-          ...(active.traceSpanId ? { traceSpanId: active.traceSpanId } : {}),
-          ...(active.traceId ? { traceId: active.traceId } : {}),
-          sessionId: active.sessionId,
-          ...(active.surface ? { surface: active.surface } : {}),
-          resources,
-          summary,
-        })
-      )
-      .catch(() => undefined)
-  }
+  await projectWorkspaceResources(active, resources)
   return resources
 }
 

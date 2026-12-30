@@ -1,4 +1,45 @@
-type ProjectBucketPurger = (projectId: string) => void
+import { activeAccountStorageKey } from "@/lib/accounts/account-storage-registry"
+
+export interface WorkspaceArtifactSelection {
+  artifactIds: ReadonlySet<string>
+  sessionIds: ReadonlySet<string>
+  canvasIds?: ReadonlySet<string>
+}
+
+export function workspaceOwnsArtifact(
+  artifact: { id: string; sessionId: string; projectId?: string },
+  projectId: string | undefined,
+  selection?: WorkspaceArtifactSelection
+): boolean {
+  if (!selection) return artifact.projectId === projectId
+  return (
+    selection.artifactIds.has(artifact.id) ||
+    selection.sessionIds.has(artifact.sessionId) ||
+    (projectId !== undefined && !artifact.sessionId && artifact.projectId === projectId)
+  )
+}
+
+export {
+  loadedArtifactSources,
+  loadedCanvasSources,
+  registerArtifactSources,
+} from "@/lib/db/document-sources"
+
+type ProjectBucketPurger = (projectId: string, selection?: WorkspaceArtifactSelection) => void
+type Transfer = (selection: WorkspaceArtifactSelection, target: string, detached?: string) => void
+const transfers = new Map<string, Transfer>()
+
+export function registerArtifactTransfer(id: string, transfer: Transfer): void {
+  transfers.set(id, transfer)
+}
+
+export function transferProjectArtifacts(
+  selection: WorkspaceArtifactSelection,
+  target: string,
+  detached?: string
+): void {
+  for (const transfer of transfers.values()) transfer(selection, target, detached)
+}
 
 const ARTIFACT_STORAGE_PREFIX = "cognia-artifacts"
 const AGENT_TEAM_STORAGE_PREFIX = "cognia-agent-teams"
@@ -17,37 +58,58 @@ function filterRecord(value: unknown, keep: (row: JsonRecord, id: string) => boo
   )
 }
 
-function purgeArtifactState(state: JsonRecord, projectId: string): void {
-  const artifacts = filterRecord(state.artifacts, (row) => row.projectId !== projectId)
-  const canvasDocuments = filterRecord(state.canvasDocuments, (row) => row.projectId !== projectId)
-  state.artifacts = artifacts
-  state.canvasDocuments = canvasDocuments
-  state.pendingReviews = filterRecord(
-    state.pendingReviews,
-    (_row, id) => id in artifacts || id in canvasDocuments
-  )
+function purgeArtifactState(
+  state: JsonRecord,
+  projectId: string,
+  selection?: WorkspaceArtifactSelection
+): void {
+  const removed = new Set(selection?.artifactIds)
+  for (const id of selection?.canvasIds ?? []) removed.add(id)
+  const drop = (row: JsonRecord, id: string) => {
+    if (row.projectId !== projectId && !removed.has(id)) return true
+    removed.add(id)
+    return false
+  }
+  if (isRecord(state.artifacts)) state.artifacts = filterRecord(state.artifacts, drop)
+  if (isRecord(state.canvasDocuments)) {
+    state.canvasDocuments = filterRecord(state.canvasDocuments, drop)
+  }
+  if (isRecord(state.pendingReviews)) {
+    state.pendingReviews = filterRecord(state.pendingReviews, (_, id) => !removed.has(id))
+  }
 
-  const openBySession: Record<string, string[]> = {}
-  if (isRecord(state.openArtifactIdsBySession)) {
-    for (const [sessionId, ids] of Object.entries(state.openArtifactIdsBySession)) {
+  const keep = (id: unknown): id is string => typeof id === "string" && !removed.has(id)
+  const open = state.openArtifactIdsBySession
+  if (isRecord(open)) {
+    for (const [sessionId, ids] of Object.entries(open)) {
       if (!Array.isArray(ids)) continue
-      const kept = ids.filter((id): id is string => typeof id === "string" && id in artifacts)
-      if (kept.length > 0) openBySession[sessionId] = kept
+      const kept = ids.filter(keep)
+      if (!kept.length || selection?.sessionIds.has(sessionId)) delete open[sessionId]
+      else open[sessionId] = kept
     }
   }
-  state.openArtifactIdsBySession = openBySession
-
-  const activeBySession: Record<string, string> = {}
-  if (isRecord(state.activeArtifactIdBySession)) {
-    for (const [sessionId, id] of Object.entries(state.activeArtifactIdBySession)) {
-      if (typeof id === "string" && id in artifacts) activeBySession[sessionId] = id
+  const active = state.activeArtifactIdBySession
+  if (isRecord(active)) {
+    for (const [sessionId, id] of Object.entries(active)) {
+      if (!keep(id) || selection?.sessionIds.has(sessionId)) delete active[sessionId]
     }
   }
-  state.activeArtifactIdBySession = activeBySession
-
-  if (typeof state.activeCanvasId === "string" && !(state.activeCanvasId in canvasDocuments)) {
+  const workspace = state.artifactWorkspace
+  if (isRecord(workspace)) {
+    if (Array.isArray(workspace.recentArtifactIds)) {
+      workspace.recentArtifactIds = workspace.recentArtifactIds.filter(keep)
+    }
+    const context = workspace.returnContext
+    if (
+      isRecord(context) &&
+      typeof context.activeArtifactId === "string" &&
+      !keep(context.activeArtifactId)
+    ) {
+      workspace.returnContext = null
+    }
+  }
+  if (typeof state.activeCanvasId === "string" && removed.has(state.activeCanvasId))
     state.activeCanvasId = null
-  }
 }
 
 function purgeAgentTeamState(state: JsonRecord, projectId: string): void {
@@ -90,44 +152,31 @@ function purgePersistedSnapshot(
   }
 }
 
-function persistedKeys(storage: Storage): string[] {
-  const keys: string[] = []
-  for (let index = 0; index < storage.length; index += 1) {
-    const key = storage.key(index)
-    if (key) keys.push(key)
-  }
-  return keys
-}
-
 export function registerProjectBucketPurger(id: string, purge: ProjectBucketPurger): void {
   registeredPurgers.set(id, purge)
 }
 
 export function purgeProjectBuckets(
   projectId: string,
-  storage: Storage | undefined = typeof window === "undefined" ? undefined : window.localStorage
+  storage: Storage | undefined = typeof window === "undefined" ? undefined : window.localStorage,
+  selection?: WorkspaceArtifactSelection
 ): void {
   for (const purge of registeredPurgers.values()) {
     try {
-      purge(projectId)
+      if (selection) purge(projectId, selection)
+      else purge(projectId)
     } catch {
       // One optional store must not prevent the remaining buckets from purging.
     }
   }
   if (!storage) return
 
-  for (const key of persistedKeys(storage)) {
-    if (key === ARTIFACT_STORAGE_PREFIX || key.startsWith(`${ARTIFACT_STORAGE_PREFIX}:`)) {
-      purgePersistedSnapshot(storage, key, projectId, purgeArtifactState)
-    } else if (
-      key === AGENT_TEAM_STORAGE_PREFIX ||
-      key.startsWith(`${AGENT_TEAM_STORAGE_PREFIX}:`)
-    ) {
-      // Still worth doing after persist v8, even though a current bucket holds
-      // no squads: an INACTIVE account's bucket has never been rehydrated, so
-      // it can still be carrying pre-v8 rows that the Dexie cascade will never
-      // see. Live squads are dropped by `deleteProjectCascade` instead.
-      purgePersistedSnapshot(storage, key, projectId, purgeAgentTeamState)
-    }
+  const artifacts = activeAccountStorageKey(ARTIFACT_STORAGE_PREFIX)
+  const teams = activeAccountStorageKey(AGENT_TEAM_STORAGE_PREFIX)
+  if (artifacts) {
+    purgePersistedSnapshot(storage, artifacts, projectId, (state, id) =>
+      purgeArtifactState(state, id, selection)
+    )
   }
+  if (teams) purgePersistedSnapshot(storage, teams, projectId, purgeAgentTeamState)
 }

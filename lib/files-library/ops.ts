@@ -417,20 +417,9 @@ export function createLocalFilesOps(): FilesOps {
     moveToFolder: (entries, folderId) =>
       setLibraryItemsFolder(entries.map(entrySource), folderId).then(() => undefined),
     trash: (entries) => trashLibraryItems(entries.map(entrySource)).then(() => undefined),
-    restore: (entries) =>
-      restoreLibraryItems(
-        entries.map((entry) => ({ ...entrySource(entry), originAlive: entry.originAlive }))
-      ).then(() => undefined),
+    restore: (entries) => restoreLibraryItems(entries).then(() => undefined),
     purge: async (entries) => {
-      const outcome = await purgeTrashedItems(
-        entries.map((entry) => ({
-          key: entry.key,
-          kind: entry.kind,
-          sourceId: entry.sourceId,
-          ownedByFiles: entry.ownedByFiles,
-          originAlive: entry.originAlive,
-        }))
-      )
+      const outcome = await purgeTrashedItems(entries)
       return { retired: outcome.retired }
     },
     touch: (entry) => touchLibraryItemOpened(entrySource(entry)).then(() => undefined),

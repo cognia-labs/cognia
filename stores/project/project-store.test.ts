@@ -50,6 +50,8 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 const projectRows = new Map<string, Project>()
 jest.mock("@/lib/db/schema", () => ({
   // Resolved per call: the real module reaches this store while it loads.
+  captureDatabaseScope: () =>
+    jest.requireActual<typeof import("@/lib/db/schema")>("@/lib/db/schema").captureDatabaseScope(),
   withDbReadRetry: (read: () => Promise<unknown>) =>
     jest.requireActual<typeof import("@/lib/db/schema")>("@/lib/db/schema").withDbReadRetry(read),
   getDb: () => ({
@@ -348,13 +350,25 @@ describe("updateProject dispatch", () => {
 describe("deleteProject dispatch", () => {
   it("releases project subjects on deletion but retains them while archived", async () => {
     const project = useProjectStore.getState().createProject({ name: "leased", rootDir: "/repo" })
-    useProjectStore.getState().archiveProject(project.id)
+    const archivedAt = new Date(project.updatedAt.getTime() + 1000)
+    jest.useFakeTimers({ now: archivedAt })
+    try {
+      useProjectStore.getState().archiveProject(project.id)
+    } finally {
+      jest.useRealTimers()
+    }
     expect(releaseProjectPortLeases).not.toHaveBeenCalled()
     await useProjectStore.getState().deleteProject(project.id)
-    expect(releaseProjectPortLeases).toHaveBeenCalledWith(project.id, undefined, {
-      ...project,
-      isArchived: true,
-    })
+    expect(releaseProjectPortLeases).toHaveBeenCalledWith(
+      project.id,
+      undefined,
+      {
+        ...project,
+        isArchived: true,
+        updatedAt: archivedAt,
+      },
+      expect.objectContaining({ assertActive: expect.any(Function) })
+    )
   })
 
   it("keeps the project when lease release fails", async () => {
@@ -366,6 +380,78 @@ describe("deleteProject dispatch", () => {
     expect(deleteProjectRow).not.toHaveBeenCalled()
     expect(dispatchProjectDelete).not.toHaveBeenCalled()
   })
+
+  it("does not acquire a removal lease across a round trip between Hosts", async () => {
+    setActiveRuntimeTargetContext("acct_local", "host-a", 0)
+    const project = projectFixture({ id: "interrupted" })
+    getAllProjects.mockResolvedValue([project])
+    loadActiveProjectId.mockResolvedValue(project.id)
+    await useProjectStore.getState().load()
+    planWorkspaceScheduleRebind.mockImplementationOnce(async () => {
+      setActiveRuntimeTargetContext("acct_local", "host-b", 0)
+      setActiveRuntimeTargetContext("acct_local", "host-a", 0)
+      return []
+    })
+    await expect(
+      useProjectStore.getState().deleteProject(project.id, "delete-data")
+    ).rejects.toMatchObject({ code: "workspace_changed_during_removal" })
+    expect(projectRows.has(project.id)).toBe(false)
+    expect(deleteProjectCascade).not.toHaveBeenCalled()
+    expect(dispatchProjectDelete).not.toHaveBeenCalled()
+  })
+
+  it.each(["uninstall", "cleanup", "commit"])(
+    "keeps the new Host untouched if the target changes during %s",
+    async (stage) => {
+      setActiveRuntimeTargetContext("acct_local", "host-a")
+      const project = projectFixture({ id: "reused", name: "First" })
+      const replacement = projectFixture({ id: project.id, name: "Second" })
+      getAllProjects.mockResolvedValue([project])
+      loadActiveProjectId.mockResolvedValue(project.id)
+      await useProjectStore.getState().load()
+      const switchHost = () => {
+        setActiveRuntimeTargetContext("acct_local", "host-b")
+        projectRows.set(project.id, replacement)
+        useProjectStore.setState({ projects: [replacement], activeProjectId: project.id })
+      }
+      const uninstallForDeletion = jest.fn().mockResolvedValue(undefined)
+      if (stage === "uninstall") {
+        deleteProjectCascade.mockImplementationOnce(async (_id, confirmed, uninstall) => {
+          await uninstall(confirmed)
+          return { residue: [] }
+        })
+        mockLoadPort.mockImplementationOnce(async () => {
+          switchHost()
+          return { uninstallForDeletion }
+        })
+      } else if (stage === "cleanup") {
+        deleteProjectCascade.mockImplementationOnce(async (_id, _confirmed, _uninstall, settle) => {
+          await settle(["media", "vectors"])
+          switchHost()
+          return { residue: ["vectors"] }
+        })
+      } else {
+        deleteProjectRow.mockImplementationOnce(async () => switchHost())
+      }
+      const outcome = await useProjectStore
+        .getState()
+        .deleteProject(project.id, "delete-data", ["app"])
+        .catch((error: unknown) => error)
+      expect(uninstallForDeletion).not.toHaveBeenCalled()
+      expect(projectRows.get(project.id)).toEqual(replacement)
+      expect(useProjectStore.getState().projects).toEqual([replacement])
+      expect(useProjectStore.getState().activeProjectId).toBe(replacement.id)
+      expect(dispatchProjectDelete).not.toHaveBeenCalled()
+      expect(dispatchProjectSwitch).not.toHaveBeenCalled()
+      if (stage !== "commit") {
+        expect(releaseProjectPortLeases).not.toHaveBeenCalled()
+        expect(deleteProjectRow).not.toHaveBeenCalled()
+      }
+      expect(outcome).toMatchObject({ code: "workspace_changed_during_removal" })
+      clearActiveRuntimeTargetContext()
+      await useProjectStore.getState().load()
+    }
+  )
 
   it("resolves the uninstall port only for confirmed installs and keeps the project on refusal", async () => {
     const project = projectFixture({ id: "installed" })
@@ -504,8 +590,14 @@ describe("deleteProject dispatch", () => {
     expect(detachProjectContents).toHaveBeenCalledTimes(1)
     expect(deleteProjectCascade).not.toHaveBeenCalled()
     expect(planWorkspaceScheduleRebind).toHaveBeenCalledTimes(1)
-    expect(applyWorkspaceScheduleRebind).toHaveBeenLastCalledWith(plan, "half", "project-default")
-    expect(deleteProjectRow).toHaveBeenCalledWith("half")
+    expect(applyWorkspaceScheduleRebind).toHaveBeenLastCalledWith(
+      plan,
+      "half",
+      "project-default",
+      undefined,
+      expect.objectContaining({ assertActive: expect.any(Function) })
+    )
+    expect(deleteProjectRow).toHaveBeenCalledWith("half", expect.objectContaining({ id: "half" }))
     expect(useProjectStore.getState().projects.some((p) => p.id === "half")).toBe(false)
   })
 
@@ -544,7 +636,10 @@ describe("deleteProject dispatch", () => {
     expect(retryProjectCleanup).toHaveBeenCalledWith("residue", ["vectors"])
     expect(deleteProjectCascade).toHaveBeenCalledTimes(1)
     expect(releaseProjectPortLeases).toHaveBeenCalledTimes(1)
-    expect(deleteProjectRow).toHaveBeenCalledWith("residue")
+    expect(deleteProjectRow).toHaveBeenCalledWith(
+      "residue",
+      expect.objectContaining({ id: "residue" })
+    )
   })
 
   it("releases the subject after cleanup and before deleting the durable project row", async () => {
@@ -918,7 +1013,10 @@ describe("project-store roots", () => {
       expect(useProjectStore.getState().projects.map((item) => item.id)).toEqual([
         "project-default",
       ])
-      expect(deleteProjectRow).toHaveBeenCalledWith(project.id)
+      expect(deleteProjectRow).toHaveBeenCalledWith(
+        project.id,
+        expect.objectContaining({ id: project.id })
+      )
     })
 
     it("does not remove a replacement workspace loaded during native cleanup", async () => {
@@ -964,7 +1062,10 @@ describe("project-store roots", () => {
 
       await useProjectStore.getState().deleteProject(project.id)
 
-      expect(deleteProjectRow).toHaveBeenCalledWith(project.id)
+      expect(deleteProjectRow).toHaveBeenCalledWith(
+        project.id,
+        expect.objectContaining({ id: project.id })
+      )
       expect(useProjectStore.getState().projects.some((p) => p.id === project.id)).toBe(false)
     })
 
@@ -1115,8 +1216,20 @@ describe("project-store roots", () => {
         ["p_b", "delete-data", []],
       ])
       expect(applyWorkspaceScheduleRebind.mock.calls).toEqual([
-        [[], "p_a", "project-default"],
-        [[], "p_b", null],
+        [
+          [],
+          "p_a",
+          "project-default",
+          undefined,
+          expect.objectContaining({ assertActive: expect.any(Function) }),
+        ],
+        [
+          [],
+          "p_b",
+          null,
+          undefined,
+          expect.objectContaining({ assertActive: expect.any(Function) }),
+        ],
       ])
     })
 
@@ -1188,6 +1301,63 @@ it("preserves valid derived metadata when a knowledge edit leaves source text un
 })
 
 describe("Host scoped project hydration", () => {
+  it.each([true, false])(
+    "does not act on stale rows before the next Host loads (same id present %s)",
+    async (exists) => {
+      setActiveRuntimeTargetContext("acct_local", "host-a")
+      const first = projectFixture({ id: "visible-a", name: "First" })
+      getAllProjects.mockResolvedValue([first])
+      loadActiveProjectId.mockResolvedValue(first.id)
+      await useProjectStore.getState().load()
+      expect(useProjectStore.getState().projects).toEqual([first])
+      setActiveRuntimeTargetContext("acct_local", "host-b")
+      const second = projectFixture({ id: first.id, name: "Second" })
+      if (exists) projectRows.set(second.id, second)
+      const result = await useProjectStore
+        .getState()
+        .deleteProject(first.id, "delete-data")
+        .catch((error: unknown) => error)
+      expect(projectRows.get(first.id)).toEqual(exists ? second : undefined)
+      expect(deleteProjectCascade).not.toHaveBeenCalled()
+      expect(dispatchProjectDelete).not.toHaveBeenCalled()
+      expect(result).toMatchObject({ code: "workspace_changed_during_removal" })
+    }
+  )
+
+  it("does not delete a stale row when only the database partition changed", async () => {
+    const { activateAccountDatabase, clearAccountDatabaseSelection } =
+      jest.requireActual<typeof import("@/lib/db/schema")>("@/lib/db/schema")
+    const first = projectFixture({ id: "cross-db" })
+    getAllProjects.mockResolvedValue([first])
+    loadActiveProjectId.mockResolvedValue(first.id)
+    await useProjectStore.getState().load()
+    activateAccountDatabase("new-removal-account")
+    try {
+      await expect(useProjectStore.getState().deleteProject(first.id)).rejects.toMatchObject({
+        code: "workspace_changed_during_removal",
+      })
+      expect(projectRows.has(first.id)).toBe(false)
+      expect(detachProjectContents).not.toHaveBeenCalled()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
+
+  it("does not finish a pre-hydration removal on another Host", async () => {
+    setActiveRuntimeTargetContext("acct_local", "host-before")
+    const row = useProjectStore.getState().createProject({ name: "pending" })
+    releaseProjectPortLeases.mockImplementationOnce(async (_id, _namespace, _row, scope) => {
+      setActiveRuntimeTargetContext("acct_local", "host-after")
+      scope?.assertActive()
+    })
+    await expect(useProjectStore.getState().deleteProject(row.id)).rejects.toMatchObject({
+      code: "workspace_changed_during_removal",
+    })
+    expect(releaseProjectPortLeases).toHaveBeenCalledTimes(1)
+    expect(useProjectStore.getState().projects).toEqual([row])
+    expect(dispatchProjectDelete).not.toHaveBeenCalled()
+  })
+
   it("drops the previous Host selection while the new Host waits for a retry", async () => {
     setActiveRuntimeTargetContext("acct_local", "host-a")
     getAllProjects.mockResolvedValue([projectFixture({ id: "only-a" })])

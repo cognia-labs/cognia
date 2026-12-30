@@ -3,7 +3,25 @@ const callOrigin = jest.fn()
 const subscribe = jest.fn()
 const recordOutcome = jest.fn()
 let mockDatabaseName = "account-A"
-jest.mock("@/lib/db/schema", () => ({ getDb: () => ({ name: mockDatabaseName }) }))
+let mockDatabaseEpoch = 0
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({ name: mockDatabaseName }),
+  captureDatabaseScope: () => {
+    const epoch = mockDatabaseEpoch
+    const name = mockDatabaseName
+    return {
+      isActive: () => epoch === mockDatabaseEpoch && name === mockDatabaseName,
+      assertActive: () => {
+        if (epoch !== mockDatabaseEpoch || name !== mockDatabaseName)
+          throw new Error("scope changed")
+      },
+    }
+  },
+}))
+const projectRun = jest.fn()
+jest.mock("./projection", () => ({
+  projectTaskWorkspaceRun: (input: unknown) => projectRun(input),
+}))
 const userAction = jest.fn(
   (_command: string, operation: () => Promise<unknown>) => operation() as Promise<unknown>
 )
@@ -1408,6 +1426,47 @@ describe("task workspace client", () => {
       )
     })
   })
+
+  it.each(["summary", "reactivated", "settle", "same"])(
+    "T005 projects a workspace summary only to the account that opened the turn (%s)",
+    async (phase) => {
+      projectRun.mockClear()
+      const run = {
+        taskId: "task",
+        sessionId: "session",
+        runId: "run",
+        executionRunId: "manual-1",
+        agentId: "scheduler",
+        agentKind: "scheduled-external-agent",
+        workspaceRoot: "/repo",
+        executionRoot: "/isolated",
+        surface: "scheduler",
+        state: "running",
+      }
+      call
+        .mockResolvedValueOnce({
+          bundleTurnId: "turn",
+          primaryLogicalRootId: "primary",
+          runs: [{ logicalRootIds: ["primary"], run }],
+        })
+        .mockImplementationOnce(async () => {
+          if (phase === "settle") mockDatabaseName = "account-B"
+          return { runs: [{ runId: run.runId, state: "ready", resources: [] }] }
+        })
+        .mockImplementationOnce(async () => {
+          if (phase === "summary") mockDatabaseName = "account-B"
+          if (phase === "reactivated") mockDatabaseEpoch++
+          return { counts: {}, eventCount: 0 }
+        })
+      try {
+        await beginWorkspaceBundleTurn("bundle", { primaryLogicalRootId: "primary", run })
+        await settleWorkspaceBundleTurn("turn", "ready")
+        expect(projectRun).toHaveBeenCalledTimes(phase === "same" ? 1 : 0)
+      } finally {
+        mockDatabaseName = "account-A"
+      }
+    }
+  )
 
   it("begins and settles a persisted multi-root bundle turn as one host transaction", async () => {
     const input = {

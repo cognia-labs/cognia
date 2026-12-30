@@ -144,6 +144,22 @@ export interface FilesRemoteUploadProgress {
   totalBytes: number
 }
 
+type TrashSelection = readonly Pick<FilesEntry, "key" | "trashedAt">[]
+
+function trashRequest(entries: TrashSelection, imageLimit: number, action: "restore" | "purge") {
+  const keys = entries.map((entry) => entry.key)
+  if (action === "restore" && entries.every((entry) => entry.trashedAt === undefined)) {
+    return { keys, imageLimit }
+  }
+  const trashedAtByKey = Object.fromEntries(
+    entries.map(({ key, trashedAt }) => {
+      if (trashedAt === undefined) throw new FilesRemoteError("library_item_trash_changed")
+      return [key, trashedAt]
+    })
+  )
+  return { keys, imageLimit, trashedAtByKey }
+}
+
 export interface FilesRemoteClient {
   /** Every entry the host lists, read page by page. */
   list(imageLimit: number): Promise<FilesRemoteLibrary>
@@ -157,8 +173,8 @@ export interface FilesRemoteClient {
   setTags?(keys: readonly string[], tags: readonly string[], imageLimit: number): Promise<void>
   move(keys: readonly string[], folderId: string | null, imageLimit: number): Promise<void>
   trash(keys: readonly string[], imageLimit: number): Promise<void>
-  restore(keys: readonly string[], imageLimit: number): Promise<void>
-  purge(keys: readonly string[], imageLimit: number): Promise<FilesRemotePurge>
+  restore(entries: TrashSelection, imageLimit: number): Promise<void>
+  purge(entries: TrashSelection, imageLimit: number): Promise<FilesRemotePurge>
   touch(key: string, imageLimit: number): Promise<void>
   rename(key: string, name: string, imageLimit: number): Promise<void>
   duplicate(
@@ -401,11 +417,14 @@ export function createFilesRemoteClient(
     async trash(keys, imageLimit) {
       await write(FILES_REMOTE_COMMANDS.trash, { keys, imageLimit })
     },
-    async restore(keys, imageLimit) {
-      await write(FILES_REMOTE_COMMANDS.restore, { keys, imageLimit })
+    async restore(entries, imageLimit) {
+      await write(FILES_REMOTE_COMMANDS.restore, trashRequest(entries, imageLimit, "restore"))
     },
-    purge(keys, imageLimit) {
-      return write<FilesRemotePurge>(FILES_REMOTE_COMMANDS.purge, { keys, imageLimit })
+    async purge(entries, imageLimit) {
+      return write<FilesRemotePurge>(
+        FILES_REMOTE_COMMANDS.purge,
+        trashRequest(entries, imageLimit, "purge")
+      )
     },
     async touch(key, imageLimit) {
       await write(FILES_REMOTE_COMMANDS.touch, { key, imageLimit })

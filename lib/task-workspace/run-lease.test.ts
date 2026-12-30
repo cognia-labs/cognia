@@ -546,6 +546,24 @@ describe("the turn's approval scope", () => {
     expect(boundApprovalScopeTurnIds()).toEqual([])
   })
 
+  it("T005 closes a pending approval without opening a turn in a new account", async () => {
+    const { activateAccountDatabase, clearAccountDatabaseSelection } =
+      await import("@/lib/db/schema")
+    beginBundleTurn.mockClear().mockResolvedValueOnce(openedTurn())
+    openScope.mockImplementationOnce(async () => {
+      activateAccountDatabase("workspace-next")
+      return { close }
+    })
+    try {
+      await expect(openWorkspaceBundleTurnLease(bundle, "app", input)).resolves.toBeNull()
+      expect(beginBundleTurn).not.toHaveBeenCalled()
+      expect(close).toHaveBeenCalledTimes(1)
+    } finally {
+      clearAccountDatabaseSelection()
+      beginBundleTurn.mockReset()
+    }
+  })
+
   it("closes the scope when the turn is aborted rather than settled", async () => {
     beginBundleTurn.mockResolvedValue(openedTurn())
     const lease = await openWorkspaceBundleTurnLease(bundle, "app", input)

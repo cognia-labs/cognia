@@ -1,12 +1,37 @@
 /** @jest-environment jsdom */
 
-import { purgeProjectBuckets, registerProjectBucketPurger } from "./project-bucket-purge"
+import {
+  activateAccountStorageLifecycles,
+  __resetAccountStorageRegistryForTesting,
+} from "@/lib/accounts/account-storage-registry"
+import {
+  loadedArtifactSources,
+  loadedCanvasSources,
+  purgeProjectBuckets,
+  registerArtifactSources,
+  registerProjectBucketPurger,
+} from "./project-bucket-purge"
 
 beforeEach(() => {
+  __resetAccountStorageRegistryForTesting()
   window.localStorage.clear()
 })
 
-it("purges loaded stores and every persisted account bucket for one project", () => {
+it("reads the mounted artifact collection on demand, including before the first save", () => {
+  let sources: Record<string, { sessionId: string }> = {}
+  registerArtifactSources(
+    () => sources,
+    () => ({ doc: { sessionId: "canvas-session" } })
+  )
+  sources = { fresh: { sessionId: "s" } }
+  expect(loadedArtifactSources().fresh?.sessionId).toBe("s")
+  expect(loadedCanvasSources().doc?.sessionId).toBe("canvas-session")
+  sources = {}
+  expect(loadedArtifactSources().fresh).toBeUndefined()
+})
+
+it("purges loaded stores and the mounted account's legacy project data", () => {
+  activateAccountStorageLifecycles("acct")
   const livePurge = jest.fn()
   registerProjectBucketPurger("test-live-store", livePurge)
   window.localStorage.setItem(
@@ -30,7 +55,7 @@ it("purges loaded stores and every persisted account bucket for one project", ()
     })
   )
   window.localStorage.setItem(
-    "cognia-agent-teams",
+    "cognia-agent-teams:acct",
     JSON.stringify({
       version: 4,
       state: {
@@ -66,7 +91,7 @@ it("purges loaded stores and every persisted account bucket for one project", ()
     activeArtifactIdBySession: { s2: "keep" },
     activeCanvasId: null,
   })
-  const teams = JSON.parse(window.localStorage.getItem("cognia-agent-teams")!)
+  const teams = JSON.parse(window.localStorage.getItem("cognia-agent-teams:acct")!)
   expect(Object.keys(teams.state.teams).sort()).toEqual(["keepTeam", "legacyTeam"])
   expect(teams.state).toMatchObject({
     teams: { keepTeam: expect.any(Object) },
@@ -80,4 +105,25 @@ it("leaves malformed snapshots untouched", () => {
   window.localStorage.setItem("cognia-artifacts", "{not-json")
   purgeProjectBuckets("A")
   expect(window.localStorage.getItem("cognia-artifacts")).toBe("{not-json")
+})
+
+it("removes only deleted IDs from current preferences and never touches another account", () => {
+  const state = {
+    activeArtifactIdBySession: { first: "gone", second: "keep" },
+    openArtifactIdsBySession: { first: ["gone", "keep"], second: ["keep"] },
+    artifactWorkspace: { recentArtifactIds: ["gone", "keep"] },
+  }
+  const raw = JSON.stringify({ version: 7, state })
+  localStorage.setItem("cognia-artifacts", raw)
+  localStorage.setItem("cognia-artifacts:other", raw)
+  const team = JSON.stringify({ version: 5, state: { teams: { t: { projectId: "A" } } } })
+  localStorage.setItem("cognia-agent-teams:other", team)
+  purgeProjectBuckets("A", localStorage, { artifactIds: new Set(["gone"]), sessionIds: new Set() })
+  expect(localStorage.getItem("cognia-artifacts:other")).toBe(raw)
+  expect(localStorage.getItem("cognia-agent-teams:other")).toBe(team)
+  expect(JSON.parse(localStorage.getItem("cognia-artifacts")!).state).toEqual({
+    activeArtifactIdBySession: { second: "keep" },
+    openArtifactIdsBySession: { first: ["keep"], second: ["keep"] },
+    artifactWorkspace: { recentArtifactIds: ["keep"] },
+  })
 })

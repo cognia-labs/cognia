@@ -10,7 +10,7 @@
  */
 
 import { bulkCreateProjectChunks, listProjectChunksByFile } from "@/lib/db/project-chunks"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { runGenerationSwap } from "@/lib/retrieval/ingest/generation-ingest"
 import type { IVectorStore } from "@cognia/vector/store"
 import { ensureCollectionDimensionCompatible } from "@cognia/vector/dimension-guard"
@@ -32,9 +32,14 @@ export function projectVectorCollectionName(projectId: string): string {
  * Drop the workspace's vector collection from the configured store. Needs no
  * embedding credentials, and is a no-op while no vector store is configured.
  */
-export async function dropProjectVectorCollection(projectId: string): Promise<void> {
+export async function dropProjectVectorCollection(
+  projectId: string,
+  scope = captureDatabaseScope()
+): Promise<void> {
   const { buildRetrievalIngestDeps, ingestStoreOf } = await import("@/lib/retrieval/ingest/deps")
+  scope.assertActive()
   const store = ingestStoreOf(await buildRetrievalIngestDeps())
+  scope.assertActive()
   await store?.deleteCollection(projectVectorCollectionName(projectId))
 }
 

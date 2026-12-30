@@ -160,6 +160,57 @@ it("reads every folder page", async () => {
 })
 
 describe("writes", () => {
+  it("T004 sends no permanent deletion or mixed selection without complete Trash times", async () => {
+    const t = transport({})
+    const client = createFilesRemoteClient({ call: t.call as never }, { newKey })
+    const mixed = [entry({ key: "artifact:a", trashedAt: 7 }), entry()]
+    await expect(client.purge([entry()], 60)).rejects.toMatchObject({
+      code: "library_item_trash_changed",
+    })
+    await expect(client.purge(mixed, 60)).rejects.toMatchObject({
+      code: "library_item_trash_changed",
+    })
+    await expect(client.restore(mixed, 60)).rejects.toMatchObject({
+      code: "library_item_trash_changed",
+    })
+    expect(t.calls).toEqual([])
+  })
+
+  it("T004 binds a paired restore and purge to the selected Trash timestamps", async () => {
+    const t = transport({
+      files_library_restore: [{ ok: true, count: 1 }],
+      files_library_purge: [{ ok: true, count: 1, retired: 0 }],
+    })
+    const client = createFilesRemoteClient({ call: t.call as never }, { newKey })
+    const item = entry({ trashedAt: 7 })
+    const expected = { keys: [item.key], imageLimit: 60, trashedAtByKey: { [item.key]: 7 } }
+    await client.restore([item], 60)
+    await client.purge([item], 60)
+    await client.restore([entry()], 60)
+    expect(t.calls.map((call) => call.args)).toEqual([
+      expected,
+      expected,
+      { keys: [item.key], imageLimit: 60 },
+    ])
+  })
+
+  it.each(["restore", "purge"] as const)(
+    "T004 does not retry %s without timestamps after an older host refuses them",
+    async (command) => {
+      const t = transport({
+        [`files_library_${command}`]: [{ ok: false, code: "files_remote_invalid_request" }],
+      })
+      const client = createFilesRemoteClient({ call: t.call as never }, { newKey })
+      const item = entry({ trashedAt: 7 })
+      await expect(client[command]([item], 60)).rejects.toMatchObject({
+        code: "files_remote_invalid_request",
+      })
+      expect(t.calls.map((call) => call.args)).toEqual([
+        { keys: [item.key], imageLimit: 60, trashedAtByKey: { [item.key]: 7 } },
+      ])
+    }
+  )
+
   it("send the transport key on every write and the body key only where the host folds retries", async () => {
     const t = transport({
       files_library_trash: [{ ok: true, count: 1 }],

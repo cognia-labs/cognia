@@ -34,9 +34,8 @@ export async function projectTaskWorkspaceRun({
   summary,
 }: ProjectTaskWorkspaceRunInput): Promise<void> {
   if (executionRunId) {
-    for (const resource of resources) {
-      await runEventJournal.append(
-        executionRunId,
+    await runEventJournal.appendBatch(executionRunId, [
+      ...resources.map((resource) =>
         semanticRunEvent(
           "resource.changed",
           {
@@ -50,10 +49,7 @@ export async function projectTaskWorkspaceRun({
           },
           { visibility: "private" }
         )
-      )
-    }
-    await runEventJournal.append(
-      executionRunId,
+      ),
       semanticRunEvent(
         "resource.summary",
         {
@@ -64,8 +60,8 @@ export async function projectTaskWorkspaceRun({
           completeness: summary.completeness,
         },
         { visibility: "summary" }
-      )
-    )
+      ),
+    ])
   }
 
   if (traceSpanId) {

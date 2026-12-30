@@ -20,18 +20,22 @@
  *   disk is never touched either way.
  */
 
-import { isConversationRefSession } from "@/lib/db/message-media-refs"
+import { MEDIA_CLAIM_GRACE_MS } from "@/lib/db/message-media"
+import {
+  deleteArtifactSourcesInTransaction,
+  deleteCanvasSourceInTransaction,
+  documentSourceTables,
+  type DocumentSource,
+} from "@/lib/db/document-sources"
 import {
   deleteLibraryItemRows,
   deleteOwnedLibraryItem,
+  resolveLibraryItemOrigins,
   retireTrashedLibraryItems,
   type LibraryItemSource,
 } from "@/lib/db/files-library-items"
 import type { LibraryItemKind, LibraryItemRow } from "@/lib/db/files-library-types"
-import { getDb } from "@/lib/db/schema"
-import { getSessionsByIds } from "@/lib/db/sessions"
-
-import { originalMediaKey } from "./aggregate"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 
 /** Enough of a trashed item to decide and carry out its purge. */
 export interface TrashPurgeTarget {
@@ -39,6 +43,8 @@ export interface TrashPurgeTarget {
   kind: LibraryItemKind
   sourceId: string
   ownedByFiles: boolean
+  trashedAt?: number
+  selected?: Pick<LibraryItemRow, "updatedAt" | "projectId" | "originSessionId" | "mediaHash">
   /** Something outside Files still holds the item (see module docs). */
   originAlive: boolean
 }
@@ -50,7 +56,12 @@ export function trashPurgeAction(target: TrashPurgeTarget): TrashPurgeAction {
   return target.originAlive ? "retire" : "delete-orphan"
 }
 
-export interface TrashPurgeDependencies {
+export interface TrashPurgeControl {
+  signal?: AbortSignal
+  assertAuthority?: () => void
+}
+
+export interface TrashPurgeDependencies extends TrashPurgeControl {
   deleteOwned: (key: string) => Promise<void>
   retire: (sources: readonly LibraryItemSource[]) => Promise<unknown>
   deleteRows: (keys: readonly string[]) => Promise<void>
@@ -58,21 +69,20 @@ export interface TrashPurgeDependencies {
   deleteOrphanSource: (kind: "artifact" | "canvas", id: string) => Promise<void>
 }
 
-async function deleteOrphanSourceFromStore(kind: "artifact" | "canvas", id: string): Promise<void> {
+async function deleteOrphanSourceFromStore(
+  kind: "artifact" | "canvas",
+  id: string,
+  expected: NonNullable<DocumentSource["loaded"]>
+): Promise<void> {
+  const scope = captureDatabaseScope()
   const { useArtifactStore } = await import("@/stores/artifact/artifact-store")
+  scope.assertActive()
   const store = useArtifactStore.getState()
   if (kind === "artifact") {
-    if (store.artifacts[id]) store.deleteArtifact(id)
-  } else if (store.canvasDocuments[id]) {
+    if (store.artifacts[id] === expected) store.deleteArtifact(id)
+  } else if (store.canvasDocuments[id] === expected) {
     store.deleteCanvasDocument(id)
   }
-}
-
-const DEFAULT_DEPENDENCIES: TrashPurgeDependencies = {
-  deleteOwned: deleteOwnedLibraryItem,
-  retire: retireTrashedLibraryItems,
-  deleteRows: deleteLibraryItemRows,
-  deleteOrphanSource: deleteOrphanSourceFromStore,
 }
 
 export interface TrashPurgeOutcome {
@@ -83,34 +93,128 @@ export interface TrashPurgeOutcome {
 /** Purge `targets` from the Trash, each by `trashPurgeAction`. */
 export async function purgeTrashedItems(
   targets: readonly TrashPurgeTarget[],
-  dependencies: Partial<TrashPurgeDependencies> = {}
+  dependencies: Partial<TrashPurgeDependencies> = {},
+  cutoff?: number
 ): Promise<TrashPurgeOutcome> {
-  const deps = { ...DEFAULT_DEPENDENCIES, ...dependencies }
-  const retire: LibraryItemSource[] = []
-  const orphans: TrashPurgeTarget[] = []
-  let deleted = 0
-  for (const target of targets) {
-    switch (trashPurgeAction(target)) {
-      case "delete-owned":
-        await deps.deleteOwned(target.key)
-        deleted += 1
-        break
-      case "retire":
-        retire.push({ kind: target.kind, sourceId: target.sourceId })
-        break
-      case "delete-orphan":
-        orphans.push(target)
-        break
-    }
+  if (!targets.length) return { deleted: 0, retired: 0 }
+  const scope = captureDatabaseScope()
+  const db = getDb()
+  const graceMs = cutoff === undefined ? 0 : MEDIA_CLAIM_GRACE_MS
+  const deps = {
+    deleteOwned: (key: string) => deleteOwnedLibraryItem(key, graceMs),
+    retire: retireTrashedLibraryItems,
+    deleteRows: (keys: readonly string[]) => deleteLibraryItemRows(keys, graceMs),
+    ...dependencies,
   }
-  if (retire.length > 0) await deps.retire(retire)
+  const selected = new Map(targets.map((target) => [target.key, target]))
+  const { signal } = deps
+  const assertWritable = () => {
+    scope.assertActive()
+    signal?.throwIfAborted()
+    deps.assertAuthority?.()
+  }
+  const { deleted, retired, orphans } = await db.transaction(
+    "rw",
+    [
+      db.libraryItems,
+      db.messageMediaRefs,
+      db.messageMedia,
+      db.sessions,
+      ...documentSourceTables(db, targets, "purge"),
+    ],
+    async (transaction) => {
+      if (signal) {
+        const abort = () => {
+          try {
+            transaction.abort()
+          } catch (error) {
+            // IndexedDB can finish committing before it dispatches the complete event.
+            if (!(error instanceof Error) || error.name !== "InvalidStateError") throw error
+          }
+        }
+        const detach = () => signal.removeEventListener("abort", abort)
+        signal.addEventListener("abort", abort, { once: true })
+        transaction.on("complete", detach)
+        transaction.on("abort", detach)
+        transaction.on("error", detach)
+      }
+      assertWritable()
+      const retire: LibraryItemSource[] = []
+      const orphans: (TrashPurgeTarget & { loaded?: DocumentSource["loaded"] })[] = []
+      let deleted = 0
+      const rows = await db.libraryItems.bulkGet([...selected.keys()])
+      const sources = rows.filter(
+        (row): row is LibraryItemRow =>
+          row !== undefined && !row.ownedByFiles && row.trashedAt !== undefined
+      )
+      assertWritable()
+      const origins = await resolveLibraryItemOrigins(db, sources)
+      for (const row of rows) {
+        if (row?.trashedAt === undefined || (cutoff !== undefined && row.trashedAt > cutoff))
+          continue
+        const target = selected.get(row.key)!
+        const version = target.selected
+        if (
+          row.trashedAt !== target.trashedAt ||
+          (version &&
+            (version.updatedAt !== row.updatedAt ||
+              version.projectId !== row.projectId ||
+              version.originSessionId !== row.originSessionId ||
+              version.mediaHash !== row.mediaHash)) ||
+          (row.ownedByFiles === true) !== target.ownedByFiles ||
+          row.kind !== target.kind ||
+          row.sourceId !== target.sourceId
+        )
+          continue
+        const origin = origins.get(row.key)
+        if (origin && target.originAlive !== origin.originAlive) continue
+        assertWritable()
+        switch (trashPurgeAction(target)) {
+          case "delete-owned":
+            await deps.deleteOwned(target.key)
+            deleted += 1
+            break
+          case "retire":
+            retire.push({
+              kind: target.kind,
+              sourceId: target.sourceId,
+              ...(origin?.document?.sessionId
+                ? { originSessionId: origin.document.sessionId }
+                : {}),
+            })
+            break
+          case "delete-orphan":
+            orphans.push({ ...target, loaded: origin?.document?.loaded })
+            break
+        }
+      }
+      assertWritable()
+      if (retire.length > 0) await deps.retire(retire)
+      assertWritable()
+      if (orphans.length > 0) {
+        await deps.deleteRows(orphans.map((orphan) => orphan.key))
+        assertWritable()
+        await deleteArtifactSourcesInTransaction(
+          db,
+          orphans.filter((item) => item.kind === "artifact").map((item) => item.sourceId)
+        )
+        for (const item of orphans) {
+          if (item.kind === "canvas") await deleteCanvasSourceInTransaction(db, item.sourceId)
+        }
+        assertWritable()
+      }
+      return { deleted: deleted + orphans.length, retired: retire.length, orphans }
+    }
+  )
   for (const orphan of orphans) {
     if (orphan.kind === "artifact" || orphan.kind === "canvas") {
-      await deps.deleteOrphanSource(orphan.kind, orphan.sourceId)
+      scope.assertActive()
+      if (deps.deleteOrphanSource) await deps.deleteOrphanSource(orphan.kind, orphan.sourceId)
+      else if (orphan.loaded)
+        await deleteOrphanSourceFromStore(orphan.kind, orphan.sourceId, orphan.loaded)
     }
   }
-  if (orphans.length > 0) await deps.deleteRows(orphans.map((orphan) => orphan.key))
-  return { deleted: deleted + orphans.length, retired: retire.length }
+  return { deleted, retired }
 }
 
 /**
@@ -121,60 +225,21 @@ export async function purgeTrashedItems(
 export async function resolveTrashPurgeTargets(
   rows: readonly LibraryItemRow[]
 ): Promise<TrashPurgeTarget[]> {
-  const db = getDb()
-  const mediaKeys = rows.flatMap((row) =>
-    row.kind === "image"
-      ? [row.sourceId]
-      : row.kind === "session-upload"
-        ? [originalMediaKey(row.sourceId)]
-        : []
-  )
-  const refs = mediaKeys.length
-    ? await db.messageMediaRefs.where("hash").anyOf(mediaKeys).toArray()
-    : []
-  const conversationsByHash = new Map<string, Set<string>>()
-  for (const ref of refs) {
-    if (!isConversationRefSession(ref.sessionId)) continue
-    const set = conversationsByHash.get(ref.hash) ?? new Set<string>()
-    set.add(ref.sessionId)
-    conversationsByHash.set(ref.hash, set)
-  }
-  const candidateSessions = new Set<string>()
-  for (const row of rows) if (row.originSessionId) candidateSessions.add(row.originSessionId)
-  for (const set of conversationsByHash.values()) for (const id of set) candidateSessions.add(id)
-  const live = new Set(
-    (await getSessionsByIds([...candidateSessions])).map((session) => session.id)
-  )
-  const anyLive = (hash: string) =>
-    [...(conversationsByHash.get(hash) ?? [])].some((id) => live.has(id))
-
+  const origins = await resolveLibraryItemOrigins(getDb(), rows)
   return rows.map((row) => {
-    let originAlive: boolean
-    switch (row.kind) {
-      case "artifact":
-      case "canvas":
-        // A canvas document made outside any conversation has no origin to lose.
-        originAlive = row.originSessionId ? live.has(row.originSessionId) : row.kind === "canvas"
-        break
-      case "image":
-        originAlive = anyLive(row.sourceId)
-        break
-      case "session-upload":
-        originAlive = anyLive(originalMediaKey(row.sourceId))
-        break
-      case "upload":
-        originAlive = true
-        break
-      case "workspace-file":
-        originAlive = row.originSessionId ? live.has(row.originSessionId) : false
-        break
-    }
     return {
       key: row.key,
       kind: row.kind,
       sourceId: row.sourceId,
       ownedByFiles: row.ownedByFiles === true,
-      originAlive,
+      trashedAt: row.trashedAt,
+      selected: {
+        updatedAt: row.updatedAt,
+        projectId: row.projectId,
+        originSessionId: row.originSessionId,
+        mediaHash: row.mediaHash,
+      },
+      originAlive: origins.get(row.key)!.originAlive,
     }
   })
 }

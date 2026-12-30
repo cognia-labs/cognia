@@ -3,7 +3,14 @@ import type { Artifact, CanvasDocument } from "@cognia/plugin-contract/types/art
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { putLibraryAsset, putSessionAsset } from "@/lib/db/session-assets"
-import { recordLibraryItemsShared, setLibraryItemFavorite } from "@/lib/db/files-library-items"
+import {
+  recordLibraryItemsShared,
+  setLibraryItemFavorite,
+  trashLibraryItems,
+} from "@/lib/db/files-library-items"
+import { artifactFromRow } from "@/lib/db/artifact-types"
+import { aggregateFilesEntries } from "./aggregate"
+import { purgeTrashedItems } from "./trash"
 import type { SharedLinkRow } from "@/lib/db/shared-links"
 import { LIBRARY_REF_SESSION_ID } from "@/lib/db/message-media-refs"
 import type { MessageMediaRow } from "@/lib/db/message-media"
@@ -171,6 +178,89 @@ describe("rawGeneratedVideos", () => {
 })
 
 describe("loadFilesSources", () => {
+  it("T004 purges the generated Files selection consistently and refuses intervening app ownership changes", async () => {
+    const db = getDb()
+    const ids = ["app", "manual", "racing"]
+    const artifacts: Record<string, Artifact> = {}
+    for (const id of ids) {
+      const row = {
+        id,
+        title: id,
+        content: "",
+        createdAt: 1,
+        updatedAt: 1,
+        messageId: "",
+        type: "html" as const,
+        version: 1,
+        sessionId: id === "manual" ? "standalone" : "gone",
+      }
+      artifacts[id] = artifactFromRow(row)
+      await db.artifacts.put(row)
+    }
+    const install = (id: string) =>
+      db.artifactAppInstalls.put({
+        installId: id,
+        artifactId: id,
+        sessionId: "gone",
+        publicationId: id,
+        state: "disabled",
+        operationGeneration: 1,
+        displayName: "App",
+        icon: { kind: "tile", glyph: "A", background: "#123456" },
+        createdAt: 1,
+        updatedAt: 1,
+      })
+    await install("app")
+    await db.canvasDocuments.put({
+      id: "editor",
+      title: "Canvas",
+      content: "",
+      sessionId: "",
+      type: "text",
+      language: "markdown",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await trashLibraryItems([
+      ...ids.map((sourceId) => ({ kind: "artifact" as const, sourceId })),
+      { kind: "canvas", sourceId: "editor" },
+    ])
+    const load = async () => {
+      const { input } = await loadFilesSources({
+        artifacts,
+        canvasDocuments: {
+          editor: {
+            id: "editor",
+            title: "Canvas",
+            content: "",
+            sessionId: "",
+            type: "text",
+            language: "markdown",
+            createdAt: new Date(1),
+            updatedAt: new Date(1),
+          } as CanvasDocument,
+        },
+      })
+      return aggregateFilesEntries(input).filter((entry) => entry.trashedAt !== undefined)
+    }
+    const selected = await load()
+    expect(selected.map(({ key, originAlive }) => [key, originAlive])).toEqual([
+      ["artifact:app", true],
+      ["artifact:manual", true],
+      ["artifact:racing", false],
+      ["canvas:editor", true],
+    ])
+    await install("racing")
+    expect(await purgeTrashedItems(selected)).toEqual({ deleted: 0, retired: 3 })
+    const pending = await load()
+    expect(pending.map((entry) => entry.key)).toEqual(["artifact:racing"])
+    await db.artifactAppInstalls.delete("racing")
+    expect(await purgeTrashedItems(pending)).toEqual({ deleted: 0, retired: 0 })
+    expect(await purgeTrashedItems(await load())).toEqual({ deleted: 1, retired: 0 })
+    expect(await db.artifacts.toCollection().primaryKeys()).toEqual(["app", "manual"])
+    expect(await db.canvasDocuments.count()).toBe(1)
+  })
+
   it("collects every source with its live sessions and held kept originals", async () => {
     const db = getDb()
     await db.messageMedia.put(media("img", 5))

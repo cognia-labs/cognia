@@ -1,9 +1,11 @@
-const append = jest.fn(async (_runId: string, event: unknown) => event)
+const appendBatch = jest.fn(async (_runId: string, events: unknown[]) => events)
 const recordEvent = jest.fn((_spanId: string, _event: unknown) => true)
 const emitFinishedSpan = jest.fn((_span: unknown) => undefined)
 
 jest.mock("@/lib/db/execution-runs", () => ({
-  runEventJournal: { append: (runId: string, event: unknown) => append(runId, event) },
+  runEventJournal: {
+    appendBatch: (runId: string, events: unknown[]) => appendBatch(runId, events),
+  },
   semanticRunEvent: (type: string, payload: unknown, options?: Record<string, unknown>) => ({
     type,
     payload,
@@ -52,22 +54,24 @@ describe("projectTaskWorkspaceRun", () => {
       },
     })
 
-    expect(append).toHaveBeenCalledWith(
-      "execution-1",
+    expect(appendBatch).toHaveBeenCalledTimes(1)
+    expect(appendBatch).toHaveBeenCalledWith("execution-1", [
       expect.objectContaining({
         type: "resource.changed",
         visibility: "private",
         payload: expect.objectContaining({ path: "src/private.ts" }),
-      })
-    )
-    expect(append).toHaveBeenCalledWith(
-      "execution-1",
+      }),
+      expect.objectContaining({
+        type: "resource.changed",
+        visibility: "private",
+        payload: expect.objectContaining({ path: "dist/bundle.js" }),
+      }),
       expect.objectContaining({
         type: "resource.summary",
         visibility: "summary",
         payload: expect.not.objectContaining({ path: expect.anything() }),
-      })
-    )
+      }),
+    ])
     expect(JSON.stringify(recordEvent.mock.calls)).not.toContain("src/private.ts")
     expect(JSON.stringify(recordEvent.mock.calls)).not.toContain("dist/bundle.js")
     expect(recordEvent).toHaveBeenCalledWith(

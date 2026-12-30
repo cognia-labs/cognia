@@ -17,16 +17,19 @@
 import { ensureMaintenanceSchedule } from "@/lib/scheduler/managed-tasks"
 import { loggers } from "@cognia/logging"
 
-import { listTrashedLibraryItemsBefore } from "@/lib/db/files-library-items"
+import { expiredLibraryItemBatches } from "@/lib/db/files-library-items"
+import { captureDatabaseScope, onActiveDatabaseChange } from "@/lib/db/schema"
 import { FILES_TRASH_RETENTION_MS, type LibraryItemRow } from "@/lib/db/files-library-types"
 import { hostOwnsSessionState } from "@/lib/db/mobile-outbound-queue"
-import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
+import { getRuntimeSnapshot, subscribeRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
+import { subscribeRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import { getTaskScheduler, registerTaskExecutor } from "@/lib/scheduler/task-scheduler"
 import type { CreateScheduledTaskInput, ScheduledTaskType } from "@/types/scheduler"
 
 import {
   purgeTrashedItems,
   resolveTrashPurgeTargets,
+  type TrashPurgeControl,
   type TrashPurgeOutcome,
   type TrashPurgeTarget,
 } from "./trash"
@@ -46,24 +49,29 @@ export type FilesTrashPurgeRunOutcome = {
   expired: number
   deleted: number
   retired: number
-  /** Present when the purge did not look at the rows, and why. */
+  /** A paired Host took ownership before this run or between committed batches. */
   skipped?: "host-owned"
 }
 
 export interface FilesTrashPurgeDependencies {
+  signal?: AbortSignal
   now: () => number
   hostOwnsData: () => boolean
-  listExpired: (cutoff: number) => Promise<LibraryItemRow[]>
+  listExpired: (cutoff: number) => AsyncIterable<LibraryItemRow[]> | Promise<LibraryItemRow[]>
   resolveTargets: (rows: readonly LibraryItemRow[]) => Promise<TrashPurgeTarget[]>
-  purge: (targets: readonly TrashPurgeTarget[]) => Promise<TrashPurgeOutcome>
+  purge: (
+    targets: readonly TrashPurgeTarget[],
+    cutoff: number,
+    control: TrashPurgeControl
+  ) => Promise<TrashPurgeOutcome>
 }
 
 const DEFAULT_DEPENDENCIES: FilesTrashPurgeDependencies = {
   now: Date.now,
   hostOwnsData: () => hostOwnsSessionState(getRuntimeSnapshot()),
-  listExpired: listTrashedLibraryItemsBefore,
+  listExpired: expiredLibraryItemBatches,
   resolveTargets: resolveTrashPurgeTargets,
-  purge: (targets) => purgeTrashedItems(targets),
+  purge: (targets, cutoff, control) => purgeTrashedItems(targets, control, cutoff),
 }
 
 /** One purge. Throws when a write fails, so the run is recorded as failed. */
@@ -71,34 +79,81 @@ export async function runFilesTrashPurge(
   dependencies: Partial<FilesTrashPurgeDependencies> = {}
 ): Promise<FilesTrashPurgeRunOutcome> {
   const deps = { ...DEFAULT_DEPENDENCIES, ...dependencies }
+  deps.signal?.throwIfAborted()
+  const outcome = { expired: 0, deleted: 0, retired: 0 }
   if (deps.hostOwnsData()) {
     log.info("[FilesTrashPurge] skipped: the paired Host owns the Files library")
-    return { expired: 0, deleted: 0, retired: 0, skipped: "host-owned" }
+    return { ...outcome, skipped: "host-owned" }
   }
-  const expired = await deps.listExpired(deps.now() - FILES_TRASH_RETENTION_MS)
-  if (expired.length === 0) return { expired: 0, deleted: 0, retired: 0 }
-  const outcome = await deps.purge(await deps.resolveTargets(expired))
-  log.info(
-    `[FilesTrashPurge] purged ${expired.length} expired Trash item(s): ${outcome.deleted} deleted, ${outcome.retired} removed from Files`
+  const scope = captureDatabaseScope()
+  const moved = new AbortController()
+  const signal = deps.signal ? AbortSignal.any([deps.signal, moved.signal]) : moved.signal
+  const hostOwned = new Error("Files Trash is now managed by the paired Host")
+  const assertAuthority = () => {
+    if (deps.hostOwnsData()) throw hostOwned
+  }
+  const assertRunning = () => {
+    scope.assertActive()
+    signal.throwIfAborted()
+    assertAuthority()
+  }
+  const offAccount = onActiveDatabaseChange(() => moved.abort())
+  const offTarget = subscribeRuntimeTargetContext(() =>
+    moved.abort(new Error("Files Trash ownership changed"))
   )
-  return { expired: expired.length, ...outcome }
+  const offHost = subscribeRuntimeSnapshot(() => {
+    if (deps.hostOwnsData()) moved.abort(hostOwned)
+  })
+  try {
+    const cutoff = deps.now() - FILES_TRASH_RETENTION_MS
+    const expired = await deps.listExpired(cutoff)
+    assertRunning()
+    for await (const rows of Array.isArray(expired) ? [expired] : expired) {
+      assertRunning()
+      if (!rows.length) continue
+      outcome.expired += rows.length
+      const targets = await deps.resolveTargets(rows)
+      assertRunning()
+      const batch = await deps.purge(targets, cutoff, { signal, assertAuthority })
+      outcome.deleted += batch.deleted
+      outcome.retired += batch.retired
+      assertRunning()
+    }
+    assertRunning()
+  } catch (error) {
+    scope.assertActive()
+    deps.signal?.throwIfAborted()
+    if (error === hostOwned || moved.signal.reason === hostOwned) {
+      return { ...outcome, skipped: "host-owned" }
+    }
+    signal.throwIfAborted()
+    throw error
+  } finally {
+    offAccount()
+    offTarget()
+    offHost()
+  }
+  log.info(
+    `[FilesTrashPurge] checked ${outcome.expired} expired Trash item(s): ${outcome.deleted} deleted, ${outcome.retired} removed from Files`
+  )
+  return outcome
 }
 
 /** Register the scheduler executor; see `lib/scheduler/executor-owners.ts`. */
 export function registerFilesTrashPurgeExecutor(): void {
-  registerTaskExecutor(FILES_TRASH_PURGE_TASK_TYPE, async () => {
+  registerTaskExecutor(FILES_TRASH_PURGE_TASK_TYPE, async (_task, _execution, signal) => {
     try {
-      return { success: true, output: await runFilesTrashPurge() }
+      return { success: true, output: await runFilesTrashPurge({ signal }) }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      log.error(`[FilesTrashPurge] purge failed: ${message}`)
+      if (!signal?.aborted) log.error(`[FilesTrashPurge] purge failed: ${message}`)
       return { success: false, error: message }
     }
   })
 }
 
 /** Register the executor and make sure exactly one purge task exists. */
-export async function installFilesTrashPurgeSchedule(): Promise<void> {
+export async function installFilesTrashPurgeSchedule(isCurrent?: () => boolean): Promise<void> {
   registerFilesTrashPurgeExecutor()
   const scheduler = getTaskScheduler()
   const task: CreateScheduledTaskInput = {
@@ -119,5 +174,5 @@ export async function installFilesTrashPurgeSchedule(): Promise<void> {
     createdBy: { kind: "user" },
     tags: [FILES_TRASH_PURGE_TASK_TAG],
   }
-  await ensureMaintenanceSchedule(scheduler, task)
+  await ensureMaintenanceSchedule(scheduler, task, isCurrent)
 }

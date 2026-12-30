@@ -20,7 +20,7 @@
  */
 
 import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
-import { withDbReadRetry } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, withDbReadRetry } from "@/lib/db/schema"
 
 import { create } from "zustand"
 import { nanoid } from "nanoid"
@@ -31,6 +31,8 @@ import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import {
   advanceProjectRemoval,
   assertProjectRemovalCurrent,
+  captureProjectRemovalScope,
+  WorkspaceChangedDuringRemovalError,
   claimProjectRemovalLease,
   getAllProjects,
   loadActiveProjectId,
@@ -238,6 +240,11 @@ export function pickFallbackActiveProject(
   )
 }
 
+function projectStoreScopeKey(): string {
+  const { databaseName, databaseEpoch } = captureDatabaseScope()
+  return JSON.stringify([getRuntimeTargetScopeKey(), databaseName, databaseEpoch])
+}
+
 export const useProjectStore = create<ProjectState>((set, get) => {
   let loadedScope: string | undefined
   // Rows whose latest in-memory state is not confirmed written yet: created
@@ -341,7 +348,8 @@ export const useProjectStore = create<ProjectState>((set, get) => {
   const removeProjectInStages = async (
     project: Project,
     requestedMode: ProjectRemovalMode,
-    confirmedInstallIds: readonly string[]
+    confirmedInstallIds: readonly string[],
+    scope: ReturnType<typeof captureProjectRemovalScope>
   ): Promise<{ fallback: Project; summary: ProjectRemovalSummary }> => {
     const id = project.id
     // The fence comes first: from here on no write can start a turn, append
@@ -354,6 +362,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         import("@/lib/db/sessions"),
         import("@/lib/execution/broker"),
       ])
+      scope.assertActive()
       // Either mode deletes the workspace's issues and their runs at the end.
       // A run an agent is still on is refused here, before anything moves.
       await assertNoActiveIssueRunsInWorkspace(id)
@@ -410,6 +419,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       // Dexie `rw` transaction so two processes/tabs cannot both pass the check.
       let marker!: ProjectRemovalMarker
       let expected: Project
+      scope.assertActive()
       markPending(id)
       try {
         expected = await claimProjectRemovalLease(
@@ -423,15 +433,18 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       } finally {
         settlePending(id)
       }
+      scope.assertActive()
       showRow(expected)
       const mode = marker.mode
       const leased = (next: ProjectRemovalMarker) => ({ ...next, lease: freshLease() })
       const adopt = (next: ProjectRemovalMarker, row: Project) => {
+        scope.assertActive()
         marker = next
         expected = row
         showRow(row)
       }
       const step = async (next: ProjectRemovalMarker) => {
+        scope.assertActive()
         const leasedNext = leased(next)
         adopt(leasedNext, await advanceProjectRemoval(expected, leasedNext))
       }
@@ -442,6 +455,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       ) => {
         let settled: { next: ProjectRemovalMarker; row: Project } | undefined
         await run(async (residue) => {
+          scope.assertActive()
           const next = leased({ ...marker, done: [...marker.done, "contents"], residue })
           settled = { next, row: await advanceProjectRemoval(expected, next) }
         })
@@ -450,7 +464,8 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       let stage: ProjectRemovalStage = "contents"
       try {
         // Native histories must be removed before their durable references.
-        const fallback = await ensureDefaultProject()
+        const fallback = await ensureDefaultProject({ ...scope, db: getDb() })
+        scope.assertActive()
         if (!marker.done.includes("contents")) {
           if (mode === "delete-data") {
             let residue: ProjectCleanupStep[] = []
@@ -461,6 +476,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
                 async (installIds) => {
                   const { loadPort } = await import("@/lib/modules/ports")
                   const port = await loadPort("artifact-installs")
+                  scope.assertActive()
                   if (!port) throw new Error("Installed apps cannot be uninstalled on this device.")
                   await port.uninstallForDeletion(installIds)
                 },
@@ -486,14 +502,17 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           const scheduleResults = await applyWorkspaceScheduleRebind(
             marker.schedules,
             id,
-            mode === "detach" ? fallback.id : null
+            mode === "detach" ? fallback.id : null,
+            undefined,
+            scope
           )
           await step({ ...marker, done: [...marker.done, "schedules"], scheduleResults })
         }
         await assertProjectRemovalCurrent(expected)
+        scope.assertActive()
         if (!marker.done.includes("ports")) {
           stage = "ports"
-          await releaseProjectPortLeases(id, undefined, expected)
+          await releaseProjectPortLeases(id, undefined, expected, scope)
           await step({ ...marker, done: [...marker.done, "ports"] })
         }
         if (marker.residue.length > 0) {
@@ -501,10 +520,11 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           throw new Error(`cleanup left: ${marker.residue.join(", ")}`)
         }
         stage = "row"
-        await assertProjectRemovalCurrent(expected)
-        await deleteProjectRow(id)
+        scope.assertActive()
+        await deleteProjectRow(id, expected)
         return { fallback, summary: { mode, schedules: marker.scheduleResults ?? [] } }
       } catch (error) {
+        scope.assertActive()
         const { lease: _released, ...withoutLease } = marker
         const failed: ProjectRemovalMarker = {
           ...withoutLease,
@@ -519,7 +539,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           currentRemovalLeaseOwnerId,
           failed.failure!
         ).catch(() => undefined)
-        if (stopped) showRow(stopped)
+        if (stopped && scope.isActive()) showRow(stopped)
         throw new WorkspaceRemovalIncompleteError(id, failed, { cause: error })
       }
     } finally {
@@ -534,7 +554,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     loadFailed: false,
 
     load: async () => {
-      const scope = getRuntimeTargetScopeKey()
+      const scope = projectStoreScopeKey()
       if (
         get().loaded &&
         !get().loadFailed &&
@@ -550,7 +570,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         // Only restore the prior selection after this Host confirms membership.
         set({ projects: [], activeProjectId: null, loaded: false, loadFailed: false })
       } else if (get().loadFailed) set({ loaded: false, loadFailed: false })
-      const isCurrent = () => loadedScope === scope && getRuntimeTargetScopeKey() === scope
+      const isCurrent = () => loadedScope === scope && projectStoreScopeKey() === scope
       try {
         const [persisted, persistedActiveId] = await withDbReadRetry(() =>
           Promise.all([getAllProjects(), loadActiveProjectId()])
@@ -613,6 +633,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     },
 
     createProject: (options) => {
+      if (!get().loaded && get().projects.length === 0) loadedScope = projectStoreScopeKey()
       const project = buildProject(options)
       set((state) => ({ projects: [...state.projects, project] }))
       persist(project.id)
@@ -668,16 +689,26 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       }
       const project = get().projects.find((item) => item.id === id)
       if (!project) return
+      if (loadedScope !== undefined && loadedScope !== projectStoreScopeKey()) {
+        throw new WorkspaceChangedDuringRemovalError(id)
+      }
+      const scope = captureProjectRemovalScope(id)
       let fallback: Project | null = null
       let summary: ProjectRemovalSummary | undefined
       if (get().loaded) {
-        ;({ fallback, summary } = await removeProjectInStages(project, mode, confirmedInstallIds))
+        ;({ fallback, summary } = await removeProjectInStages(
+          project,
+          mode,
+          confirmedInstallIds,
+          scope
+        ))
       } else {
-        await releaseProjectPortLeases(id, undefined, project)
+        await releaseProjectPortLeases(id, undefined, project, scope)
         if (get().projects.find((item) => item.id === id) !== project) {
-          throw new Error("Workspace changed during deletion; retry deletion")
+          throw new WorkspaceChangedDuringRemovalError(id)
         }
       }
+      scope.assertActive()
       const previouslyActive = get().activeProjectId === id
       const nextActiveId = previouslyActive ? (fallback?.id ?? null) : get().activeProjectId
       set((state) => {
