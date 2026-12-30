@@ -378,7 +378,11 @@ mod tests {
     fn inherited_env_carries_the_host_path() {
         let env = super::inherited_env();
         if let Ok(path) = std::env::var("PATH") {
-            assert_eq!(env.get("PATH"), Some(&path));
+            // Windows calls it `Path`.
+            let inherited = env
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("PATH"));
+            assert_eq!(inherited.map(|(_, value)| value), Some(&path));
         }
     }
 

@@ -1624,9 +1624,7 @@ mod tests {
 
     const PROFILE: &str = r#"{"kind":"isolated","key":"bot-1","reason":"bot"}"#;
 
-    /// Test sink that records everything the process emits. Only the
-    /// process-spawning tests (gated to unix, which has `cat`/`true`) use it.
-    #[cfg(unix)]
+    /// Test sink that records everything the process emits.
     #[derive(Default)]
     struct CollectorSink {
         stdout: StdMutex<Vec<String>>,
@@ -1635,7 +1633,6 @@ mod tests {
         exited: StdMutex<Option<(Option<i32>, Option<String>)>>,
     }
 
-    #[cfg(unix)]
     impl ExternalAgentEventSink for CollectorSink {
         fn stdout_line(&self, _agent_id: &str, line: &str) {
             self.stdout.lock().unwrap().push(line.to_string());
@@ -1681,7 +1678,7 @@ mod tests {
         assert!(mgr.list().await.is_empty());
     }
 
-    #[cfg(unix)]
+    /// Tests that start it are gated to unix, which has `cat`.
     fn echo_config(id: &str) -> ExternalAgentSpawnConfig {
         ExternalAgentSpawnConfig {
             id: id.to_string(),
