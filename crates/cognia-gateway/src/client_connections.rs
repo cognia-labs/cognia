@@ -205,7 +205,7 @@ async fn opencode_v2(
     };
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        tokio::process::Command::new(binary)
+        tokio::process::Command::from(cognia_core::process_probe::background_command(binary))
             .arg("--version")
             .kill_on_drop(true)
             .output(),

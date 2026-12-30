@@ -1,3 +1,4 @@
+use cognia_core::process_probe::background_command;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use notify::{event::ModifyKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::Mutex;
@@ -5,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Component, Path, PathBuf},
-    process::Command,
     sync::{mpsc, Arc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -385,7 +385,7 @@ fn ignored(root: &Path, relative: &Path, generated_roots: &[String]) -> bool {
         return false;
     }
     if root.join(".git").exists() {
-        return Command::new("git")
+        return background_command("git")
             .args(["-C"])
             .arg(root)
             .args(["check-ignore", "-q", "--"])

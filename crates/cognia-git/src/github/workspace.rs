@@ -13,6 +13,7 @@
 //! features. Repository automation already requires a working `git` on PATH,
 //! so this doesn't add a new prerequisite.
 
+use cognia_core::process_probe::background_command;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -547,7 +548,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let mut command = Command::new("git");
+    let mut command = Command::from(background_command("git"));
     command.current_dir(cwd).args(args);
     if let Some(token) = token {
         apply_git_auth_env(&mut command, remote, token);
@@ -570,7 +571,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let mut command = Command::new("git");
+    let mut command = Command::from(background_command("git"));
     command.current_dir(cwd).args(args);
     apply_git_isolation_env(&mut command);
     let output = command

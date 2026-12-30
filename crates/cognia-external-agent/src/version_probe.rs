@@ -299,7 +299,9 @@ pub async fn probe_runtime_version(runtime_id: &str) -> Result<RuntimeVersionPro
     };
     drop(cancel_on_drop);
 
-    let mut cmd = tokio::process::Command::new(&executable_path);
+    let mut cmd = tokio::process::Command::from(cognia_core::process_probe::background_command(
+        &executable_path,
+    ));
     if let Some(companion) = companion {
         cmd.env(companion.env, companion.helper);
     }

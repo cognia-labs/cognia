@@ -18,6 +18,7 @@ name = "cognia_ocr"
 path = "src/lib.rs"
 
 [dependencies]
+cognia-core = { path = "../cognia-core" }
 cognia-instrument = { path = "../cognia-instrument" }
 cognia-net = { path = "../cognia-net" }
 tauri = { workspace = true, optional = true }

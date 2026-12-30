@@ -180,7 +180,10 @@ fn queue_lock(common_dir: &str, target: &str) -> Arc<Mutex<()>> {
 
 pub(crate) fn merge_tree_supported() -> bool {
     *MERGE_TREE_SUPPORTED.get_or_init(|| {
-        let Ok(output) = std::process::Command::new("git").arg("version").output() else {
+        let Ok(output) = cognia_core::process_probe::background_command("git")
+            .arg("version")
+            .output()
+        else {
             return false;
         };
         let text = String::from_utf8_lossy(&output.stdout);

@@ -1145,7 +1145,8 @@ fn spawn_proxy_command_stream(
 ) -> Result<ProxyCommandStream, String> {
     let command = expand_proxy_command(template, host, port)?;
     let mut cmd = if cfg!(windows) {
-        let mut c = tokio::process::Command::new("cmd");
+        let mut c =
+            tokio::process::Command::from(cognia_core::process_probe::background_command("cmd"));
         c.args(["/C", &command]);
         c
     } else {

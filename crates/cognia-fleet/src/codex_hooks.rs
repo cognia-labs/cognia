@@ -33,9 +33,9 @@
 //!    line also revokes trust — so [`CodexHooksStatus::Stale`] (our handler
 //!    present but with a different command) is a state the UI must surface.
 
+use cognia_core::process_probe::background_command;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -184,7 +184,7 @@ pub fn probe_codex_hook_events(command: &Path) -> CodexHookCapabilityReport {
         return degraded_probe(format!("create Codex schema probe directory: {error}"));
     }
 
-    let output = Command::new(command)
+    let output = background_command(command)
         .args(["app-server", "generate-json-schema", "--out"])
         .arg(&dir)
         .output();

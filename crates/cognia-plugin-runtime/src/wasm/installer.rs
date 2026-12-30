@@ -12,9 +12,9 @@
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use base64::Engine as _;
+use cognia_core::process_probe::background_command;
 use ed25519_dalek::{Signature, VerifyingKey, SIGNATURE_LENGTH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -849,7 +849,7 @@ const GIT_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 fn run_git(args: &[&std::ffi::OsStr], context: &str) -> Result<std::process::Output, String> {
     // Never prompt: a cogpack names the repository, and a private or missing
     // HTTPS repo must fail instead of blocking this thread on a credential ask.
-    let mut child = Command::new("git")
+    let mut child = background_command("git")
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
@@ -1151,6 +1151,7 @@ fn find_wasm_artifact(root: &Path, expected_basename: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use ed25519_dalek::{Signer, SigningKey};
     use std::io::Write;
 

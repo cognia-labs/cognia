@@ -20,6 +20,8 @@
     allow(dead_code, unused_imports, unused_macros)
 )]
 
+#[cfg(windows)]
+use cognia_core::process_probe::background_command;
 use std::time::Instant;
 
 use serde::Deserialize;
@@ -1211,7 +1213,7 @@ pub async fn virtual_display_setup() -> std::result::Result<(), String> {
             "Start-Process -FilePath '{}' -ArgumentList '--install' -Verb RunAs -Wait",
             exe.to_string_lossy().replace('\'', "''")
         );
-        Command::new("powershell")
+        Command::from(background_command("powershell"))
             .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
             .status()
             .await

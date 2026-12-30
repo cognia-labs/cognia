@@ -6,6 +6,7 @@
 use aes_gcm::aead::{AeadInOut, KeyInit as AeadKeyInit};
 use aes_gcm::{Aes256Gcm, Nonce, Tag};
 use chrono::{DateTime, Utc};
+use cognia_core::process_probe::background_command;
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
 use rusqlite::{backup::Backup, Connection, OpenFlags};
@@ -1123,7 +1124,7 @@ fn verify_brain_root(root: &Path) -> Result<(), String> {
         .ok_or("brain verifier unavailable: COGNIA_BRAIN_ENTRY must name the installed brain CLI bundle")?;
     let executable = cognia_core::node_runtime::node_executable()
         .map_err(|error| format!("brain verifier Node runtime unavailable: {error}"))?;
-    let mut command = Command::new(executable);
+    let mut command = background_command(executable);
     command.arg(entry);
     verify_brain_command(root, command)
 }

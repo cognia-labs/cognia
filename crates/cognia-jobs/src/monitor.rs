@@ -539,7 +539,9 @@ impl MonitorRegistry {
         let mut attempts: u32 = 0;
         loop {
             attempts += 1;
-            let mut cmd = tokio::process::Command::new(program);
+            let mut cmd = tokio::process::Command::from(
+                cognia_core::process_probe::background_command(program),
+            );
             cmd.args(args)
                 .current_dir(cwd)
                 .env_clear()

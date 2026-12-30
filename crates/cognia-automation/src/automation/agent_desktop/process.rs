@@ -4,11 +4,12 @@ use crate::automation::{
     execution::Admission,
     types::{AutomationError, Result},
 };
+use cognia_core::process_probe::background_command;
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc,
@@ -219,7 +220,7 @@ impl Client {
             std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o700))
                 .map_err(|_| CliFailure::before(protocol::incompatible()))?;
         }
-        let mut program = Command::new(&self.binary);
+        let mut program = background_command(&self.binary);
         program
             .arg(command)
             .args(arguments)

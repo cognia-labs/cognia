@@ -4,6 +4,7 @@ use crate::{
     snapshot::{capture_checkpoint, materialize_checkpoint, CheckpointManifest},
     TaskWorkspace, TaskWorkspaceService, TaskWorkspaceState, WorkspacePortLease,
 };
+use cognia_core::process_probe::background_command;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -11,7 +12,6 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 pub const DEFAULT_SANDBOX_SNAPSHOT_BUDGET_BYTES: u64 = 1 << 30;
@@ -1590,7 +1590,7 @@ fn read_checkpoint(
     serde_json::from_str(&payload).map_err(|e| e.to_string())
 }
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = background_command("git")
         .arg("-C")
         .arg(root)
         .args(args)

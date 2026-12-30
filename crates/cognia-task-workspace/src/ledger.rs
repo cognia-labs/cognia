@@ -7,12 +7,12 @@ use crate::{
     ConflictOperation, ContributionOrigin, PatchConflict, PatchFile, PatchHunk, PatchSelection,
     PatchSet, PatchState, ResourceChange, ResourceKind, SessionNetFileKind,
 };
+use cognia_core::process_probe::background_command;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
-    process::Command,
 };
 use uuid::Uuid;
 
@@ -1881,7 +1881,7 @@ pub(crate) fn unified_diff(
         .map_err(|error| format!("write diff new: {error}"))?;
     let old_arg = Path::new("old").join(rel_path);
     let new_arg = Path::new("new").join(rel_path);
-    let output = Command::new("git")
+    let output = background_command("git")
         .current_dir(&scratch)
         .args(["diff", "--no-index", "--binary", "--unified=3", "--"])
         .arg(&old_arg)
@@ -2132,7 +2132,7 @@ fn apply_selected_hunks(
     fs::write(&target, baseline).map_err(|error| format!("write hunk baseline: {error}"))?;
     let patch_path = scratch.join("selected.patch");
     fs::write(&patch_path, combined).map_err(|error| format!("write selected patch: {error}"))?;
-    let output = Command::new("git")
+    let output = background_command("git")
         .current_dir(&scratch)
         .args(["apply", "--recount", "--unsafe-paths"])
         .arg(&patch_path)
@@ -2376,7 +2376,7 @@ fn merge_text(
     fs::write(&current_path, current).map_err(|error| format!("write merge current: {error}"))?;
     fs::write(&base_path, base).map_err(|error| format!("write merge base: {error}"))?;
     fs::write(&desired_path, desired).map_err(|error| format!("write merge desired: {error}"))?;
-    let output = Command::new("git")
+    let output = background_command("git")
         .args(["merge-file", "-p"])
         .arg(&current_path)
         .arg(&base_path)

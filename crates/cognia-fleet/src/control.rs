@@ -237,7 +237,7 @@ pub fn focus_terminal_app(app: TerminalApp) -> Result<(), String> {
          if (-not $p) {{ exit 3 }}; \
          if (-not ((New-Object -ComObject WScript.Shell).AppActivate($p.Id))) {{ exit 2 }}"
     );
-    let status = std::process::Command::new("powershell")
+    let status = cognia_core::process_probe::background_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .status()
         .map_err(|e| e.to_string())?;

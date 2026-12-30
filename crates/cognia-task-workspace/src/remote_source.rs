@@ -25,9 +25,9 @@
 //! `upstream`, so `git remote -v` in the checkout tells the truth about where
 //! the code came from rather than pointing only at a cache directory.
 
+use cognia_core::process_probe::background_command;
 use std::fmt;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use cognia_git_mirror::credential::GitCredential;
@@ -445,7 +445,7 @@ fn rev_parse(source_root: &Path, name: &str) -> Option<String> {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    Command::new("git")
+    background_command("git")
         .arg("-C")
         .arg(cwd)
         .args(args)
@@ -457,6 +457,7 @@ fn git(cwd: &Path, args: &[&str]) -> Result<std::process::Output, String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::process::Command;
     use tempfile::TempDir;
 
     fn sh(cwd: &Path, args: &[&str]) {

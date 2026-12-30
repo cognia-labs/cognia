@@ -12,6 +12,8 @@
 // all of them.
 #![cfg_attr(not(feature = "tauri-host"), allow(dead_code, unused_imports))]
 
+#[cfg(windows)]
+use cognia_core::process_probe::background_command;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -289,7 +291,7 @@ fn parse_lsof_output(
 
 #[cfg(windows)]
 fn listening_pids(port: u16) -> Result<Vec<u32>, String> {
-    let output = std::process::Command::new("netstat")
+    let output = background_command("netstat")
         .args(["-ano", "-p", "tcp"])
         .output()
         .map_err(|e| format!("netstat failed: {e}"))?;
@@ -318,7 +320,7 @@ fn listening_pids(port: u16) -> Result<Vec<u32>, String> {
 
 #[cfg(windows)]
 fn kill_pid_graceful(pid: u32) -> bool {
-    std::process::Command::new("taskkill")
+    background_command("taskkill")
         .args(["/PID", &pid.to_string()])
         .output()
         .map(|o| o.status.success())
@@ -336,7 +338,7 @@ fn kill_pid_graceful(pid: u32) -> bool {
 
 #[cfg(windows)]
 fn kill_pid(pid: u32) -> bool {
-    std::process::Command::new("taskkill")
+    background_command("taskkill")
         .args(["/F", "/PID", &pid.to_string()])
         .output()
         .map(|o| o.status.success())

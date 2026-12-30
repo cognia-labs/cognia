@@ -4,6 +4,7 @@
 //! focused analysis, near-duplicate removal, and trimming. Callers learn one
 //! small set of serializable command types; process details stay private.
 
+use cognia_core::process_probe::background_command;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -865,7 +866,7 @@ async fn run_process(
     args: &[OsString],
     timeout: Duration,
 ) -> Result<Output, VideoError> {
-    let mut command = Command::new(binary);
+    let mut command = Command::from(background_command(binary));
     if binary == "ffprobe" {
         command.args(["-protocol_whitelist", "file,pipe"]);
     }

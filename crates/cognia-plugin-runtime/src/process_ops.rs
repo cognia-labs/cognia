@@ -5,6 +5,8 @@
 // and helpers only they use; the feature build still lints all of them.
 #![cfg_attr(not(feature = "tauri-host"), allow(dead_code, unused_imports))]
 
+#[cfg(windows)]
+use cognia_core::process_probe::background_command;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "tauri-host")]
 use tauri::State;
@@ -413,8 +415,7 @@ fn kill_tracked_process(state: &PluginRuntimeState, process_id: &str, signal: Op
             }
             #[cfg(windows)]
             {
-                use std::process::Command;
-                let _ = Command::new("taskkill")
+                let _ = background_command("taskkill")
                     .args(["/PID", &pid.to_string(), "/F"])
                     .status();
             }

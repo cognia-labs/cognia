@@ -221,7 +221,8 @@ where
             ))
         })?;
 
-    let mut command = tokio::process::Command::new(node);
+    let mut command =
+        tokio::process::Command::from(cognia_core::process_probe::background_command(node));
     command
         .arg(&cli)
         .arg("install")

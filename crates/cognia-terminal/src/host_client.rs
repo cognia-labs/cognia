@@ -7,6 +7,7 @@
 //! helpers. Callers pass the app's resource dir, where the host finds its
 //! shell-integration scripts; the headless server has none and passes `None`.
 
+use cognia_core::process_probe::background_command;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -143,7 +144,7 @@ fn spawn_terminal_host(
             (Stdio::null(), None)
         }
     };
-    let mut command = Command::new(&binary);
+    let mut command = background_command(&binary);
     command
         .arg("desktop-host")
         .arg("--endpoint")

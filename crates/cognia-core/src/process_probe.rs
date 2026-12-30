@@ -44,8 +44,15 @@ impl fmt::Display for ProbeError {
 
 impl std::error::Error for ProbeError {}
 
-/// A command that opens no console window on Windows. For probes and for the
-/// helper processes they need (`taskkill`).
+/// A command that opens no console window on Windows. For every program the app
+/// starts in the background: probes, Git, Docker, hosts and helpers. The app
+/// has no console, so Windows opens a visible one for each console program
+/// started without this flag. A terminal or program the user asked to see is
+/// started with `Command::new`.
+///
+/// `creation_flags` replaces the flags set here; a caller that needs another
+/// one repeats `CREATE_NO_WINDOW`. For Tokio:
+/// `tokio::process::Command::from(background_command(..))`.
 pub fn background_command(program: impl AsRef<OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut command = Command::new(program);

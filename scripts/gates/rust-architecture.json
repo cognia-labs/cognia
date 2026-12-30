@@ -87,6 +87,8 @@
     "cognia-git-mirror -> cognia-instrument",
     "cognia-automation -> cognia-task-workspace",
     "cognia-core -> cognia-problem",
+    "cognia-git-mirror -> cognia-core",
+    "cognia-host-service -> cognia-core",
     "cognia-companion-rpc -> cognia-companion",
     "cognia-sidecar -> cognia-exec-sandbox",
     "cognia-desktop-guest -> cognia-exec-sandbox",

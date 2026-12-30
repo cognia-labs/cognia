@@ -2,6 +2,7 @@ use crate::{
     resource::{is_sensitive_resource, media_type_for},
     ResourceKind, ResourceTrackingPolicy,
 };
+use cognia_core::process_probe::background_command;
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,7 +10,6 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -441,7 +441,7 @@ pub fn materialize_checkpoint(
 /// Every failure is `None` rather than an error: the sole caller treats "git
 /// could not answer" as "this is not a Git worktree, take the walk".
 fn git_stdout(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let output = Command::new("git")
+    let output = background_command("git")
         .arg("-C")
         .arg(root)
         .args(args)
@@ -471,7 +471,7 @@ fn capture_git_stdout_with_input(
     if budget.is_none() && input.is_none() {
         return Ok(git_stdout(root, args));
     }
-    let Ok(mut child) = Command::new("git")
+    let Ok(mut child) = background_command("git")
         .args([
             "--no-optional-locks",
             "-c",
@@ -972,7 +972,7 @@ pub fn git_read_blobs(root: &Path, hashes: &[String]) -> Result<HashMap<String, 
     if hashes.is_empty() {
         return Ok(resolved);
     }
-    let mut child = Command::new("git")
+    let mut child = background_command("git")
         .arg("-C")
         .arg(root)
         .args(["cat-file", "--batch"])
@@ -1345,7 +1345,7 @@ pub(crate) fn pin_archive_base(
     // Keep earlier bases too: a recapture can fail before replacing its
     // persisted archive, so moving a single ref would break the old promise.
     let pin = format!("{}{commit}", archive_pin_prefix(workspace_id));
-    let output = Command::new("git")
+    let output = background_command("git")
         .arg("-C")
         .arg(workspace_root)
         .args(["update-ref", &pin, commit])
@@ -1361,7 +1361,7 @@ pub(crate) fn pin_archive_base(
 }
 
 pub(crate) fn unpin_archive_base(workspace_root: &Path, workspace_id: &str) -> Result<(), String> {
-    let output = Command::new("git")
+    let output = background_command("git")
         .arg("-C")
         .arg(workspace_root)
         .args([
@@ -1381,7 +1381,7 @@ pub(crate) fn unpin_archive_base(workspace_root: &Path, workspace_id: &str) -> R
         .map_err(|error| error.to_string())?
         .lines()
     {
-        let output = Command::new("git")
+        let output = background_command("git")
             .arg("-C")
             .arg(workspace_root)
             .args(["update-ref", "-d", pin])
@@ -1417,7 +1417,7 @@ pub fn pin_snapshot_base(
     let SnapshotBase::GitCommit { commit } = &snapshot.base else {
         return;
     };
-    let _ = Command::new("git")
+    let _ = background_command("git")
         .arg("-C")
         .arg(workspace_root)
         .args(["update-ref", &base_pin_ref(execution_root), commit])
@@ -1427,7 +1427,7 @@ pub fn pin_snapshot_base(
 /// Drop the pin created by [`pin_snapshot_base`]. Safe to call for a workspace
 /// that never had one.
 pub fn unpin_snapshot_base(workspace_root: &Path, execution_root: &Path) {
-    let _ = Command::new("git")
+    let _ = background_command("git")
         .arg("-C")
         .arg(workspace_root)
         .args(["update-ref", "-d", &base_pin_ref(execution_root)])
@@ -1558,6 +1558,7 @@ use crate::ledger::{apply_mode, create_symlink, file_mode};
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
     #[test]
     #[cfg(unix)]
     fn capture_keeps_literal_backslash_and_slash_keys_distinct() {

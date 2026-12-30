@@ -27,9 +27,10 @@
 //! leaves those running and writing. On Unix the child leads its own process
 //! group and the group is killed; elsewhere the child is.
 
+use cognia_core::process_probe::background_command;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -175,7 +176,7 @@ pub fn run_git(mut run: GitRun<'_>) -> Result<String, RunError> {
     if run.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
         return Err(RunError::Cancelled);
     }
-    let mut command = Command::new("git");
+    let mut command = background_command("git");
     command.current_dir(run.cwd).args(run.args);
     command.stdin(if run.stdin.is_some() {
         Stdio::piped()
@@ -341,6 +342,7 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use std::time::Duration;
     use tempfile::TempDir;
 

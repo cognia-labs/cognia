@@ -203,7 +203,7 @@ fn source_maintenance_common_dirs(records: &[WorkspaceRecord]) -> BTreeSet<PathB
         }
     }
     directories.retain(|directory| {
-        match std::process::Command::new("git")
+        match cognia_core::process_probe::background_command("git")
             .arg("--git-dir")
             .arg(directory)
             .args(["rev-parse", "--is-bare-repository"])

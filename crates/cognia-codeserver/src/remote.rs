@@ -5,6 +5,7 @@
 //! profiles, and exposes a device-bound opaque relay path. The actual loopback
 //! port and broker credentials never leave the host.
 
+use cognia_core::process_probe::background_command;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -631,7 +632,7 @@ impl RemoteCodeServerState {
         .map_err(|error| format!("resolve code-server file task: {error}"))??;
 
         let args = super::process::open_file_args(&user_data_dir, &extensions_dir, &target);
-        let mut command = tokio::process::Command::new(&binary_path);
+        let mut command = Command::from(background_command(&binary_path));
         command.args(args).kill_on_drop(true);
         let output = tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
             .await
@@ -856,7 +857,7 @@ fn resolve_preloaded_binary(data_dir: &Path) -> Result<String, String> {
 async fn verify_pinned_binary(binary: &str) -> Result<(), String> {
     let output = tokio::time::timeout(
         Duration::from_secs(10),
-        Command::new(binary)
+        Command::from(background_command(binary))
             .arg("--version")
             .stdin(Stdio::null())
             .kill_on_drop(true)
@@ -1081,7 +1082,7 @@ async fn uninstall_remote_proxy(
     let extension_id = format!("cognia-managed.{}", super::proxy::proxy_name(plugin_id));
     let output = tokio::time::timeout(
         COMMAND_BUDGET,
-        Command::new(binary)
+        Command::from(background_command(binary))
             .arg("--uninstall-extension")
             .arg(&extension_id)
             .arg("--extensions-dir")
@@ -1206,7 +1207,7 @@ fn broker_vsix_path(data_dir: &Path) -> PathBuf {
 async fn install_vsix(binary: &str, vsix: &Path, paths: &ProfilePaths) -> Result<(), String> {
     let output = tokio::time::timeout(
         COMMAND_BUDGET,
-        Command::new(binary)
+        Command::from(background_command(binary))
             .arg("--install-extension")
             .arg(vsix)
             .arg("--force")

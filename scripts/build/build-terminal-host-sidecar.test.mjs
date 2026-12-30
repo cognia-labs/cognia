@@ -73,6 +73,9 @@ test("desktop bundles the slim cognia-terminal-host sidecar once across platform
   assert.doesNotMatch(desktopManifest, /\[\[bin\]\]\s+name = "cognia-terminal-host"/)
   assert.ok(base.bundle.externalBin.includes("binaries/cognia-server"))
   assert.equal(windows.bundle?.externalBin, undefined)
+  // A console program would open a terminal window each time the app starts it.
+  const main = readFileSync(new URL("../../crates/cognia-terminal/src/bin/cognia-terminal-host.rs", import.meta.url), "utf8")
+  assert.match(main, /#!\[cfg_attr\([^\]]*windows_subsystem = "windows"\)\]/)
 })
 
 test("cargoBuildEnvironment breaks the sidecar externalBin build cycle", () => {

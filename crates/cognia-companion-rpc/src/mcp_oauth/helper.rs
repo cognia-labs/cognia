@@ -1,5 +1,6 @@
 //! Node helper process boundary for MCP OAuth flows.
 
+use cognia_core::process_probe::background_command;
 use serde::Deserialize;
 use serde_json::Value;
 use std::time::Duration;
@@ -53,7 +54,7 @@ async fn run_helper_process(
     use tokio::process::Command;
 
     let node = cognia_core::node_runtime::node_executable().map_err(|error| error.to_string())?;
-    let mut child = Command::new(&node)
+    let mut child = Command::from(background_command(&node))
         .arg(helper_path)
         .arg(mode)
         .stdin(std::process::Stdio::piped())

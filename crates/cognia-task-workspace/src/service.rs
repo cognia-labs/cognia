@@ -19,13 +19,13 @@ use crate::{
     WorkspaceOwnerType, WorkspaceProvisioning, WorkspaceRecord, WorkspaceRegistry,
     WorkspaceSourceBinding, WorkspaceState,
 };
+use cognia_core::process_probe::background_command;
 use cognia_git_mirror::{AcquisitionBudget, FailureClass, GitRun, Phase, RunError};
 use parking_lot::Mutex;
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -4232,7 +4232,7 @@ impl TaskWorkspaceService {
                     ));
                 }
                 None => {
-                    let lock = Command::new("git")
+                    let lock = background_command("git")
                         .args(["-C"])
                         .arg(&record.source_root)
                         .args(["worktree", "lock", "--reason", &lock_reason])
@@ -4257,7 +4257,7 @@ impl TaskWorkspaceService {
             Ok(adopted) => Ok(adopted),
             Err(error) => {
                 if record.isolation_kind == IsolationKind::GitWorktree {
-                    let unlock = Command::new("git")
+                    let unlock = background_command("git")
                         .args(["-C"])
                         .arg(&record.source_root)
                         .args(["worktree", "unlock"])
@@ -7713,7 +7713,7 @@ fn same_worktree_link(recorded: &Path, expected: &Path) -> bool {
 }
 
 fn branch_exists(workspace_root: &Path, name: &str) -> bool {
-    Command::new("git")
+    background_command("git")
         .args(["-C"])
         .arg(workspace_root)
         .args(["rev-parse", "--verify", "--quiet"])
@@ -7786,7 +7786,7 @@ fn resolve_git_base(
         WorkspaceBaseSpec::GitRef { .. } => Err("gitRef base cannot be empty".into()),
         WorkspaceBaseSpec::RemoteDefault => {
             fetch_origin_throttled(workspace_root, budget)?;
-            let output = Command::new("git")
+            let output = background_command("git")
                 .args(["-C"])
                 .arg(workspace_root)
                 .args(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
@@ -7829,7 +7829,7 @@ fn resolve_pull_request_base(
     if !valid_sha {
         return Err("pullRequest base has an invalid immutable head SHA".into());
     }
-    let check_ref = Command::new("git")
+    let check_ref = background_command("git")
         .args(["check-ref-format", fetch_ref])
         .output()
         .map_err(|error| format!("validate pull request fetch ref: {error}"))?;
@@ -7844,7 +7844,7 @@ fn resolve_pull_request_base(
             "refresh pull request head failed",
         )
     })?;
-    let resolved = Command::new("git")
+    let resolved = background_command("git")
         .args(["-C"])
         .arg(workspace_root)
         .args(["rev-parse", "FETCH_HEAD^{commit}"])
@@ -7898,14 +7898,14 @@ fn repository_is_worktree_capable(repository: &git2::Repository) -> bool {
 
 fn cleanup_git_worktree(workspace_root: &Path, execution_root: &Path, branch: &str) {
     crate::snapshot::unpin_snapshot_base(workspace_root, execution_root);
-    let _ = Command::new("git")
+    let _ = background_command("git")
         .args(["-C"])
         .arg(workspace_root)
         .args(["worktree", "remove", "--force"])
         .arg(execution_root)
         .status();
     if !branch.is_empty() {
-        let _ = Command::new("git")
+        let _ = background_command("git")
             .args(["-C"])
             .arg(workspace_root)
             .args(["branch", "-D", branch])
@@ -8130,7 +8130,7 @@ fn remove_managed_execution(
                     record.workspace_id
                 ));
             }
-            let unlock = Command::new("git")
+            let unlock = background_command("git")
                 .args(["-C"])
                 .arg(&record.source_root)
                 .args(["worktree", "unlock"])
@@ -8143,7 +8143,7 @@ fn remove_managed_execution(
                     String::from_utf8_lossy(&unlock.stderr).trim()
                 ));
             }
-            let mut remove = Command::new("git");
+            let mut remove = background_command("git");
             remove.arg("-C").arg(&record.source_root)
                 .args(["worktree", "remove"]);
             if !automatic {
@@ -8153,7 +8153,7 @@ fn remove_managed_execution(
                 .output()
                 .map_err(|error| format!("start git worktree remove: {error}"))?;
             if !remove.status.success() {
-                let _ = Command::new("git")
+                let _ = background_command("git")
                     .arg("-C").arg(&record.source_root)
                     .args(["worktree", "lock", "--reason", expected])
                     .arg(execution_root).output();
@@ -8172,7 +8172,7 @@ fn managed_git_lock_reason(
     workspace_root: &Path,
     execution_root: &Path,
 ) -> Result<Option<String>, String> {
-    let output = Command::new("git")
+    let output = background_command("git")
         .args(["-C"])
         .arg(workspace_root)
         .args(["worktree", "list", "--porcelain", "-z"])
@@ -8220,7 +8220,7 @@ pub(crate) struct GitWorktreeInventoryRow {
 pub(crate) fn read_git_worktree_inventory(
     source_root: &Path,
 ) -> Result<Vec<GitWorktreeInventoryRow>, String> {
-    let output = Command::new("git")
+    let output = background_command("git")
         .args(["-C"])
         .arg(source_root)
         .args(["worktree", "list", "--porcelain", "-z"])
@@ -8925,7 +8925,7 @@ fn unlock_git_worktree(
     if isolation_kind != IsolationKind::GitWorktree {
         return;
     }
-    let _ = Command::new("git")
+    let _ = background_command("git")
         .args(["-C"])
         .arg(workspace_root)
         .args(["worktree", "unlock"])
@@ -9647,6 +9647,7 @@ mod tests {
         RunState, TaskWorkspaceState,
     };
     use parking_lot::Mutex;
+    use std::process::Command;
     use std::{
         fs,
         sync::{mpsc, Arc},

@@ -16,6 +16,7 @@ name = "cognia_host_service"
 path = "src/lib.rs"
 
 [dependencies]
+cognia-core = { path = "../cognia-core" }
 flate2.workspace = true
 hex.workspace = true
 rand.workspace = true

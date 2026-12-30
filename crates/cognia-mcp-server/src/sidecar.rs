@@ -14,6 +14,7 @@
 //! `tokio::process::Command` with `.kill_on_drop(true)` terminates a child
 //! when its session drops it.
 
+use cognia_core::process_probe::background_command;
 use std::path::PathBuf;
 
 use tokio::io::BufReader;
@@ -53,7 +54,7 @@ pub(crate) async fn spawn_streaming_node(
     settings_json: &str,
     extra_env: &[(String, String)],
 ) -> Result<(Child, ChildStdin, BufReader<ChildStdout>), McpServerError> {
-    let mut cmd = Command::new(preflight_sidecar(sidecar_path)?);
+    let mut cmd = Command::from(background_command(preflight_sidecar(sidecar_path)?));
     cmd.arg(sidecar_path)
         .env("COGNIA_BRIDGED", "1")
         .env("COGNIA_BRIDGE_SETTINGS", settings_json)

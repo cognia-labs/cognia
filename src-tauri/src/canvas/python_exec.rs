@@ -14,6 +14,7 @@
 //! confined to a scratch tmp dir and the network is denied. Unavailable
 //! backends fail closed.
 
+use cognia_core::process_probe::background_command;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -152,7 +153,7 @@ pub async fn canvas_run_python(
         let (command, policy) = build_python_sandbox(bin, code, std::env::temp_dir(), limit);
         crate::sandbox::run_confined_cancellable(command, policy, cancel).await
     } else {
-        let mut command = Command::new(bin);
+        let mut command = Command::from(background_command(bin));
         command.arg("-");
         crate::sandbox::proc_group::apply_process_group(&mut command);
         // The bare interpreter historically treats zero as an immediate

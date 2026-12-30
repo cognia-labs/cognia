@@ -4,7 +4,7 @@
 //! I/O. [`current_branch`] runs a single bounded `git rev-parse` (no network),
 //! and [`parse_branch`] is the pure, unit-tested normalizer of its output.
 
-use std::process::Command;
+use cognia_core::process_probe::background_command;
 
 /// Longest branch label kept — a hostile ref name can be arbitrarily long, and
 /// the island only has room for a short chip.
@@ -31,7 +31,7 @@ pub fn parse_branch(stdout: &str) -> Option<String> {
 /// unavailable / the checkout is detached. Bounded and synchronous — the caller
 /// runs it off the pure fold (see [`super::FleetRuntime::ingest`]).
 pub fn current_branch(cwd: &str) -> Option<String> {
-    let output = Command::new("git")
+    let output = background_command("git")
         .args(["-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"])
         .output()
         .ok()?;

@@ -9,6 +9,7 @@
 //! desktop shell implements it over its `AppHandle` in
 //! `src-tauri/src/codex_app_dispatch.rs`, keeping this crate free of Tauri.
 
+use cognia_core::process_probe::background_command;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -824,7 +825,7 @@ impl CodexRpc for ProcessRpc {
 }
 
 async fn connect_import_process(executable: &Path) -> Result<ProcessRpc> {
-    let mut child = Command::new(executable)
+    let mut child = Command::from(background_command(executable))
         .args(["app-server", "--stdio"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1484,7 +1485,7 @@ async fn run_cdp_control(
         )
     }
     let node = cognia_core::node_runtime::node_executable().map_err(anyhow::Error::new)?;
-    let mut child = Command::new(&node)
+    let mut child = Command::from(background_command(&node))
         .arg(&script)
         .arg(operation)
         .current_dir(&sidecar_dir)

@@ -5,6 +5,7 @@
 //! Credentials are sent strictly inside stdin JSON payloads — never on argv or
 //! in environment variables — and the helper process is killed on drop.
 
+use cognia_core::process_probe::background_command;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -116,7 +117,7 @@ pub struct DevTunnelHelperClient {
 
 impl DevTunnelHelperClient {
     pub fn spawn(node_binary: &Path, helper_script: &Path) -> Result<Self, String> {
-        let mut cmd = Command::new(node_binary);
+        let mut cmd = Command::from(background_command(node_binary));
         cmd.arg(helper_script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

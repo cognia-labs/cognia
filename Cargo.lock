@@ -2720,6 +2720,7 @@ name = "cognia-git"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "cognia-core",
  "cognia-git-mirror",
  "cognia-instrument",
  "git2",
@@ -2741,6 +2742,7 @@ name = "cognia-git-mirror"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "cognia-core",
  "cognia-instrument",
  "libc",
  "once_cell",
@@ -2758,6 +2760,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "chrono",
+ "cognia-core",
  "hkdf 0.13.0",
  "p256 0.14.0",
  "serde",
@@ -2808,6 +2811,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "cognia-core",
  "cognia-host-service",
  "cognia-terminal",
  "cognia-update-catalog",
@@ -2829,6 +2833,7 @@ dependencies = [
 name = "cognia-host-service"
 version = "0.1.0"
 dependencies = [
+ "cognia-core",
  "flate2",
  "hex",
  "libc",
@@ -2882,6 +2887,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
+ "cognia-core",
  "cognia-net",
  "dirs 7.0.0",
  "futures-util",
@@ -2935,6 +2941,7 @@ dependencies = [
 name = "cognia-media"
 version = "0.1.0"
 dependencies = [
+ "cognia-core",
  "serde",
  "serde_json",
  "tauri",
@@ -3205,6 +3212,7 @@ name = "cognia-ocr"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "cognia-core",
  "cognia-instrument",
  "cognia-net",
  "dirs 7.0.0",

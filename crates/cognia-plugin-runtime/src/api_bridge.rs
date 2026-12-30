@@ -2342,7 +2342,7 @@ pub(crate) fn shell_command(
     std::process::Command,
     cognia_net::proxy_config::application::OwnerRegistration,
 ) {
-    let mut cmd = std::process::Command::new(command);
+    let mut cmd = cognia_core::process_probe::background_command(command);
     cmd.args(args);
     if let Some(c) = cwd {
         cmd.current_dir(c);

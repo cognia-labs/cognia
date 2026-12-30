@@ -19,6 +19,7 @@ name = "cognia_local_browser"
 path = "src/lib.rs"
 
 [dependencies]
+cognia-core = { path = "../cognia-core" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true

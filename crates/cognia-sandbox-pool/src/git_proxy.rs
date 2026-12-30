@@ -305,19 +305,20 @@ async fn host_credential_with(upstream: &Url, env: &[(&str, &str)]) -> Option<St
     };
     let path = upstream.path().trim_start_matches('/');
     let request = format!("protocol=https\nhost={host}\npath={path}\n\n");
-    let mut child = tokio::process::Command::new("git")
-        .args(["credential", "fill"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .env("GIT_ASKPASS", "")
-        .env("SSH_ASKPASS", "")
-        .envs(env.iter().copied())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .ok()?;
+    let mut child =
+        tokio::process::Command::from(cognia_core::process_probe::background_command("git"))
+            .args(["credential", "fill"])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .env("GIT_ASKPASS", "")
+            .env("SSH_ASKPASS", "")
+            .envs(env.iter().copied())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
     let mut stdin = child.stdin.take()?;
     stdin.write_all(request.as_bytes()).await.ok()?;
     drop(stdin);

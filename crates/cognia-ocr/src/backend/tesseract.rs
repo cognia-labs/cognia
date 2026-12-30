@@ -1,5 +1,5 @@
+use cognia_core::process_probe::background_command;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::{NativeBackend, NativeOcrError, NativeOcrInvokePayload, NativeOcrResult};
 
@@ -64,7 +64,7 @@ impl NativeBackend for TesseractBackend {
             payload.mime_type,
             languages
         );
-        let output = Command::new(&self.executable)
+        let output = background_command(&self.executable)
             .args(&args)
             .output()
             .map_err(|e| {

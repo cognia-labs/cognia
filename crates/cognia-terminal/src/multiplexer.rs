@@ -33,6 +33,7 @@
 //! `parseTmuxSessionList` / `parseTmuxWindowList` for the other direction
 //! (text a user pasted out of a terminal), and those stay untouched.
 
+use cognia_core::process_probe::background_command;
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::time::Duration;
@@ -286,7 +287,7 @@ fn parse_window_line(line: &str) -> Option<TmuxWindow> {
 /// server running on /tmp/tmux-501/default" there, which is a normal state
 /// rather than a fault worth surfacing.
 async fn run(program: &str, args: &[String]) -> Result<String, String> {
-    let mut command = Command::new(program);
+    let mut command = Command::from(background_command(program));
     command
         .args(args)
         .stdin(Stdio::null())

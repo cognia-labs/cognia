@@ -1,6 +1,7 @@
 //! ADR-0227 immutable changeset capture and head-bound review gates.
 
 use crate::{resource::is_sensitive_resource, service::now_ms, store::WorkspaceStore, types::*};
+use cognia_core::process_probe::background_command;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::Write,
@@ -157,7 +158,7 @@ pub fn changeset_eligibility(changeset: &AgentChangeset) -> Result<(), Vec<Eligi
 }
 
 pub(crate) fn git_command(root: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = background_command("git");
     command
         .arg("-C")
         .arg(root)
@@ -185,7 +186,7 @@ pub(crate) fn git_command(root: &Path) -> Command {
             "agent@cognia.invalid",
         ),
     ] {
-        let configured = Command::new("git")
+        let configured = background_command("git")
             .arg("-C")
             .arg(root)
             .args(["config", "--get", config])

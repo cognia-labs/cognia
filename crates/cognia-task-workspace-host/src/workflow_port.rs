@@ -1,5 +1,6 @@
 //! Private desktop channel to a locally enrolled, separately installed Node Host.
 //! No executable, plugin, profile path or credentials come from the webview.
+use cognia_core::process_probe::background_command;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -298,7 +299,7 @@ pub async fn task_workspace_workflow_open(
         if ports.contains_key(&key) || ports.len() >= 8 {
             return Err("Desktop channel unavailable".into());
         }
-        let mut command = Command::new(config.node);
+        let mut command = Command::from(background_command(config.node));
         command
             .env_remove("COGNIA_WORKFLOW_PROVIDER")
             .env_remove("COGNIA_WORKFLOW_PLUGIN_DIR")

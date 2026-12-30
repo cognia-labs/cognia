@@ -4,6 +4,12 @@
 //! sidecar so existing LaunchAgents, systemd user units, macOS Keychain ACLs,
 //! and Tauri `externalBin` contracts stay unchanged without linking the full
 //! headless server stack (`cognia-ocr`, `wasmtime`, `kubernetes`, `axum`).
+//!
+//! On Windows it is a program without a console. The logon task starts it
+//! directly, with no way to ask for a hidden window, and a console program
+//! would keep one open for the whole session. Output still reaches the log
+//! and any pipe the caller hands over.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::sync::OnceLock;
 

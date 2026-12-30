@@ -20,6 +20,7 @@
 //! The environment records the sha256 of the lock it was synced from, so a
 //! package update or rollback that changes the lock makes it stale.
 
+use cognia_core::process_probe::background_command;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -144,7 +145,7 @@ fn is_the_project(package: &toml_edit::Table) -> bool {
 /// bundles its wheels. `venv` was created by the Host with uv, so `--python`
 /// names its own interpreter and uv reuses it.
 pub fn sync_command(uv: &str, lock: &PluginLock, venv: &Path) -> Command {
-    let mut command = Command::new(uv);
+    let mut command = Command::from(background_command(uv));
     command
         .arg("sync")
         .arg("--locked")

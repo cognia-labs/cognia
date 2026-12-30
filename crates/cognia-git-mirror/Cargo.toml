@@ -27,6 +27,7 @@ name = "cognia_git_mirror"
 path = "src/lib.rs"
 
 [dependencies]
+cognia-core = { path = "../cognia-core" }
 base64.workspace = true
 cognia-instrument = { path = "../cognia-instrument" }
 once_cell.workspace = true

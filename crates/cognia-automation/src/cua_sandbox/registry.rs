@@ -185,7 +185,7 @@ with socket.create_connection(("127.0.0.1",8000),timeout=3) as s:
             accepted = listener.accept() => {
                 let (socket, _) = accepted.map_err(|_| backend_err("cua_loopback_unavailable"))?;
                 let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
-                let mut child = tokio::process::Command::new("docker")
+                let mut child = tokio::process::Command::from(cognia_core::process_probe::background_command("docker"))
                     .args(["exec", "-i", "--user", super::lifecycle::DEFAULT_EXEC_USER,
                            "--env", "COGNIA_CUA_AUTH_TOKEN=", "--env", "COGNIA_SELKIES_MASTER_TOKEN=",
                            id, "/usr/local/bin/python3", "-I", "-c", FORWARD])

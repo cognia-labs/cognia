@@ -8,6 +8,7 @@
 //! `CodeServerState` is a Tauri managed state; its children are `kill_on_drop`,
 //! so app exit tears them down even without an explicit stop.
 
+use cognia_core::process_probe::background_command;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -1106,7 +1107,7 @@ impl CodeServerState {
         };
 
         let args = open_file_args(&user_data_dir, &extensions_dir, &target);
-        let mut command = Command::new(&binary_path);
+        let mut command = Command::from(background_command(&binary_path));
         command.args(args).kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(10), command.output())
             .await
@@ -1343,7 +1344,7 @@ pub async fn install_language_pack(
         return true;
     }
 
-    let mut command = Command::new(binary);
+    let mut command = Command::from(background_command(binary));
     command
         .arg("--install-extension")
         .arg(extension_id)
@@ -1672,7 +1673,7 @@ async fn install_broker_extension(
         return Ok(());
     }
 
-    let mut command = Command::new(binary);
+    let mut command = Command::from(background_command(binary));
     command
         .arg("--install-extension")
         .arg(&vsix)
@@ -1816,7 +1817,7 @@ async fn install_managed_proxy_package(
     {
         return Ok(());
     }
-    let mut command = Command::new(binary);
+    let mut command = Command::from(background_command(binary));
     command
         .arg("--install-extension")
         .arg(&artifact.vsix_path)
@@ -1890,7 +1891,7 @@ async fn uninstall_managed_proxy(
     let extension_id = format!("cognia-managed.{}", super::proxy::proxy_name(plugin_id));
     let output = tokio::time::timeout(
         Duration::from_secs(60),
-        Command::new(binary)
+        Command::from(background_command(binary))
             .arg("--uninstall-extension")
             .arg(&extension_id)
             .arg("--extensions-dir")
@@ -1953,7 +1954,7 @@ pub(super) fn workspace_child_command(
     envs: &[(&str, String)],
     workspace_env: Option<BTreeMap<String, String>>,
 ) -> Command {
-    let mut cmd = Command::new(binary);
+    let mut cmd = Command::from(background_command(binary));
     cmd.args(args);
     for (key, value) in envs {
         cmd.env(key, value);

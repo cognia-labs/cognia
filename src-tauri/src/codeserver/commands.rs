@@ -800,7 +800,8 @@ pub async fn codeserver_open_in_local_vscode(
     // Prefer the resolved absolute path when detection produced one.
     let program = binary.path.unwrap_or_else(|| LOCAL_VSCODE_BIN.to_string());
 
-    let mut command = tokio::process::Command::new(program);
+    let mut command =
+        tokio::process::Command::from(cognia_core::process_probe::background_command(program));
     command
         .args(local_vscode_args(&target, line, column))
         .kill_on_drop(true);

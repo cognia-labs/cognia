@@ -33,6 +33,7 @@
 //! The checkout lives under the execution root, so a containerised run on the
 //! host (ADR-0224) mounts it like any other run's worktree.
 
+use cognia_core::process_probe::background_command;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
@@ -450,7 +451,7 @@ impl<'a> Git<'a> {
     }
 
     pub(crate) fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("git");
+        let mut command = background_command("git");
         command.arg("-C").arg(self.cwd).args(args);
         command.stdin(Stdio::null());
         // A prompt would hang a host with nobody to answer it.

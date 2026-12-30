@@ -13,6 +13,7 @@
 //! - User-controlled host/user strings are rejected for leading `-` option
 //!   injection and separated with `--`.
 
+use cognia_core::process_probe::background_command;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -65,7 +66,7 @@ pub async fn probe_openssh_with(path_var: Option<&std::ffi::OsStr>) -> OpenSshPr
             version: None,
         };
     };
-    let mut cmd = Command::new(&path);
+    let mut cmd = Command::from(background_command(&path));
     cmd.arg("-V")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -266,7 +267,7 @@ pub fn spawn_openssh_exec(
         .map_err(SshExecError::NotSent)?;
     args.push(command.to_string());
 
-    let mut cmd = Command::new(&binary);
+    let mut cmd = Command::from(background_command(&binary));
     cmd.args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

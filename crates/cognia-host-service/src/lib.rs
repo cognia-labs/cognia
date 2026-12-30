@@ -813,7 +813,9 @@ impl ServiceIo for SystemIo {
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| std::io::Error::other("empty command"))?;
-        let output = std::process::Command::new(program).args(args).output()?;
+        let output = cognia_core::process_probe::background_command(program)
+            .args(args)
+            .output()?;
         Ok(CommandOutcome {
             success: output.status.success(),
             exit_code: output.status.code(),

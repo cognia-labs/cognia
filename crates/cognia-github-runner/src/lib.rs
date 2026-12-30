@@ -2,6 +2,7 @@
 //! The local ledger is written before dispatch and retained after uncertain outcomes.
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use cognia_core::process_probe::background_command;
 use p256::{
     elliptic_curve::{sec1::ToSec1Point, Generate},
     SecretKey,
@@ -309,7 +310,7 @@ impl Github for Gh {
         if args.first().is_some_and(|arg| arg == "api") {
             args.splice(1..1, ["--hostname".into(), "github.com".into()]);
         }
-        let mut child = Command::new("gh")
+        let mut child = Command::from(background_command("gh"))
             .args(args)
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_HOST", "github.com")

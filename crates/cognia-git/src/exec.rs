@@ -11,6 +11,7 @@
 //! SSH agent resolve), but forces non-interactive mode so a missing credential
 //! fails fast instead of hanging the app on a hidden prompt.
 
+use cognia_core::process_probe::background_command;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -36,7 +37,7 @@ pub fn redact(text: &str) -> String {
 /// environment. Never calls `.env_clear()` — the ambient credential manager,
 /// SSH agent, `HOME`/`USERPROFILE`, `PATH`, and `GIT_*` all pass through.
 fn base_command(cwd: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(background_command("git"));
     cmd.current_dir(cwd)
         // Fail fast instead of blocking on a hidden credential prompt.
         .env("GIT_TERMINAL_PROMPT", "0")

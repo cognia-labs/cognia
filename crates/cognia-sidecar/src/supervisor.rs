@@ -59,11 +59,7 @@ fn parse_node_major(version_output: &str) -> Option<u32> {
 }
 
 fn background_command(program: &Path) -> Command {
-    #[allow(unused_mut)]
-    let mut command = Command::new(program);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    command
+    Command::from(cognia_core::process_probe::background_command(program))
 }
 
 fn node_resource_path(path: &Path) -> PathBuf {

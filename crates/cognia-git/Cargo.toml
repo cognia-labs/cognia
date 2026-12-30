@@ -25,6 +25,7 @@ default = []
 tauri-host = ["dep:tauri"]
 
 [dependencies]
+cognia-core = { path = "../cognia-core" }
 # Span instrumentation (ADR-0067 Phase 1) — replaces the old `crate::perf::guard`.
 cognia-instrument = { path = "../cognia-instrument" }
 # ADR-0176. The shared bare-mirror object cache. A leaf, like cognia-instrument:

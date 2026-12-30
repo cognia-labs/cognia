@@ -11,6 +11,7 @@
 //! wrote inside the machine. A cloud machine that forgets itself on every stop
 //! is not a machine. Removal is therefore explicit, via `docker_remove`.
 
+use cognia_core::process_probe::background_command;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -311,7 +312,7 @@ pub fn create_args(spec: &SpawnSpec) -> Vec<String> {
 /// Run a `docker` subcommand, failing on a non-zero exit. Returns trimmed stdout.
 async fn docker(args: &[&str], what: &str) -> Result<String> {
     let (status, stdout, stderr) =
-        execution::control(Command::new("docker").args(args), what).await?;
+        execution::control(Command::from(background_command("docker")).args(args), what).await?;
     if !status.success() {
         return Err(backend_err(format!(
             "{what} failed: {}",
@@ -427,7 +428,13 @@ fn package_index_args(name: &str) -> Vec<String> {
 /// first when it is missing. Like the base, the context is embedded.
 async fn build_selkies_image(executable: &std::ffi::OsStr) -> Result<()> {
     let (status, _, stderr) = execution::control(
-        Command::new(executable).args(["image", "inspect", "--format", "{{.Id}}", BUILTIN_DESKTOP_IMAGE]),
+        Command::from(background_command(executable)).args([
+            "image",
+            "inspect",
+            "--format",
+            "{{.Id}}",
+            BUILTIN_DESKTOP_IMAGE,
+        ]),
         "resolve built-in desktop image",
     )
     .await?;
@@ -442,7 +449,7 @@ async fn build_selkies_image(executable: &std::ffi::OsStr) -> Result<()> {
     }
     let context = selkies_image_context()?;
     let (status, stdout, stderr) = execution::control_with_timeout(
-        Command::new(executable)
+        Command::from(background_command(executable))
             .args([
                 "build",
                 "--progress",
@@ -472,7 +479,7 @@ async fn build_builtin_image(executable: &std::ffi::OsStr) -> Result<()> {
     // writable server script or user-supplied Dockerfile participates.
     let context = builtin_image_context()?;
     let (status, stdout, stderr) = execution::control_with_timeout(
-        Command::new(executable)
+        Command::from(background_command(executable))
             .args([
                 "build",
                 "--progress",
@@ -526,7 +533,7 @@ async fn pinned_spec_with(spec: &SpawnSpec, executable: &std::ffi::OsStr) -> Res
         requested_image,
     ];
     let (mut status, mut stdout, mut stderr) = execution::control(
-        Command::new(executable).args(inspect_args),
+        Command::from(background_command(executable)).args(inspect_args),
         "resolve desktop image",
     )
     .await?;
@@ -540,7 +547,7 @@ async fn pinned_spec_with(spec: &SpawnSpec, executable: &std::ffi::OsStr) -> Res
             build_selkies_image(executable).await?;
         } else {
             let (pull_status, _, pull_stderr) = execution::control_with_timeout(
-                Command::new(executable).args(["pull", requested_image]),
+                Command::from(background_command(executable)).args(["pull", requested_image]),
                 "pull configured desktop image",
                 Duration::from_secs(600),
             )
@@ -553,7 +560,7 @@ async fn pinned_spec_with(spec: &SpawnSpec, executable: &std::ffi::OsStr) -> Res
             }
         }
         (status, stdout, stderr) = execution::control(
-            Command::new(executable).args(inspect_args),
+            Command::from(background_command(executable)).args(inspect_args),
             "resolve provisioned desktop image",
         )
         .await?;
@@ -808,7 +815,7 @@ pub async fn docker_run(spec: &SpawnSpec) -> Result<String> {
 
 async fn create_with_private_token(args: &[&str], what: &str, stream: bool) -> Result<String> {
     let token = hex::encode(rand::random::<[u8; 32]>());
-    let mut command = Command::new("docker");
+    let mut command = Command::from(background_command("docker"));
     command.args(args).env(AUTH_TOKEN_ENV, token);
     if stream {
         command.env(STREAM_TOKEN_ENV, hex::encode(rand::random::<[u8; 32]>()));
@@ -830,7 +837,12 @@ async fn create_with_private_token(args: &[&str], what: &str, stream: bool) -> R
 /// be serialized into renderer connection state or included in diagnostics.
 pub async fn docker_auth_token(container: &str) -> Result<String> {
     let (status, stdout, _) = execution::control(
-        Command::new("docker").args(["inspect", "--format", "{{json .Config.Env}}", container]),
+        Command::from(background_command("docker")).args([
+            "inspect",
+            "--format",
+            "{{json .Config.Env}}",
+            container,
+        ]),
         "read private desktop credential",
     )
     .await?;
@@ -886,7 +898,7 @@ impl std::fmt::Debug for StreamEndpoint {
 /// The stream of a running container, or `None` when its image has no Selkies.
 pub async fn docker_stream_endpoint(container: &str) -> Result<Option<StreamEndpoint>> {
     let (status, stdout, _) = execution::control(
-        Command::new("docker").args([
+        Command::from(background_command("docker")).args([
             "inspect",
             "--format",
             "{{with .Config.Labels}}{{with index . \"cognia.cua.selkies\"}}{{.}}{{end}}|{{with index . \"cognia.cua.selkies.health\"}}{{.}}{{end}}{{end}}\n{{json .Config.Env}}",
@@ -998,7 +1010,12 @@ fn parse_port(s: &str) -> Option<u16> {
 /// because treating those as "absent" would silently create a second machine.
 pub async fn docker_inspect(name_or_id: &str) -> Result<Option<ContainerState>> {
     let (status, stdout, stderr) = execution::control(
-        Command::new("docker").args(["inspect", "--format", INSPECT_FORMAT, name_or_id]),
+        Command::from(background_command("docker")).args([
+            "inspect",
+            "--format",
+            INSPECT_FORMAT,
+            name_or_id,
+        ]),
         "docker inspect",
     )
     .await?;
@@ -1312,7 +1329,7 @@ pub(super) async fn supervised_exec_with_limits(
     let bootstrap_env = BTreeMap::from([(AUTH_TOKEN_ENV.to_owned(), String::new())]);
     let args = exec_args(container, &wrapper, cwd, &bootstrap_env, true, exec_user);
     execution::supervised_with_limits(
-        Command::new("docker").args(&args),
+        Command::from(background_command("docker")).args(&args),
         argv,
         stdin,
         timeout,

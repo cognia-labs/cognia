@@ -709,7 +709,7 @@ fn validate_node_runtime(path: PathBuf) -> Result<PathBuf> {
             "bundled Node executable must be a non-symlink regular file".into(),
         ));
     }
-    let output = std::process::Command::new(&path)
+    let output = cognia_core::process_probe::background_command(&path)
         .arg("--version")
         .output()
         .map_err(PluginError::Io)?;
@@ -1183,17 +1183,18 @@ fn spawn_reserved_node_process(
             ));
         }
     };
-    let spawned = tokio::process::Command::new(command)
-        .args(argv)
-        .current_dir(root)
-        .env_clear()
-        .env("COGNIA_PLUGIN_ID", plugin_id)
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
+    let spawned =
+        tokio::process::Command::from(cognia_core::process_probe::background_command(command))
+            .args(argv)
+            .current_dir(root)
+            .env_clear()
+            .env("COGNIA_PLUGIN_ID", plugin_id)
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn();
     let child = match spawned {
         Ok(child) => child,
         Err(error) => {
