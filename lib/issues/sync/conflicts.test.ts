@@ -3,10 +3,18 @@
  */
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createIssueCycle } from "@/lib/db/issue-cycles"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssue, getIssue, updateIssue } from "@/lib/db/issues"
 import { appendIssueEvent, listIssueEvents } from "@/lib/db/issue-events"
-import { syncActorFor, type IssueActor } from "@cognia/plugin-contract/types/issues/index"
+import {
+  ISSUE_SYNC_FIELDS,
+  syncActorFor,
+  type Issue,
+  type IssueActor,
+  type IssueSyncField,
+} from "@cognia/plugin-contract/types/issues/index"
+import { getDb } from "@/lib/db/schema"
 import { listWorkspaceSyncConflicts, resolveSyncConflict } from "./conflicts"
 
 /** One issue's open conflicts, through the workspace read the panel uses. */
@@ -97,6 +105,86 @@ describe("resolveSyncConflict", () => {
     expect(rename.payload).toMatchObject({ to: "Remote", by: HUMAN })
     expect(events.some((e) => e.kind === "synced_in")).toBe(false)
     expect(await listOpenSyncConflicts(issue.id)).toEqual([])
+  })
+
+  /** What each field holds, what the other side has, and how the issue shows the latter. */
+  const SIDES: Record<
+    IssueSyncField,
+    (cycleId: string) => { local: unknown; remote: unknown; shows: Partial<Issue> }
+  > = {
+    title: () => ({ local: "Local", remote: "Remote", shows: { title: "Remote" } }),
+    description: () => ({ local: "Ours", remote: "Theirs", shows: { description: "Theirs" } }),
+    status: () => ({ local: "todo", remote: "in_review", shows: { status: "in_review" } }),
+    priority: () => ({ local: "low", remote: "urgent", shows: { priority: "urgent" } }),
+    assignee: () => {
+      const octocat: IssueActor = { kind: "human", id: "github:octocat", label: "octocat" }
+      return { local: null, remote: octocat, shows: { assignee: octocat } }
+    },
+    labels: () => ({
+      local: [],
+      remote: ["bug"],
+      shows: { labelIds: [expect.any(String) as unknown as string] },
+    }),
+    dueDate: () => ({
+      local: null,
+      remote: 1_800_000_000_000,
+      shows: { dueDate: 1_800_000_000_000 },
+    }),
+    estimate: () => ({ local: null, remote: 3, shows: { estimate: 3 } }),
+    cycle: (cycleId) => ({ local: null, remote: { cycleId, name: "M1" }, shows: { cycleId } }),
+  }
+
+  it.each(ISSUE_SYNC_FIELDS)("writes the losing %s and closes the conflict", async (field) => {
+    const container = await createIssueProject({ projectId: "w1", name: "Mercury", key: "MERC" })
+    const cycle = await createIssueCycle({
+      projectId: "w1",
+      issueProjectId: container.id,
+      kind: "milestone",
+      name: "M1",
+    })
+    const issue = await createIssue({
+      projectId: "w1",
+      issueProjectId: container.id,
+      title: "Local",
+      description: "Ours",
+      status: "todo",
+      priority: "low",
+      createdBy: HUMAN,
+    })
+    const { local, remote, shows } = SIDES[field](cycle.id)
+    await appendIssueEvent({
+      issueId: issue.id,
+      payload: {
+        kind: "sync_conflict",
+        provider: "github",
+        field,
+        winner: "local",
+        localValue: local,
+        remoteValue: remote,
+        by: syncActorFor("github"),
+      },
+    })
+    const [conflict] = await listOpenSyncConflicts(issue.id)
+    expect(await resolveSyncConflict(conflict!, "remote", HUMAN)).toEqual({ status: "resolved" })
+    expect(await getIssue(issue.id)).toMatchObject(shows)
+    expect(await listOpenSyncConflicts(issue.id)).toEqual([])
+  })
+
+  it("writes neither the value nor the answer when one of them fails", async () => {
+    const { issue } = await issueWithConflict()
+    const [conflict] = await listOpenSyncConflicts(issue.id)
+    const events = getDb().issueEvents
+    const failing = (_key: unknown, row: { kind: string }) => {
+      if (row.kind === "sync_conflict_resolved") throw new Error("disk full")
+    }
+    events.hook("creating", failing)
+    try {
+      await expect(resolveSyncConflict(conflict, "remote", HUMAN)).rejects.toThrow("disk full")
+    } finally {
+      events.hook("creating").unsubscribe(failing)
+    }
+    expect((await getIssue(issue.id))!.title).toBe("Local")
+    expect(await listOpenSyncConflicts(issue.id)).toHaveLength(1)
   })
 
   it("keeps the conflict open and says why when the board refuses the kept value", async () => {

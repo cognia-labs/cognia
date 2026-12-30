@@ -16,6 +16,7 @@
  */
 
 import { getDb } from "@/lib/db/schema"
+import { acceptanceScopeTables } from "@/lib/db/issue-acceptance-scope"
 import { appendIssueEvent } from "@/lib/db/issue-events"
 import { moveIssue, setIssueAssignee, setIssueCycle, touchIssueExternalRef } from "@/lib/db/issues"
 import type {
@@ -264,7 +265,8 @@ export async function resolveSyncConflict(
   const db = getDb()
   return db.transaction(
     "rw",
-    [db.issues, db.issueEvents, db.issueRuns, db.issueCycles, db.labels],
+    // Writing a kept value can also void an acceptance, inside this transaction.
+    [...acceptanceScopeTables(db), db.issueCycles, db.labels],
     async (): Promise<SyncConflictResolution> => {
       const event = await db.issueEvents.get(conflict.eventId)
       const open = event ? toOpenConflict(event) : null

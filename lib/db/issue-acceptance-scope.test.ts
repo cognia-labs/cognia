@@ -15,6 +15,7 @@ import { acceptDelegation } from "@/lib/execution/delegation"
 import { listDeliveryDecisions, requestDeliveryDecision } from "@/lib/execution/delivery-decision"
 import { executeRunControlCommand } from "@/lib/execution/run-control"
 import { createDeliveryReceipt } from "@/lib/issues/deliverables"
+import { listWorkspaceSyncConflicts, resolveSyncConflict } from "@/lib/issues/sync/conflicts"
 import type { DeliveryDecisionAnswer } from "@cognia/plugin-contract/types/execution/run"
 import type { IssueActor } from "@cognia/plugin-contract/types/issues/index"
 
@@ -24,7 +25,7 @@ import {
   getExecutionRun,
 } from "./execution-runs"
 import { bindAcceptanceScope, findIssueOfRoot, voidAcceptance } from "./issue-acceptance-scope"
-import { listIssueEvents } from "./issue-events"
+import { appendIssueEvent, listIssueEvents } from "./issue-events"
 import { createIssueProject } from "./issue-projects"
 import {
   acceptIssueDeliverable,
@@ -167,6 +168,32 @@ describe("a new opinion on approved work", () => {
     // A requester still holding the first decision's id is answered by the new one.
     expect((await standing(first.id))?.id).toBe(renewed.id)
     expect((await standing())?.id).toBe(renewed.id)
+  })
+
+  it("voids the approval when a person answers a sync conflict with another title", async () => {
+    const first = await ask()
+    await answer(first.id)
+    await appendIssueEvent({
+      issueId,
+      payload: {
+        kind: "sync_conflict",
+        provider: "github",
+        field: "title",
+        winner: "local",
+        localValue: "Export",
+        remoteValue: "Export, also offline",
+        by: SYNC,
+      },
+    })
+    const [conflict] = await listWorkspaceSyncConflicts("w1")
+    expect(await resolveSyncConflict(conflict!, "remote", HUMAN)).toEqual({ status: "resolved" })
+
+    expect(await standing()).toBeUndefined()
+    expect((await getIssue(issueId))?.acceptanceScope).toMatchObject({
+      revision: 1,
+      source: "requirement",
+    })
+    expect(await pendingRows()).toHaveLength(1)
   })
 
   it("asks once however many opinions follow, and refuses the card shown before each", async () => {
