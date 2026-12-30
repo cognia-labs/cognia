@@ -312,8 +312,8 @@ fn logon_task_exists(io: &dyn ServiceIo) -> Result<bool, String> {
 fn register_logon_task(io: &dyn ServiceIo, binary: &Path, endpoint: &str) -> Result<(), String> {
     let command = format!(
         "{} desktop-host --endpoint {}",
-        quote_service_arg(&binary.to_string_lossy()),
-        quote_service_arg(endpoint)
+        quote_windows_arg(&binary.to_string_lossy()),
+        quote_windows_arg(endpoint)
     );
     schtasks(
         io,
@@ -339,9 +339,19 @@ fn unregister_logon_task(io: &dyn ServiceIo) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", windows, test))]
+/// For a desktop entry's `Exec`, where a backslash always escapes.
+#[cfg(any(target_os = "linux", test))]
 fn quote_service_arg(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// For a Windows command line, where a backslash escapes only before a quote.
+/// Neither a path nor a pipe name can contain a quote, so only backslashes
+/// before the closing one are doubled.
+#[cfg(any(windows, test))]
+fn quote_windows_arg(value: &str) -> String {
+    let trailing = value.len() - value.trim_end_matches('\\').len();
+    format!("\"{value}{}\"", "\\".repeat(trailing))
 }
 
 #[cfg(test)]
@@ -556,6 +566,25 @@ mod tests {
         let error = unregister_logon_task(&io).unwrap_err();
         assert!(error.contains("Access is denied"), "{error}");
         assert!(register_logon_task(&io, Path::new(BINARY), ENDPOINT).is_err());
+    }
+
+    #[test]
+    fn the_logon_task_runs_the_program_and_the_pipe_as_they_are_written() {
+        let io = FakeIo::new(|_| (true, String::new()));
+        register_logon_task(
+            &io,
+            Path::new(r"C:\Users\李 雷\AppData\Local\Cognia\cognia-server.exe"),
+            r"\\.\pipe\cognia-terminal-host-0123",
+        )
+        .unwrap();
+        let commands = io.commands();
+        assert!(
+            commands[0].contains(
+                r#"/TR "C:\Users\李 雷\AppData\Local\Cognia\cognia-server.exe" desktop-host --endpoint "\\.\pipe\cognia-terminal-host-0123" /F"#
+            ),
+            "{commands:?}"
+        );
+        assert_eq!(quote_windows_arg(r"C:\dir\"), r#""C:\dir\\""#);
     }
 
     #[test]
