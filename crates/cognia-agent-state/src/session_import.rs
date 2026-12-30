@@ -264,7 +264,8 @@ pub fn session_history_fs(
             for entry in std::fs::read_dir(resolved)
                 .map_err(|error| format!("read history directory: {error}"))?
             {
-                let Ok(entry) = entry else { continue };
+                // A listing that lost an entry reads as that session being gone.
+                let entry = entry.map_err(|error| format!("read history directory: {error}"))?;
                 if let Some(entry) = history_dir_entry(entry.file_name(), entry.file_type().ok()) {
                     entries.push(entry);
                 }
@@ -1118,21 +1119,32 @@ pub fn read_opencode_sessions(home: String) -> Result<Vec<Value>, String> {
         .map_err(|error| format!("opencode db read failed at {}: {error}", path.display()))
 }
 
-fn find_named_files(root: &Path, name: &str, max_depth: usize, out: &mut Vec<PathBuf>) {
-    if max_depth == 0 || !root.exists() {
-        return;
+/// Every `name` below `root`. A directory that is there and cannot be read is an
+/// error, like a database that cannot be opened: the sessions in it are not gone.
+fn find_named_files(
+    root: &Path,
+    name: &str,
+    max_depth: usize,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    if max_depth == 0 {
+        return Ok(());
     }
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
+    let failed = |error: std::io::Error| format!("read {}: {error}", root.display());
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(failed(error)),
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for entry in entries {
+        let path = entry.map_err(failed)?.path();
         if path.is_file() && path.file_name().and_then(|value| value.to_str()) == Some(name) {
             out.push(path);
         } else if path.is_dir() {
-            find_named_files(&path, name, max_depth - 1, out);
+            find_named_files(&path, name, max_depth - 1, out)?;
         }
     }
+    Ok(())
 }
 
 fn json_string(value: &Value) -> Option<Value> {
@@ -1225,7 +1237,7 @@ fn read_cursor_sessions(home: &str) -> Result<Vec<Value>, String> {
     ];
     let mut databases = Vec::new();
     for root in roots {
-        find_named_files(&root, "state.vscdb", 4, &mut databases);
+        find_named_files(&root, "state.vscdb", 4, &mut databases)?;
     }
     let mut out = Vec::new();
     for path in databases {
@@ -1414,7 +1426,7 @@ fn read_cline_sessions(home: &str) -> Result<Vec<Value>, String> {
     ];
     let mut databases = Vec::new();
     for root in roots {
-        find_named_files(&root, "sessions.db", 5, &mut databases);
+        find_named_files(&root, "sessions.db", 5, &mut databases)?;
     }
     let mut out = Vec::new();
     for path in databases {
@@ -1773,6 +1785,31 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("regular file"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_store_directory_is_an_error_not_an_empty_history() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TestRoot::new("locked-store");
+        let locked = root.0.join(".cline/data");
+        std::fs::create_dir_all(&locked).unwrap();
+        let home = root.0.to_string_lossy().into_owned();
+        assert!(read_external_agent_sessions("cline".into(), home.clone())
+            .unwrap()
+            .is_empty());
+
+        let set_mode = |mode| {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set_mode(0o000);
+        // Permission bits do not bind root, which some containers test as.
+        let denied = std::fs::read_dir(&locked).is_err();
+        let listed = read_external_agent_sessions("cline".into(), home);
+        set_mode(0o700);
+        if denied {
+            assert!(listed.unwrap_err().contains(".cline/data"));
+        }
     }
 
     struct TestRoot(PathBuf);

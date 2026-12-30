@@ -220,6 +220,7 @@ const SESSION_FIELDS = {
   importSourceVersion: "local",
   importSourceRevision: "local",
   importGraphRootId: "local",
+  importLocator: "local",
   importTombstonedAt: "local",
   importOwnership: "local",
   importRuntimeBinding: "local",

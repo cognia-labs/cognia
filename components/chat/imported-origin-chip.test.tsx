@@ -8,16 +8,11 @@ import type { ChatSession } from "@cognia/agent-config-types"
 
 const acknowledge = jest.fn(async (_id: string) => {})
 const resumeNative = jest.fn()
-const chooseChoices = jest.fn(async (_id: string, _patch: unknown) => undefined)
 jest.mock("@/lib/db/sessions", () => ({
   acknowledgeImportDivergence: (id: string) => acknowledge(id),
 }))
 jest.mock("@/lib/session-import/native-resume", () => ({
   resumeImportedSessionNative: (...args: unknown[]) => resumeNative(...args),
-}))
-jest.mock("@/lib/agent/session-runtime-choice", () => ({
-  chooseSessionChoices: (id: string, patch: unknown) => chooseChoices(id, patch),
-  sessionComposition: () => ({ presetId: "standard" }),
 }))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("next-intl", () => ({
@@ -49,7 +44,6 @@ function session(over: Partial<ChatSession> = {}): ChatSession {
 beforeEach(() => {
   acknowledge.mockClear()
   resumeNative.mockReset()
-  chooseChoices.mockClear()
   toastSuccess.mockClear()
   toastError.mockClear()
 })
@@ -139,7 +133,7 @@ describe("ImportedOriginChip", () => {
     expect(acknowledge).toHaveBeenCalledWith("import:claude-code:abc")
   })
 
-  it("verifies native resume before selecting the external runtime", async () => {
+  it("says the next turn runs on the agent once the resume was committed", async () => {
     resumeNative.mockResolvedValue({ ok: true, agentId: "agent-1", nativeSessionId: "native-1" })
     const imported = session({
       importOwnership: "source-mirror",
@@ -148,19 +142,25 @@ describe("ImportedOriginChip", () => {
     render(<ImportedOriginChip session={imported} />)
     fireEvent.click(screen.getByTestId("imported-native-resume"))
     await waitFor(() => expect(resumeNative).toHaveBeenCalledWith(imported))
-    // One row write picks the lane AND records the verified resume, so the
-    // chip can no longer leave the composer on an external lane with nothing
-    // selected, or a marker without its lane.
-    await waitFor(() =>
-      expect(chooseChoices).toHaveBeenCalledWith(imported.id, {
-        runtimeRef: { kind: "external", agentId: "agent-1" },
-        composition: {
-          presetId: "standard",
-          verifiedNativeResume: true,
-          verifiedNativeResumeAgentId: "agent-1",
-        },
-      })
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("chat.imported.resumeReady"))
+  })
+
+  it("keeps the resume at hand when the conversation is being handed off (EA47)", async () => {
+    resumeNative.mockResolvedValue({ ok: false, code: "session-locked" })
+    render(
+      <ImportedOriginChip
+        session={session({
+          importOwnership: "source-mirror",
+          importRuntimeBinding: { nativeSessionId: "native-1", presetId: "claude-code" },
+        })}
+      />
     )
+    fireEvent.click(screen.getByTestId("imported-native-resume"))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("chat.imported.resumeErrors.session-locked", {})
+    )
+    expect(toastSuccess).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByTestId("imported-native-resume")).toBeEnabled())
   })
 
   it("keeps the current runtime when native resume verification fails", async () => {
@@ -174,7 +174,7 @@ describe("ImportedOriginChip", () => {
     )
     fireEvent.click(screen.getByTestId("imported-native-resume"))
     await waitFor(() => expect(toastError).toHaveBeenCalled())
-    expect(chooseChoices).not.toHaveBeenCalled()
+    expect(toastSuccess).not.toHaveBeenCalled()
   })
 
   it("lets the user choose among several connected agents instead of failing", async () => {
@@ -202,12 +202,7 @@ describe("ImportedOriginChip", () => {
     await waitFor(() =>
       expect(resumeNative).toHaveBeenLastCalledWith(imported, {}, { agentId: "agent-2" })
     )
-    await waitFor(() =>
-      expect(chooseChoices).toHaveBeenCalledWith(
-        imported.id,
-        expect.objectContaining({ runtimeRef: { kind: "external", agentId: "agent-2" } })
-      )
-    )
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalled())
   })
 
   it("explains an offline bound configuration, then lets the user choose another", async () => {

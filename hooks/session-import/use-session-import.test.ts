@@ -1,7 +1,7 @@
 import { renderHook, act, waitFor } from "@testing-library/react"
 import { useSessionImport, summaryKey } from "./use-session-import"
 import { listSessionsForSource, parseSessions } from "@/lib/session-import"
-import type { SessionScanInput, SessionSummary } from "@/lib/session-import"
+import type { scanAllSources, SessionScanInput, SessionSummary } from "@/lib/session-import"
 
 const input: SessionScanInput = {
   fs: {
@@ -26,7 +26,11 @@ function summary(id: string): SessionSummary {
 function deps(over: Parameters<typeof useSessionImport>[0] = {}) {
   return {
     resolveScanInput: jest.fn(async () => input),
-    scanAllSources: jest.fn(async () => ({ summaries: [summary("a"), summary("b")], errors: [] })),
+    scanAllSources: jest.fn(async () => ({
+      summaries: [summary("a"), summary("b")],
+      errors: [],
+      listings: new Map(),
+    })),
     listSessionsForSource: jest.fn(async () => [summary("a")]),
     importSessions: jest.fn(async () => ({
       lossBySource: {},
@@ -191,6 +195,7 @@ describe("useSessionImport", () => {
       scanAllSources: jest.fn(async () => ({
         summaries: [summary("a")],
         errors: [{ sourceId: "opencode", message: "db locked" }],
+        listings: new Map(),
       })),
     })
     const { result } = renderHook(() => useSessionImport(d))
@@ -412,7 +417,7 @@ it("retries only failed refs after a partial import and retries all refs after a
 })
 
 it("ignores stale async scan and import resolutions after reset() (A12)", async () => {
-  let resolveScan!: (v: { summaries: SessionSummary[]; errors: never[] }) => void
+  let resolveScan!: (v: Awaited<ReturnType<typeof scanAllSources>>) => void
   const d = deps({
     scanAllSources: jest.fn(
       () =>
@@ -435,7 +440,7 @@ it("ignores stale async scan and import resolutions after reset() (A12)", async 
   expect(result.current.state).toEqual({ status: "idle" })
 
   await act(async () => {
-    resolveScan({ summaries: [summary("stale")], errors: [] })
+    resolveScan({ summaries: [summary("stale")], errors: [], listings: new Map() })
     await scanPromise
   })
   expect(result.current.state).toEqual({ status: "idle" })

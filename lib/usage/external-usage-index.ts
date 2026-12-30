@@ -22,12 +22,12 @@ import {
 import { activeDatabaseName, getDb } from "@/lib/db/schema"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import { commitUsageRows, UsageLedgerDatabaseChangedError } from "@/lib/usage/usage-ledger"
+import { listSource, type SourceListing } from "@/lib/session-import"
 import { getSessionSources } from "@/lib/session-import/registry"
 import { scanSourceUsage } from "@/lib/session-import/usage-scan"
 import type {
   AgentSessionSourceAdapter,
   SessionScanInput,
-  SessionSummary,
   UsageScanQuery,
 } from "@/lib/session-import/types"
 
@@ -185,10 +185,10 @@ export async function scanOneSource(
 
   // One listing per refresh, so every batch below walks the same snapshot.
   // A source with its own `scanUsage` lists for itself.
-  let listing: SessionSummary[] | undefined
+  let listing: SourceListing | undefined
   if (!adapter.scanUsage) {
     try {
-      listing = await adapter.listSessions(input)
+      listing = await listSource(adapter, input)
     } catch {
       listing = undefined
     }
@@ -229,7 +229,7 @@ export async function scanOneSource(
       input,
       { ...opts.query, signal: opts.signal ?? opts.query?.signal },
       cursor,
-      listing
+      listing?.summaries
     )
     rows.push(...batch.rows)
     for (const id of batch.parsedSessionIds) parsedSessions.add(id)
@@ -255,7 +255,8 @@ export async function scanOneSource(
   // Which held sessions are gone upstream. The generic driver knows from this
   // refresh's listing; a source with its own scan only from a run that read
   // it whole without a failure. An empty listing while rows are held proves
-  // nothing (an unmounted home, a root not yet created) and retires nothing.
+  // nothing (an unmounted home, a root not yet created) and retires nothing,
+  // and neither does one that could not read a file the session may be in.
   const heldSessions = new Set(
     (await rowsForSource(adapter.id)).flatMap((row) =>
       row.sourceSessionId ? [row.sourceSessionId] : []
@@ -263,8 +264,10 @@ export async function scanOneSource(
   )
   let seen: Set<string> | null = null
   if (listing) {
-    if (listing.length > 0 || heldSessions.size === 0) {
-      seen = new Set(listing.map((summary) => summary.ref.originalSessionId))
+    if (listing.summaries.length > 0 || heldSessions.size === 0) {
+      if (listing.complete) {
+        seen = new Set(listing.summaries.map((summary) => summary.ref.originalSessionId))
+      }
     } else {
       degradedReason = degradedReason ?? "root-missing"
     }

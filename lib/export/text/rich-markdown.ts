@@ -199,8 +199,9 @@ export function exportToRichJSON(data: RichJsonExportData): string {
     includeTokens = true,
     anonymous = false,
   } = data
-  // The Host binding names this device's Host registry; it never leaves it.
-  const { hostBinding: _hostBinding, ...sessionRest } = fullSession
+  // The Host binding names this device's Host registry, and the import locator
+  // a path on its disk; neither leaves it.
+  const { hostBinding: _hostBinding, importLocator: _importLocator, ...sessionRest } = fullSession
   let sessionPayload: Record<string, unknown>
   if (anonymous) {
     sessionPayload = {

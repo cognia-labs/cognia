@@ -20,7 +20,8 @@ import {
   readPiSession,
   summarizePiSession,
 } from "@cognia/agent-pi/history"
-import { joinPath } from "@/lib/agents/instructions/paths"
+import type { VendorRoots } from "@/lib/agent-roots"
+import { isDescendant, joinPath, stripTrailingSep } from "@/lib/agents/instructions/paths"
 import { findPickedFile, scanFileSummaries } from "../scan"
 import { buildImportedSessionGraph } from "../graph"
 import { historyMessagesToStored, historySummaryToSessionSummary } from "../history-to-stored"
@@ -29,6 +30,7 @@ import type {
   AgentSessionSourceAdapter,
   PickedSessionFile,
   SessionDetectVerdict,
+  SessionFs,
   SessionRef,
   SessionScanInput,
   SessionSummary,
@@ -161,6 +163,43 @@ export function parsePiSession(ref: SessionRef, content: string): ImportedConver
   return piConversation(ref, content).conversation
 }
 
+/** Pi's user settings, or "" when its agent directory cannot be located. */
+export function piSettingsPath(home: string, roots?: VendorRoots): string {
+  const agentDir = roots?.piAgentDir || (home ? joinPath(home, ".pi/agent") : "")
+  return agentDir ? joinPath(agentDir, "settings.json") : ""
+}
+
+/**
+ * The absolute or home-relative `sessionDir` in Pi's user settings, if any.
+ *
+ * The desktop lets the scan read that directory only when it finds the same one
+ * itself (`configured_session_dir` in `crates/cognia-agents/src/pi_sessions.rs`),
+ * so both sides accept the same values: a directory that is refused there would
+ * read as one that is always locked.
+ */
+export async function readPiConfiguredSessionDir(
+  fs: SessionFs,
+  home: string,
+  roots?: VendorRoots
+): Promise<string | undefined> {
+  const path = piSettingsPath(home, roots)
+  if (!path) return undefined
+  let configured: unknown
+  try {
+    configured = JSON.parse((await fs.readTextFile(path)).replace(/^\uFEFF/, ""))?.sessionDir
+  } catch {
+    // Missing or unparseable settings leave Pi's default directory.
+    return undefined
+  }
+  const raw = typeof configured === "string" ? configured.trim() : ""
+  const fromHome = /^~(?:[\\/]|$)/.test(raw)
+  if (fromHome && !home) return undefined
+  const dir = fromHome ? joinPath(home, raw.slice(2)) : raw
+  const absolute = /^(?:[\\/]|[A-Za-z]:[\\/])/.test(dir)
+  if (!absolute || dir.split(/[\\/]/).includes("..")) return undefined
+  return home && isDescendant(dir, home) ? undefined : stripTrailingSep(dir)
+}
+
 export const piSessionSource: AgentSessionSourceAdapter = {
   id: PI_SOURCE_ID,
   displayName: "Pi",
@@ -175,7 +214,10 @@ export const piSessionSource: AgentSessionSourceAdapter = {
     // Rust where the environment is actually visible. The home-relative
     // fallback is only for web mode / tests, which have no IPC.
     const sessions = roots?.piSessionDir || (home ? joinPath(home, ".pi/agent/sessions") : "")
-    return sessions ? [sessions] : []
+    const configured = roots?.piConfiguredSessionDir
+    if (!configured || (sessions && isDescendant(sessions, configured)))
+      return sessions ? [sessions] : []
+    return sessions && !isDescendant(configured, sessions) ? [configured, sessions] : [configured]
   },
 
   detect(files: PickedSessionFile[]): SessionDetectVerdict {
@@ -183,40 +225,12 @@ export const piSessionSource: AgentSessionSourceAdapter = {
   },
 
   async listSessions(input: SessionScanInput): Promise<SessionSummary[]> {
-    const roots = [...this.scanRoots(input.home, input.roots)]
-    // Also honor `<piAgentDir>/settings.json` `sessionDir` when configured as
-    // an absolute or home-relative (`~`) path, matching Pi 1.10.0 precedence.
-    const agentDir =
-      input.roots?.piAgentDir || (input.home ? joinPath(input.home, ".pi/agent") : "")
-    if (agentDir) {
-      try {
-        const raw = await input.fs.readTextFile(joinPath(agentDir, "settings.json"))
-        const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as { sessionDir?: unknown }
-        const configured = typeof parsed?.sessionDir === "string" ? parsed.sessionDir.trim() : ""
-        if (configured) {
-          const expanded =
-            configured === "~"
-              ? input.home
-              : configured.startsWith("~/") || configured.startsWith("~\\")
-                ? input.home
-                  ? joinPath(input.home, configured.slice(2))
-                  : ""
-                : configured
-          if (
-            expanded &&
-            (expanded.startsWith("/") ||
-              expanded.startsWith("\\\\") ||
-              /^[A-Za-z]:[\\/]/.test(expanded)) &&
-            !roots.includes(expanded)
-          ) {
-            roots.unshift(expanded)
-          }
-        }
-      } catch {
-        // Missing or unparseable settings.json falls back to default scan roots.
-      }
-    }
-    return scanFileSummaries(input, roots, (path) => path.endsWith(".jsonl"), summarizePiFile)
+    return scanFileSummaries(
+      input,
+      this.scanRoots(input.home, input.roots),
+      (path) => path.endsWith(".jsonl"),
+      summarizePiFile
+    )
   },
 
   async parseSession(ref: SessionRef, input: SessionScanInput): Promise<ImportedConversation> {

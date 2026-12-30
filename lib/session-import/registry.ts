@@ -13,12 +13,12 @@ import { clineSessionSource } from "./adapters/cline"
 import { copilotCliSessionSource } from "./adapters/copilot-cli"
 import { geminiCliSessionSource } from "./adapters/gemini-cli"
 import { opencodeSessionSource } from "./adapters/opencode"
-import { piSessionSource } from "./adapters/pi"
+import { piSessionSource, piSettingsPath } from "./adapters/pi"
 import { ohMyPiSessionSource } from "./adapters/oh-my-pi"
 import { qwenCodeSessionSource } from "./adapters/qwen-code"
 import { gooseSessionSource } from "./adapters/goose"
 import type { VendorRoots } from "@/lib/agent-roots"
-import { joinPath } from "@/lib/agents/instructions/paths"
+import { dirname, joinPath } from "@/lib/agents/instructions/paths"
 import type { AgentSessionSourceAdapter, PickedSessionFile } from "./types"
 
 /** Static, ordered for auto-detect priority. */
@@ -147,14 +147,16 @@ export function getSourceWatchRoots(
   roots?: VendorRoots
 ): string[] {
   const scanRoots = source.scanRoots(home, roots)
-  // Watch the existing vendor directory so newly created teams/tasks and store
-  // files are observed too; those directories are not themselves transcripts.
+  // Watch the existing vendor directory so newly created teams/tasks, store
+  // files and Pi's settings are observed too; those are not themselves transcripts.
   const vendorRoot =
     source.id === "claude-code"
       ? roots?.claudeConfigDir || (home ? joinPath(home, ".claude") : "")
-      : home && ["cursor", "cline", "copilot-cli"].includes(source.id)
-        ? joinPath(home, source.id === "copilot-cli" ? ".copilot" : `.${source.id}`)
-        : ""
+      : source.id === piSessionSource.id
+        ? dirname(piSettingsPath(home, roots))
+        : home && ["cursor", "cline", "copilot-cli"].includes(source.id)
+          ? joinPath(home, source.id === "copilot-cli" ? ".copilot" : `.${source.id}`)
+          : ""
   if (!vendorRoot) return scanRoots
   const norm = normalizeSep(vendorRoot)
   return [
@@ -181,6 +183,17 @@ export function isSourceWatchAuxiliaryPath(
     const root = normalizeSep(joinPath(base, dir))
     return norm === root || norm.startsWith(`${root}/`)
   })
+}
+
+/** Whether a change of `path` can move the directories a source is read from. */
+export function isSourceRootsSetting(
+  source: AgentSessionSourceAdapter,
+  path: string,
+  home: string,
+  roots?: VendorRoots
+): boolean {
+  const settings = source.id === piSessionSource.id ? piSettingsPath(home, roots) : ""
+  return settings !== "" && normalizeSep(path) === normalizeSep(settings)
 }
 
 /** A broad vendor watch must never turn settings or plugins into transcripts. */

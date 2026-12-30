@@ -187,7 +187,7 @@ async function seedGraph() {
 }
 
 it.each(["v3", "v4"])(
-  "keeps device-local session Host bindings out of %s exports",
+  "keeps session Host bindings and source paths out of %s exports",
   async (format) => {
     await seedGraph()
     const hostBinding = {
@@ -198,11 +198,12 @@ it.each(["v3", "v4"])(
       },
       workspaceRoot: "/host/private-workspace",
     }
-    await getDb().sessions.update("s", { hostBinding })
+    await getDb().sessions.update("s", { hostBinding, importLocator: "/Users/me/a.jsonl" })
     const backup = await exportGraph(format)
-    expect(backup.payload.sessions?.find((session) => session.id === "s")).not.toHaveProperty(
-      "hostBinding"
-    )
+    const exported = backup.payload.sessions?.find((session) => session.id === "s")
+    expect(exported).toBeDefined()
+    expect(exported).not.toHaveProperty("hostBinding")
+    expect(exported).not.toHaveProperty("importLocator")
     expect((await getDb().sessions.get("s"))?.hostBinding).toEqual(hostBinding)
   }
 )

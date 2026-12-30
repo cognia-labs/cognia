@@ -44,6 +44,7 @@ export function portableSessionReferences<T extends ChatSession>(
 ): T {
   const row = { ...session }
   delete row.hostBinding
+  delete row.importLocator
   for (const [field, parent] of [
     ["projectId", "projects"],
     ["folderId", "sessionFolders"],

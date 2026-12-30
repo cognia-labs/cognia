@@ -6,20 +6,28 @@
 // `applyImported` (`applyImportedMerged`), so a session the user already
 // continued in Cognia is never clobbered (its row is frozen and skipped).
 
-import { markMissingImportRoots } from "@/lib/data/import-merge"
+import { isDescendant, pathKey } from "@/lib/agents/instructions/paths"
+import { importedRootSessionIds, markMissingImportRoots } from "@/lib/data/import-merge"
 import { activeDatabaseName, captureDatabaseScope, getDb } from "@/lib/db/schema"
 import {
   detectSourceForPath,
   getSessionSources,
   importSessions,
-  listAllSessions,
-  listSessionsForSource,
+  listSource,
   resolveScanInput,
+  scanAllSources,
+  type SourceListing,
 } from "./index"
 import { importedSessionId } from "./to-parts"
-import type { SessionSummary } from "./types"
+import type {
+  AgentSessionSourceAdapter,
+  SessionRef,
+  SessionScanInput,
+  SessionSummary,
+} from "./types"
 import {
   getSourceWatchRoots,
+  isSourceRootsSetting,
   isSourceWatchAuxiliaryPath,
   isSourceWatchTranscriptPath,
 } from "./registry"
@@ -31,6 +39,8 @@ export interface WatchImportResult {
   messages: number
   failureCount?: number
   cancelled?: boolean
+  /** A source's settings changed: the directories to watch may be others now. */
+  rootsChanged?: boolean
 }
 
 interface WatchImportJob {
@@ -59,13 +69,6 @@ let activeWatchAbort: AbortController | null = null
 let watchGeneration = 0
 
 /**
- * Tracks `(sourceId, locator) -> sessionId` observed on single-file watch
- * imports so a subsequent file deletion can identify the vanished mirror row
- * without guessing from filename alone.
- */
-const observedSingleFileSessionIds = new Map<string, string>()
-
-/**
  * Abort any in-flight watch import and drop all queued watch jobs immediately
  * when Live Sync is stopped.
  */
@@ -83,51 +86,52 @@ export function cancelAllWatchImports(): void {
 /** Drop the per-source watermarks and any queued watch jobs. Tests only. */
 export function __resetWatchWatermarksForTesting(): void {
   watermarks.clear()
-  observedSingleFileSessionIds.clear()
   cancelAllWatchImports()
   // Tests that abandon a drain mid-flight (e.g. an unreleased deferred) must
   // not poison the queue for the next test.
   watchDrainActive = false
 }
 
-const watermarks = new Map<string, Map<string, string>>()
+/**
+ * The revision of each session last imported from a source, and the database
+ * and workspace it went to. Another account or workspace has not received
+ * those sessions, so its imports start over.
+ */
+const watermarks = new Map<string, { target: string; marks: Map<string, string> }>()
 
-function sessionWatermarkKey(summary: SessionSummary): string {
-  return summary.ref.originalSessionId || summary.ref.locator
+function watermarksFor(sourceId: string, projectId?: string): Map<string, string> {
+  const target = JSON.stringify([activeDatabaseName(), projectId])
+  const current = watermarks.get(sourceId)
+  if (current?.target === target) return current.marks
+  const marks = new Map<string, string>()
+  watermarks.set(sourceId, { target, marks })
+  return marks
 }
 
-function sessionWatermarkValue(summary: SessionSummary): string {
-  return (
-    summary.watchRevision ??
-    JSON.stringify([summary.updatedAt, summary.messageCount, summary.title, summary.cwd ?? ""])
-  )
+function watermarkKey(ref: SessionRef): string {
+  return ref.originalSessionId || ref.locator
 }
 
-function sinceLastWatch(sourceId: string, summaries: SessionSummary[]): SessionSummary[] {
-  const previous = watermarks.get(sourceId)
-  if (!previous) return summaries
+function watermarkValue(summary: SessionSummary): string | undefined {
+  if (summary.watchRevision) return summary.watchRevision
+  if (summary.updatedAt <= 0) return undefined
+  return JSON.stringify([summary.updatedAt, summary.messageCount, summary.title, summary.cwd ?? ""])
+}
+
+function sinceLastWatch(marks: Map<string, string>, summaries: SessionSummary[]): SessionSummary[] {
   return summaries.filter((summary) => {
-    if (summary.updatedAt <= 0 && !summary.watchRevision) return true
-    return previous.get(sessionWatermarkKey(summary)) !== sessionWatermarkValue(summary)
+    const value = watermarkValue(summary)
+    return value === undefined || marks.get(watermarkKey(summary.ref)) !== value
   })
 }
 
-function recordImportedSessions(sourceId: string, summaries: SessionSummary[]): void {
-  const marks = watermarks.get(sourceId) ?? new Map<string, string>()
-  for (const summary of summaries) {
-    if (summary.updatedAt > 0 || summary.watchRevision) {
-      marks.set(sessionWatermarkKey(summary), sessionWatermarkValue(summary))
-    }
-  }
-  if (marks.size > 0) watermarks.set(sourceId, marks)
-}
-
-function pruneVanishedWatermarks(sourceId: string, presentSummaries: SessionSummary[]): void {
-  const marks = watermarks.get(sourceId)
+/** A session that comes back unchanged must be imported again to revive its mirror. */
+function forgetAbsentSessions(sourceId: string, listing: SourceListing): void {
+  const marks = watermarks.get(sourceId)?.marks
   if (!marks) return
-  const presentKeys = new Set(presentSummaries.map(sessionWatermarkKey))
+  const present = new Set(listing.summaries.map((summary) => watermarkKey(summary.ref)))
   for (const key of marks.keys()) {
-    if (!presentKeys.has(key)) marks.delete(key)
+    if (!present.has(key)) marks.delete(key)
   }
 }
 
@@ -145,73 +149,95 @@ function resolveWatchTranscriptPath(sourceId: string, changedPath: string): stri
   return `${match[1]}.jsonl`
 }
 
-async function markDeletedSingleFileSession(sourceId: string, locator: string): Promise<void> {
-  if (activeDatabaseName() === null) return
-  const key = `${sourceId}::${locator}`
-  const knownSessionId = observedSingleFileSessionIds.get(key)
-  // Fallback heuristic for Claude Code (`<sessionId>.jsonl`) when the file was
-  // imported before this process started watching.
-  const basename = locator.replace(/\\/g, "/").split("/").pop() ?? ""
-  const fallbackSessionId =
-    sourceId === "claude-code" && basename.toLowerCase().endsWith(".jsonl")
-      ? importedSessionId(sourceId, basename.slice(0, -6))
-      : undefined
-  const targetId = knownSessionId ?? fallbackSessionId
-  if (!targetId) return
-  try {
-    const db = getDb()
-    const expectedScope = captureDatabaseScope()
-    await markMissingImportRoots({
-      db,
-      expectedScope,
-      sourceId,
-      deletedSessionIds: [targetId],
-      reason: "source-deleted",
-    })
-    observedSingleFileSessionIds.delete(key)
-  } catch {
-    // Missing DB or scope change during teardown is non-fatal for background watch.
-  }
+/**
+ * The database a job reads for, and the root sessions it held per source before
+ * the job listed them: one that arrives while a scan runs is not missing from it.
+ */
+interface HeldRoots {
+  db: ReturnType<typeof getDb>
+  expectedScope: ReturnType<typeof captureDatabaseScope>
+  idsBySource: Map<string, string[]>
 }
 
-async function markVanishedSourceRoots(
-  sourceId: string,
-  presentSummaries: SessionSummary[],
-  roots: string[],
-  exists: (p: string) => Promise<boolean>
+async function captureHeldRoots(sourceIds: readonly string[]): Promise<HeldRoots> {
+  const db = getDb()
+  const expectedScope = captureDatabaseScope()
+  const idsBySource = new Map<string, string[]>()
+  for (const sourceId of sourceIds) {
+    idsBySource.set(sourceId, await importedRootSessionIds(sourceId, db))
+  }
+  return { db, expectedScope, idsBySource }
+}
+
+/**
+ * Mark the held sessions that a listing shows the source deleted.
+ *
+ * Absence alone proves little: a file can be locked, a drive not mounted, a
+ * half-written transcript skipped by its reader. So the listing has to be
+ * complete, and the place this device last read the session has to be gone from
+ * a directory that is still there. A row that no scan ever located (a picked
+ * file) is never concluded from.
+ */
+async function markDeletedSessions(
+  source: AgentSessionSourceAdapter,
+  listing: SourceListing,
+  input: SessionScanInput,
+  held: HeldRoots
 ): Promise<void> {
-  if (activeDatabaseName() === null || roots.length === 0) return
-  // Only treat absent sessions as deleted when at least one scan root actually
-  // exists on disk — protects against unmounted drives or temporary root loss.
-  let anyRootExists = false
-  for (const root of roots) {
-    try {
-      if (await exists(root)) {
-        anyRootExists = true
-        break
-      }
-    } catch {
-      // Unreadable root: do not assume deletion.
-      return
-    }
-  }
-  if (!anyRootExists) return
-  const presentRootIds = new Set(
-    presentSummaries.map((s) => importedSessionId(sourceId, s.ref.originalSessionId))
+  if (!listing.complete) return
+  const present = new Set(
+    listing.summaries.map((summary) => importedSessionId(source.id, summary.ref.originalSessionId))
   )
-  try {
-    const db = getDb()
-    const expectedScope = captureDatabaseScope()
-    await markMissingImportRoots({
-      db,
-      expectedScope,
-      sourceId,
-      presentRootIds,
-      reason: "source-deleted",
-    })
-  } catch {
-    // Non-fatal in unit tests or during DB switch.
+  const absent = (held.idsBySource.get(source.id) ?? []).filter((id) => !present.has(id))
+  if (absent.length === 0) return
+  const roots = source.scanRoots(input.home, input.roots).filter(Boolean)
+  const missing: Array<{ id: string; locator: string }> = []
+  for (const row of await held.db.sessions.bulkGet(absent)) {
+    const locator = row?.importLocator
+    if (!row || !locator || row.importTombstonedAt !== undefined) continue
+    if (roots.some((root) => isDescendant(root, locator))) {
+      const unseen = listing.missing.some(
+        (path) => pathKey(path) !== pathKey(locator) && isDescendant(path, locator)
+      )
+      if (unseen || (await input.fs.exists(locator).catch(() => true))) continue
+    } else if (/[\\/]/.test(locator) || listing.summaries.length === 0) {
+      // A file outside the directories this scan covered, or a key in a store
+      // that listed nothing at all and may not be there.
+      continue
+    }
+    missing.push({ id: row.id, locator })
   }
+  await markMissingImportRoots({
+    db: held.db,
+    expectedScope: held.expectedScope,
+    sourceId: source.id,
+    missing,
+  })
+}
+
+/** Mark the session last read at `path`, which is no longer there. */
+async function markDeletedFile(
+  source: AgentSessionSourceAdapter,
+  path: string,
+  input: SessionScanInput
+): Promise<void> {
+  const root = source
+    .scanRoots(input.home, input.roots)
+    .find((candidate) => candidate && isDescendant(candidate, path))
+  if (!root || !(await input.fs.exists(root).catch(() => false))) return
+  const { db, expectedScope, idsBySource } = await captureHeldRoots([source.id])
+  const ids = idsBySource.get(source.id) ?? []
+  // Agents name a transcript after its session, so its own row is usually the
+  // only one worth reading.
+  const prefix = importedSessionId(source.id, "")
+  const named = ids.filter((id) => path.includes(id.slice(prefix.length)))
+  const rows = await db.sessions.bulkGet(named.length > 0 ? named : ids)
+  const missing = rows.flatMap((row) =>
+    row?.importLocator && pathKey(row.importLocator) === pathKey(path)
+      ? [{ id: row.id, locator: row.importLocator }]
+      : []
+  )
+  await markMissingImportRoots({ db, expectedScope, sourceId: source.id, missing })
 }
 
 /**
@@ -307,6 +333,9 @@ async function runWatchImportNow(
   if (opts.changedPath) {
     const source = detectSourceForPath(opts.changedPath, input.home, input.roots)
     if (source) {
+      if (isSourceRootsSetting(source, opts.changedPath, input.home, input.roots)) {
+        return { ...EMPTY, rootsChanged: true }
+      }
       const auxiliary = isSourceWatchAuxiliaryPath(
         source,
         opts.changedPath,
@@ -318,98 +347,103 @@ async function runWatchImportNow(
         if (!isSourceWatchTranscriptPath(source, targetPath, input.home, input.roots)) {
           return EMPTY
         }
-        // Distinguish source file deletion from transient read errors.
-        let fileExists = true
-        if (typeof input.fs?.exists === "function") {
-          try {
-            fileExists = await input.fs.exists(targetPath)
-          } catch {
-            fileExists = true
-          }
-        }
-        if (!fileExists) {
-          await markDeletedSingleFileSession(source.id, targetPath)
+        const transcript = await transcriptAt(source, targetPath, input)
+        if (!transcript) {
+          await markDeletedFile(source, targetPath, input)
           return EMPTY
         }
         // One-file-one-session: re-parse just the changed transcript.
         // `singleFile` keeps `parseGraph` from undoing the narrowing AND tells
         // `applyImportedMerged` not to tombstone omitted sibling children.
-        const ref = { sourceId: source.id, originalSessionId: "", locator: targetPath }
-        const res = await importSessions([ref], input, opts.projectId, {
-          singleFile: true,
-          signal,
-        })
-        const rootDetail = res.details?.[0]
-        if (rootDetail?.canonicalSessionId) {
-          const prefix = `canon:${source.id}:`
-          const sessionId = rootDetail.canonicalSessionId.startsWith(prefix)
-            ? rootDetail.canonicalSessionId.slice(prefix.length)
-            : undefined
-          if (sessionId) observedSingleFileSessionIds.set(`${source.id}::${targetPath}`, sessionId)
-        }
-        return {
-          sessions: res.sessions,
-          messages: res.messages,
-          ...(res.failures?.length ? { failureCount: res.failures.length } : {}),
-        }
+        const ref = { sourceId: source.id, originalSessionId: "", locator: transcript }
+        return watchResult(
+          await importSessions([ref], input, opts.projectId, { singleFile: true, signal })
+        )
       }
       // Watched source without a per-file summary (a dir — or a single SQLite
       // file — may hold many sessions): re-scan only this source, then
       // re-import only the sessions that moved since the last watch event.
-      const summaries = await listSessionsForSource(source.id, input)
-      pruneVanishedWatermarks(source.id, summaries)
-      if (typeof source.scanRoots === "function" && typeof input.fs?.exists === "function") {
-        await markVanishedSourceRoots(
-          source.id,
-          summaries,
-          source.scanRoots(input.home, input.roots),
-          input.fs.exists
+      const marks = watermarksFor(source.id, opts.projectId)
+      const held = await captureHeldRoots([source.id])
+      const listing = await listSource(source, input)
+      if (signal?.aborted) return { ...EMPTY, cancelled: true }
+      forgetAbsentSessions(source.id, listing)
+      const changed = auxiliary ? listing.summaries : sinceLastWatch(marks, listing.summaries)
+      let result = EMPTY
+      if (changed.length > 0) {
+        const imported = await importSessions(
+          changed.map((summary) => summary.ref),
+          input,
+          opts.projectId,
+          { signal }
         )
-      }
-      if (summaries.length === 0) return EMPTY
-      const changed = auxiliary ? summaries : sinceLastWatch(source.id, summaries)
-      if (changed.length === 0) return EMPTY
-      const parsedRefs = new Set<string>()
-      const result = await importSessions(
-        changed.map((s) => s.ref),
-        input,
-        opts.projectId,
-        {
-          signal,
-          onRefParsed: (ref) => {
-            parsedRefs.add(ref.originalSessionId || ref.locator)
-          },
+        result = watchResult(imported)
+        if (signal?.aborted) return result
+        // Only what was imported counts as seen. A session that failed to parse,
+        // or parsed to nothing while its agent was still writing it, stays
+        // eligible for the next filesystem event, and so does all of it when
+        // the import above rejects.
+        const failed = new Set(imported.failures?.map((failure) => watermarkKey(failure.ref)))
+        for (const summary of changed) {
+          const key = watermarkKey(summary.ref)
+          const value = watermarkValue(summary)
+          if (value !== undefined && !failed.has(key)) marks.set(key, value)
         }
-      )
-      // Commit the watermark only after the import resolves. A transient parse
-      // or persistence rejection must leave the same sessions eligible for the
-      // next filesystem event.
-      recordImportedSessions(
-        source.id,
-        changed.filter((summary) => parsedRefs.has(sessionWatermarkKey(summary)))
-      )
-      return {
-        sessions: result.sessions,
-        messages: result.messages,
-        ...(result.failures?.length ? { failureCount: result.failures.length } : {}),
       }
+      await markDeletedSessions(source, listing, input, held)
+      return result
     }
   }
 
-  // Fallback: full re-scan (no path hint, or the path matched no scan root).
-  const summaries = await listAllSessions(input)
-  if (summaries.length === 0) return EMPTY
-  const res = await importSessions(
-    summaries.map((s) => s.ref),
-    input,
-    opts.projectId,
-    { signal }
-  )
-  return {
-    sessions: res.sessions,
-    messages: res.messages,
-    ...(res.failures?.length ? { failureCount: res.failures.length } : {}),
+  // Full re-scan: at start, after the watcher lost events, or when the path
+  // matched no scan root.
+  const sources = getSessionSources()
+  const held = await captureHeldRoots(sources.map((source) => source.id))
+  const { summaries, listings } = await scanAllSources(input)
+  if (signal?.aborted) return { ...EMPTY, cancelled: true }
+  const result =
+    summaries.length > 0
+      ? watchResult(
+          await importSessions(
+            summaries.map((summary) => summary.ref),
+            input,
+            opts.projectId,
+            { signal }
+          )
+        )
+      : EMPTY
+  for (const source of sources) {
+    if (signal?.aborted) return result
+    const listing = listings.get(source.id)
+    if (!listing) continue
+    forgetAbsentSessions(source.id, listing)
+    await markDeletedSessions(source, listing, input, held)
   }
+  return result
+}
+
+function watchResult(imported: Awaited<ReturnType<typeof importSessions>>): WatchImportResult {
+  return {
+    sessions: imported.sessions,
+    messages: imported.messages,
+    ...(imported.failures?.length ? { failureCount: imported.failures.length } : {}),
+  }
+}
+
+/** Where the transcript at `path` can be read now, or undefined when it was deleted. */
+async function transcriptAt(
+  source: AgentSessionSourceAdapter,
+  path: string,
+  input: SessionScanInput
+): Promise<string | undefined> {
+  // Not being able to look is not a deletion.
+  const there = (candidate: string) => input.fs.exists(candidate).catch(() => true)
+  if (await there(path)) return path
+  // Codex compresses a finished rollout in place, which the watch reports only
+  // as the plain file going away.
+  const compressed = `${path}.zst`
+  const accepted = source.acceptedExtensions.some((extension) => compressed.endsWith(extension))
+  return accepted && (await there(compressed)) ? compressed : undefined
 }
 
 /**

@@ -4488,16 +4488,16 @@ async function externalAgentRunTurn(payload: Record<string, unknown>): Promise<{
   return { started: true, runId: result.runId, agentId: result.agentId }
 }
 
-async function externalAgentCancelRun(
-  payload: Record<string, unknown>
-): Promise<{ cancelled: boolean }> {
+async function externalAgentCancelRun(payload: Record<string, unknown>): Promise<{
+  cancelled: boolean
+  outcome: import("@/lib/ai/agent/external/runtimes/remote/remote-run-service").RemoteRunCancelOutcome
+}> {
   const runId = payload.runId as string | undefined
   if (!runId) throw new Error("external_agent_cancel_run.runId is required")
   const { cancelRemoteExternalRun } =
     await import("@/lib/ai/agent/external/runtimes/remote/remote-run-service")
-  return {
-    cancelled: await cancelRemoteExternalRun(runId, payload.callerDeviceId as string | undefined),
-  }
+  const outcome = await cancelRemoteExternalRun(runId, payload.callerDeviceId as string | undefined)
+  return { cancelled: outcome === "requested", outcome }
 }
 
 /**

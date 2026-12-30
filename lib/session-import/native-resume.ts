@@ -3,8 +3,15 @@ import type { ExternalAgentInstance } from "@cognia/plugin-contract/types/agent/
 
 import { externalAgentPresetIdOf } from "@/lib/ai/agent/external/config/preset-identity"
 import { presetIdsSharingEcosystem } from "@/lib/agent-ecosystem/runtime-link"
-import { activeDatabaseName, captureDatabaseScope, getDb } from "@/lib/db/schema"
-import { bindImportedSessionToNativeRuntime } from "@/lib/db/sessions"
+import {
+  pendingSessionChoice,
+  rememberSessionRuntimeChoices,
+  sessionChoiceRow,
+  sessionComposition,
+} from "@/lib/agent/session-runtime-choice"
+import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import { bindImportedSessionToNativeRuntime, updateSession } from "@/lib/db/sessions"
 import { checkResumeCwdExists, type realSessionFs } from "./fs"
 
 export type NativeResumeFailureCode =
@@ -17,6 +24,7 @@ export type NativeResumeFailureCode =
   | "runtime-isolated"
   | "resume-unverified"
   | "cwd-missing"
+  | "session-locked"
   | "handshake-failed"
 
 /** One connected configuration a resume could run on, for the caller to choose. */
@@ -55,6 +63,42 @@ interface NativeResumeDeps {
 }
 
 /**
+ * Hand the conversation to the runtime that resumed it: ownership, engine
+ * pointer, lane and verified resume in one commit.
+ *
+ * A conversation can be frozen for a handoff while the handshake runs, and only
+ * the lane write checks for that. Apart, the two would leave a conversation
+ * bound to the agent, still running on the built-in engine, and with no way to
+ * ask for the resume again.
+ */
+const bindVerifiedResume: typeof bindImportedSessionToNativeRuntime = async (
+  id,
+  binding,
+  options = {}
+) => {
+  const db = options.db ?? getDb()
+  // A lane picked before this one must not land after it.
+  await pendingSessionChoice(id)
+  const bound = await db.transaction("rw", [db.sessions, db.projects], async () => {
+    await bindImportedSessionToNativeRuntime(id, binding, options)
+    const agentId = binding.agentConfigId!
+    await updateSession(
+      id,
+      sessionChoiceRow({
+        runtimeRef: { kind: "external", agentId },
+        composition: {
+          ...sessionComposition(await db.sessions.get(id)),
+          verifiedNativeResume: true,
+          verifiedNativeResumeAgentId: agentId,
+        },
+      })
+    )
+    return db.sessions.get(id)
+  })
+  if (bound) rememberSessionRuntimeChoices([bound])
+}
+
+/**
  * Verify and resume an imported session without changing ownership on failure.
  * This intentionally never creates a preset, installs a CLI, or auto-connects.
  */
@@ -71,6 +115,7 @@ export async function resumeImportedSessionNative(
   if (!binding || !nativeSessionId) return { ok: false, code: "binding-missing" }
   const presetId = binding?.presetId?.trim()
   if (!presetId) return { ok: false, code: "preset-missing" }
+  if (session.handoffLock) return { ok: false, code: "session-locked" }
 
   const manager =
     deps.manager ??
@@ -167,16 +212,8 @@ export async function resumeImportedSessionNative(
 
   // Pin active database scope before the async handshake so a mid-handshake
   // account switch cannot bind the wrong database.
-  let pinnedDb: ReturnType<typeof getDb> | undefined
-  let pinnedScope: ReturnType<typeof captureDatabaseScope> | undefined
-  if (activeDatabaseName() !== null) {
-    try {
-      pinnedDb = getDb()
-      pinnedScope = captureDatabaseScope()
-    } catch {
-      // Uninitialized Dexie in pure mocked unit tests.
-    }
-  }
+  const db = getDb()
+  const expectedScope = captureDatabaseScope()
 
   try {
     const resumed = await manager.resumeSession(connected.config.id, nativeSessionId, {
@@ -190,7 +227,7 @@ export async function resumeImportedSessionNative(
         detail: `Resumed session id mismatch (expected ${nativeSessionId}, received ${resumedId || "empty"})`,
       }
     }
-    pinnedScope?.assertActive()
+    expectedScope.assertActive()
     // Record the actual connected preset that completed the handshake so turn 1
     // preserves verified native resume instead of clearing it.
     const verifiedPresetId = externalAgentPresetIdOf(connected.config) ?? presetId
@@ -202,24 +239,20 @@ export async function resumeImportedSessionNative(
       resumeMethod: "protocol" as const,
       verifiedAt: (deps.now ?? (() => new Date().toISOString()))(),
     }
-    const bindFn = deps.bind ?? bindImportedSessionToNativeRuntime
-    if (pinnedDb || session.importSourceRevision) {
-      await bindFn(session.id, verifiedBinding, {
-        ...(pinnedDb ? { db: pinnedDb } : {}),
-        ...(pinnedScope ? { expectedScope: pinnedScope } : {}),
-        ...(session.importOwnership !== undefined
-          ? { expectedOwnership: session.importOwnership }
-          : {}),
-        expectedNativeSessionId: nativeSessionId,
-        ...(session.importSourceRevision
-          ? { expectedSourceRevision: session.importSourceRevision }
-          : {}),
-      })
-    } else {
-      await bindFn(session.id, verifiedBinding)
-    }
+    await (deps.bind ?? bindVerifiedResume)(session.id, verifiedBinding, {
+      db,
+      expectedScope,
+      ...(session.importOwnership !== undefined
+        ? { expectedOwnership: session.importOwnership }
+        : {}),
+      expectedNativeSessionId: nativeSessionId,
+      ...(session.importSourceRevision
+        ? { expectedSourceRevision: session.importSourceRevision }
+        : {}),
+    })
     return { ok: true, agentId: connected.config.id, nativeSessionId }
   } catch (error) {
+    if (error instanceof SessionHandoffLockedError) return { ok: false, code: "session-locked" }
     return {
       ok: false,
       code: "handshake-failed",

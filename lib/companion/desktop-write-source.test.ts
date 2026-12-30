@@ -18,6 +18,8 @@ jest.mock("@/lib/db/session-state", () => ({
       .isSessionAttentionChange,
 }))
 
+import Ajv from "ajv"
+import responseSchemas from "@/protocol/companion-response-schemas.json"
 import "fake-indexeddb/auto"
 
 import { getDb } from "@/lib/db/schema"
@@ -62,12 +64,14 @@ const remoteRunStartMock = jest.fn(async (_request: unknown) => ({
   runId: "run",
   agentId: "agent",
 }))
+const remoteRunCancelMock = jest.fn()
 const remoteSessionOperationMock = jest.fn(async (..._args: unknown[]) => ({ value: null }))
 const activeRemoteRunsMock = jest.fn(
   (): Array<{ runId: string; chatSessionId: string; agentId: string; seq: number }> => []
 )
 jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-service", () => ({
   activeRemoteExternalRuns: () => activeRemoteRunsMock(),
+  cancelRemoteExternalRun: (...args: unknown[]) => remoteRunCancelMock(...args),
   executeRemoteSessionOperation: (...args: unknown[]) => remoteSessionOperationMock(...args),
   startRemoteExternalRun: (...args: unknown[]) => remoteRunStartMock(args[0]),
   // The real wire parser: what the handler refuses is part of its contract.
@@ -3898,6 +3902,28 @@ it("takes an external run as the owner's only from the Host's own mark", async (
     expect(remoteRunStartMock.mock.calls[0][0]).toHaveProperty("ownerTurn", ownerTurn)
   }
 })
+
+it.each([
+  ["requested", true],
+  ["finished", false],
+  ["unconfirmed", false],
+] as const)(
+  "answers a stop with what the Host did (%s), in the published shape",
+  async (outcome, cancelled) => {
+    remoteRunCancelMock.mockResolvedValueOnce(outcome)
+    const answer = await dispatchCommand("external_agent_cancel_run", {
+      runId: "run",
+      callerDeviceId: "phone",
+    })
+    expect(remoteRunCancelMock).toHaveBeenLastCalledWith("run", "phone")
+    // `cancelled` is what a client older than `outcome` reads.
+    expect(answer).toEqual({ cancelled, outcome })
+    const validate = new Ajv({ strict: false }).compile(
+      responseSchemas.commands.external_agent_cancel_run
+    )
+    expect(validate(answer)).toBe(true)
+  }
+)
 
 describe("external_agent_run_turn: session reset", () => {
   const base = {

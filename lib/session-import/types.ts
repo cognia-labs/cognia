@@ -72,8 +72,6 @@ export interface ImportOptions {
   signal?: AbortSignal
   /** Called on each parse step and after each persisted chunk. */
   onProgress?: (progress: ImportProgress) => void
-  /** Called only when a ref was parsed without throwing, including empty transcripts. */
-  onRefParsed?: (ref: SessionRef) => void
   /**
    * Parsed conversations are flushed to Dexie every `chunkSize` sessions
    * instead of buffering the whole selection into one giant transaction.

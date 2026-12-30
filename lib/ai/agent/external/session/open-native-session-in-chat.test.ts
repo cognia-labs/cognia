@@ -1,3 +1,9 @@
+/** @jest-environment jsdom */
+import { getDb } from "@/lib/db/schema"
+import { createSession, getSession } from "@/lib/db/sessions"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
+import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
+import { useChatStore } from "@/stores/chat"
 import {
   createOpenNativeSessionInChatDeps,
   NativeSessionBindError,
@@ -21,38 +27,23 @@ jest.mock("@/lib/chat/start-session", () => ({
   startNewSession: (...args: unknown[]) => mockStartNewSession(...args),
 }))
 
-const mockDbGetSession = jest.fn()
-jest.mock("@/lib/db/sessions", () => ({
-  getSession: (...args: unknown[]) => mockDbGetSession(...args),
-}))
-
-const mockRuntimeState = {
-  sessionExternalLinks: {} as Record<
-    string,
-    { agentId: string; sessionId: string; host?: unknown }
-  >,
-  setSessionExternalLink: jest.fn(),
-}
-jest.mock("@/stores/agent/agent-runtime-store", () => ({
-  useAgentRuntimeStore: { getState: () => mockRuntimeState },
-}))
-const mockChooseSessionRuntimeRef = jest.fn(async (_id: string, _ref: unknown) => undefined)
-jest.mock("@/lib/agent/session-runtime-choice", () => ({
-  chooseSessionRuntimeRef: (id: string, ref: unknown) => mockChooseSessionRuntimeRef(id, ref),
-}))
-
 function fakeDeps(overrides: Partial<OpenNativeSessionInChatDeps> = {}) {
   const calls: string[] = []
+  const live = new Set<string>()
   const deps: OpenNativeSessionInChatDeps = {
-    isLive: jest.fn(() => false),
+    isLive: jest.fn((_agentId: string, id: string) => live.has(id)),
     resume: jest.fn(async (id: string) => {
       calls.push(`resume:${id}`)
+      live.add(id)
       return { id }
     }),
     findChat: jest.fn(async () => null),
     startChat: jest.fn(async () => {
       calls.push("startChat")
       return { id: "chat-new" }
+    }),
+    discardChat: jest.fn(async (id: string) => {
+      calls.push(`discard:${id}`)
     }),
     setRuntime: jest.fn(() => {
       calls.push("setRuntime")
@@ -68,7 +59,7 @@ function fakeDeps(overrides: Partial<OpenNativeSessionInChatDeps> = {}) {
 }
 
 describe("openNativeSessionInChat", () => {
-  it("resumes, creates a conversation, then binds lane → marker → link in that order", async () => {
+  it("resumes, creates a conversation, then binds marker → lane → link in that order", async () => {
     const { deps, calls } = fakeDeps()
     const result = await openNativeSessionInChat(
       "agent-1",
@@ -91,7 +82,7 @@ describe("openNativeSessionInChat", () => {
     })
     expect(deps.startChat).toHaveBeenCalledWith({ title: "Fix login", workingDir: "/repo" })
     // A link written before the lane is refused by the store, so order matters.
-    expect(calls).toEqual(["resume:native-1", "startChat", "setRuntime", "bind", "setLink"])
+    expect(calls).toEqual(["resume:native-1", "startChat", "bind", "setRuntime", "setLink"])
     expect(deps.setRuntime).toHaveBeenCalledWith("chat-new", "agent-1")
     expect(deps.bind).toHaveBeenCalledWith("agent-1", "native-1", "chat-new")
     expect(deps.setLink).toHaveBeenCalledWith("chat-new", {
@@ -120,7 +111,11 @@ describe("openNativeSessionInChat", () => {
     const findChat = jest.fn(async (_agent: string, id: string) =>
       id === "native-1" ? "chat-old" : null
     )
-    const { deps } = fakeDeps({ resume: jest.fn(async () => ({ id: "native-2" })), findChat })
+    const { deps } = fakeDeps({
+      isLive: jest.fn((_agent: string, id: string) => id === "native-2"),
+      resume: jest.fn(async () => ({ id: "native-2" })),
+      findChat,
+    })
     const result = await openNativeSessionInChat("agent-1", { sessionId: "native-1" }, deps)
     expect(findChat.mock.calls.map((call) => call[1])).toEqual(["native-2", "native-1"])
     expect(result).toEqual({ chatSessionId: "chat-old", nativeSessionId: "native-2", reused: true })
@@ -143,69 +138,196 @@ describe("openNativeSessionInChat", () => {
     expect(deps.setRuntime).not.toHaveBeenCalled()
   })
 
-  it("fails loudly instead of leaving an unbound conversation pointing nowhere", async () => {
-    const { deps } = fakeDeps({ bind: jest.fn(() => false) })
+  it("creates no conversation for a session that is not live after its resume (EA46)", async () => {
+    const { deps } = fakeDeps({ resume: jest.fn(async (id: string) => ({ id })) })
     await expect(
       openNativeSessionInChat("agent-1", { sessionId: "native-1" }, deps)
     ).rejects.toBeInstanceOf(NativeSessionBindError)
+    expect(deps.startChat).not.toHaveBeenCalled()
+  })
+
+  it("takes back the conversation it made when the binding is refused (EA46)", async () => {
+    const { deps, calls } = fakeDeps({ bind: jest.fn(() => false) })
+    await expect(
+      openNativeSessionInChat("agent-1", { sessionId: "native-1" }, deps)
+    ).rejects.toBeInstanceOf(NativeSessionBindError)
+    expect(calls).toEqual(["resume:native-1", "startChat", "discard:chat-new"])
+  })
+
+  it("reports why the lane was refused, whatever the cleanup does", async () => {
+    const { deps } = fakeDeps({
+      setRuntime: jest.fn(async () => {
+        throw new Error("workspace is being removed")
+      }),
+      discardChat: jest.fn(async () => {
+        throw new Error("database closed")
+      }),
+    })
+    await expect(
+      openNativeSessionInChat("agent-1", { sessionId: "native-1" }, deps)
+    ).rejects.toThrow("workspace is being removed")
+    expect(deps.discardChat).toHaveBeenCalledWith("chat-new")
     expect(deps.setLink).not.toHaveBeenCalled()
+  })
+
+  it("leaves a conversation that already existed as it was when the binding is refused", async () => {
+    const { deps, calls } = fakeDeps({
+      findChat: jest.fn(async () => "chat-old"),
+      bind: jest.fn(() => false),
+    })
+    await expect(
+      openNativeSessionInChat("agent-1", { sessionId: "native-1" }, deps)
+    ).rejects.toBeInstanceOf(NativeSessionBindError)
+    expect(calls).toEqual(["resume:native-1"])
   })
 })
 
 describe("createOpenNativeSessionInChatDeps", () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-    mockRuntimeState.sessionExternalLinks = {}
-  })
+  const dbFixture = createRecreatedDbTestFixture()
+  beforeAll(dbFixture.initialize)
+  afterAll(dbFixture.dispose)
 
-  it("reads liveness from the manager and pins the external lane", async () => {
-    mockLiveSessions.mockReturnValue([{ id: "native-1" }])
-    const resume = jest.fn()
-    const deps = await createOpenNativeSessionInChatDeps(resume)
-    expect(deps.isLive("agent-1", "native-1")).toBe(true)
-    expect(deps.isLive("agent-1", "native-2")).toBe(false)
-    expect(deps.resume).toBe(resume)
-
-    await deps.setRuntime("chat-1", "agent-1")
-    // On the conversation's row, not only this window's cache.
-    expect(mockChooseSessionRuntimeRef).toHaveBeenCalledWith("chat-1", {
-      kind: "external",
-      agentId: "agent-1",
-    })
-    deps.setLink("chat-1", { agentId: "agent-1", sessionId: "native-1" })
-    expect(mockRuntimeState.setSessionExternalLink).toHaveBeenCalledWith("chat-1", {
-      agentId: "agent-1",
-      sessionId: "native-1",
-    })
-    mockBind.mockReturnValue(true)
-    expect(deps.bind("agent-1", "native-1", "chat-1")).toBe(true)
-    expect(mockBind).toHaveBeenCalledWith("agent-1", "native-1", "chat-1")
-
-    mockStartNewSession.mockResolvedValue({ id: "chat-2" })
-    await expect(deps.startChat({ title: "t" })).resolves.toEqual({ id: "chat-2" })
-    expect(mockStartNewSession).toHaveBeenCalledWith({ title: "t" })
-  })
-
-  it("finds a conversation by the manager marker or a live local link, skipping deleted ones", async () => {
-    mockGetSession.mockReturnValue({ metadata: { cogniaSessionId: "chat-deleted" } })
-    mockRuntimeState.sessionExternalLinks = {
-      "chat-host": { agentId: "agent-1", sessionId: "native-1", host: { configId: "x" } },
-      "chat-other": { agentId: "agent-1", sessionId: "native-9" },
-      "chat-linked": { agentId: "agent-1", sessionId: "native-1" },
-    }
-    mockDbGetSession.mockImplementation(async (id: string) =>
-      id === "chat-linked" ? { id } : undefined
+  /** The agent's live sessions, by native id, with the marker the manager stamps. */
+  const live = new Map<string, { id: string; metadata?: { cogniaSessionId?: string } }>()
+  const external = { kind: "external", agentId: "agent-1" } as const
+  const links = () => useAgentRuntimeStore.getState().sessionExternalLinks
+  const open = async (sessionId: string) =>
+    openNativeSessionInChat(
+      "agent-1",
+      { sessionId },
+      await createOpenNativeSessionInChatDeps(async (id) => {
+        live.set(id, { id })
+        return { id }
+      })
     )
-    const deps = await createOpenNativeSessionInChatDeps(jest.fn())
-    await expect(deps.findChat("agent-1", "native-1")).resolves.toBe("chat-linked")
-    // A Host-owned link is another lane; it is never a candidate.
-    expect(mockDbGetSession.mock.calls.map((call) => call[0])).toEqual([
-      "chat-deleted",
-      "chat-linked",
-    ])
 
-    mockGetSession.mockReturnValue(undefined)
-    mockRuntimeState.sessionExternalLinks = {}
-    await expect(deps.findChat("agent-1", "native-1")).resolves.toBeNull()
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    await dbFixture.restore()
+    live.clear()
+    useAgentRuntimeStore.setState({
+      sessionExternalLinks: {},
+      sessionRuntimeRefs: {},
+      sessionCompositions: {},
+    })
+    useChatStore.getState().setActiveSession(null)
+    mockLiveSessions.mockImplementation(() => [...live.values()])
+    mockGetSession.mockImplementation((_agentId: string, id: string) => live.get(id))
+    mockBind.mockImplementation((_agentId: string, id: string, chatId: string) => {
+      const session = live.get(id)
+      if (session) session.metadata = { cogniaSessionId: chatId }
+      return Boolean(session)
+    })
+    mockStartNewSession.mockImplementation(async (seed: { title?: string }) => {
+      const chat = await createSession({ title: seed.title ?? "New" })
+      useChatStore.getState().setActiveSession(chat.id)
+      return chat
+    })
+  })
+
+  it("pins the lane on the row and links the new conversation", async () => {
+    const { chatSessionId, reused } = await open("native-1")
+    expect(reused).toBe(false)
+    expect((await getSession(chatSessionId))?.runtimeRef).toEqual(external)
+    expect(links()[chatSessionId]).toEqual({ agentId: "agent-1", sessionId: "native-1" })
+    expect(live.get("native-1")?.metadata?.cogniaSessionId).toBe(chatSessionId)
+
+    expect(await open("native-1")).toMatchObject({ chatSessionId, reused: true })
+  })
+
+  it.each([
+    ["its row alone, as after a reload", undefined],
+    ["the live link", { agentId: "agent-1", sessionId: "native-fork" }],
+  ])("leaves a conversation on the fork it moved to, known from %s (EA45)", async (_from, link) => {
+    const child = await createSession({
+      title: "Fork",
+      runtimeRef: external,
+      engineSession: { engine: "external", agentId: "agent-1", nativeId: "native-fork" },
+    })
+    // The turn before the fork stamped the parent; nothing takes that back.
+    for (const id of ["native-parent", "native-fork"])
+      live.set(id, { id, metadata: { cogniaSessionId: child.id } })
+    useAgentRuntimeStore.getState().rememberSessionChoices([child])
+    useAgentRuntimeStore.getState().setSessionExternalLink(child.id, link)
+
+    const parent = await open("native-parent")
+    expect(parent.reused).toBe(false)
+    expect(parent.chatSessionId).not.toBe(child.id)
+    expect(links()[child.id]).toEqual(link)
+    expect((await getSession(child.id))?.engineSession?.nativeId).toBe("native-fork")
+
+    expect(await open("native-fork")).toMatchObject({ chatSessionId: child.id, reused: true })
+  })
+
+  it.each([
+    ["still opening on this agent", { runtimeRef: external }, true],
+    [
+      "switched to another agent",
+      { runtimeRef: { kind: "external", agentId: "agent-2" } as const },
+      false,
+    ],
+    [
+      "switched to the built-in engine",
+      { runtimeRef: { kind: "builtin", engine: "ai-sdk" } as const },
+      false,
+    ],
+  ])("judges a marked conversation that was never bound, %s", async (_label, row, reused) => {
+    const chat = await createSession({ title: "Marked", ...row })
+    live.set("native-1", { id: "native-1", metadata: { cogniaSessionId: chat.id } })
+    expect((await open("native-1")).reused).toBe(reused)
+  })
+
+  it("skips a deleted conversation and one that a Host runs", async () => {
+    const hosted = await createSession({ title: "Hosted", runtimeRef: external })
+    live.set("native-1", { id: "native-1", metadata: { cogniaSessionId: "chat-deleted" } })
+    useAgentRuntimeStore.setState({
+      sessionExternalLinks: {
+        [hosted.id]: {
+          agentId: "agent-1",
+          sessionId: "native-1",
+          host: { configId: "agent-1" },
+        } as never,
+      },
+    })
+    expect((await open("native-1")).reused).toBe(false)
+  })
+
+  describe("when the agent lets go of the session before the binding (EA46)", () => {
+    let previous: string
+    beforeEach(async () => {
+      previous = (await createSession({ title: "Reading this" })).id
+      useChatStore.getState().setActiveSession(previous)
+      mockBind.mockReturnValue(false)
+    })
+
+    it("removes the empty conversation and returns to the open one", async () => {
+      await expect(open("native-1")).rejects.toBeInstanceOf(NativeSessionBindError)
+      expect(mockStartNewSession).toHaveBeenCalledTimes(1)
+      expect((await getDb().sessions.toArray()).map((row) => row.id)).toEqual([previous])
+      expect(useChatStore.getState().activeSessionId).toBe(previous)
+    })
+
+    it("keeps a conversation somebody already wrote in", async () => {
+      let created!: string
+      mockBind.mockImplementation((_agentId, _id, chatId: string) => {
+        created = chatId
+        return false
+      })
+      const start = mockStartNewSession.getMockImplementation()!
+      mockStartNewSession.mockImplementation(async (seed) => {
+        const chat = await start(seed)
+        await getDb().messages.add({
+          id: "m1",
+          sessionId: chat.id,
+          role: "user",
+          parts: [{ type: "text", text: "hi" }],
+          createdAt: 1,
+        } as never)
+        return chat
+      })
+      await expect(open("native-1")).rejects.toBeInstanceOf(NativeSessionBindError)
+      expect(await getSession(created)).toBeDefined()
+      expect(useChatStore.getState().activeSessionId).toBe(created)
+    })
   })
 })

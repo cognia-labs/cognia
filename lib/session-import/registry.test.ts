@@ -7,6 +7,7 @@ import {
   getPickerOnlySources,
   getSessionSource,
   getSourceWatchRoots,
+  isSourceRootsSetting,
   isSourceWatchAuxiliaryPath,
   isSourceWatchTranscriptPath,
   getSessionSources,
@@ -167,6 +168,31 @@ describe("session-source registry", () => {
       [".cline/tasks/sessions.db-shm", "cline"],
     ])("routes native store and auxiliary changes at %s", (path, id) => {
       expect(detectSourceForPath(`/home/u/${path}`, "/home/u")?.id).toBe(id)
+    })
+
+    it("watches the Pi directories the scan reads, and the setting that moves them (EA92)", () => {
+      const source = getSessionSource("pi")!
+      const roots = {
+        piAgentDir: "/pi-agent",
+        piSessionDir: "/pi-agent/sessions",
+        piConfiguredSessionDir: "/data/pi",
+      } as never
+      expect(getSourceWatchRoots(source, "/home/u", roots)).toEqual(["/pi-agent", "/data/pi"])
+      expect(detectSourceForPath("/data/pi/a.jsonl", "/home/u", roots)?.id).toBe("pi")
+      expect(isSourceWatchTranscriptPath(source, "/data/pi/a.jsonl", "/home/u", roots)).toBe(true)
+
+      expect(isSourceRootsSetting(source, "/pi-agent/settings.json", "/home/u", roots)).toBe(true)
+      expect(isSourceRootsSetting(source, "/home/u/.pi/agent/settings.json", "/home/u")).toBe(true)
+      expect(isSourceRootsSetting(source, "/pi-agent/auth.json", "/home/u", roots)).toBe(false)
+      expect(isSourceRootsSetting(source, "/settings.json", "")).toBe(false)
+      expect(
+        isSourceRootsSetting(
+          getSessionSource("codex")!,
+          "/pi-agent/settings.json",
+          "/home/u",
+          roots
+        )
+      ).toBe(false)
     })
 
     it("watches the configured Claude root and distinguishes graph dependencies", () => {

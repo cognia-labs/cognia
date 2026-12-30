@@ -71,15 +71,13 @@ export function findPickedFile(
 /**
  * List summaries for a per-file source, from either the desktop walk or the
  * hand-picked files. Reads each file exactly once and summarizes it cheaply.
- * Unreadable files and null summaries are skipped (and optionally reported via
- * `onError`); the result is newest-first.
+ * Unreadable files and null summaries are skipped; the result is newest-first.
  */
 export async function scanFileSummaries(
   input: SessionScanInput,
   roots: string[],
   accept: (name: string) => boolean,
-  summarize: SummarizeFile,
-  onError?: (locator: string, error: unknown) => void
+  summarize: SummarizeFile
 ): Promise<SessionSummary[]> {
   const summaries: SessionSummary[] = []
   const budget = everyBudget()
@@ -97,14 +95,13 @@ export async function scanFileSummaries(
   }
 
   for (const root of roots) {
-    const files = await walkFiles(input.fs, root, accept, 0, onError)
+    const files = await walkFiles(input.fs, root, accept)
     const scanned = await mapBounded(files, SCAN_READ_LANES, async (file) => {
       await budget()
       let content: string
       try {
         content = await input.fs.readTextFile(file)
-      } catch (err) {
-        onError?.(file, err)
+      } catch {
         // Skip an unreadable transcript rather than sinking the whole scan.
         return null
       }

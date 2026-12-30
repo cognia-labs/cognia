@@ -3133,6 +3133,14 @@ export interface ChatSession {
   importSourceRevision?: string
   /** Stable root row for reconciling children removed from a later graph snapshot. */
   importGraphRootId?: string
+  /**
+   * Where the last scan read this session on this device: a file's path, or a
+   * key in the agent's own store. A scan may only conclude that the source
+   * deleted the session by looking there. Absent when no scan ever listed it
+   * (a picked file). Device-local: stripped from sync and exports.
+   * Non-indexed optional column — no Dexie schema bump.
+   */
+  importLocator?: string
   /** Source-owned relationship disappeared; retained as a recoverable tombstone. */
   importTombstonedAt?: number
   /** Which side currently owns continuation of an imported session. */
@@ -7166,6 +7174,11 @@ export interface PendingApproval {
   decisionReason?: string
   defaultToNo?: boolean
   suppressAlwaysAllowRule?: boolean
+  /**
+   * The asking agent offers no one-time approval, only one it remembers. A card
+   * must not promise "once" for it.
+   */
+  standingAllowOnly?: boolean
   /** ADR-0201: approve-every-call tool; never offers a standing grant. */
   requiresPerCallApproval?: boolean
   /**

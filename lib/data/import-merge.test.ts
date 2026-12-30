@@ -5,6 +5,7 @@ import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import {
   applyImportedMerged,
   importSourceDigest,
+  importedRootSessionIds,
   markMissingImportRoots,
   mergeImportedSession,
 } from "./import-merge"
@@ -712,32 +713,112 @@ describe("frozen-source divergence (ADR-0062)", () => {
     expect((msgs[0].parts[0] as { text?: string }).text).toBe("newer turn")
   })
 
-  it("marks vanished source-mirror roots as deleted without touching cognia-owned sessions (A10)", async () => {
-    await applyImportedMerged([
-      makeConv("import:codex:gone", {
+  it("marks only a source-mirror root still kept where it was missed (A10, EA48)", async () => {
+    const at = (id: string, over: Partial<ChatSession> = {}) =>
+      makeConv(`import:codex:${id}`, {
         importSource: "codex",
         importOwnership: "source-mirror",
-      }),
-      makeConv("import:codex:owned", {
-        importSource: "codex",
-        importOwnership: "cognia-owned",
-        importFrozen: true,
-      }),
+        importLocator: `/codex/${id}.jsonl`,
+        ...over,
+      })
+    await applyImportedMerged([
+      at("gone"),
+      at("owned", { importOwnership: "cognia-owned", importFrozen: true }),
+      at("bound", { importOwnership: "native-bound" }),
+      at("child", { parentSessionId: "import:codex:gone" }),
+      at("moved", { importLocator: "/codex/archived/moved.jsonl" }),
+      at("other", { importSource: "codex-fork" }),
     ])
 
     const marked = await markMissingImportRoots({
       sourceId: "codex",
-      presentRootIds: new Set(),
-      reason: "source-deleted",
+      missing: ["gone", "owned", "bound", "child", "moved", "other", "never"].map((id) => ({
+        id: `import:codex:${id}`,
+        locator: `/codex/${id}.jsonl`,
+      })),
     })
+
     expect(marked).toBe(1)
-    expect((await getDb().sessions.get("import:codex:gone"))?.importLifecycle?.error).toBe(
-      "source-deleted"
-    )
-    expect((await getDb().sessions.get("import:codex:gone"))?.importTombstonedAt).toEqual(
-      expect.any(Number)
-    )
-    expect((await getDb().sessions.get("import:codex:owned"))?.importTombstonedAt).toBeUndefined()
+    const gone = await getDb().sessions.get("import:codex:gone")
+    expect(gone?.importLifecycle).toMatchObject({ status: "interrupted", error: "source-deleted" })
+    expect(gone?.importTombstonedAt).toEqual(expect.any(Number))
+    for (const id of ["owned", "bound", "child", "moved", "other"]) {
+      const row = await getDb().sessions.get(`import:codex:${id}`)
+      expect(row?.importTombstonedAt).toBeUndefined()
+    }
+  })
+
+  it("finds a source's root sessions without loading a single chat (EA93)", async () => {
+    const read: string[] = []
+    const reading = (row: ChatSession) => {
+      read.push(row.id)
+      return row
+    }
+    await applyImportedMerged([
+      makeConv("import:codex:a", { importSource: "codex" }),
+      makeConv("import:codex:a-child", {
+        importSource: "codex",
+        parentSessionId: "import:codex:a",
+      }),
+      makeConv("import:gemini-cli:g", { importSource: "gemini-cli" }),
+      makeConv("chat-local"),
+    ])
+    getDb().sessions.hook("reading", reading)
+    try {
+      expect(await importedRootSessionIds("codex")).toEqual(["import:codex:a"])
+    } finally {
+      getDb().sessions.hook("reading").unsubscribe(reading)
+    }
+    expect(read).toEqual([])
+  })
+
+  describe("where a session was read", () => {
+    const id = "import:codex:located"
+    const read = (over: Partial<ChatSession> = {}) =>
+      applyImportedMerged([makeConv(id, { importSource: "codex", ...over })])
+    const locator = async () => (await getDb().sessions.get(id))?.importLocator
+
+    it("follows an unchanged transcript to its new path without rewriting it", async () => {
+      await read({ importLocator: "/codex/sessions/a.jsonl" })
+      const before = await getDb().sessions.get(id)
+      expect(await read({ importLocator: "/codex/archived_sessions/a.jsonl" })).toEqual({
+        sessions: 0,
+        messages: 0,
+        skipped: 1,
+      })
+      expect(await getDb().sessions.get(id)).toEqual({
+        ...before,
+        importLocator: "/codex/archived_sessions/a.jsonl",
+      })
+    })
+
+    it("stays when the session is read again as part of another one's graph", async () => {
+      await read({ importLocator: "/codex/sessions/a.jsonl" })
+      await read({ updatedAt: 9_999 })
+      expect(await locator()).toBe("/codex/sessions/a.jsonl")
+    })
+
+    it("is dropped when a deleted session comes back from a picked copy", async () => {
+      await read({ importLocator: "/codex/sessions/a.jsonl" })
+      await markMissingImportRoots({
+        sourceId: "codex",
+        missing: [{ id, locator: "/codex/sessions/a.jsonl" }],
+      })
+      await read()
+      expect((await getDb().sessions.get(id))?.importTombstonedAt).toBeUndefined()
+      expect(await locator()).toBeUndefined()
+    })
+
+    it("belongs to the original, not to a duplicate", async () => {
+      await read({ importLocator: "/codex/sessions/a.jsonl" })
+      await applyImportedMerged(
+        [makeConv(id, { importSource: "codex", importLocator: "/codex/sessions/a.jsonl" })],
+        { conflictStrategy: "duplicate" }
+      )
+      const copy = (await getDb().sessions.toArray()).find((row) => row.id !== id)
+      expect(copy?.id).toContain("_copy_")
+      expect(copy).not.toHaveProperty("importLocator")
+    })
   })
 
   it("aborts importSessions when the active account database changes between chunks (A05)", async () => {

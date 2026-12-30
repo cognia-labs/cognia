@@ -16,6 +16,7 @@ import {
   importSessions,
   listAllSessions,
   listSessionsForSource,
+  listSource,
   parseSessions,
   registerSessionSource,
   resolveScanInput,
@@ -93,6 +94,24 @@ describe("session-import runner", () => {
     expect(resolved.roots).toBe(roots)
   })
 
+  it("adds the session directory of Pi's own settings, for a scan only (EA92)", async () => {
+    const reading = {
+      ...fs,
+      readTextFile: async (path: string) => {
+        if (path !== "/home/u/.pi/agent/settings.json") throw new Error("ENOENT")
+        return JSON.stringify({ sessionDir: "/data/pi" })
+      },
+    }
+    const resolved = await resolveScanInput({ fs: reading })
+    expect(resolved.roots?.piConfiguredSessionDir).toBe("/data/pi")
+    expect(getSessionSource("pi")!.scanRoots(resolved.home, resolved.roots)).toEqual([
+      "/data/pi",
+      "/home/u/.pi/agent/sessions",
+    ])
+    const picked = await resolveScanInput({ fs: reading, pickedFiles: [] })
+    expect(picked.roots?.piConfiguredSessionDir).toBeUndefined()
+  })
+
   it("lists sessions for a single source and across all sources", async () => {
     registerSessionSource(source("plug", 2), { pluginId: "p" })
     expect(await listSessionsForSource("p:plug", input)).toHaveLength(2)
@@ -141,29 +160,100 @@ describe("session-import runner", () => {
     expect(parsed).toEqual([])
   })
 
-  it("reports only refs that parsed successfully", async () => {
-    const ok = source("ok", 0)
-    const bad: AgentSessionSourceAdapter = {
-      ...source("bad", 0),
-      parseSession: async () => {
-        throw new Error("corrupt transcript")
+  describe("listSource", () => {
+    const reading: AgentSessionSourceAdapter = {
+      ...source("files", 0),
+      scanRoots: () => ["/logs"],
+      listSessions: async (scan) => {
+        const content = await scan.fs.readTextFile("/logs/a.jsonl").catch(() => null)
+        return content === null ? [] : source("files", 1).listSessions(scan)
       },
     }
-    registerSessionSource(ok, { pluginId: "p" })
-    registerSessionSource(bad, { pluginId: "p" })
-    const parsedRefs: string[] = []
 
-    await importSessions(
-      [
-        { sourceId: "p:ok", originalSessionId: "ok", locator: "ok" },
-        { sourceId: "p:bad", originalSessionId: "bad", locator: "bad" },
-      ],
-      input,
-      undefined,
-      { onRefParsed: (ref) => parsedRefs.push(ref.originalSessionId) }
+    it("is complete only when everything behind the source was read (EA90)", async () => {
+      const present = { ...fs, exists: async () => true }
+      const locked = {
+        ...present,
+        readTextFile: async () => {
+          throw new Error("EBUSY")
+        },
+      }
+      expect(await listSource(reading, { fs: present, home: "" })).toMatchObject({
+        summaries: [{ title: "files 0" }],
+        complete: true,
+      })
+      expect(await listSource(reading, { fs: locked, home: "" })).toEqual({
+        summaries: [],
+        complete: false,
+        missing: [],
+      })
+    })
+
+    it("names a root that is not there", async () => {
+      expect(await listSource(reading, { fs, home: "" })).toMatchObject({ missing: ["/logs"] })
+    })
+
+    it("never calls a hand-picked selection complete", async () => {
+      const picked = { name: "a.jsonl", path: "/a.jsonl", content: "" }
+      expect(
+        await listSource(source("files", 1), { fs, home: "", pickedFiles: [picked] })
+      ).toMatchObject({ summaries: [{ title: "files 0" }], complete: false })
+    })
+
+    it("travels with a scan of every source, and is absent for one that threw", async () => {
+      registerSessionSource(source("good", 1), { pluginId: "p" })
+      registerSessionSource(
+        {
+          ...source("bad", 0),
+          listSessions: async () => {
+            throw new Error("db locked")
+          },
+        },
+        { pluginId: "p" }
+      )
+      const { listings } = await scanAllSources(input)
+      expect(listings.get("p:good")).toMatchObject({ complete: true })
+      expect(listings.has("p:bad")).toBe(false)
+    })
+  })
+
+  it("remembers where each scanned session was read, never a picked file (EA48)", async () => {
+    const id = (native: string) => `import:p:plug:${native}`
+    registerSessionSource(
+      {
+        ...source("plug", 0),
+        parseSession: async (ref, scan) => {
+          const parsed = await source("plug", 0).parseSession(ref, scan)
+          parsed.session.id = id(ref.originalSessionId || "from-header")
+          parsed.nested = [
+            await source("plug", 0).parseSession({ ...ref, originalSessionId: "nested" }, scan),
+          ]
+          return parsed
+        },
+      },
+      { pluginId: "p" }
     )
+    const persisted = () =>
+      applyImportedMock.mock.calls
+        .splice(0)
+        .flatMap(([batch]) =>
+          batch.map(({ session }) => [session.id, session.importLocator] as const)
+        )
+    const ref = { sourceId: "p:plug", originalSessionId: "x", locator: "/logs/x.jsonl" }
 
-    expect(parsedRefs).toEqual(["ok"])
+    await importSessions([ref], input)
+    expect(persisted()).toEqual([
+      [id("x"), "/logs/x.jsonl"],
+      ["nested", undefined],
+    ])
+    // The watch parses a changed file before it knows whose it is.
+    await importSessions([{ ...ref, originalSessionId: "" }], input, undefined, {
+      singleFile: true,
+    })
+    expect(persisted()[0]).toEqual([id("from-header"), "/logs/x.jsonl"])
+
+    await importSessions([ref], { ...input, pickedFiles: [] })
+    expect(persisted()[0]).toEqual([id("x"), undefined])
   })
 
   it("returns the failed ref and parse reason without losing successful imports", async () => {

@@ -41,6 +41,9 @@ export function executableGenerationArtifact(
             ...(fixture.generation === "previous" ? { isSidechain: false } : {}),
             message: { role: "assistant", content: [{ type: "text", text: "fixture reply" }] },
           },
+          ...(fixture.generation === "current"
+            ? [{ type: "custom-title", sessionId: id, customTitle: "Fixture" }]
+            : []),
         ]
           .map((line) => JSON.stringify(line))
           .join("\n"),
@@ -59,6 +62,12 @@ export function executableGenerationArtifact(
               content: [{ type: "input_text", text: "fixture prompt" }],
             },
           },
+          ...(fixture.generation === "current"
+            ? [
+                { type: "world_state", payload: {} },
+                { type: "event_msg", payload: { type: "thread_settings_applied" } },
+              ]
+            : []),
         ]
           .map((line) => JSON.stringify(line))
           .join("\n"),
@@ -149,6 +158,26 @@ export function executableGenerationArtifact(
               time: { created: 1 },
               parts: [{ type: "text", text: "fixture prompt" }],
             },
+            ...(fixture.generation === "current"
+              ? [
+                  {
+                    role: "assistant",
+                    time: { created: 2 },
+                    parts: [
+                      {
+                        type: "tool",
+                        id: "tool-1",
+                        name: "read",
+                        state: {
+                          status: "completed",
+                          input: { path: "fixture.txt" },
+                          content: [{ type: "text", text: "fixture output" }],
+                        },
+                      },
+                    ],
+                  },
+                ]
+              : []),
           ],
         }),
       }
@@ -213,10 +242,11 @@ export const SESSION_IMPORT_GENERATION_FIXTURES: readonly SessionImportGeneratio
   fixture(
     "claude-code",
     "current",
-    "2.1.251",
+    "2.1.352",
     "https://code.claude.com/docs/en/sub-agents",
-    ["independent-subagent", "team", "background"],
-    { type: "assistant", sessionId: "[session]", agentId: "[agent]" }
+    ["independent-subagent", "team", "background", "custom-title"],
+    { type: "assistant", sessionId: "[session]", agentId: "[agent]" },
+    "2026-12-19"
   ),
   fixture(
     "claude-code",
@@ -229,10 +259,11 @@ export const SESSION_IMPORT_GENERATION_FIXTURES: readonly SessionImportGeneratio
   fixture(
     "codex",
     "current",
-    "0.150.1",
+    "0.178.0",
     "https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs",
-    ["parent-thread", "collab", "rollback", "compaction"],
-    { type: "event_msg", payload: { type: "collab_agent_spawn_begin" } }
+    ["parent-thread", "collab", "rollback", "compaction", "world-state", "thread-settings"],
+    { type: "event_msg", payload: { type: "collab_agent_spawn_begin" } },
+    "2026-12-19"
   ),
   fixture(
     "codex",
@@ -245,10 +276,11 @@ export const SESSION_IMPORT_GENERATION_FIXTURES: readonly SessionImportGeneratio
   fixture(
     "opencode",
     "current",
-    "1.18.25",
+    "2.6.4",
     "https://github.com/anomalyco/opencode/blob/dev/packages/core/src/session/schema.ts",
-    ["sqlite", "child-session", "job", "attachment"],
-    { session: { id: "[session]", parentID: "[parent]" } }
+    ["sqlite", "child-session", "job", "attachment", "tool-content"],
+    { session: { id: "[session]", parentID: "[parent]" } },
+    "2026-12-18"
   ),
   fixture(
     "opencode",

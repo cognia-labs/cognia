@@ -36,6 +36,7 @@ import {
 import { recordTombstones } from "@/lib/db/tombstones"
 import { collectUnreferencedMessageMedia, messageMediaRefRows } from "@/lib/db/message-media-refs"
 import { getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import { importedSessionId } from "@cognia/agent-runtime-kit/history"
 import { collectMediaRefsFromMessages } from "./importers/cognia-import"
 import { randomIdPart } from "@/lib/db/row-id"
 
@@ -141,8 +142,10 @@ function mintDuplicateConversation(conv: ImportedConversation): ImportedConversa
     }
   })
 
+  const { importLocator: _locator, ...copied } = conv.session
   const session: ChatSession = {
-    ...conv.session,
+    // The source keeps the original, not this copy.
+    ...copied,
     id: newSessionId,
     ...(nextActiveBranches ? { activeBranchByGroup: nextActiveBranches } : {}),
     ...(conv.session.branchedFromMessageId && msgIdMap.has(conv.session.branchedFromMessageId)
@@ -208,6 +211,11 @@ export function mergeImportedSession(
   if (existing.titleAuto === false) {
     merged.title = existing.title
     merged.titleAuto = false
+  }
+  // A session read as part of another one's graph says nothing about where its
+  // own file is. One that comes back after a deletion is not where it was.
+  if (existing.importTombstonedAt === undefined) {
+    merged.importLocator ??= existing.importLocator
   }
   // A source graph child that reappears is live again. Its archive marker was
   // importer-owned, not a user decoration, so do not preserve it.
@@ -405,80 +413,62 @@ async function collectIndexedGraphDescendants(
   return descendants
 }
 
+/**
+ * Ids of the root sessions imported from one source.
+ *
+ * Reads index keys only: this runs on every change of a multi-session store,
+ * and the rows it would otherwise load are every chat on the device.
+ */
+export async function importedRootSessionIds(
+  sourceId: string,
+  db: Db = getDb()
+): Promise<string[]> {
+  const prefix = importedSessionId(sourceId, "")
+  const [ids, nested] = await Promise.all([
+    db.sessions.where("id").startsWith(prefix).primaryKeys(),
+    db.sessions.where("parentSessionId").startsWith(prefix).primaryKeys(),
+  ])
+  const children = new Set(nested)
+  return ids.filter((id) => !children.has(id))
+}
+
 export interface MarkMissingImportRootsOptions {
   db?: Db
   expectedScope?: DatabaseScopeSnapshot
   /** Source adapter id (e.g. "codex", "claude-code"). */
   sourceId: string
-  /**
-   * Either explicit session ids confirmed deleted on disk (single-file watch),
-   * or the complete set of still-present root session ids from an authoritative
-   * full scan (`presentRootIds`).
-   */
-  deletedSessionIds?: readonly string[]
-  presentRootIds?: ReadonlySet<string>
-  reason: "source-deleted" | "source-unreadable"
+  /** Sessions the source deleted, with the {@link ChatSession.importLocator} that proved it. */
+  missing: ReadonlyArray<{ id: string; locator: string }>
 }
 
 /**
- * Mark vanished non-frozen `source-mirror` root sessions when their backing
- * file disappears on disk, without touching `cognia-owned` or `native-bound`
- * conversations.
+ * Mark `source-mirror` root sessions whose source deleted them, without
+ * touching `cognia-owned` or `native-bound` conversations. Each row is checked
+ * again as it is written: one that was continued, or read again from another
+ * place, since the caller looked keeps its state.
  */
 export async function markMissingImportRoots(opts: MarkMissingImportRootsOptions): Promise<number> {
+  if (opts.missing.length === 0) return 0
   const db = opts.db ?? getDb()
-  opts.expectedScope?.assertActive()
-  const targets: ChatSession[] = []
-
-  if (opts.deletedSessionIds?.length) {
-    const rows = await db.sessions.bulkGet([...new Set(opts.deletedSessionIds)])
-    for (const row of rows) {
-      if (!row || row.importSource !== opts.sourceId) continue
-      if (row.importOwnership === "cognia-owned" || isFrozenImport(row)) continue
-      targets.push(row)
-    }
-  } else if (opts.presentRootIds) {
-    const all = await db.sessions.toArray()
-    for (const row of all) {
-      if (row.importSource !== opts.sourceId) continue
-      if (row.parentSessionId) continue
-      if (opts.presentRootIds.has(row.id)) continue
-      if (row.importOwnership === "cognia-owned" || isFrozenImport(row)) continue
-      if (row.importTombstonedAt !== undefined && opts.reason === "source-deleted") continue
-      targets.push(row)
-    }
-  }
-  if (targets.length === 0) return 0
-
   opts.expectedScope?.assertActive()
   let marked = 0
   await db.transaction("rw", [db.sessions], async () => {
     const now = Date.now()
-    const iso = new Date(now).toISOString()
-    for (const candidate of targets) {
-      const current = await db.sessions.get(candidate.id)
-      if (!current) continue
-      if (current.importOwnership === "cognia-owned" || isFrozenImport(current)) continue
-      if (opts.reason === "source-deleted") {
-        await db.sessions.update(current.id, {
-          importTombstonedAt: now,
-          importLifecycle: {
-            ...(current.importLifecycle ?? {}),
-            status: "interrupted",
-            updatedAt: iso,
-            error: "source-deleted",
-          },
-        })
-      } else {
-        await db.sessions.update(current.id, {
-          importLifecycle: {
-            ...(current.importLifecycle ?? {}),
-            status: current.importLifecycle?.status ?? "interrupted",
-            updatedAt: iso,
-            error: "source-unreadable",
-          },
-        })
-      }
+    const updatedAt = new Date(now).toISOString()
+    for (const { id, locator } of opts.missing) {
+      const current = await db.sessions.get(id)
+      if (!current || current.importSource !== opts.sourceId) continue
+      if (current.importLocator !== locator || current.importTombstonedAt !== undefined) continue
+      if (current.parentSessionId || isFrozenImport(current)) continue
+      await db.sessions.update(id, {
+        importTombstonedAt: now,
+        importLifecycle: {
+          ...(current.importLifecycle ?? {}),
+          status: "interrupted",
+          updatedAt,
+          error: "source-deleted",
+        },
+      })
       marked += 1
     }
   })
@@ -658,6 +648,9 @@ export async function applyImportedMerged(
               reconciledMessages.length
             )
           ) {
+            if (existing.importLocator !== merged.importLocator) {
+              await db.sessions.update(existing.id, { importLocator: merged.importLocator })
+            }
             if (sourceSnapshotAt !== undefined) {
               const prev = snapshotMap.get(conv.session.id) ?? 0
               if (sourceSnapshotAt > prev) snapshotMap.set(conv.session.id, sourceSnapshotAt)

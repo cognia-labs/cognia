@@ -72,7 +72,8 @@ fn validate_override_dir(raw: &str) -> Result<PathBuf, String> {
 
 fn read_settings_session_dir(settings_path: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(settings_path).ok()?;
-    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
     parsed
         .get("sessionDir")
         .and_then(|v| v.as_str())
@@ -87,6 +88,19 @@ fn resolve_settings_session_dir(raw: &str, cwd: Option<&str>) -> Option<PathBuf>
         return Some(expanded);
     }
     cwd.map(|base| Path::new(base).join(expanded))
+}
+
+/// The `sessionDir` of the user's `<agent_dir>/settings.json`, for a scan that
+/// runs outside any project: a relative one has nothing to start from there.
+///
+/// The caller opens this directory to the history reader, so one that holds the
+/// whole home directory is refused. `readPiConfiguredSessionDir` in
+/// `lib/session-import/adapters/pi.ts` accepts the same values.
+pub fn configured_session_dir(agent_dir: &Path) -> Option<PathBuf> {
+    let raw = read_settings_session_dir(&agent_dir.join("settings.json"))?;
+    let dir = validate_override_dir(&raw).ok()?;
+    let holds_home = dirs::home_dir().is_some_and(|home| home.starts_with(&dir));
+    (!holds_home).then_some(dir)
 }
 
 /// Pi's session store, following Pi 1.10.0 precedence:
@@ -788,6 +802,43 @@ mod tests {
             .collect();
         all.sort();
         assert_eq!(all, vec!["id-a", "id-b", "id-m"]);
+    }
+
+    /// Twin of the `readPiConfiguredSessionDir` cases in
+    /// `lib/session-import/adapters/pi.test.ts`.
+    #[test]
+    fn configured_session_dir_accepts_only_an_absolute_directory_below_or_beside_home() {
+        let agent_dir = tempfile::tempdir().unwrap();
+        let configured = |value: serde_json::Value| {
+            std::fs::write(
+                agent_dir.path().join("settings.json"),
+                format!("\u{feff}{}", serde_json::json!({ "sessionDir": value })),
+            )
+            .unwrap();
+            configured_session_dir(agent_dir.path())
+        };
+        assert_eq!(configured_session_dir(agent_dir.path()), None);
+
+        let home = dirs::home_dir().unwrap();
+        let elsewhere = agent_dir.path().join("pi-sessions");
+        assert_eq!(
+            configured(serde_json::json!(elsewhere)),
+            Some(elsewhere.clone())
+        );
+        assert_eq!(
+            configured(serde_json::json!("  ~/pi-sessions ")),
+            Some(home.join("pi-sessions"))
+        );
+        for refused in [
+            serde_json::json!("relative/dir"),
+            serde_json::json!(elsewhere.join("..").join("etc")),
+            serde_json::json!("~"),
+            serde_json::json!(home.parent().unwrap()),
+            serde_json::json!(""),
+            serde_json::json!(7),
+        ] {
+            assert_eq!(configured(refused.clone()), None, "{refused}");
+        }
     }
 
     #[test]

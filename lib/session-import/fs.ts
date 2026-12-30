@@ -1,7 +1,7 @@
 // Native history scans use a dedicated confined read-only command.
 // Picker imports supply contents directly and never touch the filesystem.
 
-import { joinPath } from "@/lib/agents/instructions/paths"
+import { isDescendant, joinPath } from "@/lib/agents/instructions/paths"
 import { isTauri } from "@/lib/platform/detect"
 import { mapBounded } from "./pacing"
 import type { SessionFs } from "./types"
@@ -98,6 +98,67 @@ export function realSessionFs(): SessionFs {
   }
 }
 
+const failedReads = new WeakMap<SessionFs, Set<string>>()
+
+/**
+ * The same filesystem, remembering every path it failed to read.
+ *
+ * Adapters keep listing past a locked file or an unreadable directory, so the
+ * list they return looks the same whether a session was deleted or only could
+ * not be read. Recording the failure here covers every adapter, plugin ones
+ * included, whatever each does with the error.
+ */
+export function recordFailedReads(fs: SessionFs): SessionFs {
+  if (failedReads.has(fs)) return fs
+  const failed = new Set<string>()
+  const recorded =
+    <T>(read: (path: string) => Promise<T>) =>
+    async (path: string): Promise<T> => {
+      try {
+        const value = await read(path)
+        failed.delete(path)
+        return value
+      } catch (error) {
+        failed.add(path)
+        throw error
+      }
+    }
+  const recording: SessionFs = {
+    exists: (path) => fs.exists(path),
+    readDir: recorded((path) => fs.readDir(path)),
+    stat: recorded((path) => fs.stat(path)),
+    readTextFile: recorded((path) => fs.readTextFile(path)),
+    ...(fs.readDirEntries ? { readDirEntries: recorded((path) => fs.readDirEntries!(path)) } : {}),
+    ...(fs.readBlobBase64 ? { readBlobBase64: (path) => fs.readBlobBase64!(path) } : {}),
+  }
+  failedReads.set(recording, failed)
+  return recording
+}
+
+/**
+ * What a scan of `roots` through {@link recordFailedReads} did not see.
+ * `unread` paths are there and could not be read. `missing` ones are not: a
+ * root on a drive that is not mounted, a dangling link, a file deleted while
+ * the scan ran.
+ */
+export async function unseenPaths(
+  fs: SessionFs,
+  roots: readonly string[]
+): Promise<{ unread: string[]; missing: string[] }> {
+  const unread: string[] = []
+  const missing: string[] = []
+  const failed = failedReads.get(fs) ?? new Set<string>()
+  for (const path of new Set([...roots, ...failed])) {
+    if (!roots.some((root) => root && isDescendant(root, path))) continue
+    // The desktop reader refuses to look outside its history roots, which some
+    // sources watch and never read (OpenCode's data directory).
+    const exists = await fs.exists(path).catch(() => true)
+    if (!exists) missing.push(path)
+    else if (failed.has(path)) unread.push(path)
+  }
+  return { unread, missing }
+}
+
 /**
  * How deep {@link walkFiles} descends before giving up on a branch.
  *
@@ -118,8 +179,9 @@ const WALK_IPC_LANES = 8
 
 /**
  * Recursively list every file path under `dir` whose full path satisfies
- * `predicate`. Tolerant of unreadable subdirectories (skips them), and bounded
- * by {@link MAX_WALK_DEPTH}. Used by the date-nested Codex scan and the flat
+ * `predicate`. Tolerant of unreadable subdirectories (skips them;
+ * {@link recordFailedReads} remembers which), and bounded by
+ * {@link MAX_WALK_DEPTH}. Used by the date-nested Codex scan and the flat
  * Claude Code scan alike.
  *
  * The predicate receives the full path, not the basename: suffix predicates
@@ -132,8 +194,7 @@ export async function walkFiles(
   fs: SessionFs,
   dir: string,
   predicate: (path: string) => boolean,
-  depth = 0,
-  onError?: (path: string, error: unknown) => void
+  depth = 0
 ): Promise<string[]> {
   const out: string[] = []
   if (depth > MAX_WALK_DEPTH) return out
@@ -146,8 +207,7 @@ export async function walkFiles(
     entries = fs.readDirEntries
       ? await fs.readDirEntries(dir)
       : (await fs.readDir(dir)).map((name) => ({ name }))
-  } catch (err) {
-    onError?.(dir, err)
+  } catch {
     return out
   }
   // Stats and subdirectory descents run over bounded lanes: every stat/readDir
@@ -160,13 +220,12 @@ export async function walkFiles(
     if (isFile === undefined) {
       try {
         isFile = (await fs.stat(full)).isFile
-      } catch (err) {
-        onError?.(full, err)
+      } catch {
         return null
       }
     }
     if (isFile) return predicate(full) ? [full] : null
-    return walkFiles(fs, full, predicate, depth + 1, onError)
+    return walkFiles(fs, full, predicate, depth + 1)
   })
   for (const files of nested) {
     if (files) out.push(...files)

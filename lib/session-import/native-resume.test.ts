@@ -1,5 +1,10 @@
+/** @jest-environment jsdom */
 import type { ChatSession } from "@cognia/agent-config-types"
 
+import { chooseSessionRuntimeRef } from "@/lib/agent/session-runtime-choice"
+import { getDb } from "@/lib/db/schema"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
+import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { resumeImportedSessionNative } from "./native-resume"
 
 function imported(overrides: Partial<ChatSession> = {}): ChatSession {
@@ -177,14 +182,18 @@ describe("resumeImportedSessionNative", () => {
       now: () => "2026-08-29T00:00:00.000Z",
     })
     expect(resumeSession).toHaveBeenCalledWith("agent-1", "thread-1", { cwd: "/workspace" })
-    expect(bind).toHaveBeenCalledWith("import:codex:thread-1", {
-      nativeSessionId: "thread-1",
-      presetId: "codex",
-      agentConfigId: "agent-1",
-      cwd: "/workspace",
-      resumeMethod: "protocol",
-      verifiedAt: "2026-08-29T00:00:00.000Z",
-    })
+    expect(bind).toHaveBeenCalledWith(
+      "import:codex:thread-1",
+      {
+        nativeSessionId: "thread-1",
+        presetId: "codex",
+        agentConfigId: "agent-1",
+        cwd: "/workspace",
+        resumeMethod: "protocol",
+        verifiedAt: "2026-08-29T00:00:00.000Z",
+      },
+      expect.objectContaining({ expectedOwnership: "source-mirror" })
+    )
     expect(result).toEqual({ ok: true, agentId: "agent-1", nativeSessionId: "thread-1" })
   })
 
@@ -349,5 +358,79 @@ describe("resumeImportedSessionNative", () => {
     })
     expect(result).toMatchObject({ ok: false, code: "cwd-missing" })
     expect(resumeSession).not.toHaveBeenCalled()
+  })
+})
+
+describe("the resume's commit (EA47)", () => {
+  const dbFixture = createRecreatedDbTestFixture()
+  beforeAll(dbFixture.initialize)
+  afterAll(dbFixture.dispose)
+
+  const mirror = imported({ importSourceRevision: "graph1-a", kind: "direct" })
+  const lock = { ticketId: "handoff-1" } as ChatSession["handoffLock"]
+  const row = () => getDb().sessions.get(mirror.id)
+  /** Resume `session`, running `during` while the agent answers. */
+  const resume = async (session: ChatSession, during: () => Promise<unknown> = async () => {}) =>
+    resumeImportedSessionNative(session, {
+      manager: {
+        getAllAgents: () => [agent()],
+        resumeSession: jest.fn(async () => {
+          await during()
+          return { id: "thread-1" }
+        }),
+      },
+      fs: { exists: async () => true },
+    })
+
+  beforeEach(async () => {
+    await dbFixture.restore()
+    useAgentRuntimeStore.setState({ sessionRuntimeRefs: {}, sessionCompositions: {} })
+    await getDb().sessions.add(mirror)
+  })
+
+  it("moves ownership, engine pointer, lane and verified resume together", async () => {
+    const answer = { ok: true, agentId: "agent-1", nativeSessionId: "thread-1" }
+    expect(await resume(mirror)).toEqual(answer)
+    expect(await row()).toMatchObject({
+      importOwnership: "native-bound",
+      importFrozen: true,
+      engineSession: { engine: "external", agentId: "agent-1", nativeId: "thread-1" },
+      runtimeRef: { kind: "external", agentId: "agent-1" },
+      composition: { verifiedNativeResume: true, verifiedNativeResumeAgentId: "agent-1" },
+    })
+    // The composer reads the lane from the cache.
+    expect(useAgentRuntimeStore.getState().sessionRuntimeRefs[mirror.id]).toEqual({
+      kind: "external",
+      agentId: "agent-1",
+    })
+  })
+
+  it("changes nothing when a handoff froze the conversation meanwhile, then retries", async () => {
+    const frozen = { ...mirror, handoffLock: lock }
+    const freeze = () => getDb().sessions.update(mirror.id, { handoffLock: lock })
+    expect(await resume(mirror, freeze)).toEqual({ ok: false, code: "session-locked" })
+    expect(await row()).toEqual(frozen)
+    expect(useAgentRuntimeStore.getState().sessionRuntimeRefs[mirror.id]).toBeUndefined()
+
+    // Known to be frozen: the agent is not even asked.
+    const asked = jest.fn(async () => {})
+    expect(await resume(frozen, asked)).toEqual({ ok: false, code: "session-locked" })
+    expect(asked).not.toHaveBeenCalled()
+
+    await getDb().sessions.update(mirror.id, { handoffLock: undefined })
+    expect(await resume(mirror)).toMatchObject({ ok: true })
+  })
+
+  it("wins over a lane picked while the agent was answering", async () => {
+    let picked: Promise<void> | undefined
+    await resume(mirror, async () => {
+      picked = chooseSessionRuntimeRef(mirror.id, { kind: "builtin", engine: "ai-sdk" })
+    })
+    await picked
+    expect((await row())?.runtimeRef).toEqual({ kind: "external", agentId: "agent-1" })
+    expect(useAgentRuntimeStore.getState().sessionRuntimeRefs[mirror.id]).toEqual({
+      kind: "external",
+      agentId: "agent-1",
+    })
   })
 })

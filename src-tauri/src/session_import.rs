@@ -51,6 +51,15 @@ fn history_read_roots(
     } else if let Some(root) = base(&roots.pi_agent_dir, ".pi/agent") {
         result.push(root.join("sessions"));
     }
+    if let Some(agent_dir) = base(&roots.pi_agent_dir, ".pi/agent") {
+        // This one file, not the directory: `auth.json` is beside it. The scan
+        // reads the user's `sessionDir` from it, and may follow it only to the
+        // directory found here.
+        result.push(agent_dir.join("settings.json"));
+        result.extend(crate::agents::pi_sessions::configured_session_dir(
+            &agent_dir,
+        ));
+    }
     if !roots.omp_session_dir.is_empty() {
         let omp_sessions = PathBuf::from(&roots.omp_session_dir);
         result.push(omp_sessions.clone());
@@ -339,6 +348,40 @@ mod tests {
         assert!(!omp_allowed.iter().any(|root| {
             Path::new("/home/u/.omp/profiles/team/agent/auth.json").starts_with(root)
         }));
+    }
+
+    #[test]
+    fn history_roots_follow_the_session_directory_of_pi_settings() {
+        use crate::agents::paths::{vendor_roots_from, RootEnv};
+        let tmp = tempfile::tempdir().unwrap();
+        let agent_dir = tmp.path().join("agent");
+        let sessions = tmp.path().join("pi-sessions");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("settings.json"),
+            serde_json::json!({ "sessionDir": sessions }).to_string(),
+        )
+        .unwrap();
+        let roots = vendor_roots_from(
+            RootEnv {
+                pi_coding_agent_dir: Some(agent_dir.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            None,
+            None,
+            false,
+        );
+        let allowed = history_read_roots(None, &roots);
+        for root in [
+            &sessions,
+            &agent_dir.join("sessions"),
+            &agent_dir.join("settings.json"),
+        ] {
+            assert!(allowed.contains(root), "missing {}", root.display());
+        }
+        assert!(!allowed
+            .iter()
+            .any(|root| agent_dir.join("auth.json").starts_with(root)));
     }
 
     #[test]

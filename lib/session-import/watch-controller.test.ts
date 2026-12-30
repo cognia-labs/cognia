@@ -165,6 +165,63 @@ describe("session-import watch controller", () => {
     expect(deps.runWatchImport).toHaveBeenCalledTimes(1)
   })
 
+  it("watches the new directories and catches up when a source's settings moved them (EA92)", async () => {
+    let roots = ["/pi-agent"]
+    const { deps, fire, unlisten } = makeDeps({
+      collectWatchRoots: jest.fn(async () => roots),
+      runWatchImport: jest.fn(async ({ changedPath }: { changedPath?: string } = {}) => ({
+        sessions: 0,
+        messages: 0,
+        ...(changedPath?.endsWith("settings.json") ? { rootsChanged: true } : {}),
+      })),
+    })
+    const starts = () =>
+      (deps.invoke as jest.Mock).mock.calls
+        .filter(([command]) => command === "session_import_watch_start")
+        .map(([, args]) => args.roots)
+    const fullScans = () =>
+      (deps.runWatchImport as jest.Mock).mock.calls.filter(([opts]) => !opts.changedPath)
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+    await startSessionImportWatch({ projectId: "ws-1", deps })
+    expect(fullScans()).toHaveLength(1)
+
+    // Another setting was edited: the directories are the same.
+    fire("/pi-agent/settings.json")
+    await settle()
+    expect(starts()).toEqual([["/pi-agent"]])
+
+    roots = ["/pi-agent", "/data/pi"]
+    fire("/pi-agent/settings.json")
+    await settle()
+    expect(starts()).toEqual([["/pi-agent"], ["/pi-agent", "/data/pi"]])
+    expect(fullScans().map(([opts]) => opts)).toEqual([
+      { projectId: "ws-1" },
+      { projectId: "ws-1" },
+    ])
+    expect(getSessionImportWatchStatus().state).toBe("watching")
+    // The listener is the same one: only the native watch was replaced.
+    expect(deps.listen).toHaveBeenCalledTimes(1)
+    expect(unlisten).not.toHaveBeenCalled()
+  })
+
+  it("does not restart the native watch for a setting that arrives after a stop", async () => {
+    let release!: () => void
+    const { deps, fire } = makeDeps()
+    await startSessionImportWatch({ deps })
+    ;(deps.runWatchImport as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ sessions: 0, messages: 0, rootsChanged: true })
+        })
+    )
+    fire("/pi-agent/settings.json")
+    await stopSessionImportWatch(deps)
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(deps.collectWatchRoots).toHaveBeenCalledTimes(1)
+    expect(isSessionImportWatchActive()).toBe(false)
+  })
+
   it("does not catch up or keep a listener when native start finds no roots", async () => {
     const { deps, unlisten } = makeDeps({ invoke: jest.fn(async () => false) })
     await startSessionImportWatch({ deps })

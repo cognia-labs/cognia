@@ -75,6 +75,8 @@ function stableLocatorKey(locator: string): string {
 
 export interface PortableParsedSession {
   originalSessionId: string
+  /** The artifact this was read from: a file's path, or a key in the agent's store. */
+  locator?: string
   archiveOnly?: boolean
   parentNativeSessionId?: string
   relationKind?: "branch" | "fork" | "subagent" | "background" | "team-member"
@@ -507,6 +509,7 @@ export function parsePortableAgentArtifact(
     const now = Date.now()
     parsed.push({
       originalSessionId,
+      locator,
       archiveOnly: merged.archiveOnly === true || undefined,
       parentNativeSessionId: parentNativeSessionId || undefined,
       relationKind,
@@ -561,6 +564,8 @@ function toConversation(
     }
   }
   if (parsed.lifecycle) session.importLifecycle = parsed.lifecycle
+  // A ref of these sources names the session, not the artifact it is kept in.
+  if (parsed.locator) session.importLocator = parsed.locator
   return { session, messages: parsed.messages }
 }
 

@@ -98,9 +98,14 @@ export async function parseCogniaJson(
       ? rawSession.updatedAt
       : createdAt
 
-  // Strip device-local hostBinding so an imported conversation never binds to
-  // a different machine's host registry.
-  const { hostBinding: _hostBinding, ...safeSession } = rawSession as ChatSession
+  // Strip the device-local fields: an imported conversation must not bind to a
+  // different machine's host registry, nor look for its source on that
+  // machine's disk.
+  const {
+    hostBinding: _hostBinding,
+    importLocator: _importLocator,
+    ...safeSession
+  } = rawSession as ChatSession
   const messages: StoredMessage[] = []
   for (let i = 0; i < data.messages.length; i++) {
     const raw = data.messages[i]

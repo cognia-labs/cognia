@@ -1,4 +1,10 @@
-import { checkResumeCwdExists, realSessionFs, walkFiles } from "./fs"
+import {
+  checkResumeCwdExists,
+  realSessionFs,
+  recordFailedReads,
+  unseenPaths,
+  walkFiles,
+} from "./fs"
 import type { SessionFs } from "./types"
 
 /** In-memory fs over a { path: contents | null(dir) } map. */
@@ -33,6 +39,68 @@ function fakeFs(tree: Record<string, string | null>): SessionFs {
     },
   }
 }
+
+describe("unseenPaths", () => {
+  const all = () => true
+
+  it("tells a path that could not be read from one that is not there", async () => {
+    const tree = {
+      "/root": null,
+      "/root/open": null,
+      "/root/open/a.jsonl": "x",
+      "/root/locked": null,
+      "/root/dangling": null,
+    }
+    const base = fakeFs(tree)
+    const fs = recordFailedReads({
+      ...base,
+      readDir: async (path) => {
+        if (path === "/root/locked") throw new Error("EACCES")
+        return base.readDir(path)
+      },
+      stat: async (path) => {
+        if (path === "/root/dangling") throw new Error("ENOENT")
+        return base.stat(path)
+      },
+      exists: async (path) => path !== "/root/dangling" && base.exists(path),
+    })
+    expect(await walkFiles(fs, "/root", all)).toEqual(["/root/open/a.jsonl"])
+    await expect(fs.readTextFile("/elsewhere/settings.json")).rejects.toThrow()
+
+    // A read outside the roots says nothing about the sessions in them.
+    expect(await unseenPaths(fs, ["/root", "/offline"])).toEqual({
+      unread: ["/root/locked"],
+      missing: ["/offline", "/root/dangling"],
+    })
+  })
+
+  it("forgets a failure once the path was read", async () => {
+    let locked = true
+    const base = fakeFs({ "/root": null, "/root/a.jsonl": "x" })
+    const fs = recordFailedReads({
+      ...base,
+      readTextFile: async (path) => {
+        if (locked) throw new Error("EBUSY")
+        return base.readTextFile(path)
+      },
+    })
+    await fs.readTextFile("/root/a.jsonl").catch(() => undefined)
+    expect((await unseenPaths(fs, ["/root"])).unread).toEqual(["/root/a.jsonl"])
+    locked = false
+    await fs.readTextFile("/root/a.jsonl")
+    expect((await unseenPaths(fs, ["/root"])).unread).toEqual([])
+  })
+
+  it("does not take a refusal to look for a missing root", async () => {
+    const fs = recordFailedReads({
+      ...fakeFs({}),
+      exists: async () => {
+        throw new Error("history path is outside the trusted roots")
+      },
+    })
+    expect(await unseenPaths(fs, ["/data/opencode", ""])).toEqual({ unread: [], missing: [] })
+  })
+})
 
 describe("walkFiles", () => {
   it("recursively collects files matching the predicate", async () => {

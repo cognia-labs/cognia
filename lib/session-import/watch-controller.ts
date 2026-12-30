@@ -64,6 +64,8 @@ interface ActiveWatch {
   unlisten: (() => void) | null
   /** Workspace new sessions are stamped with; updated in place on a re-target. */
   projectId?: string
+  /** What the native watch was last started over. */
+  roots: readonly string[]
 }
 
 let active: ActiveWatch | null = null
@@ -154,6 +156,57 @@ export function startSessionImportWatch(
   const collectRoots = d.collectWatchRoots ?? collectWatchRoots
   const doImport = d.runWatchImport ?? runWatchImport
 
+  /**
+   * Read what the watch did not report: writes made while Cognia was closed or
+   * live sync disabled. Call it with the watch in place, so changes during this
+   * scan still queue a trailing read.
+   */
+  const catchUp = (record: ActiveWatch): void => {
+    updateWatchStatus({
+      state: "syncing",
+      active: true,
+      backfillActive: true,
+      lastError: undefined,
+    })
+    void doImport({ projectId: record.projectId })
+      .then((res) => {
+        if (active !== record) return
+        updateWatchStatus({
+          state: "watching",
+          active: true,
+          backfillActive: false,
+          lastSyncedAt: Date.now(),
+          lastSyncFailureCount: res.failureCount ?? 0,
+        })
+      })
+      .catch((error) => {
+        log.error("session-import-watch-catchup-failed", { error })
+        if (active === record) {
+          updateWatchStatus({
+            state: "watching",
+            active: true,
+            backfillActive: false,
+            lastError: error instanceof Error ? error.message : String(error),
+          })
+        }
+      })
+  }
+
+  /** Watch the directories the sources are read from now, when they moved. */
+  const followRoots = (record: ActiveWatch): Promise<void> =>
+    enqueue(async () => {
+      if (active !== record) return
+      const roots = await collectRoots()
+      const moved =
+        roots.length !== record.roots.length || roots.some((root) => !record.roots.includes(root))
+      if (!moved) return
+      await invokeFn("session_import_watch_start", { roots })
+      record.roots = roots
+      // The new directory has a past, and replacing the native watch drops the
+      // changes it had not reported yet.
+      catchUp(record)
+    })
+
   return enqueue(async () => {
     if (!isTauriFn()) return
     if (active) {
@@ -163,7 +216,7 @@ export function startSessionImportWatch(
     // Claim the slot BEFORE the first await: two `startSessionImportWatch`
     // calls are serialized by `queue`, but claiming late would still let a
     // `stop` that lands mid-start be undone by this start's own assignment.
-    const record: ActiveWatch = { unlisten: null, projectId: opts.projectId }
+    const record: ActiveWatch = { unlisten: null, projectId: opts.projectId, roots: [] }
     active = record
     updateWatchStatus({
       state: "starting",
@@ -173,6 +226,7 @@ export function startSessionImportWatch(
     })
     try {
       const roots = await collectRoots()
+      record.roots = roots
       const unlisten = await listenFn(SESSION_IMPORT_CHANGED_EVENT, (event) => {
         if (active !== record) return
         // Errors here reach nobody: the watch is a background job with no
@@ -191,6 +245,7 @@ export function startSessionImportWatch(
                 lastSyncedAt: Date.now(),
                 lastSyncFailureCount: res.failureCount ?? 0,
               })
+              if (res.rootsChanged) return followRoots(record)
             })
             .catch((error) => {
               log.error("session-import-watch-import-failed", { error })
@@ -227,36 +282,7 @@ export function startSessionImportWatch(
         return
       }
       record.unlisten = unlisten
-      updateWatchStatus({
-        state: "syncing",
-        active: true,
-        backfillActive: true,
-        lastError: undefined,
-      })
-      // Catch up writes made while Cognia was closed or live sync disabled.
-      // Subscribe first, so changes during this scan still queue a trailing read.
-      void doImport({ projectId: record.projectId })
-        .then((res) => {
-          if (active !== record) return
-          updateWatchStatus({
-            state: "watching",
-            active: true,
-            backfillActive: false,
-            lastSyncedAt: Date.now(),
-            lastSyncFailureCount: res.failureCount ?? 0,
-          })
-        })
-        .catch((error) => {
-          log.error("session-import-watch-catchup-failed", { error })
-          if (active === record) {
-            updateWatchStatus({
-              state: "watching",
-              active: true,
-              backfillActive: false,
-              lastError: error instanceof Error ? error.message : String(error),
-            })
-          }
-        })
+      catchUp(record)
     } catch (error) {
       if (active === record) active = null
       safeUnlisten(record.unlisten)

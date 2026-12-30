@@ -84,6 +84,19 @@ describe("cognia-import (F4)", () => {
     ])
   })
 
+  it("drops the Host binding and source path of the device an export came from", async () => {
+    const exported = JSON.parse(
+      exportToRichJSON({ session: SESSION, messages: MESSAGES, exportedAt: new Date() })
+    )
+    // An export made before those fields were left out of it.
+    exported.session.hostBinding = { origin: { kind: "remote", hostId: "a" }, workspaceRoot: "/a" }
+    exported.session.importLocator = "/Users/other/.codex/sessions/a.jsonl"
+    const { session } = (await parseCogniaJson(exported))[0]!
+    expect(session.title).toBe(SESSION.title)
+    expect(session).not.toHaveProperty("hostBinding")
+    expect(session).not.toHaveProperty("importLocator")
+  })
+
   it("detects and round-trips per-message archival JSONL preserving branchOwnerId", async () => {
     const raw = exportToJsonlPerMessage(MESSAGES, true)
     expect(detectCogniaJsonl(raw)).toBe(true)

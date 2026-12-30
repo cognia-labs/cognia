@@ -12,6 +12,7 @@
 import {
   listAllSessions,
   parseSessions,
+  resolveScanInput,
   type ImportedConversation,
   type SessionFs,
   type SessionRef,
@@ -67,11 +68,11 @@ export async function runAgentStats(deps: AgentStatsDeps): Promise<void> {
 
   // Roots from the CLI's own env — `$CODEX_HOME` etc. relocate these trees and
   // only this process can see them (the desktop asks Rust instead).
-  const input: SessionScanInput = {
+  const input = await resolveScanInput({
     fs,
     home: deps.osHome,
     roots: deps.roots ?? nodeVendorRoots(deps.osHome),
-  }
+  })
 
   let summaries: SessionSummary[] = []
   try {

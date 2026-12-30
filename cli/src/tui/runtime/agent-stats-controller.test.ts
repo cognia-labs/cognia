@@ -62,6 +62,31 @@ describe("runAgentStats", () => {
     expect(actions[0].type).toBe("NOTICE")
   })
 
+  it("scans the session directory Pi's settings name", async () => {
+    const osHome = await fsp.mkdtemp(path.join(os.tmpdir(), "agent-stats-pi-"))
+    const piAgentDir = path.join(osHome, ".pi", "agent")
+    const sessionDir = path.join(osHome, "pi-history")
+    await fsp.mkdir(piAgentDir, { recursive: true })
+    await fsp.writeFile(path.join(piAgentDir, "settings.json"), JSON.stringify({ sessionDir }))
+    try {
+      const listSessions = jest.fn(async () => [])
+      const { deps } = harness({
+        fs: undefined,
+        osHome,
+        roots: { piAgentDir } as AgentStatsDeps["roots"],
+        listSessions,
+      })
+      await runAgentStats(deps)
+      expect(listSessions).toHaveBeenCalledWith(
+        expect.objectContaining({
+          roots: expect.objectContaining({ piConfiguredSessionDir: sessionDir }),
+        })
+      )
+    } finally {
+      await fsp.rm(osHome, { recursive: true, force: true })
+    }
+  })
+
   it("parses, derives usage, and opens the panel", async () => {
     const { actions, deps } = harness({
       listSessions: async () => [summary("claude-code", "a")],

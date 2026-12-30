@@ -3,6 +3,7 @@ import {
   parsePiSession,
   parsePiSessionFile,
   piSessionSource,
+  readPiConfiguredSessionDir,
   summarizePiFile,
 } from "./pi"
 import type { SessionRef } from "../types"
@@ -716,6 +717,50 @@ describe("piSessionSource", () => {
     expect(piSessionSource.scanRoots("/home/u", { ...roots, piSessionDir: "" })).toEqual([
       "/home/u/.pi/agent/sessions",
     ])
+  })
+
+  it.each([
+    ["/data/pi", ["/data/pi", "/home/u/.pi/agent/sessions"]],
+    // One walk covers both.
+    ["/home/u/.pi/agent/sessions/work", ["/home/u/.pi/agent/sessions"]],
+    ["/home/u/.pi", ["/home/u/.pi"]],
+  ])("scans the configured directory %s beside the default one", (configured, expected) => {
+    const roots = {
+      piAgentDir: "/home/u/.pi/agent",
+      piSessionDir: "/home/u/.pi/agent/sessions",
+      piConfiguredSessionDir: configured,
+    } as never
+    expect(piSessionSource.scanRoots("/home/u", roots)).toEqual(expected)
+  })
+
+  // The desktop only opens a directory it accepts itself, so each of these has
+  // a twin in crates/cognia-agents/src/pi_sessions.rs.
+  it.each([
+    ["/data/pi/", "/data/pi"],
+    ["  ~/pi-sessions ", "/home/u/pi-sessions"],
+    ["D:\\pi", "D:\\pi"],
+    ["relative/dir", undefined],
+    ["/data/../etc", undefined],
+    ["~", undefined],
+    ["/home", undefined],
+    ["/", undefined],
+    ["", undefined],
+    [7, undefined],
+  ])("reads sessionDir %j from Pi's settings as %j", async (sessionDir, expected) => {
+    const readTextFile = jest.fn(async () => `\uFEFF${JSON.stringify({ sessionDir })}`)
+    const fs = { readTextFile } as never
+    expect(await readPiConfiguredSessionDir(fs, "/home/u")).toBe(expected)
+    expect(readTextFile).toHaveBeenCalledWith("/home/u/.pi/agent/settings.json")
+  })
+
+  it("has no configured directory without readable settings or a home", async () => {
+    const readTextFile = jest.fn(async () => {
+      throw new Error("ENOENT")
+    })
+    expect(await readPiConfiguredSessionDir({ readTextFile } as never, "/home/u")).toBeUndefined()
+    readTextFile.mockClear()
+    expect(await readPiConfiguredSessionDir({ readTextFile } as never, "")).toBeUndefined()
+    expect(readTextFile).not.toHaveBeenCalled()
   })
 
   it("detects a Windows-separated path hint", () => {

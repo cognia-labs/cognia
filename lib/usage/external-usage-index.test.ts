@@ -337,6 +337,38 @@ describe("scanOneSource retirement (F05)", () => {
     expect((await getUsageSourceState("fake"))?.degradedReason).toBe("root-missing")
   })
 
+  it("retires nothing while the source has a transcript it cannot read", async () => {
+    await scanOneSource(scanning(["s1", "s2"]), input, forced)
+    // `s2` stays locked for as many refreshes as it likes: the adapter lists
+    // around it, which looks the same as its file being deleted.
+    const locked: SessionScanInput = {
+      ...input,
+      fs: {
+        ...input.fs,
+        readTextFile: async (path) => {
+          if (path === "/x/s2") throw new Error("EBUSY")
+          return ""
+        },
+      },
+    }
+    const reading = {
+      ...scanning(["s1", "s2"]),
+      listSessions: async (scan: SessionScanInput) => {
+        const listed: SessionSummary[] = []
+        for (const id of ["s1", "s2"]) {
+          const read = await scan.fs.readTextFile(`/x/${id}`).catch(() => null)
+          if (read !== null) listed.push(summary(id, NOW))
+        }
+        return listed
+      },
+    }
+    for (let refresh = 0; refresh < 3; refresh += 1) {
+      const res = await scanOneSource(reading, locked, forced)
+      expect(res.complete).toBe(false)
+    }
+    expect(await sessions()).toEqual(["s1", "s2"])
+  })
+
   it("retires a vanished session only when two listings in a row miss it", async () => {
     await scanOneSource(scanning(["s1", "s2"]), input, forced)
     await scanOneSource(scanning(["s1"]), input, forced)

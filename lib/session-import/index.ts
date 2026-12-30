@@ -8,12 +8,15 @@ import { activeDatabaseName, captureDatabaseScope, getDb } from "@/lib/db/schema
 import { resolveHome } from "@/lib/memory/external/home"
 import { resolveVendorRoots } from "@/lib/agent-roots"
 import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
-import { realSessionFs } from "./fs"
+import { readPiConfiguredSessionDir } from "./adapters/pi"
+import { realSessionFs, recordFailedReads, unseenPaths } from "./fs"
 import { everyBudget, mapBounded } from "./pacing"
 import { buildImportedSessionGraph } from "./graph"
 import { getSessionSource, getSessionSources } from "./registry"
 import { normalizePickedSessionFiles } from "./scan"
+import { importedSessionId } from "./to-parts"
 import type {
+  AgentSessionSourceAdapter,
   ImportedSessionGraphNode,
   ImportOptions,
   SessionRef,
@@ -165,12 +168,14 @@ export type {
 /**
  * Build the scan input, resolving the real fs + home + vendor roots unless
  * overridden. The roots carry `$CLAUDE_CONFIG_DIR` / `$CODEX_HOME` / `$XDG_*`
- * (see `lib/agent-roots/`), which the renderer cannot read on its own.
+ * (see `lib/agent-roots/`), which the renderer cannot read on its own, and the
+ * session directory of Pi's own settings, which every caller has to share: a
+ * directory that is listed but not watched misses each change made in it.
  */
 export async function resolveScanInput(
   partial: Partial<SessionScanInput> = {}
 ): Promise<SessionScanInput> {
-  const fs = partial.fs ?? realSessionFs()
+  const fs = recordFailedReads(partial.fs ?? realSessionFs())
   const home = partial.home ?? (await resolveHome()) ?? ""
   // Local desktop history reads run against this machine's `session_import_fs`,
   // so always resolve local vendor roots instead of a paired remote Host's.
@@ -178,7 +183,52 @@ export async function resolveScanInput(
   const pickedFiles = partial.pickedFiles
     ? normalizePickedSessionFiles(partial.pickedFiles)
     : undefined
-  return { fs, home, roots, pickedFiles }
+  const piConfiguredSessionDir = pickedFiles
+    ? undefined
+    : await readPiConfiguredSessionDir(fs, home, roots)
+  return {
+    fs,
+    home,
+    roots: piConfiguredSessionDir ? { ...roots, piConfiguredSessionDir } : roots,
+    pickedFiles,
+  }
+}
+
+/** One source's sessions, with what the scan is entitled to say about the rest. */
+export interface SourceListing {
+  summaries: SessionSummary[]
+  /**
+   * Every file, directory and store behind this source was read. Without it, a
+   * session missing from `summaries` may only be hidden behind one that was
+   * not, so nothing may be concluded from its absence.
+   */
+  complete: boolean
+  /** Paths the scan expected and did not find. Nothing beneath one was looked at. */
+  missing: string[]
+}
+
+/**
+ * List one source and say whether the listing is complete. Rejects when the
+ * source could not be listed at all.
+ */
+export async function listSource(
+  source: AgentSessionSourceAdapter,
+  input: SessionScanInput
+): Promise<SourceListing> {
+  const scoped = inputForSource(input, source.id)
+  // Picked files are whatever the user chose; they say nothing about the
+  // sessions they did not.
+  if (scoped.pickedFiles) {
+    return {
+      summaries: scoped.pickedFiles.length === 0 ? [] : await source.listSessions(scoped),
+      complete: false,
+      missing: [],
+    }
+  }
+  const fs = recordFailedReads(scoped.fs)
+  const summaries = await source.listSessions(fs === scoped.fs ? scoped : { ...scoped, fs })
+  const { unread, missing } = await unseenPaths(fs, source.scanRoots(input.home, input.roots))
+  return { summaries, complete: unread.length === 0, missing }
 }
 
 /** List sessions for one source. Returns [] for an unknown source id. */
@@ -187,10 +237,7 @@ export async function listSessionsForSource(
   input: SessionScanInput
 ): Promise<SessionSummary[]> {
   const source = getSessionSource(sourceId)
-  if (!source) return []
-  const scoped = inputForSource(input, sourceId)
-  if (scoped.pickedFiles?.length === 0) return []
-  return source.listSessions(scoped)
+  return source ? (await listSource(source, input)).summaries : []
 }
 
 /** A source that threw during a scan, surfaced instead of silently swallowed. */
@@ -212,19 +259,26 @@ export interface ScanAllSourcesOptions {
  * Scan every registered source with bounded concurrency, returning the
  * summaries AND per-source failures (a failing source must not sink the whole
  * scan, and callers can render progressive results via `onSourceComplete`, A21).
+ * `listings` holds every source that could be listed, by id.
  */
 export async function scanAllSources(
   input: SessionScanInput,
   opts: ScanAllSourcesOptions = {}
-): Promise<{ summaries: SessionSummary[]; errors: SessionScanError[] }> {
+): Promise<{
+  summaries: SessionSummary[]
+  errors: SessionScanError[]
+  listings: Map<string, SourceListing>
+}> {
   const summaries: SessionSummary[] = []
   const errors: SessionScanError[] = []
+  const listings = new Map<string, SourceListing>()
   const sources = getSessionSources()
   await mapBounded(sources, SCAN_SOURCE_CONCURRENCY, async (source) => {
     try {
-      const listed = await listSessionsForSource(source.id, input)
-      summaries.push(...listed)
-      opts.onSourceComplete?.({ sourceId: source.id, summaries: listed })
+      const listing = await listSource(source, input)
+      listings.set(source.id, listing)
+      summaries.push(...listing.summaries)
+      opts.onSourceComplete?.({ sourceId: source.id, summaries: listing.summaries })
     } catch (err) {
       const error: SessionScanError = {
         sourceId: source.id,
@@ -235,7 +289,7 @@ export async function scanAllSources(
     }
   })
   summaries.sort((a, b) => b.updatedAt - a.updatedAt)
-  return { summaries, errors }
+  return { summaries, errors, listings }
 }
 
 /** List sessions across every registered source (scan mode). */
@@ -256,7 +310,6 @@ async function parseRefConversations(
 ): Promise<{
   conversations: ImportedConversation[]
   canonicalNodes: ImportedSessionGraphNode[]
-  parsed: boolean
   failure?: SessionImportFailure
 }> {
   const source = getSessionSource(ref.sourceId)
@@ -264,7 +317,6 @@ async function parseRefConversations(
     return {
       conversations: [],
       canonicalNodes: [],
-      parsed: false,
       failure: { ref, code: "source-unavailable" },
     }
   try {
@@ -434,20 +486,18 @@ async function parseRefConversations(
           (conversation) => conversation.messages.length > 0 || hasGraphState(conversation)
         )
       : conversations.filter((conversation) => conversation.messages.length > 0)
-    if (importable.length === 0) return { conversations: [], canonicalNodes, parsed: true }
+    if (importable.length === 0) return { conversations: [], canonicalNodes }
     return {
       conversations: importable.map((conversation) => ({
         session: conversation.session,
         messages: conversation.messages,
       })),
       canonicalNodes,
-      parsed: true,
     }
   } catch (error) {
     return {
       conversations: [],
       canonicalNodes: [],
-      parsed: false,
       failure: {
         ref,
         code: "parse-failed",
@@ -499,6 +549,21 @@ function foldCanonicalLoss(
   bucket.losses.push(...loss.losses)
 }
 
+/**
+ * Where each session of this import was read. Keyed by session, not by the ref
+ * being parsed: a rollout's parse also yields its parents and children, and
+ * those are read from files of their own.
+ */
+function sessionLocators(refs: readonly SessionRef[]): Map<string, string> {
+  return new Map(
+    refs.flatMap((ref) =>
+      ref.originalSessionId
+        ? [[importedSessionId(ref.sourceId, ref.originalSessionId), ref.locator] as const]
+        : []
+    )
+  )
+}
+
 export async function importSessions(
   refs: SessionRef[],
   input: SessionScanInput,
@@ -519,7 +584,6 @@ export async function importSessions(
   const {
     signal,
     onProgress,
-    onRefParsed,
     chunkSize = DEFAULT_IMPORT_CHUNK,
     singleFile,
     conflictStrategy,
@@ -559,6 +623,7 @@ export async function importSessions(
   > = {}
   const details: import("./types").SessionImportDetail[] = []
   const failures: SessionImportFailure[] = []
+  const locators = sessionLocators(refs)
 
   const assertScopeUnchanged = (): void => {
     pinnedDbScope?.assertActive()
@@ -612,15 +677,26 @@ export async function importSessions(
     assertScopeUnchanged()
     if (parsedRef.failure) failures.push(parsedRef.failure)
     const conversations = parsedRef.conversations
-    if (!parsedRef.failure && parsedRef.parsed && conversations.length === 0) {
+    if (!parsedRef.failure && conversations.length === 0) {
       failures.push({ ref, code: "empty-transcript" })
     }
     for (const conv of conversations) {
+      const { session } = conv
+      if (input.pickedFiles) {
+        // A picked file can be a copy from anywhere; the source does not keep it.
+        delete session.importLocator
+      } else {
+        session.importLocator ??=
+          locators.get(session.id) ??
+          // A single-file ref carries no id: its session is the graph's root.
+          (!ref.originalSessionId && session.id === session.importGraphRootId
+            ? ref.locator
+            : undefined)
+      }
       buffer.push(conv)
       bufferedMessages += conv.messages.length
       bufferedBytes += estimateConversationBytes(conv)
     }
-    if (parsedRef.parsed) onRefParsed?.(ref)
     // Canonical fidelity (top-level conversation only; nested subagent
     // transcripts are the parent's loss entry, not sessions of their own).
     const source = getSessionSource(ref.sourceId)
