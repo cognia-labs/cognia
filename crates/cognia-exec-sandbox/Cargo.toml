@@ -25,6 +25,7 @@ path = "src/lib.rs"
 test-support = []
 
 [dependencies]
+cognia-core = { path = "../cognia-core" }
 # The egress proxy's allow/deny checks and the upstream proxy dialer.
 cognia-net = { path = "../cognia-net" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "fs", "io-util", "sync", "time", "net", "signal"] }

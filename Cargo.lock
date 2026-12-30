@@ -2553,6 +2553,7 @@ name = "cognia-exec-sandbox"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "cognia-core",
  "cognia-net",
  "dirs 7.0.0",
  "libc",

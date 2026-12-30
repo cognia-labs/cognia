@@ -86,7 +86,7 @@ function normaliseHealth(raw: RawSandboxHealth | null | undefined): SandboxHealt
 }
 
 export interface UseSandboxHealthOptions {
-  /** Polling interval. Default 5_000ms. */
+  /** Wait between the end of one probe and the start of the next. Default 5_000ms. */
   pollIntervalMs?: number
   /** Pause polling while this is true. */
   paused?: boolean
@@ -113,17 +113,25 @@ export function useSandboxHealth(options: UseSandboxHealthOptions = {}): {
   const [error, setError] = useState<string | null>(null)
   const [probe, setProbe] = useState<SandboxProbe>(IDLE_PROBE)
   const aliveRef = useRef(true)
+  const inFlightRef = useRef<Promise<void> | null>(null)
 
-  const refresh = useCallback(async () => {
-    try {
-      const raw = await transport.call<RawSandboxHealth>("sandbox_health_probe")
-      if (!aliveRef.current) return
-      setHealth(normaliseHealth(raw))
-      setError(null)
-    } catch (err) {
-      if (!aliveRef.current) return
-      setError(err instanceof Error ? err.message : String(err))
-    }
+  // On Windows a probe can wait for WSL or Docker, so a refresh joins the one
+  // that is already running.
+  const refresh = useCallback(() => {
+    inFlightRef.current ??= (async () => {
+      try {
+        const raw = await transport.call<RawSandboxHealth>("sandbox_health_probe")
+        if (!aliveRef.current) return
+        setHealth(normaliseHealth(raw))
+        setError(null)
+      } catch (err) {
+        if (!aliveRef.current) return
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        inFlightRef.current = null
+      }
+    })()
+    return inFlightRef.current
   }, [])
 
   const verify = useCallback(async () => {
@@ -156,19 +164,20 @@ export function useSandboxHealth(options: UseSandboxHealthOptions = {}): {
   useEffect(() => {
     aliveRef.current = true
     if (paused) return () => undefined
+    let stopped = false
+    let handle: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      await refresh()
+      if (!stopped) handle = setTimeout(poll, pollIntervalMs)
+    }
     // Defer the first probe by 0ms so the setState that lands in refresh()
     // doesn't fire synchronously inside the effect body — keeps us off the
     // react-hooks/set-state-in-effect cascade-render path.
-    const initialHandle = setTimeout(() => {
-      void refresh()
-    }, 0)
-    const pollHandle = setInterval(() => {
-      void refresh()
-    }, pollIntervalMs)
+    handle = setTimeout(poll, 0)
     return () => {
+      stopped = true
       aliveRef.current = false
-      clearTimeout(initialHandle)
-      clearInterval(pollHandle)
+      clearTimeout(handle)
     }
   }, [paused, pollIntervalMs, refresh])
 

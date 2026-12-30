@@ -3,6 +3,9 @@
 //! capability probing never launches the requested command.
 
 use async_trait::async_trait;
+use cognia_core::process_probe::background_command;
+#[cfg(windows)]
+use cognia_core::process_probe::run_probe;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -322,9 +325,47 @@ pub fn build_wsl_bwrap_args(
     Ok(args)
 }
 
+/// How long the answer of [`probe_wsl_bwrap`] or [`probe_docker`] is reused. The
+/// settings page asks every five seconds and each command asks once more. A
+/// stale answer only fails the command it lets through: nothing runs without
+/// the program that confines it.
+const TOOL_PROBE_TTL: Duration = Duration::from_secs(30);
+/// The first call after a sign-in starts the WSL virtual machine.
 #[cfg(windows)]
-fn probe_wsl_bwrap_live() -> Result<String, String> {
-    let output = std::process::Command::new("wsl.exe")
+const TOOL_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// One program's last answer. Locked while it is asked, so callers that ask
+/// together start it once.
+struct ToolProbe(Mutex<Option<(Instant, bool)>>);
+
+impl ToolProbe {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    fn ask(&self, max_age: Duration, probe: impl FnOnce() -> bool) -> bool {
+        let mut last = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, answer)) = *last {
+            if at.elapsed() < max_age {
+                return answer;
+            }
+        }
+        let answer = probe();
+        *last = Some((Instant::now(), answer));
+        answer
+    }
+}
+
+static WSL_BWRAP: ToolProbe = ToolProbe::new();
+static DOCKER: ToolProbe = ToolProbe::new();
+
+#[cfg(windows)]
+fn probe_wsl_bwrap() -> bool {
+    let mut command = background_command("wsl.exe");
+    command
         .args(filtered_wsl_bwrap())
         .args([
             "--unshare-user",
@@ -340,38 +381,28 @@ fn probe_wsl_bwrap_live() -> Result<String, String> {
             "--",
             "/usr/bin/true",
         ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("wsl.exe unavailable: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "WSL2 bwrap with python3-seccomp unavailable: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    run_probe(command, TOOL_PROBE_TIMEOUT).is_ok_and(|output| output.status.success())
 }
 
 #[cfg(not(windows))]
-fn probe_wsl_bwrap_live() -> Result<String, String> {
-    Err("wsl2 bwrap is only probed on Windows hosts".into())
+fn probe_wsl_bwrap() -> bool {
+    false
 }
 
 #[cfg(windows)]
-pub fn probe_windows_docker_available() -> bool {
-    std::process::Command::new("docker")
+fn probe_docker() -> bool {
+    let mut command = background_command("docker");
+    command
         .args(["info", "--format", "{{.ServerVersion}}"])
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .stderr(Stdio::null());
+    run_probe(command, TOOL_PROBE_TIMEOUT).is_ok_and(|output| output.status.success())
 }
 
 #[cfg(not(windows))]
-pub fn probe_windows_docker_available() -> bool {
+fn probe_docker() -> bool {
     false
 }
 
@@ -398,11 +429,23 @@ impl WindowsSandboxBackend {
     }
 
     fn wsl_bwrap_available(&self) -> bool {
+        self.wsl_bwrap_answer(TOOL_PROBE_TTL)
+    }
+
+    fn wsl_bwrap_answer(&self, max_age: Duration) -> bool {
         #[cfg(test)]
         if let Some(flag) = self.wsl_bwrap_override {
             return flag;
         }
-        probe_wsl_bwrap_live().is_ok()
+        WSL_BWRAP.ask(max_age, probe_wsl_bwrap)
+    }
+
+    /// [`Self::wsl_bwrap_available`] for an async caller: the probe blocks.
+    async fn wsl_bwrap_ready(&self) -> bool {
+        let backend = self.clone();
+        tokio::task::spawn_blocking(move || backend.wsl_bwrap_available())
+            .await
+            .unwrap_or(false)
     }
 
     async fn run_via_wsl_bwrap(
@@ -419,7 +462,7 @@ impl WindowsSandboxBackend {
             command.timeout
         };
         let mut result = crate::capture_process_group(
-            Command::new("wsl.exe").args(&args),
+            Command::from(background_command("wsl.exe")).args(&args),
             command.stdin.as_deref(),
             host_timeout,
             cancel,
@@ -573,7 +616,7 @@ fn parse_capabilities(bytes: &[u8]) -> Result<WindowsCapabilities, String> {
 
 fn probe_capabilities(runner: &Path) -> Result<WindowsCapabilities, String> {
     use std::io::Read;
-    let mut child = std::process::Command::new(runner)
+    let mut child = background_command(runner)
         .arg("--capabilities-v2")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -776,7 +819,7 @@ impl SandboxedExec for WindowsSandboxBackend {
         // WSL2 bwrap nor a capable Windows runner can enforce the policy.
         let needs_wsl_confinement =
             filesystem.has_roots() || matches!(network_request(&policy), "off" | "allowlist");
-        if needs_wsl_confinement && self.wsl_bwrap_available() {
+        if needs_wsl_confinement && self.wsl_bwrap_ready().await {
             return self
                 .run_via_wsl_bwrap(&command, &policy, &filesystem, cancel)
                 .await;
@@ -784,7 +827,7 @@ impl SandboxedExec for WindowsSandboxBackend {
         let runner = match self.runner_path() {
             Ok(path) => path,
             Err(err) => {
-                if self.wsl_bwrap_available() {
+                if self.wsl_bwrap_ready().await {
                     return self
                         .run_via_wsl_bwrap(&command, &policy, &filesystem, cancel)
                         .await;
@@ -821,7 +864,7 @@ impl SandboxedExec for WindowsSandboxBackend {
                 .saturating_add(u64::from(command.timeout.subsec_nanos() != 0))
                 .saturating_add(15)
         };
-        let child = Command::new(&runner)
+        let child = Command::from(background_command(&runner))
             .arg("--protocol-v2")
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -898,7 +941,8 @@ impl SandboxedExec for WindowsSandboxBackend {
     }
 
     async fn first_time_setup(&self) -> Result<(), SandboxError> {
-        if self.wsl_bwrap_available() {
+        // The user may have installed it a moment ago.
+        if self.wsl_bwrap_answer(Duration::ZERO) {
             return Ok(());
         }
         self.capabilities().map(|_| ())
@@ -915,7 +959,7 @@ impl SandboxedExec for WindowsSandboxBackend {
             };
         }
         let capabilities = self.capabilities();
-        let docker_hint = if probe_windows_docker_available() {
+        let docker_hint = if DOCKER.ask(TOOL_PROBE_TTL, probe_docker) {
             " (local Docker detected: enable local Docker container sandboxes for isolated execution, or install WSL2 + bwrap + python3-seccomp)"
         } else {
             " (fail-closed: install Docker Desktop or WSL2 + bwrap + python3-seccomp for Windows sandbox confinement)"
@@ -934,7 +978,7 @@ impl SandboxedExec for WindowsSandboxBackend {
     }
 
     async fn probe_confinement(&self) -> crate::types::ProbeReport {
-        if self.wsl_bwrap_available() {
+        if self.wsl_bwrap_answer(Duration::ZERO) {
             return crate::types::ProbeReport {
                 backend: "windows-wsl2-bwrap".into(),
                 confined: true,
@@ -1281,6 +1325,30 @@ printf '%s' '{{"exit_code":0,"stdout":"ok","stderr":"","duration_ms":1,"timed_ou
                 .unwrap();
         assert_eq!(request["protocol"], 2);
         assert_eq!(request["request"]["env"]["SECRET_FOR_TEST"], "stdin-only");
+    }
+
+    #[test]
+    fn a_tool_probe_is_shared_while_it_runs_and_reused_until_it_ages() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let probe = ToolProbe::new();
+        let runs = AtomicUsize::new(0);
+        let ask = |max_age, answer| {
+            probe.ask(max_age, || {
+                runs.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(50));
+                answer
+            })
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| assert!(ask(Duration::from_secs(60), true)));
+            }
+        });
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        // A setup step asks again whatever the age, and its answer is kept.
+        assert!(!ask(Duration::ZERO, false));
+        assert!(!ask(Duration::from_secs(60), true));
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
     }
 
     #[test]

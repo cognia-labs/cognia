@@ -39,10 +39,14 @@ where
 /// polls this to drive the status badge ("Active" / "Setup
 /// required" / "Unavailable") and the "Retry setup" button visibility.
 ///
-/// Cheap — no I/O, no keyring, no spawn. Safe to poll on a 5s interval.
+/// Runs nothing confined. On Windows it can still wait for `wsl.exe` or
+/// `docker`, whose answers the backend reuses for a while, so it runs on a
+/// blocking thread.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn sandbox_health_probe() -> Result<SandboxHealth, String> {
-    Ok(current_backend().health())
+    tokio::task::spawn_blocking(|| current_backend().health())
+        .await
+        .map_err(|error| format!("sandbox health task failed: {error}"))
 }
 
 /// ACTIVE confinement probe. Distinct from `sandbox_health_probe` (which only

@@ -277,6 +277,24 @@ describe("useSandboxHealth", () => {
     })
     expect(mockCall.mock.calls.length).toBeGreaterThan(afterInitial)
   })
+
+  it("waits for a slow probe instead of starting another beside it", async () => {
+    let finish: (value: unknown) => void = () => {}
+    mockCall.mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+    const { result } = renderHook(() => useSandboxHealth({ pollIntervalMs: 1_000 }))
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(60_000)
+      void result.current.refresh()
+    })
+    expect(mockCall).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      finish({ available: true, backend: "windows-wsl2-bwrap", version: "", last_error: "" })
+      await jest.advanceTimersByTimeAsync(1_000)
+    })
+    expect(result.current.health.available).toBe(true)
+    expect(mockCall).toHaveBeenCalledTimes(2)
+  })
 })
 
 it("exposes allowlist verification separately from general confinement", async () => {
