@@ -2,8 +2,10 @@ import {
   __resetSpawnPlacementsForTests,
   spawnOriginFor,
 } from "@/lib/sandbox/spawn-placement-registry"
+import type { AskUserAnswer, AskUserRequest } from "@/lib/ai/agent/execution/ask-user-tool"
 import type {
   ExternalAgentEvent,
+  ExternalAgentPermissionRequestEvent,
   ExternalAgentSession,
 } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentSessionEntry } from "@cognia/agent-contracts/session-operations"
@@ -51,6 +53,10 @@ import {
   type RemoteRunDeps,
 } from "./remote-run-service"
 import { RunEnvironmentRefusedError } from "@/lib/sandbox/run-environment"
+import {
+  extractPermissionAnswersFromElicitation,
+  registerExternalUserInputPermission,
+} from "../../session/chat-decision-bridge"
 import { resolveExternalAgentModels } from "../../session/session-models"
 import { agentFailure, type RunTranscript, type RunTranscriptEnd } from "./run-transcript"
 
@@ -4571,5 +4577,94 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
     h.finish({ success: true, finalResponse: "done", sessionId: "ext-mcp" })
     await flush()
     expect(closeToolHost).toHaveBeenCalledTimes(1)
+  })
+
+  describe("a tool that asks the person", () => {
+    const question: AskUserRequest = {
+      header: "Release",
+      context: "Two builds are ready.",
+      question: "Which one ships?",
+      options: [
+        { value: "a", label: "Alpha", description: "The older one" },
+        { value: "b", label: "Beta" },
+      ],
+      multiSelect: false,
+      allowText: true,
+    }
+
+    const askFromTool = async (signal?: AbortSignal) => {
+      let askUser!: (question: AskUserRequest, signal?: AbortSignal) => Promise<AskUserAnswer>
+      setup({
+        startHostToolHost: async (input) => {
+          askUser = input.askUser
+          return { mcpServers: [], release: async () => undefined }
+        },
+      })
+      await startRemoteExternalRun({
+        runId: "ask-run",
+        chatSessionId: "chat-ask",
+        stamp: STAMP,
+        prompt: "ask me",
+        callerDeviceId: "device-a",
+      })
+      await flush()
+      await flush()
+      const answer = askUser(question, signal)
+      await flush()
+      const event = h.frames.find((frame) => frame.event.type === "permission_request")!
+        .event as ExternalAgentPermissionRequestEvent
+      const decisionId = remoteDecisionId("ask-run", event.request.id)
+      return { answer, event, decisionId }
+    }
+
+    it.each([
+      ["a choice", { answer: "Beta" }, { selected: ["b"], text: "", cancelled: false }],
+      [
+        "words of their own",
+        { answer: "Beta", answer__other: "neither" },
+        { selected: [], text: "neither", cancelled: false },
+      ],
+    ])(
+      "shows it as a form on the asking device and takes %s from there",
+      async (_, filled, expected) => {
+        const { answer, event, decisionId } = await askFromTool()
+        const form = registerExternalUserInputPermission({
+          agentId: "agent-1",
+          chatSessionId: "chat-ask",
+          event,
+          remoteDecisionId: decisionId,
+        })!
+        expect(JSON.stringify(form.request)).toContain("Two builds are ready.")
+        await expect(
+          resolveRemoteDecision({ decisionId, answers: { answer: ["Beta"] }, callerDeviceId: "b" })
+        ).resolves.toEqual({ resolved: false, reason: "wrong-device" })
+        await resolveRemoteDecision({
+          decisionId,
+          answers: extractPermissionAnswersFromElicitation(form.permissionAnswerTarget!, filled),
+          callerDeviceId: "device-a",
+        })
+        await expect(answer).resolves.toEqual(expected)
+      }
+    )
+
+    it("tells the tool when the person declines", async () => {
+      const { answer, decisionId } = await askFromTool()
+      await resolveRemoteDecision({ decisionId, decision: "deny", callerDeviceId: "device-a" })
+      await expect(answer).resolves.toMatchObject({ cancelled: true })
+    })
+
+    it("drops the question with the call that asked it", async () => {
+      const call = new AbortController()
+      const { answer, decisionId } = await askFromTool(call.signal)
+      call.abort()
+      await expect(answer).resolves.toMatchObject({ cancelled: true })
+      await expect(
+        resolveRemoteDecision({
+          decisionId,
+          answers: { answer: ["Beta"] },
+          callerDeviceId: "device-a",
+        })
+      ).resolves.toEqual({ resolved: false, reason: "unknown" })
+    })
   })
 })

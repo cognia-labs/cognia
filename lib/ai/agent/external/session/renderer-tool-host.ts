@@ -6,8 +6,11 @@ import {
   createSidecarFeatureCallClient,
 } from "@/lib/ai/agent/execution/sidecar-feature-client"
 import { handlePluginToolExec } from "@/lib/plugin/bridge/agent-tool-dispatch"
+import type { PluginToolExecRequest } from "@/lib/plugin/bridge/agent-tool-types"
 import { dispatchPostToolUse, dispatchPreToolUse } from "@/lib/plugin/messaging/agent-hook-dispatch"
 import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture-types"
+import { HOST_RUNTIME_DEVICE_ID } from "@/lib/ai/agent/execution/tool-call-owner"
+import { isHeadlessHost } from "@/lib/platform/detect"
 import { transport } from "@/lib/tauri"
 import {
   getActiveRemoteTransport,
@@ -80,6 +83,8 @@ export interface RendererToolHostStartOptions {
     request: PermissionRequestEvent,
     signal: AbortSignal
   ) => Promise<CapturePermissionDecision>
+  /** Who answers `ask_user` when the person is not in front of this runtime. */
+  askUser?: PluginToolExecRequest["askUser"]
   onToolEvent?: (event: ExternalAgentEvent) => void
 }
 
@@ -277,7 +282,10 @@ export function createRendererToolHost(
     randomUUID: () => crypto.randomUUID(),
     ...overrides,
   }
-  const leaseId = `${remote ? `remote-tool-host:${deviceId}:` : ""}${deps.randomUUID()}`
+  // The Host opens a tool host to an agent in a container only for the caller
+  // that started the agent, and reads that caller from the lease's name.
+  const caller = deviceId ?? (isHeadlessHost() ? HOST_RUNTIME_DEVICE_ID : undefined)
+  const leaseId = `${caller ? `remote-tool-host:${caller}:` : ""}${deps.randomUUID()}`
   const identity = { leaseId, ownerSessionId }
   let unsubscribe: (() => void) | undefined
   let heartbeat: ReturnType<typeof setInterval> | undefined
@@ -443,6 +451,7 @@ export function createRendererToolHost(
             turnId: event.turnId ?? turn.options.sendOptions.turnId,
             attemptId: event.attemptId ?? turn.options.sendOptions.execution?.identity?.attemptId,
             abortSignal: controller.signal,
+            ...(turn.options.askUser ? { askUser: turn.options.askUser } : {}),
           })
         } catch {
           result = { error: "Cognia tool execution failed" }
@@ -485,10 +494,13 @@ export function createRendererToolHost(
       return enqueue(async () => {
         if (closed) throw new Error("Cognia tool host is closed")
         assertTarget()
-        const sandbox = Boolean(
-          options.sendOptions.sandboxRuntimeRef ||
-          (options.agentId && spawnPlacementFor(options.agentId, options.sendOptions.cwd))
-        )
+        // Whether the agent itself runs in a container, which its tools' address
+        // must then be opened into. A conversation whose own tools are confined
+        // (`sandboxRuntimeRef`) says nothing of that: its agent may still be a
+        // process beside this one, for which a container bridge cannot open.
+        const sandbox = options.agentId
+          ? Boolean(spawnPlacementFor(options.agentId, options.sendOptions.cwd))
+          : Boolean(options.sendOptions.sandboxRuntimeRef)
         const deferredSandbox = sandbox && options.deferSandbox === true
         if (
           sandbox &&
@@ -531,12 +543,12 @@ export function createRendererToolHost(
             ...identity,
             ...(sandbox ? { sandboxAgentId: options.agentId } : {}),
             ...(deferredSandbox ? { deferSandbox: true } : {}),
-            // Remote/sandbox plugin tools and trusted workspace MCP proxies
+            // Remote/confined plugin tools and trusted workspace MCP proxies
             // execute through the Host's existing permission/PII gate. Host
             // builtins stay with the native agent; forwarding their cwd/sandbox
             // options would create another exec path.
             sendOptions:
-              remote || sandbox
+              remote || sandbox || options.sendOptions.sandboxRuntimeRef
                 ? {
                     turnId: options.sendOptions.turnId,
                     pluginTools: ownTools,

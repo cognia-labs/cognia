@@ -1385,6 +1385,37 @@ describe("handlePluginToolExec — ask_user elicitation", () => {
     expect(response.error).toBeUndefined()
   })
 
+  it("asks the person a call names, and nobody at this runtime", async () => {
+    const askUserInConversation = jest.fn()
+    const runAskUser = jest.fn()
+    jest.doMock("@/lib/chat/conversation-channel", () => ({ askUserInConversation }))
+    jest.doMock("@/stores/agent/ask-user-store", () => ({ runAskUser }))
+
+    const { handlePluginToolExec: freshHandle, __setPluginToolResolverForTesting: freshSet } =
+      await import("./agent-tool-dispatch")
+    freshSet({ getTool: () => undefined })
+
+    const askUser = jest.fn(async () => ({ selected: ["b"], text: "soon", cancelled: false }))
+    const abortSignal = new AbortController().signal
+    const response = await freshHandle({
+      type: "plugin_tool_exec",
+      sessionId: "sess-paired",
+      toolUseId: "use-paired",
+      name: "ask_user",
+      args: { question: "Pick", options: [{ value: "b", label: "Beta" }] },
+      abortSignal,
+      askUser,
+    })
+
+    expect(askUser).toHaveBeenCalledWith(
+      expect.objectContaining({ question: "Pick", options: [{ value: "b", label: "Beta" }] }),
+      abortSignal
+    )
+    expect(response.result).toBe("Selected: Beta\nAnswer: soon")
+    expect(askUserInConversation).not.toHaveBeenCalled()
+    expect(runAskUser).not.toHaveBeenCalled()
+  })
+
   it("falls back to the desktop dialog when no channel owns the session", async () => {
     const runAskUser = jest.fn().mockResolvedValue("Answer: typed")
     jest.doMock("@/lib/chat/conversation-channel", () => ({

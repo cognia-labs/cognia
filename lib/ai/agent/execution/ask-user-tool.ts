@@ -265,6 +265,42 @@ export function parseAskUserArgs(args: Record<string, unknown>): AskUserRequest 
   }
 }
 
+/** The one question of an {@link askUserInputQuestion} form. */
+const ASK_USER_QUESTION_ID = "answer"
+
+/** The question as an agent's structured user-input request carries it to another device. */
+export function askUserInputQuestion(request: AskUserRequest) {
+  return {
+    id: ASK_USER_QUESTION_ID,
+    ...(request.header ? { header: request.header } : {}),
+    question: request.context ? `${request.context}\n\n${request.question}` : request.question,
+    options: request.options.map(({ label, description, preview }) => ({
+      label,
+      ...(description ? { description } : {}),
+      ...(preview ? { preview } : {}),
+    })),
+    isOther: request.allowText,
+    multiple: request.multiSelect,
+  }
+}
+
+/** The answer to an {@link askUserInputQuestion}: labels it offered, and what was typed. */
+export function askUserAnswerFromInput(
+  request: AskUserRequest,
+  answers: Record<string, string[]> | undefined
+): AskUserAnswer {
+  const given = answers?.[ASK_USER_QUESTION_ID]
+  if (!given) return { selected: [], text: "", cancelled: true }
+  const selected: string[] = []
+  const typed: string[] = []
+  for (const entry of given) {
+    const option = request.options.find(({ label }) => label === entry)
+    if (option) selected.push(option.value)
+    else typed.push(entry)
+  }
+  return { selected, text: typed.join("\n"), cancelled: false }
+}
+
 /**
  * Render the answer as the plain-text tool result the model reads. Labels are
  * preferred over raw values for readability; falls back to the value.

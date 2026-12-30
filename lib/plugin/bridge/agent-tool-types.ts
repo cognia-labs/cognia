@@ -5,6 +5,7 @@
  * `plugin_tool_response`. The CLI and headless hosts reuse them.
  */
 import type { PluginToolContext } from "@cognia/plugin-contract/types/plugin/index"
+import type { AskUserAnswer, AskUserRequest } from "@/lib/ai/agent/execution/ask-user-tool"
 import type { RemoteExecutionContext } from "@/lib/ai/agent/execution/remote-execution"
 
 export interface PluginToolExecRequest {
@@ -21,6 +22,8 @@ export interface PluginToolExecRequest {
   sandboxRuntimeRef?: string
   /** Cooperative cancellation for renderer-hosted calls, including the sidecar bridge. */
   abortSignal?: AbortSignal
+  /** Who answers an `ask_user` call, when the person is not in front of this runtime. */
+  askUser?: (question: AskUserRequest, signal?: AbortSignal) => Promise<AskUserAnswer>
   /**
    * How long the asking runtime waits for this call. Past it the runtime has
    * already reported a timeout to the model, so the call is cancelled here as

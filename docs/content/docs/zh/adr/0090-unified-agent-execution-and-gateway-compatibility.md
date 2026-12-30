@@ -580,3 +580,20 @@ Squad 的目标仍只接受文本，其提示现在会说明它没有接收哪�
 内置 Agent 的一轮会附带其他 Agent 此前的内容，这部分只交给模型。主机保存的是用户输入的原话。
 
 实现入口：`lib/ai/agent/external/runtimes/remote/{run-record,run-transcript,conversation-tools,remote-run-service}.ts`、`lib/ai/agent/external/{session/agent-turn,policy/agent-context}.ts`、`hooks/chat/{agent-chat-external-turn,use-transcript-tail}.ts`、`lib/chat/turn-route/history.ts`（`withoutForeignTurnsContext`）和 `protocol/companion-request-schemas.json`。
+
+## 2026-12-30 修订：服务器主机自己启动 Cognia 的工具
+
+### 问题
+
+配对页面在服务器主机上运行的外部 Agent 一直拿不到 Cognia 的工具。主机的运行时是 sidecar 旁边的一个独立进程，它用 `claude_feature_call` 请求 sidecar，而这个命令只有桌面应用会回答。使用本机凭据的 Bedrock，以及由设备发起的模型服务检查，也因为同一个原因失败。
+
+### 决定
+
+- **运行时有自己的命令。** `agent_host_feature_call` 和 `agent_host_feature_abort` 是服务命令。这类调用可能携带模型服务的凭据，所以设备、个人运行时和网页都不能调用。
+- **返回的内容只发给运行时。** 主机在调用上标明运行时的身份，因此配对设备收不到结果、增量或工具调用。只有运行时，或获准控制主机的设备，才能拥有工具的地址。
+- **Agent 得到的工具与桌面主机一致：** 插件工具和已连接的 MCP 服务器。命令在项目的容器里运行，没有容器就拒绝。不提供主机自带的文件和命令工具。
+- **工具调用属于这一轮的运行。** 没有运行时，隐私保护会把每次调用都当作含有个人私密内容并拒绝。
+- **地址跟随 Agent。** 只有 Agent 自己在容器里运行时，地址才会开到容器里。对话自身的工具受到限制，并不说明 Agent 在哪里运行。
+- **需要人处理的内容发给发起这一轮的设备。** 审批原本就是这样。`ask_user` 的提问现在也会以表单形式出现在那里，等待时间与审批相同。
+
+实现入口：`lib/ai/agent/execution/{sidecar-feature-client,ask-user-tool}.ts`、`lib/ai/agent/external/session/renderer-tool-host.ts`、`lib/ai/agent/external/runtimes/remote/remote-run-service.ts`、`crates/cognia-sidecar/src/commands.rs`、`crates/cognia-companion-rpc/src/{rpc/chat,sidecar_runtime}.rs` 和 `protocol/companion-commands.json`。

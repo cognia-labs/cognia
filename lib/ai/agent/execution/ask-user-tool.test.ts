@@ -3,6 +3,8 @@ import {
   buildAskUserManifestEntry,
   parseAskUserArgs,
   formatAskUserAnswer,
+  askUserAnswerFromInput,
+  askUserInputQuestion,
   type AskUserRequest,
 } from "./ask-user-tool"
 
@@ -167,5 +169,44 @@ describe("parseAskUserArgs — rich visual AUQ", () => {
       description: "多节点一致，支持持久化",
       previewFormat: "markdown",
     })
+  })
+})
+
+describe("a question asked on another device", () => {
+  const request = parseAskUserArgs({
+    question: "Which caches stay?",
+    options: [
+      { value: "r", label: "Redis", preview: "SET key" },
+      { value: "m", label: "Memory" },
+    ],
+    multiSelect: true,
+    allowText: false,
+  })
+
+  it("offers what the tool offers", () => {
+    expect(askUserInputQuestion(request)).toEqual({
+      id: "answer",
+      question: "Which caches stay?",
+      options: [{ label: "Redis", preview: "SET key" }, { label: "Memory" }],
+      isOther: false,
+      multiple: true,
+    })
+  })
+
+  it("reads the choices back as the tool's own values", () => {
+    expect(askUserAnswerFromInput(request, { answer: ["Redis", "Memory"] })).toEqual({
+      selected: ["r", "m"],
+      text: "",
+      cancelled: false,
+    })
+  })
+
+  it("keeps typed words apart from choices, and no answer as a dismissal", () => {
+    expect(askUserAnswerFromInput(request, { answer: ["Redis", "and disk"] })).toEqual({
+      selected: ["r"],
+      text: "and disk",
+      cancelled: false,
+    })
+    expect(askUserAnswerFromInput(request, undefined).cancelled).toBe(true)
   })
 })

@@ -47,7 +47,11 @@ import {
 } from "@/lib/ai/agent/execution/contributions/tool-contributions"
 import type { DeclaredModuleTool } from "@/lib/modules/tool-declarations"
 import { isPluginToolDisabled } from "@/lib/plugin/core/plugin-user-overrides"
-import { ASK_USER_TOOL_NAME } from "@/lib/ai/agent/execution/ask-user-tool"
+import {
+  ASK_USER_TOOL_NAME,
+  formatAskUserAnswer,
+  parseAskUserArgs,
+} from "@/lib/ai/agent/execution/ask-user-tool"
 import {
   DISPATCH_AGENT_TOOL_NAME,
   TASK_TOOL_NAME,
@@ -884,9 +888,18 @@ async function runPluginToolExec(
     // connector's, ADR-0250 §14 `conversation-channel`) owns its session for
     // the capture's lifetime, and that channel puts the question to the
     // conversation as an interactive card; otherwise the renderer's ask-user
-    // dialog answers it. Both block until the user answers and return the
-    // same formatted result.
+    // dialog answers it. A turn this Host runs for a paired device brings its
+    // own `askUser`: the person is at that device. All block until the user
+    // answers and return the same formatted result.
     if (request.name === ASK_USER_TOOL_NAME) {
+      if (request.askUser) {
+        const question = parseAskUserArgs(request.args)
+        const answer = await request.askUser(question, request.abortSignal)
+        return {
+          ...baseResponse,
+          result: assertSafePluginToolResult(formatAskUserAnswer(question, answer)),
+        }
+      }
       const { askUserInConversation } = await import("@/lib/chat/conversation-channel")
       const answered = await askUserInConversation({
         sessionId: request.sessionId,

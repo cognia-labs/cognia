@@ -118,6 +118,16 @@ describe("renderer Cognia tool host", () => {
   beforeEach(() => jest.useFakeTimers())
   afterEach(() => jest.useRealTimers())
 
+  it("hands a call the person who answers its questions", async () => {
+    const { host, execute, emit } = setup()
+    const askUser = jest.fn()
+    await host.start({ sendOptions, askUser })
+    emit(plugin)
+    await flush()
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ name: "ask_user", askUser }))
+    await host.close()
+  })
+
   it("lands lease-bound audits in the owner's trace without answering a tool request", async () => {
     const { host, call, emit } = setup()
     const spans: unknown[] = []
@@ -587,6 +597,62 @@ it("refuses a sandbox tool host before creating an unreachable endpoint", async 
   await host.close()
 })
 
+it("reaches an agent outside a container directly while its conversation's tools are confined", async () => {
+  const { host, call } = setup()
+  const own = { name: "ask_user", description: "", jsonSchema: {}, pluginId: "cognia-ask-user" }
+  await host.start({
+    agentId: "host-agent",
+    deferSandbox: true,
+    sendOptions: {
+      ...sendOptions,
+      builtinTools: { bash: true },
+      pluginTools: [own],
+      mcpServers: { notes: { command: "notes-mcp", args: [] } },
+      sandboxRuntimeRef: "unplaced:chat-1",
+    } as never,
+  })
+  const start = call.mock.calls[0]![1] as { sendOptions: Record<string, unknown> }
+  // A bridge opens only into the agent's own container, and it has none.
+  expect(start).not.toHaveProperty("sandboxAgentId")
+  expect(start).not.toHaveProperty("deferSandbox")
+  // What the conversation may not do on this machine, its agent may not either.
+  expect(start.sendOptions).toMatchObject({
+    pluginTools: [own],
+    mcpServers: { notes: { command: "notes-mcp", args: [] } },
+  })
+  for (const withheld of ["builtinTools", "cwd", "sandboxRuntimeRef"])
+    expect(start.sendOptions).not.toHaveProperty(withheld)
+  expect(
+    isTrustedLocalMcpCredential({
+      agentId: "host-agent",
+      server: { type: "http", name: "cognia-tools", url: "http://127.0.0.1:8765/cognia-tools" },
+      header: { name: "Authorization", value: "Bearer fixture" },
+    })
+  ).toBe(true)
+  await host.close()
+})
+
+it("names a server Host's runtime as the caller its container agents were started by", async () => {
+  const marker = globalThis as { __COGNIA_HEADLESS__?: boolean }
+  marker.__COGNIA_HEADLESS__ = true
+  try {
+    const { host, call } = setup()
+    call.mockImplementation(async (operation, input) =>
+      operation === "tool-host-start"
+        ? { ...descriptor, leaseId: (input as { leaseId: string }).leaseId }
+        : {}
+    )
+    await host.start({ sendOptions })
+    expect(call).toHaveBeenCalledWith(
+      "tool-host-start",
+      expect.objectContaining({ leaseId: `remote-tool-host:brain-local:${leaseId}` })
+    )
+    await host.close()
+  } finally {
+    delete marker.__COGNIA_HEADLESS__
+  }
+})
+
 it("prepares an opaque plugin lease before the gateway child exists", async () => {
   registerSpawnPlacement("configured-agent", {
     kind: "container",
@@ -633,15 +699,21 @@ describe("remote renderer tool-host transport", () => {
     const target = { call: jest.fn(), subscribe: jest.fn() }
     setActiveRemoteEndpoint({ hostId: "host-a", deviceId: "device-a" } as never)
     setActiveRemoteTransport(target as Transport)
+    registerSpawnPlacement("sandbox-agent", {
+      kind: "container",
+      isolationMandatory: true,
+      spec: { specDigest: "fixture" },
+    } as never)
     const host = createRendererToolHost("chat")
-    await expect(
-      host.start({
-        agentId: "sandbox-agent",
-        sendOptions: { ...sendOptions, sandboxRuntimeRef: { id: "sandbox" } } as never,
-      })
-    ).rejects.toThrow("does not support sandbox hosted tools")
-    expect(target.call).not.toHaveBeenCalled()
-    await host.close()
+    try {
+      await expect(host.start({ agentId: "sandbox-agent", sendOptions })).rejects.toThrow(
+        "does not support sandbox hosted tools"
+      )
+      expect(target.call).not.toHaveBeenCalled()
+      await host.close()
+    } finally {
+      __resetSpawnPlacementsForTests()
+    }
   })
 
   it("creates loopback MCP on the authenticated remote Host and refuses Host switching", async () => {

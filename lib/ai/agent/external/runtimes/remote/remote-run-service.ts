@@ -51,6 +51,7 @@ import type {
   AcpElicitationResponse,
   AcpMcpServerConfig,
   AcpPermissionOption,
+  AcpPermissionRequest,
   AcpPermissionResponse,
   ExternalAgentCogniaModelBinding,
   ExternalAgentConfig,
@@ -64,7 +65,15 @@ import type {
   ExternalAgentConfigRecord,
   ExternalAgentConfigStamp,
 } from "@/types/agent/external-agent-config-store"
-import type { ApprovalDecision } from "@cognia/agent-config-types"
+import type { ApprovalDecision, PermissionRequestEvent } from "@cognia/agent-config-types"
+import {
+  ASK_USER_TOOL_NAME,
+  askUserAnswerFromInput,
+  askUserInputQuestion,
+  type AskUserAnswer,
+  type AskUserRequest,
+} from "@/lib/ai/agent/execution/ask-user-tool"
+import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture-types"
 import type { ResourceChange } from "@/lib/task-workspace/types"
 import type { SessionWorkspaceBaseSpec } from "@cognia/plugin-contract/types/execution-context"
 import { externalAgentWorkspaceCaptureSupport } from "@/lib/task-workspace/capture-support"
@@ -694,9 +703,11 @@ export interface RemoteRunDeps {
     workingDirectory?: string
     signal: AbortSignal
     askPermission: (
-      request: import("@cognia/agent-config-types").PermissionRequestEvent,
+      request: PermissionRequestEvent,
       signal: AbortSignal
-    ) => Promise<import("@/lib/ai/agent/execution/capture-types").CapturePermissionDecision>
+    ) => Promise<CapturePermissionDecision>
+    /** Puts a tool's question to the device the turn came from. */
+    askUser: (question: AskUserRequest, signal?: AbortSignal) => Promise<AskUserAnswer>
   }) => Promise<{
     mcpServers: AcpMcpServerConfig[]
     sandboxToolHostLeaseId?: string
@@ -864,7 +875,7 @@ export interface ExternalRunManager extends Partial<
     | { status: "error"; error: Error }
 }
 
-async function defaultStartHostToolHost(input: {
+export async function defaultStartHostToolHost(input: {
   run: ActiveRun
   executionRunId: string
   agentId: string
@@ -872,9 +883,10 @@ async function defaultStartHostToolHost(input: {
   workingDirectory?: string
   signal: AbortSignal
   askPermission: (
-    request: import("@cognia/agent-config-types").PermissionRequestEvent,
+    request: PermissionRequestEvent,
     signal: AbortSignal
-  ) => Promise<import("@/lib/ai/agent/execution/capture-types").CapturePermissionDecision>
+  ) => Promise<CapturePermissionDecision>
+  askUser: (question: AskUserRequest, signal?: AbortSignal) => Promise<AskUserAnswer>
 }): Promise<ConversationTools | null> {
   const { isTauri } = await import("@/lib/tauri")
   if (!isHeadlessHost() && !isTauri()) return null
@@ -885,6 +897,7 @@ async function defaultStartHostToolHost(input: {
     { getSession },
     { getSettings },
     { resolveSendOptions },
+    { bindToolCallRun },
   ] = await Promise.all([
     import("../../capability/capability-profile"),
     import("../../capability/bridge-dedup"),
@@ -892,6 +905,7 @@ async function defaultStartHostToolHost(input: {
     import("@/lib/db/sessions"),
     import("@/lib/db/settings"),
     import("@/lib/claude/build-options"),
+    import("@/lib/execution/acting-authority"),
   ])
   const profile = buildDeclaredCapabilityProfile({ protocol: input.config.protocol })
   const mcpLevel = profile.effective.mcp.level
@@ -912,8 +926,18 @@ async function defaultStartHostToolHost(input: {
     },
     ...(input.workingDirectory ? { cwdOverride: input.workingDirectory } : {}),
   })
+  // A call of these tools belongs to this turn's run: the guards that ask what
+  // the run may do and which private content it holds refuse a call of no run.
+  const turnId = input.executionRunId
+  bindToolCallRun(
+    input.run.chatSessionId,
+    turnId,
+    input.executionRunId,
+    resolved.execution?.identity?.attemptId
+  )
   const bridgedSendOptions = {
     ...resolved,
+    turnId,
     ...(input.workingDirectory ? { cwd: input.workingDirectory } : {}),
     builtinTools: deduplicateExternalBridgeBuiltins(
       resolved.builtinTools,
@@ -927,6 +951,7 @@ async function defaultStartHostToolHost(input: {
     sendOptions: bridgedSendOptions,
     signal: input.signal,
     onPermissionRequest: input.askPermission,
+    askUser: input.askUser,
   })
 }
 
@@ -2590,59 +2615,83 @@ async function acceptRemoteExternalRun(
         staged.length > 0 ? await deliverableRunImages(run, manager, request, staged) : []
       let hostToolLease: Awaited<ReturnType<NonNullable<typeof deps.startHostToolHost>>> = null
       if (deps.startHostToolHost) {
-        const askPermission = (
-          permissionEvent: import("@cognia/agent-config-types").PermissionRequestEvent,
-          permSignal: AbortSignal
-        ): Promise<import("@/lib/ai/agent/execution/capture-types").CapturePermissionDecision> =>
+        const sessionId = run.externalSessionId ?? run.chatSessionId
+        /** Put a tool's question to the device the turn came from. */
+        const askDevice = (
+          request: AcpPermissionRequest,
+          signal: AbortSignal | undefined
+        ): Promise<AcpPermissionResponse> =>
           new Promise((resolve) => {
-            if (permSignal.aborted || run.settled) {
-              resolve({ decision: "deny", message: "Turn cancelled" })
-              return
-            }
-            const reqId = permissionEvent.requestId
-            const extEvent: ExternalAgentEvent = {
+            const refuse = (reason: string) =>
+              resolve({ requestId: request.id, granted: false, reason })
+            if (signal?.aborted || run.settled) return refuse("Turn cancelled")
+            const event: ExternalAgentEvent = {
               type: "permission_request",
-              sessionId: run.externalSessionId ?? run.chatSessionId,
+              sessionId,
               timestamp: new Date(deps.now()),
-              request: {
-                id: reqId,
-                requestId: reqId,
-                sessionId: run.externalSessionId ?? run.chatSessionId,
-                toolCallId: permissionEvent.toolUseID ?? reqId,
-                title: permissionEvent.toolName,
-                toolInfo: {
-                  id: permissionEvent.toolUseID ?? reqId,
-                  name: permissionEvent.toolName,
-                },
-                rawInput: (permissionEvent.input ?? {}) as Record<string, unknown>,
-                options: [
-                  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
-                  { optionId: "reject_once", name: "Deny", kind: "reject_once" },
-                ],
-              },
+              request,
             }
-            registerDecision(run, extEvent)
-            const decId = remoteDecisionId(run.runId, reqId)
-            const entry = decisions.get(decId)
-            if (!entry) {
-              resolve({ decision: "deny", message: "Approval registration unavailable" })
-              return
-            }
+            registerDecision(run, event)
+            const decisionId = remoteDecisionId(run.runId, request.id)
+            const held = decisions.get(decisionId)
+            if (!held) return refuse("Approval registration unavailable")
             const onAbort = () => {
-              const dropped = forget(decId)
-              if (dropped) resolve({ decision: "deny", message: "Tool call aborted" })
+              if (forget(decisionId)) refuse("Tool call aborted")
             }
-            permSignal.addEventListener("abort", onAbort, { once: true })
-            entry.reply = (response) => {
-              permSignal.removeEventListener("abort", onAbort)
-              resolve(
-                response.granted
-                  ? { decision: "allow" }
-                  : { decision: "deny", message: response.reason ?? "Permission denied" }
-              )
+            signal?.addEventListener("abort", onAbort, { once: true })
+            held.reply = (response) => {
+              signal?.removeEventListener("abort", onAbort)
+              resolve(response)
             }
-            void emit(run, extEvent)
+            void emit(run, event)
           })
+        const askPermission = async (
+          { requestId, toolUseID, toolName, input }: PermissionRequestEvent,
+          signal: AbortSignal
+        ): Promise<CapturePermissionDecision> => {
+          const toolCallId = toolUseID ?? requestId
+          const answer = await askDevice(
+            {
+              id: requestId,
+              requestId,
+              sessionId,
+              toolCallId,
+              title: toolName,
+              toolInfo: { id: toolCallId, name: toolName },
+              rawInput: (input ?? {}) as Record<string, unknown>,
+              options: [
+                { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+                { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+              ],
+            },
+            signal
+          )
+          return answer.granted
+            ? { decision: "allow" }
+            : { decision: "deny", message: answer.reason ?? "Permission denied" }
+        }
+        const askUser = async (
+          question: AskUserRequest,
+          signal?: AbortSignal
+        ): Promise<AskUserAnswer> => {
+          const id = `ask-user:${crypto.randomUUID()}`
+          const answer = await askDevice(
+            {
+              id,
+              requestId: id,
+              sessionId,
+              title: question.header ?? question.question,
+              kind: "other",
+              toolInfo: { id, name: ASK_USER_TOOL_NAME, category: "other" },
+              options: [],
+              metadata: {
+                codexUserInput: { requestId: id, questions: [askUserInputQuestion(question)] },
+              },
+            },
+            signal
+          )
+          return askUserAnswerFromInput(question, answer.answers)
+        }
         try {
           hostToolLease = await deps.startHostToolHost({
             run,
@@ -2652,6 +2701,7 @@ async function acceptRemoteExternalRun(
             workingDirectory: run.workspace?.workingDirectory ?? placed.workingDirectory,
             signal: controller.signal,
             askPermission,
+            askUser,
           })
         } catch (error) {
           controller.signal.throwIfAborted()

@@ -1145,3 +1145,41 @@ Implementation: `lib/ai/agent/external/runtimes/remote/{run-record,run-transcrip
 `hooks/chat/{agent-chat-external-turn,use-transcript-tail}.ts`,
 `lib/chat/turn-route/history.ts` (`withoutForeignTurnsContext`) and
 `protocol/companion-request-schemas.json`.
+
+## 2026-12-30 amendment — a server Host starts Cognia's tools itself
+
+### The problem
+
+An external agent that a paired page ran on a server Host never got Cognia's
+tools. The Host's runtime is a process of its own beside the sidecar, and it
+asked the sidecar with `claude_feature_call`, a command only the desktop app
+answers. Bedrock with the machine's own credentials and a provider check started
+by a device failed for the same reason.
+
+### The decision
+
+- **The runtime has a command of its own.** `agent_host_feature_call` and
+  `agent_host_feature_abort` are service commands. A device, a person's runtime
+  and the web cannot call them, because a call can carry provider credentials.
+- **What comes back is addressed to the runtime.** The Host stamps the call with
+  the runtime's identity, so no paired device receives results, deltas or tool
+  calls. Only the runtime or a device that may control the Host can own a tool
+  host's address.
+- **An agent gets what a desktop Host gives it:** the tools of plugins and the
+  connected MCP servers. Commands run in the project's container and are refused
+  without one. The Host's own file and command tools are not offered.
+- **A tool call belongs to the run of its turn.** Without a run the privacy guard
+  treats every call as holding a person's private content and refuses it.
+- **The address follows the agent.** It is opened into a container only when the
+  agent itself runs in one. The confinement of the conversation's own tools says
+  nothing about that.
+- **Whatever needs a person goes to the device the turn came from.** Approvals
+  already did. A question of `ask_user` now arrives as a form there and waits as
+  long as an approval does.
+
+Implementation: `lib/ai/agent/execution/{sidecar-feature-client,ask-user-tool}.ts`,
+`lib/ai/agent/external/session/renderer-tool-host.ts`,
+`lib/ai/agent/external/runtimes/remote/remote-run-service.ts`,
+`crates/cognia-sidecar/src/commands.rs`,
+`crates/cognia-companion-rpc/src/{rpc/chat,sidecar_runtime}.rs` and
+`protocol/companion-commands.json`.
