@@ -4,7 +4,7 @@ use crate::{
     snapshot::{capture_checkpoint, materialize_checkpoint, CheckpointManifest},
     TaskWorkspace, TaskWorkspaceService, TaskWorkspaceState, WorkspacePortLease,
 };
-use cognia_core::process_probe::background_command;
+use cognia_core::{plain_path::plain_path, process_probe::background_command};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -271,6 +271,11 @@ pub(crate) fn canonical_lock_root(root: &Path) -> Result<PathBuf, String> {
         }
     }
 }
+
+/// Bytes of the digest that name one level of a checkpoint folder. Git on
+/// Windows refuses a repository whose files would have paths longer than 260
+/// characters, and two full names leave no room for them below a user profile.
+const CHECKPOINT_NAME: usize = if cfg!(windows) { 16 } else { 32 };
 
 impl TaskWorkspaceService {
     /// The same deployment-wide accounting used to admit snapshot writes.
@@ -813,9 +818,9 @@ impl TaskWorkspaceService {
     fn checkpoint_path(&self, deployment: &str, id: &str) -> PathBuf {
         // Both components are digested; even a corrupt database cannot escape
         // the checkpoint storage directory during materialization or reaping.
-        self.checkpoint_dir
-            .join(hex::encode(Sha256::digest(deployment.as_bytes())))
-            .join(hex::encode(Sha256::digest(id.as_bytes())))
+        let name =
+            |identity: &str| hex::encode(&Sha256::digest(identity.as_bytes())[..CHECKPOINT_NAME]);
+        self.checkpoint_dir.join(name(deployment)).join(name(id))
     }
 
     pub fn fork_sandbox_snapshot_workspace(
@@ -1618,7 +1623,10 @@ fn pin_independent_commit(source: &Path, target: &Path, pin: &str) -> Result<Str
                     "protocol.file.allow=always",
                     "fetch",
                     "--no-tags",
-                    source.to_str().ok_or("non-UTF8 source root")?,
+                    // Git reads a verbatim Windows path as a network address.
+                    plain_path(source)
+                        .to_str()
+                        .ok_or("non-UTF8 source root")?,
                     &commit,
                 ],
             )?;
@@ -1710,14 +1718,37 @@ fn sync_tree(path: &Path) -> Result<(), String> {
         if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
             sync_tree(&entry.path())?;
         } else {
-            fs::File::open(entry.path())
-                .and_then(|f| f.sync_all())
-                .map_err(|e| e.to_string())?;
+            sync_file(&entry.path()).map_err(|e| e.to_string())?;
         }
     }
-    fs::File::open(path)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| e.to_string())
+    // Windows has no handle to flush a folder through.
+    #[cfg(unix)]
+    sync_file(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[cfg(unix)]
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    fs::File::open(path)?.sync_all()
+}
+/// Windows flushes a file only through a handle that may write to it, and Git
+/// leaves its objects read-only.
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)] // It is an attribute here, not a mode.
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    let permissions = fs::metadata(path)?.permissions();
+    if permissions.readonly() {
+        let mut writable = permissions.clone();
+        writable.set_readonly(false);
+        fs::set_permissions(path, writable)?;
+    }
+    let synced = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.sync_all());
+    if permissions.readonly() {
+        fs::set_permissions(path, permissions)?;
+    }
+    synced
 }
 
 #[cfg(test)]

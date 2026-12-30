@@ -365,7 +365,10 @@ pub fn capture_checkpoint(
         let path = item.path();
         if path == canonical { continue; }
         let relative = path.strip_prefix(&canonical).map_err(|e| e.to_string())?;
-        let name = relative.to_str().ok_or_else(|| format!("non-UTF8 checkpoint path: {}", path.display()))?.to_string();
+        if relative.to_str().is_none() {
+            return Err(format!("non-UTF8 checkpoint path: {}", path.display()));
+        }
+        let name = relative_path_key(relative);
         let metadata = path.symlink_metadata().map_err(|e| e.to_string())?;
         if metadata.is_dir() {
             manifest.directories.insert(name, file_mode(path));
@@ -1446,6 +1449,8 @@ pub fn unpin_snapshot_base(workspace_root: &Path, execution_root: &Path) {
 ///
 ///   * entries whose bytes came with the snapshot — the files that were dirty
 ///     or untracked at capture — are written over the checkout;
+///   * files that Git converted while checking them out get their captured
+///     bytes back, or a run would be blamed for the new line endings;
 ///   * paths the commit contains but the snapshot does not are deleted, because
 ///     they had been removed from the working tree before capture.
 ///
@@ -1519,7 +1524,55 @@ pub fn apply_git_overlay(
             }
         }
     }
+    undo_checkout_conversions(&canonical_root, snapshot, blobs)?;
     Ok(true)
+}
+
+/// An entry without bytes of its own was captured with exactly the bytes of its
+/// blob: with `core.autocrlf` on, a file that a tool wrote with plain line
+/// endings. Git gives such a file other line endings when it checks it out,
+/// which always shows in its size.
+fn undo_checkout_conversions(
+    root: &Path,
+    snapshot: &WorkspaceSnapshot,
+    blobs: &HashMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let converted = snapshot
+        .entries
+        .values()
+        .filter(|entry| entry.kind == EntryKind::File && !blobs.contains_key(&entry.hash))
+        .filter(|entry| {
+            // A sparse checkout leaves files out on purpose.
+            root.join(&entry.path)
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.len() != entry.size)
+        })
+        .collect::<Vec<_>>();
+    let hashes = converted
+        .iter()
+        .map(|entry| entry.hash.clone())
+        .collect::<Vec<_>>();
+    if hashes.is_empty() {
+        return Ok(());
+    }
+    let originals = git_read_blobs(root, &hashes)?;
+    let mut paths = String::new();
+    for entry in converted {
+        let bytes = originals
+            .get(&entry.hash)
+            .ok_or_else(|| format!("missing blob {} of {}", entry.hash, entry.path))?;
+        let target = root.join(&entry.path);
+        fs::write(&target, bytes)
+            .map_err(|error| format!("write {}: {error}", target.display()))?;
+        apply_mode(&target, entry.mode)?;
+        paths.push_str(&entry.path);
+        paths.push('\0');
+    }
+    // Git takes a file of another size for a modified one without reading it.
+    let args = ["-c", "core.safecrlf=false", "update-index", "-z", "--stdin"];
+    capture_git_stdout_with_input(root, &args, &None, Some(paths.as_bytes()))?
+        .ok_or("git could not refresh the converted files")?;
+    Ok(())
 }
 
 pub fn materialize(

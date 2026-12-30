@@ -1860,6 +1860,25 @@ pub(crate) fn patch_line_counts(patch: &str) -> (u32, u32) {
     (additions, deletions)
 }
 
+/// Git on files written to a scratch folder, where only their bytes may count.
+/// Settings of the user or of a repository around the folder would change what
+/// it reads and writes: Git for Windows turns `core.autocrlf` on, and a patch
+/// then loses the line endings of the file it has to fit.
+fn scratch_git(scratch: &Path) -> std::process::Command {
+    let mut command = background_command("git");
+    command
+        .current_dir(scratch)
+        .args(["-c", "core.autocrlf=false"])
+        .args(["-c", "core.attributesFile=/dev/null"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1");
+    if let Some(parent) = scratch.parent() {
+        command.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    command
+}
+
 pub(crate) fn unified_diff(
     scratch_root: &Path,
     rel_path: &str,
@@ -1881,8 +1900,7 @@ pub(crate) fn unified_diff(
         .map_err(|error| format!("write diff new: {error}"))?;
     let old_arg = Path::new("old").join(rel_path);
     let new_arg = Path::new("new").join(rel_path);
-    let output = background_command("git")
-        .current_dir(&scratch)
+    let output = scratch_git(&scratch)
         .args(["diff", "--no-index", "--binary", "--unified=3", "--"])
         .arg(&old_arg)
         .arg(&new_arg)
@@ -2132,8 +2150,7 @@ fn apply_selected_hunks(
     fs::write(&target, baseline).map_err(|error| format!("write hunk baseline: {error}"))?;
     let patch_path = scratch.join("selected.patch");
     fs::write(&patch_path, combined).map_err(|error| format!("write selected patch: {error}"))?;
-    let output = background_command("git")
-        .current_dir(&scratch)
+    let output = scratch_git(&scratch)
         .args(["apply", "--recount", "--unsafe-paths"])
         .arg(&patch_path)
         .output()
@@ -2764,9 +2781,12 @@ mod tests {
     }
 
     fn seed(root: &Path, path: &str, bytes: &[u8]) {
-        use std::os::unix::fs::PermissionsExt;
         fs::write(root.join(path), bytes).unwrap();
-        fs::set_permissions(root.join(path), fs::Permissions::from_mode(0o640)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(root.join(path), fs::Permissions::from_mode(0o640)).unwrap();
+        }
     }
 
     fn names(root: &Path) -> Vec<String> {
@@ -2955,6 +2975,78 @@ mod tests {
         .unwrap();
         assert_eq!(patch_line_counts(&patch), (1, 1));
         assert!(patch.contains("--- old body\n+++ new body\n"));
+    }
+
+    /// The repository around the scratch folder stands in for the settings of
+    /// the user: Git for Windows is installed with `core.autocrlf` on.
+    #[test]
+    fn a_patch_fits_its_file_whatever_git_does_with_line_endings() {
+        let data = TempDir::new().unwrap();
+        let scratch = TempDir::new().unwrap();
+        for args in [&["init", "-q"][..], &["config", "core.autocrlf", "true"]] {
+            let git = background_command("git")
+                .current_dir(scratch.path())
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(git.success());
+        }
+        fs::write(scratch.path().join(".gitattributes"), "* text=auto\n").unwrap();
+        let mut store = WorkspaceStore::open(data.path(), 1024 * 1024).unwrap();
+        for (before, after) in [
+            ("one\ntwo\n", "one\nTWO\n"),
+            ("one\r\ntwo\r\n", "one\r\nTWO\r\n"),
+            ("one\ntwo\n", "one\r\ntwo\r\n"),
+            ("one\r\ntwo\n", "one\r\ntwo\nthree\r\n"),
+        ] {
+            let patch = unified_diff(
+                scratch.path(),
+                "docs/notes.txt",
+                Some(before.as_bytes()),
+                Some(after.as_bytes()),
+            )
+            .unwrap();
+            let hunks = split_patch_hunks(&patch)
+                .unwrap()
+                .into_iter()
+                .map(|(header, patch)| {
+                    let id = hash(patch.as_bytes());
+                    store.put_blob(&id, patch.as_bytes(), 1).unwrap();
+                    PatchHunk {
+                        id: id.clone(),
+                        header,
+                        forward_patch_hash: id.clone(),
+                        inverse_patch_hash: id,
+                        additions: 0,
+                        deletions: 0,
+                    }
+                })
+                .collect::<Vec<_>>();
+            let ids = hunks.iter().map(|hunk| hunk.id.clone()).collect::<Vec<_>>();
+            let file = PatchFile {
+                path: "docs/notes.txt".into(),
+                old_path: None,
+                kind: ChangeKind::Modified,
+                origin: ContributionOrigin::Unknown,
+                resource_kind: ResourceKind::File,
+                before_hash: None,
+                after_hash: None,
+                before_mode: None,
+                after_mode: None,
+                binary: false,
+                hunks,
+            };
+            let applied = apply_selected_hunks(
+                scratch.path(),
+                &file,
+                &ids,
+                before.as_bytes(),
+                &mut store,
+                1,
+            )
+            .unwrap();
+            assert_eq!(String::from_utf8(applied).unwrap(), after);
+        }
     }
 
     #[test]

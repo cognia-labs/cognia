@@ -369,7 +369,12 @@ fn commit_upload(upload: UploadState, publication: &Mutex<()>) -> Result<String,
     if !canonical_parent.starts_with(&upload.root) {
         return fail(format!("path escapes workspace: {}", upload.rel_path));
     }
-    if let Err(error) = File::open(&upload.temp_path).and_then(|file| file.sync_all()) {
+    // Windows flushes a file only through a handle that may write to it.
+    let synced = OpenOptions::new()
+        .write(true)
+        .open(&upload.temp_path)
+        .and_then(|file| file.sync_all());
+    if let Err(error) = synced {
         return fail(format!("sync upload temp: {error}"));
     }
     // Only serialize the final existence check and rename. Competing uploads

@@ -19,6 +19,7 @@ use crate::{
     WorkspaceOwnerType, WorkspaceProvisioning, WorkspaceRecord, WorkspaceRegistry,
     WorkspaceSourceBinding, WorkspaceState,
 };
+use cognia_core::plain_path::plain_path;
 use cognia_core::process_probe::background_command;
 use cognia_git_mirror::{AcquisitionBudget, FailureClass, GitRun, Phase, RunError};
 use parking_lot::Mutex;
@@ -116,7 +117,8 @@ pub(crate) struct MirrorAccess<'a> {
 impl ServiceConfig {
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
-            data_dir,
+            // Git creates its worktrees below it.
+            data_dir: plain_path(&data_dir),
             retention: Duration::from_secs(30 * 24 * 60 * 60),
             max_blob_bytes: 1024 * 1024 * 1024,
             execution_root: None,
@@ -128,10 +130,11 @@ impl ServiceConfig {
 
     /// Where execution working copies are created.
     pub fn execution_dir(&self) -> PathBuf {
-        self.execution_root
+        let root = self
+            .execution_root
             .clone()
-            .unwrap_or_else(|| self.data_dir.join("task-workspaces"))
-            .join("executions")
+            .unwrap_or_else(|| self.data_dir.join("task-workspaces"));
+        plain_path(&root).join("executions")
     }
 }
 
@@ -8878,6 +8881,10 @@ fn workspace_path_contains_symlink(path: &Path) -> Result<bool, String> {
     let mut prefix = PathBuf::new();
     for component in absolute.components() {
         prefix.push(component);
+        // `\\?\C:` without its root names the volume, which has no metadata.
+        if matches!(component, std::path::Component::Prefix(_)) {
+            continue;
+        }
         let metadata = match prefix.symlink_metadata() {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -15369,6 +15376,68 @@ mod tests {
         }
     }
 
+    /// Git for Windows is installed with `core.autocrlf` on, and tools there
+    /// still write plain line endings.
+    #[test]
+    fn a_run_is_not_blamed_for_the_line_endings_git_checks_out() {
+        for (conversion, on_disk, edited) in [
+            ("autocrlf", "alpha\nbeta\n", "alpha\nchanged\n"),
+            ("autocrlf", "alpha\r\nbeta\r\n", "alpha\r\nchanged\r\n"),
+            ("attributes", "alpha\nbeta\n", "alpha\nchanged\n"),
+        ] {
+            let data = TempDir::new().unwrap();
+            let source = TempDir::new().unwrap();
+            git2::Repository::init(source.path()).unwrap();
+            seed_git_repository(source.path());
+            if conversion == "attributes" {
+                git_lines(source.path(), &["config", "core.autocrlf", "false"]);
+                fs::write(
+                    source.path().join(".gitattributes"),
+                    "*.txt text eol=crlf\n",
+                )
+                .unwrap();
+            } else {
+                git_lines(source.path(), &["config", "core.autocrlf", "true"]);
+            }
+            fs::write(source.path().join("notes.txt"), on_disk).unwrap();
+            fs::write(source.path().join("untouched.txt"), on_disk).unwrap();
+            maintenance_test_commit(source.path());
+
+            let service =
+                TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+            let run = service.begin_run(input(&source, "task", "run")).unwrap();
+            let execution = Path::new(&run.execution_root);
+            for name in ["notes.txt", "untouched.txt"] {
+                assert_eq!(
+                    fs::read_to_string(execution.join(name)).unwrap(),
+                    on_disk,
+                    "{conversion}"
+                );
+            }
+            assert!(git_lines(execution, &["status", "--porcelain"]).is_empty());
+
+            fs::write(execution.join("notes.txt"), edited).unwrap();
+            let changes = service.settle_run("run").unwrap();
+            let paths = changes
+                .iter()
+                .map(|change| &change.path)
+                .collect::<Vec<_>>();
+            assert_eq!(paths, ["notes.txt"], "{conversion}");
+            service.apply_patch_set("run", &[]).unwrap();
+            assert_eq!(
+                fs::read_to_string(source.path().join("notes.txt")).unwrap(),
+                edited,
+                "{conversion}"
+            );
+            service.undo_patch_set("run").unwrap();
+            assert_eq!(
+                fs::read_to_string(source.path().join("notes.txt")).unwrap(),
+                on_disk,
+                "{conversion}"
+            );
+        }
+    }
+
     #[test]
     fn clean_git_conversions_round_trip_physical_bytes_through_undo() {
         for conversion in ["crlf", "filter", "autocrlf", "input", "encoding"] {
@@ -17893,7 +17962,7 @@ mod tests {
                 } else {
                     git_lines(source.path(), &["config", "core.autocrlf", "true"]);
                 }
-                fs::write(source.path().join("notes.txt"), b"alpha\nbeta\n").unwrap();
+                fs::write(source.path().join("notes.txt"), b"alpha\r\nbeta\r\n").unwrap();
                 maintenance_test_commit(source.path());
                 let service =
                     TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
@@ -17962,7 +18031,7 @@ mod tests {
             "*.txt text eol=crlf\n",
         )
         .unwrap();
-        fs::write(source.path().join("notes.txt"), b"same bytes\n").unwrap();
+        fs::write(source.path().join("notes.txt"), b"same bytes\r\n").unwrap();
         maintenance_test_commit(source.path());
         let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
         let record = maintenance_git_workspace(&service, source.path(), "raw-overlay");
@@ -18771,7 +18840,6 @@ mod tests {
         repository
     }
 
-    #[cfg(unix)]
     fn registered_worktrees(repository: &Path) -> usize {
         let output = Command::new("git")
             .arg("-C")
