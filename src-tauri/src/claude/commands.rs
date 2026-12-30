@@ -159,7 +159,10 @@ pub async fn claude_session_control(
     params: Option<Value>,
     command_id: Option<String>,
 ) -> Result<(), String> {
-    claude_session_control_impl(&state, session_id, request_id, method, params, command_id).await
+    claude_session_control_impl(
+        &state, session_id, request_id, method, params, command_id, None,
+    )
+    .await
 }
 
 /// Call a session-level SDK function. Fire-and-forget over stdin — the sidecar
@@ -186,6 +189,7 @@ pub async fn agent_session_api(
         method,
         params,
         send_options,
+        None,
     )
     .await
 }

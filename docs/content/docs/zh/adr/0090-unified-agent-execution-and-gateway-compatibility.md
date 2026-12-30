@@ -597,3 +597,22 @@ Squad 的目标仍只接受文本，其提示现在会说明它没有接收哪�
 - **需要人处理的内容发给发起这一轮的设备。** 审批原本就是这样。`ask_user` 的提问现在也会以表单形式出现在那里，等待时间与审批相同。
 
 实现入口：`lib/ai/agent/execution/{sidecar-feature-client,ask-user-tool}.ts`、`lib/ai/agent/external/session/renderer-tool-host.ts`、`lib/ai/agent/external/runtimes/remote/remote-run-service.ts`、`crates/cognia-sidecar/src/commands.rs`、`crates/cognia-companion-rpc/src/{rpc/chat,sidecar_runtime}.rs` 和 `protocol/companion-commands.json`。
+
+## 2026-12-30 修订：sidecar 的回答只发给提问者
+
+### 问题
+
+sidecar 的每一帧都发布在同一个频道上，所有配对设备都能收到。由设备发起的一轮对话或工具服务会带上该设备的身份，它的请求也只发给该设备。但有两类帧没有写明发给谁，结果每台配对设备都会收到，之后重新连接时也会补发：
+
+- 桌面主机向自己的 sidecar 请求的内容：模型调用的结果、工具和 Hook 调用的参数，以及待审查的工具结果。设备拿到也没有用，因为调用没有写明设备时，主机会拒绝设备的回答。
+- 会话控制和会话 API 的回答，不论是谁请求的。其中有模型列表、设置和完整的对话记录。
+
+### 决定
+
+- **主机标明提问者。** `claude_session_control` 和 `agent_session_api` 会带上调用设备的身份。身份由主机写入，从不采用请求里自带的值。sidecar 在回答中原样带回。
+- **只对提问者有用的帧不再发给所有人。** 没有写明设备，就说明是主机自己的运行时在请求，事件总线会把这一帧只发给该运行时。这些类型列在 `event_bus.rs` 中。
+- **对话内容仍然共享。** 消息、审批、一轮的结束和 sidecar 的状态照旧发给每台配对设备。
+
+新增的帧类型默认共享。如果它是对某个请求的回答，或者是要求运行时做事，就把它加进这份列表。
+
+实现入口：`crates/cognia-companion-bus/src/event_bus.rs`、`crates/cognia-sidecar/src/commands.rs`、`crates/cognia-companion-rpc/src/rpc/chat.rs` 和 `sidecar/src/host/{router,index}.ts`。

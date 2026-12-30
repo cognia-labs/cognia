@@ -118,6 +118,29 @@ fn runs_on_host(payload: &Value) -> bool {
         && payload.get("runsOnHost").and_then(Value::as_bool) == Some(true)
 }
 
+/// A sidecar frame that only whoever caused it can use: the answer to a
+/// request, or work the runtime behind the turn must do and answer itself.
+/// When no device is named on it, the Host's own runtime caused it, and that
+/// runtime reads it in process (desktop) or on the service scope (server Host).
+/// Everything else on the channel is the conversation, which paired devices
+/// follow.
+fn is_for_its_asker(event_type: &str, payload: &Value) -> bool {
+    event_type == SIDECAR_EVENT_CHANNEL
+        && payload.get("type").and_then(Value::as_str).is_some_and(|kind| {
+            kind.starts_with("feature_call_")
+                || matches!(
+                    kind,
+                    "control_response"
+                        | "session_api_response"
+                        | "tool_host_event"
+                        | "plugin_tool_exec"
+                        | "plugin_hook_exec"
+                        | "tool_result_review"
+                        | "protocol_adapter_exec"
+                )
+        })
+}
+
 impl EventFrame {
     pub fn visible_to(&self, device_id: &str) -> bool {
         if self.event_type == super::event_channels::DEVICE_LSP_EVENT {
@@ -343,6 +366,8 @@ impl EventBus {
                 .and_then(|context| context.get("originDeviceId"))
                 .and_then(Value::as_str)
                 .map(str::to_owned))
+                .or_else(|| is_for_its_asker(&event_type, &payload)
+                    .then(|| HOST_RUNTIME_DEVICE_ID.to_owned()))
         };
         let frame = EventFrame {
             partition_account_id,
@@ -1542,6 +1567,68 @@ mod tests {
             registry.validate_and_consume(&context, "device-a", session, "call-device", now),
             Ok(())
         );
+    }
+
+    #[test]
+    fn what_the_host_asked_its_own_sidecar_stays_with_the_host() {
+        use crate::event_channels::ConnectionScope;
+        let bus = EventBus::new();
+        let publish = |kind: &str, context: Option<Value>| {
+            let mut payload = json!({ "type": kind, "requestId": "r", "result": "private" });
+            if let Some(context) = context {
+                payload["remoteExecutionContext"] = context;
+            }
+            bus.publish(SIDECAR_EVENT_CHANNEL.into(), payload)
+        };
+        for kind in [
+            "feature_call_result",
+            "feature_call_stream",
+            "feature_call_stream_end",
+            "feature_call_error",
+            "feature_call_aborted",
+            "tool_host_event",
+            "plugin_tool_exec",
+            "plugin_hook_exec",
+            "tool_result_review",
+            "protocol_adapter_exec",
+            "session_api_response",
+            "control_response",
+        ] {
+            let own = publish(kind, None);
+            assert!(!own.visible_to_connection("device-a", ConnectionScope::Device), "{kind}");
+            assert!(own.visible_to_connection(HOST_RUNTIME_DEVICE_ID, ConnectionScope::Service), "{kind}");
+            let asked = publish(kind, Some(json!({ "originDeviceId": "device-a" })));
+            assert!(asked.visible_to_connection("device-a", ConnectionScope::Device), "{kind}");
+            assert!(!asked.visible_to_connection("device-b", ConnectionScope::Device), "{kind}");
+            assert!(asked.visible_to_connection(HOST_RUNTIME_DEVICE_ID, ConnectionScope::Service), "{kind}");
+        }
+        let SubscribeResult::Ok { replay, .. } = bus.subscribe(Some(0), now_ms()) else {
+            panic!("expected replay snapshot");
+        };
+        assert!(replay.iter().all(|frame| !frame.visible_to("device-b")), "a reconnect replays none of it");
+    }
+
+    #[test]
+    fn a_host_turn_stays_visible_to_every_paired_device() {
+        use crate::event_channels::ConnectionScope;
+        let bus = EventBus::new();
+        for kind in [
+            "event",
+            "permission_request",
+            "permission_interrupted",
+            "session_ended",
+            "sidecar_exited",
+            "ready",
+            "plugin_tool_cancel",
+            "protocol_adapter_cancel",
+            "capability_error",
+        ] {
+            let frame = bus.publish(SIDECAR_EVENT_CHANNEL.into(), json!({ "type": kind, "sessionId": "s" }));
+            assert!(frame.visible_to_connection("device-a", ConnectionScope::Device), "{kind}");
+        }
+        // Another channel's payload is not a sidecar frame, whatever it calls itself.
+        let other = bus.publish("sync://updated".into(), json!({ "type": "control_response" }));
+        assert!(other.visible_to_connection("device-a", ConnectionScope::Device));
     }
 
     #[test]

@@ -1183,3 +1183,38 @@ Implementation: `lib/ai/agent/execution/{sidecar-feature-client,ask-user-tool}.t
 `crates/cognia-sidecar/src/commands.rs`,
 `crates/cognia-companion-rpc/src/{rpc/chat,sidecar_runtime}.rs` and
 `protocol/companion-commands.json`.
+
+## 2026-12-30 amendment — an answer of the sidecar goes to whoever asked
+
+### The problem
+
+Every frame of the sidecar is published on one channel that all paired devices
+hear. A turn or a tool host that a device starts carries that device's identity,
+and its requests go to that device alone. Two kinds of frames named nobody and
+reached every paired device, also when it reconnected later:
+
+- What a desktop Host asks its own sidecar for: results of its model calls, the
+  arguments of its tool and hook calls, and tool results under review. No device
+  could do anything with them, because the Host refuses an answer to a call that
+  names no device.
+- Answers to session control and to the session API, whoever asked. They hold
+  model lists, settings and whole transcripts.
+
+### The decision
+
+- **The Host stamps the asker.** `claude_session_control` and `agent_session_api`
+  carry the identity of the calling device, set by the Host and never taken from
+  the request. The sidecar repeats it on the answer.
+- **A frame that only its asker can use never goes to everybody.** If it names no
+  device, the Host's own runtime asked, and the event bus addresses the frame to
+  that runtime. The list of these types is in `event_bus.rs`.
+- **The conversation stays shared.** Messages, approvals, the end of a turn and
+  the state of the sidecar still reach every paired device.
+
+A new frame type is shared unless it is added to that list. Add it when it answers
+a request or asks a runtime for work.
+
+Implementation: `crates/cognia-companion-bus/src/event_bus.rs`,
+`crates/cognia-sidecar/src/commands.rs`,
+`crates/cognia-companion-rpc/src/rpc/chat.rs` and
+`sidecar/src/host/{router,index}.ts`.

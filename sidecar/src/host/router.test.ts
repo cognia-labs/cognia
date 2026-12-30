@@ -145,6 +145,33 @@ test("acknowledges a sticky egress fence before returning to the Host", () => {
   ])
 })
 
+test("an answer carries the device that asked, and the Host's own request carries none", () => {
+  const asker = { hostId: "host-a", originDeviceId: "device-a", sessionId: "s" }
+  const { sessions, route, emitted } = routerHarness({
+    control: (_message, reply) => reply({ type: "control_response", from: "handler" }),
+    session_api: (_message, reply) => reply({ type: "session_api_response" }),
+  })
+  sessions.set("s", { sendOptions: {} })
+  const control = { type: "control", sessionId: "s", requestId: "r" }
+  const requests = [
+    { ...control, method: "setModel" },
+    { type: "session_api", requestId: "r", method: "listSessions" },
+    // Answered by the router itself, before any handler.
+    { ...control, method: "updateSettings", params: { personalEgressFence: true } },
+    { ...control, method: "rewindFiles", params: { patchRecovery: "list" } },
+  ]
+  for (const request of requests) {
+    route({ ...request, remoteExecutionContext: asker })
+    route(request)
+  }
+  const frames = emitted as { remoteExecutionContext?: unknown }[]
+  assert.deepEqual(
+    frames.map((frame) => frame.remoteExecutionContext),
+    requests.flatMap(() => [asker, undefined])
+  )
+  assert.ok(!("remoteExecutionContext" in frames[1]!), "an unstamped answer stays as it was")
+})
+
 test("G3: Host fence ACK follows quiescence and failed proof returns refusal", async () => {
   const { sessions, route, emitted } = routerHarness({})
   let finish!: () => void

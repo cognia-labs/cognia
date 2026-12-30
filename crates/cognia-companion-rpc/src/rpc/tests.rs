@@ -1070,6 +1070,113 @@ async fn session_control_and_session_api_arms_reach_the_sidecar_and_gate_the_met
     assert!(err.1 .0.message.contains("requestId must not be empty"));
 }
 
+/// A device's session control and session API calls run on the Host's sidecar,
+/// whose answers hold transcripts and model lists. Only the asking device gets
+/// them; the Host's own calls answer to no device.
+#[tokio::test]
+async fn an_answer_from_the_sidecar_reaches_only_the_device_that_asked() {
+    use cognia_companion::event_channels::ConnectionScope::{Device, Service};
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skip: node not on PATH");
+        return;
+    }
+    cognia_net::proxy_config::apply_current(Default::default()).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let script = tmp.path().join("echo-sidecar.mjs");
+    std::fs::write(
+        &script,
+        r#"
+import { createInterface } from "node:readline"
+const answers = { control: "control_response", session_api: "session_api_response" }
+console.log(JSON.stringify({ type: "ready" }))
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { type, requestId, remoteExecutionContext } = JSON.parse(line)
+  if (answers[type])
+    console.log(JSON.stringify({ type: answers[type], requestId, ok: true, remoteExecutionContext }))
+})
+"#,
+    )
+    .unwrap();
+    let event_bus = cognia_companion::event_bus::EventBus::new();
+    let api_keys = cognia_secrets::api_key::ApiKeyState::new();
+    let host = crate::headless::HeadlessServices::new(
+        Arc::new(crate::sidecar_runtime::HeadlessSidecarHost::new(
+            script,
+            Arc::clone(&event_bus),
+            api_keys.clone(),
+        )),
+        api_keys,
+        Arc::clone(&event_bus),
+        cognia_external_agent::presets::SpawnPolicy::new(tmp.path().join("workspaces"), true),
+        tmp.path().join("plugins"),
+    )
+    .unwrap();
+    let cognia_companion::event_bus::SubscribeResult::Ok { mut receiver, .. } =
+        event_bus.subscribe(None, 0)
+    else {
+        panic!("live subscription");
+    };
+    let mut answer = async |request_id: &str| loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(20), receiver.recv())
+            .await
+            .expect("the sidecar answers")
+            .unwrap();
+        if frame.payload["requestId"] == request_id {
+            return frame;
+        }
+    };
+    let state = test_state();
+    for (command, args) in [
+        (
+            "agent_session_api",
+            json!({ "requestId": "api", "method": "listSessions" }),
+        ),
+        (
+            "claude_session_control",
+            json!({ "sessionId": "s1", "requestId": "control", "method": "supportedModels" }),
+        ),
+    ] {
+        let request_id = args["requestId"].as_str().unwrap().to_owned();
+        dispatch(
+            command,
+            args,
+            &state,
+            &host,
+            "dev1",
+            Some(ACCOUNT_ID),
+            Some("device"),
+        )
+        .await
+        .unwrap();
+        let frame = answer(&request_id).await;
+        assert!(frame.visible_to_connection("dev1", Device), "{command}");
+        assert!(!frame.visible_to_connection("dev2", Device), "{command}");
+        assert!(
+            frame.visible_to_connection("brain-local", Service),
+            "{command}"
+        );
+    }
+    cognia_sidecar::commands::agent_session_api_impl(
+        crate::rpc_host::RpcHost::sidecar_host(&host),
+        crate::rpc_host::RpcHost::sidecar_state(&host),
+        "own".into(),
+        "listSessions".into(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let own = answer("own").await;
+    assert!(!own.visible_to_connection("dev1", Device));
+    assert!(own.visible_to_connection("brain-local", Service));
+    cognia_sidecar::supervisor::kill_sidecar(crate::rpc_host::RpcHost::sidecar_state(&host)).await;
+}
+
 // ── External-agent arms: scope + policy + audit (ADR-0059 R11) ──────────
 
 #[test]

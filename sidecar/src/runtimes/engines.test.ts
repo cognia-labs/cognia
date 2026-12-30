@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
@@ -202,6 +205,39 @@ test(
     }
   }
 )
+
+test("each answer names the device that asked, with or without the Claude engine", async () => {
+  const home = await mkdtemp(join(tmpdir(), "cognia-asker-"))
+  const asker = { hostId: "host-a", originDeviceId: "device-a", sessionId: "" }
+  try {
+    for (const engines of ["ai-sdk", ENGINE_IDS.join(",")]) {
+      const host = hostProcess(
+        { [ENGINES_ENV]: engines, CLAUDE_CONFIG_DIR: home },
+        { blockClaudeSdk: engines === "ai-sdk" }
+      )
+      try {
+        for (const request of [
+          { type: "session_api", method: "listSessions" },
+          { type: "control", sessionId: "none", method: "runtimeStatus" },
+          { type: "control", sessionId: "none", method: "supportedModels" },
+        ]) {
+          const requestId = `${request.type}-${request.method}`
+          const answered = (id: string) =>
+            host.wait((frame) => frame.requestId === id && frame.type.endsWith("_response"))
+          host.send({ ...request, requestId, remoteExecutionContext: asker })
+          assert.deepEqual((await answered(requestId)).remoteExecutionContext, asker, requestId)
+          host.send({ ...request, requestId: `own-${requestId}` })
+          assert.ok(!("remoteExecutionContext" in (await answered(`own-${requestId}`))), requestId)
+        }
+      } finally {
+        host.child.kill()
+        await host.exited
+      }
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
 
 test("the blocker is real: loading the Claude engine without its SDK stops the host", async () => {
   const host = hostProcess({ [ENGINES_ENV]: "claude-agent-sdk" })

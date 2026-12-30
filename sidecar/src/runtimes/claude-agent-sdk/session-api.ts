@@ -276,7 +276,7 @@ export async function handleSessionApi(
     store = null,
     api = DEFAULT_SESSION_API,
   }: {
-    emit: (frame: Record<string, unknown>) => void
+    emit: (frame: { type: string; [key: string]: unknown }) => void
     store?: SessionStore | null
     api?: SessionApi
   }

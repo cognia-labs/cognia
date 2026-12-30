@@ -14,7 +14,12 @@ export function buildSessionApiResponse({
   result?: unknown
   error?: unknown
 }) {
-  const msg: Record<string, unknown> = { type: "session_api_response", requestId, method, ok }
+  const msg: { type: string; [key: string]: unknown } = {
+    type: "session_api_response",
+    requestId,
+    method,
+    ok,
+  }
   if (ok) {
     if (result !== undefined) msg.result = result
   } else {

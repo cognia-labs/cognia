@@ -1,6 +1,6 @@
 import type { FeatureCallMessage } from "./feature-call/index.ts"
 import type { SendOptions, Prompt } from "../shared/wire/inbound.ts"
-import type { HostSession, Outcome } from "./sessions/types.ts"
+import type { Emit, HostSession, Outcome } from "./sessions/types.ts"
 import type { HostMessage } from "./wire.ts"
 import type { SmokeState } from "./smoke.ts"
 import { parseHostMessage } from "./wire.ts"
@@ -564,10 +564,10 @@ export function createAgentHost({
     if (!outcome.ok) log("error", `set_mode failed: ${outcome.error}`)
   }
 
-  async function handleControl(msg: HostMessage) {
+  async function handleControl(msg: HostMessage, reply: Emit) {
     const { sessionId, requestId, method, params } = msg
     const respond = (extra: Outcome) =>
-      emit(
+      reply(
         buildControlResponse({
           sessionId: sessionId!,
           requestId: requestId!,
@@ -884,7 +884,7 @@ export function createAgentHost({
           restore: handleRestore,
           set_mode: handleSetMode,
           control: handleControl,
-          session_api: (m) => {
+          session_api: (m, reply) => {
             // Session-level reads and mutations that need no live session (list,
             // rename, fork, import, …). Separate from `control` because those
             // resolve a running query by id and these deliberately do not.
@@ -893,7 +893,7 @@ export function createAgentHost({
             const engine = loadedEngine("claude-agent-sdk")
             if (!engine) {
               const request = m as HostMessage
-              emit(
+              reply(
                 buildSessionApiResponse({
                   requestId: request.requestId,
                   method: request.method,
@@ -905,7 +905,7 @@ export function createAgentHost({
               return
             }
             return engine.handleSessionApi(m as HostMessage, {
-              emit,
+              emit: reply,
               store: engine.sessionStoreFromSendOptions(m?.sendOptions ?? {}, { hostRpc, log }),
             })
           },

@@ -814,25 +814,38 @@ fn build_session_control_payload(
     method: String,
     params: Option<Value>,
     command_id: Option<String>,
+    remote_context: Option<Value>,
 ) -> Value {
-    with_command_id(
-        json!({
-            "type": "control",
-            "sessionId": session_id,
-            "requestId": request_id,
-            "method": method,
-            "params": params,
-        }),
-        command_id,
+    with_remote_context(
+        with_command_id(
+            json!({
+                "type": "control",
+                "sessionId": session_id,
+                "requestId": request_id,
+                "method": method,
+                "params": params,
+            }),
+            command_id,
+        ),
+        remote_context,
     )
+}
+
+/// Names the paired device a request came from. The sidecar puts it on the
+/// answer, so the event bus delivers the answer to that device alone.
+fn with_remote_context(mut payload: Value, remote_context: Option<Value>) -> Value {
+    if let Some(context) = remote_context {
+        payload["remoteExecutionContext"] = context;
+    }
+    payload
 }
 
 /// The body behind [`claude_session_control`], shared with the companion RPC
 /// arm so a paired phone drives the same allowlist and the same stdin frame
 /// as the desktop webview (`rpc/chat.rs`). The `control_response` the sidecar
 /// answers with rides `claude://message`, which every host publishes to the
-/// companion event bus, so the round-trip closes remotely without any extra
-/// plumbing here.
+/// companion event bus. `remote_context` is the asking device's, stamped by the
+/// RPC arm; the Host's own calls pass none and no paired device sees the answer.
 pub async fn claude_session_control_impl(
     state: &SidecarState,
     session_id: String,
@@ -840,11 +853,19 @@ pub async fn claude_session_control_impl(
     method: String,
     params: Option<Value>,
     command_id: Option<String>,
+    remote_context: Option<Value>,
 ) -> Result<(), String> {
     if !is_allowed_control_method(&method) {
         return Err(format!("unsupported control method: {method}"));
     }
-    let payload = build_session_control_payload(session_id, request_id, method, params, command_id);
+    let payload = build_session_control_payload(
+        session_id,
+        request_id,
+        method,
+        params,
+        command_id,
+        remote_context,
+    );
     state.write_command(&payload).await
 }
 
@@ -880,23 +901,27 @@ fn build_session_api_payload(
     method: String,
     params: Option<Value>,
     send_options: Option<Value>,
+    remote_context: Option<Value>,
 ) -> Value {
-    json!({
-        "type": "session_api",
-        "requestId": request_id,
-        "method": method,
-        "params": params,
-        // Names the SessionStore backend for this call. The sidecar resolves it
-        // to a live store; it never accepts a store from the renderer.
-        "sendOptions": send_options,
-    })
+    with_remote_context(
+        json!({
+            "type": "session_api",
+            "requestId": request_id,
+            "method": method,
+            "params": params,
+            // Names the SessionStore backend for this call. The sidecar resolves it
+            // to a live store; it never accepts a store from the renderer.
+            "sendOptions": send_options,
+        }),
+        remote_context,
+    )
 }
 
 /// The body behind [`agent_session_api`], shared with the companion RPC arm.
 /// `host` names the sidecar supervisor for whichever process serves the call
 /// (the Tauri app or `cognia-server`'s registry), exactly as
 /// [`claude_send_with_host_and_id`] takes it, so the cold-start spawn works
-/// on both.
+/// on both. `remote_context` is as in [`claude_session_control_impl`].
 pub async fn agent_session_api_impl(
     host: Arc<dyn SidecarHost>,
     state: SidecarState,
@@ -904,6 +929,7 @@ pub async fn agent_session_api_impl(
     method: String,
     params: Option<Value>,
     send_options: Option<Value>,
+    remote_context: Option<Value>,
 ) -> Result<(), String> {
     if request_id.is_empty() {
         return Err("agent_session_api: requestId must not be empty".into());
@@ -912,7 +938,8 @@ pub async fn agent_session_api_impl(
         return Err(format!("unsupported session api method: {method}"));
     }
     spawn_sidecar(host, state.clone()).await?;
-    let payload = build_session_api_payload(request_id, method, params, send_options);
+    let payload =
+        build_session_api_payload(request_id, method, params, send_options, remote_context);
     state.write_command(&payload).await
 }
 
@@ -1770,6 +1797,7 @@ mod tests {
             "setModel".into(),
             Some(json!({ "model": "claude-opus-4-8" })),
             Some("cmd-1".into()),
+            None,
         );
         assert_eq!(p["type"], "control");
         assert_eq!(p["sessionId"], "s1");
@@ -1777,6 +1805,32 @@ mod tests {
         assert_eq!(p["method"], "setModel");
         assert_eq!(p["params"]["model"], "claude-opus-4-8");
         assert_eq!(p["commandId"], "cmd-1");
+        assert!(
+            p.get("remoteExecutionContext").is_none(),
+            "the Host's own request names no device"
+        );
+    }
+
+    #[test]
+    fn a_devices_request_names_the_device_for_the_sidecar_to_echo() {
+        let device = json!({ "hostId": "host-a", "originDeviceId": "device-a", "sessionId": "s1" });
+        let control = build_session_control_payload(
+            "s1".into(),
+            "req1".into(),
+            "setModel".into(),
+            None,
+            None,
+            Some(device.clone()),
+        );
+        assert_eq!(control["remoteExecutionContext"], device);
+        let api = build_session_api_payload(
+            "req2".into(),
+            "getSessionMessages".into(),
+            None,
+            None,
+            Some(device.clone()),
+        );
+        assert_eq!(api["remoteExecutionContext"], device);
     }
 
     #[test]
@@ -1799,6 +1853,7 @@ mod tests {
             "s1".into(),
             "req2".into(),
             "getContextUsage".into(),
+            None,
             None,
             None,
         );
@@ -1850,6 +1905,7 @@ mod tests {
             "renameSession".into(),
             Some(json!({ "sessionId": "s1", "title": "New" })),
             Some(json!({ "cwd": "/w" })),
+            None,
         );
         assert_eq!(p["type"], "session_api");
         assert_eq!(p["requestId"], "req9");
@@ -1864,7 +1920,7 @@ mod tests {
 
     #[test]
     fn builds_session_api_payload_without_params_or_send_options() {
-        let p = build_session_api_payload("req10".into(), "listSessions".into(), None, None);
+        let p = build_session_api_payload("req10".into(), "listSessions".into(), None, None, None);
         assert_eq!(p["method"], "listSessions");
         assert!(p["params"].is_null());
         assert!(p["sendOptions"].is_null());

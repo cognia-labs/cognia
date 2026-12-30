@@ -21,7 +21,7 @@ pub(super) const COMMANDS: &[&str] = &[
     // Sidecar round-trips a paired device drives on the host's own agent
     // runtime: live `Query` control (setModel, context usage, MCP status) and
     // the session-level SDK functions (transcripts on disk). Both reply on
-    // `claude://message`, a default-on channel for every device.
+    // `claude://message`, to the asking device alone.
     "claude_session_control",
     "agent_session_api",
     "agent_tool_host_control",
@@ -155,7 +155,7 @@ pub(super) async fn dispatch(
         // host's sidecar could have answered it exactly as it answers the
         // desktop webview: the frame goes down stdin, and the correlated
         // `control_response` comes back on `claude://message`, which both hosts
-        // publish to the companion event bus for every paired device. The
+        // publish to the companion event bus for the device named here. The
         // method allowlist is checked here so an unknown method is a 400 and
         // never reaches stdin (the shared body checks it again).
         "claude_session_control" => {
@@ -169,6 +169,7 @@ pub(super) async fn dispatch(
                     "claude_session_control: unsupported control method: {method}"
                 )));
             }
+            let asker = asking_device(state, device_id, &session_id);
             claude_commands::claude_session_control_impl(
                 &host.sidecar_state(),
                 session_id,
@@ -176,6 +177,7 @@ pub(super) async fn dispatch(
                 method,
                 params,
                 command_id,
+                Some(asker),
             )
             .await
             .map(|_| Value::Null)
@@ -205,6 +207,7 @@ pub(super) async fn dispatch(
                 method,
                 params,
                 send_options,
+                Some(asking_device(state, device_id, "")),
             )
             .await
             .map(|_| Value::Null)
@@ -217,11 +220,7 @@ pub(super) async fn dispatch(
                 .pointer("/toolHost/ownerSessionId")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let context = json!({
-                "hostId": opaque_host_id(state),
-                "originDeviceId": device_id,
-                "sessionId": owner,
-            });
+            let context = asking_device(state, device_id, owner);
             claude_commands::remote_tool_host_control_impl(
                 host.sidecar_host(),
                 host.sidecar_state(),
@@ -243,11 +242,7 @@ pub(super) async fn dispatch(
                 .pointer("/toolHost/ownerSessionId")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let context = json!({
-                "hostId": opaque_host_id(state),
-                "originDeviceId": device_id,
-                "sessionId": owner,
-            });
+            let context = asking_device(state, device_id, owner);
             claude_commands::host_feature_call_impl(
                 host.sidecar_host(),
                 host.sidecar_state(),
@@ -723,6 +718,17 @@ fn consume_tool_answer(
         return registry.consume_host_run(context, session_id, tool_use_id, unix_time_ms());
     }
     registry.validate_and_consume(context, device_id, session_id, tool_use_id, unix_time_ms())
+}
+
+/// Who asked, as the authenticated request established it. The sidecar puts it
+/// on every frame that answers the request, and the event bus delivers those
+/// frames to this device alone.
+fn asking_device(state: &SharedState, device_id: &str, session_id: &str) -> Value {
+    json!({
+        "hostId": opaque_host_id(state),
+        "originDeviceId": device_id,
+        "sessionId": session_id,
+    })
 }
 
 /// Who sent a turn, as the authenticated request established it.

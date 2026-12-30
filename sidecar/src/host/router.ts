@@ -84,6 +84,16 @@ export function blockUnsupportedCommand(
 }
 
 /**
+ * The emitter for what answers `msg`. A request the Host stamped with the paired
+ * device it came from is answered with that stamp, which is how the Host knows
+ * to deliver the answer to that device alone.
+ */
+function replyTo(msg: HostCommand, emitFn: Emit): Emit {
+  const { remoteExecutionContext } = msg
+  return remoteExecutionContext ? (frame) => emitFn({ ...frame, remoteExecutionContext }) : emitFn
+}
+
+/**
  * Dispatch one inbound command to its handler WITHOUT letting a throw escape
  * the stdin loop.
  *
@@ -107,11 +117,13 @@ export function routeCommand(
     emit: Emit
     log: Log
     sessions: Map<string, HostSession>
-    handlers: Record<string, ((message: HostCommand) => unknown) | undefined>
+    /** `reply` answers the asker; a handler's own emitter reaches everyone. */
+    handlers: Record<string, ((message: HostCommand, reply: Emit) => unknown) | undefined>
     configureTelemetry?: (config: TelemetryConfig) => Promise<TelemetryApplied>
   }
 ) {
-  const { emit: emitFn, log: logFn, sessions: sessionsMap, handlers } = deps
+  const { log: logFn, sessions: sessionsMap, handlers } = deps
+  const emitFn = replyTo(msg, deps.emit)
   if (msg.type === "telemetry") {
     routeTelemetry(msg, { emit: emitFn, log: logFn, configure: deps.configureTelemetry })
     return
@@ -284,7 +296,7 @@ export function routeCommand(
     })
   }
   try {
-    const result = handler(msg)
+    const result = handler(msg, emitFn)
     if (
       result &&
       typeof result === "object" &&

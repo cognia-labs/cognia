@@ -314,7 +314,7 @@ export function controlParamError(
  * (`no_active_session` | `unsupported_provider` | `unknown_method`) or a thrown
  * message.
  */
-export interface ControlResponse {
+export type ControlResponse = {
   type: "control_response"
   sessionId: string
   requestId: string
